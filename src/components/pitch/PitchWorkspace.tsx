@@ -73,6 +73,7 @@ import { PanelSeparator } from "./workspace/PanelSeparator";
 import { SlideNavigator } from "./workspace/SlideNavigator";
 import { Presentation } from "./workspace/Presentation";
 import { ProposalPreview, type ProposalProjectInput } from "./workspace/ProposalPreview";
+import { SharePanel } from "./workspace/SharePanel";
 import { canMoveObject, objectId } from "@/src/lib/pitch/workspace/object-layout";
 const ObjectCanvas = dynamic(() => import("./workspace/ObjectCanvas").then(module => module.ObjectCanvas), {
   loading: () => <p role="status">正在打开对象编辑…</p>,
@@ -1327,6 +1328,9 @@ function Studio({ session }: { session: AuthSessionResult }) {
                   <Sparkles size={16} /> 提案助手
                 </Button>
                 <Presentation slides={slidesForDisplay} active={active} onRetry={previews.retry} disabled={dirty || saving || conflict} />
+                <SharePanel key={detail.project.id} projectId={detail.project.id} version={detail.project.version}
+                  pageIds={detail.slides.map(slide => slide.id)} active={active} selected={selected} call={call}
+                  canCreate={!dirty && !saving && !conflict && !generationPending} />
                 <ExportPanel
                   openSignal={exportTrigger}
                   call={call}
