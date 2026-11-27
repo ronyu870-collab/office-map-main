@@ -70,7 +70,7 @@ it("keeps the handoff quarter focused while projects load and confirms the revie
   const onClose = vi.fn();
   const onPlanBuilding = vi.fn();
   render(<HandoffReview source={item!} call={call} grants={[scope]}
-    theme={{ id: "colliers-default-v1", current_version: 2 }} onPlanBuilding={onPlanBuilding} onOpen={onOpen} onClose={onClose} />);
+    theme={{ id: "colliers-default-v1", current_version: 2 }} buildingProposals={{ scenarios: ["building-promotion"], open: onPlanBuilding }} onOpen={onOpen} onClose={onClose} />);
   expect(screen.queryByRole("button", { name: "新建楼宇推介" })).not.toBeInTheDocument();
   const quarter = screen.getByLabelText("正式季度");
   await user.clear(quarter);
@@ -108,13 +108,13 @@ it("carries the exact building and formal quarter from a single-building handoff
   const call = vi.fn(async () => ({ items: [{ id, title: "现有项目", city: scope.city }] }));
   const onPlanBuilding = vi.fn();
   render(<HandoffReview source={source} call={call as unknown as Call} grants={[scope]}
-    theme={{ id: "colliers-default-v1", current_version: 2 }} onPlanBuilding={onPlanBuilding} onOpen={vi.fn()} onClose={vi.fn()} />);
+    theme={{ id: "colliers-default-v1", current_version: 2 }} buildingProposals={{ scenarios: ["building-promotion"], open: onPlanBuilding }} onOpen={vi.fn()} onClose={vi.fn()} />);
   await screen.findByRole("option", { name: "现有项目" });
   await user.selectOptions(screen.getByLabelText("目标项目"), id);
   expect(screen.queryByRole("button", { name: "新建楼宇推介" })).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("目标项目"), "");
   await user.click(screen.getByRole("button", { name: "新建楼宇推介" }));
-  expect(onPlanBuilding).toHaveBeenCalledExactlyOnceWith({ buildingId, scope, period: "2026-Q2", language: "en" });
+  expect(onPlanBuilding).toHaveBeenCalledExactlyOnceWith({ buildingIds: [buildingId], scenario: "building-promotion", scope, period: "2026-Q2", language: "en" });
   expect(call).toHaveBeenCalledExactlyOnceWith({ action: "list", filter: "active" }, false, "workspace", expect.any(AbortSignal));
 });
 
