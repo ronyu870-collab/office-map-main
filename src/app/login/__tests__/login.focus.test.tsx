@@ -49,7 +49,7 @@ describe("LoginPage focus and share redirect", () => {
     await user.type(phone, "1380013800");
     expect(phone).toHaveFocus();
     phone.setSelectionRange(3, 3);
-    await user.type(phone, "9");
+    await user.keyboard("9");
     expect(phone).toHaveFocus();
     expect(phone.selectionStart).toBe(4);
     expect(phone).toHaveValue("13890013800");
