@@ -5,6 +5,13 @@ import { ChevronRight, Pencil } from 'lucide-react';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import { WorkspacePanelContext, WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { SubmarketProfileEditor } from './SubmarketProfileEditor';
+import { SubmarketOverviewResearch } from './SubmarketIntelligenceBrief';
+import { OfficeResearchCoreMetrics, ResearchChapters, ResearchLead, ResearchQuarterPulse } from './SubmarketResearchPresentation';
+import { ProductResearchCore, ProductResearchStructure } from './SubmarketProductResearch';
+import { configuredResearchMarketType, representativeProductTrend } from '../model/submarketProductResearch';
+import { buildResearchPresentation } from '../model/submarketResearchPresentation';
+import { marketResearchArrangement, visibleResearchFullModules, hasRepresentativeResearchTrend, type ResearchFullModule, type ResearchOverviewModule } from '../model/submarketResearchArrangement';
+import { MarketAssetAnalytics } from './MarketAssetAnalytics';
 import { hasSubmarketProfileContent, SubmarketResearchProfile } from './SubmarketResearchProfile';
 import { SubmarketResearchOverview, SubmarketResearchTrend, type SubmarketResearchFutureState } from './SubmarketResearchData';
 import { MarketTrendSummary } from './MarketTrendSummary';
@@ -21,10 +28,12 @@ import './submarket-research.css';
 const sections = [
   ['overview', '市场概览'], ['trend', '行情趋势'], ['profile', '区域画像'], ['buildings', '代表项目'],
 ] as const;
-const gradeNames = [['all', '甲乙级'], ['a', '甲级'], ['b', '乙级']] as const;
+const officeGradeNames = [['all', '甲乙级'], ['a', '甲级'], ['b', '乙级']] as const;
+const parkGradeNames = [['park', '产业园']] as const;
+const mixedGradeNames = [['all', '甲乙级办公'], ['park', '产业园']] as const;
 const emptyTrend = [] as const;
 type Section = (typeof sections)[number][0];
-type Grade = (typeof gradeNames)[number][0];
+type Grade = (typeof officeGradeNames)[number][0] | 'park';
 const initialReading: { section: Section; grade: Grade; scrollTop: number; trendRange?: MarketTrendRange } = {
   section: 'overview', grade: 'all', scrollTop: 0,
 };
@@ -63,8 +72,13 @@ function SubmarketWorkspace({
   const expanded = workspace?.mode === 'full';
   const quick = Boolean(workspace?.compact && workspace.mode === 'compact');
   const [reading, setReading] = useMapObjectReadingState('submarkets', identity, initialReading);
-  const { grade, section } = reading;
+  const { grade: savedGrade, section } = reading;
   const detail = useSubmarketWorkspaceDetail(name);
+  const marketType = detail.payload?.marketProducts?.type ?? configuredResearchMarketType(name);
+  const parkOnly = marketType === 'park';
+  const productResearch = marketType !== 'office';
+  const gradeNames: readonly (readonly [Grade, string])[] = parkOnly ? parkGradeNames : productResearch ? mixedGradeNames : officeGradeNames;
+  const grade = gradeNames.some(([id]) => id === savedGrade) ? savedGrade : gradeNames[0][0];
   const editing = canEdit && detail.editor != null;
   const canExit = React.useCallback(() => !detail.saving && (!editing || window.confirm('当前编辑尚未保存，确定放弃更改并离开子市场介绍吗？')), [editing, detail.saving]);
   React.useEffect(() => {
@@ -91,7 +105,7 @@ function SubmarketWorkspace({
   const profileReady = hasSubmarketProfileContent(profile);
   const currentSection = sections.some(([id]) => id === section) ? section : 'overview';
   const auditSection = expanded || quick ? 'overview' : currentSection;
-  const auditGrade = quick ? 'all' : grade;
+  const auditGrade = quick ? (parkOnly ? 'park' : 'all') : grade;
   const lastReading = React.useRef('');
   React.useEffect(() => {
     if (suspended) { lastReading.current = ''; return; }
@@ -123,12 +137,19 @@ function SubmarketWorkspace({
 
   const allTrend = payload?.trends.all ?? emptyTrend;
   const research = profile?.research;
-  const insight = research?.observations[0];
-  const parkOnly = Boolean(research?.focus === 'stock' && payload?.stockCount === 0 && trendState === 'ready');
-  const signal = research ? submarketResearchSignal(research.focus, payload?.trends, trendState) : null;
-  const researchLead = insight ? <section className="submarket-intelligence-lead" aria-label="市场观察">
-    <div><h3>{insight.title}</h3><p>{insight.body}</p></div>
-    {signal ? <div><h3>{signal.title}</h3><p>{signal.text}</p></div> : null}
+  const plan = marketResearchArrangement(name);
+  const arranged = research && plan && !plan.benchmark ? plan : undefined;
+  const presentation = React.useMemo(() => research && (plan || research.market === 'CBD' || productResearch)
+    ? buildResearchPresentation(research, marketType) : null, [research, marketType, productResearch, plan]);
+  const featured = Boolean(presentation || productResearch);
+  const selectedTrend = payload?.trends[grade] ?? emptyTrend;
+  const displayedTrend = React.useMemo(() => productResearch || arranged ? representativeProductTrend(selectedTrend) : selectedTrend, [productResearch, selectedTrend, arranged]);
+  const hasRegionalTrend = !arranged || hasRepresentativeResearchTrend(displayedTrend, Boolean(arranged.projectFirst));
+  const anyRegionalTrend = !arranged || gradeNames.some(([id]) => hasRepresentativeResearchTrend(payload?.trends[id] ?? emptyTrend, Boolean(arranged.projectFirst)));
+  const signal = research && !productResearch ? submarketResearchSignal(research.focus, payload?.trends, trendState) : null;
+  const researchLead = research && !presentation ? <SubmarketOverviewResearch research={research} /> : null;
+  const marketSignal = signal && !presentation ? <section className="submarket-intelligence-lead" aria-label="正式行情对比">
+    <div><h3>{signal.title}</h3><p>{signal.text}</p></div>
   </section> : null;
   const quarter = React.useMemo(() => describeQuarterlyResearchMarket(allTrend), [allTrend]);
   const rentPeriod = quarter.rent.latest?.period;
@@ -139,8 +160,10 @@ function SubmarketWorkspace({
   const showTabs = !editing && layout === 'standard';
   const profileUnavailable = payload?.profileAvailable === false;
   const profileState = profileReady ? 'ready' : detail.loading ? 'loading' : detail.error || profileUnavailable ? 'error' : 'ready';
-  const profileChapter = <SubmarketResearchProfile profile={profile} state={profileState} leadShown={expanded}
-    onRetry={profileState === 'error' ? retry : undefined} />;
+  const profileChapter = presentation && profileState === 'ready'
+    ? <ResearchChapters presentation={presentation} section={expanded ? 'main' : 'all'} />
+    : <SubmarketResearchProfile profile={profile} state={profileState} leadShown={expanded}
+        onRetry={profileState === 'error' ? retry : undefined} />;
   const focusReadingTab = React.useRef(false);
   const activeTabRef = React.useRef<HTMLButtonElement>(null);
   const openStandard = (next?: Section) => {
@@ -157,35 +180,66 @@ function SubmarketWorkspace({
   const trend = (full: boolean) => <section className="submarket-research-chapter" aria-labelledby="submarket-trend-heading">
     <div className="submarket-chapter-heading">
       <h3 id="submarket-trend-heading" ref={trendHeadingRef} tabIndex={-1}>租金与空置率趋势</h3>
-      {workspace && !full ? <button type="button" className="submarket-quiet-action" onClick={() => {
+      {workspace && !full && (anyRegionalTrend || trendState !== 'ready') ? <button type="button" className="submarket-quiet-action" onClick={() => {
         jumpToTrend.current = true;
         workspace.setMode('full');
       }}>展开图表</button> : null}
     </div>
-    <div role="group" aria-label="楼宇等级" className="submarket-grade-selector">
+    {!parkOnly && <div role="group" aria-label={productResearch ? '研究产品类型' : '楼宇等级'} className="submarket-grade-selector">
       {gradeNames.map(([id, label]) => <button type="button" key={id} aria-pressed={grade === id}
         onClick={() => setReading(previous => ({ ...previous, grade: id }))}>{label}</button>)}
-    </div>
-    <SubmarketResearchTrend data={payload?.trends[grade] ?? emptyTrend} state={trendState}
+    </div>}
+    {productResearch && trendState === 'ready' && selectedTrend.some(point => point.rentSamples === 1 || point.vacancySamples === 1)
+      && <p className="submarket-v3-context">单项目观测不构成区域行情。</p>}
+    {arranged && trendState === 'ready' && !hasRegionalTrend ? <p className="submarket-v3-context">有效季度样本不足以形成区域趋势，请参考具体项目的正式行情。</p> : <SubmarketResearchTrend data={displayedTrend} state={trendState} productMarket={productResearch}
       gradeLabel={gradeNames.find(([id]) => id === grade)?.[1] ?? '甲乙级'} onRetry={detail.error ? undefined : retry}
-      series={payload?.trends} active={!suspended} range={reading.trendRange ?? 'default'}
-      onRangeChange={trendRange => setReading(previous => ({ ...previous, trendRange }))} />
+      series={grade === 'park' ? undefined : payload?.trends} active={!suspended} range={reading.trendRange ?? 'default'}
+      onRangeChange={trendRange => setReading(previous => ({ ...previous, trendRange }))} />}
   </section>;
-  const overview = <SubmarketResearchOverview name={name} summary={summary} buildings={buildings} trendData={allTrend}
+  const marketOverview = <>{productResearch && <ProductResearchStructure type={marketType} series={payload?.trends} state={trendState} />}<SubmarketResearchOverview name={name} summary={summary} buildings={buildings} trendData={allTrend}
     trendState={trendState} futureState={futureState} futureCount={futureCount} futureArea={futureArea} futureAreaSamples={futureAreaSamples}
     beijingBenchmarkBuildings={beijingBenchmarkBuildings} showQuarterlySummary={!expanded}
-    structured={!!research} parkOnly={parkOnly} />;
-  const projects = (compact = false) => <SubmarketRepresentativeProjects buildings={buildings} submarket={name}
-    onOpen={onOpenBuilding} compact={compact} curated={research?.projects} sources={research?.sources} />;
+    structured={!!research} parkOnly={parkOnly} part={productResearch ? 'future' : presentation ? 'composition' : 'all'} /></>;
+  const coreMetrics = productResearch ? <ProductResearchCore type={marketType} inventory={payload?.marketProducts} filteredOfficeCount={summary.officeCount} filteredParkCount={summary.parkCount} series={payload?.trends} state={trendState} measured={layout !== 'quick'} />
+    : presentation ? <OfficeResearchCoreMetrics name={name} summary={summary} buildings={buildings} beijingBenchmarkBuildings={beijingBenchmarkBuildings} measured={layout !== 'quick'} projectFirst={arranged?.projectFirst} /> : null;
+  const overview = featured ? <div className="submarket-v3-overview">
+    {coreMetrics}
+    {(!expanded || arranged) && presentation && <ResearchLead presentation={presentation} mode="standard" />}
+    {!productResearch && !arranged?.projectFirst && <ResearchQuarterPulse data={arranged ? representativeProductTrend(allTrend) : allTrend} state={trendState} showValues={!expanded || grade !== 'all'} />}
+    {!expanded && !arranged && marketOverview}
+  </div> : marketOverview;
+  // The authorization-wide formal trend establishes the query period; filtered
+  // asset examples must not silently move a market to another quarter.
+  const formalQuarters = [...(payload?.trends.all ?? []), ...(payload?.trends.park ?? [])]
+    .filter(point => point.rentSamples > 0 || point.vacancySamples > 0 || (point.stockSamples ?? 0) > 0)
+    .map(point => point.year * 4 + point.quarter - 1);
+  const authorizedQuarter = formalQuarters.length ? Math.max(...formalQuarters) : null;
+  const projects = (compact = false, showAnalytics = true) => <SubmarketRepresentativeProjects buildings={buildings} submarket={name}
+    onOpen={onOpenBuilding} compact={compact} curated={presentation?.projects ?? research?.projects}
+    active={!suspended} researchIdentity={identity} marketType={marketType} authorizedQuarter={authorizedQuarter} showAnalytics={showAnalytics} />;
+  const analytics = <MarketAssetAnalytics key={name} buildings={buildings} submarket={name} onOpen={onOpenBuilding} identity={identity} active={!suspended} marketType={marketType} authorizedQuarter={authorizedQuarter} />;
+  const fullModules: Record<ResearchFullModule, React.ReactNode> = {
+    trend: <div className="submarket-brief-trend">{trend(true)}</div>,
+    composition: <div className="submarket-brief-composition">{marketOverview}</div>,
+    profile: <div className="submarket-brief-profile">{profileChapter}</div>,
+    projects: <div className="submarket-brief-projects">{projects(false, false)}</div>,
+    analysis: <div className="submarket-brief-analysis">{analytics}</div>,
+    outlook: presentation?.chapters.some(chapter => chapter.theme === 'outlook') ? <div className="submarket-brief-outlook"><ResearchChapters presentation={presentation} section="outlook" /></div> : null,
+  };
+  const overviewModules: Record<ResearchOverviewModule, React.ReactNode> = { composition: marketOverview, projects: projects(true), analysis: analytics };
+  const fullOrder = arranged ? visibleResearchFullModules(arranged, {
+    trend: trendState !== 'ready' || anyRegionalTrend,
+    outlook: !!fullModules.outlook,
+  }) : [];
 
   return <div hidden={suspended || undefined} aria-hidden={suspended || undefined}
     className={suspended ? 'map-submarket-workspace hidden' : 'map-submarket-workspace'}>
-    <section data-map-submarket-panel data-submarket-compact={quick && !editing || undefined} data-submarket-layout={layout}
+    <section data-map-submarket-panel data-submarket-compact={quick && !editing || undefined} data-submarket-layout={layout} data-submarket-featured={featured ? 'true' : undefined} data-submarket-market-type={marketType}
       aria-labelledby="submarket-dialog-heading" className="map-submarket-workspace-panel submarket-research-panel">
       <WorkspacePanelHeader title={name} titleId="submarket-dialog-heading" onClose={closePanel} closeLabel="关闭子市场介绍"
         metadata={!editing ? <div className="submarket-header-context">
-          {profile?.headline && <p className="submarket-headline" title={quick ? profile.headline : undefined}>{profile.headline}</p>}
-          {!quick && periodLabel && trendState !== 'error' ? <p>{periodLabel}</p> : null}
+          {profile?.headline && <p className="submarket-headline" title={quick ? (presentation?.positioning ?? profile.headline) : undefined}>{presentation?.positioning ?? profile.headline}</p>}
+          {!featured && !quick && periodLabel && trendState !== 'error' ? <p>{periodLabel}</p> : null}
         </div> : null}
         primaryAction={!editing ? <button type="button" className="workspace-panel-primary-action" aria-label="查看全部项目" onClick={onShowAll}>全部项目</button> : null}
         actions={canEdit && payload?.profileAvailable && !editing && !detail.loading && !detail.error
@@ -220,34 +274,41 @@ function SubmarketWorkspace({
             </div>
             <SubmarketProfileEditor name={name} value={detail.editor} saving={detail.saving} error={detail.saveError}
               onCancel={detail.cancelEditing} onSave={detail.save} buildings={getResearchBuildings?.() ?? buildings} />
+            {canEdit && !suspended && <SubmarketMarketDataDetails key={surface} name={name} summary={summary} buildings={buildings}
+              benchmarkBuildings={beijingBenchmarkBuildings} parkOnly={parkOnly} />}
           </div> : <>
             {!(showTabs && currentSection === 'profile' && profileState !== 'ready') && (detail.error || (detail.loading && payload)) ? <div className="submarket-read-status">
               <p role="status">{detail.loading ? '正在更新子市场资料…' : payload ? '更新失败，显示上次读取的数据。' : '子市场资料暂不可用。'}</p>
               {!detail.loading ? <button type="button" className="submarket-quiet-action" onClick={retry}>重新加载</button> : null}
             </div> : null}
             {layout === 'quick' ? <QuickSummary summary={summary} parkOnly={parkOnly} onRead={() => openStandard()}
-                onViewProjects={() => openStandard('buildings')}>
-                {!parkOnly && trendState === 'ready' && <MarketTrendSummary data={allTrend} compact />}
+                onViewProjects={() => openStandard('buildings')}
+                featured={featured ? <>{coreMetrics}{presentation && <ResearchLead presentation={presentation} mode="quick" />}</> : undefined}>
+                {!featured && trendState === 'ready' && <MarketTrendSummary data={allTrend} compact />}
               </QuickSummary>
-              : layout === 'expanded' ? <div className="submarket-brief">
+              : layout === 'expanded' ? <div className="submarket-brief" data-research-arranged={arranged ? 'true' : undefined}>
                 <section className="submarket-research-chapter submarket-brief-overview" aria-labelledby="submarket-brief-overview">
-                  <h3 id="submarket-brief-overview">市场概览</h3>{researchLead}{overview}
+                  <h3 id="submarket-brief-overview">市场概览</h3>{researchLead}{marketSignal}{overview}
                 </section>
+                {arranged ? fullOrder.map(module => <React.Fragment key={module}>{fullModules[module]}</React.Fragment>) : <>
                 <div className="submarket-brief-trend">{trend(true)}</div>
+                {featured && <div className="submarket-brief-composition">{marketOverview}</div>}
                 <div className="submarket-brief-profile">{profileChapter}</div>
                 <div className="submarket-brief-projects">{projects()}</div>
+                {presentation && presentation.chapters.some(chapter => chapter.theme === 'outlook') &&
+                  <div className="submarket-brief-outlook"><ResearchChapters presentation={presentation} section="outlook" /></div>}
+                </>}
               </div> : currentSection === 'overview' ? <div className="submarket-section-flow">
                 {researchLead}
+                {marketSignal}
                 {overview}
                 {payload?.trendError ? <div className="submarket-read-status"><p role="status">历史行情暂不可用</p>
                   <button type="button" className="submarket-quiet-action" disabled={detail.loading} onClick={retry}>重新加载</button></div> : null}
                 {profileUnavailable ? <div className="submarket-read-status"><p role="status">区域画像暂不可用。</p>
                   <button type="button" className="submarket-quiet-action" disabled={detail.loading} onClick={retry}>重试区域画像</button></div> : null}
-                {projects(true)}
+                {arranged ? arranged.overview.map(module => <React.Fragment key={module}>{overviewModules[module]}</React.Fragment>) : projects(true)}
               </div> : currentSection === 'trend' ? trend(false)
                 : currentSection === 'profile' ? profileChapter : projects()}
-            {!suspended && <SubmarketMarketDataDetails key={surface} name={name} summary={summary} buildings={buildings}
-              benchmarkBuildings={beijingBenchmarkBuildings} parkOnly={parkOnly} />}
           </>}
         </div>
       </div>
@@ -255,24 +316,28 @@ function SubmarketWorkspace({
   </div>;
 }
 
-function QuickSummary({ summary, parkOnly, onRead, onViewProjects, children }: {
+function QuickSummary({ summary, parkOnly, onRead, onViewProjects, children, featured }: {
   summary: SubmarketSummary; parkOnly: boolean; onRead: () => void; onViewProjects: () => void; children: React.ReactNode;
+  featured?: React.ReactNode;
 }) {
   const metric = (value: number | null, unit: string, precision = 1, singleSample = false) => value != null && Number.isFinite(value)
     ? <>{researchNumber(value, precision)} <span>{unit}{singleSample && ' · 单项目样本'}</span></> : <span>未收录</span>;
-  return <section className="submarket-quick-summary" aria-label="市场核心指标">
+  const Container = featured ? 'div' : 'section';
+  return <Container className="submarket-quick-summary" aria-label={featured ? undefined : '市场核心指标'}>
     {/* Keep the existing sheet measurement; the extra details stay in the scroller. */}
     <div data-workspace-summary>
+      {featured ?? <>
       <p>{parkOnly ? '当前筛选 · 产业园存量' : '当前筛选 · 甲乙级存量'}</p>
       {parkOnly ? <dl><div><dt>产业园项目</dt><dd>{metric(summary.parkCount, '个', 0)}</dd></div></dl> : <dl>
         <div><dt>平均净有效租金</dt><dd>{metric(summary.rent, '元/㎡/月', 1, summary.rentSampleCount === 1)}</dd></div>
         <div><dt>平均空置率</dt><dd>{metric(summary.vacancyPct, '%', 1, summary.vacancySampleCount === 1)}</dd></div>
         <div><dt>甲乙级项目</dt><dd>{metric(summary.officeCount, '个', 0)}</dd></div>
       </dl>}
+      </>}
       <button type="button" className="submarket-link-action" onClick={onRead}>阅读完整研究 <ChevronRight size={14} aria-hidden="true" /></button>
     </div>
     {children}
-    {summary.officeCount > 0 ? <p className="submarket-quick-fact">存量构成：甲级 {researchNumber(summary.gradeACount, 0)} 个，乙级 {researchNumber(summary.gradeBCount, 0)} 个。</p> : null}
+    {!featured && summary.officeCount > 0 ? <p className="submarket-quick-fact">存量构成：甲级 {researchNumber(summary.gradeACount, 0)} 个，乙级 {researchNumber(summary.gradeBCount, 0)} 个。</p> : null}
     <button type="button" className="submarket-link-action" onClick={onViewProjects}>查看代表项目 <ChevronRight size={14} aria-hidden="true" /></button>
-  </section>;
+  </Container>;
 }
