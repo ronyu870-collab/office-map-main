@@ -132,9 +132,14 @@ export async function verifyPitchWorkspace({
           },
         },
       ];
-      // Comparison requires explicitly selected real fixture IDs, not a fabricated building.
+      // Comparison requires explicitly selected real fixture IDs with locked 2026 Q3 facts.
       const buildings = await db.query(
-        "select id from buildings order by id limit 2",
+        `select b.id from public.buildings b
+         join public.building_metrics m on m.building_id = b.id
+         where b.submarket = 'CBD' and b.tracking_scope = 'tracked'
+           and m.record_year = 2026 and m.record_quarter = 3
+           and m.is_locked and not m.is_draft
+         order by b.id limit 2`,
       );
       parts.at(-1).parameters.buildingIds = buildings.rows.map((r) => r.id);
       for (const input of parts) {

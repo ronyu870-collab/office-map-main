@@ -77,7 +77,7 @@ function analysisTables(table: QueryResultView['table'], sourceIds: string[]): S
     rows: rows.map(row => group.map(column => cellText(row.cells[column.key], column.unit))), sourceIds }));
 }
 
-function resultContent(r: QueryResultView, p: DynamicParameters, language: 'zh'|'en', asOf:string, index:number): SlideContent {
+export function resultContent(r: QueryResultView, p: DynamicParameters, language: 'zh'|'en', asOf:string, index:number): SlideContent {
   const capability=DYNAMIC_CAPABILITIES.find(c=>c.id===p.templateId)!;
   const sourceId=randomUUID(), sourceIds=[sourceId];
   const marketSummary = p.templateId === 'quarter-market-summary';
@@ -88,6 +88,7 @@ function resultContent(r: QueryResultView, p: DynamicParameters, language: 'zh'|
   const columns=r.table.columns;
   const rows=[...r.table.rows];
   if(['rent-comparison','vacancy-comparison'].includes(p.templateId)&&index===0) {
+    if(!rows.length)return rejected('当前授权范围内没有可生成的样本；未创建空页。');
     const key=p.templateId==='rent-comparison'?'netEffectiveRent':'vacancyRatio';
     const get=(row:typeof rows[number])=>{const value=row.cells[key];return value?.kind==='number'?value.value.numeric*(p.templateId==='vacancy-comparison'?100:1):null;};
     rows.sort((a,b)=>{const x=get(a),y=get(b);return x===null?y===null?0:1:y===null?-1:(p.direction==='asc'?1:-1)*(x-y);});
