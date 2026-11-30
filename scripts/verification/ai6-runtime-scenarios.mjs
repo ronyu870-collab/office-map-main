@@ -163,7 +163,7 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
           await db.query("insert into public.buildings(id,name,submarket,grade,tracking_scope) values($1,$2,'CBD','A','tracked')", [id, `合成T12楼宇${index}`]);
           const [rent, area, vacant] = facts[index];
           await db.query(`insert into public.building_metrics(building_id,record_year,record_quarter,total_area,net_effective_rent,vacant_area,is_draft,is_locked,locked_at,locked_by)
-            values($1,2026,3,$2,$3,$4,$5,not $5,case when not $5 then now() end,case when not $5 then $1 end)`, [id, area, rent, vacant, index === 5]);
+            values($1,2026,3,$2,$3,$4,$5,not $5,case when not $5 then now() end,case when not $5 then $1::uuid end)`, [id, area, rent, vacant, index === 5]);
         }
         await db.query('insert into public.building_brochure_data(id,building_id,gfa_total) values($1,$2,48000)', [brochureId, matched]);
         await db.query('insert into public.building_brochure_data(id,building_id,gfa_total) values($1,$2,99000)', [randomUUID(), buildings[2]]);
