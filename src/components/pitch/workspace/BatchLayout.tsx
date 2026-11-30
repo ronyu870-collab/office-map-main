@@ -5,8 +5,8 @@ import { ZodError } from "zod";
 import { Button, Dialog } from "@/src/components/ui";
 import { LAYOUTS } from "@/src/lib/pitch/layout/definitions";
 import { legacyLayoutIds } from "@/src/lib/pitch/contracts/scene";
-import type { WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
-import { WorkspaceError, workspaceResponseSchema, type Call } from "./client";
+import { workspaceDetailSchema, type WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
+import { WorkspaceError, type Call } from "./client";
 import { hasLayoutChoice, layoutSelectionError, LayoutRevisionReview, matchesAppliedLayout, reviewLayoutChanges,
   type LayoutChoice, type LayoutReview } from "./LayoutRevision";
 import styles from "./workspace.module.css";
@@ -44,7 +44,7 @@ export function BatchLayout({ call, detail, selected, disabled, onApplied }: {
         const result = await reviewLayoutChanges(call, detail, selected, controller.signal, choice);
         if (!controller.signal.aborted) setReview(result);
       } else if (review) {
-        const after = workspaceResponseSchema.parse(await call(review.command, true, "workspace", controller.signal));
+        const after = workspaceDetailSchema.parse(await call(review.command, true, "workspace", controller.signal));
         if (controller.signal.aborted) return;
         if (!matchesAppliedLayout(review, detail, after)) throw new Error("无法核对保存后的布局，请重新打开项目检查。");
         setReview(undefined);

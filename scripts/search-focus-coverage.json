@@ -654,5 +654,15 @@
     "cases": [
       "filters models by provider and name while retaining selected, ineligible, caret and Chinese composition states"
     ]
+  },
+  {
+    "id": "login-credential-focus",
+    "roots": [
+      "src/app/login/page.tsx"
+    ],
+    "file": "src/app/login/__tests__/login.focus.test.tsx",
+    "cases": [
+      "preserves login input focus while editing credentials and redirects authenticated shared links"
+    ]
   }
 ]

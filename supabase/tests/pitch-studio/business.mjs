@@ -734,14 +734,16 @@ try {
    const { layoutSlides } = require('../../../src/lib/pitch/layout/engine.ts');
    const { projectContextSchema } = require('../../../src/lib/pitch/workspace/protocol.ts');
    const context = projectContextSchema.parse({ business: 'market-report', language: 'zh', period: '2026-Q3' });
+   const root = command([{ mode: 'dynamic', parameters: { ...dynamicFixture, templateId: 'quarter-market-summary', chart: 'table' } }]);
+   await workflow.generateBusinessProject(admin, root);
    const base = command([{ mode: 'dynamic', parameters: { ...dynamicFixture, templateId: 'quarter-market-summary', chart: 'table' } }]);
    const sourceId = base.projectId;
-   const build = async (ctx, projectId, parentProjectId) => {
+   const build = async (ctx, projectId, parentProjectId = root.projectId, expectedParentVersion = 1) => {
      const { input } = await workflow.prepareBusinessProject(ctx, { ...base, projectId, parentProjectId });
      const snapshots = input.snapshots.map(s => ({ ...s, id: 'market-quarter', entityId: scope.city,
        binding: { ...s.binding, disclosure: 'internal' }, results: s.results.map(captureReviewedQuery) }));
      const keys = Object.fromEntries(input.slides.map((slide, i) => [slide.slideId, 'market:' + i]));
-     return { ...input, snapshots, proposalContext: context, reviewedSlideKeys: keys, reviewedPlanId: randomUUID() };
+     return { ...input, expectedParentVersion, snapshots, proposalContext: context, reviewedSlideKeys: keys, reviewedPlanId: randomUUID() };
    };
    const original = await build(admin, sourceId);
    await db.rpc(ADMIN, original);
@@ -752,7 +754,7 @@ try {
      themeVersion: base.themeVersion, context, activeSlide: first,
      pages: initial.slides.map(page => page.id === first ? { id: first, title: '保留人工标题', manualNote: '继续复核样本口径' } : { id: page.id }),
    });
-   const identical = await build(admin, randomUUID(), sourceId);
+   const identical = await build(admin, randomUUID(), sourceId, authored.project.version);
    assert.notEqual(identical.snapshots[0].results[0].resultId, original.snapshots[0].results[0].resultId);
    assert.equal(await probeQuarterCorrection(admin, authored, identical.snapshots), 'unchanged');
    await assert.rejects(probeQuarterCorrection(ordinary, authored, identical.snapshots), /PITCH_DENIED/);
