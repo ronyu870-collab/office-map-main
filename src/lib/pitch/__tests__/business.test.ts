@@ -24,6 +24,6 @@ describe('Business assets preserve confirmed meaning and source scope',()=>{
  it('rejects empty rent-comparison samples with PITCH_DATA_UNAVAILABLE instead of failing chart schema validation',()=>{
   const p=dynamicParametersSchema.parse({...dynamic(),templateId:'rent-comparison',buildingIds:[randomUUID(),randomUUID()],chart:'bar'});
   const empty=resultViewSchema.parse({resultId:randomUUID(),snapshotId:'snap-1',createdAt:'2026-09-30T00:00:00Z',dataVersion:'v1',scopeFingerprint:'f'.repeat(64),registryVersion:'1',operation:'list',parameters:{},analysis:null,limitations:[],sources:[{id:'src-1',table:'building_metrics',recordId:'rec-1',field:'net_effective_rent',entityId:'ent-1',recordVersion:'1',rawValue:null,unit:'CNY/m2/month',period:{year:2026,quarter:3},recordedAt:null,businessAsOf:'2026-09-30',verification:'database_only',original:null}],table:{id:'tbl-1',columns:[{key:'name',label:'楼宇',unit:null}],rows:[]}});
-  expect(()=>resultContent(empty,p,'zh','2026-09-30',0)).toThrow(/当前授权范围内没有可生成的样本/);
+  expect(()=>resultContent(empty,p,'zh','2026-09-30',0)).toThrow('PITCH_DATA_UNAVAILABLE');
  });
 });
