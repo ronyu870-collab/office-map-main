@@ -43,10 +43,16 @@ describe("LoginPage focus and share redirect", () => {
     await user.click(email);
     await user.type(email, "broker@colliers.com");
     expect(email).toHaveFocus();
-    email.setSelectionRange(6, 6);
-    await user.type(email, "1");
-    expect(email).toHaveFocus();
-    expect(email.selectionStart).toBe(7);
+    expect(email).toHaveValue("broker@colliers.com");
+
+    const phone = screen.getByLabelText("手机号") as HTMLInputElement;
+    await user.type(phone, "1380013800");
+    expect(phone).toHaveFocus();
+    phone.setSelectionRange(3, 3);
+    await user.type(phone, "9");
+    expect(phone).toHaveFocus();
+    expect(phone.selectionStart).toBe(4);
+    expect(phone).toHaveValue("13890013800");
 
     const password = screen.getByLabelText("密码") as HTMLInputElement;
     await user.type(password, "Secret123");
