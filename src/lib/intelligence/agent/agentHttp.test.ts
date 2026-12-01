@@ -15,6 +15,7 @@ import { buildBusinessResult } from '../business/research';
 import { buildLeaseResult } from '../lease/research';
 import { businessSnapshotSchema } from '../business/protocol';
 import { leaseSnapshotSchema } from '../lease/protocol';
+import { structuredQueryPlan } from './structuredQueryPlan';
 
 const state = vi.hoisted(() => ({
   receive: vi.fn(), append: vi.fn(), provider: vi.fn(), tool: vi.fn(), structured: vi.fn(), knowledge: vi.fn(), knowledgeCheck: vi.fn(),
@@ -1429,6 +1430,54 @@ describe('AI5 chart creation, same-snapshot modification and image delivery', ()
     const r = buildListResult(fixture(), ['height', 'netEffectiveRent']);
     return { ...r, parameters: { ...r.parameters, executedPlan: parseQueryPlan({ operation: 'list', fields: ['height', 'netEffectiveRent'], period: { year: 2026, quarter: 3 }, scope: { inventory: 'tracked', submarkets: ['CBD'] } }) } };
   }
+  it('compares the two markets and packages the verified vacancy chart despite gaps in the samples', async () => {
+    const question = 'CBD 与金融街空置率对比并导出 PNG。';
+    const period = { year: 2026, quarter: 3 } as const;
+    const args = { submarkets: ['CBD', '金融街'], period, metric: 'vacancy', inventory: 'all_authorized' };
+    const chart = { kind: 'plot' as const, type: 'bar' as const, x: 'name', y: ['value'] };
+    const plan = structuredQueryPlan('compare_market_segments', args).plan;
+    const snapshot = fixture(period);
+    const rows = snapshot.rows.map((row, index) => {
+      const value = index === 1 ? '金融街' : 'CBD';
+      return { ...row, dimensions: { submarket: { value,
+        source: { ...row.nameSource, id: `market/${row.id}`, field: 'submarket', rawValue: value },
+      } } };
+    });
+    const formal = executeQueryPlan(plan, [{ ...snapshot, rows, queryScope: { ...plan.scope, filter: null,
+      requestedFields: describePlanRead(plan).fields, inventoryTime: 'current_catalog', brochureSelection: 'all_unresolved_record_candidates' },
+    }]);
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:quarter', 'export:internal'],
+      fields: ['totalArea', 'vacantArea'], allBuildings: true, allSubmarkets: true });
+    state.tool.mockResolvedValue({ content: JSON.stringify({ status: 'requires_clarification', message: '请确认查询季度。' }) });
+    state.structured.mockResolvedValue({ content: JSON.stringify({ status: 'ready', resultId: formal.resultId }), result: formal });
+    state.provider.mockReset().mockResolvedValueOnce(completed([call('compare_market_segments', args)]))
+      .mockResolvedValueOnce(completed([call('create_chart', { resultId: formal.resultId, chart })]))
+      .mockResolvedValueOnce(completed([call('export_chart', { format: 'png_zip' })]))
+      .mockResolvedValueOnce(completed());
+    const response = await handleAgentSubmission(fakeRequest(question).request, deps());
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(body.agent, JSON.stringify(body.agent)).toMatchObject({ executionRoute: 'bounded_agent', executionStatus: 'completed', unresolvedFailures: [] });
+    expect(state.tool).not.toHaveBeenCalled();
+    expect(state.structured).toHaveBeenCalledWith(expect.anything(), 'compare_market_segments', { ...args, groupBy: 'submarket' });
+    const markets = Object.fromEntries(resultViewSchema.parse(body.result).table.rows.map(({ cells }) =>
+      [cells.name.kind === 'text' ? cells.name.value : '', cells.value.kind === 'number' ? cells.value.value.numeric : null]));
+    expect(markets).toEqual({ CBD: 0.1, 金融街: 0.2 });
+    expect(body.result.analysis).toEqual(formal.analysis);
+    expect(body.result.limitations).toEqual(formal.limitations);
+    expect(body.message).not.toMatch(/fake\.invalid|保存在桌面/);
+    const { default: JSZip } = await import('jszip');
+    for (const format of ['png_zip', 'svg_zip'] as const) {
+      const file = await buildResultArtifact(body.result, { requestId: body.requestId, resultId: body.result.resultId, action: 'export', format, chart });
+      if (file.type !== 'download') throw new Error('missing chart attachment');
+      const zip = await JSZip.loadAsync(file.bytes);
+      const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'));
+      expect(manifest.sources).toEqual(formal.sources);
+      expect(manifest.chart.request).toEqual(chart);
+      if (format === 'png_zip') expect((await zip.file('chart.png')!.async('nodebuffer')).subarray(1, 4).toString()).toBe('PNG');
+      else expect(await zip.file('chart.svg')!.async('string')).toContain('<svg');
+    }
+  });
   it.each(['table-image', 'two-image-formats'])('retains every generated attachment with immutable source data: %s', async mode => {
     state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'export:internal'] });
     const formal = result(), spec = { kind: 'plot' as const, type: 'horizontal_bar' as const, x: 'name', y: ['height'] };
@@ -1486,6 +1535,33 @@ describe('AI5 chart creation, same-snapshot modification and image delivery', ()
     expect(body.result.resultId).toBe(fresh.resultId);
     expect(body.result.parameters.agentChart.request).toEqual(nextSpec);
     expect(body.result.table).toEqual(fresh.table); expect(body.result.sources).toEqual(fresh.sources);
+  });
+  it('queries vacancy when new axes require a field outside the prior rent chart', async () => {
+    const previous = result();
+    const oldChart = { kind: 'plot' as const, type: 'bar' as const, x: 'name', y: ['netEffectiveRent'] };
+    const contextResult = { ...previous, parameters: { ...previous.parameters, agentChart: { version: 'chart-workspace/1', request: oldChart } } };
+    state.history.mockResolvedValue(Object.assign([], { contextResult, contextPlan: previous.parameters.executedPlan,
+      contextChart: { resultId: previous.resultId, chart: oldChart }, contextRecheck: vi.fn().mockResolvedValue(undefined) }));
+    const period = { year: 2026, quarter: 2 } as const;
+    const scope = { inventory: 'all_authorized', submarkets: ['CBD'], buildingIds: [randomUUID()] };
+    const fields = ['netEffectiveRent', 'totalArea', 'vacantArea'] as const;
+    const fresh = buildListResult(fixture(period), fields, true);
+    const list = { scope, fields, period };
+    const formal = { ...fresh, parameters: { ...fresh.parameters, executedPlan: parseQueryPlan({ operation: 'list', ...list }) } };
+    const chart = { kind: 'plot' as const, type: 'scatter' as const, x: 'netEffectiveRent', y: ['vacancy'] };
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:quarter'], fields, allBuildings: true, allSubmarkets: true });
+    state.structured.mockResolvedValue({ content: JSON.stringify({ status: 'ready', resultId: formal.resultId }), result: formal });
+    state.provider.mockReset().mockResolvedValueOnce(completed([call('list_buildings', list)]))
+      .mockResolvedValueOnce(completed([call('modify_chart', { resultId: formal.resultId, chart })]))
+      .mockResolvedValueOnce(completed());
+    const reply = await handleAgentSubmission(fakeRequest('净有效租金为横轴，空置率为纵轴。').request, deps());
+    const body = await reply.json();
+    expect(reply.status, JSON.stringify(body)).toBe(200);
+    expect(body.agent.executionStatus).toBe('completed');
+    expect(body.result.parameters.agentChart.request).toEqual(chart);
+    expect(body.result.parameters.executedPlan.period).toEqual(period);
+    expect(body.result.table).toEqual(formal.table);
+    expect(body.result.sources).toEqual(formal.sources);
   });
   it('applies a full chart specification and delivers actual PNG bytes via the existing artifact engine', async () => {
     state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'export:internal'] });

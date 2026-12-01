@@ -232,11 +232,12 @@ describe('authorized Agent table exports read real final XLSX/CSV bytes', () => 
     const aggregate = buildAggregateResult(fixture(), 'rent');
     const quarter = { ...aggregate, parameters: { ...aggregate.parameters,
       executedPlan: { operation: 'aggregate', scope: plan.scope, period: plan.period, metric: 'rent' } } };
+    const transaction = { source: 'live' as const, fingerprint: 'a'.repeat(64), buildingId: null,
+      building: '=HYPERLINK("unsafe")', alias: null, match: 'unmapped' as const, submarket: 'CBD', industry: '金融',
+      start: '2026-02-01', end: '2026-02-01', precision: 'date' as const, quality: 'SYNTHETIC', financials: {} };
     const lease = buildLeaseResult({ allowed: true, version: 'lease-research/1', permission_revision: 'b'.repeat(64),
       sources: ['live'], details: true, financials: false, export: true, minGroupSize: 3, links: [],
-      rows: [{ id: 'live:' + randomUUID(), source: 'live', fingerprint: 'a'.repeat(64), buildingId: null,
-        building: '=HYPERLINK("unsafe")', alias: null, match: 'unmapped', submarket: 'CBD', industry: '金融',
-        start: '2026-02-01', end: '2026-02-01', precision: 'date', area: '2300', quality: 'SYNTHETIC', financials: {} }],
+      rows: ['2300', '0', null].map(area => ({ ...transaction, id: 'live:' + randomUUID(), area })),
     }, { source: 'live', from: '2026-01-01', to: '2026-06-30', mode: 'details', sort: 'area' });
     const workset = new AuthorizedResultWorkset(owner);
     const snapshots = [catalog, quarter, lease];
@@ -256,7 +257,8 @@ describe('authorized Agent table exports read real final XLSX/CSV bytes', () => 
     }
     const details = XLSX.read(bytes, { type: 'array' });
     const detailRows = XLSX.utils.sheet_to_json<(string | number)[]>(details.Sheets['成交明细'], { header: 1 });
-    expect(detailRows[1]).toContain(2300);
+    const areaColumn = detailRows[0].findIndex(label => String(label).startsWith('成交面积'));
+    expect(detailRows.slice(1).map(row => row[areaColumn])).toEqual([2300, 0, '未记录']);
     expect(JSON.stringify(XLSX.utils.sheet_to_json(details.Sheets['来源'], { header: 1 }))).toContain(lease.resultId);
     await expect(exportAuthorizedTable(workset, owner, args, ['query:catalog'])).rejects.toThrow('AGENT_EXPORT_DENIED');
     expect(() => prepareExportResult(snapshots, { ...args, filters: [{ field: 'area', operator: 'gte', value: 500 }] }))

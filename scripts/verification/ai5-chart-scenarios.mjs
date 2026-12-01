@@ -74,7 +74,8 @@ export async function verifyAi5Charts({ db, service, keys, output, check, person
       let source;
       try { source = await submit(who, question, { tool, args, chart }); }
       finally { if (tool === 'compare_market_segments') for (const row of before) await db.query('update public.buildings set submarket=$2 where id=$1', [row.id, row.submarket]); }
-      assert.equal(source.status, 200, JSON.stringify(source.body)); assert.equal(source.body.agent.executionStatus, 'completed');
+      assert.equal(source.status, 200, JSON.stringify(source.body));
+      assert.equal(source.body.agent.executionStatus, 'completed', JSON.stringify(source.body.agent));
       assert.deepEqual(source.body.result.parameters.agentChart.request, chart);
       assert.ok(!source.body.message.includes('fake.invalid')); assert.ok(!source.body.message.includes('已保存到桌面'));
       const result = source.body.result, common = { requestId: source.body.requestId, resultId: result.resultId };
