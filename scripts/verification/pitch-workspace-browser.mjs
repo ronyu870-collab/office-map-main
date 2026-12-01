@@ -20,14 +20,62 @@ async function launchBrowser() {
   });
 }
 
+function projectBar(page) {
+  return page.locator("header").filter({
+    has: page.getByRole("button", { name: "更多项目操作", exact: true }),
+  });
+}
+
 async function projectAction(page, name) {
-  await page.getByRole("button", { name: "更多项目操作", exact: true }).click();
-  await page.getByRole("group", { name: "项目操作", exact: true }).getByRole("button", { name, exact: true }).click();
+  const bar = projectBar(page);
+  await bar.getByRole("button", { name: "更多项目操作", exact: true }).click();
+  await bar.getByRole("group", { name: "项目操作", exact: true })
+    .getByRole("button", { name, exact: true }).click();
 }
 
 async function openAssistant(page, mode) {
   await projectAction(page, "提案助手");
-  await page.getByRole("group", { name: "提案助手模式" }).getByRole("button", { name: mode, exact: true }).click();
+  await page.getByRole("group", { name: "提案助手模式", exact: true })
+    .getByRole("button", { name: mode, exact: true }).click();
+}
+
+function pageList(page) {
+  return page.getByRole("region", { name: "Pitch 页面", exact: true });
+}
+
+function slideButton(page, number, title) {
+  return pageList(page).getByRole("button", title === undefined
+    ? { name: new RegExp(`^打开第 ${number} 页：`) }
+    : { name: `打开第 ${number} 页：${title}`, exact: true });
+}
+
+async function openSlideMenu(page, number) {
+  const name = `第 ${number} 页操作`;
+  const pages = pageList(page);
+  await pages.getByRole("button", { name, exact: true }).click();
+  return pages.getByRole("group", { name, exact: true });
+}
+
+async function slideAction(page, number, action) {
+  const menu = await openSlideMenu(page, number);
+  await menu.getByRole("button", { name: `${action}第 ${number} 页`, exact: true }).click();
+  await menu.waitFor({ state: "hidden" });
+}
+
+async function openListedProject(page, title) {
+  await page.getByRole("button").filter({
+    has: page.getByText(title, { exact: true }),
+  }).click();
+}
+
+function canvasObject(page, element, index) {
+  const id = element.editorId ?? `object-${index + 1}`;
+  return page.getByRole("region", { name: "画布对象编辑", exact: true })
+    .locator(`button[data-canvas-id="${id}"]`);
+}
+
+function canvasControls(page) {
+  return page.getByRole("group", { name: "画布控制", exact: true });
 }
 
 async function openWorkspaceContext(browser, app, who, width, height = 950) {
@@ -116,12 +164,13 @@ export async function verifyPitchSharedPresentationBrowser({ app, viewer, other,
     await recipient.goto(app + "/login?pitchShare=" + shareId);
     await recipient.waitForURL(app + path);
     await recipient.getByRole("heading", { name: "隔离原版演示" }).waitFor();
-    const slide = recipient.getByRole("img", { name: "已选说明" });
+    const slide = recipient.getByRole("region", { name: "演示画布", exact: true })
+      .getByRole("img", { name: "已选说明", exact: true });
     await slide.waitFor();
-    await recipient.waitForFunction(() => {
-      const rendered = document.querySelector("main img");
-      return rendered?.complete && rendered.naturalWidth > 0;
-    });
+    assert.ok(await slide.evaluate(async image => {
+      await image.decode();
+      return image.complete && image.naturalWidth > 0;
+    }));
     assert.equal(await recipient.getByText("个人草稿").count(), 0);
     const width = await recipient.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(width <= 390);
@@ -138,10 +187,17 @@ export async function verifyPitchSharedPresentationBrowser({ app, viewer, other,
 export async function verifyPitchWorkspaceBrowser({
   app,
   who,
-  projectTitle,
-  projectId,
+  detail,
 }) {
   assert.equal(new URL(app).hostname, "127.0.0.1");
+  const { id: projectId, title: projectTitle } = detail.project;
+  const formalIndex = detail.slides.findIndex(slide =>
+    detail.workspace.page_settings[slide.id]?.origin === "data" &&
+    (slide.scene.pagination?.count ?? 1) === 1 &&
+    slide.content.blocks.some(block => block.kind === "paragraph"));
+  assert.ok(formalIndex >= 0, "the workspace fixture contains a formal narrative page");
+  const formalContent = detail.slides[formalIndex].content;
+  const formalParagraph = formalContent.blocks.find(block => block.kind === "paragraph");
   const browser = await launchBrowser();
   const observations = [];
   await mkdir("tmp/pitch-workspace-browser", { recursive: true });
@@ -150,137 +206,165 @@ export async function verifyPitchWorkspaceBrowser({
       const context = await openWorkspaceContext(browser, app, who, width, height);
       const page = await context.newPage(),
         errors = [];
+      const mobile = width < 700;
+      const mobileTab = name => page.getByRole("tablist", { name: "工作区面板", exact: true })
+        .getByRole("tab", { name, exact: true });
+      const inspector = page.getByRole("complementary", { name: "页面检查器", exact: true });
+      const properties = inspector.getByRole("group", { name: "检查器", exact: true })
+        .getByRole("button", { name: "属性", exact: true });
+      const preview = page.getByRole("region", { name: "页面预览", exact: true });
+      const saved = projectBar(page).getByRole("status").filter({ hasText: /^已保存$/ });
+      const noOverflow = async message => assert.ok(await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ), message);
       page.on("pageerror", (error) => errors.push(error.message));
       try {
         await page.goto(app + "/intelligence/pitch");
         await page
           .getByRole("button", { name: "我的 Pitch", exact: true })
           .click();
-        await page
-          .getByRole("button", { name: new RegExp(projectTitle) })
-          .first()
-          .click();
-        await page
-          .getByRole("region", { name: "页面预览", exact: true })
-          .getByRole("img")
-          .waitFor({ timeout: 45000 });
+        await openListedProject(page, projectTitle);
+        await preview.getByRole("img").waitFor({ timeout: 45000 });
         assert.ok(
           await page.getByLabel("项目名称", { exact: true }).inputValue(),
         );
-        assert.ok(
-          await page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth + 1,
-          ),
-          "no horizontal document overflow",
-        );
-        if (width < 700) {
-          await page.getByRole("tab", { name: "页面", exact: true }).click();
-          await page.getByRole("button", { name: "第 1 页操作", exact: true }).click();
-          const actions = page.getByRole("group", { name: "第 1 页操作" });
-          await actions.getByRole("button", { name: "复制第 1 页" }).waitFor();
-          await page.keyboard.press("Escape");
-          await actions.waitFor({ state: "hidden" });
+        await noOverflow("no horizontal document overflow");
+
+        if (mobile) await mobileTab("页面").click();
+        const actions = await openSlideMenu(page, 1);
+        await actions.getByRole("button", { name: "复制第 1 页", exact: true }).waitFor();
+        await noOverflow("page actions fit the viewport");
+        await page.keyboard.press("Escape");
+        await actions.waitFor({ state: "hidden" });
+
+        const firstTitle = (await slideButton(page, 1).getAttribute("aria-label")).slice("打开第 1 页：".length);
+        const secondTitle = (await slideButton(page, 2).getAttribute("aria-label")).slice("打开第 2 页：".length);
+        const thumbnails = pageList(page).getByRole("button", { name: /^打开第 \d+ 页：/ });
+        await slideAction(page, 1, "复制");
+        await slideButton(page, 2, firstTitle).waitFor();
+        assert.equal(await thumbnails.count(), detail.slides.length + 1);
+        await saved.waitFor();
+        await slideAction(page, 2, "后移");
+        await slideButton(page, 2, secondTitle).waitFor();
+        await slideButton(page, 3, firstTitle).waitFor();
+        await slideAction(page, 3, "删除");
+        const confirmDelete = page.getByRole("dialog", { name: "删除选中页面？", exact: true });
+        await confirmDelete.getByRole("button", { name: "继续", exact: true }).click();
+        await saved.waitFor();
+        assert.equal(await thumbnails.count(), detail.slides.length);
+
+        const formalTitle = formalIndex === 0 ? firstTitle : formalContent.title;
+        await slideButton(page, formalIndex + 1, formalTitle).click();
+        await preview.getByRole("img", { name: formalTitle, exact: true }).waitFor({ timeout: 45000 });
+        if (mobile) await mobileTab("页面编辑").click();
+        await properties.click();
+        const formal = inspector.getByRole("region", { name: "正式正文", exact: true });
+        const summary = formal.getByText(/^查看正式正文（\d+ 段）$/, { selector: "summary" });
+        const disclosure = formal.locator("details");
+        await summary.waitFor();
+        assert.equal(await disclosure.getAttribute("open"), null);
+        await summary.click();
+        await disclosure.getByText(formalParagraph.text, { exact: true }).waitFor();
+        assert.equal(await disclosure.getByRole("textbox").count(), 0);
+        await formal.getByRole("button", { name: "查看数据与来源", exact: true }).click();
+        await inspector.getByText(`数据截至 ${formalContent.dataAsOf}`, { exact: true }).waitFor();
+        await noOverflow("formal sources fit the viewport");
+
+        if (mobile) await mobileTab("页面").click();
+        await slideButton(page, 1, firstTitle).click();
+        await preview.getByRole("img", { name: firstTitle, exact: true }).waitFor({ timeout: 45000 });
+        if (mobile) {
           await openAssistant(page, "新建");
           await page.getByLabel("需要制作什么页面？").fill("在窄屏保留提案草稿");
-          await page.getByRole("button", { name: "属性", exact: true }).click();
-          await page
-            .getByLabel("页面标题", { exact: true })
-            .fill("隔离移动编辑 " + width);
+          await properties.click();
+          await inspector.getByLabel("页面标题", { exact: true }).fill("隔离移动编辑 " + width);
           await projectAction(page, "保存");
-          await page
-            .getByRole("tab", { name: "页面预览", exact: true })
-            .click();
+          await saved.waitFor();
+          await mobileTab("页面预览").click();
         } else {
-          await page.getByRole("button", { name: "调整画布对象", exact: true }).click();
-          const objects = page.getByRole("region", { name: "画布对象编辑" });
-          const target = objects.getByRole("button", { name: /对象 \d+：用户编辑市场页面标题/ });
+          await properties.click();
+          const canvasTools = canvasControls(page);
+          await canvasTools.getByRole("button", { name: "调整画布对象", exact: true }).click();
+          const objects = page.getByRole("region", { name: "画布对象编辑", exact: true });
+          const target = objects.getByRole("button", { name: /^对象 \d+：用户编辑市场页面标题$/ });
           await target.waitFor({ timeout: 45000 });
           await target.focus();
-          const location = page.getByLabel("所选对象位置");
+          const location = inspector.getByLabel("所选对象位置", { exact: true });
+          await location.waitFor();
           const original = await location.textContent();
           await target.press("ArrowLeft");
           assert.notEqual(await location.textContent(), original, "native layer moves without saving");
-          await page.getByRole("group", { name: "画布控制" }).getByRole("button", { name: "返回预览", exact: true }).click();
+          await canvasTools.getByRole("button", { name: "返回预览", exact: true }).click();
+          await preview.getByRole("img").waitFor({ timeout: 45000 });
+          await canvasTools.getByRole("button", { name: "撤销已保存的调整", exact: true }).click();
+          await canvasTools.getByRole("button", { name: "重做已保存的调整", exact: true })
+            .and(page.locator(":enabled")).waitFor();
           const rightDivider = page.getByRole("separator", { name: "调整右栏宽度" });
           await rightDivider.press("ArrowLeft");
           assert.equal(await rightDivider.getAttribute("aria-valuenow"), "316");
 
-          const firstPage = page.getByRole("button", { name: /^打开第 1 页/ });
-          await firstPage.click({ button: "right" });
-          const actions = page.getByRole("group", { name: "第 1 页操作" });
-          await actions.getByRole("button", { name: "复制第 1 页" }).waitFor();
-          await page.keyboard.press("Escape");
-          await actions.waitFor({ state: "hidden" });
-
-          const preview = page.getByRole("region", { name: "页面预览", exact: true });
           const beforeFocus = (await preview.boundingBox()).width;
-          await page.getByRole("button", { name: "专注画布", exact: true }).click();
+          await canvasTools.getByRole("button", { name: "专注画布", exact: true }).click();
           assert.ok((await preview.boundingBox()).width > beforeFocus + 300);
-          await page.getByRole("button", { name: "退出专注画布", exact: true }).click();
-          await page
-            .getByRole("button", { name: "收起左栏", exact: true })
-            .click();
-          await page
-            .getByRole("button", { name: "收起编辑", exact: true })
-            .click();
-          assert.ok(
-            (
-              await page
-                .getByRole("region", { name: "页面预览", exact: true })
-                .boundingBox()
-            ).width > 1000,
-          );
-          await page
-            .getByRole("button", { name: "编辑页面", exact: true })
-            .click();
+          await canvasTools.getByRole("button", { name: "退出专注画布", exact: true }).click();
+          await canvasTools.getByRole("button", { name: "收起左栏", exact: true }).click();
+          await canvasTools.getByRole("button", { name: "收起编辑", exact: true }).click();
+          assert.ok((await preview.boundingBox()).width > 1000);
+          await canvasTools.getByRole("button", { name: "编辑页面", exact: true }).click();
         }
         await page.screenshot({
           path: `tmp/pitch-workspace-browser/workspace-${width}x${height}.png`,
           fullPage: false,
         });
-        await page.getByRole("button", { name: "导出", exact: true }).click();
-        await page
+        await projectAction(page, "共享");
+        const sharing = page.getByRole("dialog", { name: "共享演示", exact: true });
+        await sharing.getByRole("region", { name: "共享记录", exact: true }).waitFor();
+        const shared = await sharing.boundingBox();
+        assert.ok(shared.x >= 0 && shared.x + shared.width <= width + 1, "share dialog remains inside viewport");
+        await sharing.getByRole("button", { name: "关闭", exact: true }).click();
+        await sharing.waitFor({ state: "hidden" });
+
+        await projectBar(page).getByRole("button", { name: "导出", exact: true }).click();
+        const exportDialog = page.getByRole("dialog", { name: "导出 Pitch", exact: true });
+        await exportDialog
           .getByLabel("页面范围", { exact: true })
           .selectOption("current");
-        await page
+        await exportDialog
           .getByRole("button", { name: "生成文件", exact: true })
           .click();
-        await page
-          .getByRole("button", { name: "下载已生成文件", exact: true })
-          .waitFor({ timeout: 60000 });
-        const exported = await page.getByRole("dialog").boundingBox();
+        const downloadButton = exportDialog.getByRole("button", { name: "下载已生成文件", exact: true });
+        await downloadButton.waitFor({ timeout: 60000 });
+        const exported = await exportDialog.boundingBox();
         assert.ok(
           exported.x >= 0 && exported.x + exported.width <= width + 1,
           "export dialog remains inside viewport",
         );
-        await page.getByRole("button", { name: "关闭", exact: true }).click();
+        const [download] = await Promise.all([page.waitForEvent("download"), downloadButton.click()]);
+        const archive = await JSZip.loadAsync(await readFile(await download.path()), { checkCRC32: true });
+        assert.equal(archive.file(/^ppt\/slides\/slide\d+\.xml$/).length, 1);
+        await exportDialog.getByRole("button", { name: "关闭", exact: true }).click();
+        await projectBar(page).getByRole("button", { name: "返回我的 Pitch", exact: true }).click();
+        await page.getByRole("searchbox", { name: "搜索 Pitch", exact: true }).waitFor();
         await page.reload();
         await page
           .getByRole("button", { name: "我的 Pitch", exact: true })
           .click();
-        await page
-          .getByRole("button", { name: new RegExp(projectTitle) })
-          .first()
-          .click();
-        await page
-          .getByRole("region", { name: "页面预览", exact: true })
-          .getByRole("img")
-          .waitFor({ timeout: 45000 });
-        if (width < 700) {
-          await page
-            .getByRole("tab", { name: "页面编辑", exact: true })
-            .click();
+        await openListedProject(page, projectTitle);
+        await preview.getByRole("img").waitFor({ timeout: 45000 });
+        if (mobile) {
+          await mobileTab("页面编辑").click();
           assert.equal(
             await page.getByLabel("页面标题", { exact: true }).inputValue(),
             "隔离移动编辑 " + width,
           );
         }
         await projectAction(page, "示例与套装");
-        await page.getByRole('tab',{name:'提案套装',exact:true}).click();
-        await page.getByLabel('提案套装',{exact:true}).selectOption('market-review');
-        assert.equal(await page.getByRole('checkbox').count(),10);
-        assert.ok(await page.getByRole('button',{name:'创建演示 Pitch',exact:true}).isEnabled());
-        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'example library fits viewport');
+        const examples = page.getByRole("region", { name: "示例素材与提案套装", exact: true });
+        await examples.getByRole("tab", { name: "提案套装", exact: true }).click();
+        await examples.getByLabel("提案套装", { exact: true }).selectOption("market-review");
+        assert.equal(await examples.getByRole("checkbox").count(), 10);
+        assert.ok(await examples.getByRole("button", { name: "创建演示 Pitch", exact: true }).isEnabled());
+        await noOverflow("example library fits viewport");
         assert.deepEqual(errors, []);
         observations.push({
           width, height,
@@ -340,8 +424,8 @@ async function closeFlagshipBrowser(browser) {
 }
 
 async function downloadPitchFile(page, format) {
-  await page.getByRole("button", { name: "导出", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "导出 Pitch" });
+  await projectBar(page).getByRole("button", { name: "导出", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "导出 Pitch", exact: true });
   await dialog.getByLabel("文件格式").selectOption(format);
   await dialog.getByRole("button", { name: "生成文件", exact: true }).click();
   const downloadButton = dialog.getByRole("button", { name: "下载已生成文件" });
@@ -365,17 +449,19 @@ export async function verifyPitchImageReplacementBrowser({ app, who, readProject
     const context = await openWorkspaceContext(browser, app, who, 1440);
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
-    const button = name => page.getByRole("button", { name, exact: true });
     await page.goto(`${app}/intelligence/pitch?project=${projectId}`);
     await page.getByRole("region", { name: "页面预览", exact: true }).getByRole("img").waitFor({ timeout: 45_000 });
-    await button("调整画布对象").click();
-    const imagePosition = before.slides[0].scene.elements.findIndex(element => element.kind === "image" && element.mediaAssetId === first.id);
+    await canvasControls(page).getByRole("button", { name: "调整画布对象", exact: true }).click();
+    const { elements } = before.slides[0].scene;
+    const imagePosition = elements.findIndex(element => element.kind === "image" && element.mediaAssetId === first.id);
     assert.ok(imagePosition >= 0);
-    await button(`对象 ${imagePosition + 1}：隔离原图`).click();
-    await page.getByText("更换图片", { selector: "summary" }).click();
-    const search = page.getByLabel("搜索已发布图片");
+    await canvasObject(page, elements[imagePosition], imagePosition)
+      .and(page.getByRole("button", { name: /^对象 \d+：隔离原图$/ })).click();
+    const inspector = page.getByRole("complementary", { name: "页面检查器", exact: true });
+    await inspector.getByText("更换图片", { selector: "summary", exact: true }).click();
+    const search = inspector.getByLabel("搜索已发布图片", { exact: true });
     await search.fill(replacement.name);
-    const picker = page.getByRole("combobox", { name: "所选图片 · 隔离原图" });
+    const picker = inspector.getByRole("combobox", { name: "所选图片 · 隔离原图", exact: true });
     const value = `${replacement.id}:${replacement.version}`;
     await picker.locator(`option[value="${value}"]`).waitFor({ state: "attached" });
     assert.equal((await readProject(projectId)).project.version, before.project.version);
@@ -493,12 +579,12 @@ export async function verifyPitchBuildingInspectorBrowser({ app, who, period, re
     const { project } = await created.json();
     stage = "searching";
     await button("数据").click();
-    await page.getByText("查找楼宇数据", { exact: true }).click();
+    await page.getByText("查找楼宇数据", { selector: "summary", exact: true }).click();
     if (!competitorRevision) {
       await page.getByLabel("搜索楼宇").fill("霄云路33号");
       await button("霄云路33号").click();
     }
-    assert.equal(await page.getByRole("banner").filter({ has: button("更多项目操作") }).getByRole("status").textContent(), "已保存", "search selection does not dirty the project");
+    assert.equal(await projectBar(page).getByRole("status").textContent(), "已保存", "search selection does not dirty the project");
 
     stage = "reviewing";
     const [reviewed] = await Promise.all([waitForPitchCommand(page, workspace, "review_handoff"), button("核对季度数据").click()]);
@@ -708,9 +794,9 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         const editedTitle = `隔离验收 · ${scenario.button}`;
         await page.getByLabel("页面标题", { exact: true }).fill(editedTitle);
         if (appendix) {
-          await button(`打开第 ${appendixIndex + 1} 页：${appendix.content.title}`).click();
+          await slideButton(page, appendixIndex + 1, appendix.content.title).click();
           await page.getByLabel("页面标题", { exact: true }).fill(appendixTitle);
-          await page.getByRole("button", { name: /^打开第 1 页：/ }).click();
+          await slideButton(page, 1).click();
         }
         const [savedResponse] = await Promise.all([
           waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save"),
@@ -730,17 +816,24 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         await page.goto(app + "/intelligence/pitch?project=" + encodeURIComponent(projectId));
         await page.getByRole("region", { name: "页面预览", exact: true }).getByRole("img").waitFor({ timeout: 45_000 });
         assert.equal(await page.getByLabel("页面标题", { exact: true }).inputValue(), editedTitle);
-        await button("返回我的 Pitch").click();
-        await page.getByRole("button").filter({ hasText: reopened.project.title })
+        await projectBar(page).getByRole("button", { name: "返回我的 Pitch", exact: true }).click();
+        await page.getByRole("button").filter({ has: page.getByText(reopened.project.title, { exact: true }) })
           .filter({ hasText: `${reopened.slides.length} 页` }).click();
         await page.getByRole("region", { name: "页面预览", exact: true }).getByRole("img").waitFor({ timeout: 45_000 });
         assert.equal(await page.getByLabel("页面标题", { exact: true }).inputValue(), editedTitle);
 
         result.stage = "presenting";
-        await button("演示").click();
-        const presentation = page.getByRole("dialog", { name: "演示文稿" });
-        await presentation.getByRole("region", { name: "演示画布" }).getByRole("img").waitFor({ timeout: 45_000 });
-        await presentation.getByRole("button", { name: "退出演示" }).click();
+        await projectBar(page).getByRole("button", { name: "演示", exact: true }).click();
+        const presentation = page.getByRole("dialog", { name: "演示文稿", exact: true });
+        const stage = presentation.getByRole("region", { name: "演示画布", exact: true });
+        await stage.getByRole("img", { name: editedTitle, exact: true }).waitFor({ timeout: 45_000 });
+        await presentation.getByRole("button", { name: "下一页", exact: true }).click();
+        await presentation.getByText(`第 2 页 / 共 ${reopened.slides.length} 页`, { exact: true }).waitFor();
+        await stage.getByRole("img", { name: reopened.slides[1].content.title, exact: true }).waitFor({ timeout: 45_000 });
+        await presentation.getByRole("button", { name: "上一页", exact: true }).click();
+        await stage.getByRole("img", { name: editedTitle, exact: true }).waitFor();
+        await presentation.getByRole("button", { name: "退出演示", exact: true }).click();
+        await presentation.waitFor({ state: "hidden" });
 
         result.stage = "exporting";
         const pptxBytes = await downloadPitchFile(page, "pptx");
@@ -813,7 +906,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
           assert.ok(oldCandidate && newCandidate);
           const expected = [...selected.filter(id => id !== oldCandidate.id), newCandidate.id];
           await button("数据").click();
-          await page.getByText("项目设置", { exact: true }).click();
+          await page.getByText("项目设置", { selector: "summary", exact: true }).click();
           const projectBuildings = page.getByRole("group", { name: "关联项目", exact: true });
           const search = projectBuildings.getByLabel("搜索楼宇", { exact: true });
           await search.fill(oldCandidate.name);
@@ -868,7 +961,8 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
           result.replacedBuildingPhoto = true;
 
           result.stage = "redesigning a slide";
-          await page.getByLabel("需要制作什么页面？").fill("重新设计第 2 页");
+          await dialog.waitFor({ state: "hidden" });
+          await page.getByLabel("想怎样修改当前提案？").fill("重新设计第 2 页");
           await button("预览修改").click();
           await dialog.getByRole("img", { name: "第 2 页新布局预览" }).waitFor();
           const [savedLayout] = await Promise.all([
@@ -888,6 +982,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
           result.stage = "generating requested theme";
           const requestedTheme = "colliers-market-intelligence";
           assert.notEqual(redesigned.project.theme_id, requestedTheme);
+          await openAssistant(page, "新建");
           await page.getByLabel("需要制作什么页面？").fill("为五矿广场制作项目推介，采用研究风格");
           const [styleHttp] = await Promise.all([
             waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_plan"),
@@ -914,11 +1009,11 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
               const request = response.request().postDataJSON();
               return request.projectId === styledId && request.editorSlideId === styled.slides[0].id;
             }),
-            button("调整画布对象").click(),
+            canvasControls(page).getByRole("button", { name: "调整画布对象", exact: true }).click(),
           ]);
           assert.ok(editorPreview.ok(), `canvas preview HTTP ${editorPreview.status()} on the saved project`);
-          const canvas = page.getByRole("region", { name: "画布对象编辑" });
-          await canvas.getByRole("button", { name: new RegExp(`^对象 ${imageIndex + 1}：`) }).focus();
+          const image = styled.slides[0].scene.elements[imageIndex];
+          await canvasObject(page, image, imageIndex).focus();
           const [canvasReviewHttp] = await Promise.all([
             waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_revision"),
             button("更换楼宇照片").click(),
@@ -996,15 +1091,20 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
       await page.goto(app + "/intelligence/pitch");
       await page.getByLabel("你想制作什么？").fill("制作隔离办公选址提案，包含市场研究与一栋办公楼的正式季度数据。");
       await byButton("进入提案助手").click();
-      await page.getByRole("dialog").first().waitFor();
-      if (await byButton("打开项目设置").isVisible()) await byButton("打开项目设置").click();
-      await page.getByLabel("Pitch 名称").fill(name);
-      await page.getByText("更多项目设置（可选）", { exact: true }).click();
-      await page.getByLabel("搜索楼宇").fill(buildingName);
-      await byButton(buildingName).click();
-      await page.getByLabel("默认季度").fill(period);
-      await byButton("创建").click();
-      await page.getByText("推荐提纲", { selector: "summary" }).click();
+      const proposal = page.getByRole("dialog", { name: "核对提案", exact: true });
+      const settings = page.getByRole("dialog", { name: "新建 Pitch", exact: true });
+      await proposal.or(settings).waitFor();
+      if (await proposal.isVisible()) {
+        await proposal.getByRole("button", { name: "打开项目设置", exact: true }).click();
+      }
+      await settings.getByLabel("Pitch 名称", { exact: true }).fill(name);
+      await settings.getByText("更多项目设置（可选）", { selector: "summary", exact: true }).click();
+      await settings.getByLabel("搜索楼宇", { exact: true }).fill(buildingName);
+      await settings.getByRole("button", { name: buildingName, exact: true }).click();
+      await settings.getByLabel("默认季度", { exact: true }).fill(period);
+      await settings.getByRole("button", { name: "创建", exact: true }).click();
+      await openAssistant(page, "新建");
+      await page.getByText("推荐提纲", { selector: "summary", exact: true }).click();
       await byButton("获取提纲建议").click();
       const section = title => page.locator("li").filter({ has: page.locator(`input[aria-label="章节标题"][value="${title}"]`) }).filter({ has: page.locator(":scope > input") });
       await page.getByLabel("章节标题").first().waitFor();
@@ -1038,7 +1138,8 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
       await lookup.waitFor();
       assert.ok(await submit.isDisabled());
       await lookup.click();
-      await byButton("导出可编辑 PPTX").waitFor();
+      const exportOutline = projectBar(page).getByRole("button", { name: "导出可编辑 PPTX", exact: true });
+      await exportOutline.waitFor();
       assert.equal(starts.length, 3);
       assert.notEqual(starts[0].taskId, starts[1].taskId);
       assert.deepEqual(starts[2], starts[1]);
@@ -1053,10 +1154,12 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
       assert.deepEqual(new Set(generated.tasks.map(task => task.id)), new Set(starts.map(start => start.taskId)));
       assert.deepEqual([...new Set(generated.slides.map(slide => slide.content.title))], [dataTitle, researchTitle]);
       const editable = generated.slides.findIndex(slide => slide.content.title === researchTitle);
-      await page.getByRole("button", { name: `打开第 ${editable + 1} 页：${researchTitle}`, exact: true }).click();
+      await slideButton(page, editable + 1, researchTitle).click();
+      await page.getByRole("group", { name: "检查器", exact: true })
+        .getByRole("button", { name: "属性", exact: true }).click();
       await page.getByLabel("页面标题", { exact: true }).fill(editedTitle);
       await projectAction(page, "保存");
-      await page.getByRole("status").filter({ hasText: /^已保存$/ }).first().waitFor();
+      await projectBar(page).getByRole("status").filter({ hasText: /^已保存$/ }).waitFor();
 
       await byButton("自定义").click();
       const custom = page.getByRole("dialog", { name: "添加自定义图文" });
@@ -1066,8 +1169,8 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
       await custom.getByRole("button", { name: "添加页面", exact: true }).click();
       await custom.waitFor({ state: "hidden" });
 
-      await byButton("导出可编辑 PPTX").click();
-      const dialog = page.getByRole("dialog");
+      await exportOutline.click();
+      const dialog = page.getByRole("dialog", { name: "导出 Pitch", exact: true });
       assert.equal(await dialog.getByLabel("文件格式").inputValue(), "pptx");
       assert.equal(await dialog.getByLabel("页面范围").inputValue(), "all");
       await dialog.getByRole("button", { name: "生成文件", exact: true }).click();

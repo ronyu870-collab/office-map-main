@@ -557,8 +557,7 @@ export async function verifyPitchWorkspace({
         ).verifyPitchWorkspaceBrowser({
           app,
           who: admin,
-          projectId: detail.project.id,
-          projectTitle: detail.project.title,
+          detail,
         });
         detail = (
           await workspace(admin, {
