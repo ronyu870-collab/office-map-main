@@ -2,7 +2,8 @@ import {describe,it,expect} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {businessProfileSchema,assistedInputSchema,recipeSchema,dynamicParametersSchema} from '../business/protocol';
 import {assertBusinessScope,buildBusinessPages,caseDisplay,validateBusinessProfile,type BusinessAsset} from '../business/content';
-import {quarterPlans} from '../business/adapter';
+import {quarterPlans,resultContent} from '../business/adapter';
+import {resultViewSchema} from '@/src/lib/intelligence/query/presentation';
 import {BUSINESS_RECIPES,DYNAMIC_CAPABILITIES} from '../business/recipes';
 import {PROTOCOL,type SlideContent} from '../contracts/content';
 const scope={organizationId:'test',region:'region',city:'city',businessLine:'office'},id=randomUUID();
@@ -19,5 +20,10 @@ describe('Business assets preserve confirmed meaning and source scope',()=>{
   const pages=buildBusinessPages(recipe('team-multiple'),assets,'zh','brief','standard');expect(pages).toHaveLength(3);expect(pages.flatMap(p=>p.content.blocks.flatMap(b=>b.kind==='team'?b.members:[]))).toHaveLength(7);expect(pages.map(p=>p.content.sources.length)).toEqual([3,3,1]);expect(pages[2].content.sources[0].id).toBe(assets[6].content.sources[0].id);
  });
  it('does not accept invented language, future protocol, external code or unbound AI insight input',()=>{expect(assistedInputSchema.safeParse({protocol:'pitch-assisted/1',facts:[randomUUID()],draft:content,status:'requires-independent-authorization'}).success).toBe(false);expect(recipeSchema.safeParse({...recipe('custom-content'),execute:'SQL'}).success).toBe(false);});
- it('routes dynamic parameters to canonical metric plans and labels unlicensed capabilities unavailable',()=>{const p=dynamic();expect(quarterPlans(p)[0]).toMatchObject({operation:'trend',metric:'rent',mode:'per_period'});expect(quarterPlans({...p,templateId:'vacancy-trend'})[0]).toMatchObject({metric:'vacancy'});expect(()=>quarterPlans({...p,templateId:'project-comparison'})).toThrow();expect(DYNAMIC_CAPABILITIES.filter(d=>d.status==='unavailable').map(d=>d.id)).toEqual(['lease-area-distribution','competition-map','stacking-plan']);});
+ it('routes metric plans and keeps capabilities without a source unavailable',()=>{const p=dynamic();expect(quarterPlans(p)[0]).toMatchObject({operation:'trend',metric:'rent',mode:'per_period'});expect(quarterPlans({...p,templateId:'vacancy-trend'})[0]).toMatchObject({metric:'vacancy'});expect(()=>quarterPlans({...p,templateId:'project-comparison'})).toThrow();expect(DYNAMIC_CAPABILITIES.filter(d=>d.status==='unavailable').map(d=>d.id)).toEqual(['lease-area-distribution']);});
+ it('rejects empty rent-comparison samples with PITCH_DATA_UNAVAILABLE instead of failing chart schema validation',()=>{
+  const p=dynamicParametersSchema.parse({...dynamic(),templateId:'rent-comparison',buildingIds:[randomUUID(),randomUUID()],chart:'bar'});
+  const empty=resultViewSchema.parse({resultId:randomUUID(),snapshotId:'snap-1',createdAt:'2026-09-30T00:00:00Z',dataVersion:'v1',scopeFingerprint:'f'.repeat(64),registryVersion:'1',operation:'list',parameters:{},analysis:null,limitations:[],sources:[{id:'src-1',table:'building_metrics',recordId:'rec-1',field:'net_effective_rent',entityId:'ent-1',recordVersion:'1',rawValue:null,unit:'CNY/m2/month',period:{year:2026,quarter:3},recordedAt:null,businessAsOf:'2026-09-30',verification:'database_only',original:null}],table:{id:'tbl-1',columns:[{key:'name',label:'楼宇',unit:null}],rows:[]}});
+  expect(()=>resultContent(empty,p,'zh','2026-09-30',0)).toThrow('PITCH_DATA_UNAVAILABLE');
+ });
 });

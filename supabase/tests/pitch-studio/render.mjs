@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import JSZip from 'jszip';
 import { Resvg } from '@resvg/resvg-js';
+import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
 const require = createRequire(import.meta.url);
 const { layoutFixture } = require('../../../src/lib/pitch/fixtures/layouts.ts');
 const { layoutSlides } = require('../../../src/lib/pitch/layout/engine.ts');
@@ -11,6 +13,7 @@ const LAYOUTS=legacyLayoutIds.map(id=>({id}));
 const { STUDIO_THEME, VERIFICATION_THEME } = require('../../../src/lib/pitch/design/theme.ts');
 const { renderPitchPptx } = require('../../../src/lib/pitch/render/pptx.ts');
 const { renderSceneSvg, renderScenePng } = require('../../../src/lib/pitch/render/svg.ts');
+const { renderScenePdf } = require('../../../src/lib/pitch/render/pdf.ts');
 const { renderSceneXlsx } = require('../../../src/lib/pitch/render/xlsx.ts');
 const { checkScene } = require('../../../src/lib/pitch/layout/quality.ts');
 const { artifactName } = require('../../../src/lib/pitch/render/format.ts');
@@ -33,6 +36,9 @@ await check('single and multi-page Office ZIP contains native editable text, tab
   const names = Object.keys(zip.files).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)); assert.equal(names.length, 12);
   const xml = (await Promise.all(names.map(n => zip.file(n).async('string')))).join('');
   assert.match(xml, /<a:t>/); assert.match(xml, /<a:tbl>/); assert.match(xml, /graphicData[^>]*chart/); assert.match(xml, /ellipse|chevron/);
+  assert.match(xml, /<a:ea typeface="DengXian"/);
+  assert.match(xml, /<a:tbl>[\s\S]*?<a:ea typeface="DengXian"/);
+  assert.doesNotMatch(xml, /typeface="Noto Sans SC"/);
   assert.ok(xml.includes('测试数据')); assert.ok(!xml.includes('UNAUTHORIZED_RAW_SENTINEL'));
   assert.equal(Object.keys(zip.files).filter(n => /vbaProject|customXml|externalLink/i.test(n)).length, 0);
   const single = await JSZip.loadAsync(await renderPitchPptx('Single', [pages[0]], media)); assert.ok(single.file('ppt/slides/slide1.xml')); assert.equal(single.file('ppt/slides/slide2.xml'), null);
@@ -44,6 +50,8 @@ for (const chartType of ['column', 'bar', 'line', 'pie', 'combo']) await check(`
   const scene = (await layoutSlides(content, STUDIO_THEME, 'chart-insight'))[0];
   const zip = await JSZip.loadAsync(await renderPitchPptx('Visible data', [{ scene, theme: STUDIO_THEME }], []));
   const chartXml = await zip.file(Object.keys(zip.files).find(n => /^ppt\/charts\/chart[^/]+[.]xml$/.test(n))).async('string');
+  assert.match(chartXml, /typeface="DengXian"/);
+  assert.doesNotMatch(chartXml, /typeface="Noto Sans SC"/);
   assert.match(chartXml, chartType === 'pie' ? /<c:pieChart>/ : chartType === 'line' ? /<c:lineChart>/ : /<c:barChart>/);
   if (chartType === 'combo') assert.match(chartXml, /<c:lineChart>/);
   assert.match(chartXml, /dispBlanksAs val="gap"/);
@@ -67,6 +75,24 @@ await check('PNG/SVG use the actual shared scene and bundled CJK outlines; no re
   assert.match(svg, /<path d=/); assert.doesNotMatch(svg, /<foreignObject|<script|https?:\/\/(?!www.w3.org)/);
   const png = await renderScenePng(scene, STUDIO_THEME, []); assert.deepEqual([...png.slice(0, 8)], [137,80,78,71,13,10,26,10]);
   assert.equal(new DataView(png.buffer, png.byteOffset).getUint32(16), 2560);
+});
+await check('direct PDF raster keeps the fixed-size rendering, JPEG quality and alpha compositing', async () => {
+  const scene = (await layoutSlides(sample('image-text'), STUDIO_THEME, 'image-text'))[0];
+  const translucent = await sharp({ create: { width: 1200, height: 800, channels: 4,
+    background: { r: 22, g: 72, b: 114, alpha: .55 } } }).png().toBuffer();
+  // A view over a larger buffer must serialize exactly the chosen image bytes.
+  const padded = Buffer.concat([Buffer.from('test prefix'), translucent, Buffer.from('test suffix')]);
+  const view = padded.subarray(11, 11 + translucent.length);
+  assert.deepEqual(view, translucent);
+  const photos = [{ ...media[0], bytes: view }];
+  const png = await renderScenePng(scene, STUDIO_THEME, photos);
+  const expected = await sharp(png).flatten({ background: '#ffffff' })
+    .jpeg({ quality: 92, chromaSubsampling: '4:4:4' }).toBuffer();
+  const bytes = await renderScenePdf([{ scene, theme: STUDIO_THEME }], async () => photos, new AbortController().signal);
+  const pdf = await PDFDocument.load(bytes);
+  assert.equal(pdf.getPageCount(), 1);
+  assert.deepEqual(pdf.getPage(0).getSize(), { width: scene.width * 72, height: scene.height * 72 });
+  assert.ok(Buffer.from(bytes).includes(expected));
 });
 await check('Excel exports only selected scene data as safe typed cells; source, zero, negative and unknown retained', async () => {
   const content = sample('data-table'); content.blocks[0].rows = [['=HYPERLINK("https://invalid")', -1, null], ['零 / Zero', 0, 0]];

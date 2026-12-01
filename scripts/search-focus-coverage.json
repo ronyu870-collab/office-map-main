@@ -516,14 +516,16 @@
     "roots": [
       "src/components/pitch/PitchWorkspace.tsx",
       "src/components/pitch/workspace/Projects.tsx",
-      "src/components/pitch/workspace/Manager.tsx"
+      "src/components/pitch/workspace/Manager.tsx",
+      "src/components/pitch/workspace/BuildingLeaseReview.tsx"
     ],
     "file": "src/components/pitch/PitchWorkspace.focus.test.tsx",
     "cases": [
       "keeps project name focused through continuous typing and cursor edits",
       "keeps page text focused through autosave and restores real server edits after remount",
       "keeps project search stable through delayed empty results, middle edits and IME",
-      "keeps category fields focused while editing and switching static filters"
+      "keeps category fields focused while editing and switching static filters",
+      "reviews lease evidence for the selected building with the chosen dates, source and permitted aggregation"
     ]
   },
   {
@@ -574,6 +576,36 @@
     ]
   },
   {
+    "id": "pitch-workspace-data-refresh",
+    "roots": [
+      "src/components/pitch/workspace/DataRefresh.tsx"
+    ],
+    "file": "src/components/pitch/workspace/DataRefresh.test.tsx",
+    "cases": [
+      "keeps the quarter field focused while typing, then applies only the reviewed quarter and fingerprint"
+    ]
+  },
+  {
+    "id": "pitch-workspace-handoff-review",
+    "roots": [
+      "src/components/pitch/workspace/HandoffReview.tsx"
+    ],
+    "file": "src/components/pitch/workspace/PitchWorkflow.test.tsx",
+    "cases": [
+      "keeps the handoff quarter focused while projects load and confirms the reviewed selection once"
+    ]
+  },
+  {
+    "id": "pitch-workspace-image-replacement",
+    "roots": [
+      "src/components/pitch/workspace/ImageReplacement.tsx"
+    ],
+    "file": "src/components/pitch/workspace/ImageReplacement.focus.test.tsx",
+    "cases": [
+      "keeps the published image search focused and ignores stale replies before selecting a version"
+    ]
+  },
+  {
     "id": "pitch-ai-assist",
     "roots": [
       "src/components/pitch/workspace/AiAssist.tsx"
@@ -621,6 +653,16 @@
     "file": "src/components/admin/ai-management/ControlConfiguration.test.tsx",
     "cases": [
       "filters models by provider and name while retaining selected, ineligible, caret and Chinese composition states"
+    ]
+  },
+  {
+    "id": "login-credential-focus",
+    "roots": [
+      "src/app/login/page.tsx"
+    ],
+    "file": "src/app/login/__tests__/login.focus.test.tsx",
+    "cases": [
+      "preserves login input focus while editing credentials and redirects authenticated shared links"
     ]
   }
 ]

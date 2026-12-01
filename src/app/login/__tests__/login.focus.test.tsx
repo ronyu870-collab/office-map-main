@@ -1,0 +1,68 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ImgHTMLAttributes } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const replace = vi.fn();
+let sessionState: { session: { user: { app_metadata?: { must_change_password?: boolean } } } | null } = { session: null };
+
+vi.mock("next/image", () => ({
+  default: (props: ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean; unoptimized?: boolean; fill?: boolean }) => {
+    const { priority: _p, unoptimized: _u, fill: _f, ...rest } = props;
+    return <img {...rest} alt={rest.alt ?? ""} />;
+  },
+}));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
+vi.mock("@/src/i18n/useLanguage", () => ({ useLanguage: () => ({ t: (text: string) => text }) }));
+vi.mock("@/src/components/SessionProvider", () => ({ useAppSession: () => sessionState }));
+vi.mock("@/src/services/Auth", () => ({ signInWithPassword: vi.fn() }));
+vi.mock("@/src/utils/audit", () => ({ logActionImmediate: vi.fn() }));
+vi.mock("@/src/utils/performanceLogger", () => ({ perfStart: vi.fn(), perfEnd: vi.fn(), perfMark: vi.fn() }));
+vi.mock("@/src/services/trustedDevice", () => ({ setTrustedDevice: vi.fn() }));
+vi.mock("@/src/services/passwordChangeNotice", () => ({
+  hasPasswordChangeNotice: () => false,
+  setPasswordChangeNotice: vi.fn(),
+  subscribeToPasswordChangeNotice: () => () => {},
+}));
+
+import LoginPage from "../page";
+
+afterEach(() => {
+  cleanup();
+  replace.mockReset();
+  sessionState = { session: null };
+  window.history.replaceState({}, "", "/");
+});
+
+describe("LoginPage focus and share redirect", () => {
+  it("preserves login input focus while editing credentials and redirects authenticated shared links", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<LoginPage />);
+
+    const email = screen.getByLabelText("企业邮箱") as HTMLInputElement;
+    await user.click(email);
+    await user.type(email, "broker@colliers.com");
+    expect(email).toHaveFocus();
+    expect(email).toHaveValue("broker@colliers.com");
+
+    const phone = screen.getByLabelText("手机号") as HTMLInputElement;
+    await user.type(phone, "1380013800");
+    expect(phone).toHaveFocus();
+    phone.setSelectionRange(3, 3);
+    await user.keyboard("9");
+    expect(phone).toHaveFocus();
+    expect(phone.selectionStart).toBe(4);
+    expect(phone).toHaveValue("13890013800");
+
+    const password = screen.getByLabelText("密码") as HTMLInputElement;
+    await user.type(password, "Secret123");
+    expect(password).toHaveFocus();
+
+    const shareId = "11111111-1111-4111-8111-111111111111";
+    window.history.replaceState({}, "", `/?pitchShare=${shareId}`);
+    sessionState = { session: { user: { app_metadata: {} } } };
+    rerender(<LoginPage />);
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(`/intelligence/pitch/shared/${shareId}`));
+  });
+});
