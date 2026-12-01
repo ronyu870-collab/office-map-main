@@ -69,7 +69,8 @@ export async function verifyAi5Exports({ db, service, keys, output, check, perso
     let first;
     const cases = [
       ['把 CBD 所有楼导出 Excel。', {}],
-      ['把 CBD 净有效租金最高的 10 栋楼导出 Excel。', { sort: { field: 'netEffectiveRent', direction: 'desc' }, topN: 10 }],
+      // Keep this on the native tool path so the supplier's topN argument is exercised.
+      ['核对 2026Q3 CBD 楼宇资料并将净有效租金最高的 10 栋楼导出 Excel。', { sort: { field: 'netEffectiveRent', direction: 'desc' }, topN: 10 }],
       ['按照建筑高度排序，导出前 20 栋楼。', { sort: { field: 'height', direction: 'desc' }, topN: 20 }],
       ['把刚才的结果导出 CSV。', { format: 'csv_zip' }],
       ['只保留楼宇名称、子市场、租金和面积。', { fields: ['name', 'submarket', 'netEffectiveRent', 'totalArea'], singleSheet: true }],
@@ -86,6 +87,7 @@ export async function verifyAi5Exports({ db, service, keys, output, check, perso
       assert.equal(source.body.status, 'ready');
       const result = source.body.result;
       assert.equal(result.parameters.agentExport.exportedRows, result.table.rows.length);
+      if (options.topN) assert.equal(result.parameters.agentExport.selection.topN, options.topN);
       assert.ok(result.table.rows.length > 0);
       const downloaded = await artifact(actor, { requestId: source.body.requestId, resultId: result.resultId,
         action: 'export', format: options.format ?? 'xlsx' });
@@ -111,6 +113,34 @@ export async function verifyAi5Exports({ db, service, keys, output, check, perso
       assert.ok(decrypt(accounting).content.toolTrace.some(item => item.name === 'export_table' && item.status === 'ready'));
       assert.deepEqual((await recover(actor, source.body.requestId)).body.result, result);
       if (!first) first = source;
+    });
+    await check('AI5 导出选中名称时 XLSX 与 CSV ZIP 的来源只包含该单元格', async () => {
+      const actor = await person('admin', 'ai5-export-projected');
+      await grantQuery({ setup: db }, actor.id, { capabilities: exportCaps, fields: ['height', 'netEffectiveRent', 'totalArea'],
+        allBuildings: false, buildingIds });
+      for (const format of ['xlsx', 'csv_zip']) {
+        const source = await submit(actor, '核对 CBD 的正式来源并将 B 座名称整理成 ' + (format === 'xlsx' ? 'Excel' : 'CSV') + ' 附件',
+          { format, fields: ['name'], filters: [{ field: 'name', operator: 'eq', value: 'B座' }] });
+        assert.equal(source.status, 200, JSON.stringify(source.body));
+        const result = source.body.result;
+        assert.deepEqual(result.table.rows.map(row => row.cells.name.value), ['B座']);
+        assert.ok(result.sources.some(ref => ref.entityId === buildingIds[0]), 'audit snapshot must still include full source lineage');
+        const download = await artifact(actor, { requestId: source.body.requestId, resultId: result.resultId, action: 'export', format });
+        assert.equal(download.status, 200, JSON.stringify(download.body));
+        if (format === 'csv_zip') {
+          const zip = await JSZip.loadAsync(download.bytes);
+          const manifest = JSON.parse(await zip.file('manifest.json').async('string'));
+          assert.deepEqual(manifest.sources.map(ref => [ref.entityId, ref.field]), [[buildingIds[1], 'name']]);
+          assert.deepEqual(manifest.parameters.fields, ['name']);
+          assert.doesNotMatch(JSON.stringify(manifest), /net_effective_rent|A座/);
+        } else {
+          const book = XLSX.read(download.bytes, { type: 'array' });
+          const sheets = book.SheetNames.map(name => XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1 }));
+          assert.doesNotMatch(JSON.stringify(sheets), /net_effective_rent|A座/);
+          assert.deepEqual(XLSX.utils.sheet_to_json(book.Sheets['来源'], { header: 1 }).slice(1).map(row => [row[4], row[3]]),
+            [[buildingIds[1], 'name']]);
+        }
+      }
     });
     await check('AI5 已生成文件仍受跨用户隔离、独立导出资格和撤权约束', async () => {
       const body = { requestId: first.body.requestId, resultId: first.body.result.resultId, action: 'export', format: 'xlsx' };

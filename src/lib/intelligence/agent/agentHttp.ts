@@ -1039,6 +1039,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         status: 'partial', notice: '该季度范围没有可核验的有效案例数值。' };
       if (selectedAnswer.notice && !taskRoute.conceptExample && !hasGroundedNarrative) execution.answer = selectedAnswer.notice;
     }
+    if (execution.result && !execution.answer.trim()) {
+      execution.answer = isKnowledgeResult(execution.result) ? '可以按来源和原件位置核对本次取得的资料。'
+        : resultSummary(resultViewSchema.parse(execution.result)).join(' ') || '可以查看本次结果及其数据依据。';
+    }
     await audit.append(requestId, 'accounting', { provider: 'server_policy', executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), status: execution.executionStatus, formalResult: !!execution.result, filesRequested: fulfillment.requested.length, filesCompleted: fulfillment.requested.filter(f => fulfillment.available.includes(f)).length, reusedTools: toolTrace.filter(t => t.reused).length,
       model: execution.model, modelCalls: execution.calls, toolCalls: execution.toolCalls,
       toolTrace, phases: execution.phases, workset: workset.manifest(worksetOwner),

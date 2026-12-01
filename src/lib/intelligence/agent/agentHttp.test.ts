@@ -107,7 +107,8 @@ beforeEach(() => {
 });
 
 describe('AI 4.0 authenticated route with model and auditable delivery', () => {
-  it.each(['lease', 'dossier'] as const)('gives a nonempty, audited interpretation of a reauthorized %s result', async domain => {
+  it.each([['lease', true], ['dossier', true], ['lease', false], ['dossier', false]] as const)
+    ('audits a nonempty reply for a reauthorized %s result (interpretation=%s)', async (domain, interpret) => {
     const buildingId = randomUUID(), name = '合成商务楼';
     const business = businessSnapshotSchema.parse({ allowed: true, version: 'business-research/1', permission_revision: authority.permissionRevision,
       export: false, records: [{ id: buildingId, buildingId, name, data: [{ table: 'buildings',
@@ -119,11 +120,12 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
       : buildBusinessResult(business, { tool: 'query_building_dossier', buildingIds: [buildingId], fields: ['address'] });
     const recheck = vi.fn();
     state.history.mockResolvedValue(Object.assign([], { contextResult: result, contextRecheck: recheck }));
-    const response = await handleAgentSubmission(fakeRequest('这个结果意味着什么？').request,
+    const response = await handleAgentSubmission(fakeRequest(interpret ? '这个结果意味着什么？' : '下一页').request,
       deps(true, lease, { permitted: ['address'], snapshot: business }));
     const body = await response.json();
     expect(response.status).toBe(200);
-    expect(body.message).toContain(domain === 'lease' ? '成交面积与有效面积样本数' : '请核对字段日期和原始资料');
+    expect(body.message).toContain(domain === 'lease' ? '成交面积与有效面积样本数'
+      : interpret ? '请核对字段日期和原始资料' : '本次获权业务资料');
     expect(body.result.resultId).toBe(result.resultId);
     expect(recheck).toHaveBeenCalled();
     expect(state.provider).not.toHaveBeenCalled();
