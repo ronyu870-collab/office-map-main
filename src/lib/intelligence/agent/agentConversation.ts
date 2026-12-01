@@ -22,7 +22,7 @@ const eventSchema = z.object({ request_id: z.uuid(), event_id: z.uuid(), sequenc
 const historySchema = z.array(z.strictObject({
   user: z.string().min(1).max(1800), assistant: z.string().min(1).max(3000),
 })).max(8);
-export type AgentHistory = z.infer<typeof historySchema> & { memory?: AgentMemory; contextPlan?: QueryPlan; contextSemantic?: SemanticContext; contextExport?: z.infer<typeof exportContextSchema>; contextChart?: z.infer<typeof chartContextSchema>; contextResult?: QueryResult; contextResults?: QueryResult[]; contextComparisonIds?: string[]; contextRecheck?: () => Promise<void> };
+export type AgentHistory = z.infer<typeof historySchema> & { memory?: AgentMemory; contextPlan?: QueryPlan; contextSuggestions?: { question: string; plan: QueryPlan }[]; contextSemantic?: SemanticContext; contextExport?: z.infer<typeof exportContextSchema>; contextChart?: z.infer<typeof chartContextSchema>; contextResult?: QueryResult; contextResults?: QueryResult[]; contextComparisonIds?: string[]; contextRecheck?: () => Promise<void> };
 
 /** Load only server-side encrypted previous answers from the existing owner/session-bound
  * RPC; never accept arbitrary client-provided history text as context. */
@@ -84,8 +84,13 @@ export async function readAgentHistory(
   if (prior.semanticContext) {
     const context = parseSemanticContext(prior.semanticContext);
     if (context.lastPlan) authorizeConversationPlan(context.lastPlan, authority);
-    if (context.pending) history.contextSemantic = context;
+    history.contextSemantic = context;
   }
+  if (prior.suggestions) history.contextSuggestions = z.array(z.object({ question: z.string().min(1).max(1000), plan: z.unknown() })).max(6)
+    .parse(prior.suggestions).flatMap(item => {
+      const plan = parseQueryPlan(item.plan);
+      try { authorizeConversationPlan(plan, authority); return [{ question: item.question, plan }]; } catch { return []; }
+    });
   if (prior.exportContext) {
     const context = exportContextSchema.parse(prior.exportContext);
     context.plans.forEach(raw => authorizeConversationPlan(parseQueryPlan(raw), authority));
@@ -150,8 +155,9 @@ export function trimAgentHistory(history: AgentHistory, question: string, answer
 export async function restoreOwnAgentAnswer(
   client: SupabaseClient, identity: VerifiedQueryIdentity, keys: AuditKeys,
   authority: DataAuthority, conversationId: string, requestId: string, signal: AbortSignal,
+  archive?: Awaited<ReturnType<typeof readOwnResult>>,
 ) {
-  const read = await readOwnResult(client, identity, requestId, 'archive', signal);
+  const read = archive ?? await readOwnResult(client, identity, requestId, 'archive', signal);
   if (read.state !== 'succeeded' || read.permission_revision !== authority.permissionRevision)
     throw new Error('QUERY_DENIED');
   const decrypt = (event: (typeof read.events)[number]) => {
@@ -199,8 +205,11 @@ export async function restoreOwnAgentAnswer(
     message = lastAnswer.assistant;
     recheck = restored.recheck;
   }
+  const pending = !result && answer.semanticContext ? parseSemanticContext(answer.semanticContext) : undefined;
+  if (pending?.lastPlan) authorizeConversationPlan(pending.lastPlan, authority);
+  const options = pending?.pending?.clarification.options;
   await recheck();
-  return { message, ...(result ? { result } : {}), ...(answerSelection ? { answerSelection } : {}), recheck, headHash: read.head_hash,
+  return { message, ...(result ? { result } : {}), ...(answerSelection ? { answerSelection } : {}), ...(options?.length ? { options } : {}), recheck, headHash: read.head_hash,
     headSequence: read.head_sequence,
     parentRequestId: z.uuid().optional().parse(receipt?.metadata?.conversation?.parentRequestId) };
 }

@@ -11,6 +11,10 @@ import { sanitizeAuditContent } from '../query/auditStore';
 import { encryptAuditContent } from '../query/auditCrypto';
 import { formalTrend } from '../research/testFixtures';
 import { attachResearchAnalysis } from '../query/researchAnalysis';
+import { buildBusinessResult } from '../business/research';
+import { buildLeaseResult } from '../lease/research';
+import { businessSnapshotSchema } from '../business/protocol';
+import { leaseSnapshotSchema } from '../lease/protocol';
 
 const state = vi.hoisted(() => ({
   receive: vi.fn(), append: vi.fn(), provider: vi.fn(), tool: vi.fn(), structured: vi.fn(), knowledge: vi.fn(), knowledgeCheck: vi.fn(),
@@ -45,6 +49,8 @@ vi.mock('./agentConversation', async original => ({
 }));
 
 import { handleAgentSubmission } from './agentHttp';
+import { handleAgentStream } from './agentStreamHttp';
+import { readAgentEventStream } from '@/src/services/agentStreamReader';
 import { tableRowIndexes, restoredResultTableView } from '../query/tableView';
 import { buildResultArtifact } from '../query/artifacts';
 import { resultViewSchema } from '../query/presentation';
@@ -101,6 +107,48 @@ beforeEach(() => {
 });
 
 describe('AI 4.0 authenticated route with model and auditable delivery', () => {
+  it.each(['lease', 'dossier'] as const)('gives a nonempty, audited interpretation of a reauthorized %s result', async domain => {
+    const buildingId = randomUUID(), name = '合成商务楼';
+    const business = businessSnapshotSchema.parse({ allowed: true, version: 'business-research/1', permission_revision: authority.permissionRevision,
+      export: false, records: [{ id: buildingId, buildingId, name, data: [{ table: 'buildings',
+        id: buildingId, version: 'a'.repeat(64), recordedAt: null, asOf: null, period: null, values: { name } }] }] });
+    const lease = leaseSnapshotSchema.parse({ allowed: true, version: 'lease-research/1', permission_revision: authority.permissionRevision,
+      sources: ['live'], details: true, financials: false, export: false, minGroupSize: 3, links: [], rows: [] });
+    const result = domain === 'lease' ? buildLeaseResult(lease, { source: 'live', from: '2026-01-01', to: '2026-06-30',
+      mode: 'aggregate', groupBy: 'total', sort: 'area' })
+      : buildBusinessResult(business, { tool: 'query_building_dossier', buildingIds: [buildingId], fields: ['address'] });
+    const recheck = vi.fn();
+    state.history.mockResolvedValue(Object.assign([], { contextResult: result, contextRecheck: recheck }));
+    const response = await handleAgentSubmission(fakeRequest('这个结果意味着什么？').request,
+      deps(true, lease, { permitted: ['address'], snapshot: business }));
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(body.message).toContain(domain === 'lease' ? '成交面积与有效面积样本数' : '请核对字段日期和原始资料');
+    expect(body.result.resultId).toBe(result.resultId);
+    expect(recheck).toHaveBeenCalled();
+    expect(state.provider).not.toHaveBeenCalled();
+    const answer = state.append.mock.calls.find(([, kind, value]) => kind === 'tool_finished' && value.protocol === 'agent-answer/1')?.[2];
+    expect(answer.history.at(-1).assistant).toBe(body.message);
+  });
+
+  it('offers an export action labelled with the query result scope', async () => {
+    const plan = parseQueryPlan({ operation: 'list', fields: [], period: null, scope: { inventory: 'all_authorized' } });
+    const raw = buildListResult({ ...fixture(), period: null }, []);
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
+    state.authority.mockResolvedValue({ ...authority, allBuildings: true, allSubmarkets: true, grants: ['query:catalog', 'export:internal'] });
+    state.structured.mockResolvedValue({ result, content: JSON.stringify({ status: 'ready', resultId: result.resultId }) });
+    const response = await handleAgentSubmission(fakeRequest('全部获权楼宇有哪些楼').request, deps());
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(body.result.parameters.suggestions).toContainEqual({ id: 'export_result', label: '导出本次查询结果', question: '把本次查询结果导出Excel' });
+    state.history.mockResolvedValue(Object.assign([], { contextPlan: plan, contextResult: result }));
+    const exportResponse = await handleAgentSubmission(fakeRequest('把本次查询结果导出Excel').request, deps());
+    const exported = await exportResponse.json();
+    expect(exportResponse.status).toBe(200);
+    expect(exported.result.table.rows).toEqual(result.table.rows);
+    expect(state.provider).not.toHaveBeenCalled();
+  });
+
   it('writes a named-station result without a market through the real JSON audit sanitizer', async () => {
     const id = randomUUID(), name = '合成楼宇';
     state.metro.mockResolvedValue({ radiusMeters: 800, stationName: '国贸', datasetVersion: 'a'.repeat(64),
@@ -657,7 +705,8 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(body.answerSelection.results).toHaveLength(1);
     expect(body.answerSelection.results[0].result.table).toEqual(a.table);
     expect(body.agent.workset).toHaveLength(2);
-    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('result_summary');
+    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('grounded');
+    expect(body.message).toMatch(/2026Q3.*170/);
     const archived = state.append.mock.calls.find(entry => entry[1] === 'response_generated')?.[2].result;
     expect(archived.primaryResultId).toBe(a.resultId);
     expect(archived.results[0].result.table).toEqual(a.table);
@@ -773,7 +822,8 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     const body = await response.json();
     expect(response.status).toBe(200);
     expect(body.agent.executionStatus).toBe('partial');
-    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('result_summary');
+    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('grounded');
+    expect(body.message).toMatch(/2026Q3.*170/);
     expect(body.answerSelection.notice).toContain('部分步骤未取得');
     expect(body.message).not.toMatch(/\|季度\||猜测|query_quarterly_metrics|source_unavailable/);
   });
@@ -967,6 +1017,51 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(response.status).toBe(202);
     expect((await response.json()).status).toBe('already_received');
     expect(state.provider).not.toHaveBeenCalled();
+  });
+
+  it('returns already received on streamed replay after one supplier invocation', async () => {
+    state.receive.mockResolvedValueOnce({ replayed: false }).mockResolvedValueOnce({ replayed: true });
+    const { request } = fakeRequest('解释写字楼市场研究的方法，给出实用工作步骤');
+    const retry = request.clone();
+    const dependencies = deps();
+    const first = await readAgentEventStream(handleAgentStream(request, dependencies), request.signal, vi.fn());
+    expect(first.reply).toMatchObject({ status: 'assistant' });
+    expect(first.receipt).not.toBeNull();
+    const second = await readAgentEventStream(handleAgentStream(retry, dependencies), retry.signal, vi.fn());
+    expect(second).toEqual({ receipt: null, reply: { status: 'already_received',
+      requestId: (first.reply as { requestId: string }).requestId } });
+    expect(state.provider).toHaveBeenCalledOnce();
+  });
+
+  it.each(['quick', 'professional', 'deep'] as const)('binds requested mode %s to receipt and routed audit', async mode => {
+    const request = fakeRequest();
+    const response = await handleAgentSubmission(new Request(request.request.url, {
+      method: 'POST', headers: request.request.headers, body: JSON.stringify({ ...request.input, mode }),
+    }), deps());
+    expect(response.status).toBe(200);
+    expect(state.receive).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ mode }) }));
+    expect(state.append.mock.calls.find(call => call[2]?.phase === 'task_routed')?.[2])
+      .toMatchObject({ requestedMode: mode, operations: { mode } });
+  });
+
+  it('interprets 这意味着什么 over the reauthorized result and falls back if supplier claims cannot be bound', async () => {
+    const raw = buildAggregateResult(fixture(), 'rent');
+    const plan = parseQueryPlan({ operation: 'aggregate', scope: { inventory: 'tracked' }, metric: 'rent', period: { year: 2026, quarter: 3 } });
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
+    const contextRecheck = vi.fn().mockResolvedValue(undefined);
+    state.history.mockResolvedValue(Object.assign([], { contextPlan: plan, contextResult: result, contextResults: [result], contextRecheck }));
+    state.provider.mockResolvedValue({ model: 'deepseek-v4-flash', inputTokens: 15, outputTokens: 5,
+      message: { role: 'assistant', content: '{"invented":"租金上涨999%"}' } });
+    const response = await handleAgentSubmission(fakeRequest('这意味着什么？').request, deps());
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(body.result.resultId).toBe(result.resultId);
+    expect(body.message).toMatch(/2026Q3.*170/);
+    expect(body.message).toContain('核对同一批楼宇');
+    expect(body.message).not.toContain('999');
+    expect(state.structured).not.toHaveBeenCalled();
+    expect(contextRecheck).toHaveBeenCalled();
+    expect(state.provider).toHaveBeenCalledOnce();
   });
 
   it('budget denial is distinct from a completed model response', async () => {

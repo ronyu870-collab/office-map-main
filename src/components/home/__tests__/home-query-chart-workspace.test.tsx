@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { QueryClientError } from '@/src/services/queryClientErrors';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { buildListResult } from '@/src/lib/intelligence/query/result';
 import { buildResultChart } from '@/src/lib/intelligence/query/charts';
@@ -66,9 +67,9 @@ it('does not report a saved file or dispatch when a download is revoked and perm
   render(<HomeQueryChartWorkspace result={formal()} requestId={requestId} scope={scope} internalExport onSource={vi.fn()} />);
   fireEvent.click(screen.getByText('下载图表'));
   await waitFor(() => expect(screen.getByRole('button', { name: '下载 PNG 与来源' })).toBeEnabled());
-  client.download.mockRejectedValue(new Error('当前导出资格已撤回。'));
+  client.download.mockRejectedValue(new QueryClientError('identity', '当前导出资格已撤回。', 'access_denied'));
   fireEvent.click(screen.getByRole('button', { name: '下载 PNG 与来源' }));
-  await screen.findByText('当前导出资格已撤回。');
+  await screen.findByText(/当前会话无权访问这份结果/);
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   expect(client.reportDelivery.mock.calls.some(call => call[2] === 'browser_download_dispatched')).toBe(false);
   fireEvent.click(screen.getByText('下载图表'));

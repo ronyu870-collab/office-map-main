@@ -4,7 +4,7 @@ import { ModelProviderError } from '../agent/modelProvider';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuditPort } from './admission';
 import type { AuditKeys } from './auditStore';
-import { readAvailablePeriodGroups, type AvailablePeriods } from './availablePeriods';
+import { readAvailablePeriodGroups, readCommonMarketPeriods, type AvailablePeriods } from './availablePeriods';
 import { SEMANTIC_PROTOCOL_VERSION, type QueryConversation } from './conversationProtocol';
 import { authorizeConversationPlan, readConversation } from './conversationStore';
 import { quarterKey, type Quarter } from './contracts';
@@ -24,7 +24,7 @@ import { resolveAssistantHelp } from './assistantHelp';
 import { readQuarterlyCoverage, describeQuarterlyCoverage, type QuarterlyCoverage } from './quarterlySources';
 
 type Input = { client: SupabaseClient; keys: AuditKeys; identity: VerifiedQueryIdentity; authority: DataAuthority;
-  audit: AuditPort; requestId: string; conversation: QueryConversation; question: string; buildingSelection?: BuildingSelection; receivedAt: Date; signal: AbortSignal; modelInvoke?: import('./modelIntent').SemanticModelInvoke; allowStandaloneModel?: boolean; allowProjectProfile?: boolean; serverContext?: import('./semanticPlanner').SemanticContext };
+  audit: AuditPort; requestId: string; conversation: QueryConversation; question: string; buildingSelection?: BuildingSelection; receivedAt: Date; signal: AbortSignal; modelInvoke?: import('./modelIntent').SemanticModelInvoke; allowStandaloneModel?: boolean; allowProjectProfile?: boolean; preferLatest?: boolean; serverContext?: import('./semanticPlanner').SemanticContext };
 
 function planPeriodFieldGroups(plan: QueryPlan) {
   if ('metrics' in plan && plan.metrics) {
@@ -67,7 +67,7 @@ export async function prepareSemanticExecution(input: Input) {
   }
   let modelIntent: unknown;
   const resolve = (periods: readonly Quarter[]) => {
-    const resolved = resolveSemanticQuestion({ question, now: receivedAt, context, availablePeriods: periods,
+    const resolved = resolveSemanticQuestion({ question, now: receivedAt, context, availablePeriods: periods, preferLatest: input.preferLatest,
       ...(modelIntent === undefined ? {} : { modelIntent }) });
     if (resolved.kind !== 'plan') return resolved;
     const { plan, deniedFields } = restrictRankProjection(resolved.plan, authority);
@@ -85,7 +85,10 @@ export async function prepareSemanticExecution(input: Input) {
   let availability: AvailablePeriods | undefined;
   // Ambiguity/unsupported conditions need no business metadata. A known temporal intent does.
   if (fieldGroups.length && (action || resolution.kind === 'plan' || ['period_required','unavailable_periods','unrecognized'].includes(resolution.clarification.reason))) {
-    availability = await readAvailablePeriodGroups(client, identity, authority, scope, fieldGroups, signal);
+    authorizeConversationPlan({ operation: 'list', fields: [], period: null, scope }, authority);
+    const common = (scope.submarkets?.length ?? 0) > 1 && !action
+      && (/最新|最近一期/.test(question) || !!input.preferLatest && !context?.lastPlan && resolution.kind === 'clarification' && resolution.clarification.reason === 'unavailable_periods');
+    availability = await (common ? readCommonMarketPeriods : readAvailablePeriodGroups)(client, identity, authority, scope, fieldGroups, signal);
     resolution = resolve(availability.periods);
   }
   if (!action && resolution.kind === 'clarification' && resolution.clarification.reason === 'unrecognized') {
@@ -149,12 +152,24 @@ export async function prepareSemanticExecution(input: Input) {
         inherited: ['已确认的地区、期间、指标、筛选条件及统计口径'], notices: [] }, limitations: [] };
   }
   if (resolution.kind === 'plan') authorizeConversationPlan(resolution.plan, authority);
-  if (availability?.availabilityMethod && resolution.kind === 'plan') {
+  if (availability?.commonSubmarkets?.length) {
+    if (resolution.kind === 'plan') {
+      const note = (resolution.plan.filter
+        ? '先按各子市场目录范围对齐最近正式季度，筛选后的有效样本以各区结果为准。'
+        : '采用各子市场都有有效样本的最近正式季度，各区按同一指标口径独立计算。')
+        + (availability.availabilityMethod ? '不同指标不强制跨指标共同样本。' : '');
+      resolution = { ...resolution, interpretation: { ...resolution.interpretation, periodBasis: note }, limitations: [...resolution.limitations, note] };
+    } else if (resolution.clarification.reason === 'unavailable_periods') {
+      const clarification = { ...resolution.clarification, message: '这些子市场暂未找到都有有效样本的正式季度。可以指定一个季度核对各区数据，或分开查看。' };
+      resolution = { ...resolution, clarification, context: { ...resolution.context, pending: { question, clarification } } };
+    }
+  }
+  if (availability?.availabilityMethod && !availability.commonSubmarkets && resolution.kind === 'plan') {
     const basis = '多指标可用季度取各指标有效期间的交集；每项指标可使用不同的有效楼宇，不强制跨指标共同样本。';
     resolution = { ...resolution, limitations: [...resolution.limitations, basis], interpretation: { ...resolution.interpretation,
       periodBasis: `${resolution.interpretation.periodBasis}；${basis}` } };
   }
-  if (availability?.availabilityMethod && resolution.kind === 'clarification' && resolution.clarification.reason === 'unavailable_periods') {
+  if (availability?.availabilityMethod && !availability.commonSubmarkets && resolution.kind === 'clarification' && resolution.clarification.reason === 'unavailable_periods') {
     const message = availability.truncated
       ? '有界可用期间索引未找到所有所选指标各自有有效样本的共同季度。部分索引只含最近40个有数据季度，请指定明确季度核查；不能据此判定历史数据不存在。'
       : '当前获权范围未找到所有所选指标各自有有效样本的共同季度。可以指定明确季度查看各项缺失情况，或分别查询指标。';
@@ -162,12 +177,10 @@ export async function prepareSemanticExecution(input: Input) {
     resolution = { ...resolution, clarification, context: { ...resolution.context, pending: { question, clarification } } };
   }
   if (resolution.kind === 'clarification' && resolution.clarification.reason === 'unrecognized' && modelStatus !== 'not_needed') {
-    const explanation = modelStatus === 'not_configured' ? '语义模型尚未配置，本轮未调用语义模型。'
-      : modelStatus === 'budget_exhausted' ? '本轮语义解析额度已达保护上限，未调用语义模型。'
-      : modelStatus === 'budget_unavailable' ? '本轮语义解析额度校验暂不可用，未调用语义模型。'
-      : modelStatus === 'provider_unavailable' ? '模型语义解析暂不可用，本轮未取得模型结果。'
-      : '本轮语义解析未形成可安全执行的计划。';
-    resolution = { ...resolution, clarification: { ...resolution.clarification, message: `${explanation}${resolution.clarification.message}` } };
+    const explanation = modelStatus === 'not_configured' ? '目前可以按明确的楼宇、区域、指标和季度查数。'
+      : modelStatus === 'provider_unavailable' || modelStatus === 'budget_unavailable' ? '暂时没能确认这句话的查询口径，请稍后再试，或直接写出区域、指标和季度。'
+      : '请再补充一个明确的查询条件，例如区域、指标或季度。';
+    resolution = { ...resolution, clarification: { ...resolution.clarification, message: explanation } };
     resolution.context = { ...resolution.context, pending: { question, clarification: resolution.clarification } };
   }
   const quarterlyCoverage: QuarterlyCoverage[] = [];

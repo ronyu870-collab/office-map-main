@@ -25,6 +25,16 @@ describe('P1 structured semantic conversation', () => {
     const fourth = ready(ask('再看看过去四个季度的变化。', third.context));
     expect(fourth.plan).toMatchObject({ operation: 'group_trend', start: { year: 2025, quarter: 4 }, end: { year: 2026, quarter: 3 }, metric: 'rent', scope: { submarkets: ['CBD', '金融街'] } });
   });
+  it('parses colloquial replace, add, grade and previous-quarter edits without dropping other slots', () => {
+    const scoped = ready(ask('2026Q3CBD净有效租金，只看甲级'));
+    const changed = ready(ask('那换成金融街呢？', scoped.context));
+    expect(changed.plan).toMatchObject({ scope: { submarkets: ['金融街'] }, metric: 'rent', period: { year: 2026, quarter: 3 }, filter: { field: 'grade', value: 'A' } });
+    const combined = ready(ask('把金融街也加上', scoped.context));
+    expect(combined.plan).toMatchObject({ operation: 'group_aggregate', groupBy: 'submarket', scope: { submarkets: ['CBD', '金融街'] },
+      period: { year: 2026, quarter: 3 }, filter: { value: 'A' } });
+    expect(ready(ask('上一个季度呢？', changed.context)).plan).toMatchObject({ period: { year: 2026, quarter: 2 }, scope: { submarkets: ['金融街'] } });
+    expect(ready(ask('只看甲级', contextFor(rentPlan))).plan).toMatchObject({ filter: { field: 'grade', value: 'A' } });
+  });
   it('explicit metric, quarter and location override only the corresponding previous slots', () => {
     const next = ready(ask('2026Q2金融街空置率', contextFor(rentPlan)));
     expect(next.plan).toMatchObject({ operation: 'aggregate', metric: 'vacancy', period: { year: 2026, quarter: 2 }, scope: { submarkets: ['金融街'] } });
@@ -46,10 +56,10 @@ describe('P1 structured semantic conversation', () => {
     expect(initial).toMatchObject({ kind: 'clarification', clarification: { reason: 'metric_required' } });
     if (initial.kind !== 'clarification') throw new Error();
     expect(initial.clarification.options.map(option => option.label)).toEqual(['净有效租金', '报价租金', '成交价格']);
-    const second = ask('净有效租金', initial.context);
+    const second = ask('那就用净有效租金吧', initial.context);
     expect(second).toMatchObject({ kind: 'clarification', clarification: { reason: 'period_required' } });
     if (second.kind !== 'clarification') throw new Error();
-    const third = ready(ask('最新季度', second.context));
+    const third = ready(ask('按最新有数据那一期', second.context));
     expect(third.plan).toMatchObject({ operation: 'rank', field: 'netEffectiveRent', limit: 1, period: { year: 2026, quarter: 3 }, scope: { submarkets: ['CBD'] } });
     expect(ask('报价租金', initial.context)).toMatchObject({ kind: 'clarification', clarification: { reason: 'unsupported' } });
   });

@@ -27,6 +27,7 @@ export type ProposalDraft = {
   version: 1;
   clientName: string;
   requirementFingerprint: string;
+  proposalReference?: string;
   requirement: ProposalRequirementContext;
   items: ProposalDraftItem[];
   updatedAt: string;
@@ -55,6 +56,7 @@ function isDraft(value: unknown): value is ProposalDraft {
   return draft.version === 1
     && typeof draft.clientName === 'string'
     && typeof draft.requirementFingerprint === 'string'
+    && (draft.proposalReference === undefined || typeof draft.proposalReference === 'string')
     && Boolean(requirement && typeof requirement === 'object')
     && Array.isArray(requirement?.appliedCapabilities)
     && (requirement?.evaluationCapabilities === undefined || Array.isArray(requirement?.evaluationCapabilities))
@@ -147,6 +149,7 @@ export function beginProposalDraft(
     version: 1,
     clientName: previous?.requirementFingerprint === requirementFingerprint ? previous.clientName : '',
     requirementFingerprint,
+    proposalReference: result.proposalReference,
     requirement: {
       parsed: result.parsed,
       capabilities: result.capabilities,

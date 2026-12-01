@@ -57,6 +57,7 @@ export async function handleQuerySubmission(request: Request, dependencies: Retu
       try { const value = submissionSchema.safeParse(JSON.parse(body.text)); if (value.success) parsed = value.data; } catch { /* Full bounded text is retained below for authenticated malformed submissions. */ }
     }
     let identity: VerifiedQueryIdentity | undefined;
+    let identityUnavailable = false;
     let impersonationDenied = false;
     if (!body.rejection) {
       const headers = new Headers(request.headers); headers.delete(IMPERSONATION_REQUEST_HEADER);
@@ -68,11 +69,12 @@ export async function handleQuerySubmission(request: Request, dependencies: Retu
           try { identity = await verifyQueryIdentity(new Request(request.url, { headers: request.headers }), client); }
           catch { impersonationDenied = true; }
         }
-      } catch { /* No identity is invented from a decoded, unverified token. */ }
+      } catch (error) { identityUnavailable = !(error instanceof Error && error.message === 'QUERY_UNAUTHENTICATED'); }
     }
     if (identity && parsed) requestId = scopedRequestId(identity, parsed.idempotencyKey);
     await recordQueryIntake(client, keys, { requestId, body, identity, entry: 'query_submission', impersonationDenied });
     if (body.rejection) return json({ requestId, status: 'rejected', code: body.rejection, error: '请求未完整接收，请缩短内容或重新提交。' }, body.rejection === 'body_too_large' ? 413 : 400);
+    if (identityUnavailable) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
     if (!identity) return json({ requestId, status: 'denied', error: '登录状态无效，请重新登录。' }, 401);
     const audit = createRpcAuditPort(client, identity, keys);
     const pending: QueryAuthority = { actorId: identity.actorId, effectiveUserId: identity.effectiveUserId, sessionActive: false,
@@ -110,7 +112,7 @@ export async function handleQuerySubmission(request: Request, dependencies: Retu
           prepared = parsed!.replayRequestId
             ? await prepareHistoryReplay({ client, identity: verified, keys, authority, signal }, parsed!.replayRequestId)
             : await prepareSemanticExecution({ client, identity: verified, keys, authority, audit, requestId,
-              conversation, question: parsed!.question, buildingSelection: parsed!.buildingSelection, receivedAt, signal });
+              conversation, question: parsed!.question, buildingSelection: parsed!.buildingSelection, preferLatest: !!parsed!.conversation, receivedAt, signal });
           return { plan: prepared.resolution.kind === 'plan' ? prepared.resolution.plan : null,
             ...(prepared.resolution.kind === 'clarification' ? { clarification: prepared.resolution.clarification } : {}), metadata: prepared.metadata };
         },

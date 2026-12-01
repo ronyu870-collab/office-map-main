@@ -18,6 +18,7 @@ export type VerifiedToolEnvironment = {
   client: SupabaseClient; keys: AuditKeys; identity: VerifiedQueryIdentity; audit: AuditPort;
   requestId: string; authority: DataAuthority; signal: AbortSignal;
   allowProjectProfile?: boolean;
+  contextSemantic?: import('../query/semanticPlanner').SemanticContext;
   contextPlan?: import('../query/plan').QueryPlan;
   interpret?: import('../query/modelIntent').SemanticModelInvoke;
 };
@@ -40,11 +41,11 @@ export async function queryVerifiedRealEstate(
     client: env.client, keys: env.keys, identity: env.identity, authority,
     audit: env.audit, requestId: env.requestId,
     conversation: { id: env.requestId }, question, receivedAt: new Date(), signal: env.signal,
-    modelInvoke: env.interpret, allowStandaloneModel: false, allowProjectProfile: env.allowProjectProfile,
-    ...(env.contextPlan ? { serverContext: { version: 'colliers-semantic-context/1' as const, lastPlan: env.contextPlan, comparisonSubmarkets: env.contextPlan.scope.submarkets ?? [] } } : {}),
+    modelInvoke: env.interpret, allowStandaloneModel: false, preferLatest: true, allowProjectProfile: env.allowProjectProfile,
+    ...(env.contextSemantic ? { serverContext: env.contextSemantic } : env.contextPlan ? { serverContext: { version: 'colliers-semantic-context/1' as const, lastPlan: env.contextPlan, comparisonSubmarkets: env.contextPlan.scope.submarkets ?? [] } } : {}),
   });
   if (prepared.resolution.kind === 'clarification') {
-    return { content: JSON.stringify({ status: 'requires_clarification',
+    return { clarificationContext: prepared.resolution.context, content: JSON.stringify({ status: 'requires_clarification',
       message: prepared.resolution.clarification.message,
       reason: prepared.resolution.clarification.reason,
       options: prepared.resolution.clarification.options.map(option => option.label).slice(0, 3) }) };

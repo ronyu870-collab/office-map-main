@@ -126,6 +126,7 @@ function metricSlots(metrics: SemanticMetric[]): { metric?: SemanticMetric; metr
   return { ...(metrics.length ? { metric: metrics[0] } : {}), ...(metrics.length > 1 ? { metrics } : {}) };
 }
 const numberWords: Record<string, number> = { 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十二: 12 };
+const addMarketPattern = /^(?:那|把|将|再|请)*(?:再?加上)?(?:.{2,32})(?:也加上|也加|一起看|一并看|也算上)[呢吧。？?！!]*$/;
 const latestPeriodPattern = /最新(?:有(?:正式)?数据的?|可用的?|正式)?(?:季度)?|最近一期/;
 const formalRangeToLatestPattern = /(?:19\d{2}|20\d{2}|21\d{2}|2200)年?Q[1-4](?:起)?(?:至|到)(?:最新(?:(?:有(?:正式)?数据|可用)的?|正式)?季度|最近一期)/;
 const countOf = (value: string) => numberWords[value] ?? Number(value);
@@ -158,11 +159,19 @@ const pairedSamplePattern = /共同(?:有效)?样本|配对样本|同样本/;
 const crossGroupingPattern = /按(?:子市场(?:和|与|×|及|、)(?:按)?等级|等级(?:和|与|×|及|、)(?:按)?子市场)(?:交叉)?/;
 export function expandPendingQuestion(question: string, context: SemanticContext): string {
   if (!context.pending) return question;
-  const text = normalize(question).replace(/[？?。！!，,]/g, '').replace(/^(选择|按|用|就按|查询|看看)/, '');
+  const conversational = (value: string) => normalize(value).replace(/[？?。！!，,]/g, '')
+    .replace(/^(?:那就|就|我选|选择|选|按|用|查询|看看)+/, '').replace(/(?:吧|就行|可以|那一?期|那一?栋|那个)$/, '');
+  const text = conversational(question);
   const options = context.pending.clarification.options;
-  const index = /^[1-5]$/.test(text) ? Number(text) - 1 : -1;
-  return (options[index] ?? options.find(option => normalize(option.label) === text || option.id === text
-    || context.pending?.clarification.reason === 'period_required' && text === '最新季度' && option.id === 'latest_period'))?.question ?? question;
+  const index = /^[1-5一二三四五]$/.test(text) ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5 }[text] ?? Number(text)) - 1 : -1;
+  if (options[index]) return options[index].question;
+  const matching = options.filter(option => {
+    if (conversational(option.label) === text || option.id === text) return true;
+    if (option.id === 'latest_period') return /^(?:按)?(?:最新|最近)(?:有(?:正式)?数据)?(?:的)?(?:季度|一期)?$/.test(text);
+    if (!option.id.startsWith('building:')) return false;
+    return option.label.split(' · ').some(label => conversational(label) === text);
+  });
+  return matching.length === 1 ? matching[0].question : question;
 }
 
 const filterFieldAliases: Record<string, Exclude<PredicateField, 'grade'>> = { 季度总面积: 'totalArea', 空置面积: 'vacantArea', 空置率: 'vacancyRate', 建筑高度: 'height', 高度: 'height', 楼层数: 'floors', 总车位数: 'parking', 车位数: 'parking', 净有效租金: 'netEffectiveRent' };
@@ -299,7 +308,9 @@ export function inferSemanticScope(question: string, contextInput?: SemanticCont
   const markets = detectedMarkets(text);
   // Explicit scope replacement retains building IDs/inventory/filter in the planner.
   if (allScopePattern.test(text)) return { inventory: 'all_authorized' };
-  if (markets.length) return { ...prior, inventory: prior?.inventory ?? 'tracked', submarkets: markets };
+  if (markets.length) return { ...prior, inventory: prior?.inventory ?? 'tracked',
+    submarkets: prior?.submarkets && (addMarketPattern.test(text) || /^(?:再加上?|加上)/.test(text))
+      ? unique([...prior.submarkets, ...markets]) : markets };
   if (pairReferencePattern.test(text) || manyReferencePattern.test(text)) {
     return { ...prior, inventory: prior?.inventory ?? 'tracked', ...(context.comparisonSubmarkets.length ? { submarkets: context.comparisonSubmarkets } : {}) };
   }
@@ -341,6 +352,7 @@ export type ResolveSemanticInput = {
   now: Date;
   context?: SemanticContext;
   modelIntent?: unknown;
+  preferLatest?: boolean;
 };
 
 function requestedRankProjection(text: string) {
@@ -449,7 +461,8 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
   const explicitGrouping = explicitCross || byGrade || bySubmarket;
   if (explicitGrouping && (rank || isList || distribution || relation)) return clarify('unsupported', '当前逐楼排名、字段列表、分布和关系分析尚不支持分组执行；不能忽略明确要求的子市场或等级分组。可以查询同一范围的分组聚合或趋势。');
   const wantsTrend = /变化|趋势|最近|过去|逐季/.test(text);
-  const comparing = /比较|对比|同比|环比/.test(text) || pairReference || manyReference;
+  const comparing = /比较|对比|同比|环比/.test(text) || pairReference || manyReference
+    || explicitMarkets.length > 0 && (scope.submarkets?.length ?? 0) > explicitMarkets.length;
   const priorCross = prior?.operation === 'cross_aggregate' || prior?.operation === 'cross_trend';
   // An explicit single-axis followup replaces both prior cross dimensions.
   // Merely naming another market or changing time/metric/sample does not.
@@ -479,7 +492,7 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
   const rangeToLatest = absolute.length === 1 && explicitLatest && formalRangeToLatestPattern.test(expandedYears);
   const current = /本季度|这季度|当前季度/.test(remaining) && !rolling;
   // “加上季度总面积” adds a metric; its “上季度” substring is not a date.
-  const previous = /(?<!加)(?:上一季度|上个季度|上季度)/.test(remaining);
+  const previous = /(?<!加)(?:上一个季度|上一季度|上个季度|上季度)/.test(remaining);
   const lastYearSame = /去年同期/.test(remaining);
   const yearMatch = /(?<!\d)(19\d{2}|20\d{2}|21\d{2}|2200)年|今年|去年(?!同期)/.exec(remaining);
   const relativeCount = Number(Boolean(rolling || pastYear)) + Number(explicitLatest) + Number(current) + Number(previous) + Number(lastYearSame) + Number(Boolean(yearMatch));
@@ -501,11 +514,13 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
     consume(new RegExp(latestPeriodPattern.source, 'g'));
     if (rangeToLatest) consume(/(?:从|起)+(?=至|到)/g);
   } else if (current || previous || lastYearSame) {
-    const anchor = lastYearSame ? latestPlanPeriod(prior) ?? latest : calendar;
+    const previousAnswerPeriod = previous && /^(?:那|再|换成|改成)?(?:上一个季度|上一季度|上个季度|上季度)[呢吧。！？!?]*$/.test(remaining)
+      ? latestPlanPeriod(prior) : undefined;
+    const anchor = lastYearSame ? latestPlanPeriod(prior) ?? latest : previousAnswerPeriod ?? calendar;
     if (!anchor) return clarify('unavailable_periods', '尚无明确比较季度，也没有可用业务期间，无法确定“去年同期”。');
     try { requestedPeriods = [shiftQuarter(anchor, previous ? -1 : lastYearSame ? -4 : 0)]; } catch { return clarify('period_required', '所需期间超出了支持的年份范围。'); }
-    periodBasis = lastYearSame ? `以${quarterText(anchor)}为基准向前四个季度` : '接收时北京时间对应的日历季度';
-    consume(/本季度|这季度|当前季度|(?<!加)(?:上一季度|上个季度|上季度)|去年同期/g);
+    periodBasis = lastYearSame ? `以${quarterText(anchor)}为基准向前四个季度` : previousAnswerPeriod ? `上一轮的 ${quarterText(anchor)} 向前一个季度` : '接收时北京时间对应的日历季度';
+    consume(/本季度|这季度|当前季度|(?<!加)(?:上一个季度|上一季度|上个季度|上季度)|去年同期/g);
   } else if (yearMatch) {
     const year = yearMatch[1] ? Number(yearMatch[1]) : calendar.year - (yearMatch[0] === '去年' ? 1 : 0);
     const yearPeriods = periods.filter(period => period.year === year);
@@ -612,6 +627,11 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
     periodBasis = '按当前获权范围最新有正式有效样本的季度逐楼排名';
     notices.push('逐楼净有效租金排名不使用子市场面积加权均值；缺失或冲突的楼宇不冒充有效排名样本。');
   }
+  if (!requestedPeriods.length && temporal && input.preferLatest && !context.pending && !prior && (metric || field || conditions.fields.length)) {
+    if (!latest) return clarify('unavailable_periods', '这个范围暂时没有可用于本次查数的正式季度样本。也可以指定一个季度核对。');
+    requestedPeriods = [latest];
+    periodBasis = '当前查询范围最近有有效记录的正式季度';
+  }
   if (!requestedPeriods.length && temporal) {
     return clarify('period_required', '需要查询哪个季度？可以选择当前获权范围的最新有数据季度。', latest ? [
       { id: 'latest_period', label: `最新季度（${quarterText(latest)}）`, question: `${quarterText(latest)}${question}` },
@@ -624,20 +644,20 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
   // A parent-bound correction may replace its period without restating the
   // metric or scope. Consume only this leading verb after one explicit quarter
   // has already been parsed; all remaining conditions still require validation.
-  if (prior && absolute.length === 1) consume(/^(?:请)?(?:改到|换成|改成|改为)/);
+  if (prior && (absolute.length === 1 || explicitMarkets.length || previous)) consume(/^(?:请)?(?:那|就)?(?:改到|换成|换到|改成|改为)/);
   for (const market of QUESTION_SUBMARKETS) remaining = remaining.replaceAll(market, '');
   consume(/望京|全部获权楼宇|全部获权范围|全部有权访问的楼宇/g);
   consume(/(?:用|以)(?:一张)?表格(?:进行|呈现|展示)?|(?:列出|输出|展示|呈现)(?:为|成)?表格/g);
   consume(/净有效租金|季度总面积|市场存量|空置面积|空置率|建筑高度|楼层数|总车位数|租金/g);
   consume(/全期间共同样本|共同有效样本|共同样本|配对样本|各期有效样本|各期样本|同样本|按有效总面积加权|按面积加权/g);
-  consume(/再加上|加上|再加|补充|一并看|一起看|也看看|也看|也加上|也加/g);
+  consume(/再加上|加上|再加|补充|一并看|一起看|也看看|也看|也加上|也加|也算上/g);
   consume(new RegExp(crossGroupingPattern.source, 'g'));
   consume(/按子市场|按等级|不同等级|各等级|各子市场/g);
   consume(/这两(?:个)?(?:地区|子市场|区域)?|这两个|两者|两地|这些(?:地区|子市场|区域)|上述(?:地区|子市场|区域)|它们/g);
   consume(/排名前\d{1,3}|前\d{1,3}栋|前[二两三四五六七八九十]栋|(?:最高|最低|最贵|最便宜)的?(?:\d{1,3}|[二两三四五六七八九十]{1,3})(?:栋|座|幢)?/g);
   consume(/所有|全部|净有效|最高|最低|最贵|最便宜|建筑|楼宇|写字楼|楼列表|列表|清单|有哪些|有多少栋|是哪栋|是什么|多少|楼|栋|子市场|地区|区域/g);
   consume(/请你|请|帮我|给我|我想|想看|想知道|可以|能否|分析一下|分析|看一下|查看|看看|再看看|再看|对比一下|比较一下|对比|比较|变化情况|变化|趋势|同比|环比|逐季|分别|按|交叉统计|交叉分析|分组|统计|关系|相关性|相关关系|分布|分位数|直方图|箱线图|列出来|列出|找出|筛出|筛选|查询/g);
-  consume(/把|这|那|再|的|是|呢|出来|一下|并且|以及|同时|或者|并|且|或|和|与|及|、|至|到|在|里|内|等|三个|两个|四个|[，,。？?！!；;：:（）()]/g);
+  consume(/把|这|那|再|的|是|呢|吧|出来|一下|并且|以及|同时|或者|并|且|或|和|与|及|、|至|到|在|里|内|等|三个|两个|四个|[，,。？?！!；;：:（）()]/g);
   // A model's empty unresolvedConditions is not proof that a request has no
   // extra constraints. Only complete, non-constraining inquiry phrases may
   // remain after supported business slots have been consumed. Unknown words
@@ -760,6 +780,7 @@ export function buildSemanticSuggestions(input: {
   plan: QueryPlan; availablePeriods: readonly Quarter[]; authority: QueryAuthority;
   /** Supply actual row-authorized choices; omission never authorizes a new market. */
   allowedSubmarkets?: readonly string[];
+  offerHistory?: boolean;
 }): (SemanticOption & { plan: QueryPlan })[] {
   const { plan, authority } = input;
   const suggestions: { id: string; label: string; plan: QueryPlan }[] = [];
@@ -774,11 +795,11 @@ export function buildSemanticSuggestions(input: {
       const groupBy = 'groupBy' in plan ? plan.groupBy : plan.scope.submarkets && plan.scope.submarkets.length > 1 ? 'submarket' as const : undefined;
       return groupBy ? { ...common, operation: 'group_aggregate', groupBy, metric: nextMetric, period } : { ...common, operation: 'aggregate', metric: nextMetric, period };
     };
-    const start = shiftQuarter(period, -3);
+    const start = period.year === 1900 && period.quarter < 4 ? { year: 1900, quarter: 1 as const } : shiftQuarter(period, -3);
     const available = validPeriods(input.availablePeriods);
-    if (!['trend', 'group_trend', 'cross_trend'].includes(plan.operation) && available.filter(q => quarterIndex(q) >= quarterIndex(start) && quarterIndex(q) <= quarterIndex(period)).length > 1) {
+    if (!['trend', 'group_trend', 'cross_trend'].includes(plan.operation) && !sameQuarter(start, period) && (input.offerHistory || available.filter(q => quarterIndex(q) >= quarterIndex(start) && quarterIndex(q) <= quarterIndex(period)).length > 1)) {
       const groupBy = 'groupBy' in plan ? plan.groupBy : plan.scope.submarkets && plan.scope.submarkets.length > 1 ? 'submarket' as const : undefined;
-      suggestions.push({ id: 'recent_four_quarters', label: '查看过去四季度变化', plan: { ...common, operation: plan.operation === 'cross_aggregate' ? 'cross_trend' : groupBy ? 'group_trend' : 'trend', ...slots, start, end: period, mode: 'per_period', ...(groupBy && plan.operation !== 'cross_aggregate' ? { groupBy } : {}) } as QueryPlan });
+      suggestions.push({ id: 'recent_four_quarters', label: input.offerHistory ? '查看历史走势' : '查看过去四季度变化', plan: { ...common, operation: plan.operation === 'cross_aggregate' ? 'cross_trend' : groupBy ? 'group_trend' : 'trend', ...slots, start, end: period, mode: 'per_period', ...(groupBy && plan.operation !== 'cross_aggregate' ? { groupBy } : {}) } as QueryPlan });
     }
     if (metrics.includes('rent') && !metrics.includes('vacancy')) suggestions.push({ id: 'same_period_vacancy', label: '分析同季度空置率', plan: preserveGrouping('vacancy') });
     if (metrics.includes('vacancy') && !metrics.includes('rent')) suggestions.push({ id: 'same_period_rent', label: '查看同季度净有效租金', plan: preserveGrouping('rent') });

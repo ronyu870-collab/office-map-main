@@ -129,7 +129,8 @@ describe('progressive research result in one retained workspace', () => {
     expect(within(actions).getByRole('status')).toHaveTextContent('正在核对导出权限并生成文件');
     expect(download).toBeDisabled();
     await act(async () => { rejectDownload(new Error('synthetic download failed')); });
-    expect(within(actions).getByRole('status')).toHaveTextContent('synthetic download failed');
+    expect(within(actions).getByRole('status')).toHaveTextContent('请稍后从当前结果或历史记录继续操作');
+    expect(within(actions).getByRole('status')).not.toHaveTextContent('synthetic download failed');
     expect(download).toBeEnabled();
     expect(screen.getByRole('figure', { name: '同源查询图表' })).toBe(chart);
     expect(client.download).toHaveBeenCalledWith(scope, { requestId, resultId: result.resultId, action: 'export', format: 'xlsx' }, expect.any(AbortSignal));

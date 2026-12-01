@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildListResult } from '@/src/lib/intelligence/query/result';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { fixture } from '@/src/lib/intelligence/query/__tests__/fixtures';
+import { QueryClientError } from '@/src/services/queryClientErrors';
 const client = vi.hoisted(() => ({ download: vi.fn(), reportDelivery: vi.fn() }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client }));
 import { HomeQueryResult } from '../HomeQueryResult';
@@ -35,11 +36,16 @@ it('delivers a real download operation beside a collapsed answer; reports dispat
   expect(client.reportDelivery).toHaveBeenCalledWith(scope, file, 'browser_download_dispatched');
   expect(screen.getByText('已发起下载')).not.toHaveTextContent('已保存');
 });
-it('keeps the server-generated state and allows retry when the download is denied or fails', async () => {
-  client.download.mockRejectedValue(new Error('无法访问此请求。'));
+it.each([
+  [new QueryClientError('identity', 'server details', 'sign_in'), /重新登录/],
+  [new QueryClientError('service', 'server details', 'csv_alternative'), /改用 CSV/],
+  [new Error('internal failure'), /请稍后从当前结果或历史记录继续操作/],
+])('preserves the attachment and shows the next download action', async (error, guidance) => {
+  client.download.mockRejectedValue(error);
   render(<HomeQueryResult result={result()} presentation="compact" requestId={requestId} scope={scope} internalExport />);
   fireEvent.click(screen.getByRole('button', { name: '下载 Excel' }));
-  await screen.findByText('文件暂不可用或下载失败，请重试。');
+  await screen.findByText(guidance);
+  expect(screen.queryByText(error.message)).not.toBeInTheDocument();
   expect(client.reportDelivery).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'browser_download_dispatched');
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: '下载 Excel' })).toBeEnabled();

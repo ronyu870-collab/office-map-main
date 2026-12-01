@@ -5,6 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
 import type { AuditPort, QueryAuthority } from './admission';
+import { AGENT_CONVERSATION_PROTOCOL, restoreOwnAgentAnswer } from '../agent/agentConversation';
+import { decryptAuditContent } from './auditCrypto';
 import { createRpcAuditPort } from './auditStore';
 import { queryHttpDependencies } from './http';
 import { readQueryBody } from './httpBody';
@@ -18,6 +20,7 @@ import { prepareQueryJsonResponse } from './jsonResponse';
 import { buildingContextInputSchema } from './buildingCards';
 import { readBuildingContext } from './buildingContext';
 import { artifactContentDisposition } from './artifactFilename';
+import { deliveryFailureMessages, type DeliveryFailure } from './deliveryFailures';
 
 const documentInputSchema=z.strictObject({requestId:z.uuid(),resultId:z.uuid(),sourceId:z.string().min(1).max(200),action:z.literal('original')});
 const inputSchema=z.strictObject({requestId:z.uuid(),action:z.enum(['status','recover'])});
@@ -28,9 +31,10 @@ const json=(body:unknown,status:number,extraHeaders:Record<string,string>={})=>R
 export async function handleResultRecovery(request:Request,dependencies:ReturnType<typeof queryHttpDependencies>,mode:'recover'|'artifact'|'buildings'|'document'='recover'):Promise<Response> {
   const attemptId=randomUUID(),{client,keys}=dependencies;
   let audit:AuditPort|undefined,received=false,terminal=false;
+  let csvAlternative = false;
   try {
     const body=await readQueryBody(request,keys.digestKey);
-    let identity:VerifiedQueryIdentity|undefined,impersonationDenied=false;
+    let identity:VerifiedQueryIdentity|undefined,impersonationDenied=false,identityUnavailable=false;
     if(!body.rejection){
       const headers=new Headers(request.headers);headers.delete(IMPERSONATION_REQUEST_HEADER);
       try{
@@ -38,12 +42,13 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
         if(request.headers.has(IMPERSONATION_REQUEST_HEADER)){
           try{identity=await verifyQueryIdentity(request,client);}catch{impersonationDenied=true;}
         }
-      }catch{/* Unverified callers never acquire an audit identity. */}
+      }catch(error){identityUnavailable=!(error instanceof Error && error.message==='QUERY_UNAUTHENTICATED');}
     }
     await recordQueryIntake(client,keys,{requestId:attemptId,body,identity,
       entry:mode==='artifact'||mode==='document'?'query_result_artifact':'query_result_recovery',impersonationDenied});
     if(body.rejection)return json({attemptId,status:'rejected',error:'请求未完整接收。'},body.rejection==='body_too_large'?413:400);
-    if(!identity)return json({attemptId,status:'denied',error:'登录状态无效，请重新登录。'},401);
+    if(identityUnavailable)throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
+    if(!identity)return json({attemptId,status:'denied',failureCode:'sign_in',error:deliveryFailureMessages.sign_in},401);
     audit=createRpcAuditPort(client,identity,keys);
     const pending:QueryAuthority={actorId:identity.actorId,effectiveUserId:identity.effectiveUserId,sessionActive:false,
       policyVersion:'http-receipt/1:authorization-pending',permissionRevision:'not_evaluated',grants:[],fields:[]};
@@ -59,7 +64,23 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
     await audit.append(attemptId,'running',{authority,sourceRequestId:input.requestId,action:input.action,...(mode==='recover'&&input.action==='recover'?{phase:'result_recovery',recoveryRequested:true}:{})});
     const record=await readOwnResult(client,verified,input.requestId,input.action!=='status'?'archive':'status',signal);
     if(record.permission_revision!==authority.permissionRevision)throw new Error('QUERY_DENIED');
-    const restored=input.action!=='status'&&record.state==='succeeded'
+    let agentReply: Awaited<ReturnType<typeof restoreOwnAgentAnswer>> | undefined;
+    let clarifiedConversation: { id: string; parentRequestId?: string } | undefined;
+    if (mode === 'recover' && input.action === 'recover' && record.state === 'succeeded') {
+      const first = record.events[0];
+      if (first?.kind === 'received' && first.request_id === input.requestId) {
+        const receipt = JSON.parse(decryptAuditContent(first.cipher, {
+          requestId: input.requestId, actorId: verified.actorId, effectiveUserId: verified.effectiveUserId, eventId: first.event_id,
+        }, new Map([[keys.keyId, keys.encryptionKey]]))).content;
+        if (receipt?.metadata?.protocol === AGENT_CONVERSATION_PROTOCOL) {
+          if (receipt.sessionId !== verified.sessionId) throw new Error('QUERY_DENIED');
+          const id = z.uuid().parse(receipt.metadata.conversation.id);
+          agentReply = await restoreOwnAgentAnswer(client, verified, keys, authority, id, input.requestId, signal, record);
+          if (agentReply.options) clarifiedConversation = { id, parentRequestId: agentReply.parentRequestId };
+        }
+      }
+    }
+    const restored=input.action!=='status'&&record.state==='succeeded'&&!agentReply
       ?await recoverOwnResult(client,verified,keys,input.requestId,record,signal,{reauthorizedHistory:mode!=='recover',exporting:mode==='artifact'&&(input.action==='export'||input.action==='copy')}):null;
     if (restored?.answerSelection && 'resultId' in input) {
       const entry = restored.answerSelection.results.find(item => item.result.resultId === input.resultId);
@@ -68,6 +89,10 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
       // Local operations choose the requested exact snapshot, never the last.
       restored.result = entry.result;
       restored.resultId = entry.result.resultId;
+    }
+    if (mode === 'artifact' && restored && input.action === 'export' && input.format === 'xlsx') {
+      const { parameters } = restored.result as { parameters: Record<string, unknown> };
+      csvAlternative = parameters.agentWorkbook === undefined && !parameters.agentReport && parameters.dataDomain !== 'deep-research/1';
     }
     let artifact=mode==='artifact'&&restored?await buildResultArtifact(restored.result,input as ArtifactInput):null;
     if(mode==='document'){
@@ -97,6 +122,9 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
     }
     const responseBody=buildingContext?{attemptId,...buildingContext}:artifact?.type==='chart'?{attemptId,requestId:input.requestId,status:'ready',chart:artifact.chart,resultDigest:artifact.resultDigest}
       :artifact?.type==='copy'?{attemptId,requestId:input.requestId,status:'ready',resultId:artifact.resultId,format:artifact.format,text:artifact.text,resultDigest:artifact.resultDigest}
+      :agentReply?{attemptId,requestId:input.requestId,status:agentReply.result?'ready':'assistant',message:agentReply.message,
+        ...(clarifiedConversation ? { conversation: clarifiedConversation, options: agentReply.options } : {}),
+        ...(agentReply.result?{result:agentReply.result}:{}),...(agentReply.answerSelection?{answerSelection:agentReply.answerSelection}:{})}
       :restored?{attemptId,requestId:input.requestId,status:'ready',result:restored.result,
         ...(restored.answerSelection?{answerSelection:restored.answerSelection}:{}),redactionTypes:restored.redactionTypes}
       :{attemptId,requestId:input.requestId,status:record.state};
@@ -111,19 +139,20 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
       ...(artifact?{artifact:artifact.type==='chart'?{kind:'chart',spec:artifact.chart,resultDigest:artifact.resultDigest}
         :artifact.type==='copy'?{kind:'copy',format:artifact.format,text:artifact.text,resultDigest:artifact.resultDigest,rendererVersion:'result-copy/1'}
         :{kind:'download',format:mode==='document'?'document_original':(input as ArtifactInput & {format:string}).format,filename:artifact.filename,bytes:artifact.bytes.byteLength,resultDigest:artifact.resultDigest,rendererVersion:mode==='document'?'document-original/1':'result-chart/1',chart:'chart' in input?input.chart:null}}:{})}});
-    await audit.append(attemptId,'succeeded',{delivery:'not_yet_sent',...(mode==='recover'&&input.action==='recover'&&restored?{recoveryCompleted:true}:{})});terminal=true;
+    await audit.append(attemptId,'succeeded',{delivery:'not_yet_sent',...(mode==='recover'&&input.action==='recover'&&(restored||agentReply)?{recoveryCompleted:true}:{})});terminal=true;
     const deliveryHeaders=await prepareDelivery(audit,keys,verified,{requestId:attemptId,bodySha256,
-      kind:artifact?.type==='download'?'download':artifact?.type==='chart'?'chart':artifact?.type==='copy'?'copy':restored?'result':'status',
-      resultId:restored?.resultId??null,itemCount:artifact?.type==='chart'?artifact.chart.points.length:restored?(restored.result as {table:{rows:unknown[]}}).table.rows.length:0},
+      kind:artifact?.type==='download'?'download':artifact?.type==='chart'?'chart':artifact?.type==='copy'?'copy':restored||agentReply?.result?'result':'status',
+      resultId:restored?.resultId??agentReply?.result?.resultId??null,itemCount:artifact?.type==='chart'?artifact.chart.points.length:restored?(restored.result as {table:{rows:unknown[]}}).table.rows.length:agentReply?.result?.table.rows.length??0},
       {httpStatus:200,sourceRequestId:input.requestId});
     const jsonResponse = artifact?.type === 'download' ? null : await prepareQueryJsonResponse(request, responseBody, deliveryHeaders);
     if(restored)await restored.recheck();
+    if(agentReply)await agentReply.recheck();
     const final=await readOwnResult(client,verified,input.requestId,'status',signal);
     if(final.permission_revision!==authority.permissionRevision)throw new Error('QUERY_DENIED');
     // A status response describes the observed version; normal progress during
     // the request is not an authorization failure. A restored archive must be
     // stable through delivery; changed streams require a fresh recovery attempt.
-    if(restored && (final.head_hash!==record.head_hash || final.head_sequence!==record.head_sequence))throw new Error('QUERY_RESULT_CHANGED');
+    if((restored || agentReply) && (final.head_hash!==record.head_hash || final.head_sequence!==record.head_sequence))throw new Error('QUERY_RESULT_CHANGED');
     if(artifact?.type==='download')return new Response(new Uint8Array(artifact.bytes),{status:200,headers:{
       'Content-Type':artifact.contentType,'Content-Disposition':artifactContentDisposition(artifact.filename),
       'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',Vary:`Authorization, ${IMPERSONATION_REQUEST_HEADER}`,
@@ -131,13 +160,22 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
     }});
     return jsonResponse!;
   }catch(error){
-    const denied=error instanceof Error&&error.message==='QUERY_DENIED';
-    const changed=error instanceof Error&&error.message==='QUERY_RESULT_CHANGED';
-    const unsupported=mode==='artifact'&&error instanceof Error&&/^(?:CHART_|ARTIFACT_|XLSX_|REPORT_)/.test(error.message);
+    const code = error instanceof Error ? error.message : '';
+    const denied = code === 'QUERY_DENIED';
+    const changed = code === 'QUERY_RESULT_CHANGED';
+    const notReady = code === 'QUERY_RESULT_NOT_READY';
+    const limited = mode === 'artifact' && /^(?:ARTIFACT_SIZE|(?:CHART_|XLSX_|REPORT_).+)_LIMIT$/.test(code);
+    const unsupported = mode === 'artifact' && /^(?:CHART_|ARTIFACT_|XLSX_|REPORT_|RESEARCH_DELIVERABLE_)/.test(code)
+      || mode === 'document' && code === 'KNOWLEDGE_FORMAT_UNSUPPORTED';
+    const failureCode: DeliveryFailure = denied ? 'access_denied' : changed ? 'changed' : notReady ? 'not_ready'
+      : limited ? csvAlternative ? 'csv_alternative' : 'scope_limit'
+      : code === 'ARTIFACT_SELECTION_INVALID' ? 'selection_invalid' : unsupported ? 'unsupported' : 'unavailable';
     if(audit&&received){
       try{await audit.append(attemptId,terminal?'correction':denied?'denied':'failed',{delivery:'not_sent',reason:denied?'recovery_not_granted':changed?'recovery_stream_changed':unsupported?'artifact_unsupported':'recovery_unavailable'});}
-      catch{return json({attemptId,status:'unavailable',error:'审计服务暂不可用，未交付结果。'},503);}
+      catch{return json({attemptId,status:'unavailable',failureCode:'unavailable',error:deliveryFailureMessages.unavailable},503);}
     }
-    return json({attemptId,status:denied?'denied':changed?'changed':unsupported?'unsupported':'unavailable',error:denied?'无法访问此请求。':changed?'请求状态已更新，请重试恢复。':unsupported?'这个结果不支持所选图表或导出规格，请调整后重试。':'结果暂不可恢复，请稍后重试。'},denied?403:changed?409:unsupported?422:503);
+    const status = denied ? 'denied' : changed ? 'changed' : notReady ? 'not_ready' : limited ? 'scope_limit' : unsupported ? 'unsupported' : 'unavailable';
+    return json({attemptId,status,failureCode,error:deliveryFailureMessages[failureCode]},
+      denied ? 403 : changed || notReady ? 409 : limited ? 413 : unsupported ? 422 : 503);
   }
 }

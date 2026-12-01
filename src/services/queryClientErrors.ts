@@ -1,9 +1,25 @@
+import { deliveryFailureMessages, type DeliveryFailure } from '@/src/lib/intelligence/query/deliveryFailures';
+
 export type QueryFailureKind = 'network' | 'timeout' | 'identity' | 'service' | 'protocol';
 
 export class QueryClientError extends Error {
-  constructor(readonly kind: QueryFailureKind, message: string) {
+  constructor(readonly kind: QueryFailureKind, message: string, readonly deliveryFailure?: DeliveryFailure) {
     super(message); this.name = 'QueryClientError';
   }
+}
+
+export function deliveryActionMessage(error: unknown, action: 'download' | 'recover' = 'download'): string {
+  const retryRecovery = '请稍后再选择“检查状态并恢复结果”。';
+  if (error instanceof QueryClientError) {
+    if (action === 'recover' && (error.kind === 'network' || error.kind === 'timeout')) {
+      return '连接暂时中断，已保留原请求。' + retryRecovery;
+    }
+    if (action === 'recover' && error.deliveryFailure === 'unavailable') return '暂时无法恢复原结果。' + retryRecovery;
+    if (error.deliveryFailure) return deliveryFailureMessages[error.deliveryFailure];
+    if (error.kind === 'identity') return deliveryFailureMessages.sign_in;
+    if (error.kind === 'network' || error.kind === 'timeout') return deliveryFailureMessages.network;
+  }
+  return action === 'recover' ? '暂时无法恢复原结果。' + retryRecovery : deliveryFailureMessages.unavailable;
 }
 
 /** Only fixed server-authored explanations may cross the generic service error

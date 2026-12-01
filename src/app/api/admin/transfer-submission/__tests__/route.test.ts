@@ -83,6 +83,11 @@ describe('lease transfer trusted HTTP boundary', () => {
     expect((await POST(request())).status).toBe(401);
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
+  it('distinguishes a transient Auth failure from invalid credentials', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: null }, error: { status: 0, message: 'connection error' } });
+    expect((await POST(request())).status).toBe(503);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
   it.each(['viewer', 'unknown'])('denies %s even with a valid auth identity', async (role) => {
     mocks.role = role;
     expect((await POST(request())).status).toBe(403);

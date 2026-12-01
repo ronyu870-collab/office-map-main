@@ -13,6 +13,7 @@ import { WorkspaceShell } from '@/src/components/layout';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { AppHeader, Badge, Button, LoadingState } from '@/src/components/ui';
 import { COLLIERS_LOGO_DATA_URI } from '@/src/constants/brandAssets';
+import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
 import {
   getProposalDraftScope,
@@ -28,7 +29,7 @@ import {
   scoreProposalCandidate,
   type ProposalCandidateData,
 } from '@/src/lib/intelligence/proposalScoring';
-import { supabase } from '@/src/services/supabaseClient';
+import { readProposalCandidates } from '@/src/services/intelligenceApi';
 import type { AuthSessionResult } from '@/src/services/Auth';
 import { logAction } from '@/src/utils/audit';
 
@@ -44,12 +45,6 @@ type LoadedCandidate = ProposalCandidateData & {
   greenBuildingStandard: string | null;
 };
 type CandidateRead = { key: string; values: ReadonlyMap<string, LoadedCandidate>; error: string | null };
-
-function finite(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
 
 function formatNumber(value: number | null, digits = 0) {
   return value === null ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -88,7 +83,7 @@ export function ProposalWorkspace() {
   }, [router, status]);
 
   if (status !== 'authenticated' || !session) return <ProposalLoadingShell />;
-  if (!isIntelligencePreviewEnabled(session.role)) {
+  if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) {
     return (
       <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/intelligence" />}>
         <div className="mx-auto max-w-3xl px-6 py-12 text-sm text-slate-500">当前账号未开放业务智能试用功能。</div>
@@ -136,92 +131,48 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
   const idsKey = draft?.items.length ? JSON.stringify([...new Set(draft.items.map(item => item.buildingId))].sort()) : '';
   // Presentation-only draft changes do not invalidate facts. Account, role,
   // token and simulated scope changes must never reuse a previous response.
-  const readKey = idsKey && session.session.access_token
-    ? JSON.stringify([session.session.access_token, idsKey]) : '';
+  const reference = draft?.proposalReference;
+  const accessToken = session.session.access_token;
+  const readKey = idsKey && accessToken && reference ? JSON.stringify([accessToken, reference, idsKey]) : '';
   const currentRead = read?.key === readKey ? read : null;
   const loading = Boolean(readKey && !currentRead);
-  const error = currentRead?.error ?? null;
+  const error = draft && !reference ? '这份草稿缺少可核验的季度引用。请返回业务智能重新生成选址或解析结果。' : currentRead?.error ?? null;
   const candidates = draft?.items.flatMap(item => {
     const candidate = currentRead?.values.get(item.buildingId);
     return candidate ? [{ ...candidate, name: candidate.name || item.buildingName }] : [];
   }) ?? [];
 
   React.useEffect(() => {
-    if (!readKey) return;
+    if (!readKey || !reference) return;
     const controller = new AbortController();
-    void (async () => {
-      const ids = JSON.parse(idsKey) as string[];
-      const [buildingResult, metricResult, brochureResult] = await Promise.all([
-        supabase.from('buildings')
-          .select('id,name,grade,submarket,district')
-          .eq('tracking_scope', 'tracked')
-          .in('id', ids).abortSignal(controller.signal),
-        supabase.from('building_metrics')
-          .select('building_id,record_year,record_quarter,created_at,net_effective_rent,asking_rent,vacancy_rate,management_fee,total_area')
-          .in('building_id', ids)
-          .order('record_year', { ascending: false })
-          .order('record_quarter', { ascending: false })
-          .order('created_at', { ascending: false }).abortSignal(controller.signal),
-        supabase.from('building_brochure_data')
-          .select('building_id,address,developer,metro_access,standard_floor_area,property_management,completion_date,leed_certification,well_certification,green_building_standard,created_at')
-          .in('building_id', ids)
-          .order('created_at', { ascending: false }).abortSignal(controller.signal),
-      ]);
+    void readProposalCandidates(reference, JSON.parse(idsKey), accessToken, controller.signal).then(items => {
       if (controller.signal.aborted) return;
-
-      const firstError = buildingResult.error || metricResult.error || brochureResult.error;
-      if (firstError) {
-        setRead({ key: readKey, values: new Map(), error: firstError.message || '候选方案数据读取失败' });
-        return;
-      }
-
-      const metrics = new Map<string, Record<string, unknown>>();
-      for (const raw of metricResult.data || []) {
-        if (raw.building_id && !metrics.has(raw.building_id)) metrics.set(raw.building_id, raw as Record<string, unknown>);
-      }
-      const brochures = new Map<string, Record<string, unknown>>();
-      for (const raw of brochureResult.data || []) {
-        if (raw.building_id && !brochures.has(raw.building_id)) brochures.set(raw.building_id, raw as Record<string, unknown>);
-      }
-      const loaded = new Map<string, LoadedCandidate>();
-      for (const building of buildingResult.data || []) {
-        const metric = metrics.get(building.id) || null;
-        const brochure = brochures.get(building.id) || null;
-        const year = finite(metric?.record_year);
-        const quarter = finite(metric?.record_quarter);
-        loaded.set(building.id, {
-          id: building.id,
-          name: building.name || '',
-          grade: building.grade || '',
-          submarket: building.submarket || '',
-          district: building.district || '',
-          metricPeriod: year !== null && quarter !== null ? `${year} Q${quarter}` : null,
-          metrics: {
-            net_effective_rent: finite(metric?.net_effective_rent),
-            asking_rent: finite(metric?.asking_rent),
-            vacancy_rate: finite(metric?.vacancy_rate),
-            management_fee: finite(metric?.management_fee),
-            total_area: finite(metric?.total_area),
-          },
-          brochure,
-          address: brochure?.address ? String(brochure.address) : null,
-          developer: brochure?.developer ? String(brochure.developer) : null,
-          metroAccess: brochure?.metro_access ? String(brochure.metro_access) : null,
-          standardFloorArea: finite(brochure?.standard_floor_area),
-          propertyManagement: brochure?.property_management ? String(brochure.property_management) : null,
-          completionDate: brochure?.completion_date ? String(brochure.completion_date).slice(0, 10) : null,
-          leedCertification: brochure?.leed_certification ? String(brochure.leed_certification) : null,
-          wellCertification: brochure?.well_certification ? String(brochure.well_certification) : null,
-          greenBuildingStandard: brochure?.green_building_standard ? String(brochure.green_building_standard) : null,
-        });
-      }
-      setRead({ key: readKey, values: loaded, error: null });
-    })().catch(() => {
-      if (!controller.signal.aborted) setRead({ key: readKey, values: new Map(), error: '候选方案数据读取失败' });
+      const values = new Map<string, LoadedCandidate>(items.map(item => {
+        const { metrics, brochure } = item;
+        return [item.id, {
+          ...item,
+          metrics: { net_effective_rent: metrics.netEffectiveRentMonthly ?? null, asking_rent: metrics.askingRentMonthly ?? null,
+            vacancy_rate: metrics.vacancyRate ?? null, management_fee: metrics.managementFee ?? null, total_area: metrics.totalArea ?? null },
+          brochure: brochure ? { metro_access: brochure.metroAccess, leed_certification: brochure.leedCertification,
+            well_certification: brochure.wellCertification, green_building_standard: brochure.greenBuildingStandard } : null,
+          address: brochure?.address ?? null,
+          developer: brochure?.developer ?? null,
+          metroAccess: brochure?.metroAccess ?? null,
+          standardFloorArea: brochure?.standardFloorArea ?? null,
+          propertyManagement: brochure?.propertyManagement ?? null,
+          completionDate: brochure?.completionDate?.slice(0, 10) ?? null,
+          leedCertification: brochure?.leedCertification ?? null,
+          wellCertification: brochure?.wellCertification ?? null,
+          greenBuildingStandard: brochure?.greenBuildingStandard ?? null,
+        }];
+      }));
+      setRead({ key: readKey, values, error: null });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setRead({ key: readKey, values: new Map(),
+        error: error instanceof Error ? error.message : '候选方案数据读取失败' });
     });
-
     return () => controller.abort();
-  }, [idsKey, readKey]);
+  }, [accessToken, idsKey, readKey, reference]);
 
   if (!draftReady) return <ProposalLoadingShell />;
   if (!draft) return <EmptyProposalShell />;

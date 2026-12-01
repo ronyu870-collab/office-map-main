@@ -2,13 +2,14 @@ import * as React from 'react';
 import { webcrypto } from 'node:crypto';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildAggregateResult } from '@/src/lib/intelligence/query/result';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { fixture } from '@/src/lib/intelligence/query/__tests__/fixtures';
 import { buildingAnalysisHref } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
 import type { AgentProgressEvent } from '@/src/lib/intelligence/agent/agentStreamProtocol';
+import { QueryClientError } from '@/src/services/queryClientErrors';
 import type { HistoryOpened } from '@/src/lib/intelligence/query/historyProtocol';
 
 const client = vi.hoisted(() => ({ capabilities: vi.fn(), submit: vi.fn(), submitAgent: vi.fn(), submitAgentStream: vi.fn(), recover: vi.fn(), reportDelivery: vi.fn() }));
@@ -108,6 +109,10 @@ function controlResponsiveWidth(initialWidth: number) {
     window.dispatchEvent(new Event('resize'));
   } };
 }
+beforeAll(async () => {
+  // These tests measure workspace behavior after the lazy panels load.
+  await Promise.all([import('../HomeQueryMarkdown'), import('../HomeQueryHistory'), import('../HomeQueryResearchPanel')]);
+}, 30_000);
 beforeEach(() => {
   vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/');
   client.capabilities.mockResolvedValue(access); client.reportDelivery.mockResolvedValue(true);
@@ -126,9 +131,43 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
       message: '模型回答：' + body.question, historySaved: false,
     }));
     const { input } = await open(); send(input, '你好');
-    await screen.findByText('模型回答：你好');
+    await screen.findByText('模型回答：你好', {}, { timeout: 3000 });
     expect(client.submitAgent).toHaveBeenCalledTimes(1);
     expect(client.submit).not.toHaveBeenCalled();
+  });
+
+  it('uses the selected paid tier on submission, keeps it on retry and starts a new ID for another tier', async () => {
+    client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true,
+      modelModes: ['quick', 'professional', 'deep'] });
+    client.submitAgentStream.mockRejectedValueOnce(new QueryClientError('network', 'interrupted'))
+      .mockImplementation(async (_scope, body: Submission) => ({ ...help(body), status: 'assistant', message: '已核对。' }));
+    const { input } = await open();
+    const picker = screen.getByRole('combobox', { name: '回答模式' });
+    expect(picker).toHaveValue('auto');
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['自动', '快速', '专业', '深度']);
+    fireEvent.change(picker, { target: { value: 'professional' } });
+    send(input, '需要先核对一份数据');
+    await screen.findByRole('button', { name: '重试本次请求' });
+    fireEvent.change(picker, { target: { value: 'deep' } });
+    fireEvent.click(screen.getByRole('button', { name: '重试本次请求' }));
+    await screen.findByText('已核对。');
+    expect(client.submitAgentStream.mock.calls[0][1]).toMatchObject({ mode: 'professional' });
+    expect(client.submitAgentStream.mock.calls[1][1]).toEqual(client.submitAgentStream.mock.calls[0][1]);
+    send(input, '继续核对另外一份');
+    await waitFor(() => expect(client.submitAgentStream).toHaveBeenCalledTimes(3));
+    expect(client.submitAgentStream.mock.calls[2][1]).toMatchObject({ mode: 'deep' });
+    expect(client.submitAgentStream.mock.calls[2][1].idempotencyKey).not.toBe(client.submitAgentStream.mock.calls[0][1].idempotencyKey);
+  });
+
+  it('offers basic data lookup when no model tier is available', async () => {
+    client.capabilities.mockResolvedValue({ ...access, modelModes: [], agentEnabled: false });
+    client.submit.mockImplementation(async (_scope, body: Submission) => help(body));
+    const { input } = await open();
+    expect(screen.queryByRole('combobox', { name: '回答模式' })).toBeNull();
+    expect(screen.getByText('当前支持基础查数')).toBeInTheDocument();
+    send(input, '查询具体季度和指标');
+    await waitFor(() => expect(client.submit).toHaveBeenCalledOnce());
+    expect(client.submitAgentStream).not.toHaveBeenCalled();
   });
 
   it('shows only observed DeepSeek progress until the signed terminal reply has arrived', async () => {
@@ -167,7 +206,7 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
     });
     client.recover.mockResolvedValue({ status: 'assistant', requestId: requestIds[0], message: '已恢复流式原请求' });
     const opened = await open(); send(opened.input, '需要恢复的流式请求');
-    await screen.findByText('正在研究你的问题…');
+    await screen.findByText('正在确认查询范围…');
     const storageKey = `trusted-query:last:${JSON.stringify(scope)}`;
     expect(sessionStorage.getItem(storageKey)).toBe(requestIds[0]);
     if (mode === 'disconnect') await act(async () => terminal.resolve(undefined));
@@ -185,6 +224,48 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
     await act(async () => terminal.resolve(undefined));
   });
 
+  it.each([false, true])('reuses the same key and recovers an already-received run after disconnect (started=%s)', async started => {
+    client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true });
+    client.submitAgentStream.mockImplementationOnce(async (_scope, _body, _signal, onProgress) => {
+      if (started) onProgress({ type: 'run_started', requestId: requestIds[0] });
+      throw new QueryClientError('network', 'interrupted');
+    }).mockResolvedValueOnce({ status: 'already_received', requestId: requestIds[0] });
+    client.recover.mockResolvedValue({ status: 'running', requestId: requestIds[0] });
+    const { input } = await open();
+    send(input, '同一条流式请求');
+    fireEvent.click(await screen.findByRole('button', { name: '重试本次请求' }));
+    await screen.findByText(/服务端仍在处理/);
+    expect(client.submitAgentStream.mock.calls[1][1]).toEqual(client.submitAgentStream.mock.calls[0][1]);
+    expect(client.recover).toHaveBeenCalledWith(scope, requestIds[0], expect.any(AbortSignal));
+    expect(sessionStorage.getItem(`trusted-query:last:${JSON.stringify(scope)}`)).toBe(requestIds[0]);
+  });
+
+  it.each(['network', 'service'] as const)('preserves draft, transcript and recovery reference on %s then clears on confirmed denial', async kind => {
+    client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true });
+    client.submitAgentStream.mockImplementationOnce(async (_scope, _body, _signal, onProgress) => {
+      onProgress({ type: 'run_started', requestId: requestIds[0] });
+      throw new QueryClientError('network', 'interrupted');
+    });
+    const { input } = await open();
+    send(input, '已提交的问题');
+    await screen.findByRole('button', { name: '检查状态并恢复结果' });
+    fireEvent.change(input, { target: { value: '仍在编辑的新草稿' } });
+    client.capabilities.mockRejectedValueOnce(new QueryClientError(kind, 'temporary'));
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await screen.findByText(/已保留当前内容/);
+    expect(input).toHaveValue('仍在编辑的新草稿');
+    expect(screen.getByRole('article', { name: '本次问答' })).toHaveTextContent('已提交的问题');
+    const storageKey = `trusted-query:last:${JSON.stringify(scope)}`;
+    expect(sessionStorage.getItem(storageKey)).toBe(requestIds[0]);
+    client.capabilities.mockRejectedValueOnce(new QueryClientError('identity', 'revoked'));
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(input).toBeDisabled());
+    expect(input).toHaveValue('');
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
+    expect(screen.queryByRole('button', { name: '检查状态并恢复结果' })).toBeNull();
+    expect(client.recover).not.toHaveBeenCalled();
+  });
+
   it('does not describe a limited tool observation as completed', async () => {
     client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true });
     const terminal = deferred<void>();
@@ -196,8 +277,8 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
       return { requestId: requestIds[0], status: 'assistant', conversation: body.conversation, message: '本轮查询未完成。' };
     });
     const { input } = await open(); send(input, '当前查询');
-    await screen.findByText('部分数据步骤未完成，正在整理说明…');
-    expect(screen.queryByText('数据步骤已完成，正在整理回答…')).not.toBeInTheDocument();
+    await screen.findByText('正在核对哪些内容可以回答…');
+    expect(screen.queryByText('正在把数据与结论对应起来…')).not.toBeInTheDocument();
     await act(async () => terminal.resolve(undefined));
   });
 

@@ -9,6 +9,7 @@ import { agentChartDescriptorSchema } from '@/src/lib/intelligence/query/chartPr
 import { renderChartSvg, type ChartRequest, type ResultChart } from '@/src/lib/intelligence/query/charts';
 import { units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
+import { deliveryActionMessage } from '@/src/services/queryClientErrors';
 import { useQueryPresentationReceipt } from './useQueryPresentationReceipt';
 import styles from './HomeQuery.module.css';
 import workspaceStyles from './HomeQueryChartWorkspace.module.css';
@@ -77,7 +78,7 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       void trustedQueryClient.reportDelivery(scope, file, 'browser_download_dispatched');
       setMessage('已发起图片与来源包下载 · 仅供内部分析');
-    } catch (error) { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '图片下载未完成，请重试。'); }
+    } catch (error) { if (!controller.signal.aborted) setMessage(deliveryActionMessage(error)); }
     finally { if (!controller.signal.aborted) setBusy(false); if (active.current === controller) active.current = null; }
   }
   function apply(event: React.FormEvent) {

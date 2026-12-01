@@ -19,6 +19,7 @@ import { WorkspaceShell } from '@/src/components/layout';
 import { createIntelligenceMapHandoff } from '@/src/app/map/model/intelligenceMapHandoff';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { AppHeader, Badge, Button, LoadingState } from '@/src/components/ui';
+import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
 import type { RequirementParseResult, RequirementSupportStatus } from '@/src/lib/intelligence/requirementSchema';
 import { beginProposalDraft, getProposalDraftScope, type ProposalDraftScope } from '@/src/lib/intelligence/proposalDraft';
@@ -133,7 +134,7 @@ export function IntelligenceWorkspace() {
   }, [router, status]);
 
   if (status !== 'authenticated' || !session) return <IntelligenceLoadingShell />;
-  if (!isIntelligencePreviewEnabled(session.role)) return <PreviewUnavailable />;
+  if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) return <PreviewUnavailable />;
   const scope = getProposalDraftScope(session);
   const key = scope ?? JSON.stringify([session.session.user.id, session.user.id, session.role]);
   return <LegacyRequirementWorkspace key={key} accessToken={session.session.access_token} scope={scope} />;
@@ -166,7 +167,7 @@ function LegacyRequirementWorkspace({ accessToken, scope }: { accessToken: strin
         latestMetricResult,
       ] = await Promise.all([
         supabase.from('buildings').select('id', { count: 'exact', head: true }).eq('tracking_scope', 'tracked'),
-        supabase.from('building_metrics').select('id', { count: 'exact', head: true }),
+        supabase.from('building_metrics').select('id', { count: 'exact', head: true }).eq('is_locked', true).not('is_draft', 'is', true),
         supabase.from('lease_transactions').select('id', { count: 'exact', head: true }),
         supabase.from('lease_transactions').select('id', { count: 'exact', head: true }).not('lease_term_months', 'is', null),
         supabase.from('building_brochure_data').select('id', { count: 'exact', head: true }),
@@ -175,6 +176,7 @@ function LegacyRequirementWorkspace({ accessToken, scope }: { accessToken: strin
         supabase
           .from('building_metrics')
           .select('record_year, record_quarter')
+          .eq('is_locked', true).not('is_draft', 'is', true)
           .order('record_year', { ascending: false })
           .order('record_quarter', { ascending: false })
           .limit(1)

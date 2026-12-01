@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { selectConfiguredModel, type RegisteredModel } from '../control/config';
+import { deploymentLimits, selectConfiguredModel, type RegisteredModel } from '../control/config';
+import { environmentControl } from '../control/environment';
 import type { RuntimeControlBinding } from '../control/runtimeControl';
 import { requiresDataFactEvidence } from './queryObligation';
 import { compactModelContext, modelContextEnvelope, externalModelForbidden } from './modelContext';
@@ -10,8 +10,8 @@ import { createDeepSeekAdapter } from './deepseekAdapter';
 import { scopedModelProfileSchema, type ScopedModelProfile } from './modelProfile';
 import { pitchPreparationTools } from '@/src/lib/pitch/ai/toolSchemas';
 
-export const modelModeSchema = z.enum(['quick', 'professional', 'deep']);
-export type ModelMode = z.infer<typeof modelModeSchema>;
+import { modelModeSchema, type ModelMode } from './modelProtocol';
+export { modelModeSchema, type ModelMode } from './modelProtocol';
 type ContextDomain = 'lease' | 'business' | 'knowledge';
 const limits = { quick: { rounds: 3, tools: 4 }, professional: { rounds: 7, tools: 10 }, deep: { rounds: 9, tools: 12 } } as const;
 const boundedNumber = (name: string, fallback: number, min: number, max: number) => {
@@ -44,6 +44,26 @@ export function modelAvailability(actorId: string, configuration?: ScopedModelPr
   }
   return { deepseek: registered?!!process.env.DEEPSEEK_API_KEY?.trim()&&registered.some(m=>m.provider==='deepseek'&&m.enabled):deepseekAgentConfigured(), openai, modes: ['quick', 'professional', 'deep'] as const };
 }
+export function availableQueryModes(actorId: string, control: RuntimeControlBinding): ModelMode[] {
+  try { deploymentLimits(); } catch { return []; }
+  const registered = control.availabilityModels ?? environmentControl().models;
+  const isAvailable = (model: RegisteredModel) => model.enabled && model.verification !== 'unverified'
+    && (model.provider === 'openai' ? openAIAllowed(actorId) && !!process.env.OPENAI_API_KEY?.trim() : deepseekAgentConfigured(model.model));
+  return modelModeSchema.options.filter(mode => {
+    if (control.snapshot) {
+      const id = control.snapshot.config.modes[mode].model;
+      return registered.some(model => model.id === id && isAvailable(model));
+    }
+    const configured = process.env[`AI_PROVIDER_${mode.toUpperCase()}`] ?? 'deepseek';
+    if (configured !== 'deepseek' && configured !== 'openai') return false;
+    const provider = configured === 'openai' && openAIAllowed(actorId) ? 'openai' : 'deepseek';
+    const model = provider === 'openai'
+      ? process.env[`OPENAI_AGENT_MODEL_${mode.toUpperCase()}`]?.trim() || process.env.OPENAI_AGENT_MODEL?.trim()
+      : deepSeekModelForMode(mode).model;
+    return registered.some(candidate => candidate.provider === provider && candidate.model === model && isAvailable(candidate));
+  });
+}
+
 type Rates = { input: number; output: number; basis: string };
 export type ModelAttempt = {
   protocol: 'agent-model-attempt/1'; mode: ModelMode; attempt: number; provider: ProviderId; model: string;

@@ -1,4 +1,4 @@
-import { handleAgentSubmission, type AgentStreamObserver } from './agentHttp';
+import { handleAgentSubmission } from './agentHttp';
 import type { queryHttpDependencies } from '../query/http';
 import { agentStreamEventSchema, type AgentStreamEvent } from './agentStreamProtocol';
 
@@ -31,8 +31,12 @@ export function handleAgentStream(request: Request, dependencies: ReturnType<typ
           const response = await handleAgentSubmission(forwarded, dependencies, emit);
           if (aborter.signal.aborted) return;
           const result = await response.json();
+          if (response.status === 202 && result?.status === 'already_received') {
+            await emit({ type: 'run_already_received', requestId: result.requestId });
+            return;
+          }
           if (response.status !== 200 || !result || !['ready', 'assistant'].includes(result.status)) {
-            await emit({ type: 'run_failed', status: response.status,
+            await emit({ type: 'run_failed', status: response.status >= 400 ? response.status : 503,
               message: typeof result?.error === 'string' ? result.error : 'AI 请求未完成。' });
             return;
           }

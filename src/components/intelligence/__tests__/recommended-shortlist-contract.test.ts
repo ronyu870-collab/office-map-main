@@ -35,9 +35,10 @@ describe('Intelligence recommended shortlist contract', () => {
     expect(route).toContain('loadRecommendationCatalog');
     expect(route).toContain('loadRecommendationEvidence');
     expect(route).toContain('buildRecommendationUniverse');
+    expect(route).toContain('recheckRecommendationEvidence');
     expect(loader).toContain("from('buildings')");
     expect(loader).toContain("from('building_metrics')");
-    expect(loader).toContain("from('building_brochure_data')");
+    expect(loader).not.toContain("from('building_brochure_data')");
     expect(workspace).toContain('recommendIntelligenceBuildings');
     expect(workspace).not.toContain('loadIntelligenceRecommendationUniverse');
   });

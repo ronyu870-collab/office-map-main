@@ -33,6 +33,12 @@ export async function resolveEffectiveRequestIdentity(
   }
 
   const { data: { user: caller }, error: authError } = await client.auth.getUser(accessToken);
+  // Supabase reports a failed Auth fetch with status 0. A missing status
+  // alone does not distinguish a network failure from invalid credentials.
+  const authStatus = authError?.status;
+  if (authStatus === 0 || authStatus === 429 || (authStatus ?? 0) >= 500) {
+    return { response: NextResponse.json({ error: '认证服务暂不可用' }, { status: 503 }) };
+  }
   if (authError || !caller) {
     return { response: NextResponse.json({ error: '登录状态已失效，请重新登录' }, { status: 401 }) };
   }

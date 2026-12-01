@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { Button } from '@/src/components/ui/Button';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
+import { deliveryActionMessage } from '@/src/services/queryClientErrors';
 import type { QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import styles from './HomeQuery.module.css';
 export function HomeQueryKnowledge({ result, requestId, scope, visible }: {
@@ -36,9 +37,9 @@ export function HomeQueryKnowledge({ result, requestId, scope, visible }: {
             window.setTimeout(() => URL.revokeObjectURL(url), 30000);
             setMessage('原件已交给浏览器下载，请按结果中的页码／位置核对；尚未确认本机保存完成。');
         }
-        catch (e) {
+        catch (error) {
             if (!controller.signal.aborted)
-                setMessage(e instanceof Error ? e.message : '原件不可用。');
+                setMessage(deliveryActionMessage(error));
         }
         finally {
             if (!controller.signal.aborted)

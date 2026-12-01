@@ -1,200 +1,50 @@
-import {
-  ParsedRequirementSchema,
-  REQUIREMENT_JSON_SCHEMA,
-  type ParsedRequirement,
-} from './requirementSchema';
+import { ParsedRequirementSchema, REQUIREMENT_JSON_SCHEMA } from './requirementSchema';
 import type { RequirementVocabulary } from './requirementResolver';
-
-const DEFAULT_BASE_URL = 'https://api.deepseek.com';
-const DEFAULT_MODEL = 'deepseek-v4-flash';
-const REQUEST_TIMEOUT_MS = 15_000;
-
-export type DeepSeekParseMeta = {
-  model: string;
-  inputTokens: number | null;
-  outputTokens: number | null;
-};
-
-type DeepSeekResponse = {
-  status?: string;
-  model?: string;
-  output?: Array<{
-    type?: string;
-    content?: Array<{ type?: string; text?: string }>;
-  }>;
-  usage?: {
-    input_tokens?: number;
-    output_tokens?: number;
-  };
-};
-
-export class IntelligenceAIError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode = 502,
-  ) {
-    super(message);
-    this.name = 'IntelligenceAIError';
-  }
-}
-
-function uniqueModels() {
-  const primary = process.env.DEEPSEEK_MODEL?.trim() || DEFAULT_MODEL;
-  const fallback = process.env.DEEPSEEK_FALLBACK_MODEL?.trim() || DEFAULT_MODEL;
-  return [...new Set([primary, fallback].filter(Boolean))];
-}
-
-function extractOutputText(payload: DeepSeekResponse) {
-  for (const item of payload.output ?? []) {
-    if (item.type !== 'message') continue;
-    for (const part of item.content ?? []) {
-      if (part.type === 'output_text' && part.text?.trim()) return part.text.trim();
-    }
-  }
-  return null;
-}
-
-function beijingDate() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-}
-
-function promptFor(requirement: string, vocabulary: RequirementVocabulary) {
-  return [
-    `Current Beijing date: ${beijingDate()}`,
-    'Task: extract one Beijing office-leasing client requirement into the required JSON schema.',
-    'Rules:',
-    '- Extract only what the user actually says or what is necessary to normalize dates/units.',
-    '- Never invent a building, rent, vacancy, availability, company fact, or client preference.',
-    '- For normalizedDistrict, normalizedSubmarket, and grades, use an exact value from the supplied vocabulary or null/omit from grades.',
-    '- If a location cannot be matched confidently, preserve the original wording in raw and add it to unresolved.',
-    '- Convert area to square metres and rent to RMB/sqm/day only when the conversion is unambiguous.',
-    '- If the user says a relative month such as “11月”, resolve it to YYYY-MM using the current Beijing date.',
-    '- If rent basis is not explicit, use basis="unspecified".',
-    '- “地铁近/交通方便” means metro.preferred=true; only set maxDistanceMeters when a numeric distance is stated.',
-    '- Output only data conforming to the JSON schema.',
-    '',
-    `Allowed districts: ${JSON.stringify(vocabulary.districts)}`,
-    `Allowed submarkets: ${JSON.stringify(vocabulary.submarkets)}`,
-    `Allowed grades: ${JSON.stringify(vocabulary.grades)}`,
-    '',
-    `Client requirement: ${requirement}`,
-  ].join('\n');
-}
-
-async function requestDeepSeek(
-  model: string,
-  requirement: string,
-  vocabulary: RequirementVocabulary,
-  requestSignal: AbortSignal,
-): Promise<{ parsed: ParsedRequirement; meta: DeepSeekParseMeta }> {
-  const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
-  if (!apiKey) {
-    throw new IntelligenceAIError('DeepSeek API 尚未配置，请先在 Vercel 设置 DEEPSEEK_API_KEY。', 503);
-  }
-
-  const baseUrl = (process.env.DEEPSEEK_API_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/$/, '');
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  const signal = AbortSignal.any([requestSignal, timeout]);
-
-  try {
-    const response = await fetch(`${baseUrl}/responses`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        instructions: 'You are a precise structured-data extractor for a commercial real-estate system. Do not answer conversationally.',
-        input: promptFor(requirement, vocabulary),
-        reasoning: { effort: 'none' },
-        max_output_tokens: 1400,
-        text: {
-          format: {
-            type: 'json_schema',
-            name: 'office_requirement',
-            schema: REQUIREMENT_JSON_SCHEMA,
-          },
-        },
-      }),
-      signal,
-      cache: 'no-store',
-    });
-
-    let payload: DeepSeekResponse | null = null;
-    try {
-      payload = await response.json() as DeepSeekResponse;
-    } catch {
-      payload = null;
-    }
-
-    signal.throwIfAborted();
-    if (!response.ok) {
-      throw new IntelligenceAIError(
-        `DeepSeek 请求失败（HTTP ${response.status}）`,
-        response.status === 401 || response.status === 403 ? 503 : 502,
-      );
-    }
-
-    if (payload?.status && payload.status !== 'completed') {
-      throw new IntelligenceAIError('DeepSeek 未完整返回结构化结果，请重试。');
-    }
-
-    const outputText = payload ? extractOutputText(payload) : null;
-    if (!outputText) throw new IntelligenceAIError('DeepSeek 返回了空结果，请重试。');
-
-    let json: unknown;
-    try {
-      json = JSON.parse(outputText);
-    } catch {
-      throw new IntelligenceAIError('DeepSeek 返回内容无法解析为 JSON，请重试。');
-    }
-
-    const parsed = ParsedRequirementSchema.safeParse(json);
-    if (!parsed.success) {
-      throw new IntelligenceAIError('DeepSeek 返回结构未通过业务校验，请重试。');
-    }
-
-    return {
-      parsed: parsed.data,
-      meta: {
-        model: payload?.model || model,
-        inputTokens: payload?.usage?.input_tokens ?? null,
-        outputTokens: payload?.usage?.output_tokens ?? null,
-      },
-    };
-  } catch (error) {
-    requestSignal.throwIfAborted();
-    if (error instanceof IntelligenceAIError) throw error;
-    if (timeout.aborted) {
-      throw new IntelligenceAIError('DeepSeek 响应超时，请稍后重试。', 504);
-    }
-    throw new IntelligenceAIError('DeepSeek 暂时不可用，请稍后重试。');
-  }
-}
+import { createModelRuntime } from './agent/modelRuntime';
+import { bindRuntimeControl } from './control/runtimeControl';
+import { IntelligenceAIError, type requireIntelligenceAccess } from './serverContext';
+import type { createRpcAuditPort } from './query/auditStore';
 
 export async function parseRequirementWithDeepSeek(
   requirement: string,
   vocabulary: RequirementVocabulary,
   signal: AbortSignal,
+  context: Awaited<ReturnType<typeof requireIntelligenceAccess>>,
+  requestId: string,
+  audit: ReturnType<typeof createRpcAuditPort>,
 ) {
-  let lastError: IntelligenceAIError | null = null;
+  const { client, identity, revalidate } = context;
+  const control = await bindRuntimeControl(client, identity, signal, requestId);
+  if (!control.availabilityModels?.length) throw new IntelligenceAIError('当前模型已暂停或暂不可用。', 503);
+  const runtime = createModelRuntime({ actorId: identity.actorId, question: requirement, mode: 'quick', control, revalidate,
+    admit: async currentSignal => {
+      const { data, error } = await client.rpc('ai_query_model_budget', {
+        p_actor: identity.actorId, p_effective: identity.effectiveUserId, p_session: identity.sessionId, p_request_id: requestId,
+      }).abortSignal(currentSignal);
+      if (error || data?.allowed !== true) throw new IntelligenceAIError('当前模型预算不足或预算服务暂不可用。', 503);
+    },
+    onAttempt: attempt => audit.append(requestId, 'accounting', attempt),
+  });
 
-  for (const model of uniqueModels()) {
-    signal.throwIfAborted();
-    try {
-      return await requestDeepSeek(model, requirement, vocabulary, signal);
-    } catch (error) {
-      if (!(error instanceof IntelligenceAIError)) throw error;
-      lastError = error;
-      if (error.statusCode === 503) break;
-    }
-  }
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', dateStyle: 'short' }).format(new Date());
+  const completion = await runtime.interpret([
+    { role: 'system', content: [
+      `Beijing date: ${today}. Extract the user's Beijing office leasing requirements into one JSON object.`,
+      'Extract only stated facts. Never invent buildings, rents, vacancy, availability or preferences.',
+      'Use exact vocabulary matches for normalized locations and grades, otherwise preserve raw wording and mark unresolved.',
+      'Convert area to square metres and rent to RMB/sqm/day only if unambiguous. If rent basis is unstated, use unspecified.',
+      'Use YYYY-MM for relative months. Set metro.preferred for a stated metro preference and maxDistanceMeters only for explicit distances.',
+      `Allowed vocabulary: ${JSON.stringify(vocabulary)}`,
+      `JSON schema: ${JSON.stringify(REQUIREMENT_JSON_SCHEMA)}`,
+    ].join('\n') },
+    { role: 'user', content: requirement },
+  ], signal);
 
-  throw lastError ?? new IntelligenceAIError('DeepSeek 暂时不可用，请稍后重试。');
+  let json: unknown;
+  try { json = JSON.parse(completion.message.content ?? ''); }
+  catch { throw new IntelligenceAIError('模型返回内容无法解析为 JSON，请重试。'); }
+  const parsed = ParsedRequirementSchema.safeParse(json);
+  if (!parsed.success || completion.message.calls?.length)
+    throw new IntelligenceAIError('模型返回结构未通过业务校验，请重试。');
+  return { parsed: parsed.data, meta: { model: completion.model, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens } };
 }

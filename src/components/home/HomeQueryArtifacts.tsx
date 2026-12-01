@@ -7,6 +7,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@/src/components/ui/Button';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
+import { deliveryActionMessage } from '@/src/services/queryClientErrors';
 import { agentChartDescriptorSchema } from '@/src/lib/intelligence/query/chartProtocol';
 import { chartBounds, distributionGeometry, chartFacets, heatmapFill, heatmapLegend, lineGeometry, scatterGeometry, type ChartRequest, type ResultChart } from '@/src/lib/intelligence/query/charts';
 import { defaultResultChartRequest, resultChartEligibility, resultNumericColumns } from '@/src/lib/intelligence/query/resultEligibility';
@@ -78,7 +79,13 @@ export function HomeQueryArtifacts({ result, requestId, scope, internalExport, o
         setChart(next); setPage(0); setMessage('');
       }
     } catch (error) {
-      if (!controller.signal.aborted) { if (typeof input !== 'string') { setChart(null); completedRequest.current = null; } setMessage(error instanceof Error ? error.message : '图表或下载未完成，请重试。'); }
+      if (!controller.signal.aborted) {
+        if (typeof input === 'string') setMessage(deliveryActionMessage(error));
+        else {
+          setChart(null); completedRequest.current = null;
+          setMessage(error instanceof Error ? error.message : '图表暂时不可用。请稍后打开原结果查看。');
+        }
+      }
     } finally { if (!controller.signal.aborted) setBusy(false); if (active.current === controller) active.current = null; }
   }, [scope, requestId, result, chart, request]);
   // Defer one microtask so StrictMode's discarded setup cannot dispatch a chart.
