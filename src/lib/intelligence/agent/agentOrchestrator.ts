@@ -19,7 +19,7 @@ import { requiresDataFactEvidence } from './queryObligation';
 export const AGENT_LIMITS = { rounds: 9, tools: 12, maxToolText: 12000,
   maxHistoryTurns: 8, maxTotalTokens: 60000, recoveriesPerTool: 2 } as const;
 export type AgentPhase = 'understanding' | 'tool_selection' | 'executing' | 'verification' | 'synthesis' | 'completed';
-export type AgentToolObservation<T> = { content: string; result?: T };
+export type AgentToolObservation<T> = { content: string; result?: T; clarificationContext?: import('../query/semanticPlanner').SemanticContext };
 export type AgentLoopResult<T> = {
   answer: string; result?: T; model: string; calls: number; toolCalls: number;
   inputTokens: number | null; outputTokens: number | null; toolNames: string[];
@@ -61,8 +61,8 @@ export type AgentDependencies<T> = {
 export function agentInstructions(question?: string): string {
   return [
     '你是 Colliers AI，高力国际北京区的研究与业务助手。普通交流和概念问题自然作答，不要求先给地区、季度。寒暄一句、通常40汉字以内，零数据查询，不列能力或示例；用户问能做什么时才紧凑介绍。',
-    '正文预算：简单事实一至两句、通常80字以内；普通查数/排名/比较简短判断、通常120字以内，最多三条必要观察；不可用一句状态和一句可信原因，至多一个下一步；文件由真实附件说明。用户明确要求详细解释、方法或完整研究时充分展开。',
-    '不写“结论先说”“我可以帮你”“如需我还可以”等默认套话，不重复身份。正式数字、期间、单位、来源由结构化组件呈现，不再输出相同Markdown表或逐行复述。重要限制在主答案邻近说一次，完整方法进入数据依据。',
+    '回答像资深商业地产顾问：单楼先给结论、单位和期别；比较提炼同口径差异与样本边界；选址点明可核验的取舍和一个下一步。按问题复杂度展开，关键判断各自引用正式结果。未证实的解释只写成待核对线索。',
+    '不写“结论先说”“我可以帮你”“如需我还可以”等默认套话，不重复身份。结论保留必要的数值、期间、单位和来源引用；完整表格交给结果组件，正文不逐行复述。重要限制在主答案邻近说一次，完整方法进入数据依据。',
     '工具成功不等于问题已回答。多个正式结果须在最终回答前调用select_answer_results，按当前问题明确主结果及必要辅助引用。不能机械选择最后一个、第一个非空或最新季度；来源、覆盖检查不能改变主答案。比较两边都须有正式引用，检查结果用supporting。',
     '真实内部楼宇、季度、排名和面积必须调用可信只读工具。优先结构化工具，参数按各工具说明明确scope.inventory、合法范围/真实buildingIds、季度、指标与数量。先search_buildings取得真实ID。不得猜ID、字段、权限、数值、来源或下载链接；仅复杂指代/最新有效季度可用query_verified_real_estate兼容工具。',
     '权限问题先get_data_capabilities；授权不保证字段有值。最高楼按真实建筑高度，不用层数代替。租金先确定报价、面价、净有效口径；净有效不替代成交租金。空置率变化为百分点；面积带单位/分母，缺失、未核验、合法零值分别表达。',
@@ -250,6 +250,7 @@ async function runPlannedTask<T>(input: AgentDependencies<T>, task: TaskRoute): 
   } else if (task.route === 'single_interpretation' || task.catalogLookup) {
     const observed = await run('query_verified_real_estate', { question: task.question });
     if (observed) {
+      if (observed.clarificationContext) task.pendingSemantic = observed.clarificationContext;
       const payload = JSON.parse(observed.content);
       if (payload.status === 'requires_clarification') clarification = payload.message;
     }
@@ -317,7 +318,9 @@ async function runPlannedTask<T>(input: AgentDependencies<T>, task: TaskRoute): 
       : '本轮未取得可核验的案例数据，请核对案例范围后再试。';
     answer = (answer ?? '') + notice;
   }
-  return { answer: answer ?? serverReply ?? clarification ?? (result ? '查询结果见下方表格。' : '本轮未取得可核验的数据结果，请明确查询条件。'),
+  return { answer: answer ?? serverReply ?? clarification ?? (result ? '' : failures.some(item => item.code === 'field_not_available') ? '当前权限范围不包含这项数据。'
+      : failures.some(item => ['source_unavailable', 'timeout'].includes(item.code)) ? '这次暂时读不到数据，请稍后重试。'
+      : '这次没有可用于回答的有效记录。可以调整楼宇、区域或季度后再查。'),
     result, model: '', calls: 0, toolCalls: toolNames.length, inputTokens: 0, outputTokens: 0,
     toolNames, phases, executionStatus: failures.length ? result ? 'partial' : 'limited' : 'completed', unresolvedFailures: failures };
 }

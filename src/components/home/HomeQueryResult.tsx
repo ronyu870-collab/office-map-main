@@ -7,7 +7,9 @@ import { researchAnalysisSchema, type ResearchAnalysis } from '@/src/lib/intelli
 import { metricLabels, resultMetrics, resultMetricAnalysis } from '@/src/lib/intelligence/query/multiMetricView';
 import { resultAvailability } from '@/src/lib/intelligence/query/resultAvailability';
 import { resultBuildingRows } from '@/src/lib/intelligence/query/buildingCards';
-import { composeResponse, responseDecision, responseBuildingLocation, responseFactCells, responseResultContent, responseTableTitle } from '@/src/lib/intelligence/query/responsePresentation';
+import { Button } from '@/src/components/ui/Button';
+import { projectResultTable } from '@/src/lib/intelligence/query/tableView';
+import { composeResponse, responseDecision, responseBuildingLocation, responseFactCells, responsePresentationSchema, responseResultContent, responseTableTitle } from '@/src/lib/intelligence/query/responsePresentation';
 import type { QueryClientScope } from '@/src/services/trustedQueryClient';
 import { useQueryPresentationReceipt } from './useQueryPresentationReceipt';
 import { HomeQueryResearch } from './HomeQueryResearch';
@@ -42,6 +44,14 @@ export const HomeQueryResult = React.memo(function HomeQueryResult({ result, req
   const membershipMode = sampleMembershipRequest(question);
   const blocks = React.useMemo(() => composeResponse(undefined, result, answerTask, question).blocks, [result, answerTask, question]);
   const availability = resultAvailability(result);
+  const conclusionSources = React.useMemo(() => {
+    const presentation = responsePresentationSchema.safeParse(result.parameters.responsePresentation).data;
+    if (!presentation?.evidence?.length) return [];
+    const { table } = projectResultTable(result);
+    const known = new Set(result.sources.map(source => source.id));
+    return [...new Set(presentation.evidence.flatMap(({ row, field }) => table.rows[row]?.cells[field]?.sourceIds ?? []))]
+      .filter(id => known.has(id));
+  }, [result]);
   const decision = React.useMemo(() => responseDecision(result, answerTask, question), [result, answerTask, question]);
   const facts = React.useMemo(() => responseFactCells(result, answerTask), [result, answerTask]);
   const research = React.useMemo(() => {
@@ -143,6 +153,8 @@ export const HomeQueryResult = React.memo(function HomeQueryResult({ result, req
     destination?.focus({ preventScroll: true });
   }
   return <section ref={resultPanel} tabIndex={-1} className={`${styles.result} ${experienceStyles.result}`} aria-label="查询结果" data-presentation={presentation} data-result-id={result.resultId}>
+    {conclusionSources.length > 0 && <Button variant="ghost" className={styles.resultDisclosure}
+      onClick={event => showSources(conclusionSources, '正文的数据依据', event.currentTarget)}>查看结论依据</Button>}
     {availability && <section className={styles.emptyState} aria-label="查询数据状态"><h3>{availability.title}</h3><p>{availability.description}</p></section>}
     {blocks.map(block => <div key={`${result.resultId}:${block.type}`} className={block.type === 'file' ? experienceStyles.readingVisual : ['analysis', 'building', 'table', 'research'].includes(block.type) ? experienceStyles.readingSection : undefined}>
       {renderers[block.type]?.()}

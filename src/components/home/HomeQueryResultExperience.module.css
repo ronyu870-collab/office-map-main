@@ -129,3 +129,6 @@
 .memberPagination { display: flex; align-items: center; gap: var(--cd-space-3); color: var(--cd-color-text-secondary); }
 .memberPagination button:disabled { opacity: .45; cursor: not-allowed; }
 @media (pointer: coarse) { .memberList button, .memberPagination button, .membership select { min-height: 44px; } }
+
+.groundedParagraph { font-size: var(--cd-ai-body-size); line-height: var(--cd-ai-body-leading); overflow-wrap: anywhere; }
+.groundedParagraph + .groundedParagraph { margin-top: var(--cd-space-3); }

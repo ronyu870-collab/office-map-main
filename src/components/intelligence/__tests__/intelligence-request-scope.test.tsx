@@ -25,7 +25,7 @@ function session(realId: string, effectiveId: string): AuthSessionResult {
 }
 
 it('cancels the previous scope and never renders its late result after the effective identity changes', async () => {
-  mocks.session = session('operator', 'first');
+  mocks.session = session('operator', 'operator');
   let reject!: (reason: Error) => void;
   mocks.recommend.mockReturnValueOnce(new Promise((_, failed) => { reject = failed; }));
   const view = render(<IntelligenceRecommendationWorkspace />);
@@ -37,8 +37,8 @@ it('cancels the previous scope and never renders its late result after the effec
   mocks.session = session('operator', 'second');
   view.rerender(<IntelligenceRecommendationWorkspace />);
   expect(signal.aborted).toBe(true);
-  expect(screen.getByRole('textbox', { name: '客户需求' })).toHaveValue('');
+  expect(screen.queryByRole('textbox', { name: '客户需求' })).not.toBeInTheDocument();
   await act(async () => reject(new Error('旧账号的迟到结果')));
   expect(screen.queryByText('旧账号的迟到结果')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '开始推荐' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: '开始推荐' })).not.toBeInTheDocument();
 });

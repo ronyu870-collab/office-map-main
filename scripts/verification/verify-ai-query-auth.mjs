@@ -184,11 +184,56 @@ try{
   await check('主页能力清单遵守真实身份、独立资格与当前字段权限',async()=>{
     assert.equal((await capabilities(null)).status,403);
     assert.equal((await capabilities(admin)).body.enabled,false);
-    const allowed=await capabilities(queryAdmin);assert.equal(allowed.body.enabled,true);assert.equal(allowed.body.examples.length,11);assert.match(allowed.headers.get('cache-control'),/no-store/);
+    const allowed=await capabilities(queryAdmin);
+    assert.equal(allowed.status,200);
+    assert.equal(allowed.body.enabled,true);
+    assert.match(allowed.headers.get('cache-control'),/no-store/);
+    const examples=allowed.body.examples;
+    assert.ok(Array.isArray(examples) && examples.length>=4 && examples.length<=20);
+    assert.equal(new Set(examples).size,examples.length);
+    for (const expected of ['CBD有哪些楼','CBD最高的楼是什么','2026Q3全部获权楼宇净有效租金','2026Q3全部获权楼宇空置率'])
+      assert.ok(examples.includes(expected),`Fixture is missing an executable example: ${expected}`);
+    for (const question of examples) {
+      assert.doesNotMatch(question,/金融街/);
+      for(const [period] of question.matchAll(/\d{4}Q[1-4]/g)) assert.ok(['2026Q2','2026Q3'].includes(period),question);
+      const execution=await call(queryAdmin,{idempotencyKey:randomUUID(),question});
+      assert.equal(execution.status,200,question);
+      assert.equal(execution.body.status,'ready',question);
+    }
     assert.equal((await capabilities(queryAdmin,{'X-Colliers-Impersonate-User':admin.id})).body.enabled,false);
     await grantQuery({setup:db},queryAdmin.id,{fields:[]});
     const catalog=await capabilities(queryAdmin);assert.deepEqual(catalog.body.examples,['CBD有哪些楼']);assert.notEqual(catalog.body.permissionRevision,allowed.body.permissionRevision);
     await grantQuery({setup:db},queryAdmin.id);
+  });
+  await check('能力示例随授权及正式记录变化，草稿、未锁定和超范围季度不进入建议',async()=>{
+    const owner=await person('admin','dynamic-capability');
+    const [inScope,excluded]=BUILDINGS;
+    await grantQuery({setup:db},owner.id,{fields:['netEffectiveRent','totalArea'],allSubmarkets:false,submarkets:['CBD'],
+      allBuildings:false,buildingIds:[inScope]});
+    const before=await capabilities(owner);
+    assert.ok(before.body.examples.includes('2026Q3全部获权楼宇净有效租金'));
+    const added=[[inScope,1,false,true],[inScope,2,true,true],[inScope,3,false,false],[excluded,4,false,true]], inserted=[];
+    try {
+      for(const [building,quarter,draft,locked] of added) {
+        const {rows}=await db.query(
+          'insert into public.building_metrics(building_id,record_year,record_quarter,total_area,net_effective_rent,vacant_area,is_draft,is_locked) values($1,2027,$2,10000,125,0,$3,$4) returning id',
+          [building,quarter,draft,locked]);
+        inserted.push(rows[0].id);
+      }
+      const latest=await capabilities(owner);
+      assert.equal(latest.status,200);
+      assert.equal(latest.body.permissionRevision,before.body.permissionRevision);
+      const questions=latest.body.examples;
+      assert.ok(questions.includes('CBD有哪些楼') && questions.includes('2027Q1全部获权楼宇净有效租金'));
+      for(const question of questions) assert.doesNotMatch(question,/2026Q|2027Q[234]|空置率|最高|金融街/);
+      const verified=await call(owner,{idempotencyKey:randomUUID(),question:'2027Q1全部获权楼宇净有效租金'});
+      assert.equal(verified.status,200);
+      assert.equal(verified.body.result.table.rows[0].cells.value.value.numeric,125);
+      const sources=verified.body.result.sources;
+      assert.ok(sources.length>0 && sources.every(source=>source.entityId===inScope));
+    } finally {
+      await db.query('delete from public.building_metrics where id=any($1::bigint[])',[inserted]);
+    }
   });
   await check('纯问题通过完整语法查目录/最高楼/季度170和17.5%，同一结果可恢复',async()=>{
     for(const [question,value] of [['CBD有哪些楼',null],['CBD最高的楼是什么',210],['2026年第三季度CBD净有效租金',170],['2026Q3CBD空置率',0.175]]){

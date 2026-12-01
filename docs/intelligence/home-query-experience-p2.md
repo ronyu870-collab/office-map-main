@@ -78,6 +78,32 @@ AI 专属色值和圆角在 `src/styles/tokens.css` 定义，01／06 记录角�
 
 按VERIFY-06同一瓶颈最多三轮的规定停止继续改动，全部失败和异常较慢样本保留，不将第三轮回退算成第四轮优化。两个A/B环境使用合成HTTP，不冒充真实Auth／数据库；精确新head的原CI继续独立验证，不能用它覆盖诊断环境的超预算事实。若后续需要继续优化，应先取得新的布局／绘制瓶颈证据或明确扩展交互策略范围；本轮没有授权改变100ms／500ms门槛。原始报告、源码指纹和分段证据见[P2验证记录第10节](../verification/colliers-ai-experience-p2/README.md#10-首次展开分段诊断三轮优化与回退)。
 
+### 在本地复跑页面回归
+
+在隔离工作树的一个终端按下方环境构建并启动。合成 Supabase 地址须与脚本的拦截规则一致。
+
+```sh
+export NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co
+export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_not_configured
+export NEXT_PUBLIC_AMAP_KEY=syntheticfixture
+npm run build
+npm run start -- --hostname 127.0.0.1 --port 3210
+```
+
+在另一终端运行以下命令，依赖与截图会保存在临时目录。
+
+```sh
+evidence_dir=$(mktemp -d)
+npm install --prefix "$evidence_dir" --no-save --ignore-scripts playwright-core@1.58.2
+node "$evidence_dir/node_modules/playwright-core/cli.js" install chromium
+PERF_PLAYWRIGHT_MODULE="$evidence_dir/node_modules/playwright-core" \
+  PERF_BROWSER_CHANNEL=chromium HOME_QUERY_P2_BUILD_MODE=production \
+  HOME_QUERY_P2_EVIDENCE_DIR="$evidence_dir/browser" \
+  node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
+```
+
+脚本使用真实构建页面与合成 HTTP 数据，运行环境须允许环回监听和启动 Chromium。
+
 ## 6. 发布与回退
 
 PR、精确 head、各检查、main 合并 SHA、对应 Vercel production 状态分别核实。若独立门槛缺失，继续交付分支、截图和可审阅 PR，准确记录阻碍，不将 PR 已创建或 Preview Ready 称为合并。

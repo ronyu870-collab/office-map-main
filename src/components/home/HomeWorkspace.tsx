@@ -24,7 +24,6 @@ import {
 import { WorkspaceShell } from '@/src/components/layout';
 import { HomeIntentLink } from './HomeIntentLink';
 import { HomeQuery } from './HomeQuery';
-import { queryScopeKey } from '@/src/services/trustedQueryClient';
 import styles from './HomeWorkspace.module.css';
 import type { HomeTeamActivityProps } from './HomeTeamActivity';
 import { useAppSession, useCanStartHomeNavigation } from '@/src/components/SessionProvider';
@@ -476,7 +475,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
             <h1 id="home-title" className="sr-only">{t("主页")}</h1>
             <div className={styles.workSurface}>
               {(canSeeIntelligence || !activeSession) && <div className={styles.queryArea}>
-                {activeSession ? <HomeQuery key={queryScopeKey(queryScope)} scope={queryScope} displayName={activeSession.displayName} />
+                {activeSession ? <HomeQuery scope={queryScope} displayName={activeSession.displayName} />
                   : <div className={styles.querySkeleton} aria-hidden="true" />}
               </div>}
               <nav className={styles.navigation} aria-label={t("业务入口")}>

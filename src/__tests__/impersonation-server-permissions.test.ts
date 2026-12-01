@@ -42,6 +42,7 @@ describe('server-side impersonation permission inheritance', () => {
     const leaseExport = source('src/app/api/lease-submission/export/route.ts');
     const brokers = source('src/app/api/brokers/route.ts');
     const intelligence = source('src/lib/intelligence/serverContext.ts');
+    const queryAuthority = source('src/lib/intelligence/query/serverAuthority.ts');
 
     expect(leaseRead).toContain('resolveLeaseReadAccess(identity.effectiveRole');
     expect(submissions).toContain("identity.effectiveRole === 'admin'");
@@ -49,7 +50,12 @@ describe('server-side impersonation permission inheritance', () => {
     expect(teamSubmissions).toContain('canViewLeaseTeamSubmissions(identity.effectiveRole)');
     expect(leaseExport).toContain("identity.effectiveRole !== 'admin'");
     expect(brokers).toContain('resolveEffectiveRequestIdentity(req, supabaseAdmin)');
-    expect(intelligence).toContain('isIntelligencePreviewEnabled(identity.effectiveRole)');
+    expect(intelligence).toContain('verifyQueryIdentity(request, client)');
+    expect(intelligence).toContain('identity.actorId !== identity.effectiveUserId');
+    expect(intelligence).toContain('loadDataAuthority(client, identity, signal)');
+    expect(queryAuthority).toContain('request.headers.has(IMPERSONATION_REQUEST_HEADER)');
+    expect(queryAuthority).toContain("client.rpc('ai_query_authority'");
+    expect(queryAuthority).toContain("access_policy: z.literal('admin-only/1')");
   });
 
   it('prevents the real admin JWT from mutating privileged data while simulation is active', () => {

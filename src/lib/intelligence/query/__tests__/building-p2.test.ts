@@ -22,6 +22,16 @@ describe('P2 building identity and result contract', () => {
     expect(resolveBuildingCandidates('合成中心', rows).unique).toBeNull();
     expect(resolveBuildingCandidates('合成中心一', rows).unique).toBeNull();
   });
+  it('routes 介绍一下汉威 and 汉威怎么样 to the authorized catalog, with ambiguity preserved', () => {
+    for (const question of ['介绍一下汉威', '汉威怎么样']) {
+      expect(routeTask(question)).toMatchObject({ catalogLookup: 'profile', route: 'deterministic_query' });
+    }
+    const known = { id: a, name: '汉威大厦', submarket: 'CBD', aliases: ['汉威旧称'] };
+    expect(resolveBuildingCandidates('汉威', [known], [], [], true).unique?.id).toBe(a);
+    expect(resolveBuildingCandidates('汉威旧称', [known], [], [], true).unique?.id).toBe(a);
+    expect(resolveBuildingCandidates('汉威', [known, { id: b, name: '汉威中心', submarket: '金融街' }], [], [], true).unique).toBeNull();
+    expect(routeTask('CBD净有效租金水平怎么样').catalogLookup).toBeUndefined();
+  });
   it('T02 project associations stay candidates even if only one visible tower remains', () => {
     expect(resolveBuildingCandidates('项目别称', rows, [], [{ building_id: a }])).toMatchObject({ unique: null, reason: 'project', candidates: [rows[0]] });
     const duplicate = [{ ...rows[0], aliases: ['同名别称'] }, rows[1]];

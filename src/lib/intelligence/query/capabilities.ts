@@ -1,13 +1,46 @@
 import { randomUUID } from 'node:crypto';
 import { bindRuntimeControl } from '../control/runtimeControl';
-import { modelAvailability } from '@/src/lib/intelligence/agent/modelRuntime';
+import { availableQueryModes, type ModelMode } from '@/src/lib/intelligence/agent/modelRuntime';
 import { authorizePlan } from './admission';
+import { readAvailablePeriods } from './availablePeriods';
 import { queryHttpDependencies } from './http';
 import { QUESTION_GRAMMAR_VERSION, QUESTION_SUBMARKETS, resolveBusinessQuestion } from './question';
-import { loadDataAuthority, verifyQueryIdentity } from './serverAuthority';
+import { loadDataAuthority, verifyQueryIdentity, type DataAuthority, type VerifiedQueryIdentity } from './serverAuthority';
+import { describePlanRead } from './snapshotReader';
 import { queryCapabilityManifest } from './capabilityManifest';
 
-export type QueryCapabilities = { enabled: boolean; examples: string[]; grammarVersion?: string; permissionRevision?: string; internalExport?: boolean; modelModes?: readonly ['quick', 'professional', 'deep']; agentEnabled?: boolean; agentStreamEnabled?: boolean; authority?: ReturnType<typeof queryCapabilityManifest> };
+export type QueryCapabilities = { enabled: boolean; examples: string[]; grammarVersion?: string; permissionRevision?: string; internalExport?: boolean; modelModes?: readonly ModelMode[]; agentEnabled?: boolean; agentStreamEnabled?: boolean; authority?: ReturnType<typeof queryCapabilityManifest> };
+
+function examplePlan(question: string, authority: DataAuthority) {
+  const result = resolveBusinessQuestion(question, new Date());
+  if (result.kind !== 'plan') return undefined;
+  try { authorizePlan(result.plan, authority); return result.plan; } catch { return undefined; }
+}
+
+async function quarterlyExamples(client: ReturnType<typeof queryHttpDependencies>['client'], identity: VerifiedQueryIdentity,
+  authority: DataAuthority, requestSignal: AbortSignal) {
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(2500)]);
+  const readings = await Promise.allSettled(['净有效租金', '空置率'].map(async metric => {
+    const scope = '全部获权楼宇';
+    const plan = examplePlan(`上季度${scope}${metric}`, authority);
+    if (!plan) return [];
+    const { periods } = await readAvailablePeriods(client, identity, authority, plan.scope, describePlanRead(plan).fields, signal);
+    const latest = periods.at(-1);
+    if (!latest) return [];
+    const period = `${latest.year}Q${latest.quarter}`;
+    const previous = periods.at(-2);
+    const trend = metric === '净有效租金' && previous && latest.year * 4 + latest.quarter === previous.year * 4 + previous.quarter + 1
+      ? [`${scope}${metric}${previous.year}Q${previous.quarter}至${period}趋势各期样本`] : [];
+    return [`${period}${scope}${metric}`, ...trend];
+  }));
+  requestSignal.throwIfAborted();
+  for (const reading of readings) {
+    if (reading.status === 'rejected' && reading.reason instanceof Error
+      && ['QUERY_DENIED', 'QUERY_UNAUTHENTICATED'].includes(reading.reason.message)) throw reading.reason;
+  }
+  return readings.every(reading => reading.status === 'fulfilled') ? readings.flatMap(reading => reading.value) : [];
+}
+
 export async function handleQueryCapabilities(request: Request, dependencies: ReturnType<typeof queryHttpDependencies>): Promise<Response> {
   const json = (body: QueryCapabilities, status = 200) => Response.json(body, { status, headers: {
     'Cache-Control': 'private, no-store', Vary: 'Authorization, X-Colliers-Impersonate-User', 'X-Content-Type-Options': 'nosniff',
@@ -18,17 +51,15 @@ export async function handleQueryCapabilities(request: Request, dependencies: Re
     const authority = await loadDataAuthority(dependencies.client, identity, AbortSignal.any([request.signal, AbortSignal.timeout(10000)]));
     if (!authority.grants.includes('query:catalog')) return json({ enabled: false, examples: [] });
     const market = QUESTION_SUBMARKETS.find(name => authority.allSubmarkets || authority.submarkets.includes(name)) ?? '全部获权楼宇';
-    // Examples describe syntax, not the existence, period coverage or value of data.
-    const examples = [`${market}有哪些楼`, `${market}最高的楼是什么`, `2026年第三季度${market}净有效租金`, `2026年第三季度${market}空置率`, `${market}净有效租金2026Q1至2026Q3趋势各期样本`, '2026Q3全部获权楼宇净有效租金按子市场比较', '2026Q3全部获权楼宇空置率按子市场和等级交叉统计', '2026Q3全部获权楼宇净有效租金与空置率关系', '2026Q3全部获权楼宇净有效租金分布', `上季度${market}净有效租金`, `${market}空置率最近4个已结束季度趋势各期样本`]
-      .filter(question => {
-        const result = resolveBusinessQuestion(question, new Date());
-        if (result.kind !== 'plan') return false;
-        try { authorizePlan(result.plan, authority); return true; } catch { return false; }
-      });
-    const binding=await bindRuntimeControl(dependencies.client,identity,AbortSignal.any([request.signal,AbortSignal.timeout(4000)]),randomUUID());
-    const models = modelAvailability(identity.actorId,binding.availabilityModels), available = models.deepseek || models.openai;
+    const [binding, periodExamples] = await Promise.all([
+      bindRuntimeControl(dependencies.client, identity, AbortSignal.any([request.signal, AbortSignal.timeout(4000)]), randomUUID()),
+      quarterlyExamples(dependencies.client, identity, authority, request.signal),
+    ]);
+    const examples = [`${market}有哪些楼`, ...periodExamples, `${market}最高的楼是什么`]
+      .filter(question => examplePlan(question, authority));
+    const modelModes = availableQueryModes(identity.actorId, binding), available = modelModes.length > 0;
     return json({ enabled: true, examples, internalExport: authority.grants.includes('export:internal'), agentEnabled: available,
-      modelModes: models.modes, agentStreamEnabled: available && process.env.AI_AGENT_STREAM_ENABLED !== 'false', grammarVersion: QUESTION_GRAMMAR_VERSION, permissionRevision: authority.permissionRevision, authority: queryCapabilityManifest(authority) });
+      modelModes, agentStreamEnabled: available && process.env.AI_AGENT_STREAM_ENABLED !== 'false', grammarVersion: QUESTION_GRAMMAR_VERSION, permissionRevision: authority.permissionRevision, authority: queryCapabilityManifest(authority) });
   } catch (error) {
     const denied = error instanceof Error && ['QUERY_DENIED', 'QUERY_UNAUTHENTICATED'].includes(error.message);
     return json({ enabled: false, examples: [] }, denied ? 403 : 503);

@@ -31,7 +31,22 @@ it('delivers real XLSX selected rows through the authenticated recovery/artifact
 });
 it('denies missing export grants before reading the archive and rejects forged selections', async () => {
   state.exportAllowed = false; expect((await download([0])).status).toBe(403); expect(state.archiveReads).toBe(0);
-  state.exportAllowed = true; expect((await download([99])).status).toBe(422);
+  state.exportAllowed = true;
+  const invalid = await download([99]);
+  expect(invalid.status).toBe(422);
+  expect(await invalid.json()).toMatchObject({ failureCode: 'selection_invalid', error: expect.stringContaining('重新选择') });
+});
+it('offers CSV when a verified source exceeds the Excel cell limit', async () => {
+  const raw = buildListResult(fixture(), ['height']);
+  const sourceId = raw.table.rows[0].cells.height.sourceIds[0];
+  state.result = { ...raw, sources: raw.sources.map(source => source.id === sourceId
+    ? { ...source, rawValue: 'x'.repeat(32768) } : source) };
+  const excel = await download([0]);
+  expect(excel.status).toBe(413);
+  expect(await excel.json()).toMatchObject({ failureCode: 'csv_alternative', error: expect.stringContaining('改用 CSV') });
+  const csv = await download([0], raw.resultId, 'csv_zip');
+  expect(csv.status).toBe(200);
+  expect(csv.headers.get('content-type')).toBe('application/zip');
 });
 it('rechecks permissions before delivery even when the same file bytes are warm in the renderer cache', async () => {
   expect((await download([0])).status).toBe(200);

@@ -16,9 +16,11 @@ export function selectExportRows(result: QueryResult, selection: TableExportSele
     || selection.rowIndexes.some(index => index >= result.table.rows.length)) throw new Error('ARTIFACT_SELECTION_INVALID');
   const rows = selection.rowIndexes.map(index => result.table.rows[index]);
   const used = new Set(rows.flatMap(row => Object.values(row.cells).flatMap(cell => cell.sourceIds)));
+  const agentExport = result.parameters.agentExport;
   return { ...result, operation: 'list', analysis: null,
     parameters: { ...Object.fromEntries(Object.entries(result.parameters).filter(([key]) =>
       ['scope', 'period', 'start', 'end', 'base', 'current', 'executedPlan', 'field', 'fields', 'metric', 'metrics', 'mode', 'filter', 'filters', 'where', 'direction', 'limit', 'dataDomain', 'businessTool'].includes(key))),
+      ...(agentExport && typeof agentExport === 'object' ? { agentExport: { ...agentExport, singleSheet: false } } : {}),
       tableSelection: { kind: selection.kind, originalOperation: result.operation, originalRows: result.table.rows.length, exportedRows: rows.length },
     },
     table: { ...result.table, rows }, sources: result.sources.filter(source => used.has(source.id)),

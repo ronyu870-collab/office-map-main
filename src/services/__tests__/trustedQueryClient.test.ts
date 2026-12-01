@@ -119,6 +119,32 @@ describe('trusted query client current identity guard', () => {
     await expect(trustedQueryClient.download(scope, request, new AbortController().signal)).rejects.toThrow('身份已变化');
   });
 
+  it.each([
+    [401, 'sign_in', /重新登录/],
+    [403, 'access_denied', /无权访问/],
+    [409, 'not_ready', /稍后检查状态/],
+    [413, 'csv_alternative', /改用 CSV/],
+    [413, 'scope_limit', /减少行数或列数/],
+    [422, 'selection_invalid', /重新选择/],
+    [503, 'unavailable', /稍后/],
+  ])('uses a safe actionable message for download failure %s (%s)', async (status, failureCode, message) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ failureCode, error: 'internal error details' }, { status })));
+    const resultId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await expect(trustedQueryClient.download(scope, { requestId: resultId, resultId, action: 'export', format: 'xlsx' },
+      new AbortController().signal)).rejects.toMatchObject({ deliveryFailure: failureCode, message: expect.stringMatching(message) });
+  });
+
+  it('distinguishes retryable recovery outages from a confirmed loss of result access', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('upstream error', { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ status: 'changed' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ status: 'denied' }, { status: 403 })));
+    const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', signal = new AbortController().signal;
+    await expect(trustedQueryClient.recover(scope, requestId, signal)).rejects.toMatchObject({ kind: 'service', deliveryFailure: 'unavailable' });
+    await expect(trustedQueryClient.recover(scope, requestId, signal)).rejects.toMatchObject({ kind: 'service', deliveryFailure: 'changed' });
+    await expect(trustedQueryClient.recover(scope, requestId, signal)).rejects.toMatchObject({ kind: 'identity', deliveryFailure: 'access_denied' });
+  });
+
   it('verifies PDF MIME, extension, magic bytes and digest before releasing a report download', async () => {
     vi.stubGlobal('crypto', webcrypto);
     const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

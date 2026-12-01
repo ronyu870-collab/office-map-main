@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { buildTrendResult, buildListResult, buildAggregateResult, buildRankResult } from '../query/result';
 import { fixture, nameSource, source } from '../query/__tests__/fixtures';
@@ -11,6 +11,11 @@ import { sanitizeAuditContent } from '../query/auditStore';
 import { encryptAuditContent } from '../query/auditCrypto';
 import { formalTrend } from '../research/testFixtures';
 import { attachResearchAnalysis } from '../query/researchAnalysis';
+import { buildBusinessResult } from '../business/research';
+import { buildLeaseResult } from '../lease/research';
+import { businessSnapshotSchema } from '../business/protocol';
+import { leaseSnapshotSchema } from '../lease/protocol';
+import { structuredQueryPlan } from './structuredQueryPlan';
 
 const state = vi.hoisted(() => ({
   receive: vi.fn(), append: vi.fn(), provider: vi.fn(), tool: vi.fn(), structured: vi.fn(), knowledge: vi.fn(), knowledgeCheck: vi.fn(),
@@ -45,6 +50,8 @@ vi.mock('./agentConversation', async original => ({
 }));
 
 import { handleAgentSubmission } from './agentHttp';
+import { handleAgentStream } from './agentStreamHttp';
+import { readAgentEventStream } from '@/src/services/agentStreamReader';
 import { tableRowIndexes, restoredResultTableView } from '../query/tableView';
 import { buildResultArtifact } from '../query/artifacts';
 import { resultViewSchema } from '../query/presentation';
@@ -101,6 +108,50 @@ beforeEach(() => {
 });
 
 describe('AI 4.0 authenticated route with model and auditable delivery', () => {
+  it.each([['lease', true], ['dossier', true], ['lease', false], ['dossier', false]] as const)
+    ('audits a nonempty reply for a reauthorized %s result (interpretation=%s)', async (domain, interpret) => {
+    const buildingId = randomUUID(), name = '合成商务楼';
+    const business = businessSnapshotSchema.parse({ allowed: true, version: 'business-research/1', permission_revision: authority.permissionRevision,
+      export: false, records: [{ id: buildingId, buildingId, name, data: [{ table: 'buildings',
+        id: buildingId, version: 'a'.repeat(64), recordedAt: null, asOf: null, period: null, values: { name } }] }] });
+    const lease = leaseSnapshotSchema.parse({ allowed: true, version: 'lease-research/1', permission_revision: authority.permissionRevision,
+      sources: ['live'], details: true, financials: false, export: false, minGroupSize: 3, links: [], rows: [] });
+    const result = domain === 'lease' ? buildLeaseResult(lease, { source: 'live', from: '2026-01-01', to: '2026-06-30',
+      mode: 'aggregate', groupBy: 'total', sort: 'area' })
+      : buildBusinessResult(business, { tool: 'query_building_dossier', buildingIds: [buildingId], fields: ['address'] });
+    const recheck = vi.fn();
+    state.history.mockResolvedValue(Object.assign([], { contextResult: result, contextRecheck: recheck }));
+    const response = await handleAgentSubmission(fakeRequest(interpret ? '这个结果意味着什么？' : '下一页').request,
+      deps(true, lease, { permitted: ['address'], snapshot: business }));
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(body.message).toContain(domain === 'lease' ? '成交面积与有效面积样本数'
+      : interpret ? '请核对字段日期和原始资料' : '本次获权业务资料');
+    expect(body.result.resultId).toBe(result.resultId);
+    expect(recheck).toHaveBeenCalled();
+    expect(state.provider).not.toHaveBeenCalled();
+    const answer = state.append.mock.calls.find(([, kind, value]) => kind === 'tool_finished' && value.protocol === 'agent-answer/1')?.[2];
+    expect(answer.history.at(-1).assistant).toBe(body.message);
+  });
+
+  it('offers an export action labelled with the query result scope', async () => {
+    const plan = parseQueryPlan({ operation: 'list', fields: [], period: null, scope: { inventory: 'all_authorized' } });
+    const raw = buildListResult({ ...fixture(), period: null }, []);
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
+    state.authority.mockResolvedValue({ ...authority, allBuildings: true, allSubmarkets: true, grants: ['query:catalog', 'export:internal'] });
+    state.structured.mockResolvedValue({ result, content: JSON.stringify({ status: 'ready', resultId: result.resultId }) });
+    const response = await handleAgentSubmission(fakeRequest('全部获权楼宇有哪些楼').request, deps());
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(body.result.parameters.suggestions).toContainEqual({ id: 'export_result', label: '导出本次查询结果', question: '把本次查询结果导出Excel' });
+    state.history.mockResolvedValue(Object.assign([], { contextPlan: plan, contextResult: result }));
+    const exportResponse = await handleAgentSubmission(fakeRequest('把本次查询结果导出Excel').request, deps());
+    const exported = await exportResponse.json();
+    expect(exportResponse.status).toBe(200);
+    expect(exported.result.table.rows).toEqual(result.table.rows);
+    expect(state.provider).not.toHaveBeenCalled();
+  });
+
   it('writes a named-station result without a market through the real JSON audit sanitizer', async () => {
     const id = randomUUID(), name = '合成楼宇';
     state.metro.mockResolvedValue({ radiusMeters: 800, stationName: '国贸', datasetVersion: 'a'.repeat(64),
@@ -657,7 +708,8 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(body.answerSelection.results).toHaveLength(1);
     expect(body.answerSelection.results[0].result.table).toEqual(a.table);
     expect(body.agent.workset).toHaveLength(2);
-    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('result_summary');
+    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('grounded');
+    expect(body.message).toMatch(/2026Q3.*170/);
     const archived = state.append.mock.calls.find(entry => entry[1] === 'response_generated')?.[2].result;
     expect(archived.primaryResultId).toBe(a.resultId);
     expect(archived.results[0].result.table).toEqual(a.table);
@@ -773,7 +825,8 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     const body = await response.json();
     expect(response.status).toBe(200);
     expect(body.agent.executionStatus).toBe('partial');
-    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('result_summary');
+    expect(body.result.parameters.responsePresentation.narrativeRole).toBe('grounded');
+    expect(body.message).toMatch(/2026Q3.*170/);
     expect(body.answerSelection.notice).toContain('部分步骤未取得');
     expect(body.message).not.toMatch(/\|季度\||猜测|query_quarterly_metrics|source_unavailable/);
   });
@@ -933,6 +986,73 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(observed.filter(event => event.type === 'run_started')).toHaveLength(1);
   });
 
+  it.each([['quick', 'deepseek-flash', undefined], ['professional', 'deepseek-flash', 'low'], ['deep', 'deepseek-v4-pro', 'high']] as const)
+    ('streams both supplier rounds in %s mode without publishing supplier text', async (mode, model, effort) => {
+    const { completeWithDeepSeek } = await vi.importActual<typeof import('./modelProvider')>('./modelProvider');
+    state.provider.mockImplementation(completeWithDeepSeek);
+    const scope = { inventory: 'tracked', submarkets: ['CBD'] };
+    const plan = parseQueryPlan({ operation: 'list', scope, fields: ['height'], period: null });
+    const raw = buildListResult(fixture(), ['height']);
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:brochure'],
+      fields: ['height'], allBuildings: true, allSubmarkets: true });
+    state.structured.mockResolvedValue({ content: JSON.stringify({ status: 'ready', resultId: result.resultId }), result });
+    const unverified = '尚未核验的供应商正文';
+    const privateThinking = '合成推理续接标记';
+    const requests: Array<{ stream: boolean; model: string; reasoning_effort?: string;
+      messages: Array<{ role: string; tool_call_id?: string; reasoning_content?: string }> }> = [];
+    const supplier = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as typeof requests[number];
+      requests.push(body);
+      const first = !body.messages.some(message => message.role === 'tool');
+      const response = { id: 'synthetic-chat', model };
+      const tool_calls = [{ id: 'height-call', type: 'function', function: { name: 'list_buildings',
+        arguments: JSON.stringify({ scope, fields: ['height'], period: null }) } }];
+      const usage = { prompt_tokens: 120, completion_tokens: 40, prompt_cache_hit_tokens: 20,
+        ...(effort ? { completion_tokens_details: { reasoning_tokens: 25 } } : {}) };
+      const finish_reason = first ? 'tool_calls' : 'stop';
+      const reasoning = effort && first ? { reasoning_content: privateThinking } : {};
+      if (!body.stream) return Response.json({ ...response, usage, choices: [
+        { finish_reason, message: { role: 'assistant', content: first ? null : unverified, ...(first ? { tool_calls, ...reasoning } : {}) } },
+      ] });
+      const frames = [
+        { ...response, choices: [{ index: 0, delta: first ? { ...reasoning, tool_calls: tool_calls.map(call => ({ ...call, index: 0 })) }
+          : { content: unverified }, finish_reason }] },
+        { ...response, choices: [], usage },
+      ];
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const { input, request } = fakeRequest('核对CBD楼宇清单和高度资料');
+    const streamRequest = new Request(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify({ ...input, mode }) });
+    const progress = vi.fn();
+    vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic-ds');
+    vi.stubEnv(`DEEPSEEK_CHAT_MODEL_${mode.toUpperCase()}`, model);
+    vi.stubEnv(`AI_PROVIDER_${mode.toUpperCase()}`, 'deepseek');
+    vi.stubEnv('AI_MODEL_FALLBACK_ENABLED', 'false');
+    vi.stubGlobal('fetch', supplier);
+    try {
+      const response = await readAgentEventStream(handleAgentStream(streamRequest, deps()), streamRequest.signal, progress);
+      expect(requests.map(body => [body.stream, body.model, body.reasoning_effort]))
+        .toEqual([[true, model, effort], [true, model, effort]]);
+      expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'height-call' }));
+      if (effort) expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'assistant', reasoning_content: privateThinking }));
+      expect(progress.mock.calls.map(([event]) => event.type)).toContain('tool_completed');
+      expect(progress.mock.calls.map(([event]) => event.type)).not.toContain('message_delta');
+      expect(response.receipt).toMatchObject({ deliveryToken: expect.any(String),
+        bodySha256: createHash('sha256').update(JSON.stringify(response.reply)).digest('hex') });
+      expect(response.reply).toMatchObject({ status: 'ready', result: { table: result.table }, agent: { executionStatus: 'completed', modelCalls: 2 } });
+      expect(JSON.stringify(response.reply)).not.toContain(unverified);
+      expect(JSON.stringify(response.reply)).not.toContain(privateThinking);
+      const attempts = state.append.mock.calls.filter(([, kind, event]) => kind === 'accounting' && event.protocol === 'agent-model-attempt/1');
+      expect(attempts).toHaveLength(2);
+      for (const [, , event] of attempts) expect(event).toMatchObject({ mode, usageStatus: 'provider_reported',
+        inputTokens: 120, outputTokens: 40, cachedInputTokens: 20, reasoningTokens: effort ? 25 : null });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('does not stream a provider capability monologue before the short greeting', async () => {
     const observed: Array<{ type: string; delta?: string }> = [];
@@ -967,6 +1087,51 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(response.status).toBe(202);
     expect((await response.json()).status).toBe('already_received');
     expect(state.provider).not.toHaveBeenCalled();
+  });
+
+  it('returns already received on streamed replay after one supplier invocation', async () => {
+    state.receive.mockResolvedValueOnce({ replayed: false }).mockResolvedValueOnce({ replayed: true });
+    const { request } = fakeRequest('解释写字楼市场研究的方法，给出实用工作步骤');
+    const retry = request.clone();
+    const dependencies = deps();
+    const first = await readAgentEventStream(handleAgentStream(request, dependencies), request.signal, vi.fn());
+    expect(first.reply).toMatchObject({ status: 'assistant' });
+    expect(first.receipt).not.toBeNull();
+    const second = await readAgentEventStream(handleAgentStream(retry, dependencies), retry.signal, vi.fn());
+    expect(second).toEqual({ receipt: null, reply: { status: 'already_received',
+      requestId: (first.reply as { requestId: string }).requestId } });
+    expect(state.provider).toHaveBeenCalledOnce();
+  });
+
+  it.each(['quick', 'professional', 'deep'] as const)('binds requested mode %s to receipt and routed audit', async mode => {
+    const request = fakeRequest();
+    const response = await handleAgentSubmission(new Request(request.request.url, {
+      method: 'POST', headers: request.request.headers, body: JSON.stringify({ ...request.input, mode }),
+    }), deps());
+    expect(response.status).toBe(200);
+    expect(state.receive).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ mode }) }));
+    expect(state.append.mock.calls.find(call => call[2]?.phase === 'task_routed')?.[2])
+      .toMatchObject({ requestedMode: mode, operations: { mode } });
+  });
+
+  it('interprets 这意味着什么 over the reauthorized result and falls back if supplier claims cannot be bound', async () => {
+    const raw = buildAggregateResult(fixture(), 'rent');
+    const plan = parseQueryPlan({ operation: 'aggregate', scope: { inventory: 'tracked' }, metric: 'rent', period: { year: 2026, quarter: 3 } });
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
+    const contextRecheck = vi.fn().mockResolvedValue(undefined);
+    state.history.mockResolvedValue(Object.assign([], { contextPlan: plan, contextResult: result, contextResults: [result], contextRecheck }));
+    state.provider.mockResolvedValue({ model: 'deepseek-v4-flash', inputTokens: 15, outputTokens: 5,
+      message: { role: 'assistant', content: '{"invented":"租金上涨999%"}' } });
+    const response = await handleAgentSubmission(fakeRequest('这意味着什么？').request, deps());
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(body.result.resultId).toBe(result.resultId);
+    expect(body.message).toMatch(/2026Q3.*170/);
+    expect(body.message).toContain('核对同一批楼宇');
+    expect(body.message).not.toContain('999');
+    expect(state.structured).not.toHaveBeenCalled();
+    expect(contextRecheck).toHaveBeenCalled();
+    expect(state.provider).toHaveBeenCalledOnce();
   });
 
   it('budget denial is distinct from a completed model response', async () => {
@@ -1332,6 +1497,54 @@ describe('AI5 chart creation, same-snapshot modification and image delivery', ()
     const r = buildListResult(fixture(), ['height', 'netEffectiveRent']);
     return { ...r, parameters: { ...r.parameters, executedPlan: parseQueryPlan({ operation: 'list', fields: ['height', 'netEffectiveRent'], period: { year: 2026, quarter: 3 }, scope: { inventory: 'tracked', submarkets: ['CBD'] } }) } };
   }
+  it('compares the two markets and packages the verified vacancy chart despite gaps in the samples', async () => {
+    const question = 'CBD 与金融街空置率对比并导出 PNG。';
+    const period = { year: 2026, quarter: 3 } as const;
+    const args = { submarkets: ['CBD', '金融街'], period, metric: 'vacancy', inventory: 'all_authorized' };
+    const chart = { kind: 'plot' as const, type: 'bar' as const, x: 'name', y: ['value'] };
+    const plan = structuredQueryPlan('compare_market_segments', args).plan;
+    const snapshot = fixture(period);
+    const rows = snapshot.rows.map((row, index) => {
+      const value = index === 1 ? '金融街' : 'CBD';
+      return { ...row, dimensions: { submarket: { value,
+        source: { ...row.nameSource, id: `market/${row.id}`, field: 'submarket', rawValue: value },
+      } } };
+    });
+    const formal = executeQueryPlan(plan, [{ ...snapshot, rows, queryScope: { ...plan.scope, filter: null,
+      requestedFields: describePlanRead(plan).fields, inventoryTime: 'current_catalog', brochureSelection: 'all_unresolved_record_candidates' },
+    }]);
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:quarter', 'export:internal'],
+      fields: ['totalArea', 'vacantArea'], allBuildings: true, allSubmarkets: true });
+    state.tool.mockResolvedValue({ content: JSON.stringify({ status: 'requires_clarification', message: '请确认查询季度。' }) });
+    state.structured.mockResolvedValue({ content: JSON.stringify({ status: 'ready', resultId: formal.resultId }), result: formal });
+    state.provider.mockReset().mockResolvedValueOnce(completed([call('compare_market_segments', args)]))
+      .mockResolvedValueOnce(completed([call('create_chart', { resultId: formal.resultId, chart })]))
+      .mockResolvedValueOnce(completed([call('export_chart', { format: 'png_zip' })]))
+      .mockResolvedValueOnce(completed());
+    const response = await handleAgentSubmission(fakeRequest(question).request, deps());
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(body.agent, JSON.stringify(body.agent)).toMatchObject({ executionRoute: 'bounded_agent', executionStatus: 'completed', unresolvedFailures: [] });
+    expect(state.tool).not.toHaveBeenCalled();
+    expect(state.structured).toHaveBeenCalledWith(expect.anything(), 'compare_market_segments', { ...args, groupBy: 'submarket' });
+    const markets = Object.fromEntries(resultViewSchema.parse(body.result).table.rows.map(({ cells }) =>
+      [cells.name.kind === 'text' ? cells.name.value : '', cells.value.kind === 'number' ? cells.value.value.numeric : null]));
+    expect(markets).toEqual({ CBD: 0.1, 金融街: 0.2 });
+    expect(body.result.analysis).toEqual(formal.analysis);
+    expect(body.result.limitations).toEqual(formal.limitations);
+    expect(body.message).not.toMatch(/fake\.invalid|保存在桌面/);
+    const { default: JSZip } = await import('jszip');
+    for (const format of ['png_zip', 'svg_zip'] as const) {
+      const file = await buildResultArtifact(body.result, { requestId: body.requestId, resultId: body.result.resultId, action: 'export', format, chart });
+      if (file.type !== 'download') throw new Error('missing chart attachment');
+      const zip = await JSZip.loadAsync(file.bytes);
+      const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'));
+      expect(manifest.sources).toEqual(formal.sources);
+      expect(manifest.chart.request).toEqual(chart);
+      if (format === 'png_zip') expect((await zip.file('chart.png')!.async('nodebuffer')).subarray(1, 4).toString()).toBe('PNG');
+      else expect(await zip.file('chart.svg')!.async('string')).toContain('<svg');
+    }
+  });
   it.each(['table-image', 'two-image-formats'])('retains every generated attachment with immutable source data: %s', async mode => {
     state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'export:internal'] });
     const formal = result(), spec = { kind: 'plot' as const, type: 'horizontal_bar' as const, x: 'name', y: ['height'] };
@@ -1389,6 +1602,33 @@ describe('AI5 chart creation, same-snapshot modification and image delivery', ()
     expect(body.result.resultId).toBe(fresh.resultId);
     expect(body.result.parameters.agentChart.request).toEqual(nextSpec);
     expect(body.result.table).toEqual(fresh.table); expect(body.result.sources).toEqual(fresh.sources);
+  });
+  it('queries vacancy when new axes require a field outside the prior rent chart', async () => {
+    const previous = result();
+    const oldChart = { kind: 'plot' as const, type: 'bar' as const, x: 'name', y: ['netEffectiveRent'] };
+    const contextResult = { ...previous, parameters: { ...previous.parameters, agentChart: { version: 'chart-workspace/1', request: oldChart } } };
+    state.history.mockResolvedValue(Object.assign([], { contextResult, contextPlan: previous.parameters.executedPlan,
+      contextChart: { resultId: previous.resultId, chart: oldChart }, contextRecheck: vi.fn().mockResolvedValue(undefined) }));
+    const period = { year: 2026, quarter: 2 } as const;
+    const scope = { inventory: 'all_authorized', submarkets: ['CBD'], buildingIds: [randomUUID()] };
+    const fields = ['netEffectiveRent', 'totalArea', 'vacantArea'] as const;
+    const fresh = buildListResult(fixture(period), fields, true);
+    const list = { scope, fields, period };
+    const formal = { ...fresh, parameters: { ...fresh.parameters, executedPlan: parseQueryPlan({ operation: 'list', ...list }) } };
+    const chart = { kind: 'plot' as const, type: 'scatter' as const, x: 'netEffectiveRent', y: ['vacancy'] };
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:quarter'], fields, allBuildings: true, allSubmarkets: true });
+    state.structured.mockResolvedValue({ content: JSON.stringify({ status: 'ready', resultId: formal.resultId }), result: formal });
+    state.provider.mockReset().mockResolvedValueOnce(completed([call('list_buildings', list)]))
+      .mockResolvedValueOnce(completed([call('modify_chart', { resultId: formal.resultId, chart })]))
+      .mockResolvedValueOnce(completed());
+    const reply = await handleAgentSubmission(fakeRequest('净有效租金为横轴，空置率为纵轴。').request, deps());
+    const body = await reply.json();
+    expect(reply.status, JSON.stringify(body)).toBe(200);
+    expect(body.agent.executionStatus).toBe('completed');
+    expect(body.result.parameters.agentChart.request).toEqual(chart);
+    expect(body.result.parameters.executedPlan.period).toEqual(period);
+    expect(body.result.table).toEqual(formal.table);
+    expect(body.result.sources).toEqual(formal.sources);
   });
   it('applies a full chart specification and delivers actual PNG bytes via the existing artifact engine', async () => {
     state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'export:internal'] });

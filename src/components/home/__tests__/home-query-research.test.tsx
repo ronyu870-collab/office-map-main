@@ -42,5 +42,5 @@ it('retains file permission errors and suppresses dispatch after a denied downlo
   client.download.mockRejectedValue(new Error('导出授权已撤销。'));
   render(<HomeQueryResult result={result} requestId={requestId} scope={scope} internalExport />);
   fireEvent.click(screen.getByRole('button', { name: '下载 PowerPoint' }));
-  await screen.findByText('文件暂不可用或下载失败，请重试。'); expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled(); expect(client.reportDelivery).not.toHaveBeenCalled();
+  await screen.findByText(/请稍后从当前结果或历史记录继续操作/); expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled(); expect(client.reportDelivery).not.toHaveBeenCalled();
 });

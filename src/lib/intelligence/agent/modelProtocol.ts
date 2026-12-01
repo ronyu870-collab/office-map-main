@@ -1,3 +1,8 @@
+import { z } from 'zod';
+
+export const modelModeSchema = z.enum(['quick', 'professional', 'deep']);
+export type ModelMode = z.infer<typeof modelModeSchema>;
+
 /** Provider-neutral orchestration contract. Native wire payloads stay in adapters. */
 export type AgentToolCall = { id: string; name: string; arguments: string };
 export type AgentMessage = {

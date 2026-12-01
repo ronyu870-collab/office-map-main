@@ -59,7 +59,7 @@ describe('HTTP data-fact obligations independent of model tool selection', () =>
     const response = await submit('平均空置率是多少？');
     expect(response.status).toBe(200);
     expect(response.body.agent.executionStatus).toBe('limited');
-    expect(response.body.message).toContain('未取得可核验的数据结果');
+    expect(response.body.message).toContain('暂时读不到数据');
     expect(response.body.message).not.toContain('999');
   });
   it.each(['净有效租金是什么意思？', '什么是净有效租金？', 'What is net effective rent?', '如何计算空置率？', 'What does net effective rent mean?', 'How do we calculate the vacancy rate?', '请解释一下 净有效租金 的计算方法。',

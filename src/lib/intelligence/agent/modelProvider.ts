@@ -90,9 +90,9 @@ function providerUrl(): string {
 
 /** Publication eligibility is distinct from an API key merely being present.
  * Local protocol-test providers are not production DeepSeek agents. */
-export function deepseekAgentConfigured(): boolean {
+export function deepseekAgentConfigured(model?: string): boolean {
   if (!process.env.DEEPSEEK_API_KEY?.trim()) return false;
-  try { configuredModel(); providerUrl(); return true; }
+  try { providerUrl(); return model ? SUPPORTED_AGENT_MODELS.has(model) : !!configuredModel(); }
   catch { return false; }
 }
 

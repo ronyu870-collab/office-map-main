@@ -21,6 +21,7 @@ import { createIntelligenceMapHandoff } from '@/src/app/map/model/intelligenceMa
 import { WorkspaceShell } from '@/src/components/layout';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { AppHeader, Badge, Button, LoadingState } from '@/src/components/ui';
+import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
 import type {
   RecommendationResponse,
@@ -156,7 +157,7 @@ function RecommendationCard({
           </div>
           <div className="rounded-md bg-slate-50 p-3">
             <div className="text-[10px] text-slate-400">空置率</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{formatVacancy(building.metrics.vacancyRate)}</div>
+            <div className="mt-1 text-sm font-semibold text-slate-900">{formatVacancy(building.metrics.vacancyRate ?? null)}</div>
             <div className="text-[10px] text-slate-400">市场指标 · {building.metricPeriod || '—'}</div>
           </div>
         </div>
@@ -228,7 +229,7 @@ export function IntelligenceRecommendationWorkspace() {
   }, [router, status]);
 
   if (status === 'loading' || !session) return <IntelligenceLoadingShell />;
-  if (!isIntelligencePreviewEnabled(session.role)) return <PreviewUnavailable />;
+  if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) return <PreviewUnavailable />;
   const draftScope = getProposalDraftScope(session);
   const key = draftScope ?? JSON.stringify([session.session.user.id, session.user.id, session.role]);
   return <RecommendationForm key={key} accessToken={session.session.access_token} draftScope={draftScope} />;

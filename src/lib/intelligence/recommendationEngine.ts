@@ -16,10 +16,11 @@ export type RecommendationBuildingSource = {
   submarket: string;
   metricPeriod: string | null;
   metrics: {
-    netEffectiveRentMonthly: number | null;
-    askingRentMonthly: number | null;
-    vacancyRate: number | null;
-    managementFee: number | null;
+    netEffectiveRentMonthly?: number | null;
+    askingRentMonthly?: number | null;
+    vacancyRate?: number | null;
+    managementFee?: number | null;
+    totalArea?: number | null;
   };
   brochure: {
     address: string | null;
@@ -183,9 +184,9 @@ function locationMatches(parsed: ParsedRequirement, building: RecommendationBuil
 }
 
 function rentFor(parsed: ParsedRequirement, building: RecommendationBuildingSource) {
-  const monthly = parsed.rent.basis === 'asking'
+  const monthly = (parsed.rent.basis === 'asking'
     ? building.metrics.askingRentMonthly
-    : building.metrics.netEffectiveRentMonthly;
+    : building.metrics.netEffectiveRentMonthly) ?? null;
   if (monthly === null) return { monthly: null, daily: null, label: parsed.rent.basis === 'asking' ? '报价租金' : '净有效租金' };
   return {
     monthly,

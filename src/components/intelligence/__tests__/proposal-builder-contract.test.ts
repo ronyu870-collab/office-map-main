@@ -29,9 +29,8 @@ describe('Intelligence proposal builder contract', () => {
 
   it('reads real building, metric and brochure data without persisting fake proposal history', () => {
     const workspace = source('src/components/intelligence/ProposalWorkspace.tsx');
-    expect(workspace).toContain("from('buildings')");
-    expect(workspace).toContain("from('building_metrics')");
-    expect(workspace).toContain("from('building_brochure_data')");
+    expect(workspace).toContain('readProposalCandidates(reference');
+    expect(workspace).not.toContain("from('building_metrics')");
     expect(workspace).not.toContain('.insert(');
     expect(workspace).not.toContain('.update(');
     expect(workspace).toContain('市场指标，不等于实时销控');

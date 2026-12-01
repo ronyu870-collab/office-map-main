@@ -34,7 +34,7 @@ describe('signed Agent SSE browser reader', () => {
       'run_started', 'phase_changed', 'phase_changed', 'tool_started', 'tool_completed', 'message_delta', 'message_delta',
     ]);
     expect(result.reply).toEqual({ status: 'assistant', message: '北京市场' });
-    expect(result.receipt.bodySha256).toBe(hash);
+    expect(result.receipt?.bodySha256).toBe(hash);
   });
   it('never interprets a partial text stream without completion as success', async () => {
     await expect(readAgentEventStream(frames([

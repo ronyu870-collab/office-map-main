@@ -207,12 +207,14 @@ export async function verifyAi5Leases({ db, app, service, keys, output, check, p
           const valueColumn = (index, column) => originals[index].table.columns.findIndex(item => item.key === column) + 1;
           const listing = read(names[0]);
           assert.match(listing[0][valueColumn(0, 'height')], /建筑高度.*米/);
-          assert.deepEqual(buildingIds.slice(0, 3).map(id => listing.find(row => row[0] === id)[valueColumn(0, 'height')]), [210, 198, null]);
+          assert.deepEqual(buildingIds.slice(0, 3).map(id => listing.find(row => row[0] === id)[valueColumn(0, 'height')]), [210, 198, '未记录']);
           assert.equal(read(names[1])[1][valueColumn(1, 'value')], expectedRent);
           const detailRows = read(names[2]);
           const areaIndex = valueColumn(2, 'area');
           const buildingIndex = valueColumn(2, 'building');
-          assert.deepEqual(detailRows.slice(1).map(row => row[areaIndex]).sort(), [0, 100.25, 200.5, 600, null].sort());
+          assert.deepEqual(detailRows.slice(1).map(row => row[areaIndex]).sort(), [0, 100.25, 200.5, 600, '未记录'].sort());
+          const missing = read('口径与快照').find(row => row[1] === '缺值状态');
+          assert.match(missing?.[2] ?? '', /未记录：缺少可用记录/);
           assert.equal(detailRows.find(row => row[areaIndex] === 600)[buildingIndex], '=1+1');
           assert.ok(!JSON.stringify(citations).includes('合成保密客户'));
           assert.ok(!JSON.stringify(detailRows).includes('合成保密客户'));
