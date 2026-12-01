@@ -396,7 +396,11 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
             || rechecked.policyVersion !== authority.policyVersion) throw new Error('QUERY_DENIED');
         },
         invoke: async (messages, currentSignal, _onDelta, purpose = 'agent') => {
-          if (!observer || history.contextResult || requiresDataFactEvidence(valid.question, history.contextPlan)) return runtime.invoke(messages, currentSignal, undefined, purpose);
+          if (!observer) return runtime.invoke(messages, currentSignal, undefined, purpose);
+          // Formal queries consume the supplier stream on the server. The
+          // browser receives the verified result through the final receipt.
+          if (history.contextResult || requiresDataFactEvidence(valid.question, history.contextPlan))
+            return runtime.invoke(messages, currentSignal, async () => {}, purpose);
           // Bound provisional updates; never make a DB authorization RPC for
           // every individual supplier token. Every visible batch must pass a
           // live permission-revision check before it reaches the browser.

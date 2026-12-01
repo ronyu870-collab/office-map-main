@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { buildTrendResult, buildListResult, buildAggregateResult, buildRankResult } from '../query/result';
 import { fixture, nameSource, source } from '../query/__tests__/fixtures';
@@ -986,6 +986,73 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(observed.filter(event => event.type === 'run_started')).toHaveLength(1);
   });
 
+  it.each([['quick', 'deepseek-flash', undefined], ['professional', 'deepseek-flash', 'low'], ['deep', 'deepseek-v4-pro', 'high']] as const)
+    ('streams both supplier rounds in %s mode without publishing supplier text', async (mode, model, effort) => {
+    const { completeWithDeepSeek } = await vi.importActual<typeof import('./modelProvider')>('./modelProvider');
+    state.provider.mockImplementation(completeWithDeepSeek);
+    const scope = { inventory: 'tracked', submarkets: ['CBD'] };
+    const plan = parseQueryPlan({ operation: 'list', scope, fields: ['height'], period: null });
+    const raw = buildListResult(fixture(), ['height']);
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:brochure'],
+      fields: ['height'], allBuildings: true, allSubmarkets: true });
+    state.structured.mockResolvedValue({ content: JSON.stringify({ status: 'ready', resultId: result.resultId }), result });
+    const unverified = '尚未核验的供应商正文';
+    const privateThinking = '合成推理续接标记';
+    const requests: Array<{ stream: boolean; model: string; reasoning_effort?: string;
+      messages: Array<{ role: string; tool_call_id?: string; reasoning_content?: string }> }> = [];
+    const supplier = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as typeof requests[number];
+      requests.push(body);
+      const first = !body.messages.some(message => message.role === 'tool');
+      const response = { id: 'synthetic-chat', model };
+      const tool_calls = [{ id: 'height-call', type: 'function', function: { name: 'list_buildings',
+        arguments: JSON.stringify({ scope, fields: ['height'], period: null }) } }];
+      const usage = { prompt_tokens: 120, completion_tokens: 40, prompt_cache_hit_tokens: 20,
+        ...(effort ? { completion_tokens_details: { reasoning_tokens: 25 } } : {}) };
+      const finish_reason = first ? 'tool_calls' : 'stop';
+      const reasoning = effort && first ? { reasoning_content: privateThinking } : {};
+      if (!body.stream) return Response.json({ ...response, usage, choices: [
+        { finish_reason, message: { role: 'assistant', content: first ? null : unverified, ...(first ? { tool_calls, ...reasoning } : {}) } },
+      ] });
+      const frames = [
+        { ...response, choices: [{ index: 0, delta: first ? { ...reasoning, tool_calls: tool_calls.map(call => ({ ...call, index: 0 })) }
+          : { content: unverified }, finish_reason }] },
+        { ...response, choices: [], usage },
+      ];
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const { input, request } = fakeRequest('核对CBD楼宇清单和高度资料');
+    const streamRequest = new Request(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify({ ...input, mode }) });
+    const progress = vi.fn();
+    vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic-ds');
+    vi.stubEnv(`DEEPSEEK_CHAT_MODEL_${mode.toUpperCase()}`, model);
+    vi.stubEnv(`AI_PROVIDER_${mode.toUpperCase()}`, 'deepseek');
+    vi.stubEnv('AI_MODEL_FALLBACK_ENABLED', 'false');
+    vi.stubGlobal('fetch', supplier);
+    try {
+      const response = await readAgentEventStream(handleAgentStream(streamRequest, deps()), streamRequest.signal, progress);
+      expect(requests.map(body => [body.stream, body.model, body.reasoning_effort]))
+        .toEqual([[true, model, effort], [true, model, effort]]);
+      expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'height-call' }));
+      if (effort) expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'assistant', reasoning_content: privateThinking }));
+      expect(progress.mock.calls.map(([event]) => event.type)).toContain('tool_completed');
+      expect(progress.mock.calls.map(([event]) => event.type)).not.toContain('message_delta');
+      expect(response.receipt).toMatchObject({ deliveryToken: expect.any(String),
+        bodySha256: createHash('sha256').update(JSON.stringify(response.reply)).digest('hex') });
+      expect(response.reply).toMatchObject({ status: 'ready', result: { table: result.table }, agent: { executionStatus: 'completed', modelCalls: 2 } });
+      expect(JSON.stringify(response.reply)).not.toContain(unverified);
+      expect(JSON.stringify(response.reply)).not.toContain(privateThinking);
+      const attempts = state.append.mock.calls.filter(([, kind, event]) => kind === 'accounting' && event.protocol === 'agent-model-attempt/1');
+      expect(attempts).toHaveLength(2);
+      for (const [, , event] of attempts) expect(event).toMatchObject({ mode, usageStatus: 'provider_reported',
+        inputTokens: 120, outputTokens: 40, cachedInputTokens: 20, reasoningTokens: effort ? 25 : null });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('does not stream a provider capability monologue before the short greeting', async () => {
     const observed: Array<{ type: string; delta?: string }> = [];

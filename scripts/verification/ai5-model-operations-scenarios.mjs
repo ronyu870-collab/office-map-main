@@ -227,10 +227,10 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
             const first = stream.streamEvents.find(row => row.event.type === (query ? 'run_completed' : 'message_delta'));
             assert.ok(first && start.ms <= first.ms && first.ms <= stream.durationMs);
             assert.equal(stream.calls.length, query ? 2 : 1);
-            for (const request of stream.calls) {
+            for (const [index, request] of stream.calls.entries()) {
               assert.equal(request.provider, 'deepseek');
               assert.equal(request.body.model, model);
-              assert.equal(request.body.stream, true);
+              assert.equal(request.body.stream, true, `${mode}/${query ? 'query' : 'concept'} supplier round ${index + 1}`);
               assert.equal(request.body.reasoning_effort, effort);
               assert.deepEqual(request.body.thinking, { type: effort ? 'enabled' : 'disabled' });
             }
@@ -271,8 +271,9 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
       const who = await actor('stream'); env({ AI_PROVIDER_QUICK: 'openai', AI_MODEL_FALLBACK_ENABLED: 'false' });
       const greeting = await submit(who, { stream: true, input: { idempotencyKey: randomUUID(), question: '你好', conversation: { id: randomUUID() } } });
       assert.match(greeting.body, /event: run_completed/); assert.doesNotMatch(greeting.body, /event: message_delta/); assert.equal(greeting.calls.length, 0);
-      const explanation = { idempotencyKey: randomUUID(), question: '解释空置率的含义。', conversation: { id: randomUUID() } };
+      const explanation = { idempotencyKey: randomUUID(), question: '解释空置率的含义。', conversation: { id: randomUUID() }, mode: 'quick' };
       const stream = await submit(who, { stream: true, input: explanation }); assert.match(stream.body, /event: run_completed/); assert.match(stream.body, /deliveryToken/); assert.match(stream.body, /event: message_delta/);
+      assert.deepEqual(stream.calls.map(call => call.provider), ['openai']);
       const completed = stream.streamEvents.at(-1).event.reply;
       const replay = await submit(who, { stream: true, input: explanation });
       assert.equal(replay.status, 200);
