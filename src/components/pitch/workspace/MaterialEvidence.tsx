@@ -3,20 +3,24 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/src/components/ui";
 import type { SlideContent } from "@/src/lib/pitch/contracts/content";
-import { materialMediaKey, type MaterialEvidence as Evidence } from "./DocumentBindings";
+import { materialMediaKey, type MaterialEvidence as Evidence, type PageAudit } from "./DocumentBindings";
 import styles from "./workspace.module.css";
 
+const verificationLabel = { database_only: "原件未关联", verified_original: "已核验原件", unreviewed: "尚未核验", historical: "历史资料" };
 const labelForVisual = { photo: "楼宇照片", map: "区位图", "stacking-plan": "历史堆叠图" };
 
-export function PageSources({ content, manual, evidence, focus, onClear }: {
+export function PageSources({ content, manual, evidence, audit, focus, openRequest, onClear }: {
   content: SlideContent;
   manual: boolean;
   evidence: Evidence | null;
+  audit?: PageAudit;
   focus?: string;
+  openRequest?: number;
   onClear: () => void;
 }) {
   const container = useRef<HTMLDetailsElement>(null);
   const disclosure = useRef<HTMLDetailsElement>(null);
+  const summary = useRef<HTMLElement>(null);
   const heading = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!focus || !container.current || !disclosure.current) return;
@@ -24,13 +28,27 @@ export function PageSources({ content, manual, evidence, focus, onClear }: {
     disclosure.current.open = true;
     heading.current?.focus();
   }, [focus]);
+  useEffect(() => {
+    if (!openRequest || !container.current || focus) return;
+    container.current.open = true;
+    summary.current?.focus();
+  }, [openRequest, focus]);
   return <details ref={container}>
-    <summary>数据与来源</summary>
+    <summary ref={summary}>数据与来源</summary>
     {!focus && <>
       <p>数据截至 {content.dataAsOf}</p>
       <p>{manual ? "含用户输入，仅供内部使用" : "内容来自已授权素材或业务数据"}</p>
       <ul>{content.sources.map(source => <li key={source.id}>{source.label} · {source.locator} · {source.dataAsOf}</li>)}</ul>
     </>}
+    {!focus && audit && (audit.manualUnverified || audit.results.length > 0) && <details>
+      <summary>数据核对详情</summary>
+      {audit.manualUnverified && <p>人工补充未经业务数据核验。</p>}
+      {audit.results.map((result, index) => <div key={index}>
+        {!!result.tables.length && <p>来源表 {result.tables.join(" / ")}</p>}
+        {!!result.verification.length && <p>{result.verification.map(({ state, count }) => `${verificationLabel[state]} ${count} 条`).join(" · ")}</p>}
+        <ul>{result.notes.map(note => <li key={note}>{note}</li>)}</ul>
+      </div>)}
+    </details>}
     {evidence && <details ref={disclosure}>
       <summary ref={heading}>素材来源</summary>
       {focus && <Button variant="ghost" onClick={() => { onClear(); heading.current?.focus(); }}>查看本页全部来源</Button>}

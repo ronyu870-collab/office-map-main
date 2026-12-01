@@ -34,6 +34,17 @@ try {
   assert.equal(rows.length,25);assert.ok(rows.every(r=>r.relrowsecurity));
   for(const r of rows)assert.equal((await db.setup.query("select has_table_privilege('authenticated',$1,'INSERT') allowed",[r.relname])).rows[0].allowed,false);
  });
+ await check('only the server role can enter the current Pitch RPC through its invoker wrapper',async()=>{
+  const signatures=['public.pitch_studio_access(uuid,uuid,jsonb)','private.pitch_studio_access(uuid,uuid,jsonb)',
+   'private.pitch_studio_access_before_document_audit(uuid,uuid,jsonb)'];
+  for (const role of ['service_role','authenticated','anon']) {
+   const {rows}=await db.setup.query('select signature, has_function_privilege($1::name, signature, \'EXECUTE\') allowed from unnest($2::text[]) as f(signature)',[role,signatures]);
+   assert.deepEqual(rows.map(row=>row.allowed),role==='service_role'?[true,true,false]:[false,false,false]);
+  }
+  await db.setup.query('set role anon');
+  try {await assert.rejects(db.setup.query('select public.pitch_studio_access($1,$2,$3)',[OWNER,sessionFor(OWNER),{action:'catalog'}]),e=>e.code==='42501');}
+  finally {await db.setup.query('reset role');}
+ });
  await check('disabled pilot and ungranted accounts fail closed',async()=>{
   await assert.rejects(db.rpc(OWNER,{action:'catalog'}),e=>e.code==='42501');
   await db.setup.query('update private.pitch_control set enabled=true');

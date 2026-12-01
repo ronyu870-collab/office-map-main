@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { resultViewSchema, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
+import { resultAuditSummary, resultViewSchema, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import type { QueryResult } from '@/src/lib/intelligence/query/result';
 import { digest } from '../data/store';
 
@@ -22,7 +22,7 @@ export function documentDataVersion(results: Pick<QueryResultView, 'operation' |
 /** Persist the reviewed result and the smallest source identity needed for
  * editorial citations whose page IDs differ from the query result ID. */
 export function captureReviewedQuery(result: Pick<QueryResult,
-  'resultId' | 'operation' | 'parameters' | 'table' | 'scopeFingerprint' | 'registryVersion' | 'sources'
+  'resultId' | 'operation' | 'parameters' | 'table' | 'scopeFingerprint' | 'registryVersion' | 'sources' | 'createdAt' | 'snapshotId' | 'dataVersion' | 'analysis' | 'limitations'
 >) {
   const { resultId, operation, parameters, table, scopeFingerprint, registryVersion, sources } = result;
   const fields = [...new Set(sources.map(source => source.field))].sort();
@@ -31,6 +31,7 @@ export function captureReviewedQuery(result: Pick<QueryResult,
   return {
     resultId, operation, parameters, table, scopeFingerprint, registryVersion,
     sourceFingerprint: digest(Buffer.from(JSON.stringify(sources))),
+    auditSummary: resultAuditSummary(resultViewSchema.parse(result)),
     fields: fields.length ? fields : table.columns.map(column => column.key),
     ...(sourceKeys.length ? { sourceKeys } : {}),
   };

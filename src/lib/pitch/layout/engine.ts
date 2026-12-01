@@ -1,3 +1,4 @@
+import { sourceCaption } from './source-caption';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
 import { layoutIdSchema, slideSceneSchema, type LayoutId, type SceneElement, type SlideScene } from '../contracts/scene';
 import { DESIGN_PROFILES, designThemeSchema, type DesignTheme } from '../design/theme';
@@ -147,7 +148,7 @@ export async function layoutSlides(raw: SlideContent, rawTheme: DesignTheme, raw
     }));
   }
   if (!groups.length || groups.length > 50) throw new LayoutError('PITCH_PAGE_LIMIT', '没有可生成的页面，或已超过五十页上限。');
-  const source = sceneSourceLine(content, en);
+  const source = sourceCaption(content, en);
   return groups.map((elements, i) => {
     const header: SceneElement[] = coverPage ? [] : candidate
       ? [t.text(content.title, m, .53, width, titleHeight, 'title', true, undefined, 'conclusion'),
@@ -172,9 +173,4 @@ export async function layoutSlides(raw: SlideContent, rawTheme: DesignTheme, raw
       variant, pagination: { index: i, count: groups.length }, width: theme.width, height: theme.height, layoutId: id, layoutVersion: 2,
       themeId: theme.id, themeVersion: theme.version, elements: [...header, ...elements, ...footer] });
   });
-}
-
-export function sceneSourceLine(content: SlideContent, english = content.locale.startsWith('en')) {
-  const labels = [...new Set(content.sources.map(source => source.label))];
-  return `${english ? 'As of' : '期间'} ${content.dataAsOf} · ${english ? 'Source' : '来源'}：${labels.join('；')}${content.isTestData ? (english ? ' · TEST DATA' : ' · 测试数据，非真实案例') : ''}`;
 }

@@ -153,3 +153,35 @@ export function resultScopeText(result: QueryResultView): string {
   const range=isTrend&&start.success&&end.success?`，${start.data.year}Q${start.data.quarter} 至 ${end.data.year}Q${end.data.quarter}`:'';
   return `数据范围：${s.submarkets?.join('、') || '当前获权范围'}${range}${period.success && !isTrend ? `，${period.data.year} Q${period.data.quarter}` : ''} · ${s.inventory === 'tracked' ? '当前跟踪楼宇样本' : '当前楼宇目录'}。`;
 }
+
+export const resultAuditSummarySchema = z.object({
+  tables: z.array(z.string()),
+  verification: z.array(z.object({ state: sourceSchema.shape.verification, count: z.number().int().nonnegative() })),
+  notes: z.array(z.string()),
+});
+
+export function resultAuditSummary(result: QueryResultView) {
+  const verification = new Map<QueryResultView['sources'][number]['verification'], number>();
+  for (const { verification: state } of result.sources)
+    verification.set(state, (verification.get(state) ?? 0) + 1);
+  const coverageColumns = result.table.columns.filter(({ key }) => key === 'coverage' || key.endsWith('_coverage'));
+  const rowCoverage = result.table.rows.flatMap(({ cells }) => coverageColumns.flatMap(({ key, label }) => {
+    const coverage = cells[key];
+    if (coverage?.kind !== 'text') return [];
+    const dimensions = ['name', 'grade', 'period'].flatMap(key => cells[key]?.kind === 'text' ? [cells[key].value] : []);
+    return [[...dimensions, label, coverage.value].join(' · ')];
+  }));
+  const periodAnalysis = z.object({ periods: z.array(z.object({
+    period: quarterSchema, availableCoverage: coverageSchema, denominator: number,
+  })) });
+  const periodCoverage = resultMetrics(result).flatMap(metric => {
+    const series = periodAnalysis.safeParse(selectResultMetric(result, metric).analysis);
+    return series.success ? series.data.periods.map(({ period, availableCoverage, denominator }) =>
+      `${metricLabels[metric]} · ${period.year}Q${period.quarter} · ${coverageText(availableCoverage)}分母 ${formatExact(denominator, null)} ${metric === 'totalArea' ? '栋' : '㎡'}`) : [];
+  });
+  return {
+    tables: [...new Set(result.sources.map(source => source.table))].sort(),
+    verification: Array.from(verification, ([state, count]) => ({ state, count })),
+    notes: [...new Set([...resultSummary(result), ...result.limitations, ...rowCoverage, ...periodCoverage])],
+  };
+}

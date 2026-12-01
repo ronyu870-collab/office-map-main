@@ -1,3 +1,4 @@
+import { resultAuditSummarySchema } from '@/src/lib/intelligence/query/presentation';
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import type { WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
@@ -35,12 +36,14 @@ const bindingObjectSchema = z.object({
 });
 const bindingsSchema = z.object({
   projectVersion: z.number().int(),
-  pages: z.array(z.object({ id: z.uuid(), objects: z.array(bindingObjectSchema),
+  pages: z.array(z.object({ id: z.uuid(), assetId: z.uuid().optional(), assetVersion: z.number().optional(), objects: z.array(bindingObjectSchema),
+    audit: z.object({ manualUnverified: z.boolean(), results: z.array(resultAuditSummarySchema) }).optional(),
     materials: z.unknown().optional().transform(value => materialSchema.safeParse(value).data) })),
 });
 type Bindings = z.infer<typeof bindingsSchema>;
 type BindingResult = { status: "ready"; data: Bindings } | { status: "unsupported" } | { status: "error"; message: string };
-export type DocumentBindings = (BindingResult | { status: "loading" }) & { retry: () => void };
+export type PageAudit = NonNullable<Bindings["pages"][number]["audit"]>;
+export type DocumentBindings = (BindingResult | { status: "loading"; previous?: Bindings; previousLegacy?: boolean }) & { retry: () => void };
 
 export function materialMediaKey({ id, version }: MaterialMedia) { return `${id}:${version}`; }
 
@@ -87,7 +90,7 @@ export type MaterialEvidence = NonNullable<ReturnType<typeof readMaterialEvidenc
 
 export function useDocumentBindings(call: Call, project: WorkspaceDetail["project"] | undefined, enabled: boolean): DocumentBindings {
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ key: string; value: BindingResult }>();
+  const [result, setResult] = useState<{ key: string; projectId: string; value: BindingResult }>();
   const projectId = project?.id;
   const version = project?.version;
   const key = `${projectId}:${version}:${attempt}`;
@@ -100,7 +103,7 @@ export function useDocumentBindings(call: Call, project: WorkspaceDetail["projec
       .then(bindingsSchema.parse)
       .then(data => {
         if (request.signal.aborted) return;
-        setResult({ key, value: data.projectVersion === version ? { status: "ready", data }
+        setResult({ key, projectId, value: data.projectVersion === version ? { status: "ready", data }
           : { status: "error", message: "项目版本已变化，请重新打开项目检查数据绑定。" } });
       })
       .catch((cause: unknown) => {
@@ -109,13 +112,15 @@ export function useDocumentBindings(call: Call, project: WorkspaceDetail["projec
           ? { status: "unsupported" }
           : { status: "error", message: cause instanceof Error && !(cause instanceof z.ZodError)
             ? cause.message : "数据绑定暂时无法读取。" };
-        setResult({ key, value });
+        setResult({ key, projectId, value });
       });
     return () => request.abort();
   }, [call, current, enabled, key, projectId, version]);
 
   const retry = () => setAttempt(value => value + 1);
-  return current ? { ...current, retry } : { status: "loading", retry };
+  const previous = result?.projectId === projectId && result?.value.status === "ready" ? result.value.data : undefined;
+  return current ? { ...current, retry } : { status: "loading", previous, retry,
+    previousLegacy: result?.projectId === projectId && result?.value.status === "unsupported" };
 }
 
 export function paragraphBindingAccess(bindings: DocumentBindings, slide: WorkspaceDetail["slides"][number] | undefined,
@@ -133,8 +138,17 @@ export function paragraphBindingAccess(bindings: DocumentBindings, slide: Worksp
     if (slide?.content.disclosure === "restricted" || (!matched && (!legacy || legacyDataPage)) ||
       objects?.[index]?.valueOrigin === "business" || objects?.[index]?.receipts?.length) locked.add(index);
   }
+  // Keep the already visible field mounted across an authoritative recheck.
+  // It stays read-only until bindings for the new version pass validation.
+  const previousPage = slide && bindings.status === "loading" && slide.content.disclosure !== "restricted"
+    ? bindings.previous?.pages.find(page => page.id === slide.id &&
+      (!page.assetId || page.assetId === slide.asset_id && page.assetVersion === slide.asset_version)) : undefined;
+  const retainedEditable = new Set(previousPage?.objects.flatMap(object =>
+    object.kind === "paragraph" && object.valueOrigin !== "business" && !object.receipts?.length ? [object.index] : []));
+  if (bindings.status === "loading" && bindings.previousLegacy && !legacyDataPage && slide?.content.disclosure !== "restricted")
+    slide?.content.blocks.forEach((block, index) => { if (block.kind === "paragraph") retainedEditable.add(index); });
   return {
-    locked,
+    locked, retainedEditable,
     // Saved data pages expose paragraph anchors only through a captured quarter or lease group.
     allowCanvasParagraphs: !legacyDataPage || !!objects?.some(object => object.binding?.domain === "quarter" || object.binding?.domain === "lease"),
     current: matched || legacy,

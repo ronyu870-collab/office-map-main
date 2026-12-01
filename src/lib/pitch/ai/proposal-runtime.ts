@@ -182,7 +182,7 @@ function createStandardComposer(ctx: PitchContext): ProposalDirectorPorts["compo
       for (const [index, raw] of snapshot.content.entries()) {
         const sources = raw.sources.map(source => ({ ...source, recordId: dataVersion,
           locator: `pitch-query/${parameters.templateId}/${index + 1}`, version: dataVersion }));
-        const title = (en ? part.en : part.zh) + (index ? en ? " · Scope and coverage" : " · 口径与覆盖" : "");
+        const title = (en ? part.en : part.zh) + (index ? en ? " · Methodology" : " · 统计口径" : "");
         pages.push({ pageKind: key, layoutId: raw.blocks.some(block => block.kind === "chart") ? "chart-insight" : "data-table",
           businessIntent: key === "profile" || key === "comparison" ? "fact" : "analysis", content: { ...raw, title, sources }, visuals: [],
           generation, data: [{ ...snapshot.binding, dataVersion, dataAsOf: snapshot.dataAsOf }],

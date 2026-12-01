@@ -32,7 +32,8 @@ it('uses the normal AI HTTP actions to review and persist the exact unified page
     return { protocol: 'unified-pitch-context/1', request: { city: '北京', submarkets: [] }, period, capturedAt: date + 'T09:00:00Z',
       disclosure: 'internal', isTestData: false, fingerprint: 'isolated/1', bindings: [binding],
       results: [{ id: 'selected-buildings', entityId: '北京', binding, result: { resultId, snapshotId: resultId, operation: 'list',
-        parameters: {}, table: { id: 'verified', columns: [], rows: [] }, sources: [], scopeFingerprint: 'scope/1', registryVersion: 'formal/1' } }],
+        parameters: {}, analysis: null, limitations: [], createdAt: date + 'T09:00:00Z', dataVersion: 'formal/1',
+        table: { id: 'verified', columns: [], rows: [] }, sources: [], scopeFingerprint: 'scope/1', registryVersion: 'formal/1' } }],
       buildings: [{ buildingId: id(41), name: '隔离商务大厦', static: { name: field('隔离商务大厦'), submarket: field('燕莎'), grade: field('A'),
         address: field('隔离场地'), standardFloorArea: field(1500, 'm2') },
         quarter: { netEffectiveRent: field(210, 'CNY/m2/month'), vacancy: field(0.08, 'ratio') } }] };
@@ -81,7 +82,9 @@ it('uses the normal AI HTTP actions to review and persist the exact unified page
   const receipt = await (await call(command)).json();
   expect(receipt).toMatchObject({ state: 'completed', taskId });
   expect(writes[0]).toMatchObject({ expectedParentVersion: 1, reviewedPlanId: review.plan.id,
-    snapshots: [expect.objectContaining({ binding })], slides: expect.arrayContaining([expect.objectContaining({
+    snapshots: [expect.objectContaining({ binding, results: [expect.objectContaining({
+      auditSummary: { tables: [], verification: [], notes: ["当前获权目录中符合条件的楼宇共 0 栋。"] },
+    })] })], slides: expect.arrayContaining([expect.objectContaining({
       content: expect.objectContaining({ blocks: expect.arrayContaining([expect.objectContaining({ kind: 'metric', value: 210 })]) }),
     })]) });
   expect(await (await call(command)).json()).toEqual(receipt);

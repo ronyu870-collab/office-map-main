@@ -410,6 +410,12 @@ try {
       const page = deck.slides.at(-1);
       assert.equal(deck.workspace.page_settings[page.id].origin, "user");
       assert.equal(page.content.sources[0].kind, "record");
+      assert.match(page.content.sources[0].label, /未经业务数据核验/);
+      assert.match(JSON.stringify(page.scene), /含人工补充，仅供内部参考/);
+      assert.doesNotMatch(JSON.stringify(page.scene), /未经业务数据核验/);
+      const { readDocumentBindings } = require("../../../src/lib/pitch/workspace/documentBindings.ts");
+      const binding = (await readDocumentBindings(ordinary, deck.project.id)).pages.find(item => item.id === page.id);
+      assert.equal(binding.audit.manualUnverified, true);
       deck = await workspace.saveWorkspace(
         ordinary,
         save(deck, {
@@ -643,7 +649,7 @@ try {
       const revokedBindings = (await readDocumentBindings(bindingReader, own.project.id)).pages;
       assert.equal(revokedBindings.length, own.slides.length);
       assert.ok(revokedBindings.every(bound => bound.materials.media.length === 0 &&
-        bound.sources.length === 0 && bound.objects.length === 0));
+        bound.sources.length === 0 && bound.objects.length === 0 && bound.audit === undefined));
       await assert.rejects(readDocumentBindings(ctx(VIEWER), own.project.id), /PITCH_DENIED/);
       await assert.rejects(workspace.getWorkspace(owner, own.project.id), /PITCH_DENIED/);
       assert.equal((await db.asUser(OWNER, "select id from pitch_project_slides where project_id=$1", [own.project.id])).rowCount, 0);

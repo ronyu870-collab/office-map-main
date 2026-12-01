@@ -1,3 +1,4 @@
+import { sourceCaption } from '../layout/source-caption';
 import { z } from 'zod';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
 import { layoutDefinitionSchema, slideSceneSchema, type SlideScene } from '../contracts/scene';
@@ -64,6 +65,6 @@ export function layoutContent(raw: SlideContent, theme: DesignTheme): SlideScene
       { kind: 'text', x: m, y: m, w: 11, h: .8, text: content.title, role: 'title', bold: true },
       { kind: 'text', x: m, y: 1.65, w: 6 - m, h: 3.85, text: body, role: 'body', bold: false },
       { kind: 'image', x: 6 + gap, y: 1.65, w: theme.width - 6 - gap - m, h: 3.85, mediaAssetId: image.mediaAssetId, mediaVersion: image.mediaVersion, alt: image.alt },
-      { kind: 'text', x: m, y: 5.9, w: theme.width - 2 * m, h: .65, text: `来源：${content.sources.map(s => s.label).join('；')}｜数据时间：${content.dataAsOf}${content.isTestData ? '｜测试数据，非真实案例' : ''}`, role: 'body', bold: false },
+      { kind: 'text', x: m, y: 5.9, w: theme.width - 2 * m, h: .65, text: sourceCaption(content), role: 'body', bold: false },
     ] });
 }

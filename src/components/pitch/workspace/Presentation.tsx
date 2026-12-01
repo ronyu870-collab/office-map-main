@@ -9,8 +9,9 @@ import styles from "./workspace.module.css";
 export type PresentationSlide = { id: string; title: string; image?: string; error?: string };
 
 export function Presentation({
-  slides, active, onRetry, disabled = false,
-}: { slides: PresentationSlide[]; active: string | null; onRetry: () => void; disabled?: boolean }) {
+  slides, active, onRetry, beforeOpen, disabled = false,
+}: { slides: PresentationSlide[]; active: string | null; onRetry: () => void; beforeOpen?: () => Promise<unknown>; disabled?: boolean }) {
+  const [opening, setOpening] = React.useState(false);
   const [opened, setOpened] = React.useState(false);
   const [slideId, setSlideId] = React.useState<string | null>(null);
   const index = Math.max(0, slides.findIndex((slide) => slide.id === slideId));
@@ -33,9 +34,14 @@ export function Presentation({
   };
 
   return <>
-    <Button variant="ghost" disabled={disabled || !slides.length} onClick={() => {
-      setSlideId(active ?? slides[0]?.id ?? null);
-      setOpened(true);
+    <Button variant="ghost" disabled={disabled || opening || !slides.length} onClick={async () => {
+      setOpening(true);
+      try {
+        if (beforeOpen) await beforeOpen();
+        setSlideId(active ?? slides[0]?.id ?? null);
+        setOpened(true);
+      } catch { /* The workspace displays the save error. */ }
+      finally { setOpening(false); }
     }}>
       <Play size={16} /> 演示
     </Button>

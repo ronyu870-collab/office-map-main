@@ -126,7 +126,7 @@ function PlannedPhotos({ slides, initiallyOpen, onStale }: {
   </details>;
 }
 
-export function ProposalPreview({ call, projectId, city, question, language, period, buildingIds, initialQuestion, disabled, projectVersion, createProject, onGenerated, onGenerating, reviewed, buildingScenario, onBuildingPeriodChange, onPlanClient }: Destination & {
+export function ProposalPreview({ call, projectId, city, question, language, period, buildingIds, initialQuestion, disabled, projectVersion, createProject, onGenerated, onGenerating, reviewed, buildingScenario, onBuildingPeriodChange, onPlanClient, compactActions = false }: Destination & {
   call: Call;
   city?: string;
   question: string;
@@ -140,12 +140,15 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   onGenerated: (projectId: string) => Promise<void>;
   onGenerating?: (generating: boolean) => void;
   onPlanClient?: (question: string) => void;
+  compactActions?: boolean;
   reviewed?: { data: z.infer<typeof reviewedProposalSchema>; input: Request };
 }) {
   const inputKey = JSON.stringify([projectId, projectVersion, city, question, language, period, buildingIds, buildingScenario]);
   const [result, setResult] = useState<{ key: string; data: Result; input: Request } | undefined>(
     () => reviewed && { key: inputKey, ...reviewed },
   );
+  const [useClient, setUseClient] = useState(false);
+  const clientMode = compactActions && language === "zh" && !!onPlanClient && useClient;
   const [error, setError] = useState("");
   const [working, setWorking] = useState<"plan" | "generate">();
   const [recovery, setRecovery] = useState(false);
@@ -156,7 +159,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   const request = useRef<AbortController | null>(null);
   const autoStarted = useRef(false);
   const currentInput = useRef(inputKey);
-  const visible = result?.key === inputKey ? result.data : undefined;
+  const visible = !clientMode && result?.key === inputKey ? result.data : undefined;
   const taskState = taskProgress?.key === inputKey ? taskProgress.state : undefined;
   const canRetry = retryKey === inputKey;
   const validPeriod = !period || outlineQuarter.safeParse(period).success;
@@ -164,7 +167,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   useLayoutEffect(() => { currentInput.current = inputKey; }, [inputKey]);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
-    if (autoStarted.current || !initialQuestion || !question.trim() || disabled) return;
+    if (autoStarted.current || !initialQuestion || !question.trim() || disabled || clientMode) return;
     const timer = setTimeout(() => {
       autoStarted.current = true;
       void preview();
@@ -172,7 +175,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     return () => clearTimeout(timer);
   // Trigger once when the operator explicitly starts a preset on the home screen.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialQuestion, disabled]);
+  }, [initialQuestion, disabled, clientMode]);
 
   async function preview(candidate?: string) {
     if (!question.trim() || disabled || !validPeriod || working === "generate") return;
@@ -310,11 +313,19 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   }, [following, taskProgress]);
 
   return <section className={styles.proposalReview} aria-label="业务提案规划">
-    {!reviewed && <Button variant="secondary" disabled={disabled || !question.trim() || !validPeriod || !!taskState || working === "generate"}
-      loading={working === "plan"} loadingLabel="正在核对范围与正式资料…" onClick={() => void preview()}>
-      规划正式提案
+    {compactActions && language === "zh" && onPlanClient && <label className={styles.check}>
+      <input type="checkbox" checked={useClient} disabled={disabled || !!working || !!taskState}
+        onChange={event => { setUseClient(event.target.checked); setError(""); }} />
+      对客使用
+    </label>}
+    {!reviewed && (!compactActions || visible?.status !== "ready") && <Button
+      variant={compactActions ? "primary" : "secondary"}
+      disabled={disabled || !question.trim() || (!clientMode && !validPeriod) || !!taskState || working === "generate"}
+      loading={working === "plan"} loadingLabel="正在核对范围与正式资料…"
+      onClick={() => clientMode ? onPlanClient?.(question.trim()) : void preview()}>
+      {clientMode ? "规划对客提案" : "规划正式提案"}
     </Button>}
-    {!reviewed && language === "zh" && onPlanClient && <Button variant="secondary"
+    {!compactActions && !reviewed && language === "zh" && onPlanClient && <Button variant="secondary"
       disabled={disabled || !!working || !!taskState} onClick={() => onPlanClient(question.trim())}>
       规划对客提案
     </Button>}

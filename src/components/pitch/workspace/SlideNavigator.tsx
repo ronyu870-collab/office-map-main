@@ -18,9 +18,10 @@ type Props = {
   onRemove: (ids: string[]) => void;
   onMove: (id: string, index: number) => void;
   onUndoSave?: () => void;
+  onRecommend?: (id: string) => void;
 };
 
-function PageActions({ id, page, canCopy, canMoveUp, canMoveDown, onCopy, onRemove, onMove }: {
+function PageActions({ id, page, canCopy, canMoveUp, canMoveDown, onCopy, onRemove, onMove, onRecommend }: {
   id: string;
   page: number;
   canCopy: boolean;
@@ -29,6 +30,7 @@ function PageActions({ id, page, canCopy, canMoveUp, canMoveDown, onCopy, onRemo
   onCopy: Props["onCopy"];
   onRemove: Props["onRemove"];
   onMove: Props["onMove"];
+  onRecommend?: Props["onRecommend"];
 }) {
   const menuId = React.useId();
   const trigger = React.useRef<HTMLButtonElement>(null);
@@ -57,6 +59,7 @@ function PageActions({ id, page, canCopy, canMoveUp, canMoveDown, onCopy, onRemo
         <Button variant="ghost" disabled={!canMoveDown} aria-label={`后移第 ${page} 页`} onClick={() => act(() => onMove(id, page))}>
           <ArrowDown size={14} /> 向后移动
         </Button>
+        {onRecommend && <Button variant="ghost" onClick={() => act(() => onRecommend(id))}>推荐为企业素材</Button>}
         <Button variant="ghost" aria-label={`删除第 ${page} 页`} onClick={() => act(() => onRemove([id]))}>
           <Trash2 size={14} /> 删除页面
         </Button>
@@ -69,7 +72,7 @@ const maxPages = 50;
 
 export function SlideNavigator({
   slides, active, selected, disabled, onOpen, onSelect, onCopy, onRemove,
-  onMove, onUndoSave,
+  onMove, onUndoSave, onRecommend,
 }: Props) {
   const [query, setQuery] = React.useState("");
   const anchor = React.useRef<string | null>(null);
@@ -175,7 +178,7 @@ export function SlideNavigator({
               </label>
               {!disabled && <PageActions id={id} page={i + 1} canCopy={slides.length < maxPages}
                 canMoveUp={!q && i > 0} canMoveDown={!q && i < slides.length - 1}
-                onCopy={onCopy} onRemove={onRemove} onMove={onMove} />}
+                onCopy={onCopy} onRemove={onRemove} onMove={onMove} onRecommend={onRecommend} />}
             </div>
             <button type="button" className={styles.thumbButton}
               aria-label={`打开第 ${i + 1} 页：${title}`}

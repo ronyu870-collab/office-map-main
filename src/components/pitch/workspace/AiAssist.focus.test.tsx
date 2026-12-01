@@ -89,6 +89,7 @@ describe("Pitch optional assistant behavior", () => {
         onExport={() => {}}
       />,
     );
+    fireEvent.click(screen.getByText("更多页面与素材工具", { selector: "summary" }));
     fireEvent.click(screen.getByText("查找适用素材"));
     await screen.findByText(/相同服务类型/);
     fireEvent.click(screen.getByRole("checkbox", { name: /匿名隔离案例/ }));
@@ -149,6 +150,7 @@ describe("Pitch optional assistant behavior", () => {
         onExport={() => {}}
       />,
     );
+    fireEvent.click(screen.getByText("更多页面与素材工具", { selector: "summary" }));
     fireEvent.click(screen.getByText("查找适用素材"));
     await screen.findByText("隔离素材");
     fireEvent.click(screen.getByRole("checkbox", { name: /隔离素材/ }));
@@ -190,8 +192,8 @@ describe("Pitch optional assistant behavior", () => {
         onExport={() => {}}
       />,
     );
-    fireEvent.click(screen.getByText("提案结构建议"));
-    fireEvent.click(screen.getByText("推荐提纲"));
+    fireEvent.click(screen.getByText("推荐提纲", { selector: "summary" }));
+    fireEvent.click(screen.getByText("获取提纲建议"));
     await screen.findByText("确认生成 1 个板块");
     fireEvent.change(screen.getByLabelText("章节标题"), {
       target: { value: "调整后的章节" },
@@ -215,8 +217,8 @@ describe("Pitch optional assistant behavior", () => {
     render(<AiAssist call={call as Call} projectId={id} buildingIds={[]} period="" language="zh"
       initialQuestion="为北京客户做办公选址提案" admin={false} busy={false}
       onGenerate={async () => {}} onGenerateOutline={onGenerateOutline} onExport={() => {}} />);
-    fireEvent.click(screen.getByText("提案结构建议"));
-    fireEvent.click(screen.getByText("推荐提纲"));
+    fireEvent.click(screen.getByText("推荐提纲", { selector: "summary" }));
+    fireEvent.click(screen.getByText("获取提纲建议"));
     await screen.findByText("已审阅资料 · v7");
     expect(screen.getByText("缺少正式竞品数据")).toBeInTheDocument();
     expect(onGenerateOutline).not.toHaveBeenCalled();
@@ -240,7 +242,7 @@ describe("Pitch optional assistant behavior", () => {
       buildingIds={[id]} period={period} language="zh" admin={false} busy={false}
       onGenerate={async () => {}} onGenerateOutline={onGenerateOutline} onExport={() => {}} />;
     const { rerender } = render(renderAt("2026-Q3"));
-    fireEvent.click(screen.getByText("提案结构建议"));
+    fireEvent.click(screen.getByText("推荐提纲", { selector: "summary" }));
     fireEvent.click(screen.getByRole("button", { name: "核对并加入正式数据" }));
     await screen.findByText("合成甲座");
     expect(screen.getByText("总面积（㎡）：10,000")).toBeInTheDocument();
@@ -269,7 +271,7 @@ describe("Pitch optional assistant behavior", () => {
     const onGenerateOutline = vi.fn(async () => {});
     render(<AiAssist call={call as Call} projectId={id} buildingIds={[id]} period="2026-Q3"
       language="zh" admin={false} busy={false} onGenerate={async () => {}} onGenerateOutline={onGenerateOutline} onExport={() => {}} />);
-    fireEvent.click(screen.getByText("提案结构建议"));
+    fireEvent.click(screen.getByText("推荐提纲", { selector: "summary" }));
     fireEvent.click(screen.getByRole("button", { name: "核对并加入正式数据" }));
     const submit = await screen.findByRole("button", { name: "确认生成 1 个板块" });
     fireEvent.click(screen.getByRole("checkbox", { name: "同时核对租金和空置率的环比、同比" }));

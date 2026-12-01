@@ -96,6 +96,34 @@ node scripts/verification/verify-pitch-studio-http.mjs
 
 上述均为明确标识的隔离资料与合成正式季度测试源；未向生产素材库写入企业事实或客户案例。实际业务员工上线前仍需按既有管理入口配置真实授权与发布正式资产，不以测试资料代替。
 
+### 桌面工作台渲染验收
+
+复用 Verify 工作流的隔离 GoTrue／PostgREST／Storage 和 PG17 环境，沿用工作流中的本地凭据及 Playwright 模块配置，以 `PITCH_WORKSPACE_BROWSER=true` 运行 `node scripts/verification/verify-pitch-studio-http.mjs`。脚本从真实登录后的生产构建生成 `tmp/pitch-workspace-browser/workspace-1440x900.png` 和 `workspace-1280x800.png`，同时覆盖 390 和 320 宽度。桌面图按视口裁切，可检查项目栏和画布控件各占一行、中央画布上沿、右栏分组和对齐。
+
+无 Docker 时，可使用真实页面和场景渲染器配合合成数据做视觉验收。以下命令输出到 `/tmp/pitch-step2-visuals/`。浏览器脚本拦截认证和 Pitch API，适用于版面检查。
+
+```sh
+node scripts/verification/preview-pitch-step2.mjs
+
+NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_fixture npm run build
+npm run start -- --hostname 127.0.0.1 --port 3291
+```
+
+在另一个终端运行以下命令。已有 `playwright-core` 时，可将 `PERF_PLAYWRIGHT_MODULE` 指向现有安装。脚本优先使用系统 Chrome。
+
+```sh
+npm install --prefix /tmp/pitch-step2-visuals/node --no-save playwright-core
+PERF_PLAYWRIGHT_MODULE=/tmp/pitch-step2-visuals/node/node_modules/playwright-core \
+  node scripts/verification/preview-pitch-step2.mjs http://127.0.0.1:3291
+```
+
+如果还要查看 PPTX 经 Office 兼容软件排版后的结果，在装有 LibreOffice 和 Poppler 的机器上运行以下命令。
+
+```sh
+soffice --headless --convert-to pdf --outdir /tmp/pitch-step2-visuals /tmp/pitch-step2-visuals/step2-fixtures.pptx
+pdftoppm -r 144 -png /tmp/pitch-step2-visuals/step2-fixtures.pdf /tmp/pitch-step2-visuals/office
+```
+
 ## 阶段 06 联动
 
 左侧“辅助”提供自然语言单页配置、素材推荐、可编辑提纲与获批的可选理解。当前页面可主动“推荐为企业素材”，不会自动共享私人草稿。模型与资料授权、恢复及成本边界见第六阶段说明。 详见 [AI 与持续学习](ai-intelligence.md)。

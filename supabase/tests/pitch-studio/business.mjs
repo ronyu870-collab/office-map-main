@@ -344,7 +344,11 @@ try {
      const saved = await getWorkspace(admin, target.projectId);
      assert.equal(saved.workspace.context.period, review.period);
      assert.equal((await startHandoff(admin, submit)).state, 'completed');
-     const binding = (await readDocumentBindings(admin, target.projectId)).pages.flatMap(page => page.objects).find(object => object.kind === 'table');
+     const bindings = (await readDocumentBindings(admin, target.projectId)).pages;
+     const binding = bindings.flatMap(page => page.objects).find(object => object.kind === 'table');
+     assert.ok(bindings.some(page => page.audit.results.some(result =>
+       result.notes.some(note => /缺失 \d+、无效/.test(note)) && result.tables.includes('building_metrics'))));
+     assert.doesNotMatch(JSON.stringify(saved.slides.map(page => page.content.blocks)), /候选覆盖|缺失 \d+、无效/);
      assert.ok(binding, 'the saved project retains its native table binding');
      assert.equal(binding.valueOrigin, 'business');
      assert.deepEqual(binding.query.analysisResult.plan, grouped.plan);
@@ -752,7 +756,8 @@ try {
    assert.equal(review.status, 'ready');
    assert.equal(review.parameters.templateId, 'quarter-market-summary');
    assert.equal(review.pages[0].blocks[0].columns.length, 2);
-   assert.equal(review.pages[0].blocks[0].rows.length, 8);
+   assert.equal(review.pages[0].blocks[0].rows.length, 6);
+   assert.doesNotMatch(JSON.stringify(review.pages[0].blocks), /候选覆盖|缺失 \d+、无效/);
    const projectId = randomUUID(), taskId = randomUUID();
    await handoff.startHandoff(admin, { action: 'add_to_pitch', handoff: selected, fingerprint: review.fingerprint, taskId,
      target: { mode: 'create', projectId, title: '隔离季度市场交接', scope, themeId: 'colliers-default-v1', themeVersion: 2 } });
@@ -764,6 +769,12 @@ try {
    const source = (await bindings.readDocumentBindings(admin, projectId)).pages.find(page => page.id === first.id);
    assert.deepEqual(source.objects[0].query.submarkets, ['CBD']);
    assert.equal(source.objects[0].valueOrigin, 'business');
+   assert.ok(source.audit.results.some(result => result.tables.includes('building_metrics')
+     && result.notes.some(note => note.includes('未核验')) && result.verification.some(item => item.state === 'database_only')));
+   assert.doesNotMatch(JSON.stringify(first.scene), /building_metrics|未经业务数据核验|缺失 \d+、无效/);
+   const method = initial.slides.find(page => page.content.blocks.every(block => block.kind === 'paragraph'));
+   assert.match(JSON.stringify(method.scene), /有效总面积加权/);
+   assert.doesNotMatch(JSON.stringify(method.scene), /获权样本 \d+ 栋|部分数据仅关联/);
    const filtered = await runPitchDataAdapter(admin, { ...review.parameters, aggregateMetrics: ['rent'],
      aggregateFilter: { field: 'netEffectiveRent', operator: 'gt', value: '110' } }, 'zh');
    assert.equal(filtered.results[0].operation, 'aggregate');

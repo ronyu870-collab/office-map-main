@@ -20,7 +20,17 @@ async function launchBrowser() {
   });
 }
 
-async function openWorkspaceContext(browser, app, who, width) {
+async function projectAction(page, name) {
+  await page.getByRole("button", { name: "更多项目操作", exact: true }).click();
+  await page.getByRole("group", { name: "项目操作", exact: true }).getByRole("button", { name, exact: true }).click();
+}
+
+async function openAssistant(page, mode) {
+  await projectAction(page, "提案助手");
+  await page.getByRole("group", { name: "提案助手模式" }).getByRole("button", { name: mode, exact: true }).click();
+}
+
+async function openWorkspaceContext(browser, app, who, width, height = 950) {
   const { data } = await who.client.auth.getSession(),
     session = data.session;
   assert.ok(session);
@@ -28,7 +38,7 @@ async function openWorkspaceContext(browser, app, who, width) {
     Buffer.from(session.access_token.split(".")[1], "base64url").toString(),
   );
   const context = await browser.newContext({
-    viewport: { width, height: 950 },
+    viewport: { width, height },
     isMobile: width < 700,
     hasTouch: width < 700,
     reducedMotion: "reduce",
@@ -136,8 +146,8 @@ export async function verifyPitchWorkspaceBrowser({
   const observations = [];
   await mkdir("tmp/pitch-workspace-browser", { recursive: true });
   try {
-    for (const width of [1440, 390, 320]) {
-      const context = await openWorkspaceContext(browser, app, who, width);
+    for (const [width, height] of [[1440, 900], [1280, 800], [390, 950], [320, 950]]) {
+      const context = await openWorkspaceContext(browser, app, who, width, height);
       const page = await context.newPage(),
         errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
@@ -170,13 +180,13 @@ export async function verifyPitchWorkspaceBrowser({
           await actions.getByRole("button", { name: "复制第 1 页" }).waitFor();
           await page.keyboard.press("Escape");
           await actions.waitFor({ state: "hidden" });
-          await page.getByRole("button", { name: "提案助手", exact: true }).click();
+          await openAssistant(page, "新建");
           await page.getByLabel("需要制作什么页面？").fill("在窄屏保留提案草稿");
           await page.getByRole("button", { name: "属性", exact: true }).click();
           await page
             .getByLabel("页面标题", { exact: true })
             .fill("隔离移动编辑 " + width);
-          await page.getByRole("button", { name: "保存", exact: true }).click();
+          await projectAction(page, "保存");
           await page
             .getByRole("tab", { name: "页面预览", exact: true })
             .click();
@@ -186,11 +196,11 @@ export async function verifyPitchWorkspaceBrowser({
           const target = objects.getByRole("button", { name: /对象 \d+：用户编辑市场页面标题/ });
           await target.waitFor({ timeout: 45000 });
           await target.focus();
-          const location = objects.locator('output');
+          const location = page.getByLabel("所选对象位置");
           const original = await location.textContent();
           await target.press("ArrowLeft");
           assert.notEqual(await location.textContent(), original, "native layer moves without saving");
-          await objects.getByRole("button", { name: "返回预览", exact: true }).click();
+          await page.getByRole("group", { name: "画布控制" }).getByRole("button", { name: "返回预览", exact: true }).click();
           const rightDivider = page.getByRole("separator", { name: "调整右栏宽度" });
           await rightDivider.press("ArrowLeft");
           assert.equal(await rightDivider.getAttribute("aria-valuenow"), "316");
@@ -225,8 +235,8 @@ export async function verifyPitchWorkspaceBrowser({
             .click();
         }
         await page.screenshot({
-          path: `tmp/pitch-workspace-browser/workspace-${width}.png`,
-          fullPage: true,
+          path: `tmp/pitch-workspace-browser/workspace-${width}x${height}.png`,
+          fullPage: false,
         });
         await page.getByRole("button", { name: "导出", exact: true }).click();
         await page
@@ -265,7 +275,7 @@ export async function verifyPitchWorkspaceBrowser({
             "隔离移动编辑 " + width,
           );
         }
-        await page.getByRole('button',{name:'示例与套装',exact:true}).click();
+        await projectAction(page, "示例与套装");
         await page.getByRole('tab',{name:'提案套装',exact:true}).click();
         await page.getByLabel('提案套装',{exact:true}).selectOption('market-review');
         assert.equal(await page.getByRole('checkbox').count(),10);
@@ -273,7 +283,7 @@ export async function verifyPitchWorkspaceBrowser({
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'example library fits viewport');
         assert.deepEqual(errors, []);
         observations.push({
-          width,
+          width, height,
           projectId,
           persisted: true,
           exportReady: true,
@@ -362,7 +372,7 @@ export async function verifyPitchImageReplacementBrowser({ app, who, readProject
     const imagePosition = before.slides[0].scene.elements.findIndex(element => element.kind === "image" && element.mediaAssetId === first.id);
     assert.ok(imagePosition >= 0);
     await button(`对象 ${imagePosition + 1}：隔离原图`).click();
-    await button("更换所选图片").click();
+    await page.getByText("更换图片", { selector: "summary" }).click();
     const search = page.getByLabel("搜索已发布图片");
     await search.fill(replacement.name);
     const picker = page.getByRole("combobox", { name: "所选图片 · 隔离原图" });
@@ -421,8 +431,8 @@ export async function verifyPitchChartRevisionBrowser({ app, who, readProject })
     const button = name => page.getByRole("button", { name, exact: true });
     await page.goto(`${app}/intelligence/pitch?project=${projectId}`);
     await page.getByRole("region", { name: "页面预览", exact: true }).getByRole("img").waitFor({ timeout: 45_000 });
-    await button("提案助手").click();
-    await page.getByLabel("需要制作什么页面？").fill("将折线图改为柱状图");
+    await openAssistant(page, "修改");
+    await page.getByLabel("想怎样修改当前提案？").fill("将折线图改为柱状图");
     const [preview] = await Promise.all([waitForPitchCommand(page, pitch + "/ai", "proposal_revision"), button("预览修改").click()]);
     const revision = await preview.json();
     assert.ok(preview.ok() && revision.status === "ready", `chart preview HTTP ${preview.status()} / ${revision.status}`);
@@ -488,7 +498,7 @@ export async function verifyPitchBuildingInspectorBrowser({ app, who, period, re
       await page.getByLabel("搜索楼宇").fill("霄云路33号");
       await button("霄云路33号").click();
     }
-    assert.equal(await button("保存").isDisabled(), true, "search selection does not dirty the project");
+    assert.equal(await page.getByRole("banner").filter({ has: button("更多项目操作") }).getByRole("status").textContent(), "已保存", "search selection does not dirty the project");
 
     stage = "reviewing";
     const [reviewed] = await Promise.all([waitForPitchCommand(page, workspace, "review_handoff"), button("核对季度数据").click()]);
@@ -529,8 +539,8 @@ export async function verifyPitchBuildingInspectorBrowser({ app, who, period, re
     console.log("PASS building search, formal evidence and versioned append with project associations preserved");
     if (quarterRevision) {
       stage = "reviewing a formal quarter through the proposal assistant";
-      await button("提案助手").click();
-      await page.getByLabel("需要制作什么页面？").fill("把整套报告更新到最新季度");
+      await openAssistant(page, "修改");
+      await page.getByLabel("想怎样修改当前提案？").fill("把整套报告更新到最新季度");
       const [proposed] = await Promise.all([
         waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_revision"), button("预览修改").click(),
       ]);
@@ -573,8 +583,8 @@ export async function verifyPitchBuildingInspectorBrowser({ app, who, period, re
     if (competitorRevision) {
       stage = "reviewing a formal competitor comparison";
       const before = await readProject(project.id);
-      await button("提案助手").click();
-      await page.getByLabel("需要制作什么页面？").fill("整套提案新增：加入「五矿广场」作为竞品");
+      await openAssistant(page, "修改");
+      await page.getByLabel("想怎样修改当前提案？").fill("整套提案新增：加入「五矿广场」作为竞品");
       const [proposed] = await Promise.all([
         waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_revision"), button("预览修改").click(),
       ]);
@@ -657,7 +667,10 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         await page.goto(app + "/intelligence/pitch");
         const [planHttp] = await Promise.all([
           waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_plan"),
-          button(scenario.button).click(),
+          (async () => {
+            await page.getByText("按业务场景创建", { selector: "summary" }).click();
+            await button(scenario.button).click();
+          })(),
         ]);
         const plan = await planHttp.json();
         assert.ok(planHttp.ok(), `proposal_plan HTTP ${planHttp.status()} · ${plan.code ?? plan.error ?? ""}`);
@@ -701,7 +714,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         }
         const [savedResponse] = await Promise.all([
           waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save"),
-          button("保存").click(),
+          projectAction(page, "保存"),
         ]);
         assert.ok(savedResponse.ok(), `workspace save HTTP ${savedResponse.status()}`);
         const reopened = await readProject(projectId);
@@ -763,8 +776,8 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         result.pages = names.length;
         if (scenario.scenario === "market-report") {
           result.stage = "regenerating quarter";
-          await button("提案助手").click();
-          await page.getByLabel("需要制作什么页面？").fill("把整套报告更新到2026-Q2");
+          await openAssistant(page, "修改");
+          await page.getByLabel("想怎样修改当前提案？").fill("把整套报告更新到2026-Q2");
           const [reviewHttp] = await Promise.all([
             waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_revision"), button("预览修改").click(),
           ]);
@@ -808,11 +821,11 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
           await search.fill(newCandidate.name);
           await projectBuildings.getByRole("button", { name: newCandidate.name, exact: true }).click();
           const [savedCandidates] = await Promise.all([
-            waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save"), button("保存").click(),
+            waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save"), projectAction(page, "保存"),
           ]);
           assert.ok(savedCandidates.ok());
           assert.deepEqual((await savedCandidates.json()).workspace.context.buildingIds, expected);
-          await button("提案助手").click();
+          await openAssistant(page, "新建");
           const question = "制作CBD五个甲级写字楼的选址对比。";
           await page.getByLabel("需要制作什么页面？").fill(question);
           const [replacementHttp] = await Promise.all([
@@ -831,8 +844,8 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         }
         if (scenario.scenario === "building-promotion") {
           result.stage = "replacing building photo";
-          await button("提案助手").click();
-          await page.getByLabel("需要制作什么页面？").fill("替换当前页的外立面照片");
+          await openAssistant(page, "修改");
+          await page.getByLabel("想怎样修改当前提案？").fill("替换当前页的外立面照片");
           const [photoHttp] = await Promise.all([
             waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_revision"), button("预览修改").click(),
           ]);
@@ -991,8 +1004,8 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
       await byButton(buildingName).click();
       await page.getByLabel("默认季度").fill(period);
       await byButton("创建").click();
-      await page.getByText("提案结构建议", { exact: true }).waitFor();
-      await byButton("推荐提纲").click();
+      await page.getByText("推荐提纲", { selector: "summary" }).click();
+      await byButton("获取提纲建议").click();
       const section = title => page.locator("li").filter({ has: page.locator(`input[aria-label="章节标题"][value="${title}"]`) }).filter({ has: page.locator(":scope > input") });
       await page.getByLabel("章节标题").first().waitFor();
       await page.getByText("尚未加入正式楼宇季度数据。", { exact: true }).waitFor();
@@ -1042,7 +1055,7 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
       const editable = generated.slides.findIndex(slide => slide.content.title === researchTitle);
       await page.getByRole("button", { name: `打开第 ${editable + 1} 页：${researchTitle}`, exact: true }).click();
       await page.getByLabel("页面标题", { exact: true }).fill(editedTitle);
-      await byButton("保存").click();
+      await projectAction(page, "保存");
       await page.getByRole("status").filter({ hasText: /^已保存$/ }).first().waitFor();
 
       await byButton("自定义").click();

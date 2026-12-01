@@ -1,3 +1,4 @@
+import { resultAuditSummarySchema } from '@/src/lib/intelligence/query/presentation';
 import { z } from 'zod';
 import { documentResultSchema } from '../business/document-version';
 import { dynamicParametersSchema } from '../business/protocol';
@@ -10,7 +11,7 @@ const captureSchema = z.object({
   snapshot_index: z.number().int().nonnegative(), content_index: z.number().int().nonnegative(),
   binding: z.object({ domain: z.enum(['quarter', 'lease']), permissionRevision: z.string(), policyVersion: z.string() }),
   data_version: z.string(), data_as_of: z.iso.date(), parameters: dynamicParametersSchema,
-  compares_quarters: z.boolean(), has_research: z.boolean(), content: slideContentSchema, results: z.array(documentResultSchema),
+  compares_quarters: z.boolean(), has_research: z.boolean(), content: slideContentSchema, results: z.array(documentResultSchema), audit_results: z.array(z.unknown()).nullish(),
 });
 export type Capture = z.infer<typeof captureSchema>;
 export type Block = SlideContent['blocks'][number];
@@ -25,6 +26,7 @@ const queryReceiptSchema = z.object({
     domain: z.enum(['quarter', 'lease', 'business']), dataVersion: z.string(), dataAsOf: z.iso.date().nullable(),
     permissionRevision: z.string(), policyVersion: z.string(), disclosure: z.literal('internal'),
   }),
+  audit_summary: resultAuditSummarySchema.nullish(),
   query: z.object({
     operation: z.string(), parameters: z.record(z.string(), z.unknown()), scopeFingerprint: z.string(),
     registryVersion: z.string(), fields: z.array(z.string()),
@@ -94,7 +96,7 @@ export async function readRedactedBindings(ctx: PitchContext, projectId: string)
 
 export async function readBindings(ctx: PitchContext, projectId: string, version: number, includeMaterialReceipts = false) {
   const result = await pitchRpc(ctx, { action: 'workspace_document_bindings', projectId, expectedVersion: version,
-    includeQueryReceipts: true, ...(includeMaterialReceipts ? { includeMaterialReceipts } : {}) });
+    includeQueryReceipts: true, ...(includeMaterialReceipts ? { includeMaterialReceipts, includeAuditSummary: true } : {}) });
   const captures = new Map<string, Capture>();
   const receipts = new Map<string, QueryReceipt[]>();
   const materials = new Map<string, Omit<MaterialReceipt, 'kind' | 'slideId'>>();

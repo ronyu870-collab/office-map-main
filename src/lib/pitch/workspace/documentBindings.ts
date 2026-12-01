@@ -1,3 +1,4 @@
+import { resultAuditSummary, resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { runPitchDataAdapter } from '../business/adapter';
@@ -55,7 +56,23 @@ export async function readDocumentBindings(ctx: PitchContext, projectId: string)
       const settings = document.workspace.page_settings[page.id];
       const stacking = stackingHandoffPartSchema.safeParse(settings?.part);
       const manualSourceIds = new Set(page.content.sources.filter(s => s.recordId?.startsWith('workspace:')).map(s => s.id));
+      const auditSummaries = new Map<string, ReturnType<typeof resultAuditSummary>>();
+      const resultIds = new Set(page.content.sources.map(source => source.recordId));
+      const auditResults = (capture?.audit_results ?? []).flatMap((raw, index) => {
+        const metadata = z.record(z.string(), z.unknown()).safeParse(raw);
+        const parsed = resultViewSchema.safeParse(metadata.success ? { ...capture?.results[index], ...metadata.data } : raw);
+        return parsed.success ? [parsed.data] : [];
+      });
+      const matching = auditResults.filter(result => resultIds.has(result.resultId));
+      for (const result of (matching.length ? matching : auditResults))
+        auditSummaries.set(result.resultId, resultAuditSummary(result));
+      for (const receipt of receipts.get(assetKey) ?? []) {
+        if (receipt.audit_summary && page.content.sources.some(source => source.id === receipt.source_id))
+          auditSummaries.set(receipt.result_id, receipt.audit_summary);
+      }
       return {
+        audit: { manualUnverified: !!settings?.manual || settings?.origin === 'user' || manualSourceIds.size > 0,
+          results: [...auditSummaries.values()] },
         id: page.id, assetId: page.asset_id, assetVersion: page.asset_version,
         disclosure: page.content.disclosure, sources: page.content.sources,
         materials: materials.get(page.id),
@@ -102,6 +119,23 @@ function blockValue({ sourceIds: _sourceIds, ...value }: Block) {
   return value;
 }
 function mergeContent(page: SlideContent, previous: SlideContent, proposed: SlideContent, note: PageNote | undefined) {
+  const legacyMethod = / · (?:口径与覆盖|Method and coverage)$/u.test(previous.title)
+    && previous.blocks.every(block => block.kind === 'paragraph')
+    && proposed.blocks.every(block => block.kind === 'paragraph')
+    && encode(page.blocks) === encode(previous.blocks);
+  if (legacyMethod) {
+    const baseSubtitle = note ? note.baseSubtitle : page.subtitle;
+    const subtitle = baseSubtitle === previous.subtitle ? proposed.subtitle : baseSubtitle;
+    const previousSourceIds = new Set(previous.sources.map(source => source.id));
+    const sources = [...page.sources.filter(source => !previousSourceIds.has(source.id)), ...proposed.sources];
+    return {
+      content: slideContentSchema.parse({ ...page, dataAsOf: proposed.dataAsOf,
+        title: page.title === previous.title ? proposed.title : page.title,
+        subtitle: note ? noteSubtitle(subtitle, note.text, page.locale) : subtitle,
+        blocks: proposed.blocks, sources }),
+      note: note ? { ...note, baseSubtitle: subtitle } : undefined,
+    };
+  }
   if (previous.blocks.length !== proposed.blocks.length ||
     previous.blocks.some((block, index) => block.kind !== proposed.blocks[index].kind))
     throw new Error('PITCH_DATA_REFRESH_LAYOUT');

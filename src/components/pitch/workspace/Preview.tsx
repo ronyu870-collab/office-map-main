@@ -82,12 +82,14 @@ export function PagePreview({
   title,
   onRetry,
   pending,
+  beforeFullscreen,
 }: {
   src?: string;
   error?: string;
   title: string;
   onRetry: () => void;
   pending: boolean;
+  beforeFullscreen?: () => Promise<unknown>;
 }) {
   const [zoom, setZoom] = React.useState(100),
     [full, setFull] = React.useState(false),
@@ -117,7 +119,7 @@ export function PagePreview({
       ) : (
         <div className={styles.canvas}>{picture}</div>
       )}
-      {pending && <div role="status" className={styles.previewStatus}>正在保存并更新页面…</div>}
+      {pending && <div role="status" className={styles.previewStatus}>显示上次保存的页面</div>}
       <div className={styles.previewTools}>
         <Button
           variant="ghost"
@@ -139,7 +141,10 @@ export function PagePreview({
         <Button variant="ghost" onClick={() => setZoom(100)}>
           适合窗口
         </Button>
-        <Button variant="ghost" onClick={() => setFull(true)}>
+        <Button variant="ghost" onClick={async () => {
+          try { if (beforeFullscreen) await beforeFullscreen(); setFull(true); }
+          catch { /* The workspace displays the save error. */ }
+        }}>
           <Maximize2 size={16} />
           全屏
         </Button>
