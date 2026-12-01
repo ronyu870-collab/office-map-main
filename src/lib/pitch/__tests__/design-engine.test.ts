@@ -3,6 +3,10 @@ import { Resvg } from '@resvg/resvg-js';
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { slideSceneSchema } from '../contracts/scene';
+import type { SlideContent } from '../contracts/content';
+import { prepareBusinessPages } from '../business/workflow';
+import { layoutMarketEditionPage } from '../ai/proposal-generation-runtime';
+import type { PitchContext } from '../data/store';
 import { PRESENTATION_THEME_CANDIDATES, STUDIO_THEME } from '../design/theme';
 import { designComparisonCover, designDemos, fixtureImages, fixtureMediaId } from '../fixtures/design';
 import { layoutSlides } from '../layout/engine';
@@ -20,6 +24,84 @@ const media = fixtureImages.map(([width, height], i) => ({
 }));
 
 describe('Pitch design candidates', () => {
+  it('keeps each projected gallery page in rendered order with only its own photos and sources', async () => {
+    const base = designComparisonCover();
+    const sources = Array.from({ length: 6 }, (_, index) => ({
+      ...base.sources[0], id: fixtureMediaId(index), label: `来源 ${index + 1}`,
+    }));
+    const content: SlideContent = {
+      ...base, title: '楼宇实景', subtitle: undefined, sources,
+      blocks: sources.map(source => ({ kind: 'image', mediaAssetId: source.id, mediaVersion: 1, alt: source.label, sourceIds: [source.id] })),
+    };
+    const pages: SlideContent[] = [];
+    const scenes = await layoutSlides(content, executive, 'photo-gallery', 'standard', pages);
+    expect(scenes).toHaveLength(2);
+    expect(pages.map(page => page.sources.map(source => source.id))).toEqual([
+      sources.slice(0, 5).map(source => source.id), [sources[5].id],
+    ]);
+    expect(scenes[1].elements.find(element => element.kind === 'text' && element.purpose === 'source')).toMatchObject({
+      text: expect.stringContaining('来源 6'),
+    });
+    for (const [index, page] of pages.entries()) {
+      expect(page.blocks.map(block => block.kind === 'image' && block.mediaAssetId))
+        .toEqual(scenes[index].elements.flatMap(element => element.kind === 'image' ? [element.mediaAssetId] : []));
+    }
+  });
+
+  it('preserves a refreshable single-source capture across independently selectable table pages', async () => {
+    const base = designComparisonCover();
+    const sourceIds = [base.sources[0].id];
+    const content: SlideContent = { ...base, title: '季度结果', subtitle: undefined, sources: [base.sources[0]], blocks: [
+      { kind: 'table', columns: ['项目', '租金'], rows: [['甲座', 200]], sourceIds },
+      { kind: 'table', columns: ['项目', '面积'], rows: [['甲座', 500]], sourceIds },
+    ] };
+    const { slides, capturedAssets } = await prepareBusinessPages({ signal: new AbortController().signal } as PitchContext,
+      [{ content, layoutId: 'data-table', variant: 'standard', capture: { snapshotIndex: 0, contentIndex: 1 } }],
+      executive, [], true);
+    expect(slides).toHaveLength(2);
+    expect(slides[1].scene.elements.find(element => element.kind === 'table')).toMatchObject({ columns: ['项目', '面积'] });
+    expect(slides[1].content).toEqual(content);
+    expect(slides[1].scene.pagination).toEqual({ index: 1, count: 2 });
+    expect(capturedAssets).toContainEqual({ assetId: slides[1].assetId, snapshotIndex: 0, contentIndex: 1 });
+  });
+
+  it.each([1, 12])('stores isolated table content with local pagination for %i rows', async count => {
+    const base = designComparisonCover();
+    const sources = [base.sources[0], { ...base.sources[0], id: fixtureMediaId(0), label: '第二份数据' }];
+    const rows = Array.from({ length: count }, (_, index) => [`乙座 ${index + 1}`, 500 + index]);
+    const content: SlideContent = { ...base, title: '季度结果', subtitle: undefined, sources, blocks: [
+      { kind: 'table', columns: ['项目', '租金'], rows: [['甲座', 200]], sourceIds: [sources[0].id] },
+      { kind: 'table', columns: ['项目', '面积'], rows, sourceIds: [sources[1].id] },
+    ] };
+    const { slides } = await prepareBusinessPages({ signal: new AbortController().signal } as PitchContext,
+      [{ content, layoutId: 'data-table', variant: 'standard' }], executive, [], true);
+    const continuations = slides.slice(1);
+    expect(continuations.length).toBe(count === 1 ? 1 : 2);
+    for (const [index, continuation] of continuations.entries()) {
+      expect(continuation.content.sources).toEqual([sources[1]]);
+      expect(continuation.scene.pagination).toEqual({ index, count: continuations.length });
+      const edited = await layoutSlides({ ...continuation.content, title: '后续编辑标题' }, executive, 'data-table');
+      expect(edited[index].elements.find(element => element.kind === 'table'))
+        .toMatchObject({ rows: continuation.scene.elements.find(element => element.kind === 'table')?.rows });
+    }
+  });
+
+  it.each([['data-table', 'alternate'], ['comparison', 'standard']] as const)(
+    'keeps the prior %s %s when a new quarter has the default data table',
+    async (layout, variant) => {
+      const base = designComparisonCover();
+      const make = (area: number): SlideContent => ({ ...base, title: '季度面积', blocks: [{
+        kind: 'table', columns: ['项目', '面积'], rows: [['甲座', area]], sourceIds: [base.sources[0].id],
+      }] });
+      const next = make(750);
+      const [previous] = await layoutSlides(make(600), executive, layout, variant);
+      const [fresh] = await layoutSlides(next, executive, 'data-table');
+      const [expected] = await layoutSlides(next, executive, layout, variant);
+      const actual = await layoutMarketEditionPage(next, previous, fresh, next, executive, true);
+      expect(actual).toEqual(expected);
+    },
+  );
+
   it('chooses six distinct cover structures on fixed bilingual content', async () => {
     const cover = designComparisonCover(), scenes = [];
     for (const theme of PRESENTATION_THEME_CANDIDATES) {

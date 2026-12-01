@@ -86,7 +86,7 @@ function slotPages(b: Block, box: Box, t: Tools, pattern: LayoutPattern, en: boo
  * never looks up a database, fetches a URL or accepts caller-authored geometry.
  * Per-slot page cursors avoid overwriting a long paragraph with the next item.
  */
-export function layoutPattern(content: SlideContent, t: Tools, pattern: LayoutPattern, safe: Box): SceneElement[][] {
+export function layoutPattern(content: SlideContent, t: Tools, pattern: LayoutPattern, safe: Box, evidence?: Block[][]): SceneElement[][] {
     const groups: SceneElement[][] = [], en = content.locale.startsWith('en');
     const scale = (s: Pick<PatternSlot, 'x' | 'y' | 'w' | 'h'>): Box => ({ x: safe.x + s.x * safe.w, y: safe.y + s.y * safe.h, w: s.w * safe.w, h: s.h * safe.h });
     const kinds = [...new Set(pattern.slots.map(s => s.kind))];
@@ -103,6 +103,7 @@ export function layoutPattern(content: SlideContent, t: Tools, pattern: LayoutPa
                 if (page >= 50)
                     return fail('PITCH_PAGE_LIMIT', '完整内容超过五十页，请拆分提案。');
                 (groups[page] ??= []).push(...elements);
+                if (evidence) (evidence[page] ??= []).push(b);
             }
         }
     }

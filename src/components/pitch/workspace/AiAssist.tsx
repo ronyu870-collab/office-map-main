@@ -60,6 +60,7 @@ export function AiAssist({
   revision,
   projectId,
   buildingIds,
+  projectBuildingIds = buildingIds,
   period,
   language,
   admin,
@@ -83,6 +84,7 @@ export function AiAssist({
   revision?: Omit<ProposalRevisionProps, "call" | "question" | "onGenerated">;
   projectId: string;
   buildingIds: string[];
+  projectBuildingIds?: string[];
   period: string;
   language: "zh" | "en";
   admin: boolean;
@@ -268,7 +270,9 @@ export function AiAssist({
       </label>
       {projectVersion && onProposalGenerated && <div hidden={mode !== "create"}>
         <ProposalPreview call={call} projectId={projectId} city={city} compactActions
-          question={question} language={language} period={period} buildingIds={buildingIds}
+          question={question} language={language} period={period}
+          buildingIds={projectBuildingIds.length === buildingIds.length && projectBuildingIds.every((id, index) => id === buildingIds[index])
+            ? [] : buildingIds}
           initialQuestion={autoPlan ? initialQuestion : undefined} projectVersion={projectVersion}
           onGenerated={onProposalGenerated} disabled={busy || mode !== "create"} onPlanClient={onPlanClient} />
       </div>}

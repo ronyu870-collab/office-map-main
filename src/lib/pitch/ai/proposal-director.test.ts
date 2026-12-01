@@ -90,6 +90,32 @@ function recipePorts(scenario: "leasing-agency" | "office-comparison" | "market-
 }
 
 describe("Proposal Director review and generation", () => {
+  it("keeps the pinned project scope for a numeric requirement and cannot fill a one-building scope", async () => {
+    const director = ports();
+    let pinned = competitors.slice(0, 2).map(building => building.id);
+    director.scope = async () => ({ scope, defaults: { buildingIds: pinned } });
+    const inventory = vi.fn<NonNullable<ProposalDirectorPorts["inventory"]>>().mockResolvedValue({
+      candidates: [], proofs: [], observedOn: "2026-07-01",
+    });
+    director.inventory = inventory;
+    const inspectPeriods = vi.spyOn(director, "periods");
+    const userRequest = request("制作办公选址方案，建筑面积500至520平方米");
+    const reviewed = await directProposal(userRequest, director, newSignal());
+    expect(reviewed).toMatchObject({ status: "ready", selection: "explicit", snapshot: { brief: { buildingIds: pinned } } });
+    expect(inventory.mock.calls[0][0].buildings.map(building => building.id)).toEqual(pinned);
+    expect(inspectPeriods.mock.calls[0][0].buildingIds).toEqual(pinned);
+
+    pinned = [pinned[0]];
+    const lone = await directProposal(userRequest, director, newSignal());
+    expect(lone).toMatchObject({ status: "clarification", code: "insufficient-buildings", selectionShortfall: 1,
+      candidateReviews: [{ id: pinned[0], explicit: true }] });
+    expect(inventory.mock.calls[1][0].buildings.map(building => building.id)).toEqual(pinned);
+    expect(inspectPeriods.mock.calls[1][0].buildingIds).toEqual(pinned);
+
+    await directProposal({ ...userRequest, question: userRequest.question + "，比较CBD两栋写字楼" }, director, newSignal());
+    expect(inventory.mock.calls[2][0].buildings.map(building => building.id)).toEqual(competitors.map(building => building.id));
+  });
+
   it.each([projectId, undefined])("replays a reviewed brief in the leased worker and rechecks formal evidence (initial project %s)", async initialProject => {
     const director = recipePorts("market-report");
     const periods = vi.spyOn(director, "periods");

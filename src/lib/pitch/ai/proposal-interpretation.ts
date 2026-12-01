@@ -69,7 +69,7 @@ export function createProposalInterpreter({ timeoutMs = MODEL_TIMEOUT_MS } = {})
           "Return a scenario and optionally style, priorities, targetClient and buildingQueries. No other keys or Markdown.",
           `scenario: ${proposalScenarios.join(", ")}. style: ${proposalStyles.join(", ")}.`,
           "priorities: cost, availability, commute, leasing-strategy, market-trend, building-quality.",
-          "Use verbatim user phrases for targetClient and buildingQueries. Omit uncertain values. Do not supply facts or numbers.",
+        "Use verbatim user phrases for targetClient and buildingQueries. Omit uncertain values. Area and budget constraints are parsed separately. Do not supply facts or numbers.",
         ].join(" ") },
         { role: "user", content: JSON.stringify({ request: question }) },
       ], modelSignal)]);

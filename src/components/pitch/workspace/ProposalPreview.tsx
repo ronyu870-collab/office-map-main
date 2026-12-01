@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { proposalInterpretationReceiptSchema } from "@/src/lib/pitch/ai/proposal-brief";
+import { proposalCandidateReviewSchema } from "@/src/lib/pitch/ai/proposal-matching";
+import { createProposalPageSelection, proposalPageReviewSchema, type ProposalPageSelection } from "@/src/lib/pitch/ai/proposal-page-protocol";
+import { LAYOUTS } from "@/src/lib/pitch/layout/definitions";
 import { outlineQuarter } from "@/src/lib/pitch/workspace/protocol";
 import { proposalAttemptLimit, proposalRequiresReview, proposalReviewMessage } from "@/src/lib/pitch/workspace/proposal-retry";
 import { Button } from "@/src/components/ui";
@@ -34,9 +37,16 @@ export function proposalScenarioForBuildings(count: number): BuildingProposalSce
 }
 
 const projectThemeSchema = z.object({ id: z.string().min(1).max(100), version: z.number().int().positive() });
+const matchingReviewFields = {
+  candidateReviews: z.array(proposalCandidateReviewSchema).optional(),
+  requirementAmbiguities: z.array(z.string()).optional(),
+  selectionShortfall: z.number().int().nonnegative().optional(),
+};
 const responseSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("ready"),
+    ...matchingReviewFields,
+    pageReview: proposalPageReviewSchema.optional(),
     interpretationReceipt: proposalInterpretationReceiptSchema.optional(),
     plan: z.object({
       id: z.uuid(),
@@ -66,12 +76,15 @@ const responseSchema = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.enum(["clarification", "unavailable"]),
+    ...matchingReviewFields,
     message: z.string(),
     candidates: z.array(z.object({ id: z.uuid(), name: z.string(), submarket: z.string().nullish() })).optional(),
   }),
 ]);
 export const reviewedProposalSchema = responseSchema.options[0];
 type Result = z.infer<typeof responseSchema>;
+type ReviewedPage = z.infer<typeof proposalPageReviewSchema>["pages"][number];
+type PlannedPhoto = z.infer<typeof plannedPhotoSchema>;
 type Request = {
   question: string;
   projectId?: string;
@@ -100,30 +113,137 @@ type Destination =
   | { projectId: string; projectVersion: number; createProject?: never }
   | { projectId?: never; projectVersion?: never; createProject: (input: ProposalProjectInput) => Promise<Project> };
 
+const matchLabels = {
+  zh: { exact: "精确匹配", relaxed: "放宽备选", reference: "季度参考", unverified: "待核验", outside: "超出要求" },
+  en: { exact: "Exact match", relaxed: "Relaxed alternative", reference: "Quarterly reference", unverified: "Unverified", outside: "Outside requirements" },
+};
+
+function MatchingReview({ result, language, question, disabled, onReplan }: {
+  result: Result;
+  language: Request["language"];
+  question: string;
+  disabled: boolean;
+  onReplan: (question: string) => void;
+}) {
+  const { candidateReviews = [], requirementAmbiguities = [], selectionShortfall } = result;
+  if (!candidateReviews.length && !requirementAmbiguities.length && !selectionShortfall) return null;
+  const english = language === "en";
+  const included = result.status === "ready" ? new Set(result.brief.buildingIds) : null;
+  return <div>
+    {!!selectionShortfall && <p>{english ? `${selectionShortfall} fewer candidates than requested.` : `符合筛选规则的候选少 ${selectionShortfall} 栋。`}</p>}
+    {requirementAmbiguities.length > 0 && <p>{requirementAmbiguities.join(" · ")}</p>}
+    {candidateReviews.length > 0 && <details open className={styles.refreshChanges}>
+      <summary>{english ? `Building matches (${candidateReviews.length})` : `选楼核对（${candidateReviews.length} 栋）`}</summary>
+      <ul className={styles.handoffPages}>
+        {candidateReviews.map(({ id, name, status, reason, explicit, tier }) => {
+          const labels = [matchLabels[language][status],
+            status === "relaxed" && tier ? (english ? `${tier}% tolerance` : `${tier}% 放宽`) : null,
+            explicit ? (english ? "Selected explicitly" : "点名保留") : null,
+            included && !included.has(id) ? (english ? "For review only" : "仅供核对") : null].filter(Boolean).join(" · ");
+          return <li key={id}>
+            <strong>{name}</strong> · {labels}
+            <div>{reason}</div>
+          </li>;
+        })}
+      </ul>
+    </details>}
+    <details>
+      <summary>{english ? "Edit site requirements" : "修改选址需求"}</summary>
+      <form className={styles.form} onSubmit={event => {
+        event.preventDefault();
+        const input = new FormData(event.currentTarget).get("question");
+        const revised = typeof input === "string" ? input.trim() : "";
+        if (!disabled && revised && revised !== question) onReplan(revised);
+      }}>
+        <label>{english ? "Requirements" : "选址需求"}
+          <textarea name="question" defaultValue={question} rows={3} maxLength={1000} required disabled={disabled} />
+        </label>
+        <Button type="submit" disabled={disabled}>{english ? "Review updated requirements" : "按修改后的需求核对"}</Button>
+      </form>
+    </details>
+  </div>;
+}
+
+function PhotoChoices({ photos, onStale }: { photos: PlannedPhoto[]; onStale: () => void }) {
+  const [selected, setSelected] = useState(0);
+  const photo = photos[selected] ?? photos[0];
+  if (!photo) return null;
+  return <div className={styles.proposalPhotos}>
+    {photos.length > 1 && <label>
+      照片
+      <select value={selected} onChange={event => setSelected(Number(event.target.value))}>
+        {photos.map((item, index) => <option key={item.pin.versionHash} value={index}>{item.caption}</option>)}
+      </select>
+    </label>}
+    <PhotoPreviewImage key={photo.pin.versionHash} pin={photo.pin} caption={photo.caption} onStale={onStale} />
+    <p>{photo.label}</p>
+  </div>;
+}
+
 function PlannedPhotos({ slides, initiallyOpen, onStale }: {
   slides: z.infer<typeof reviewedProposalSchema>["plan"]["slides"];
   initiallyOpen: boolean;
   onStale: () => void;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
-  const [selected, setSelected] = useState(0);
   const photos = [...new Map(slides.flatMap(slide => slide.visuals.map(photo =>
     [photo.pin.versionHash, photo] as const))).values()];
-  const photo = photos[selected] ?? photos[0];
-  if (!photo) return null;
+  if (!photos.length) return null;
   return <details className={styles.refreshChanges} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>已选楼宇照片（{photos.length}）</summary>
-    {open && <div className={styles.form}>
-      {photos.length > 1 && <label>
-        照片
-        <select value={selected} onChange={event => setSelected(Number(event.target.value))}>
-          {photos.map((item, index) => <option key={item.pin.versionHash} value={index}>{item.caption}</option>)}
-        </select>
-      </label>}
-      <PhotoPreviewImage key={photo.pin.versionHash} pin={photo.pin} caption={photo.caption} onStale={onStale} />
-      <p>{photo.label}</p>
-    </div>}
+    {open && <PhotoChoices photos={photos} onStale={onStale} />}
   </details>;
+}
+
+function ReviewPage({ page, checked, disabled, photos, language, onChange, onPhotoStale }: {
+  page: ReviewedPage;
+  checked: boolean;
+  disabled: boolean;
+  photos: ReadonlyMap<string, PlannedPhoto>;
+  language: Request["language"];
+  onChange: (checked: boolean) => void;
+  onPhotoStale: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const titleId = useId();
+  const lockId = useId();
+  const english = language === "en";
+  const layout = LAYOUTS.find(item => item.id === page.layoutId)?.[language] ?? page.layoutId;
+  const pagePhotos = useMemo(() => page.photos.map(({ id, version, label, preview }) => {
+    const parsed = preview ? plannedPhotoSchema.safeParse(preview) : undefined;
+    const pinned = parsed?.success && parsed.data.pin.id === id && parsed.data.pin.version === version ? parsed.data : undefined;
+    return { key: `${id}:${version}`, label, hasPhysicalPin: !!preview, pinned };
+  }), [page.photos]);
+  const matchedPhotos = pagePhotos.map(entry => ({ ...entry,
+    photo: entry.hasPhysicalPin ? entry.pinned : photos.get(entry.key),
+  }));
+  const linkedPhotos = matchedPhotos.flatMap(({ photo }) => photo ? [photo] : []);
+  return <li className={styles.proposalPage}>
+    <label className={styles.proposalPageMain}>
+      <input type="checkbox" checked={checked} disabled={disabled || !!page.lockedReason} aria-labelledby={titleId}
+        aria-describedby={page.lockedReason ? lockId : undefined} onChange={event => onChange(event.target.checked)} />
+      <svg className={styles.proposalPageOutline} viewBox="0 0 160 90" aria-hidden="true">
+        {page.elements.map(({ kind, x, y, width, height }, index) =>
+          <rect key={index} data-kind={kind} x={x * 160} y={y * 90} width={width * 160} height={height * 90} rx="1" />)}
+      </svg>
+      <span className={styles.proposalPageText}>
+        <strong id={titleId}>{page.title}</strong>
+        <span className={styles.proposalPageMeta}>{layout}{page.lockedReason && <span id={lockId}> · {page.lockedReason}</span>}</span>
+        {page.summary && <span>{page.summary}</span>}
+      </span>
+    </label>
+    {!!(page.sources.length || page.photos.length) && <details className={styles.proposalPageDetails}
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{page.photos.length ? (english ? "Sources and photos" : "来源与拟用照片") : (english ? "Data sources" : "数据来源")}</summary>
+      {expanded && <>
+        {!!page.sources.length && <ul>
+          {page.sources.map(({ label, asOf }, index) => <li key={`${label}:${asOf}:${index}`}>{[label, asOf].filter(Boolean).join(" · ")}</li>)}
+        </ul>}
+        {matchedPhotos.filter(({ photo }) => !photo).map(({ key, label }) => <p key={key}>{label}</p>)}
+        <PhotoChoices photos={linkedPhotos} onStale={onPhotoStale} />
+      </>}
+    </details>}
+  </li>;
 }
 
 export function ProposalPreview({ call, projectId, city, question, language, period, buildingIds, initialQuestion, disabled, projectVersion, createProject, onGenerated, onGenerating, reviewed, buildingScenario, onBuildingPeriodChange, onPlanClient, compactActions = false }: Destination & {
@@ -155,7 +275,10 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   const [taskProgress, setTaskProgress] = useState<{ key: string; state: "queued" | "running" }>();
   const [retryKey, setRetryKey] = useState<string>();
   const [editedPeriod, setEditedPeriod] = useState(period);
-  const submission = useRef<{ key: string; taskId: string; sourceId: string; source?: Project; completedProject?: string }>(null);
+  const [revisedDemand, setRevisedDemand] = useState<{ key: string; question: string }>();
+  const [pageChoices, setPageChoices] = useState<{ key: string; excluded: string[] }>();
+  const submission = useRef<{ key: string; taskId: string; sourceId: string; source?: Project; completedProject?: string;
+    pageSelection?: ProposalPageSelection }>(null);
   const request = useRef<AbortController | null>(null);
   const autoStarted = useRef(false);
   const currentInput = useRef(inputKey);
@@ -163,6 +286,14 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   const taskState = taskProgress?.key === inputKey ? taskProgress.state : undefined;
   const canRetry = retryKey === inputKey;
   const validPeriod = !period || outlineQuarter.safeParse(period).success;
+  const pageReview = visible?.status === "ready" ? visible.pageReview : undefined;
+  const choiceKey = JSON.stringify([inputKey, pageReview?.paginationFingerprint]);
+  const excluded = pageChoices?.key === choiceKey ? pageChoices.excluded : [];
+  const selectedPageKeys = pageReview?.pages.flatMap(page => page.lockedReason || !excluded.includes(page.key) ? [page.key] : []);
+  const noPagesSelected = selectedPageKeys?.length === 0;
+  const formalPages = pageReview?.pages.filter(page => page.formalEvidence) ?? [];
+  const noFormalEvidence = formalPages.length > 0 && !formalPages.some(page => selectedPageKeys?.includes(page.key));
+  const lockPageChoices = disabled || !!working || !!taskState || canRetry || recovery;
 
   useLayoutEffect(() => { currentInput.current = inputKey; }, [inputKey]);
   useEffect(() => () => request.current?.abort(), []);
@@ -177,8 +308,10 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQuestion, disabled, clientMode]);
 
-  async function preview(candidate?: string) {
-    if (!question.trim() || disabled || !validPeriod || working === "generate") return;
+  async function preview(candidate?: string, revisedQuestion?: string) {
+    const requestedQuestion = revisedQuestion ?? (revisedDemand?.key === inputKey ? revisedDemand.question : question);
+    if (!requestedQuestion.trim() || disabled || !validPeriod || working === "generate") return;
+    if (revisedQuestion) setRevisedDemand({ key: inputKey, question: revisedQuestion });
     request.current?.abort();
     const current = new AbortController();
     request.current = current;
@@ -188,8 +321,8 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     setRetryKey(undefined);
     try {
       const input: Request = {
-        question: question.trim(), ...(projectId ? { projectId } : {}), language,
-        buildingIds: candidate ? [candidate] : buildingIds,
+        question: requestedQuestion.trim(), ...(projectId ? { projectId } : {}), language,
+        buildingIds: candidate ? [candidate] : (result?.key === inputKey ? result.input.buildingIds : buildingIds),
         ...(reviewed?.input.assetIds?.length ? { assetIds: reviewed.input.assetIds } : {}),
         ...(city ? { city } : {}),
         ...(period ? { period } : {}),
@@ -206,7 +339,10 @@ export function ProposalPreview({ call, projectId, city, question, language, per
           data.plan.slides.every(slide => slide.visuals.every(photo => selected.has(photo.pin.origin.buildingId)));
         if (!match) throw new Error(buildingProposalPresets[buildingScenario].scopeError);
       }
-      if (!current.signal.aborted) setResult({ key: inputKey, data, input });
+      if (!current.signal.aborted) {
+        setResult({ key: inputKey, data, input });
+        setPageChoices(undefined);
+      }
     } catch (cause) {
       if (current.signal.aborted) return;
       setResult(undefined);
@@ -220,10 +356,11 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   }
 
   async function generate() {
-    if (!result || visible?.status !== "ready" || disabled || working || request.current) return;
+    if (!result || visible?.status !== "ready" || disabled || working || request.current || noPagesSelected || noFormalEvidence) return;
     const { id: planId, contextFingerprint } = visible.plan;
     const { interpretationReceipt } = visible;
-    const key = JSON.stringify([inputKey, planId, contextFingerprint, interpretationReceipt]);
+    const key = JSON.stringify([inputKey, result.input, planId, contextFingerprint, interpretationReceipt,
+      pageReview?.paginationFingerprint, selectedPageKeys]);
     if (submission.current?.key !== key) submission.current = {
       key, taskId: crypto.randomUUID(), sourceId: projectId ?? crypto.randomUUID(),
     };
@@ -235,12 +372,17 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     onGenerating?.(true);
     try {
       if (!entry.completedProject) {
+        if (pageReview && selectedPageKeys) {
+          entry.pageSelection ??= await createProposalPageSelection(pageReview.paginationFingerprint, selectedPageKeys);
+          if (current.signal.aborted || currentInput.current !== inputKey) return;
+        }
         entry.source ??= projectId !== undefined
           ? { id: projectId, version: projectVersion }
           : await createProject({
             id: entry.sourceId, title: visible.plan.title,
             language: visible.brief.language ?? language,
-            buildingIds: visible.brief.buildingIds,
+            buildingIds: visible.selection === "scoped-sample" && visible.candidateReviews?.length
+              ? result.input.buildingIds : visible.brief.buildingIds,
             period: visible.brief.period ?? "",
             theme: visible.plan.theme,
           });
@@ -255,6 +397,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
           action: "proposal_generate",
           confirmation: { taskId: entry.taskId, projectId: source.id, expectedVersion: source.version,
             planId, contextFingerprint, ...(interpretationReceipt ? { interpretationReceipt } : {}),
+            ...(entry.pageSelection ? { pageSelection: entry.pageSelection } : {}),
             request: { ...result.input, projectId: source.id } },
         }, true, "ai", current.signal));
         if (current.signal.aborted) return;
@@ -312,6 +455,17 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     return () => clearTimeout(timer);
   }, [following, taskProgress]);
 
+  const matchingReview = visible && result && <MatchingReview key={result.input.question}
+    result={visible} language={language} question={result.input.question} disabled={disabled || !!working || !!taskState || recovery}
+    onReplan={revised => void preview(undefined, revised)} />;
+  const plannedPhotos = new Map(visible?.status === "ready" ? visible.plan.slides.flatMap(slide => slide.visuals.map(photo =>
+    [`${photo.pin.id}:${photo.pin.version}`, photo] as const)) : []);
+  const onPhotoStale = () => {
+    if (request.current || working || taskState || recovery) return;
+    setResult(undefined);
+    setError(reviewed ? "照片版本已更新，请关闭核对窗口后重新预览修改。" : "照片版本已更新，请重新规划正式提案。");
+  };
+
   return <section className={styles.proposalReview} aria-label="业务提案规划">
     {compactActions && language === "zh" && onPlanClient && <label className={styles.check}>
       <input type="checkbox" checked={useClient} disabled={disabled || !!working || !!taskState}
@@ -334,22 +488,38 @@ export function ProposalPreview({ call, projectId, city, question, language, per
       <h3>{visible.plan.title}</h3>
       <p>{[visible.brief.city, ...visible.brief.submarkets, visible.brief.period,
         visible.brief.buildingIds.length ? `${visible.brief.buildingIds.length} 栋楼宇` : null,
-        `${visible.plan.slides.length} 页`].filter(Boolean).join(" · ")}</p>
-      {visible.selection === "scoped-sample" && <p>按需求范围选取的候选样本。{projectId
+        pageReview ? null : `${visible.plan.slides.length} 页`].filter(Boolean).join(" · ")}</p>
+      {visible.selection === "scoped-sample" && !visible.candidateReviews?.length && <p>按需求范围选取的候选样本。{projectId
         ? "可在「数据」中指定楼宇后重新核对。"
         : "如需指定楼宇，可先打开项目设置。"}</p>}
-      <ol>{visible.plan.slides.map(slide => <li key={slide.id}>{slide.title}</li>)}</ol>
-      <PlannedPhotos key={visible.plan.id} slides={visible.plan.slides} initiallyOpen={!!buildingScenario} onStale={() => {
-        if (request.current || working || taskState || recovery) return;
-        setResult(undefined);
-        setError(reviewed ? "照片版本已更新，请关闭核对窗口后重新预览修改。" : "照片版本已更新，请重新规划正式提案。");
-      }} />
+      {matchingReview}
+      {pageReview && selectedPageKeys ? <div className={styles.proposalPageReview}>
+        <div className={styles.proposalPageHeading}>
+          <h4>{language === "en" ? "Pages to generate" : "生成页面"}</h4>
+          <p role="status">{language === "en" ? `${selectedPageKeys.length} of ${pageReview.pages.length} selected`
+            : `已选 ${selectedPageKeys.length} / ${pageReview.pages.length} 页`}</p>
+        </div>
+        <ol className={styles.proposalPageList}>
+          {pageReview.pages.map(page => <ReviewPage key={`${choiceKey}:${page.key}`} page={page} photos={plannedPhotos} language={language}
+            checked={selectedPageKeys.includes(page.key)} disabled={lockPageChoices} onPhotoStale={onPhotoStale}
+            onChange={checked => setPageChoices(previous => {
+              const keys = new Set(previous?.key === choiceKey ? previous.excluded : []);
+              if (checked) keys.delete(page.key);
+              else keys.add(page.key);
+              return { key: choiceKey, excluded: [...keys] };
+            })} />)}
+        </ol>
+      </div> : <>
+        <ol>{visible.plan.slides.map(slide => <li key={slide.id}>{slide.title}</li>)}</ol>
+        <PlannedPhotos key={visible.plan.id} slides={visible.plan.slides} initiallyOpen={!!buildingScenario} onStale={onPhotoStale} />
+      </>}
       {visible.plan.gaps.length > 0 && <details>
         <summary>资料缺口（{visible.plan.gaps.length}）</summary>
         <ul>{visible.plan.gaps.map(({ reason }, index) => <li key={index}>{reason}</li>)}</ul>
       </details>}
       {taskState && <p role="status">{taskState === "queued" ? "等待生成提案…" : "正在生成提案…"}</p>}
-      <Button disabled={disabled || working === "plan"} loading={working === "generate"}
+      {noFormalEvidence && <p role="status">{language === "en" ? "Keep at least one page with formal sources." : "至少保留一页带正式来源的内容。"}</p>}
+      <Button disabled={disabled || working === "plan" || noPagesSelected || noFormalEvidence} loading={working === "generate"}
         loadingLabel={taskState ? "正在查询生成进度…" : "正在按已核对的方案生成…"} onClick={() => void generate()}>
         {taskState ? recovery ? "重新查询生成进度" : "查询生成进度"
           : canRetry ? "重试生成" : recovery ? "重新查询或继续生成" : reviewed ? "确认并生成新版 Pitch" : "确认并生成 Pitch"}
@@ -357,6 +527,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     </>}
     {visible && visible.status !== "ready" && <>
       <p role="status">{visible.message}</p>
+      {matchingReview}
       {!buildingScenario && visible.candidates?.map(candidate => <Button variant="ghost" key={candidate.id}
         disabled={disabled || !!working} onClick={() => void preview(candidate.id)}>
         {candidate.name}{candidate.submarket ? ` · ${candidate.submarket}` : ""}

@@ -17,7 +17,8 @@ export type ProposalGenerationLease = {
 };
 
 export function proposalGeneratedProjectId(ctx: PitchContext, input: ConfirmedProposal) {
-  return stableId(`pitch-proposal-generation/1:${ctx.identity.actorId}:${input.projectId}:${input.expectedVersion}:${input.taskId}:${input.planId}`);
+  const base = `pitch-proposal-generation/1:${ctx.identity.actorId}:${input.projectId}:${input.expectedVersion}:${input.taskId}:${input.planId}`;
+  return stableId(input.pageSelection ? `${base}:${input.pageSelection.selectionFingerprint}` : base);
 }
 
 export function runConfirmedProposalTask(ctx: PitchContext, projectId: string, taskId: string,
@@ -36,7 +37,9 @@ export function runConfirmedProposalTask(ctx: PitchContext, projectId: string, t
     const generation = await lease.prepare(worker, claimed, reviewed, targetId);
     if (generation.action !== "business_generate_commit" || generation.projectId !== targetId ||
       generation.parentProjectId !== claimed.projectId || generation.expectedParentVersion !== claimed.expectedVersion ||
-      generation.reviewedPlanId !== claimed.planId) throw new Error("PITCH_INVALID");
+      generation.reviewedPlanId !== claimed.planId || (claimed.pageSelection &&
+        (generation.requestKey !== claimed.pageSelection.selectionFingerprint ||
+          JSON.stringify(generation.reviewedPageKeys) !== JSON.stringify(claimed.pageSelection.pageKeys)))) throw new Error("PITCH_INVALID");
     await reviewed.verifySources?.();
     worker.signal.throwIfAborted();
     return generation;

@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import JSZip from "jszip";
 import type { QueryResultView } from "@/src/lib/intelligence/query/presentation";
 import { FIELD_REGISTRY_VERSION } from "@/src/lib/intelligence/query/registry";
 import { slideSceneSchema } from "../contracts/scene";
 import type { PitchContext } from "../data/store";
 import { STUDIO_THEME } from "../design/theme";
+import { STUDIO_TEMPLATE } from "../templates/registry";
 import { renderPitchPptx } from "../render/pptx";
 import { confirmedProposalSchema, proposalRequestSchema } from "./proposal-brief";
-import { generateConfirmedProposal } from "./proposal-generation-runtime";
+import { generateConfirmedProposal, prepareGeneration, previewProposalGeneration } from "./proposal-generation-runtime";
+import type { ReviewedProposal } from "./proposal-workflow";
+import { proposalPageSelectionText } from "./proposal-page-protocol";
 import { prepareProposal } from "./proposal-runtime";
 import { createProposalTaskFixture } from "./proposal-task-fixture";
 
@@ -69,7 +73,7 @@ beforeEach(() => {
     const workspace = { workspace: { context: {}, page_settings: {}, active_slide: null }, history: [], tasks: [], exports: [] };
     if (command.action === "catalog") return { scopes: [{ ...scope, canGenerate: true, canClientExport: false, canExternalAi: false }] };
     if (command.action === "workspace_capabilities") return { allowedDynamic: ["building-profile"] };
-    if (command.action === "registry") return { theme: { definition: STUDIO_THEME } };
+    if (command.action === "registry") return { template: { config: STUDIO_TEMPLATE }, theme: { definition: STUDIO_THEME } };
     if (command.action === "business_generation") return {};
     if (command.action.startsWith("workspace_proposal_")) return tasks.rpc(command);
     if (command.action === "workspace_get") {
@@ -119,6 +123,31 @@ describe("reviewed archive transfer to existing proposal generation", () => {
     await expect(generateConfirmedProposal(ctx, input)).resolves.toEqual(receipt);
     expect(mocks.data).toHaveBeenCalledTimes(3);
     expect(mocks.rpc.mock.calls.filter(([, command]) => command.action === "workspace_proposal_complete")).toHaveLength(1);
+  });
+
+  it("keeps just the selected physical standard page and preserves its source capture index", async () => {
+    const ctx = actor();
+    const fresh = replay();
+    const methodology = { ...fresh.content[0], title: "合成方法页",
+      blocks: [{ kind: "paragraph", text: "仅验证原始方法目录位置。", sourceIds: [id(9)] }] };
+    mocks.data.mockImplementation(async () => ({ ...fresh, content: [...fresh.content, methodology] }));
+    let reviewedPlan: ReviewedProposal | undefined;
+    const review = await prepareProposal(ctx, request, undefined, undefined,
+      reviewed => {
+        reviewedPlan = reviewed;
+        return previewProposalGeneration(ctx, reviewed, projectId);
+      });
+    if (review.status !== "ready" || !review.pageReview || !reviewedPlan) throw new Error("Missing physical review");
+    expect(review.pageReview.pages.map(page => page.title)).toEqual(["已确认楼书参数", "合成方法页"]);
+    const { paginationFingerprint } = review.pageReview;
+    const pageKeys = [review.pageReview.pages[1].key];
+    const selectionFingerprint = createHash("sha256").update(proposalPageSelectionText(paginationFingerprint, pageKeys)).digest("hex");
+    const input = confirmedProposalSchema.parse({ request, projectId, taskId, expectedVersion: parent.version,
+      planId: review.plan.id, contextFingerprint: review.plan.contextFingerprint, pageSelection: { paginationFingerprint, pageKeys, selectionFingerprint } });
+    const generated = await prepareGeneration(ctx, input, reviewedPlan, id(12));
+    expect(generated.slides).toHaveLength(1);
+    expect(generated.slides[0]).toMatchObject({ content: { title: "合成方法页" } });
+    expect(generated).toMatchObject({ reviewedPageKeys: pageKeys, snapshots: [expect.objectContaining({ content: [null, methodology] })] });
   });
 
   it("preserves the archived review when source provenance differs with identical displayed numbers", async () => {

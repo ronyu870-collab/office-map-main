@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from "node:crypto";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,7 +7,10 @@ import { HandoffReview } from "./HandoffReview";
 import { ProposalPreview } from "./ProposalPreview";
 import { WorkspaceError, type Call } from "./client";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const id = "11111111-1111-4111-8111-111111111111";
 const buildingId = "22222222-2222-4222-8222-222222222222";
@@ -45,6 +49,50 @@ it("uses the actual proposal review and reuses the generation task after a lost 
   expect(requests[1]).toEqual({ action: "proposal_generate", confirmation: expect.objectContaining({
     projectId: id, expectedVersion: 2, planId: id, contextFingerprint: fingerprint, request: requests[0].input,
   }) });
+});
+
+it("shows the shortlist basis and replans a hard limit only after the user edits it", async () => {
+  const user = userEvent.setup();
+  const question = "CBD 办公选址，约 500 ㎡，月基础租金不得超过 5 万元";
+  const revised = "CBD 办公选址，约 500 ㎡，月基础租金不得超过 6 万元";
+  const unit = { label: "1201", asOf: "2026-11-24", sourceLabel: "业主销控", sourceVersion: "inventory/2",
+    sourceRow: "1201", areaSqm: 500, quoteLabel: "月基础租金 55,000 元", budget: 55000, areaDelta: 0, budgetDelta: 5000 };
+  const call = vi.fn(async ({ action, input }: { action: string; input: { question: string } }) => {
+    if (action !== "proposal_plan") throw new Error("Unexpected write");
+    if (input.question === question) return {
+      status: "clarification", message: "当前硬上限内无可核验候选。", selectionShortfall: 2,
+      candidateReviews: [{ id: buildingId, name: "甲座", explicit: false, status: "outside", tier: null,
+        reason: "月基础租金 55,000 元，超过预算 5,000 元 · 业主销控 · 截至 2026-11-24", unit }],
+    };
+    expect(input.question).toBe(revised);
+    return { status: "ready", plan: { id, title: "CBD 办公选址", version: 1, contextFingerprint: fingerprint,
+      slides: [{ id: newId, title: "楼宇对比" }], gaps: [] },
+      brief: { city: "北京", submarkets: ["CBD"], period: "2026-Q3", buildingIds: [buildingId, secondBuildingId] },
+      selection: "scoped-sample", candidateReviews: [
+        { id: buildingId, name: "甲座", explicit: false, status: "exact", tier: 0,
+          reason: "月基础租金 55,000 元，预算以内。", unit: { ...unit, budgetDelta: 0 } },
+        { id: secondBuildingId, name: "乙座", explicit: false, status: "relaxed", tier: 5,
+          reason: "同一单元 520 ㎡，超出目标面积 20 ㎡。", unit: { ...unit, areaSqm: 520, areaDelta: 20, budgetDelta: 0 } },
+      ] };
+  });
+  render(<ProposalPreview call={call as unknown as Call} projectId={id} projectVersion={2} question={question}
+    city="北京" language="zh" period="2026-Q3" buildingIds={[]}
+    initialQuestion={question} disabled={false} onGenerated={vi.fn()} />);
+  await screen.findByText("当前硬上限内无可核验候选。");
+  expect(screen.getByText(/超出要求/)).toBeVisible();
+  expect(screen.getByText("月基础租金 55,000 元，超过预算 5,000 元 · 业主销控 · 截至 2026-11-24")).toBeVisible();
+  expect(screen.getByText("符合筛选规则的候选少 2 栋。")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "确认并生成 Pitch" })).not.toBeInTheDocument();
+  await user.click(screen.getByText("修改选址需求"));
+  const request = screen.getByRole("textbox", { name: "选址需求" });
+  await user.clear(request);
+  await user.type(request, revised);
+  expect(call).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "按修改后的需求核对" }));
+  expect(await screen.findByText(/精确匹配/)).toBeVisible();
+  expect(screen.getByText(/放宽备选 · 5% 放宽/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "确认并生成 Pitch" })).toBeEnabled();
+  expect(call).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the handoff quarter focused while projects load and confirms the reviewed selection once", async () => {
@@ -311,6 +359,34 @@ it("rechecks the same home project version when confirming a newly reviewed plan
   await waitFor(() => expect(onGenerated).toHaveBeenCalledWith(newId));
   expect(createProject).toHaveBeenCalledTimes(2);
   expect(createProject.mock.calls[1][0].id).toBe(createProject.mock.calls[0][0].id);
+  expect(createProject).toHaveBeenLastCalledWith(expect.objectContaining({ buildingIds: [buildingId] }));
+});
+
+it("preserves only requested building IDs in the newly created parent of a ranked shortlist", async () => {
+  const user = userEvent.setup();
+  const createProject = vi.fn(async ({ id }: { id: string }) => ({ id, version: 1 }));
+  const onGenerated = vi.fn(async () => {});
+  const call = vi.fn(async (entry: Record<string, unknown>) => {
+    if (entry.action === "proposal_plan") return {
+      status: "ready", selection: "scoped-sample",
+      plan: { id, title: "办公选址", version: 1, contextFingerprint: fingerprint,
+        slides: [{ id: newId, title: "楼宇对比" }], gaps: [] },
+      brief: { city: "北京", submarkets: ["CBD"], period: "2026-Q3", buildingIds: [buildingId, secondBuildingId] },
+      candidateReviews: [
+        { id: buildingId, name: "甲座", explicit: true, status: "reference", tier: null, reason: "季度参考" },
+        { id: secondBuildingId, name: "乙座", explicit: false, status: "exact", tier: 0, reason: "核验面积及预算" },
+      ],
+    };
+    const confirmation = entry.confirmation as { taskId: string; projectId: string; request: { buildingIds: string[] } };
+    expect(confirmation.request.buildingIds).toEqual([buildingId]);
+    return { taskId: confirmation.taskId, projectId: newId, state: "completed" };
+  }) as unknown as Call;
+  render(<ProposalPreview call={call} question="北京 CBD 办公选址，约 500 ㎡" language="zh" period="2026-Q3"
+    buildingIds={[buildingId]} createProject={createProject} disabled={false} onGenerated={onGenerated} />);
+  await user.click(screen.getByRole("button", { name: "规划正式提案" }));
+  await user.click(await screen.findByRole("button", { name: "确认并生成 Pitch" }));
+  await waitFor(() => expect(onGenerated).toHaveBeenCalledWith(newId));
+  expect(createProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ buildingIds: [buildingId] }));
 });
 
 it("follows the original task automatically and resumes after an interrupted progress request", async () => {
@@ -378,4 +454,67 @@ it("retries the same failed proposal task and opens its completed child", async 
   await user.click(await screen.findByRole("button", { name: "确认并生成 Pitch" }));
   await user.click(await screen.findByRole("button", { name: "重试生成" }));
   await waitFor(() => expect(onGenerated).toHaveBeenCalledWith(newId));
+});
+
+it("reviews actual page details, preserves the cover, and retries the same ordered selection", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const user = userEvent.setup();
+  const paginationFingerprint = "e".repeat(64);
+  const source = { label: "正式季度库", asOf: "2026-09-30" };
+  const page = { pageKind: "profile", layoutId: "data-table", summary: "对照正式报告期内的楼宇数据。", formalEvidence: true,
+    sources: [source], photos: [], elements: [{ kind: "table", x: .05, y: .2, width: .9, height: .65 }] };
+  const confirmed: unknown[] = [];
+  const onGenerated = vi.fn(async () => {});
+  const call = vi.fn(async (entry: Record<string, unknown>, _write?: boolean, endpoint?: string) => {
+    if (entry.action === "proposal_plan") return {
+      status: "ready", selection: "explicit",
+      plan: { id, title: "办公选址", version: 1, contextFingerprint: fingerprint,
+        slides: [{ id: newId, title: "选址对比" }], gaps: [] },
+      brief: { city: "北京", submarkets: ["CBD"], period: "2026-Q3", buildingIds: [] },
+      pageReview: { paginationFingerprint, pages: [
+        { ...page, key: "page-01", title: "项目封面", layoutId: "cover", sources: [], formalEvidence: undefined, lockedReason: "封面用于标识提案" },
+        { ...page, key: "page-02", title: "楼宇参数" },
+        { ...page, key: "page-03", title: "指标口径", summary: "交代样本覆盖范围。" },
+      ] },
+    };
+    if (entry.action === "retry") {
+      expect(endpoint).toBe("workspace");
+      expect(entry).toMatchObject({ action: "retry", taskId: (confirmed[0] as { taskId: string }).taskId, projectId: id });
+      return { state: "queued" };
+    }
+    confirmed.push(entry.confirmation);
+    const { taskId } = entry.confirmation as { taskId: string };
+    return confirmed.length === 1 ? { taskId, state: "failed", attempts: 1 } : { taskId, state: "completed", projectId: newId };
+  }) as unknown as Call;
+  render(<ProposalPreview call={call} projectId={id} projectVersion={1} question="制作办公选址方案"
+    language="zh" period="2026-Q3" buildingIds={[]} disabled={false} onGenerated={onGenerated} />);
+  await user.click(screen.getByRole("button", { name: "规划正式提案" }));
+  const cover = await screen.findByRole("checkbox", { name: "项目封面" });
+  const profile = screen.getByRole("checkbox", { name: "楼宇参数" });
+  const methodology = screen.getByRole("checkbox", { name: "指标口径" });
+  expect(cover).toBeChecked();
+  expect(cover).toBeDisabled();
+  expect(cover).toHaveAccessibleDescription(/封面用于标识提案/);
+  expect(screen.getAllByText("数据表格")).toHaveLength(2);
+  expect(screen.queryByText("正式季度库 · 2026-09-30")).not.toBeInTheDocument();
+  await user.click(screen.getAllByText("数据来源")[0]);
+  expect(await screen.findByText("正式季度库 · 2026-09-30")).toBeVisible();
+  await user.click(profile);
+  expect(profile).not.toBeChecked();
+  expect(screen.getByText("已选 2 / 3 页")).toBeInTheDocument();
+  await user.click(methodology);
+  expect(screen.getByText("至少保留一页带正式来源的内容。")).toBeVisible();
+  expect(screen.getByRole("button", { name: "确认并生成 Pitch" })).toBeDisabled();
+  await user.click(methodology);
+  await user.click(screen.getByRole("button", { name: "确认并生成 Pitch" }));
+  const retry = await screen.findByRole("button", { name: "重试生成" });
+  expect(methodology).toBeChecked();
+  expect(methodology).toBeDisabled();
+  expect(profile).toBeDisabled();
+  const pageKeys = ["page-01", "page-03"];
+  const selectionFingerprint = createHash("sha256").update(JSON.stringify(["pitch-proposal-pages/1", paginationFingerprint, pageKeys])).digest("hex");
+  expect(confirmed[0]).toMatchObject({ pageSelection: { paginationFingerprint, pageKeys, selectionFingerprint } });
+  await user.click(retry);
+  await waitFor(() => expect(onGenerated).toHaveBeenCalledWith(newId));
+  expect(confirmed[1]).toEqual(confirmed[0]);
 });

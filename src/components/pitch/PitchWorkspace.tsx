@@ -2089,6 +2089,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       call={call}
                       projectId={detail.project.id}
                       buildingIds={draft.context.buildingIds}
+                      projectBuildingIds={detail.workspace.context.buildingIds}
                       period={draft.context.period}
                       language={draft.context.language}
                       admin={catalog.scopes.some((s) => s.canAdmin)}

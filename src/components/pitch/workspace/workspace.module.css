@@ -927,6 +927,38 @@
 .proposalStarts button { width: 100%; justify-content: space-between; }
 .proposalReview > h3 { font-size: inherit; font-weight: 600; margin: 12px 0 0; }
 .proposalReview > ol { padding-inline-start: 20px; }
+.proposalPageReview { margin-block: 16px; }
+.proposalPageHeading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.proposalPageHeading h4, .proposalPageHeading p { margin: 0; font-size: inherit; }
+.proposalPageHeading h4 { font-weight: 600; }
+.proposalPageHeading p, .proposalPageMeta { color: var(--pitch-muted); }
+.proposalPageList { --proposal-outline-width: 96px; list-style: none; padding: 0; margin: 8px 0 0; }
+.proposalPage { padding-block: 8px; border-block-start: 1px solid var(--pitch-border); }
+.proposalPage:last-child { border-block-end: 1px solid var(--pitch-border); }
+.form .proposalPageMain, .proposalPageMain {
+  display: grid;
+  grid-template-columns: 24px var(--proposal-outline-width) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  min-height: 44px;
+}
+.proposalPageMain input { width: 16px; height: 16px; margin: 4px; accent-color: var(--cd-color-brand); }
+.proposalPageOutline { width: 100%; height: auto; border: 1px solid var(--pitch-border); border-radius: 4px; background: var(--pitch-surface); }
+.proposalPageOutline rect { fill: var(--pitch-border); }
+.proposalPageOutline rect[data-kind="image"], .proposalPageOutline rect[data-kind="map"],
+.proposalPageOutline rect[data-kind="table"], .proposalPageOutline rect[data-kind="chart"] { fill: var(--cd-color-ai-chart-fill, #bacfe5); }
+.proposalPageOutline rect[data-kind="brand"], .proposalPageOutline rect[data-kind="line"] { fill: var(--cd-color-brand); }
+.proposalPageText { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.proposalPageText strong { font-weight: 600; }
+.proposalPageDetails { margin-inline-start: calc(var(--proposal-outline-width) + 40px); }
+.proposalPageDetails summary { color: var(--cd-color-brand); cursor: pointer; padding-block: 4px; }
+.proposalPageDetails ul { margin: 0; padding-inline-start: 16px; overflow-wrap: anywhere; }
+.proposalPhotos { display: grid; gap: 8px; min-width: 0; }
+.proposalPhotos p { margin: 0; }
+@media (max-width: 639px) { .proposalPageList { --proposal-outline-width: 64px; } }
+@media (max-width: 639px), (pointer: coarse) {
+  .proposalPageDetails summary { min-height: 44px; align-content: center; }
+}
 
 .handoffPages { margin: 0; padding-inline-start: 20px; }
 .handoffPages > li { padding-block: 4px; }

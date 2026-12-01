@@ -1,10 +1,12 @@
 import { expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import type { PitchContext, PitchDependencies } from '../data/store';
 import { STUDIO_THEME } from '../design/theme';
 import { STUDIO_TEMPLATE } from '../templates/registry';
 import { id, period } from '../proposals/__tests__/fixture';
 import { handleAiRequest } from './http';
 import { createProposalTaskFixture } from './proposal-task-fixture';
+import { proposalPageReviewSchema, proposalPageSelectionText } from './proposal-page-protocol';
 
 const fixture = vi.hoisted(() => ({ rpc: vi.fn(), context: vi.fn(), authorize: vi.fn() }));
 vi.mock('../data/store', async original => ({ ...await original<typeof import('../data/store')>(),
@@ -72,8 +74,21 @@ it('uses the normal AI HTTP actions to review and persist the exact unified page
   expect(reviewResponse.status).toBe(200);
   expect(review).toMatchObject({ status: 'ready', plan: { slides: expect.arrayContaining([expect.objectContaining({ pageKind: 'leasing-evidence' })]) } });
   expect(review).not.toHaveProperty('queryReceipts');
-  const confirmation = { projectId: parentId, expectedVersion: 1, request, taskId, planId: review.plan.id, contextFingerprint: review.plan.contextFingerprint };
+  const pageReview = proposalPageReviewSchema.parse(review.pageReview);
+  const kept = pageReview.pages.filter(page => page.lockedReason || page.pageKind === 'leasing-evidence');
+  expect(pageReview.pages.some(page => page.lockedReason && page.pageKind === 'cover')).toBe(true);
+  expect(kept.length).toBeLessThan(pageReview.pages.length);
+  expect(kept.some(page => page.formalEvidence)).toBe(true);
+  expect(kept.every(page => page.elements.length)).toBe(true);
+  const { paginationFingerprint } = pageReview;
+  const pageKeys = kept.map(page => page.key);
+  const selectionFingerprint = createHash('sha256').update(proposalPageSelectionText(paginationFingerprint, pageKeys)).digest('hex');
+  const pageSelection = { paginationFingerprint, pageKeys, selectionFingerprint };
+  const confirmation = { projectId: parentId, expectedVersion: 1, request, taskId, planId: review.plan.id,
+    contextFingerprint: review.plan.contextFingerprint, pageSelection };
   const command = { action: 'proposal_generate', confirmation };
+  const mismatch = await call({ ...command, confirmation: { ...confirmation, pageSelection: { ...pageSelection, selectionFingerprint: '0'.repeat(64) } } });
+  expect(mismatch.status).toBe(409);
   const generated = await call(command);
   expect(generated.status).toBe(200);
   expect(await generated.json()).toEqual({ state: 'queued', taskId });
@@ -81,12 +96,16 @@ it('uses the normal AI HTTP actions to review and persist the exact unified page
   await tasks.finish();
   const receipt = await (await call(command)).json();
   expect(receipt).toMatchObject({ state: 'completed', taskId });
-  expect(writes[0]).toMatchObject({ expectedParentVersion: 1, reviewedPlanId: review.plan.id,
+  expect(writes[0]).toMatchObject({ expectedParentVersion: 1, reviewedPlanId: review.plan.id, requestKey: pageSelection.selectionFingerprint,
+    reviewedPageKeys: pageKeys, reviewedPageSelection: pageSelection,
     snapshots: [expect.objectContaining({ binding, results: [expect.objectContaining({
       auditSummary: { tables: [], verification: [], notes: ["当前获权目录中符合条件的楼宇共 0 栋。"] },
     })] })], slides: expect.arrayContaining([expect.objectContaining({
       content: expect.objectContaining({ blocks: expect.arrayContaining([expect.objectContaining({ kind: 'metric', value: 210 })]) }),
     })]) });
+  expect(writes[0].slides).toHaveLength(kept.length);
+  expect(writes[0].generated).toHaveLength(kept.length);
+  expect(tasks.inspect(taskId)?.command.confirmation).toMatchObject({ pageSelection });
   expect(await (await call(command)).json()).toEqual(receipt);
   expect(writes).toHaveLength(1);
   expect(fixture.context).toHaveBeenCalledTimes(2);

@@ -53,15 +53,18 @@ export async function layoutAuthorizedPhotoPage(
   theme: Parameters<typeof layoutSlides>[1],
   layoutId: LayoutId,
   variant?: Parameters<typeof layoutSlides>[3],
+  projectPages = false,
 ): Promise<PhotoPage[]> {
   try {
-    return [{ content, scenes: await layoutSlides(content, theme, layoutId, variant) }];
+    const projectedPages = projectPages ? [] as SlideContent[] : undefined;
+    const scenes = await layoutSlides(content, theme, layoutId, variant, projectedPages);
+    return projectedPages ? scenes.map((scene, index) => ({ content: projectedPages[index], scenes: [scene] })) : [{ content, scenes }];
   } catch (error) {
     if (!(error instanceof LayoutError) || error.code !== 'PITCH_TEXT_CAPACITY') throw error;
     const split = splitPhotoPage(content, layoutId);
     if (!split) throw error;
     const pages: PhotoPage[] = [];
-    for (const page of split) pages.push(...await layoutAuthorizedPhotoPage(page.content, theme, page.layoutId, variant));
+    for (const page of split) pages.push(...await layoutAuthorizedPhotoPage(page.content, theme, page.layoutId, variant, projectPages));
     return pages;
   }
 }

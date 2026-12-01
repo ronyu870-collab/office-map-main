@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import {createPitchDatabase,OWNER,OTHER,ADMIN,VIEWER,sessionFor} from './database.mjs';
 import {businessFixture,TEST_SCOPE as scope,PRIVATE_CLIENT,dynamicFixture} from './business-fixtures.mjs';
 import {installPitchDataFixture} from './business-data-fixture.mjs';
+import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial } from './inventory-fixture.mjs';
 import {grantQuery} from '../ai-query-authority/database.mjs';
 import {BUILDINGS} from '../ai-query-authority/snapshot-fixture.mjs';
 const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/business/workflow.ts'),library=require('../../../src/lib/pitch/library/workflow.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts'),{digest}=require('../../../src/lib/pitch/data/store.ts');
@@ -222,6 +223,56 @@ try {
    const { slides } = await db.rpc(OWNER, { action: 'get_project', projectId: generation.projectId });
    assert.ok(slides.filter(page => page.scene.elements.some(element => element.kind === 'image' && element.mediaAssetId === photo.id)).length >= 2);
    assert.deepEqual(downloads, [photo.storage_path]);
+ });
+ await check('physical gallery pages keep exact photo versions and order in a signed selection', async () => {
+   const { layoutAuthorizedPhotoPage } = require('../../../src/lib/pitch/visual-data/photo-pages.ts');
+   const { STUDIO_THEME } = require('../../../src/lib/pitch/design/theme.ts');
+   const { buildProposalPageReview, selectedProposalPageIndexes } = require('../../../src/lib/pitch/ai/proposal-page-selection.ts');
+   const { createProposalPageSelection } = require('../../../src/lib/pitch/ai/proposal-page-protocol.ts');
+   const dataAsOf = '2026-11-18';
+   const photos = Array.from({ length: 4 }, (_, index) => ({
+     id: randomUUID(), kind: 'photo', buildingIds: [BUILDINGS[index]], version: index + 1,
+     versionHash: 'a'.repeat(64), contentHash: 'b'.repeat(64),
+     origin: { type: 'building-photo', buildingId: BUILDINGS[index], photoId: randomUUID() },
+   }));
+   const sources = photos.map((photo, index) => ({ id: randomUUID(), kind: 'record',
+     label: '照片' + (index + 1) + ' ' + '完整摄影授权署名'.repeat(4), locator: '隔离照片授权',
+     recordId: photo.origin.photoId, version: photo.versionHash, sha256: photo.contentHash, dataAsOf, visual: photo }));
+   const blocks = photos.map((photo, index) => ({ kind: 'image', alt: '楼宇' + (index + 1),
+     mediaAssetId: photo.id, mediaVersion: photo.version, sourceIds: [sources[index].id] }));
+   const content = { protocol: 'colliers-pitch/1', locale: 'zh', title: '候选楼宇建筑实景', subtitle: '已取得实景照片 4/4',
+     dataAsOf, disclosure: 'internal', isTestData: true, sources,
+     blocks: [...blocks, ...blocks.map(block => ({ kind: 'paragraph', text: block.alt, sourceIds: block.sourceIds }))] };
+   const layout = () => layoutAuthorizedPhotoPage(content, STUDIO_THEME, 'photo-gallery');
+   const review = pages => buildProposalPageReview('a'.repeat(64), pages.flatMap(({ content, scenes }) =>
+     scenes.map(scene => ({ id: 'gallery', pageKind: 'gallery', content, scene }))));
+   const physical = await layout();
+   assert.equal(physical.length, 2);
+   const offered = review(physical);
+   assert.deepEqual(review(await layout()), offered);
+   assert.deepEqual(offered.pages.map(page => [page.key, page.photos.map(photo => [photo.id, photo.version])]),
+     [['page-01', photos.slice(0, 2).map(photo => [photo.id, photo.version])], ['page-02', photos.slice(2).map(photo => [photo.id, photo.version])]]);
+   assert.deepEqual(offered.pages.map(page => page.photos.map(photo => photo.preview?.source.visual)),
+     [photos.slice(0, 2), photos.slice(2)]);
+   const changedPhoto = { ...photos[2], origin: { ...photos[2].origin, photoId: randomUUID() },
+     versionHash: 'c'.repeat(64), contentHash: 'd'.repeat(64) };
+   const replacedContent = { ...physical[1].content, sources: physical[1].content.sources.map(source =>
+     source.visual.id === changedPhoto.id ? { ...source, recordId: changedPhoto.origin.photoId, visual: changedPhoto,
+       sha256: changedPhoto.contentHash, version: changedPhoto.versionHash } : source) };
+   const replaced = review([physical[0], { ...physical[1], content: replacedContent }]);
+   assert.deepEqual(replaced.pages[0].photos, offered.pages[0].photos);
+   assert.deepEqual(replaced.pages[1].photos[0].preview.source.visual, changedPhoto);
+   assert.notEqual(replaced.paginationFingerprint, offered.paginationFingerprint);
+   const bound = async (content, photo) => (await db.setup.query(
+     'select private.pitch_visual_image_bound($1::jsonb,$2::uuid,$3::integer) bound',
+     [content, photo.id, photo.version])).rows[0].bound;
+   assert.equal(await bound(replacedContent, changedPhoto), true);
+   assert.equal(await bound(physical[0].content, changedPhoto), false);
+   const selection = await createProposalPageSelection(offered.paginationFingerprint, ['page-02']);
+   const retained = selectedProposalPageIndexes(offered, selection).flatMap(index => physical[index].content.sources);
+   assert.deepEqual(retained, sources.slice(2));
+   const validity = await db.setup.query('select private.pitch_proposal_page_selection_valid($1) valid', [selection]);
+   assert.equal(validity.rows[0].valid, true);
  });
  await check('unpublished assets, wrong regions, languages and private customer display are rejected',async()=>{await assert.rejects(workflow.generateBusinessProject(ordinary,{...command([staticPart('corporate-overview',[ids.corporate])]),scope:{...scope,city:'unrelated'}}),/PITCH_BUSINESS_CONTENT/);await assert.rejects(workflow.generateBusinessProject(ordinary,{...command([staticPart('corporate-overview',[ids.corporate])]),language:'en'}),/PITCH_BUSINESS_CONTENT/);const current=await library.assetContext(owner,ids.case),p=(await db.rpc(OWNER,{action:'business_profile',assetId:ids.case})).profile;p.display.title=PRIVATE_CLIENT;await assert.rejects(workflow.saveBusinessProfile(owner,{assetId:ids.case,expectedVersion:3,profile:p}),/PITCH_BUSINESS_CONTENT/);const input=library.assetInput(current.asset,current.version.content);input.state='draft';await library.saveLibraryAsset(owner,{action:'save_asset',assetId:ids.case,expectedVersion:3,asset:input,acknowledgePartial:true});await assert.rejects(render.downloadArtifact(ordinary,exported),/PITCH_DENIED/);await library.confirmAssets(owner,{action:'confirm',items:[{assetId:ids.case,expectedVersion:4}],acknowledgePartial:true});});
  await check('all fifteen recipes execute their supported contracts and confirmed brief cases remain distinct',async()=>{
@@ -1166,6 +1217,96 @@ try {
    assert.equal(await allowed({ ...source, permissionRevision: 'different' }), false);
    await db.setup.query('update private.ai_business_research_grants set allow_export=false where user_id=$1',[ADMIN]);
    assert.equal(await allowed(source), false);
+ });
+ await check('inventory requires independent live authority and reads only eligible dated owner rows in catalog scope', async () => {
+   await installPitchInventoryFixture(db);
+   const eligible = await insertPitchInventoryBuilding(db, scope.city);
+   const otherCity = await insertPitchInventoryBuilding(db, '上海');
+   const otherMarket = await insertPitchInventoryBuilding(db, scope.city, '燕莎');
+   const inactive = await insertPitchInventoryBuilding(db, scope.city);
+   await db.setup.query('update public.buildings set is_active=false where id=$1', [inactive]);
+   const superseded = await insertPitchInventoryMaterial(db, eligible, { ageDays: 4 });
+   const current = await insertPitchInventoryMaterial(db, eligible, { ageDays: 1 });
+   await insertPitchInventoryMaterial(db, eligible, { status: 'pending' });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'unconfirmed_date', dateConfirmed: false });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'received_only', asOf: false });
+   const { rows: [dates] } = await db.setup.query(`select today::text, (today-3)::text prior, (today+1)::text future
+     from (select (statement_timestamp() at time zone 'Asia/Shanghai')::date today) d`);
+   const datedRow = { floor_unit: '10B', area_sqm: 650, availability_status: '空置' };
+   await insertPitchInventoryMaterial(db, eligible, { series: 'undated_row', details: [
+     { ...datedRow, timing: null },
+     { ...datedRow, timing: { as_of: null, confirmed: null } },
+     { ...datedRow, timing: { as_of: { value: dates.future, evidence: '隔离未到生效日' }, confirmed: null } },
+   ] });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'stale', ageDays: 40 });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'archived', ageDays: 3 });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'archived', ageDays: 1, status: 'archived' });
+   for (const building of [otherCity, otherMarket, inactive]) await insertPitchInventoryMaterial(db, building);
+   const input = { action: 'proposal_inventory_read', scope, buildingIds: [eligible, otherCity, otherMarket, inactive] };
+   await grantQuery(db, ADMIN, { capabilities: ['query:catalog', 'export:internal'], allSubmarkets: false, submarkets: ['CBD'] });
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
+   await grantPitchInventory(db, OTHER);
+   assert.deepEqual((await db.rpc(OTHER, input)).rows, []);
+   await grantPitchInventory(db);
+   await assert.rejects(db.asUser(ADMIN, 'select public.pitch_studio_access($1,$2,$3)', [ADMIN, sessionFor(ADMIN), input]),
+     error => error.code === '42501');
+   await db.setup.query('set role service_role');
+   try {
+     await assert.rejects(db.setup.query('select public.pitch_studio_access($1,$2,$3)', [ADMIN, sessionFor(OTHER), input]),
+       error => error.code === '42501');
+   } finally { await db.setup.query('reset role'); }
+   await assert.rejects(db.rpc(ADMIN, { ...input, scope: { ...scope, region: 'ungranted' } }), error => error.code === '42501');
+   const data = await db.rpc(ADMIN, input);
+   assert.match(data.permissionRevision, /^[a-f0-9]{64}$/);
+   assert.match(data.observedOn, /^\d{4}-\d{2}-\d{2}$/);
+   assert.deepEqual(data.rows.map(row => [row.buildingId, row.materialId, row.rowIndex]), [[eligible, current, 1]]);
+   assert.doesNotMatch(JSON.stringify(data), new RegExp(superseded + '|storage_path|synthetic.pdf|隔离资料收到日期'));
+   assert.equal(data.rows[0].managementFee, 0);
+   // Earlier tests intentionally rotate the quarterly grant behind this project.
+   await assert.rejects(db.rpc(ADMIN, { ...input, projectId: dynamicProject.projectId }), error => error.code === '42501');
+   const projectId = randomUUID();
+   await db.rpc(ADMIN, { action: 'workspace_create', projectId, title: '隔离销控核对', scope,
+     themeId: 'colliers-default-v1', themeVersion: 2,
+     context: { business: 'occupier', language: 'zh', client: '', buildingIds: [eligible], period: '2026-Q3', notes: '' } });
+   assert.deepEqual(await db.rpc(ADMIN, { ...input, projectId }), data);
+   await assert.rejects(db.rpc(OTHER, { ...input, projectId }), error => error.code === '42501');
+   const latestConfirmation = await insertPitchInventoryMaterial(db, eligible, { series: 'latest_confirmation', details: [
+     { ...datedRow, timing: { as_of: { value: dates.prior, evidence: '隔离较早截至日' },
+       confirmed: { value: dates.today, evidence: '隔离业主核验日期' } } },
+     { ...datedRow, timing: { as_of: { value: dates.future, evidence: '隔离未到生效日' },
+       confirmed: { value: dates.prior, evidence: '隔离较早确认日期' } } },
+   ] });
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows.filter(row => row.materialId === latestConfirmation)
+     .map(row => row.dataAsOf), [dates.today, dates.prior]);
+   const leasingArrangements = await insertPitchInventoryMaterial(db, eligible, { series: 'leasing_arrangements', details: [
+     { ...datedRow, inventory_relation: { kind: 'component', group_key: 'A-10' } },
+     { ...datedRow, floor_unit: '10层组合', delivery_condition: '精装修交付',
+       inventory_relation: { kind: 'combined_option', group_key: 'A-10' } },
+     { ...datedRow, inventory_relation: { kind: 'component', group_key: ' ' } },
+     datedRow,
+   ] });
+   const annotated = await db.rpc(ADMIN, input);
+   const rows = annotated.rows.filter(row => row.materialId === leasingArrangements);
+   assert.deepEqual(rows.map(row => [row.inventoryRelation, row.deliveryCondition]), [
+     [{ kind: 'component', groupKey: 'A-10' }, null],
+     [{ kind: 'combined_option', groupKey: 'A-10' }, '精装修交付'],
+     [{ kind: 'unverified' }, null],
+     [null, null],
+   ]);
+   const { rows: [{ legacy }] } = await db.setup.query(`select private.pitch_inventory_read_before_relations($1,$2,$3) legacy`,
+     [ADMIN, sessionFor(ADMIN), input]);
+   assert.equal(annotated.permissionRevision, legacy.permissionRevision);
+   assert.deepEqual(annotated.rows.map(row => Object.fromEntries(Object.entries(row)
+     .filter(([key]) => key !== 'inventoryRelation' && key !== 'deliveryCondition'))), legacy.rows);
+   for (const role of ['anon', 'authenticated', 'service_role']) {
+     const { rows } = await db.setup.query(`select has_function_privilege($1::name, entry, 'EXECUTE') allowed from unnest($2::text[]) entry`,
+       [role, ['private.pitch_inventory_read(uuid,uuid,jsonb)', 'private.pitch_inventory_read_before_relations(uuid,uuid,jsonb)']]);
+     assert.ok(rows.every(row => !row.allowed));
+   }
+   await db.setup.query('update private.ai_query_grants set building_ids=$2,all_buildings=false where user_id=$1', [ADMIN, [otherCity]]);
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
+   await db.setup.query('update private.pitch_proposal_inventory_grants set enabled=false where user_id in ($1,$2)', [ADMIN, OTHER]);
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
  });
  console.log(`PASS ${count} business asset/template/real quarterly PostgreSQL closure groups; isolated synthetic data only`);
 }finally{await db.close();}

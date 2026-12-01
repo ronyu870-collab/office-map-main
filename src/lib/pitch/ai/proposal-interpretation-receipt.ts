@@ -30,7 +30,7 @@ export function sealProposalInterpretation(identity: VerifiedQueryIdentity, requ
   const token = proposalInterpretationReceiptSchema.safeParse(`${encoded}.${signature(encoded).toString("base64url")}`);
   // The workspace lease bounds the complete stored confirmation to 12 KB.
   // Reserve room for task metadata and the JSONB representation.
-  if (token.success && Buffer.byteLength(JSON.stringify(request)) + token.data.length <= 11_500) return token.data;
+  if (token.success && Buffer.byteLength(JSON.stringify(request)) + token.data.length <= 10_600) return token.data;
 }
 
 export function openProposalInterpretation(identity: VerifiedQueryIdentity, input: ConfirmedProposal) {

@@ -16,6 +16,21 @@ import type { Call } from "./client";
 const id = "11111111-1111-4111-8111-111111111111";
 afterEach(cleanup);
 describe("Pitch optional assistant behavior", () => {
+  it.each([false, true])("keeps the proposal request distinct from project defaults when the draft scope changed: %s", async changed => {
+    const different = "22222222-2222-4222-8222-222222222222";
+    const question = "比较三栋办公楼，套内面积 500 平方米";
+    const call = vi.fn(async () => ({ status: "clarification", message: "已核对楼宇范围" }));
+    render(<AiAssist call={call as Call} projectId={id} projectVersion={1} initialQuestion={question}
+      projectBuildingIds={[id]} buildingIds={changed ? [different] : [id]} period="2026-Q3" language="zh"
+      admin={false} busy={false} onGenerate={async () => {}} onGenerateOutline={async () => {}}
+      onProposalGenerated={async () => {}} onExport={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "规划正式提案" }));
+    await screen.findByText("已核对楼宇范围");
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ action: "proposal_plan", input: expect.objectContaining({
+      projectId: id, question, buildingIds: changed ? [different] : [],
+    }) }), true, "ai", expect.any(AbortSignal));
+  });
+
   it("prepares a natural language plan without generating pages until explicit adoption", async () => {
     const onGenerate = vi.fn(async () => {}),
       part = { mode: "dynamic", parameters: { templateId: "rent-trend" } };

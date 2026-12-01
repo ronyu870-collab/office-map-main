@@ -8,6 +8,7 @@ import type { QueryResultView } from "@/src/lib/intelligence/query/presentation"
 import type { NumericField } from "@/src/lib/intelligence/query/registry";
 import { loadUnifiedPitchContext, runPitchDataAdapter, type PitchDataSnapshot } from "../business/adapter";
 import { requestFromProposalBrief } from "../business/unified-context-protocol";
+import { aliases, readPitchCatalogMetadata } from "../business/unified-catalog";
 import { dynamicParametersSchema, type DynamicParameters } from "../business/protocol";
 import { scopeSchema } from "../contracts/content";
 import { pitchRpc, type PitchContext } from "../data/store";
@@ -21,6 +22,8 @@ import type { ProposalRequest } from "./proposal-brief";
 import { directProposal, type ComposedProposalPage, type ProposalComposerInput, type ProposalDirectorPorts, type ProposalPlanningResult } from "./proposal-director";
 import type { ProposalModel } from "./proposal-interpretation";
 import { createUnifiedProposalComposer } from "./proposal-unified-runtime";
+import { readProposalMatchingInputs } from "./proposal-inventory";
+import type { ProposalPageReview } from "./proposal-page-protocol";
 import { sealProposalInterpretation } from "./proposal-interpretation-receipt";
 import { missingProposalTheme, requestedProposalTheme } from "./proposal-theme";
 
@@ -47,16 +50,22 @@ export async function resolveProposalScope(ctx: PitchContext, input: ProposalReq
 export function createProposalDirectorPorts(ctx: PitchContext, overrides: Partial<ProposalDirectorPorts> = {}): ProposalDirectorPorts {
   return {
     scope: (input, signal) => resolveProposalScope({ ...ctx, signal }, input, input.city),
-    buildings: async ({ city, submarkets }, signal) => {
+    buildings: async ({ city, submarkets, matching }, signal) => {
       assertBeijingMarket(city);
       const authority = await loadDataAuthority(ctx.client, ctx.identity, signal);
       const [catalogue] = await readQuerySnapshots(ctx.client, ctx.identity, authority,
-        { operation: "list", scope: { inventory: "all_authorized", ...(submarkets.length ? { submarkets } : {}) }, fields: [], period: null }, signal);
+        { operation: "list", scope: { inventory: matching ? "tracked" : "all_authorized", ...(submarkets.length ? { submarkets } : {}) }, fields: [], period: null }, signal);
+      const metadata = matching ? await readPitchCatalogMetadata({ ...ctx, signal }, catalogue.rows) : null;
       const fresh = await loadDataAuthority(ctx.client, ctx.identity, signal);
       if (fresh.permissionRevision !== authority.permissionRevision || fresh.policyVersion !== authority.policyVersion) throw new Error("QUERY_DENIED");
-      return catalogue.rows.map(building => ({ id: building.id, name: building.name, city,
-        submarket: building.dimensions?.submarket?.value, grade: building.dimensions?.grade?.value }));
+      return catalogue.rows.flatMap(building => {
+        const meta = metadata?.get(building.id);
+        if (metadata && (meta?.project_type === "future" || !/^(?:北京(?:市)?|beijing)$/i.test(meta?.city?.trim() ?? ""))) return [];
+        return [{ id: building.id, name: building.name, city, aliases: meta ? aliases(meta) ?? undefined : undefined,
+          submarket: building.dimensions?.submarket?.value, grade: building.dimensions?.grade?.value }];
+      });
     },
+    inventory: (input, signal) => readProposalMatchingInputs({ ...ctx, signal }, input),
     periods: async ({ city, submarkets, buildingIds, scenario }, signal) => {
       assertBeijingMarket(city);
       const authority = await loadDataAuthority(ctx.client, ctx.identity, signal);
@@ -202,16 +211,20 @@ function toQuarter(period: string): DynamicParameters["period"] {
 
 export async function prepareProposal(ctx: PitchContext, input: ProposalRequest, model?: ProposalModel,
   ports = createProposalDirectorPorts(ctx),
-  inspect?: (reviewed: Extract<ProposalPlanningResult, { status: "ready" }>) => Promise<void>,
+  inspect?: (reviewed: Extract<ProposalPlanningResult, { status: "ready" }>) => Promise<{ pageReview: ProposalPageReview } | void>,
 ) {
   const result = await directProposal(input, ports, ctx.signal, model);
   if (result.status !== "ready") return result;
-  await inspect?.(result);
+  const preview = await inspect?.(result);
   const interpretationReceipt = result.acceptedSlots
     ? sealProposalInterpretation(ctx.identity, input, result.plan, result.acceptedSlots) : undefined;
   return {
     status: result.status, plan: result.plan, brief: result.snapshot.brief, selection: result.selection,
     modelCalls: result.modelCalls, modelStatus: result.modelStatus,
+    ...(result.candidateReviews ? { candidateReviews: result.candidateReviews } : {}),
+    ...(result.requirementAmbiguities ? { requirementAmbiguities: result.requirementAmbiguities } : {}),
+    ...(result.selectionShortfall ? { selectionShortfall: result.selectionShortfall } : {}),
+    ...(preview ? { pageReview: preview.pageReview } : {}),
     ...(interpretationReceipt ? { interpretationReceipt } : {}),
     ...(result.snapshot.brief.scenario === "analysis-briefing" ? { generationAvailable: !!result.generation?.length } : {}),
   };

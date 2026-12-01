@@ -16,6 +16,8 @@ import {
 } from "./database.mjs";
 import { businessFixture, dynamicFixture, TEST_SCOPE as scope } from "./business-fixtures.mjs";
 import { installPitchDataFixture } from "./business-data-fixture.mjs";
+import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial,
+  pitchInventoryPin, pitchInventorySource } from "./inventory-fixture.mjs";
 import { grantQuery } from "../ai-query-authority/database.mjs";
 import { BUILDINGS } from "../ai-query-authority/snapshot-fixture.mjs";
 const require = createRequire(import.meta.url),
@@ -1315,11 +1317,116 @@ try {
     },
   );
   await check(
+    "physical page selection stays ordered and unchanged in a failed proposal retry",
+    async () => {
+      const { lookupProposalTask, startProposalTask, runProposalTask } = require("../../../src/lib/pitch/workspace/proposal-tasks.ts");
+      const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+      const parent = await create(ordinary, "隔离逐页确认父项目");
+      const projectId = parent.project.id;
+      const pageSelection = pageKeys => {
+        const paginationFingerprint = "b".repeat(64);
+        return { pageKeys, paginationFingerprint, selectionFingerprint: digest(Buffer.from(
+          JSON.stringify(["pitch-proposal-pages/1", paginationFingerprint, pageKeys]),
+        )) };
+      };
+      const selection = pageSelection(["page-01", "page-03"]);
+      const confirmation = { taskId: randomUUID(), projectId, expectedVersion: parent.project.version,
+        planId: randomUUID(), contextFingerprint: "a".repeat(64), request: { projectId, question: "使用勾选后的页面" }, pageSelection: selection };
+      const sourceId = randomUUID();
+      const confirm = { action: "workspace_proposal_start", projectId, taskId: confirmation.taskId, sourceProjectId: sourceId };
+      const status = taskId => db.rpc(OTHER, { action: "workspace_task_status", projectId, taskId });
+      for (const malformed of [pageSelection(["page-03", "page-01"]), pageSelection(["page-01", "page-01"]),
+        { ...selection, selectionFingerprint: "c".repeat(64) }]) {
+        await assert.rejects(db.rpc(OTHER, { ...confirm, confirmation: { ...confirmation, pageSelection: malformed } }),
+          error => error.code === "22023");
+      }
+      await startProposalTask(ordinary, confirmation, sourceId);
+      const changed = { ...confirmation, pageSelection: pageSelection(["page-01", "page-02"]) };
+      await assert.rejects(startProposalTask(ordinary, changed, sourceId), /PITCH_CONFLICT/);
+      await assert.rejects(lookupProposalTask(ordinary, changed, sourceId), /PITCH_CONFLICT/);
+      await assert.rejects(startProposalTask(ordinary, { ...confirmation, pageSelection: undefined }, sourceId), /PITCH_CONFLICT/);
+
+      const prepare = async (context, stored, resultProject, assemble) => {
+        assert.deepEqual(stored.pageSelection, selection);
+        await assemble();
+        const titles = ["隔离保留首页", "隔离保留第三页"];
+        const groups = titles.map(title => {
+          const source = { id: randomUUID(), kind: "synthetic", label: "隔离来源", locator: "合成页面",
+            version: "test/1", dataAsOf: "2026-09-30" };
+          return { layoutId: "two-columns", variant: "standard", content: { protocol: "colliers-pitch/1", locale: "zh", title,
+            dataAsOf: source.dataAsOf, disclosure: "internal", isTestData: true, sources: [source],
+            blocks: [{ kind: "paragraph", text: title, sourceIds: [source.id] }] } };
+        });
+        const { generated, slides, changes } = await workflow.prepareBusinessPages(context, groups, STUDIO_THEME, []);
+        return { action: "business_generate_commit", projectId: resultProject, parentProjectId: projectId,
+          expectedParentVersion: stored.expectedVersion, title: "隔离勾选顺序", scope, language: "zh", themeId: STUDIO_THEME.id,
+          themeVersion: STUDIO_THEME.version, reviewedPlanId: stored.planId, requestKey: selection.selectionFingerprint,
+          reviewedPageSelection: selection, reviewedPageKeys: selection.pageKeys,
+          reviewedSelectedSlides: Object.fromEntries(slides.map((slide, index) => [slide.slideId, selection.pageKeys[index]])),
+          bindings: [], snapshots: [], recipes: [], generated, slides, changes };
+      };
+      await runProposalTask(ordinary, projectId, confirmation.taskId, async (...args) => {
+        const value = await prepare(...args);
+        return { ...value, slides: [...value.slides].reverse() };
+      });
+      assert.equal((await status(confirmation.taskId)).error_code, "PITCH_CONFLICT");
+      assert.equal((await db.setup.query("select id from pitch_projects where id=$1", [sourceId])).rowCount, 0);
+
+      const retry = { ...confirmation, taskId: randomUUID() }, retryId = randomUUID();
+      await startProposalTask(ordinary, retry, retryId);
+      await runProposalTask(ordinary, projectId, retry.taskId, async (_ctx, stored) => {
+        assert.deepEqual(stored.pageSelection, selection);
+        throw new Error("PITCH_GENERATION_FAILED");
+      });
+      assert.equal((await status(retry.taskId)).state, "failed");
+      await assert.rejects(startProposalTask(ordinary, { ...changed, taskId: retry.taskId }, retryId), /PITCH_CONFLICT/);
+      await db.rpc(OTHER, { action: "workspace_task_retry", projectId, taskId: retry.taskId });
+      await runProposalTask(ordinary, projectId, retry.taskId, prepare);
+      assert.equal((await status(retry.taskId)).attempts, 2);
+      assert.equal((await status(retry.taskId)).state, "completed");
+      const storedProject = await workspace.getWorkspace(ordinary, retryId);
+      assert.deepEqual(storedProject.slides.map(slide => slide.content.title), ["隔离保留首页", "隔离保留第三页"]);
+      const generation = await db.rpc(OTHER, { action: "business_generation", projectId: retryId });
+      assert.deepEqual(generation.parameters.reviewedPageSelection, selection);
+      assert.deepEqual(storedProject.slides.map(slide => generation.parameters.reviewedSelectedSlides[slide.id]), selection.pageKeys);
+    },
+  );
+  await check(
+    "an isolated physical continuation can change both its title and theme after saving",
+    async () => {
+      const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+      const projectId = randomUUID();
+      const sources = ["租金", "面积"].map(label => ({
+        id: randomUUID(), kind: "synthetic", label, locator: "隔离表格", version: "test/1", dataAsOf: "2026-09-30",
+      }));
+      const content = { protocol: "colliers-pitch/1", locale: "zh", title: "隔离季度结果", dataAsOf: "2026-09-30",
+        disclosure: "internal", isTestData: true, sources, blocks: sources.map((source, index) => ({
+          kind: "table", columns: ["项目", source.label], rows: [[index ? "乙座" : "甲座", 200]], sourceIds: [source.id],
+        })) };
+      const prepared = await workflow.prepareBusinessPages(ordinary, [{ content, layoutId: "data-table", variant: "standard" }],
+        STUDIO_THEME, [], true);
+      assert.equal(prepared.slides.length, 2);
+      const selected = prepared.slides[1];
+      await db.rpc(OTHER, { action: "business_generate_commit", projectId, title: "隔离选页", scope,
+        themeId: STUDIO_THEME.id, themeVersion: STUDIO_THEME.version, requestKey: "a".repeat(64), bindings: [],
+        snapshots: [], recipes: [], changes: [], slides: [selected],
+        generated: prepared.generated.filter(asset => asset.id === selected.assetId) });
+      const reopened = await workspace.getWorkspace(ordinary, projectId);
+      assert.deepEqual(reopened.slides[0].scene.pagination, { index: 0, count: 1 });
+      const edited = await workspace.saveWorkspace(ordinary, save(reopened, { themeId: "colliers-render-verification",
+        themeVersion: 1, pages: [{ id: selected.slideId, title: "只改保留页标题" }] }));
+      assert.equal(edited.slides.length, 1);
+      assert.equal(edited.slides[0].content.title, "只改保留页标题");
+      assert.equal(edited.slides[0].scene.themeId, "colliers-render-verification");
+      assert.deepEqual(edited.slides[0].scene.elements.find(element => element.kind === "table").rows, [["乙座", 200]]);
+    },
+  );
+  await check(
     "published quarter editions atomically keep reviewed source assets and the operator's existing edits",
     async () => {
       const { startProposalTask, runProposalTask } = require("../../../src/lib/pitch/workspace/proposal-tasks.ts");
       const { prepareProposalEdition, readEditionBaseline } = require("../../../src/lib/pitch/workspace/proposal-edition.ts");
-      const { layoutSlides } = require("../../../src/lib/pitch/layout/engine.ts");
+      const { layoutMarketEditionPage } = require("../../../src/lib/pitch/ai/proposal-generation-runtime.ts");
       const { studioRegistry } = require("../../../src/lib/pitch/data/renderWorkflow.ts");
       const { randomUUID } = require("node:crypto");
       await installPitchDataFixture(db);
@@ -1328,30 +1435,44 @@ try {
         fields: ["totalArea", "vacantArea", "netEffectiveRent"] });
       const author = ctx(ADMIN);
       const sourceId = randomUUID();
+      // The target label exceeds the horizontal bar chart's label budget in this theme.
+      // A column chart keeps this fixture on the native chart layout in both quarters.
       const parts = quarter => [staticPart("corporate-overview", [ids.corporate]), {
         mode: "dynamic", parameters: { ...dynamicFixture, templateId: "vacancy-comparison",
-          buildingIds: BUILDINGS, targetBuildingId: BUILDINGS[0], chart: "bar", period: { year: 2026, quarter } },
+          buildingIds: BUILDINGS, targetBuildingId: BUILDINGS[0], chart: "column", period: { year: 2026, quarter } },
       }];
       const inputs = {
         action: "generate", projectId: sourceId, title: "旧季度草稿", scope, language: "zh", themeId: "colliers-default-v1", themeVersion: 2,
         parts: parts(3),
       };
-      const { input } = await workflow.prepareBusinessProject(author, inputs);
+      const { input, capturedAssets } = await workflow.prepareBusinessProject(author, inputs);
       const byPosition = slides => Object.fromEntries(slides.map((slide, index) => [slide.slideId, "overview:" + index]));
-      await db.rpc(ADMIN, { ...input, reviewedPlanId: randomUUID(), reviewedSlideKeys: byPosition(input.slides) });
+      const priorKeys = byPosition(input.slides);
+      await db.rpc(ADMIN, { ...input, reviewedPlanId: randomUUID(), reviewedSlideKeys: priorKeys });
       const project = await workspace.getWorkspace(author, sourceId);
       const slideId = project.slides[0].id;
+      const chartCapture = capturedAssets.find(({ snapshotIndex, contentIndex }) => snapshotIndex === 0 && contentIndex === 0);
+      assert.ok(chartCapture);
+      const chart = project.slides.find(page => page.asset_id === chartCapture.assetId);
+      assert.equal(chart?.scene.layoutId, "chart-insight");
+      assert.equal(chart.scene.variant, "standard");
+      assert.equal(chart.scene.elements.find(element => element.kind === "chart")?.chartType, "column");
+      const chartKey = priorKeys[chart.id];
+      assert.ok(chartKey);
       const withNote = await workspace.saveWorkspace(author, save(project, {
         context: { ...project.workspace.context, period: "2026-Q3" },
-        pages: [{ id: slideId, title: "自定义标题", manualNote: "注释跨季度保留" }, ...project.slides.slice(1).map(page => ({ id: page.id }))],
+        pages: [{ id: slideId, title: "自定义标题", manualNote: "注释跨季度保留" }, ...project.slides.slice(1).map(page => (
+          page.id === chart.id ? { id: page.id, variant: "alternate" } : { id: page.id }
+        ))],
       }));
+      assert.equal(withNote.slides.find(page => page.id === chart.id)?.scene.variant, "alternate");
       const before = await workspace.customWorkspace(author, {
         action: "custom", projectId: sourceId, expectedVersion: withNote.project.version,
         title: "独立人工页", body: "由项目组维护的说明。",
       });
       await assert.rejects(readEditionBaseline(owner, before), /PITCH_DENIED/);
       await assert.rejects(readEditionBaseline(author, project), /PITCH_CONFLICT/);
-      let preparationError;
+      let preparationError, nextChartId;
       const prepare = failure => async (actor, stored, destination, assemble) => {
         await assemble();
         const { input: payload } = await workflow.prepareBusinessProject(actor, { ...inputs, projectId: destination, parentProjectId: sourceId,
@@ -1361,13 +1482,19 @@ try {
           id: page.slideId, asset_id: page.assetId, asset_version: page.assetVersion, template_id: "business-content",
           template_version: 1, content: page.content, scene: page.scene,
         }));
+        const proposedChart = fresh.find(page => recipeKeys[page.id] === chartKey);
         const overlay = await prepareProposalEdition({ current: before, baseline: await readEditionBaseline(actor, before),
           nextPeriod: "2026-Q2", fresh, recipeKeys,
-          render: async (content, previous) => {
+          render: async (content, previous, proposed, original) => {
+            if (!failure && proposedChart?.scene === proposed) {
+              assert.equal(proposed.layoutId, "chart-insight");
+              assert.equal(proposed.variant, "standard");
+              assert.equal(previous.variant, "alternate");
+              assert.equal(JSON.stringify(content), JSON.stringify(original));
+              nextChartId = proposedChart.id;
+            }
             const { theme } = await studioRegistry(actor, previous.themeId, previous.themeVersion);
-            const rendered = await layoutSlides(content, theme.definition, previous.layoutId, previous.variant);
-            assert.equal(rendered.length, 1);
-            return rendered[0];
+            return layoutMarketEditionPage(content, previous, proposed, original, theme.definition, true);
           } }).catch(error => {
           if (!failure) preparationError = error;
           throw error;
@@ -1401,6 +1528,11 @@ try {
       assert.equal(renewed.slides[0].content.title, "自定义标题");
       assert.equal(renewed.workspace.page_settings[renewed.slides[0].id].note.text, oldNote.text);
       assert.ok(renewed.slides.some(page => page.content.title === "独立人工页"));
+      assert.ok(nextChartId);
+      const renewedChart = renewed.slides.find(page => page.id === nextChartId);
+      assert.equal(renewedChart?.scene.layoutId, "chart-insight");
+      assert.equal(renewedChart.scene.variant, "alternate");
+      assert.equal(renewedChart.content.dataAsOf, "2026-06-30");
       assert.equal(renewed.workspace.context.period, "2026-Q2");
       const evidence = await db.rpc(ADMIN, { action: "business_generation", projectId: targetId });
       assert.equal(evidence.snapshots[0].parameters.period.quarter, 2);
@@ -1829,6 +1961,113 @@ try {
       assert.deepEqual(unchanged.slides, []);
     },
   );
+  await check("the preview describes actual rows on each physical table page and after saving a continuation", async () => {
+    const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+    const { buildProposalPageReview, selectedProposalPageIndexes } = require("../../../src/lib/pitch/ai/proposal-page-selection.ts");
+    const { createProposalPageSelection } = require("../../../src/lib/pitch/ai/proposal-page-protocol.ts");
+    const source = { id: randomUUID(), kind: "synthetic", label: "隔离季度样本", locator: "隔离表格", version: "test/1", dataAsOf: "2026-09-30" };
+    const content = { protocol: "colliers-pitch/1", locale: "zh", title: "隔离楼宇租金", dataAsOf: source.dataAsOf,
+      disclosure: "internal", isTestData: true, sources: [source], blocks: [{ kind: "table", columns: ["楼宇", "租金"],
+        rows: Array.from({ length: 24 }, (_, index) => [`样本楼宇 ${String(index + 1).padStart(2, "0")}`, 170 + index]), sourceIds: [source.id] }] };
+    const prepared = await workflow.prepareBusinessPages(ordinary, [{ content, layoutId: "data-table", variant: "standard" }],
+      STUDIO_THEME, [], true);
+    assert.ok(prepared.slides.length > 1);
+    const review = buildProposalPageReview("isolated-table", prepared.slides.map(slide => ({ ...slide, id: slide.slideId, pageKind: "comparison" })));
+    assert.equal(new Set(review.pages.map(page => page.summary)).size, prepared.slides.length);
+    for (const [index, slide] of prepared.slides.entries()) {
+      const { rows } = slide.scene.elements.find(element => element.kind === "table");
+      const first = rows[0][0], last = rows.at(-1)[0];
+      assert.equal(review.pages[index].summary, `${first === last ? first : `${first}至${last}`} · 楼宇 / 租金`);
+    }
+    const page = review.pages.at(-1);
+    const selection = await createProposalPageSelection(review.paginationFingerprint, [page.key]);
+    const [index] = selectedProposalPageIndexes(review, selection);
+    const selected = prepared.slides[index];
+    const projectId = randomUUID();
+    await db.rpc(OTHER, { action: "business_generate_commit", projectId, title: "隔离表格续页", scope,
+      themeId: STUDIO_THEME.id, themeVersion: STUDIO_THEME.version, requestKey: "b".repeat(64), bindings: [],
+      snapshots: [], recipes: [], changes: [], slides: [selected], generated: prepared.generated.filter(asset => asset.id === selected.assetId) });
+    const reopened = await workspace.getWorkspace(ordinary, projectId);
+    assert.equal(reopened.slides.length, 1);
+    assert.equal(buildProposalPageReview("saved-table", reopened.slides.map(slide => ({ ...slide, pageKind: "comparison" }))).pages[0].summary, page.summary);
+  });
+  await check("inventory pins protect proposal save, reopen and ready internal delivery", async () => {
+    await installPitchInventoryFixture(db);
+    await grantQuery(db, ADMIN, { capabilities: ["query:catalog", "export:internal"] });
+    await grantPitchInventory(db);
+    const admin = ctx(ADMIN);
+    const buildingId = await insertPitchInventoryBuilding(db, scope.city);
+    const materialId = await insertPitchInventoryMaterial(db, buildingId);
+    const deselectedBuildingId = await insertPitchInventoryBuilding(db, scope.city);
+    const deselectedMaterialId = await insertPitchInventoryMaterial(db, deselectedBuildingId);
+    const parent = await create(admin);
+    const input = { action: "proposal_inventory_read", scope, projectId: parent.project.id,
+      buildingIds: [buildingId, deselectedBuildingId] };
+    const coverage = await db.rpc(ADMIN, input);
+    const row = coverage.rows.find(row => row.buildingId === buildingId);
+    const omitted = coverage.rows.find(row => row.buildingId === deselectedBuildingId);
+    assert.equal(row.materialId, materialId);
+    assert.equal(omitted.materialId, deselectedMaterialId);
+    const source = pitchInventorySource(row);
+    const content = { protocol: "colliers-pitch/1", locale: "zh", title: "隔离现行销控",
+      disclosure: "internal", isTestData: true, dataAsOf: row.dataAsOf, sources: [source],
+      blocks: [{ kind: "paragraph", text: "隔离单元核对：650 平方米", sourceIds: [source.id] }] };
+    const { layoutSlides } = require("../../../src/lib/pitch/layout/engine.ts");
+    const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+    const { proposalInventorySnapshots } = require("../../../src/lib/pitch/ai/proposal-matching-page.ts");
+    const [scene] = await layoutSlides(content, STUDIO_THEME, "two-columns");
+    const projectId = randomUUID(), assetId = randomUUID(), slideId = randomUUID();
+    const snapshots = proposalInventorySnapshots({ proofs: [
+      { source, snapshot: pitchInventoryPin(coverage, row, scope) },
+      { source: pitchInventorySource(omitted), snapshot: pitchInventoryPin(coverage, omitted, scope) },
+    ] }, [{ content }]);
+    assert.deepEqual(snapshots.map(snapshot => snapshot.inventory.materialId), [materialId]);
+    const commit = { action: "business_generate_commit", projectId, parentProjectId: parent.project.id,
+      expectedParentVersion: parent.project.version, title: "隔离销控证据", scope, themeId: STUDIO_THEME.id,
+      themeVersion: STUDIO_THEME.version, requestKey: "a".repeat(64), reviewedPlanId: randomUUID(),
+      proposalContext: parent.workspace.context, generated: [{ id: assetId, content, sha256: digest(Buffer.from(JSON.stringify(content))) }],
+      slides: [{ slideId, assetId, assetVersion: 1, content, scene }],
+      snapshots, bindings: [], recipes: [], changes: [] };
+    await assert.rejects(db.rpc(ADMIN, { ...commit, snapshots: [] }), error => error.code === "42501");
+    const forged = structuredClone(commit);
+    forged.snapshots[0].binding.dataVersion = forged.snapshots[0].inventory.version = "f".repeat(64);
+    for (const page of [...forged.generated, ...forged.slides]) {
+      page.content.sources[0].version = page.content.sources[0].sha256 = "f".repeat(64);
+    }
+    await assert.rejects(db.rpc(ADMIN, forged), error => error.code === "42501");
+    assert.equal((await db.rpc(ADMIN, commit)).projectId, projectId);
+    let reopened = await workspace.getWorkspace(admin, projectId);
+    assert.deepEqual(reopened.slides[0].content.sources, [source]);
+    reopened = await workspace.saveWorkspace(admin, save(reopened, { title: "已核对销控证据" }));
+    assert.deepEqual(reopened.slides[0].content.sources, [source]);
+
+    const request = { projectId, exportId: randomUUID(), audience: "internal", format: "pdf" };
+    await render.prepareRenderExport(admin, request);
+    await render.runRenderExport(admin, request);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    await db.setup.query("update public.building_sales_materials set status='archived',archived_at=now() where id=$1", [deselectedMaterialId]);
+    const persisted = await db.rpc(ADMIN, { action: "business_generation", projectId });
+    assert.deepEqual(persisted.snapshots.map(snapshot => snapshot.inventory.materialId), [materialId]);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    const client = await db.rpc(ADMIN, { action: "export_eligibility", projectId, audience: "client" });
+    assert.ok(client.pages[0].reasons.includes("source_permission"));
+
+    await db.setup.query("update private.pitch_proposal_inventory_grants set enabled=false where user_id=$1", [ADMIN]);
+    await assert.rejects(workspace.getWorkspace(admin, projectId), /PITCH_DENIED/);
+    await assert.rejects(workspace.saveWorkspace(admin, save(reopened)), /PITCH_DENIED/);
+    await assert.rejects(render.downloadArtifact(admin, request), /PITCH_DENIED/);
+    assert.equal((await db.asUser(ADMIN, "select id from pitch_project_slides where project_id=$1", [projectId])).rowCount, 0);
+    await db.setup.query("update private.pitch_proposal_inventory_grants set enabled=true where user_id=$1", [ADMIN]);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    await db.setup.query("update public.building_sales_materials set details=jsonb_set(details,'{0,area_sqm}','651') where id=$1", [materialId]);
+    await assert.rejects(render.downloadArtifact(admin, request), /PITCH_DENIED/);
+    await db.setup.query("update public.building_sales_materials set details=jsonb_set(details,'{0,area_sqm}','650') where id=$1", [materialId]);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    await db.setup.query("update public.building_sales_materials set status='archived',archived_at=now() where id=$1", [materialId]);
+    assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
+    await assert.rejects(workspace.getWorkspace(admin, projectId), /PITCH_DENIED/);
+    await assert.rejects(render.downloadArtifact(admin, request), /PITCH_DENIED/);
+  });
   console.log(`Pitch workspace integration: ${count} groups passed`);
 } finally {
   await db.close();
