@@ -426,6 +426,15 @@ describe('archived visual export manifest', () => {
       expect.objectContaining({ action: 'export_fail', workerToken: operations[0]?.workerToken, errorCode: 'PITCH_WORKER_TIMEOUT' }),
     ]);
   });
+
+  it('does not authorize queued failure settlement with an expired identity', async () => {
+    const operations: Record<string, unknown>[] = [];
+    const { ctx } = fixture({ pitch: input => { operations.push(input); return {}; } });
+    await runRenderExport({ ...ctx, identity: { ...ctx.identity, expiresAt: Date.now() - 1 } }, command);
+    expect(operations).toEqual([
+      expect.objectContaining({ action: 'export_fail', beforeClaim: false, errorCode: 'PITCH_DENIED' }),
+    ]);
+  });
 });
 
 describe('building photo admission and actual scene bytes', () => {

@@ -187,13 +187,14 @@ try {
        error => error.code === '42501');
      await db.setup.query('update private.pitch_grants set can_client_export=false where user_id=$1',[OTHER]);
      await assert.rejects(db.rpc(OTHER, { ...worker, action: 'export_context' }), error => error.code === '42501');
-     assert.deepEqual(await db.rpc(OTHER, markFailed), { state: 'failed' });
-     await render.runRenderExport(ordinary, queuedFailure);
-     for (const { exportId } of [failure, queuedFailure]) {
-       const failed = (await db.setup.query(`select e.state,j.state job_state,j.error_code
-         from pitch_exports e join pitch_jobs j on j.id=e.job_id where e.id=$1`, [exportId])).rows[0];
-       assert.deepEqual(failed, { state: 'failed', job_state: 'failed', error_code: 'PITCH_DENIED' });
-     }
+     const queueFailure = { ...markFailed, exportId: queuedFailure.exportId, workerToken: randomUUID(), beforeClaim: true };
+     await assert.rejects(db.rpc(OTHER, queueFailure), error => error.code === '42501');
+     // A committed claim can still fail if its acknowledgement was lost.
+     assert.deepEqual(await db.rpc(OTHER, { ...markFailed, beforeClaim: true }), { state: 'failed' });
+     const receipt = async exportId => (await db.setup.query(`select e.state,j.state job_state,j.error_code
+       from pitch_exports e join pitch_jobs j on j.id=e.job_id where e.id=$1`, [exportId])).rows[0];
+     assert.deepEqual(await receipt(failure.exportId), { state: 'failed', job_state: 'failed', error_code: 'PITCH_DENIED' });
+     assert.deepEqual(await receipt(queuedFailure.exportId), { state: 'pending', job_state: 'queued', error_code: null });
      await db.setup.query('update private.pitch_grants set can_client_export=true where user_id=$1',[OTHER]);
      const status = await db.rpc(OTHER, { action: 'export_status', projectId: failure.projectId, exportId: failure.exportId });
      assert.equal(status.state, 'failed');

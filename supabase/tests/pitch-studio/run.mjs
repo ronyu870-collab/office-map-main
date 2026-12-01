@@ -247,9 +247,20 @@ try {
   await db.setup.query('update private.pitch_grants set enabled=false where user_id=$1',[OWNER]);
   await runRenderExport(owner,command);await assert.rejects(previewPage(owner,{action:'preview',projectId:studioProject,page:0}),/PITCH_DENIED/);await assert.rejects(downloadArtifact(owner,latest),/PITCH_DENIED/);
   await assert.rejects(db.rpc(OWNER,{action:'export_status',projectId:studioProject,exportId:command.exportId}),e=>e.code==='42501');
+  const queued=(await db.setup.query(`select e.state,j.state job_state,j.error_code
+    from pitch_exports e join pitch_jobs j on j.id=e.job_id where e.id=$1`,[command.exportId])).rows[0];
+  assert.deepEqual(queued,{state:'pending',job_state:'queued',error_code:null});
   await db.setup.query('update private.pitch_grants set enabled=true where user_id=$1',[OWNER]);
   await db.setup.query("update pitch_jobs set lease_until=now()-interval '1 second' where id=$1",[command.exportId]);
   const state=await db.rpc(OWNER,{action:'export_status',projectId:studioProject,exportId:command.exportId});assert.equal(state.state,'failed');assert.equal(state.error_code,'PITCH_WORKER_TIMEOUT');
+ });
+ await check('a live export worker can persist a failure before its claim',async()=>{
+  const projectId=studioProject,exportId=randomUUID();
+  assert.equal((await prepareRenderExport(owner,{action:'export_start',projectId,exportId,audience:'internal',format:'pdf'})).state,'pending');
+  assert.deepEqual(await db.rpc(OWNER,{action:'export_fail',projectId,exportId,workerToken:randomUUID(),
+    beforeClaim:true,errorCode:'PITCH_UNAVAILABLE'}),{state:'failed'});
+  const status=await db.rpc(OWNER,{action:'export_status',projectId,exportId});
+  assert.equal(status.state,'failed');assert.equal(status.error_code,'PITCH_UNAVAILABLE');
  });
  await check('revoked team photo source prevents preview and all export formats',async()=>{
   const row=await db.rpc(OWNER,{action:'get_asset',assetId:studioParts[5].assetId}),mid=row.media[0].id;

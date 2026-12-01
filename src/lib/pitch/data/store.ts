@@ -38,9 +38,10 @@ export async function persistRenderExportFailure(ctx: PitchContext, input: {
   projectId: string; exportId: string; audience?: 'internal' | 'client';
   workerToken: string; beforeClaim: boolean; errorCode: string;
 }) {
-  // Cleanup can only fail an owned receipt and must survive the worker's abort
-  // or session expiry. The database checks the receipt and worker token.
-  await callPitchRpc({ ...ctx, signal: AbortSignal.timeout(5000) }, { ...input, action: 'export_fail' });
+  // A live identity is required to settle a queued receipt. An already
+  // committed claim can be settled using its token after identity expiry.
+  const beforeClaim = input.beforeClaim && ctx.identity.expiresAt > Date.now();
+  await callPitchRpc({ ...ctx, signal: AbortSignal.timeout(5000) }, { ...input, beforeClaim, action: 'export_fail' });
 }
 export const digest = bytesDigest;
 export function makeFile(path: string, mime: string, bytes: Uint8Array): FileReference {
