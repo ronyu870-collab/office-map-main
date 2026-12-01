@@ -82,6 +82,10 @@ try {
   await createProject(owner,input);await createProject(owner,input);
   const reopened=await db.rpc(OWNER,{action:'get_project',projectId});assert.equal(reopened.slides.length,1);
   assert.equal(reopened.slides[0].theme_version,1);assert.equal(reopened.slides[0].source_snapshot[0].kind,'synthetic');
+  const pinned=(await db.setup.query("select state,visibility from pitch_asset_versions where asset_id=$1 and version=1",[assetId])).rows[0];
+  assert.deepEqual(pinned,{state:'draft',visibility:'private'});
+  assert.match((await previewPage(owner,{action:'preview',projectId,page:0})).svg,/<svg/);
+  await assert.rejects(previewPage(ctx(OTHER),{action:'preview',projectId,page:0}),/PITCH_DENIED/);
   assert.equal((await db.rpc(OWNER,{action:'list_projects'})).length,1);
   assert.equal((await db.asUser(OTHER,'select * from pitch_projects')).rowCount,0);
   await assert.rejects(db.rpc(OTHER,{action:'get_project',projectId}),e=>e.code==='42501');
@@ -156,7 +160,13 @@ try {
   assert.equal((await db.asUser(OTHER,'select * from pitch_content_assets')).rowCount,1);
   assert.deepEqual((await db.asUser(OTHER,'select version from pitch_asset_versions')).rows.map(x=>x.version),[2]);
   const historical=await db.rpc(OWNER,{action:'get_project',projectId});assert.equal(historical.slides[0].asset_version,1);
+  assert.deepEqual(historical.slides[0].content,before.version.content);
+  assert.match((await previewPage(owner,{action:'preview',projectId,page:0})).svg,/<svg/);
+  await assert.rejects(db.rpc(OTHER,{action:'get_project',projectId}),e=>e.code==='42501');
+  assert.ok((await downloadExport(owner,artifact)).byteLength>0);
   await db.setup.query("update pitch_content_assets set state='archived' where id=$1",[assetId]);
+  await assert.rejects(db.rpc(OWNER,{action:'get_project',projectId}),e=>e.code==='42501');
+  await assert.rejects(previewPage(owner,{action:'preview',projectId,page:0}),/PITCH_DENIED/);
   await assert.rejects(downloadExport(owner,artifact),/PITCH_DENIED/);
   await db.setup.query("update pitch_content_assets set state='published' where id=$1",[assetId]);
   // Reading and internal generation never imply external-model approval.

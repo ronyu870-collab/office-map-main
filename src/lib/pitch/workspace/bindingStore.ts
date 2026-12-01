@@ -79,6 +79,19 @@ const materialReceipt = z.object({
 }));
 type MaterialReceipt = z.infer<typeof materialReceipt>;
 
+export async function readRedactedBindings(ctx: PitchContext, projectId: string) {
+  const { projectVersion, materials } = z.object({
+    projectVersion: z.number().int().positive(), materials: z.array(materialReceipt),
+  }).parse(await pitchRpc(ctx, { action: 'workspace_document_bindings_redacted', projectId }));
+  return {
+    projectVersion,
+    pages: materials.map(({ slideId, asset, documents, media, visuals }) => ({
+      id: slideId, assetId: asset.id, assetVersion: asset.version,
+      disclosure: asset.policy.disclosure, sources: [], objects: [], materials: { asset, documents, media, visuals },
+    })),
+  };
+}
+
 export async function readBindings(ctx: PitchContext, projectId: string, version: number, includeMaterialReceipts = false) {
   const result = await pitchRpc(ctx, { action: 'workspace_document_bindings', projectId, expectedVersion: version,
     includeQueryReceipts: true, ...(includeMaterialReceipts ? { includeMaterialReceipts } : {}) });

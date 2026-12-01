@@ -20,6 +20,29 @@ export function proposalGeneratedProjectId(ctx: PitchContext, input: ConfirmedPr
   return stableId(`pitch-proposal-generation/1:${ctx.identity.actorId}:${input.projectId}:${input.expectedVersion}:${input.taskId}:${input.planId}`);
 }
 
+export function runConfirmedProposalTask(ctx: PitchContext, projectId: string, taskId: string,
+  director: (ctx: PitchContext) => ProposalDirectorPorts, lease: ProposalGenerationLease,
+  model: (ctx: PitchContext, request: ProposalRequest) => Promise<ProposalModel | undefined>,
+) {
+  return lease.run(ctx, projectId, taskId, async (worker, storedConfirmation, targetId, assemble) => {
+    const parsed = confirmedProposalSchema.safeParse(storedConfirmation);
+    if (!parsed.success || parsed.data.projectId !== projectId || parsed.data.taskId !== taskId ||
+      proposalGeneratedProjectId(worker, parsed.data) !== targetId) throw new Error("PITCH_PROPOSAL_REVIEW_REQUIRED");
+    const claimed = parsed.data;
+    const reviewed = await reviewConfirmedProposal(claimed, director(worker), worker.signal,
+      () => model(worker, claimed.request), worker.identity);
+    await assemble();
+    worker.signal.throwIfAborted();
+    const generation = await lease.prepare(worker, claimed, reviewed, targetId);
+    if (generation.action !== "business_generate_commit" || generation.projectId !== targetId ||
+      generation.parentProjectId !== claimed.projectId || generation.expectedParentVersion !== claimed.expectedVersion ||
+      generation.reviewedPlanId !== claimed.planId) throw new Error("PITCH_INVALID");
+    await reviewed.verifySources?.();
+    worker.signal.throwIfAborted();
+    return generation;
+  });
+}
+
 export async function scheduleConfirmedProposal(ctx: PitchContext, input: ConfirmedProposal, director: (ctx: PitchContext) => ProposalDirectorPorts,
   lease: ProposalGenerationLease, schedule: ((worker: () => Promise<void>) => void) | undefined,
   model: (ctx: PitchContext, request: ProposalRequest) => Promise<ProposalModel | undefined>,
@@ -37,23 +60,8 @@ export async function scheduleConfirmedProposal(ctx: PitchContext, input: Confir
   }
   if (receipt.state === "completed") await lease.verifyCompletion(ctx, input.projectId, generatedId);
   if (receipt.state === "queued" && schedule) {
-    schedule(() => lease.run({ ...ctx, signal: AbortSignal.timeout(45000) }, input.projectId, input.taskId,
-      async (worker, storedConfirmation, targetId, assemble) => {
-        const claimed = confirmedProposalSchema.parse(storedConfirmation);
-        if (claimed.projectId !== input.projectId || claimed.taskId !== input.taskId ||
-          targetId !== generatedId || proposalGeneratedProjectId(worker, claimed) !== targetId) throw new Error("PITCH_INVALID");
-        const reviewed = await reviewConfirmedProposal(claimed, director(worker), worker.signal,
-          () => model(worker, claimed.request), worker.identity);
-        await assemble();
-        worker.signal.throwIfAborted();
-        const generation = await lease.prepare(worker, claimed, reviewed, targetId);
-        if (generation.action !== "business_generate_commit" || generation.projectId !== targetId ||
-          generation.parentProjectId !== claimed.projectId || generation.expectedParentVersion !== claimed.expectedVersion ||
-          generation.reviewedPlanId !== claimed.planId) throw new Error("PITCH_INVALID");
-        await reviewed.verifySources?.();
-        worker.signal.throwIfAborted();
-        return generation;
-      }));
+    schedule(() => runConfirmedProposalTask({ ...ctx, signal: AbortSignal.timeout(45000) }, input.projectId,
+      input.taskId, director, lease, model));
   }
   ctx.signal.throwIfAborted();
   return receipt;

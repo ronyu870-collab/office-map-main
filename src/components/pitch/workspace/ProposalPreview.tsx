@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import { z } from "zod";
 import { proposalInterpretationReceiptSchema } from "@/src/lib/pitch/ai/proposal-brief";
 import { outlineQuarter } from "@/src/lib/pitch/workspace/protocol";
+import { proposalAttemptLimit, proposalRequiresReview, proposalReviewMessage } from "@/src/lib/pitch/workspace/proposal-retry";
 import { Button } from "@/src/components/ui";
 import type { Call } from "./client";
 import { WorkspaceError } from "./client";
@@ -83,7 +84,8 @@ type Request = {
 };
 const receiptSchema = z.discriminatedUnion("state", [
   z.object({ taskId: z.uuid(), state: z.literal("completed"), projectId: z.uuid() }),
-  z.object({ taskId: z.uuid(), state: z.enum(["queued", "running", "failed", "cancelled"]), projectId: z.uuid().optional(), errorCode: z.string().optional() }),
+  z.object({ taskId: z.uuid(), state: z.enum(["queued", "running", "failed", "cancelled"]), projectId: z.uuid().optional(),
+    errorCode: z.string().optional(), attempts: z.number().int().nonnegative().optional() }),
 ]);
 type Project = { id: string; version: number };
 export type ProposalProjectInput = {
@@ -124,7 +126,7 @@ function PlannedPhotos({ slides, initiallyOpen, onStale }: {
   </details>;
 }
 
-export function ProposalPreview({ call, projectId, city, question, language, period, buildingIds, initialQuestion, disabled, projectVersion, createProject, onGenerated, onGenerating, reviewed, buildingScenario, onBuildingPeriodChange }: Destination & {
+export function ProposalPreview({ call, projectId, city, question, language, period, buildingIds, initialQuestion, disabled, projectVersion, createProject, onGenerated, onGenerating, reviewed, buildingScenario, onBuildingPeriodChange, onPlanClient }: Destination & {
   call: Call;
   city?: string;
   question: string;
@@ -137,6 +139,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   onBuildingPeriodChange?: (period: string) => void;
   onGenerated: (projectId: string) => Promise<void>;
   onGenerating?: (generating: boolean) => void;
+  onPlanClient?: (question: string) => void;
   reviewed?: { data: z.infer<typeof reviewedProposalSchema>; input: Request };
 }) {
   const inputKey = JSON.stringify([projectId, projectVersion, city, question, language, period, buildingIds, buildingScenario]);
@@ -147,6 +150,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   const [working, setWorking] = useState<"plan" | "generate">();
   const [recovery, setRecovery] = useState(false);
   const [taskProgress, setTaskProgress] = useState<{ key: string; state: "queued" | "running" }>();
+  const [retryKey, setRetryKey] = useState<string>();
   const [editedPeriod, setEditedPeriod] = useState(period);
   const submission = useRef<{ key: string; taskId: string; sourceId: string; source?: Project; completedProject?: string }>(null);
   const request = useRef<AbortController | null>(null);
@@ -154,6 +158,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
   const currentInput = useRef(inputKey);
   const visible = result?.key === inputKey ? result.data : undefined;
   const taskState = taskProgress?.key === inputKey ? taskProgress.state : undefined;
+  const canRetry = retryKey === inputKey;
   const validPeriod = !period || outlineQuarter.safeParse(period).success;
 
   useLayoutEffect(() => { currentInput.current = inputKey; }, [inputKey]);
@@ -177,6 +182,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     setError("");
     setWorking("plan");
     setRecovery(false);
+    setRetryKey(undefined);
     try {
       const input: Request = {
         question: question.trim(), ...(projectId ? { projectId } : {}), language,
@@ -237,6 +243,11 @@ export function ProposalPreview({ call, projectId, city, question, language, per
           });
         if (current.signal.aborted) return;
         const source = entry.source;
+        if (canRetry) {
+          await call({ action: "retry", taskId: entry.taskId, projectId: source.id }, true, "workspace", current.signal);
+          if (current.signal.aborted) return;
+          setRetryKey(undefined);
+        }
         const receipt = receiptSchema.parse(await call({
           action: "proposal_generate",
           confirmation: { taskId: entry.taskId, projectId: source.id, expectedVersion: source.version,
@@ -252,10 +263,18 @@ export function ProposalPreview({ call, projectId, city, question, language, per
         }
         setTaskProgress(undefined);
         if (receipt.state !== "completed") {
-          submission.current = { ...entry, taskId: crypto.randomUUID() };
-          setError(receipt.errorCode === "PITCH_EDITION_LAYOUT" ? "新季度内容无法与部分已编辑页面对应。请核对原稿布局和文字后再预览。"
-            : receipt.state === "cancelled" ? "生成已取消。可以重新生成。" : "生成失败。可以重新生成。");
-          if (receipt.errorCode === "PITCH_EDITION_LAYOUT") setResult(undefined);
+          if (receipt.state === "cancelled") {
+            submission.current = { ...entry, taskId: crypto.randomUUID() };
+            setError("生成已取消。可以重新生成。");
+          } else if (proposalRequiresReview(receipt.errorCode) || (receipt.attempts ?? 0) >= proposalAttemptLimit) {
+            submission.current = null;
+            setResult(undefined);
+            setError(receipt.errorCode === "PITCH_EDITION_LAYOUT" ? "新季度内容无法与部分已编辑页面对应。请核对原稿布局和文字后再预览。"
+              : (receipt.attempts ?? 0) >= proposalAttemptLimit ? "已达到生成尝试上限，请重新预览并确认方案。" : proposalReviewMessage);
+          } else {
+            setRetryKey(inputKey);
+            setError("提案生成失败，可以重试本次任务。");
+          }
           return;
         }
         entry.completedProject = receipt.projectId;
@@ -264,10 +283,13 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     } catch (cause) {
       if (current.signal.aborted || currentInput.current !== inputKey) return;
       if (cause instanceof WorkspaceError && cause.status === 409) {
-        if (!projectId) entry.source = undefined;
+        if (canRetry) submission.current = null;
+        else if (!projectId) entry.source = undefined;
+        setRetryKey(undefined);
         setTaskProgress(undefined);
         setResult(undefined);
-        setError(reviewed ? "项目或资料已更新，请关闭核对窗口后重新预览修改。" : "项目或资料已更新，请重新规划正式提案。");
+        setError(canRetry ? cause.message
+          : reviewed ? "项目或资料已更新，请关闭核对窗口后重新预览修改。" : "项目或资料已更新，请重新规划正式提案。");
       } else {
         setRecovery(true);
         setError(cause instanceof Error && !(cause instanceof z.ZodError) ? cause.message : "生成结果暂时无法读取。");
@@ -292,6 +314,10 @@ export function ProposalPreview({ call, projectId, city, question, language, per
       loading={working === "plan"} loadingLabel="正在核对范围与正式资料…" onClick={() => void preview()}>
       规划正式提案
     </Button>}
+    {!reviewed && language === "zh" && onPlanClient && <Button variant="secondary"
+      disabled={disabled || !!working || !!taskState} onClick={() => onPlanClient(question.trim())}>
+      规划对客提案
+    </Button>}
     {error && <p role="alert">{error}</p>}
     {visible?.status === "ready" && <>
       <h3>{visible.plan.title}</h3>
@@ -315,7 +341,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
       <Button disabled={disabled || working === "plan"} loading={working === "generate"}
         loadingLabel={taskState ? "正在查询生成进度…" : "正在按已核对的方案生成…"} onClick={() => void generate()}>
         {taskState ? recovery ? "重新查询生成进度" : "查询生成进度"
-          : recovery ? "重新查询或继续生成" : reviewed ? "确认并生成新版 Pitch" : "确认并生成 Pitch"}
+          : canRetry ? "重试生成" : recovery ? "重新查询或继续生成" : reviewed ? "确认并生成新版 Pitch" : "确认并生成 Pitch"}
       </Button>
     </>}
     {visible && visible.status !== "ready" && <>

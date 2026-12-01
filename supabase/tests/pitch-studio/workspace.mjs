@@ -49,7 +49,7 @@ const rpcOrder = {
     "p_building_ids",
   ],
 };
-function ctx(uid) {
+function ctx(uid, connection = db.setup) {
   return {
     identity: {
       actorId: uid,
@@ -64,11 +64,11 @@ function ctx(uid) {
           async abortSignal() {
             try {
               if (name === "pitch_studio_access")
-                return { data: await db.rpc(uid, args.p_input), error: null };
+                return { data: await db.rpc(uid, args.p_input, connection), error: null };
               const keys = rpcOrder[name];
               assert.ok(keys);
               const query = `select public.${name}(${keys.map((_, i) => "$" + (i + 1)).join(",")}) result`;
-              const result = await db.setup.query(
+              const result = await connection.query(
                 query,
                 keys.map((k) =>
                   k === "p_periods" ? JSON.stringify(args[k]) : args[k],
@@ -641,7 +641,13 @@ try {
         [media.id],
       );
       const revokedBindings = (await readDocumentBindings(bindingReader, own.project.id)).pages;
-      assert.ok(revokedBindings.every(bound => bound.materials.media.length === 0));
+      assert.equal(revokedBindings.length, own.slides.length);
+      assert.ok(revokedBindings.every(bound => bound.materials.media.length === 0 &&
+        bound.sources.length === 0 && bound.objects.length === 0));
+      await assert.rejects(readDocumentBindings(ctx(VIEWER), own.project.id), /PITCH_DENIED/);
+      await assert.rejects(workspace.getWorkspace(owner, own.project.id), /PITCH_DENIED/);
+      assert.equal((await db.asUser(OWNER, "select id from pitch_project_slides where project_id=$1", [own.project.id])).rowCount, 0);
+      await assert.rejects(db.rpc(OWNER, { action: "get_project", projectId: own.project.id }), error => error.code === "42501");
       await assert.rejects(renderSharedSlide(ctx(VIEWER), presentation), /PITCH_DENIED/);
       await assert.rejects(render.downloadArtifact(owner, selection), /PITCH_DENIED/);
       await assert.rejects(
@@ -1256,11 +1262,29 @@ try {
       } finally {
         await db.setup.query("drop trigger reject_test_proposal_audit on private.pitch_events");
       }
-      await db.rpc(OTHER, { action: "workspace_task_retry", projectId, taskId: retry.taskId });
-      await runProposalTask(ordinary, projectId, retry.taskId, prepare);
+      const peer = new pg.Client({ ...db.config, database: db.database, statement_timeout: 5000 });
+      await peer.connect();
+      try {
+        const retryCommand = { action: "workspace_task_retry", projectId, taskId: retry.taskId };
+        const receipts = await Promise.all([db.rpc(OTHER, retryCommand), db.rpc(OTHER, retryCommand, peer)]);
+        assert.ok(receipts.every(receipt => receipt.id === retry.taskId && receipt.state === "queued"));
+        let preparations = 0;
+        const onClaim = async (...args) => {
+          assert.deepEqual(args[1], retry);
+          preparations++;
+          return prepare(...args);
+        };
+        await Promise.all([runProposalTask(ordinary, projectId, retry.taskId, onClaim),
+          runProposalTask(ctx(OTHER, peer), projectId, retry.taskId, onClaim)]);
+        assert.equal(preparations, 1);
+      } finally {
+        await peer.end();
+      }
       assert.equal((await status(retry.taskId)).attempts, 2);
       assert.equal((await status(retry.taskId)).source_project_id, retryId);
       assert.equal(await exists(retryId), true);
+      const children = await db.setup.query("select id from pitch_projects where parent_project_id=$1 order by id", [projectId]);
+      assert.deepEqual(new Set(children.rows.map(row => row.id)), new Set([sourceId, retryId]));
 
       const interrupted = { ...confirmation, taskId: randomUUID() }, interruptedId = randomUUID();
       const interrupt = new AbortController();
@@ -1633,6 +1657,170 @@ try {
         }),
         /PITCH_DENIED/,
       );
+    },
+  );
+  await check(
+    "authors recover a completed proposal with a withdrawn pin without exposing the page or stale export",
+    async () => {
+      const { handleRecoveryCommand } = require("../../../src/lib/pitch/workspace/recovery.ts");
+      async function approvedMaterial(title) {
+        const id = randomUUID(), sourceId = randomUUID();
+        const content = {
+          protocol: "colliers-pitch/1", locale: "zh", title,
+          dataAsOf: "2026-09-30", disclosure: "client_approved", isTestData: false,
+          sources: [{ id: sourceId, kind: "record", label: title, locator: "隔离合成测试",
+            version: "test-1", dataAsOf: "2026-09-30" }],
+          blocks: [{ kind: "paragraph", text: title + "正文。", sourceIds: [sourceId] }],
+        };
+        await db.rpc(OWNER, { action: "asset_save", assetId: id, expectedVersion: 0,
+          sha256: digest(new TextEncoder().encode(JSON.stringify(content))), asset: {
+            scope, categoryId: category, tags: [], names: { zh: title }, content,
+            state: "published", visibility: "organization", allowInternalGeneration: true,
+            allowClientExport: true, allowExternalAi: false, validFrom: null, validUntil: null,
+          } });
+        return id;
+      }
+      const withdrawn = await approvedMaterial("撤回材料不得返回"), approved = await approvedMaterial("保留的批准素材");
+      const makeDraft = async () => {
+        const projectId = randomUUID();
+        await render.composeProject(ordinary, { action: "project_compose", projectId, title: "恢复交付的隔离提案",
+          themeId: "colliers-default-v1", themeVersion: 2,
+          parts: [withdrawn, approved].map(assetId => ({ assetId, layoutId: "two-columns", variant: "standard" })) });
+        return workspace.getWorkspace(ordinary, projectId);
+      };
+      const [removeDraft, replaceDraft, blockedDraft] = [await makeDraft(), await makeDraft(), await makeDraft()];
+      const projectId = removeDraft.project.id, [lost, retained] = removeDraft.slides;
+      // Legacy composed drafts created their editor state only when first opened.
+      await db.setup.query("delete from public.pitch_workspace_states where project_id=$1", [replaceDraft.project.id]);
+      const parent = await create();
+      await db.setup.query(`
+        insert into private.pitch_workspace_tasks (id,project_id,actor_id,source_project_id,command,expected_version,workflow,state)
+        values ($1,$2,$3,$4,'{}',1,'proposal','completed')
+      `, [randomUUID(), parent.project.id, OTHER, projectId]);
+      const prior = { action: "export_start", projectId, exportId: randomUUID(), audience: "client", format: "pptx" };
+      await render.prepareRenderExport(ordinary, prior);
+      await render.runRenderExport(ordinary, prior);
+      assert.ok((await render.downloadArtifact(ordinary, prior)).bytes.length > 0);
+      const independent = { ...prior, projectId: blockedDraft.project.id, exportId: randomUUID(), page: 1 };
+      await render.prepareRenderExport(ordinary, independent);
+      await render.runRenderExport(ordinary, independent);
+      const independentBytes = (await render.downloadArtifact(ordinary, independent)).bytes;
+      await db.setup.query("update pitch_asset_versions set state='draft' where asset_id=$1", [withdrawn]);
+
+      const list = { action: "workspace_list", filter: "active", q: removeDraft.project.title };
+      const oldList = (await db.setup.query("select private.pitch_studio_access_before_page_recovery($1,$2,$3) result",
+        [OTHER, sessionFor(OTHER), list])).rows[0].result;
+      assert.ok(!oldList.some(entry => entry.id === projectId));
+      assert.equal((await db.rpc(OTHER, list)).find(entry => entry.id === projectId)?.recovery_required, true);
+      await assert.rejects(workspace.getWorkspace(ordinary, projectId), /PITCH_DENIED/);
+      assert.equal((await db.asUser(OTHER, "select id from pitch_project_slides where project_id=$1", [projectId])).rowCount, 0);
+      assert.equal((await db.asUser(OTHER, "select id from pitch_project_slides where project_id=$1", [replaceDraft.project.id])).rowCount, 0);
+      await assert.rejects(render.downloadArtifact(ordinary, prior), /PITCH_DENIED/);
+      const direct = await db.rpc(OTHER, { action: "export_prepare", pipeline: "delivery/1", projectId, exportId: randomUUID(),
+        audience: "internal", format: "pdf", page: 0 });
+      assert.ok(direct.blocked.pages[0].reasons.includes("source_permission"));
+
+      const open = { action: "recovery", projectId };
+      const recovery = await handleRecoveryCommand(ordinary, open);
+      assert.equal(recovery.status, "repair");
+      assert.deepEqual(recovery.pages, [{ id: lost.id, position: 1, available: false }, { id: retained.id, position: 2, available: true }]);
+      assert.ok(!JSON.stringify(recovery).includes("撤回材料不得返回"));
+      await assert.rejects(handleRecoveryCommand(owner, open), /PITCH_DENIED/);
+      const preview = { action: "recovery_preview", projectId, expectedVersion: recovery.version, slideId: lost.id };
+      await assert.rejects(handleRecoveryCommand(ordinary, preview), /PITCH_DENIED/);
+      assert.match((await handleRecoveryCommand(ordinary, { ...preview, slideId: retained.id })).svg, /<svg\b/);
+      const options = await handleRecoveryCommand(ordinary, { ...preview, action: "recovery_assets", q: "批准素材" });
+      assert.deepEqual(options.filter(item => item.id === approved), [{ id: approved, version: 1, name: "保留的批准素材" }]);
+      assert.ok(!options.some(item => item.id === withdrawn));
+
+      const remove = { ...preview, action: "recovery_repair", mode: "remove" };
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...remove, slideId: retained.id }), /PITCH_CONFLICT/);
+      assert.equal((await handleRecoveryCommand(ordinary, remove)).status, "resolved");
+      await assert.rejects(handleRecoveryCommand(ordinary, remove), /PITCH_CONFLICT/);
+      const fixed = await workspace.getWorkspace(ordinary, projectId);
+      assert.equal(fixed.project.version, recovery.version + 1);
+      assert.deepEqual(fixed.slides.map(page => page.id), [retained.id]);
+      assert.equal((await db.setup.query("select position from pitch_project_slides where id=$1", [retained.id])).rows[0].position, 1);
+      assert.match(fixed.slides[0].scene.elements.find(element => element.purpose === "footer").text, /1$/);
+      const restored = { ...prior, exportId: randomUUID(), format: "pdf", expectedVersion: fixed.project.version };
+      await render.prepareRenderExport(ordinary, restored);
+      await render.runRenderExport(ordinary, restored);
+      assert.equal((await PDFDocument.load((await render.downloadArtifact(ordinary, restored)).bytes)).getPageCount(), 1);
+      await assert.rejects(render.downloadArtifact(ordinary, prior), /PITCH_DENIED/);
+
+      const replace = { action: "recovery_repair", mode: "replace", projectId: replaceDraft.project.id,
+        expectedVersion: replaceDraft.project.version, slideId: replaceDraft.slides[0].id, assetId: approved, assetVersion: 1 };
+      const privateDraft = await foundation.createSample(ordinary, randomUUID(), scope, "two-columns");
+      const draftPin = { ...replace, assetId: privateDraft.assetId };
+      await assert.rejects(db.rpc(OTHER, { ...draftPin, action: "workspace_recovery_asset" }), error => error.code === "42501");
+      await assert.rejects(db.rpc(OTHER, { ...draftPin, action: "workspace_recovery_repair", scene: retained.scene }),
+        error => error.code === "42501");
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...replace, assetId: withdrawn }), /PITCH_DENIED/);
+      assert.equal((await handleRecoveryCommand(ordinary, replace)).status, "resolved");
+      const afterReplace = await workspace.getWorkspace(ordinary, replace.projectId);
+      assert.deepEqual(afterReplace.slides.map(page => page.asset_id), [approved, approved]);
+      assert.equal(afterReplace.slides[0].id, replace.slideId);
+      const report = await db.rpc(OTHER, { action: "export_eligibility", projectId: replace.projectId, audience: "client" });
+      assert.ok(report.pages.every(page => page.reasons.length === 0));
+      assert.deepEqual((await db.setup.query(`
+        select action from private.pitch_events where target_id=any($1) and action like 'workspace_recovery_%' order by action
+      `, [[projectId, replace.projectId]])).rows.map(event => event.action), ["workspace_recovery_remove", "workspace_recovery_replace"]);
+
+      await db.setup.query(`
+        insert into public.pitch_business_generations(project_id,request_key,parameters,bindings,snapshots,recipes,changes,created_by)
+        values($1,repeat('a',64),'{"clientProposal":"client-proposal/1"}','[]','[]','[]','[]',$2)
+      `, [blockedDraft.project.id, OTHER]);
+      const tagGuard = await handleRecoveryCommand(ordinary, { ...open, projectId: blockedDraft.project.id });
+      assert.equal(tagGuard.status, "repair");
+      assert.equal(tagGuard.replacementAllowed, false);
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...replace, projectId: blockedDraft.project.id,
+        slideId: blockedDraft.slides[0].id, expectedVersion: tagGuard.version }), /PITCH_DENIED/);
+      await db.setup.query("update public.pitch_business_generations set bindings=$2 where project_id=$1",
+        [blockedDraft.project.id, JSON.stringify([{ id: withdrawn, version: 1 }])]);
+      const blocked = await handleRecoveryCommand(ordinary, { ...open, projectId: blockedDraft.project.id });
+      assert.equal(blocked.status, "blocked");
+      assert.deepEqual(blocked.pages, []);
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...preview, projectId: blocked.projectId,
+        slideId: blockedDraft.slides[1].id, expectedVersion: blocked.version }), /PITCH_DENIED/);
+      await assert.rejects(db.rpc(OTHER, { action: "export_prepare", pipeline: "delivery/1", projectId: blocked.projectId,
+        exportId: randomUUID(), audience: "internal", format: "pdf", page: 1 }), error => error.code === "42501");
+      assert.deepEqual((await render.downloadArtifact(ordinary, independent)).bytes, independentBytes);
+      await db.setup.query("update pitch_content_assets set state='archived' where id=$1", [approved]);
+      await assert.rejects(render.downloadArtifact(ordinary, independent), /PITCH_DENIED/);
+    },
+  );
+  await check(
+    "a hidden primary source page without images also triggers masked recovery and denies raw delivery",
+    async () => {
+      const sample = await foundation.createSample(owner, randomUUID(), scope, "two-columns");
+      const { rows: [source] } = await db.setup.query(`
+        select document_id,page_id from pitch_source_references where asset_id=$1
+      `, [sample.assetId]);
+      await db.setup.query("update pitch_content_assets set state='published' where id=$1", [sample.assetId]);
+      await db.setup.query("update pitch_asset_versions set state='published' where asset_id=$1", [sample.assetId]);
+      await db.setup.query("update pitch_source_documents set state='published' where id=$1", [source.document_id]);
+      const projectId = randomUUID();
+      await render.composeProject(owner, { action: "project_compose", projectId, title: "仅文本来源权限",
+        themeId: "colliers-default-v1", themeVersion: 2,
+        parts: [{ assetId: sample.assetId, layoutId: "two-columns", variant: "standard" }] });
+      const draft = await workspace.getWorkspace(owner, projectId);
+      assert.ok(draft.slides.every(slide => slide.content.blocks.every(block => block.kind !== "image")));
+      await db.setup.query("update pitch_source_pages set hidden=true where id=$1", [source.page_id]);
+      const masked = await db.rpc(OWNER, { action: "workspace_recovery", projectId });
+      assert.deepEqual(masked.pages, [{ id: draft.slides[0].id, position: 1, available: false }]);
+      assert.equal((await db.asUser(OWNER, "select id from pitch_project_slides where project_id=$1", [projectId])).rowCount, 0);
+      await assert.rejects(workspace.getWorkspace(owner, projectId), /PITCH_DENIED/);
+      const report = await db.rpc(OWNER, { action: "export_eligibility", projectId, audience: "internal" });
+      assert.ok(report.pages[0].reasons.includes("source_permission"));
+      const { handleRecoveryCommand } = require("../../../src/lib/pitch/workspace/recovery.ts");
+      const removed = await handleRecoveryCommand(owner, { action: "recovery_repair", mode: "remove", projectId,
+        expectedVersion: draft.project.version, slideId: draft.slides[0].id });
+      assert.equal(removed.status, "resolved");
+      await assert.rejects(workspace.restoreWorkspace(owner, { action: "restore", projectId,
+        expectedVersion: removed.version, revision: draft.project.version }), /PITCH_DENIED/);
+      const unchanged = await workspace.getWorkspace(owner, projectId);
+      assert.equal(unchanged.project.version, removed.version);
+      assert.deepEqual(unchanged.slides, []);
     },
   );
   console.log(`Pitch workspace integration: ${count} groups passed`);

@@ -42,6 +42,147 @@ try {
    const result=await workflow.generateBusinessProject(ordinary,mixed);assert.ok(result.pages>=8);const project=await db.rpc(OTHER,{action:'get_project',projectId:mixed.projectId});assert.ok(project.slides.some(s=>s.scene.elements.some(e=>e.kind==='chart')));assert.doesNotMatch(JSON.stringify(project),new RegExp(PRIVATE_CLIENT));
    exported={action:'export_start',projectId:mixed.projectId,exportId:randomUUID(),audience:'internal',format:'pptx'};await render.prepareRenderExport(ordinary,exported);await render.runRenderExport(ordinary,exported);const file=await render.downloadArtifact(ordinary,exported);const zip=await JSZip.loadAsync(file.bytes);assert.ok(zip.file('ppt/charts/chart1.xml'));const all=await Promise.all(Object.values(zip.files).filter(f=>!f.dir&&f.name.endsWith('.xml')).map(f=>f.async('string')));assert.doesNotMatch(all.join('\n'),new RegExp(PRIVATE_CLIENT));for(const embedded of Object.values(zip.files).filter(f=>f.name.endsWith('.xlsx'))){const workbook=await JSZip.loadAsync(await embedded.async('uint8array'));for(const xml of Object.values(workbook.files).filter(f=>!f.dir&&f.name.endsWith('.xml')))assert.doesNotMatch(await xml.async('string'),new RegExp(PRIVATE_CLIENT));}assert.match(all.join('\n'),/测试成员/);assert.ok(zip.file('ppt/slides/slide1.xml'));await mkdir('tmp/pitch-business-fixtures',{recursive:true});await writeFile('tmp/pitch-business-fixtures/隔离企业资产_混合提案.pptx',file.bytes);
  });
+ await check('Chinese client copy delivers approved PPTX and PDF while refusing internal, unverified and revoked inputs', async () => {
+   const { generateClientProposal, readClientProposalPlan } = require('../../../src/lib/pitch/business/client-proposal.ts');
+   const { getWorkspace, saveWorkspace } = require('../../../src/lib/pitch/workspace/workflow.ts');
+   const parentId = mixed.projectId;
+   await assert.rejects(readClientProposalPlan(ordinary, { projectId: parentId }), /PITCH_DENIED/);
+   await db.setup.query('update private.pitch_grants set can_client_export=true where user_id=$1',[OTHER]);
+   try {
+     const sourceId = randomUUID();
+     const content = {
+       protocol: 'colliers-pitch/1', locale: 'zh', title: '经核验的对客服务范围',
+       dataAsOf: '2026-09-30', disclosure: 'client_approved', isTestData: false,
+       sources: [{ id: sourceId, kind: 'record', label: '隔离的审批夹具', locator: '审查记录',
+         version: 'approval-1', dataAsOf: '2026-09-30' }],
+       blocks: [{ kind: 'paragraph', text: '包含已确认的顾问服务。', sourceIds: [sourceId] }],
+     };
+     const createAsset = async value => {
+       const id = randomUUID(), sha256 = digest(Buffer.from(JSON.stringify(value)));
+       await db.rpc(OWNER, { action: 'asset_save', assetId: id, expectedVersion: 0, sha256, asset: {
+         scope, categoryId: category, tags: [], names: { zh: value.title }, content: value,
+         state: 'published', visibility: 'organization', allowInternalGeneration: true, allowClientExport: true,
+         allowExternalAi: false, validFrom: null, validUntil: null,
+       } });
+       return { id, version: 1, sha256 };
+     };
+     const approved = await createAsset(content);
+     const documentId = randomUUID(), pageId = randomUUID(), documentHash = 'c'.repeat(64);
+     await db.setup.query(`insert into pitch_source_documents(id,filename,mime,storage_path,sha256,size_bytes,language,visibility,
+       created_by,updated_by,organization_id,region,city,business_line,state,data_as_of,allow_client_export,library_managed)
+       values($1,'隔离已审阅原件.txt','text/plain',$1::uuid::text,$2,1,'zh','organization',$3,$3,$4,$5,$6,$7,'published','2026-09-30',true,true)`,
+       [documentId,documentHash,OWNER,scope.organizationId,scope.region,scope.city,scope.businessLine]);
+     await db.setup.query(`insert into pitch_source_pages(id,document_id,ordinal,locator,extracted_text,parser_version)
+       values($1,$2,1,'1','仅文本已审阅资料','fixture')`, [pageId,documentId]);
+     const textReference = { ...content.sources[0], id: randomUUID(), kind: 'document', documentId, pageId, version: '1', sha256: documentHash };
+     const textSource = await createAsset({ ...content, title: '只在来源页获权时可选的文本',
+       sources: [textReference], blocks: [{ ...content.blocks[0], sourceIds: [textReference.id] }] });
+     const wrongReceipts = [];
+     for (const mismatch of [{ version: '2' }, { sha256: 'd'.repeat(64) }]) {
+       const reference = { ...textReference, id: randomUUID(), ...mismatch };
+       wrongReceipts.push(await createAsset({ ...content, title: '原件凭据不一致',
+         sources: [reference], blocks: [{ ...content.blocks[0], sourceIds: [reference.id] }] }));
+     }
+     const originPage = randomUUID(), mediaId = randomUUID();
+     await db.setup.query(`insert into pitch_source_pages(id,document_id,ordinal,locator,extracted_text,parser_version,hidden)
+       values($1,$2,2,'2','同一图片的隐藏原始页','fixture',true)`, [originPage,documentId]);
+     await db.setup.query(`insert into pitch_media_assets(id,version,source_page_id,storage_path,mime,sha256,
+       size_bytes,alt,created_by,updated_by,organization_id,region,city,business_line,state,data_as_of)
+       values($1,1,$2,$1::uuid::text,'image/png',repeat('b',64),1,'可见页复用的图片',$3,$3,$4,$5,$6,$7,'published','2026-09-30')`,
+       [mediaId,originPage,OWNER,scope.organizationId,scope.region,scope.city,scope.businessLine]);
+     const withImage = await createAsset({ ...content, title: '可见页复用去重图片',
+       sources: [textReference], blocks: [{ kind: 'image', mediaAssetId: mediaId, mediaVersion: 1, alt: '可见页复用的图片',
+         sourceIds: [textReference.id] }] });
+     await db.setup.query('update pitch_source_pages set asset_id=$2 where id=$1', [pageId,withImage.id]);
+     await db.setup.query(`insert into pitch_media_occurrences(page_id,media_id,media_version,position,placement)
+       values($1,$3,1,0,'{}'),($2,$3,1,0,'{}')`, [originPage,pageId,mediaId]);
+     const visiblePlan = await readClientProposalPlan(ordinary, { projectId: parentId });
+     assert.ok(visiblePlan.materials.some(item => item.id === textSource.id));
+     assert.ok(visiblePlan.materials.some(item => item.id === withImage.id));
+     assert.ok(wrongReceipts.every(pin => !visiblePlan.materials.some(item => item.id === pin.id)));
+     const readFixed = ({ id, version, sha256 }) => db.rpc(OTHER, {
+       action: 'client_proposal_asset', projectId: parentId, assetId: id, version, sha256,
+     });
+     assert.equal((await readFixed(textSource)).content.sources[0].sha256, documentHash);
+     assert.equal((await readFixed(withImage)).media[0].id, mediaId);
+     const recoveryMediaVisible = async actor => (await db.setup.query(
+       'select private.pitch_recovery_media_visible($1,$2,$3,1) allowed', [actor,sessionFor(actor),mediaId])).rows[0].allowed;
+     assert.equal(await recoveryMediaVisible(OTHER), true);
+     await db.setup.query('delete from pitch_media_occurrences where page_id=$1 and media_id=$2',[pageId,mediaId]);
+     assert.equal(await recoveryMediaVisible(OWNER), false);
+     assert.ok(!(await readClientProposalPlan(ordinary, { projectId: parentId })).materials.some(item => item.id === withImage.id));
+     await assert.rejects(readFixed(withImage), error => error.code === '42501');
+     for (const pin of wrongReceipts) {
+       await assert.rejects(readFixed(pin), error => error.code === '42501');
+       await assert.rejects(db.rpc(OTHER, { action: 'business_generate_commit', clientProposal: 'client-proposal/1',
+         projectId: randomUUID(), parentProjectId: parentId, expectedParentVersion: visiblePlan.projectVersion,
+         scope, language: 'zh', bindings: [pin], snapshots: [], recipes: [], requestKey: 'e'.repeat(64) }),
+       error => error.code === '42501');
+     }
+     await db.setup.query('update pitch_source_pages set hidden=true where id=$1',[pageId]);
+     const map = await createAsset({ ...content, title: '不得进入副本的未核验图件',
+       blocks: [{ kind: 'map', mapId: 'internal-map', snapshotVersion: 'internal', buildingIds: [], sourceIds: [sourceId] }] });
+     const legacy = { projectId: parentId, exportId: randomUUID(), audience: 'client', format: 'pptx' };
+     await assert.rejects(render.prepareRenderExport(ordinary, legacy), /PITCH_DENIED/);
+     await assert.rejects(readClientProposalPlan(owner, { projectId: parentId }), /PITCH_DENIED/);
+     const plan = await readClientProposalPlan(ordinary, { projectId: parentId });
+     assert.ok(plan.materials.some(item => item.id === approved.id && item.version === approved.version));
+     assert.ok(!plan.materials.some(item => [map.id,ids.corporate].includes(item.id)));
+     assert.ok(!plan.materials.some(item => item.id === textSource.id));
+     assert.ok(plan.excluded.not_approved > 0 && plan.excluded.unverified > 0);
+     assert.doesNotMatch(JSON.stringify(plan), /不得进入副本/);
+     const command = { action: 'client_generate', projectId: parentId, childId: randomUUID(),
+       expectedVersion: plan.projectVersion, materials: [approved] };
+     await assert.rejects(generateClientProposal(ordinary, { ...command, materials: [map] }), /PITCH_DENIED/);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, materials: [textSource] }), /PITCH_DENIED/);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, materials: [{ ...approved, sha256: 'e'.repeat(64) }] }), /PITCH_CONFLICT/);
+     const child = await generateClientProposal(ordinary, command);
+     assert.equal(child.projectId, command.childId);
+     await db.setup.query('update pitch_projects set version=version+1 where id=$1',[parentId]);
+     assert.deepEqual(await generateClientProposal(ordinary, command), child);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, childId: randomUUID() }), /PITCH_CONFLICT/);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, expectedVersion: command.expectedVersion + 1 }), /PITCH_CONFLICT/);
+     await assert.rejects(generateClientProposal(owner, command), /PITCH_DENIED/);
+     const parentage = (await db.setup.query('select parent_project_id from pitch_projects where id=$1',[child.projectId])).rows[0];
+     assert.equal(parentage.parent_project_id, parentId);
+     const saved = await db.rpc(OTHER, { action: 'business_generation', projectId: child.projectId });
+     assert.deepEqual(saved.snapshots, []);
+     assert.deepEqual(saved.bindings, [approved]);
+
+     const exported = [];
+     for (const format of ['pptx','pdf']) {
+       const request = { projectId: child.projectId, exportId: randomUUID(), audience: 'client', format };
+       await render.prepareRenderExport(ordinary, request);
+       await render.runRenderExport(ordinary, request);
+       const file = await render.downloadArtifact(ordinary, request);
+       if (format === 'pptx') {
+         const zip = await JSZip.loadAsync(file.bytes);
+         const slide = await zip.file('ppt/slides/slide1.xml').async('string');
+         assert.match(slide, /经核验的对客服务范围/);
+         assert.doesNotMatch(slide, /仅内部|不得进入副本/);
+       } else {
+         assert.equal(file.mime, 'application/pdf');
+         const { PDFDocument } = require('pdf-lib');
+         assert.equal((await PDFDocument.load(file.bytes)).getPageCount(), 1);
+       }
+       exported.push(request);
+     }
+     await db.setup.query('update pitch_content_assets set allow_client_export=false where id=$1',[approved.id]);
+     await assert.rejects(generateClientProposal(ordinary, command), /PITCH_DENIED/);
+     for (const request of exported) await assert.rejects(render.downloadArtifact(ordinary, request), /PITCH_DENIED/);
+     await db.setup.query('update pitch_content_assets set allow_client_export=true where id=$1',[approved.id]);
+
+     const workspace = await getWorkspace(ordinary, child.projectId);
+     await saveWorkspace(ordinary, { action: 'save', projectId: child.projectId, expectedVersion: workspace.project.version,
+       themeId: workspace.project.theme_id, themeVersion: workspace.project.theme_version, title: workspace.project.title,
+       pages: [{ id: workspace.slides[0].id, manualNote: '改写未经披露审核' }] });
+     const report = await db.rpc(OTHER, { action: 'export_eligibility', projectId: child.projectId, audience: 'client' });
+     assert.ok(report.pages[0].reasons.includes('manual_review_required'));
+     await assert.rejects(render.prepareRenderExport(ordinary, { ...exported[0], exportId: randomUUID() }), /PITCH_DENIED/);
+   } finally {
+     await db.setup.query('update private.pitch_grants set can_client_export=false where user_id=$1',[OTHER]);
+   }
+ });
  await check('confirmed proposals reject parent changes at commit and replay an already saved receipt',async()=>{
    const parts=[staticPart('corporate-overview',[ids.corporate])];
    const parent=command(parts);

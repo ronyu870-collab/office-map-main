@@ -12,7 +12,7 @@ import type { BusinessDataBinding } from '../integration-contracts';
 import { layoutSlides } from '../layout/engine';
 import { assertSceneQuality } from '../layout/quality';
 import { stackingHandoffPartSchema, type WorkspaceCommand, type WorkspaceDetail, type WorkspaceSave } from './protocol';
-import { blockQueryReceipts, captureKey, fieldIndex, readBindings, usesBusinessEvidence, type Block, type Capture } from './bindingStore';
+import { blockQueryReceipts, captureKey, fieldIndex, readBindings, readRedactedBindings, usesBusinessEvidence, type Block, type Capture } from './bindingStore';
 import { noteSubtitle, type PageNote } from './presentation-edits';
 import { commitPayload, getWorkspace, prepareWorkspaceSave } from './workflow';
 
@@ -37,8 +37,16 @@ function bindingObject(block: Block, index: number) {
 }
 
 export async function readDocumentBindings(ctx: PitchContext, projectId: string) {
-  const document = await getWorkspace(ctx, projectId);
-  const { captures, receipts, materials } = await readBindings(ctx, projectId, document.project.version, true);
+  const readFullBindings = async () => {
+    const document = await getWorkspace(ctx, projectId);
+    return { document, ...await readBindings(ctx, projectId, document.project.version, true) };
+  };
+  const authorized = await readFullBindings().catch(error => {
+    if (!(error instanceof Error) || error.message !== 'PITCH_DENIED') throw error;
+    return null;
+  });
+  if (!authorized) return readRedactedBindings(ctx, projectId);
+  const { document, captures, receipts, materials } = authorized;
   return {
     projectVersion: document.project.version,
     pages: document.slides.map(page => {

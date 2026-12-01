@@ -348,3 +348,34 @@ it("follows the original task automatically and resumes after an interrupted pro
   await waitFor(() => expect(onGenerated).toHaveBeenCalledWith(newId));
   expect(confirmations[4].taskId).not.toBe(confirmations[0].taskId);
 }, 15000);
+
+it("retries the same failed proposal task and opens its completed child", async () => {
+  const user = userEvent.setup();
+  const onGenerated = vi.fn(async () => {});
+  let originalTaskId: string | undefined;
+  let retried = false;
+  const call = vi.fn(async (entry: Record<string, unknown>, _write?: boolean, endpoint?: string) => {
+    if (entry.action === "proposal_plan") return {
+      status: "ready", selection: "none",
+      plan: { id, title: "季度市场报告", version: 1, contextFingerprint: fingerprint,
+        slides: [{ id: newId, title: "北京市场" }], gaps: [] },
+      brief: { city: "北京", submarkets: [], period: "2026-Q3", buildingIds: [] },
+    };
+    if (entry.action === "retry") {
+      expect(endpoint).toBe("workspace");
+      expect(entry).toEqual({ action: "retry", taskId: originalTaskId, projectId: id });
+      retried = true;
+      return { state: "queued" };
+    }
+    const { taskId } = entry.confirmation as { taskId: string };
+    originalTaskId ??= taskId;
+    expect(taskId).toBe(originalTaskId);
+    return retried ? { taskId, projectId: newId, state: "completed" } : { taskId, state: "failed", attempts: 1 };
+  }) as unknown as Call;
+  render(<ProposalPreview call={call} projectId={id} projectVersion={1} question="北京季度写字楼市场报告"
+    language="zh" period="" buildingIds={[]} disabled={false} onGenerated={onGenerated} />);
+  await user.click(screen.getByRole("button", { name: "规划正式提案" }));
+  await user.click(await screen.findByRole("button", { name: "确认并生成 Pitch" }));
+  await user.click(await screen.findByRole("button", { name: "重试生成" }));
+  await waitFor(() => expect(onGenerated).toHaveBeenCalledWith(newId));
+});

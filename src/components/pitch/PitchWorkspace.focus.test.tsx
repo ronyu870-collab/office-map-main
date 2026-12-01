@@ -168,6 +168,10 @@ let detail: ReturnType<typeof initial>,
   sitePlanBuildingIds: string[] | undefined,
   readyProposal = false,
   dropProposalCreateResponse = false,
+  clientWildcard = false,
+  clientWildcardOnly = false,
+  proposalRetry = false,
+  revokedPage = false,
   bindingResponse: (() => unknown) | undefined,
   proposalSource: { id: string; detail: unknown } | undefined;
 const proposalId = "66666666-6666-4666-8666-666666666666";
@@ -191,6 +195,10 @@ beforeEach(() => {
   completedTask = false;
   readyProposal = false;
   dropProposalCreateResponse = false;
+  clientWildcard = false;
+  clientWildcardOnly = false;
+  proposalRetry = false;
+  revokedPage = false;
   bindingResponse = undefined;
   proposalSource = undefined;
   detail = clone(initial());
@@ -213,12 +221,17 @@ beforeEach(() => {
           recipes: expandedCatalog ? BUSINESS_RECIPES.map(r => ({...r, revision: 1, categoryId: sourceId, enabled: true})) : [],
           dynamic: ["competition-map", "stacking-plan", "lease-representatives", "lease-industry-distribution", "building-profile", "project-comparison"]
             .map(id => ({ id, name: id, status: "available", reason: "" })),
-        } : catalog;
+        } : clientWildcard ? { ...catalog, scopes: [
+          ...(clientWildcardOnly ? [] : catalog.scopes),
+          { ...catalog.scopes[0], city: null, businessLine: null, canClientExport: true },
+        ] } : catalog;
       else if (c.action === "capabilities")
         body = { allowedDynamic: templateCapabilities, buildingSearch: workspaceBuildingLookup };
       else if (c.action === "buildings")
         body = { items: [{ id: assetId, name: "工作台核对楼宇" }], next: null };
       else if (c.action === "preferences") body = { favorites: [], recent: [] };
+      else if (c.action === "client_plan") body = { projectVersion: 1, materials: [], excluded: { not_approved: 2 }, next: null };
+      else if (path === "ai" && c.action === "prepare") body = { status: "edit", operation: "export", message: "可以导出" };
       else if (c.action === "document_bindings") {
         if (bindingResponse) body = bindingResponse();
         else { status = 400; body = { error: "不支持此命令" }; }
@@ -231,6 +244,7 @@ beforeEach(() => {
               page_count: detail.slides.length,
               updated_at: "2026-11-26T01:00:00Z",
               deleted_at: null,
+              recovery_required: revokedPage,
             },
           ],
           next: null,
@@ -238,9 +252,18 @@ beforeEach(() => {
       else if (c.action === "get") {
         if (failCompletedRead && writes.some((c) => c.action === "status"))
           throw new Error("新页面暂时读取失败");
-        body = proposalSource && c.projectId === proposalSource.id ? proposalSource.detail
+        if (revokedPage) { status = 403; body = { error: "当前无权读取项目" }; }
+        else body = proposalSource && c.projectId === proposalSource.id ? proposalSource.detail
           : c.projectId === proposalId ? { ...detail, project: { ...detail.project, id: proposalId, title: "CBD 选址方案" } }
             : detail;
+      } else if (c.action === "recovery") {
+        body = { projectId, title: detail.project.title, version: 1, status: "repair", replacementAllowed: true,
+          pages: [{ id: sourceId, position: 1, available: false }, { id: pageId, position: 2, available: true }] };
+      } else if (c.action === "recovery_preview") {
+        body = { svg: "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>" };
+      } else if (c.action === "recovery_repair") {
+        revokedPage = false;
+        body = { projectId, title: detail.project.title, version: 2, status: "resolved", replacementAllowed: true, pages: [] };
       } else if (c.action === "create") {
         const created = {...detail, project: {...detail.project, id: c.projectId, title: c.title, theme_id: c.themeId, theme_version: c.themeVersion, organization_id: c.scope.organizationId, region: c.scope.region, city: c.scope.city, business_line: c.scope.businessLine}, workspace: {...detail.workspace, context: c.context, active_slide: null}, slides: [], tasks: []};
         body = created;
@@ -286,9 +309,11 @@ beforeEach(() => {
         };
       } else if (c.action === "add_to_pitch") {
         body = { state: "queued" };
+      } else if (c.action === "retry" && proposalRetry) {
+        body = { id: c.taskId, state: "queued", attempts: 1, workflow: "proposal" };
       } else if (c.action === "status") {
         if (failTaskPoll) throw new Error("生成进度网络中断");
-        body = {
+        body = proposalRetry ? { id: c.taskId, state: "completed", attempts: 2, workflow: "proposal", source_project_id: proposalId } : {
           id: c.taskId,
           state: completedTask ? "completed" : "failed",
           attempts: 1,
@@ -319,7 +344,10 @@ beforeEach(() => {
         }
       }
       else if (c.action === "save") {
-        if (rejectSave) {
+        if (revokedPage) {
+          status = 403;
+          body = { error: "原稿已失去素材授权" };
+        } else if (rejectSave) {
           status = 409;
           body = { error: "其他窗口已更新，编辑保留。" };
         } else {
@@ -1209,6 +1237,143 @@ describe("Pitch workspace continuous editing", () => {
     expect(screen.getByLabelText("搜索 Pitch")).toBe(field);
     expect(field).toHaveFocus();
   });
+});
+
+it("opens client planning for the selected creation scope covered by a separate wildcard grant", async () => {
+  clientWildcard = true;
+  const user = userEvent.setup();
+  render(<PitchWorkspace />);
+  await user.type(await screen.findByLabelText("你想制作什么？"), "楼宇推介");
+  await user.click(screen.getByRole("button", { name: "规划对客提案" }));
+  expect(screen.getByLabelText("提案用途")).toHaveValue("client");
+  await user.click(screen.getByRole("button", { name: "创建" }));
+  expect(await screen.findByRole("dialog", { name: "核对对客提案" })).toBeVisible();
+  expect(await screen.findByText("未发布、仅内部使用或含测试数据 · 2 份")).toBeVisible();
+  expect(writes.find(action => action.action === "create")).toMatchObject({
+    title: "楼宇推介",
+    scope: { organizationId: "test", region: "test", city: "test", businessLine: "test" },
+  });
+  expect(writes.some(action => action.action === "proposal_plan")).toBe(false);
+});
+
+it("offers existing projects client planning and export with a regional wildcard grant", async () => {
+  clientWildcard = true;
+  clientWildcardOnly = true;
+  const user = await enter();
+  await user.click(screen.getByRole("button", { name: "提案助手" }));
+  expect(await screen.findByRole("button", { name: "规划对客提案" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "导出" }));
+  expect(within(await screen.findByRole("dialog", { name: "导出 Pitch" }))
+    .getByRole("option", { name: "对客使用" })).toBeInTheDocument();
+});
+
+it("carries the picked building scope and brief into client planning under a wildcard grant", async () => {
+  clientWildcard = true;
+  clientWildcardOnly = true;
+  workspaceBuildingLookup = true;
+  templateCapabilities = ["building-profile"];
+  promotionPlanBuilding = assetId;
+  detail.workspace.context.period = "2026-Q3";
+  const user = await enter();
+  await user.click(screen.getByRole("button", { name: "工作台" }));
+  await user.type(await screen.findByLabelText("你想制作什么？"), "旧的首页策划");
+  await user.click(screen.getByRole("button", { name: "我的 Pitch" }));
+  await user.click(await screen.findByRole("button", { name: /隔离测试 Pitch/ }));
+  await user.click(screen.getByRole("button", { name: "数据" }));
+  await user.click(screen.getByText("查找楼宇数据", { selector: "summary" }));
+  await user.type(await screen.findByLabelText("搜索楼宇"), "工作台核对");
+  await user.click(await screen.findByRole("button", { name: "工作台核对楼宇" }));
+  await user.click(screen.getByText("楼宇资料页", { selector: "summary" }));
+  await user.click(screen.getByRole("button", { name: "新建楼宇推介" }));
+  const building = await screen.findByRole("dialog", { name: "新建楼宇推介" });
+  await within(building).findByText("写字楼项目介绍");
+  await user.click(within(building).getByRole("button", { name: "规划对客提案" }));
+  const creation = await screen.findByRole("dialog", { name: "新建 Pitch" });
+  expect(within(creation).getByLabelText("提案用途")).toHaveValue("client");
+  await user.click(within(creation).getByRole("button", { name: "创建" }));
+  const review = await screen.findByRole("dialog", { name: "核对对客提案" });
+  await user.click(within(review).getByText("查看策划要求（供选页参考）"));
+  expect(within(review).getByText("为所选楼宇制作项目推介")).toBeVisible();
+  expect(within(review).queryByText("旧的首页策划")).not.toBeInTheDocument();
+  expect(writes.find(action => action.action === "create")).toMatchObject({
+    title: "为所选楼宇制作项目推介",
+    scope: { organizationId: "test", region: "test", city: "test", businessLine: "test" },
+    context: { buildingIds: [assetId], period: "2026-Q3" },
+  });
+});
+
+it("keeps an unsaved draft on cancel and opens recovery only after confirmation when saving returns 403", async () => {
+  const user = await enter();
+  await user.type(screen.getByLabelText("页面标题"), "未保存编辑");
+  revokedPage = true;
+  await user.click(screen.getByRole("button", { name: "我的 Pitch" }));
+  const reopen = async () => {
+    await user.click(await screen.findByRole("button", { name: /隔离测试 Pitch/ }));
+    return screen.findByRole("dialog", { name: "放弃未保存编辑并打开修复？" });
+  };
+  const confirmation = await reopen();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(confirmation).not.toBeInTheDocument());
+  expect(screen.queryByText(sourceId)).not.toBeInTheDocument();
+  const next = await reopen();
+  expect(writes.filter(action => action.action === "save").at(-1)?.pages).toEqual(
+    expect.arrayContaining([expect.objectContaining({ title: expect.stringContaining("未保存编辑") })]),
+  );
+  await user.click(within(next).getByRole("button", { name: "继续" }));
+  expect(await screen.findByText(sourceId)).toBeVisible();
+  expect(screen.queryByText("原稿已失去素材授权")).not.toBeInTheDocument();
+});
+
+it("does not carry an export popup requested by the assistant into the generated child", async () => {
+  Object.assign(detail, { tasks: [{ id: sourceId, workflow: "proposal", state: "completed", source_project_id: proposalId }] });
+  const user = await enter();
+  await user.click(screen.getByRole("button", { name: "提案助手" }));
+  await user.type(screen.getByLabelText("需要制作什么页面？"), "导出");
+  await user.click(screen.getByRole("button", { name: "识别页面需求" }));
+  await user.click(await screen.findByRole("button", { name: "打开导出" }));
+  const dialog = await screen.findByRole("dialog", { name: "导出 Pitch" });
+  expect(dialog).toBeVisible();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  await user.click(screen.getByRole("button", { name: "打开生成的提案" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("CBD 选址方案"));
+  expect(screen.queryByRole("dialog", { name: "导出 Pitch" })).not.toBeInTheDocument();
+});
+
+it("opens the author's recovery view from a direct link and previews only the permitted page", async () => {
+  const original = window.location.href;
+  window.history.replaceState(null, "", `?project=${projectId}`);
+  revokedPage = true;
+  const user = userEvent.setup();
+  try {
+    render(<PitchWorkspace />);
+    expect(await screen.findByText(sourceId)).toBeVisible();
+    expect(screen.queryByText("原始正文")).not.toBeInTheDocument();
+    expect(writes.some(action => action.action === "recovery_preview")).toBe(false);
+    const picker = screen.getByLabelText("选择页面");
+    await user.selectOptions(picker, pageId);
+    await waitFor(() => expect(writes).toContainEqual({ action: "recovery_preview", projectId, expectedVersion: 1, slideId: pageId }));
+    await user.selectOptions(picker, sourceId);
+    await user.click(screen.getByRole("button", { name: "删除该页" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    expect(await screen.findByRole("textbox", { name: "项目名称" })).toHaveValue("隔离测试 Pitch");
+    expect(writes).toContainEqual({ action: "recovery_repair", mode: "remove", projectId, expectedVersion: 1, slideId: sourceId });
+  } finally {
+    window.history.replaceState(null, "", original);
+  }
+});
+
+it("retries a reopened proposal with its original ID and opens the completed child explicitly", async () => {
+  const taskId = "99999999-9999-4999-8999-999999999999";
+  proposalRetry = true;
+  Object.assign(detail, { tasks: [{ id: taskId, workflow: "proposal", state: "failed", attempts: 1, error_code: "PITCH_WORKER_TIMEOUT" }] });
+  const user = await enter();
+  await user.click(screen.getByRole("button", { name: "重试生成" }));
+  const completed = await screen.findByRole("button", { name: "打开生成的提案" });
+  expect(writes.filter(action => action.action === "retry")).toEqual([{ action: "retry", projectId, taskId }]);
+  expect(writes.some(action => action.action === "get" && action.projectId === proposalId)).toBe(false);
+  await user.click(completed);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("CBD 选址方案"));
 });
 
 it("recovers progress after a network failure without duplicating generation or losing the old page", async () => {

@@ -11,7 +11,13 @@ import { openProposalInterpretation } from "./proposal-interpretation-receipt";
 
 
 export type ReviewedProposal = Extract<ProposalPlanningResult, { status: "ready" }>;
-export type ProposalGenerationReceipt = { taskId: string; projectId?: string; state: "queued" | "running" | "completed" | "failed" | "cancelled" };
+export type ProposalGenerationReceipt = {
+  taskId: string;
+  projectId?: string;
+  state: "queued" | "running" | "completed" | "failed" | "cancelled";
+  attempts?: number;
+  errorCode?: string;
+};
 type ProposalModelProvider = ProposalModel | (() => Promise<ProposalModel | undefined>);
 
 export type ProposalGenerationPort = {

@@ -20,7 +20,7 @@ import { readProposalPageMedia } from "./proposal-canvas-services";
 import { lookupProposalTask, runProposalTask, startProposalTask } from "../workspace/proposal-tasks";
 import type { ConfirmedProposal } from "./proposal-brief";
 import { authorizedProposalModel } from "./proposal-model";
-import { scheduleConfirmedProposal, type ProposalGenerationLease } from "./proposal-generation-lease";
+import { runConfirmedProposalTask, scheduleConfirmedProposal, type ProposalGenerationLease } from "./proposal-generation-lease";
 import { createProposalDirectorPorts, proposalEvidenceVersion } from "./proposal-runtime";
 import type { ReviewedProposal } from "./proposal-workflow";
 
@@ -188,7 +188,7 @@ async function prepareGeneration(ctx: PitchContext, command: ConfirmedProposal, 
   return result;
 }
 
-async function verifyCompletion(ctx: PitchContext, parentId: string, projectId: string) {
+export async function verifyProposalCompletion(ctx: PitchContext, parentId: string, projectId: string) {
   const existing = await getWorkspace(ctx, projectId);
   if (!existing.slides.length || existing.project.parent_project_id !== parentId) throw new Error("PITCH_INVALID");
   await pitchRpc(ctx, { action: "business_generation", projectId });
@@ -200,7 +200,7 @@ const workspaceLease: ProposalGenerationLease = {
     if (receipt) return receipt;
     // Recover the same completed project from before generation leases were installed.
     try {
-      await verifyCompletion(ctx, input.projectId, projectId);
+      await verifyProposalCompletion(ctx, input.projectId, projectId);
       return { taskId: input.taskId, projectId, state: "completed" };
     } catch (error) {
       if (!(error instanceof Error) || !["PITCH_DENIED", "PITCH_INVALID"].includes(error.message)) throw error;
@@ -210,8 +210,12 @@ const workspaceLease: ProposalGenerationLease = {
   start: startProposalTask,
   run: runProposalTask,
   prepare: prepareGeneration,
-  verifyCompletion,
+  verifyCompletion: verifyProposalCompletion,
 };
+
+export function runStoredProposalTask(ctx: PitchContext, projectId: string, taskId: string) {
+  return runConfirmedProposalTask(ctx, projectId, taskId, createProposalDirectorPorts, workspaceLease, authorizedProposalModel);
+}
 
 export function generateConfirmedProposal(ctx: PitchContext, input: ConfirmedProposal, schedule?: (worker: () => Promise<void>) => void) {
   return scheduleConfirmedProposal(ctx, input, createProposalDirectorPorts, workspaceLease, schedule, authorizedProposalModel);

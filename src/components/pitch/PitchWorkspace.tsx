@@ -39,6 +39,7 @@ import {
   type WorkspacePart,
   type OutlinePart,
   type WorkspaceCommand,
+  type ProjectContext,
 } from "@/src/lib/pitch/workspace/protocol";
 import type { PitchScope } from "@/src/lib/pitch/contracts/content";
 import {
@@ -55,6 +56,7 @@ import {
   type Draft,
   type Catalog,
   type Call,
+  type Grant,
 } from "./workspace/client";
 import { TemplatePicker, type Template } from "./workspace/TemplatePicker";
 import { TemplateParameters, BuildingPicker, defaultDynamicParameters } from "./workspace/Parameters";
@@ -79,6 +81,10 @@ import { Presentation } from "./workspace/Presentation";
 import { buildingProposalPresets, ProposalPreview, proposalScenarioForBuildings,
   type BuildingProposalScenario, type ProposalProjectInput } from "./workspace/ProposalPreview";
 import { SharePanel } from "./workspace/SharePanel";
+import { ClientProposal } from "./workspace/ClientProposal";
+import { WorkspaceRecovery } from "./workspace/WorkspaceRecovery";
+import type { Recovery } from "@/src/lib/pitch/workspace/recovery";
+import { proposalAttemptLimit, proposalRequiresReview } from "@/src/lib/pitch/workspace/proposal-retry";
 import { canMoveObject, objectId } from "@/src/lib/pitch/workspace/object-layout";
 const ObjectCanvas = dynamic(() => import("./workspace/ObjectCanvas").then(module => module.ObjectCanvas), {
   loading: () => <p role="status">正在打开对象编辑…</p>,
@@ -94,7 +100,7 @@ const Manager = dynamic(
   () => import("./workspace/Manager").then((m) => m.Manager),
   { loading: () => <p>正在打开管理中心…</p> },
 );
-type Panel = "home" | "examples" | "quick" | "templates" | "assets" | "projects" | "admin";
+type Panel = "home" | "examples" | "quick" | "templates" | "assets" | "projects" | "admin" | "recovery";
 const mobilePanes = [
   ["pages", "页面"],
   ["add", "添加内容"],
@@ -111,7 +117,10 @@ const inspectorTabs: { id: Inspector; label: string }[] = [
   { id: "assist", label: "AI" },
 ];
 type OutlineStart = Extract<WorkspaceCommand, { action: "start" }> & { part: OutlinePart };
-type TaskReceipt = { id: string; state: string; attempts?: number; error_code?: string; stage?: string };
+type TaskReceipt = {
+  id: string; state: string; attempts?: number; error_code?: string; stage?: string;
+  workflow?: "workspace" | "proposal"; source_project_id?: string | null;
+};
 type WorkspaceTask = TaskReceipt & { outline?: boolean; unconfirmed?: OutlineStart; revisionBase?: number };
 const taskFailureMessages = new Map([
   ["PITCH_CONFLICT", "项目已更新，请按最新参数重新生成。"],
@@ -141,6 +150,12 @@ const proposalStarts = [
   { title: "季度市场报告", question: "用最新正式季度制作北京写字楼市场报告。" },
   { title: "单楼项目推介", question: "为五矿广场制作项目推介。" },
 ];
+function scopeCovers(grant: Grant | PitchScope, scope: PitchScope) {
+  return grant.organizationId === scope.organizationId &&
+    (grant.region === null || grant.region === scope.region) &&
+    (grant.city === null || grant.city === scope.city) &&
+    (grant.businessLine === null || grant.businessLine === scope.businessLine);
+}
 const businessCatalog = z.object({
   recipes: z.array(recipeSchema),
   dynamic: z.array(
@@ -193,6 +208,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
       recent: [] as string[],
     });
   const [detail, setDetail] = React.useState<WorkspaceDetail | null>(null),
+    [recovery, setRecovery] = React.useState<Recovery>(),
     [draft, setDraft] = React.useState<Draft | null>(null),
     [dirty, setDirty] = React.useState(false),
     [saving, setSaving] = React.useState(false),
@@ -203,6 +219,8 @@ function Studio({ session }: { session: AuthSessionResult }) {
   const assetSubmit = React.useRef(false);
   const [exportTrigger, setExportTrigger] = React.useState(0);
   const [createOpen, setCreateOpen] = React.useState(false),
+    [createAudience, setCreateAudience] = React.useState<"internal" | "client">("internal"),
+    [clientProposal, setClientProposal] = React.useState<{ projectId: string; question?: string }>(),
     [name, setName] = React.useState(""),
     [context, setContext] = React.useState(projectContextSchema.parse({})),
     [scopeIndex, setScopeIndex] = React.useState(0),
@@ -210,8 +228,10 @@ function Studio({ session }: { session: AuthSessionResult }) {
     [homeProposal, setHomeProposal] = React.useState(""),
     [proposalGenerating, setProposalGenerating] = React.useState(false),
     [assistSeed, setAssistSeed] = React.useState(""),
-    [createFromBrief, setCreateFromBrief] = React.useState(false),
+    [creationBrief, setCreationBrief] = React.useState(""),
+    [creationEntryScope, setCreationEntryScope] = React.useState<PitchScope>(),
     [buildingSearch, setBuildingSearch] = React.useState(false);
+  const createFromBrief = !!creationBrief;
   const [dataBuildingsOpen, setDataBuildingsOpen] = React.useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = React.useState(false);
   const [buildingDataSelection, setBuildingDataSelection] = React.useState<{ projectId: string; ids: string[] }>();
@@ -307,6 +327,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
         throw new WorkspaceError(
           body.error ?? "操作未完成，请重试。",
           response.status,
+          typeof body.code === "string" ? body.code : undefined,
         );
       }
       return (
@@ -375,7 +396,11 @@ function Studio({ session }: { session: AuthSessionResult }) {
     };
   }, [call]);
   const accept = React.useCallback((value: WorkspaceDetail) => {
-    if (current.current.detail?.project.id !== value.project.id) setBuildingDataSelection(undefined);
+    setRecovery(undefined);
+    if (current.current.detail?.project.id !== value.project.id) {
+      setBuildingDataSelection(undefined);
+      setExportTrigger(0);
+    }
     setTaskPollFailed(false);
     setReadingResult(false);
     setDetail(value);
@@ -390,11 +415,35 @@ function Studio({ session }: { session: AuthSessionResult }) {
         id: String(work.id), state: String(work.state), attempts: Number(work.attempts),
         error_code: typeof work.error_code === "string" ? work.error_code : undefined,
         stage: typeof work.stage === "string" ? work.stage : undefined,
+        workflow: work.workflow === "proposal" ? "proposal" as const : undefined,
+        source_project_id: typeof work.source_project_id === "string" ? work.source_project_id : undefined,
         outline: previous?.id === work.id && previous?.outline,
       };
       if (previous?.unconfirmed?.projectId === value.project.id && receipt?.id !== previous.id) return previous;
-      return receipt && (receipt.state !== "completed" || receipt.outline) ? receipt : null;
+      return receipt && (receipt.state !== "completed" || receipt.outline || receipt.workflow === "proposal") ? receipt : null;
     });
+  }, []);
+  const loadProject = React.useCallback(async (id: string, signal?: AbortSignal) => {
+    try {
+      const raw = await call({ action: "get", projectId: id }, true, "workspace", signal);
+      return { detail: workspaceDetailSchema.parse(raw) };
+    } catch (error) {
+      if (!(error instanceof WorkspaceError) || error.status !== 403 || signal?.aborted) throw error;
+      const recovery = await call<Recovery>({ action: "recovery", projectId: id }, true, "workspace", signal);
+      return { recovery };
+    }
+  }, [call]);
+  const showRecovery = React.useCallback((value: Recovery) => {
+    current.current = { detail: null, draft: null, dirty: false };
+    setDetail(null);
+    setDraft(null);
+    setDirty(false);
+    setConflict(false);
+    setTask(null);
+    setSelected([]);
+    setExportTrigger(0);
+    setRecovery(value);
+    setPanel("recovery");
   }, []);
   React.useEffect(() => {
     const incoming = readPitchHandoff(window.location.hash);
@@ -412,18 +461,21 @@ function Studio({ session }: { session: AuthSessionResult }) {
     if (!id || !z.uuid().safeParse(id).success) return;
     linkedProjectRead.current = true;
     const c = new AbortController();
-    void call({ action: "get", projectId: id }, true, "workspace", c.signal)
-      .then((raw) => {
+    void loadProject(id, c.signal)
+      .then((value) => {
         if (!c.signal.aborted) {
-          accept(workspaceDetailSchema.parse(raw));
-          setPanel("quick");
+          if (value.recovery) showRecovery(value.recovery);
+          else {
+            accept(value.detail);
+            setPanel("quick");
+          }
         }
       })
       .catch((e) => {
         if (!c.signal.aborted) setMessage(e.message);
       });
     return () => c.abort();
-  }, [catalog, call, accept]);
+  }, [catalog, loadProject, accept, showRecovery]);
 
   const edit = React.useCallback((update: (d: Draft) => Draft) => {
     draftSequence.current++;
@@ -502,10 +554,10 @@ function Studio({ session }: { session: AuthSessionResult }) {
     [call, accept],
   );
   React.useEffect(() => {
-    if (!dirty || conflict || busy) return;
+    if (!dirty || conflict || busy || confirmation) return;
     const timer = setTimeout(() => void flush().catch(() => {}), 900);
     return () => clearTimeout(timer);
-  }, [draft, dirty, conflict, busy, flush]);
+  }, [draft, dirty, conflict, busy, confirmation, flush]);
   React.useEffect(() => {
     const before = (event: BeforeUnloadEvent) => {
       if (current.current.dirty) {
@@ -540,14 +592,12 @@ function Studio({ session }: { session: AuthSessionResult }) {
         destination: { id: saved.project.id, title: saved.project.title } });
     });
   }
-  const open = async (id: string) => {
-    if (current.current.dirty) await flush();
-    accept(
-      workspaceDetailSchema.parse(
-        await call({ action: "get", projectId: id }, true),
-      ),
-    );
-    setPanel("quick");
+  function displayProject(value: Awaited<ReturnType<typeof loadProject>>) {
+    if (value.recovery) showRecovery(value.recovery);
+    else {
+      accept(value.detail);
+      setPanel("quick");
+    }
     setChosen(null);
     setRegeneratePageId(undefined);
     setMobile("preview");
@@ -560,6 +610,24 @@ function Studio({ session }: { session: AuthSessionResult }) {
     setImageTarget(undefined);
     setPhotoTarget(undefined);
     setMaterialTarget(undefined);
+  }
+  const open = async (id: string) => {
+    if (current.current.dirty) {
+      try {
+        await flush();
+      } catch (error) {
+        if (!(error instanceof WorkspaceError) || error.status !== 403) throw error;
+        const value = await loadProject(id);
+        if (!value.recovery) throw error;
+        setConfirmation({
+          title: "放弃未保存编辑并打开修复？",
+          body: "原稿的部分资料已失效，当前编辑无法保存。继续会放弃未保存的编辑，已保存的稿件可进入修复视图。",
+          run: async () => displayProject(await loadProject(id)),
+        });
+        return;
+      }
+    }
+    displayProject(await loadProject(id));
   };
   async function copyProjectLink(id: string) {
     const url = new URL("/intelligence/pitch", window.location.origin);
@@ -644,13 +712,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
       projectId = detail.project.id,
       c = new AbortController(),
       timer = setTimeout(() => {
-        void call<{
-          id: string;
-          state: string;
-          attempts: number;
-          error_code?: string;
-          stage?: string;
-        }>(
+        void call<TaskReceipt>(
           { action: "status", projectId, taskId: id },
           true,
           "workspace",
@@ -658,8 +720,14 @@ function Studio({ session }: { session: AuthSessionResult }) {
         )
           .then(async (receipt) => {
             if (c.signal.aborted) return;
-            const result: WorkspaceTask = { ...receipt, outline: task.outline, revisionBase: task.revisionBase };
+            const result: WorkspaceTask = { ...receipt, workflow: receipt.workflow ?? task.workflow,
+              outline: task.outline, revisionBase: task.revisionBase };
             setTaskPollFailed(false);
+            if (result.state === "completed" && result.workflow === "proposal") {
+              setReadingResult(false);
+              setTask(result);
+              return;
+            }
             if (result.state === "completed") {
               setReadingResult(true);
               const saved = workspaceDetailSchema.parse(
@@ -780,17 +848,21 @@ function Studio({ session }: { session: AuthSessionResult }) {
       });
     });
   }
-  const grants =
-    catalog?.scopes.filter(
-      (s) => s.canGenerate && s.region && s.city && s.businessLine,
-    ) ?? [];
+  const grants = catalog?.scopes.filter(
+    (s): s is Grant & PitchScope => s.canGenerate && !!s.region && !!s.city && !!s.businessLine,
+  ) ?? [];
+  const canPlanClient = (scope: PitchScope) => !!catalog?.scopes.some(grant =>
+    grant.canGenerate && grant.canClientExport && scopeCovers(grant, scope));
   const homeGrant = grants.length === 1 ? grants[0] : undefined;
-  const cityGrants = grants.filter(grant => grant.city?.normalize("NFKC") === detail?.project.city.normalize("NFKC"));
-  const cityProposalGrant = cityGrants.length === 1 ? cityGrants[0] : undefined;
-  const buildingProposalScope = detail && cityProposalGrant?.organizationId === detail.project.organization_id &&
-    cityProposalGrant.region === detail.project.region && cityProposalGrant.businessLine === detail.project.business_line
-    ? { organizationId: detail.project.organization_id, region: detail.project.region,
-      city: detail.project.city, businessLine: detail.project.business_line } : undefined;
+  const creationScopes = creationEntryScope && !grants.some(grant => scopeCovers(grant, creationEntryScope))
+    ? [...grants, creationEntryScope] : grants;
+  const creationScope = creationScopes[scopeIndex] ?? creationScopes[0];
+  const canCreateClient = !!creationScope && context.language === "zh" && canPlanClient(creationScope);
+  const projectScope = detail ? { organizationId: detail.project.organization_id, region: detail.project.region,
+    city: detail.project.city, businessLine: detail.project.business_line } : undefined;
+  const projectCanExportClient = !!projectScope && canPlanClient(projectScope);
+  const buildingProposalScope = projectScope && catalog?.scopes.some(grant => grant.canGenerate && scopeCovers(grant, projectScope))
+    ? projectScope : undefined;
   const availableBuildingProposals: BuildingProposalScenario[] = buildingProposalCapabilities
     .filter(([templateId]) => templates.some(template => template.kind === "dynamic" && template.id === templateId))
     .map(([, scenario]) => scenario);
@@ -816,11 +888,18 @@ function Studio({ session }: { session: AuthSessionResult }) {
     if (homeGrant) setHomeProposal(request);
     else openBriefProjectSettings(request);
   }
-  function openBriefProjectSettings(request: string) {
+  function openBriefProjectSettings(request: string, audience: "internal" | "client" = "internal", scope?: PitchScope,
+    entryContext?: Pick<ProjectContext, "buildingIds" | "period" | "language">) {
     setHomeProposal("");
-    setCreateFromBrief(true);
+    setCreationBrief(request);
+    setCreationEntryScope(scope);
+    if (scope) {
+      const index = grants.findIndex(grant => scopeCovers(grant, scope));
+      setScopeIndex(index < 0 ? grants.length : index);
+    }
+    setCreateAudience(audience);
     setName(request.replace(/[。！？!?]+$/u, "").slice(0, 160));
-    setContext(projectContextSchema.parse({}));
+    setContext(projectContextSchema.parse(entryContext ?? {}));
     setCreateOpen(true);
   }
   async function createHomeProposalProject(input: ProposalProjectInput) {
@@ -919,7 +998,26 @@ function Studio({ session }: { session: AuthSessionResult }) {
     shortcutTrigger.current?.focus();
     action();
   }
+  function openClientCopy(question?: string) {
+    void run(async () => {
+      const saved = await flush();
+      setClientProposal({ projectId: saved.project.id, question });
+    });
+  }
   const rendering = !!task && ["queued", "processing"].includes(task.state);
+  const proposalNeedsNewPlan = task?.workflow === "proposal" &&
+    ((task.attempts ?? 0) >= proposalAttemptLimit || proposalRequiresReview(task.error_code));
+  async function retryTask(projectId: string, previous: WorkspaceTask) {
+    try {
+      const receipt = await call<TaskReceipt>({ action: "retry", projectId, taskId: previous.id }, true);
+      setTask({ ...receipt, workflow: receipt.workflow ?? previous.workflow, outline: previous.outline, revisionBase: previous.revisionBase });
+    } catch (error) {
+      if (previous.workflow === "proposal" && error instanceof WorkspaceError && proposalRequiresReview(error.code)) {
+        setTask({ ...previous, error_code: error.code });
+      }
+      throw error;
+    }
+  }
   const generationPending = rendering || !!task?.unconfirmed;
   const dataReviewDisabled = !canGenerate || busy || saving || generationPending || conflict || (objectPage === active && objectSelection.dirty);
   const editPage = (change: Partial<WorkspaceSave["pages"][number]>) => {
@@ -1249,6 +1347,10 @@ function Studio({ session }: { session: AuthSessionResult }) {
           {panel === "projects" && (
             <Projects call={call} onOpen={open} onCopy={copyProject} />
           )}
+          {panel === "recovery" && recovery && (
+            <WorkspaceRecovery key={recovery.projectId} recovery={recovery} call={call} onResolved={open}
+              onBack={() => { setRecovery(undefined); setPanel("projects"); }} />
+          )}
           {panel === "admin" && canManage && (
             <Manager
               call={call}
@@ -1275,6 +1377,12 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     placeholder="为霄云路33号制作招商代理提案"
                   />
                   <div className={styles.composerActions}>
+                    {grants.some(canPlanClient) && (
+                      <Button type="button" variant="ghost" disabled={!brief.trim() || busy}
+                        onClick={() => { setChosen(null); openBriefProjectSettings(brief.trim(), "client"); }}>
+                        规划对客提案
+                      </Button>
+                    )}
                     <Button type="submit" disabled={!canGenerate || !brief.trim()}>
                       进入提案助手 <ArrowRight size={16} />
                     </Button>
@@ -1283,7 +1391,9 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 <div className={styles.homeActions}>
                   <Button variant="ghost" disabled={!canGenerate} onClick={() => {
                     setChosen(null);
-                    setCreateFromBrief(false);
+                    setCreationBrief("");
+                    setCreationEntryScope(undefined);
+                    setCreateAudience("internal");
                     setName("");
                     setContext(projectContextSchema.parse({}));
                     setCreateOpen(true);
@@ -1385,13 +1495,14 @@ function Studio({ session }: { session: AuthSessionResult }) {
                   pageIds={detail.slides.map(slide => slide.id)} active={active} selected={selected} call={call}
                   canCreate={!dirty && !saving && !conflict && !generationPending} />
                 <ExportPanel
+                  key={`export:${detail.project.id}`}
                   openSignal={exportTrigger}
                   call={call}
                   detail={detail}
                   active={active}
                   selected={selected}
                   flush={flush}
-                  canClient={catalog.scopes.some((s) => s.canClientExport)}
+                  canClient={projectCanExportClient}
                   disabled={busy || conflict || generationPending}
                   outlineReady={task?.outline && task.state === "completed"}
                 />
@@ -1405,10 +1516,16 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     <Link2 size={16} /> 复制项目链接
                   </Button>
                   <Button variant="ghost" onClick={() => fromProjectMenu(() => setHistoryOpen(true))}>历史版本</Button>
+                  {projectCanExportClient && draft.context.language === "zh" && (
+                    <Button variant="ghost" disabled={busy || conflict || generationPending || (objectPage === active && objectSelection.dirty)}
+                      onClick={() => fromProjectMenu(openClientCopy)}>
+                      生成对客副本
+                    </Button>
+                  )}
                   <Button variant="ghost" onClick={() => fromProjectMenu(() => openInspector("design"))}>项目设计</Button>
                 </div>
               </header>
-              {task && (rendering || task.unconfirmed || task.state !== "completed" || task.outline) && (
+              {task && (rendering || task.unconfirmed || task.state !== "completed" || task.outline || task.workflow === "proposal") && (
                 <div role="status" className={styles.task}>
                   {task.unconfirmed ? (
                     <>
@@ -1473,32 +1590,30 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     <>
                       <span>
                         生成未完成，原页面已保留。
-                        {task.error_code && taskFailureMessages.get(task.error_code)}
+                        {proposalNeedsNewPlan
+                          ? "原规划无法重用，请重新规划并确认。"
+                          : task.error_code && taskFailureMessages.get(task.error_code)}
                       </span>
-                      <Button
+                      {proposalNeedsNewPlan ? (
+                        <Button variant="secondary" onClick={() => openInspector("assist")}>返回提案助手</Button>
+                      ) : <Button
                         variant="secondary"
-                        disabled={(task.attempts ?? 0) >= 3 || task.error_code === "PITCH_OUTLINE_SOURCE_CHANGED" || task.error_code === "PITCH_OUTLINE_DATA_CHANGED"}
-                        onClick={() =>
-                          void run(async () => {
-                            const r = await call<typeof task>(
-                              {
-                                action: "retry",
-                                projectId: detail.project.id,
-                                taskId: task.id,
-                              },
-                              true,
-                            );
-                              setTask(r && { ...r, outline: task.outline, revisionBase: task.revisionBase });
-                          })
-                        }
+                        disabled={busy || (task.attempts ?? 0) >= 3 || task.error_code === "PITCH_OUTLINE_SOURCE_CHANGED" || task.error_code === "PITCH_OUTLINE_DATA_CHANGED"}
+                        onClick={() => void run(() => retryTask(detail.project.id, task))}
                       >
                         重试生成
-                      </Button>
+                      </Button>}
                     </>
                   ) : task.state === "not_accepted" ? (
                     <span>生成请求未被接受。请核对当前项目和提纲后重新提交。</span>
                   ) : task.state === "cancelled" ? (
                     <span>生成已取消，原页面保留。</span>
+                  ) : task.workflow === "proposal" && task.state === "completed" ? (
+                    <>
+                      <span>提案已生成并保存。</span>
+                      {task.source_project_id && <Button variant="secondary" disabled={busy || conflict || (objectPage === active && objectSelection.dirty)}
+                        onClick={() => void run(() => open(task.source_project_id!))}>打开生成的提案</Button>}
+                    </>
                   ) : task.outline && task.state === "completed" ? (
                     <span>提案已生成并保存。确认页面后即可导出可编辑 PPTX。</span>
                   ) : null}
@@ -1756,6 +1871,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                       city={detail.project.city}
                       projectVersion={detail.project.version}
                       onProposalGenerated={open}
+                      onPlanClient={projectCanExportClient && !(objectPage === active && objectSelection.dirty) ? openClientCopy : undefined}
                       revision={{
                         detail, active: active ?? undefined, selected,
                         objectIds: objectPage && objectPage === active ? objectSelection.ids : [],
@@ -2097,6 +2213,12 @@ function Studio({ session }: { session: AuthSessionResult }) {
             buildingIds={buildingProposal.buildingIds} initialQuestion={buildingPreset[buildingProposal.language]} disabled={busy}
             buildingScenario={buildingProposal.scenario}
             onBuildingPeriodChange={period => setBuildingProposal({ ...buildingProposal, period })}
+            onPlanClient={canPlanClient(buildingProposal.scope) ? question => {
+              const { scope, buildingIds, period, language } = buildingProposal;
+              openBriefProjectSettings(question, "client", scope, { buildingIds, period, language });
+              setBuildingProposal(undefined);
+              setHandoff(null);
+            } : undefined}
             createProject={input => createScopedProposalProject(input, buildingProposal.scope)}
             onGenerating={setProposalGenerating} onGenerated={async id => {
               await open(id);
@@ -2107,14 +2229,17 @@ function Studio({ session }: { session: AuthSessionResult }) {
       </Dialog>}
       {homeProposal && homeGrant && <Dialog open dismissible={!proposalGenerating} title="核对提案" size="md"
         onOpenChange={(value) => { if (!value) setHomeProposal(""); }}
-        footer={<Button variant="ghost" disabled={proposalGenerating} onClick={() => openBriefProjectSettings(homeProposal)}>
-          打开项目设置
-        </Button>}>
+        footer={<div className={styles.actions}>
+          <Button variant="ghost" disabled={proposalGenerating} onClick={() => openBriefProjectSettings(homeProposal)}>
+            打开项目设置
+          </Button>
+        </div>}>
         <div className={`${styles.studio} ${styles.form}`}>
           <p>{homeProposal}</p>
           <ProposalPreview call={call} city={homeGrant.city ?? undefined}
             question={homeProposal} language="zh" period="" buildingIds={[]}
             initialQuestion={homeProposal} disabled={busy} createProject={createHomeProposalProject}
+            onPlanClient={canPlanClient(homeGrant) ? question => openBriefProjectSettings(question, "client", homeGrant) : undefined}
             onGenerating={setProposalGenerating} onGenerated={async (id) => {
               await open(id);
               setHomeProposal("");
@@ -2122,32 +2247,43 @@ function Studio({ session }: { session: AuthSessionResult }) {
             }} />
         </div>
       </Dialog>}
+      {clientProposal && <Dialog open title="核对对客提案" size="lg" dismissible={!proposalGenerating}
+        onOpenChange={value => { if (!value) setClientProposal(undefined); }}>
+        <div className={`${styles.studio} ${styles.form}`}>
+          <ClientProposal key={clientProposal.projectId} projectId={clientProposal.projectId} question={clientProposal.question}
+            call={call} onGenerating={setProposalGenerating} onGenerated={async id => {
+              await open(id);
+              setClientProposal(undefined);
+            }} />
+        </div>
+      </Dialog>}
       <Dialog
         open={createOpen}
         onOpenChange={(value) => {
           setCreateOpen(value);
-          if (!value) setCreateFromBrief(false);
+          if (!value) { setCreationBrief(""); setCreationEntryScope(undefined); setCreateAudience("internal"); }
         }}
         title="新建 Pitch"
         size="md"
         footer={
           <Button
-            disabled={busy || !name.trim() || !grants.length}
+            disabled={busy || !name.trim() || !creationScope || (createAudience === "client" && !canCreateClient)}
             onClick={() =>
               void run(async () => {
                 if (current.current.dirty) await flush();
-                const g = grants[scopeIndex] ?? grants[0],
-                  value = workspaceDetailSchema.parse(
+                if (!creationScope || (createAudience === "client" && !canCreateClient))
+                  throw new Error("请核对提案用途及业务范围授权。");
+                const value = workspaceDetailSchema.parse(
                     await call(
                       {
                         action: "create",
                         projectId: crypto.randomUUID(),
                         title: name.trim(),
                         scope: {
-                          organizationId: g.organizationId,
-                          region: g.region,
-                          city: g.city,
-                          businessLine: g.businessLine,
+                          organizationId: creationScope.organizationId,
+                          region: creationScope.region,
+                          city: creationScope.city,
+                          businessLine: creationScope.businessLine,
                         },
                         themeId: "colliers-default-v1",
                         themeVersion: 2,
@@ -2166,9 +2302,15 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 setInspector(createFromBrief ? "assist" : "properties");
                 setAssistOpened(createFromBrief);
                 setMobile(chosen || createFromBrief ? "edit" : "add");
-                setAssistSeed(createFromBrief ? brief.trim() : "");
-                if (createFromBrief) setBrief("");
-                setCreateFromBrief(false);
+                setAssistSeed(creationBrief);
+                if (createAudience === "client") {
+                  setAssistOpened(false);
+                  setClientProposal({ projectId: value.project.id, question: creationBrief || undefined });
+                }
+                if (createFromBrief) setBrief(value => value.trim() === creationBrief ? "" : value);
+                setCreationBrief("");
+                setCreationEntryScope(undefined);
+                setCreateAudience("internal");
                 setName("");
               })
             }
@@ -2190,16 +2332,26 @@ function Studio({ session }: { session: AuthSessionResult }) {
           <label>
             所属区域
             <select
-              value={scopeIndex}
+              value={creationScopes[scopeIndex] ? scopeIndex : 0}
               onChange={(e) => setScopeIndex(+e.target.value)}
             >
-              {grants.map((g, i) => (
+              {creationScopes.map((g, i) => (
                 <option key={i} value={i}>
                   {g.region} · {g.city} · {g.businessLine}
                 </option>
               ))}
             </select>
           </label>
+          {(canCreateClient || createAudience === "client") && (
+            <label>
+              提案用途
+              <select value={createAudience} onChange={e => setCreateAudience(e.target.value === "client" ? "client" : "internal")}>
+                <option value="internal">内部使用</option>
+                <option value="client" disabled={!canCreateClient}>对客使用</option>
+              </select>
+            </label>
+          )}
+          {createAudience === "client" && !canCreateClient && <p role="status">请选有对客授权的业务范围和中文。</p>}
           <label>
             语言
             <select
