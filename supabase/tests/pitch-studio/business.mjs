@@ -153,8 +153,13 @@ try {
      const exported = [];
      for (const format of ['pptx','pdf']) {
        const request = { projectId: child.projectId, exportId: randomUUID(), audience: 'client', format };
-       await render.prepareRenderExport(ordinary, request);
-       await render.runRenderExport(ordinary, request);
+       const { projectId, exportId } = request;
+       const status = () => db.rpc(OTHER, { action: 'export_status', projectId, exportId });
+       assert.equal((await render.prepareRenderExport(ordinary, request)).state, 'pending');
+       assert.equal((await status()).stage, 'queued');
+       // Status polling can recover a queued export using only the stored IDs.
+       await render.runRenderExport(ordinary, { projectId, exportId });
+       assert.equal((await status()).state, 'ready');
        const file = await render.downloadArtifact(ordinary, request);
        if (format === 'pptx') {
          const zip = await JSZip.loadAsync(file.bytes);
@@ -168,6 +173,32 @@ try {
        }
        exported.push(request);
      }
+
+     const failure = { projectId: child.projectId, exportId: randomUUID(), audience: 'client', format: 'pdf', page: 0 };
+     const queuedFailure = { ...failure, exportId: randomUUID() };
+     assert.equal((await render.prepareRenderExport(ordinary, failure)).state, 'pending');
+     assert.equal((await render.prepareRenderExport(ordinary, queuedFailure)).state, 'pending');
+     const worker = { projectId: failure.projectId, exportId: failure.exportId, workerToken: randomUUID() };
+     assert.deepEqual(await db.rpc(OTHER, { ...worker, action: 'export_claim' }), { claimed: true });
+     const markFailed = { ...worker, action: 'export_fail', errorCode: 'PITCH_DENIED' };
+     await assert.rejects(db.rpc(OWNER, markFailed), error => error.code === '42501');
+     await assert.rejects(db.rpc(OTHER, { ...markFailed, workerToken: randomUUID() }), error => error.code === '23505');
+     await assert.rejects(db.asUser(OTHER, 'select public.pitch_studio_access($1,$2,$3)', [OTHER, sessionFor(OTHER), markFailed]),
+       error => error.code === '42501');
+     await db.setup.query('update private.pitch_grants set can_client_export=false where user_id=$1',[OTHER]);
+     await assert.rejects(db.rpc(OTHER, { ...worker, action: 'export_context' }), error => error.code === '42501');
+     assert.deepEqual(await db.rpc(OTHER, markFailed), { state: 'failed' });
+     await render.runRenderExport(ordinary, queuedFailure);
+     for (const { exportId } of [failure, queuedFailure]) {
+       const failed = (await db.setup.query(`select e.state,j.state job_state,j.error_code
+         from pitch_exports e join pitch_jobs j on j.id=e.job_id where e.id=$1`, [exportId])).rows[0];
+       assert.deepEqual(failed, { state: 'failed', job_state: 'failed', error_code: 'PITCH_DENIED' });
+     }
+     await db.setup.query('update private.pitch_grants set can_client_export=true where user_id=$1',[OTHER]);
+     const status = await db.rpc(OTHER, { action: 'export_status', projectId: failure.projectId, exportId: failure.exportId });
+     assert.equal(status.state, 'failed');
+     assert.equal(status.error_code, 'PITCH_DENIED');
+
      await db.setup.query('update pitch_content_assets set allow_client_export=false where id=$1',[approved.id]);
      await assert.rejects(generateClientProposal(ordinary, command), /PITCH_DENIED/);
      for (const request of exported) await assert.rejects(render.downloadArtifact(ordinary, request), /PITCH_DENIED/);

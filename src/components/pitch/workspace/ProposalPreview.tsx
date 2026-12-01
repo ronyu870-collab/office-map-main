@@ -118,15 +118,17 @@ const matchLabels = {
   en: { exact: "Exact match", relaxed: "Relaxed alternative", reference: "Quarterly reference", unverified: "Unverified", outside: "Outside requirements" },
 };
 
-function MatchingReview({ result, language, question, disabled, onReplan }: {
+function MatchingReview({ result, language, question, disabled, pending, keepEditor, onReplan }: {
   result: Result;
   language: Request["language"];
   question: string;
   disabled: boolean;
+  pending: boolean;
+  keepEditor: boolean;
   onReplan: (question: string) => void;
 }) {
   const { candidateReviews = [], requirementAmbiguities = [], selectionShortfall } = result;
-  if (!candidateReviews.length && !requirementAmbiguities.length && !selectionShortfall) return null;
+  if (!candidateReviews.length && !requirementAmbiguities.length && !selectionShortfall && !keepEditor) return null;
   const english = language === "en";
   const included = result.status === "ready" ? new Set(result.brief.buildingIds) : null;
   return <div>
@@ -153,12 +155,12 @@ function MatchingReview({ result, language, question, disabled, onReplan }: {
         event.preventDefault();
         const input = new FormData(event.currentTarget).get("question");
         const revised = typeof input === "string" ? input.trim() : "";
-        if (!disabled && revised && revised !== question) onReplan(revised);
+        if (!disabled && !pending && revised && revised !== question) onReplan(revised);
       }}>
         <label>{english ? "Requirements" : "选址需求"}
           <textarea name="question" defaultValue={question} rows={3} maxLength={1000} required disabled={disabled} />
         </label>
-        <Button type="submit" disabled={disabled}>{english ? "Review updated requirements" : "按修改后的需求核对"}</Button>
+        <Button type="submit" disabled={disabled || pending}>{english ? "Review updated requirements" : "按修改后的需求核对"}</Button>
       </form>
     </details>
   </div>;
@@ -455,9 +457,6 @@ export function ProposalPreview({ call, projectId, city, question, language, per
     return () => clearTimeout(timer);
   }, [following, taskProgress]);
 
-  const matchingReview = visible && result && <MatchingReview key={result.input.question}
-    result={visible} language={language} question={result.input.question} disabled={disabled || !!working || !!taskState || recovery}
-    onReplan={revised => void preview(undefined, revised)} />;
   const plannedPhotos = new Map(visible?.status === "ready" ? visible.plan.slides.flatMap(slide => slide.visuals.map(photo =>
     [`${photo.pin.id}:${photo.pin.version}`, photo] as const)) : []);
   const onPhotoStale = () => {
@@ -492,7 +491,12 @@ export function ProposalPreview({ call, projectId, city, question, language, per
       {visible.selection === "scoped-sample" && !visible.candidateReviews?.length && <p>按需求范围选取的候选样本。{projectId
         ? "可在「数据」中指定楼宇后重新核对。"
         : "如需指定楼宇，可先打开项目设置。"}</p>}
-      {matchingReview}
+    </>}
+    {visible && visible.status !== "ready" && <p role="status">{visible.message}</p>}
+    {visible && result && <MatchingReview key={inputKey} result={visible} language={language} question={result.input.question}
+      disabled={disabled || working === "generate" || !!taskState || recovery} pending={working === "plan"}
+      keepEditor={revisedDemand?.key === inputKey} onReplan={revised => void preview(undefined, revised)} />}
+    {visible?.status === "ready" && <>
       {pageReview && selectedPageKeys ? <div className={styles.proposalPageReview}>
         <div className={styles.proposalPageHeading}>
           <h4>{language === "en" ? "Pages to generate" : "生成页面"}</h4>
@@ -525,14 +529,11 @@ export function ProposalPreview({ call, projectId, city, question, language, per
           : canRetry ? "重试生成" : recovery ? "重新查询或继续生成" : reviewed ? "确认并生成新版 Pitch" : "确认并生成 Pitch"}
       </Button>
     </>}
-    {visible && visible.status !== "ready" && <>
-      <p role="status">{visible.message}</p>
-      {matchingReview}
-      {!buildingScenario && visible.candidates?.map(candidate => <Button variant="ghost" key={candidate.id}
+    {visible && visible.status !== "ready" && !buildingScenario &&
+      visible.candidates?.map(candidate => <Button variant="ghost" key={candidate.id}
         disabled={disabled || !!working} onClick={() => void preview(candidate.id)}>
         {candidate.name}{candidate.submarket ? ` · ${candidate.submarket}` : ""}
       </Button>)}
-    </>}
     {onBuildingPeriodChange && !taskState && !recovery && working !== "generate" && <details>
       <summary>调整正式季度</summary>
       <form className={styles.form} onSubmit={event => {

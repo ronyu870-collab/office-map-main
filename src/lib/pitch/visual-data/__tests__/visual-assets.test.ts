@@ -333,7 +333,7 @@ describe('archived visual export manifest', () => {
       blocks: [{ kind: 'image', mediaAssetId: photo.id, mediaVersion: photo.version, alt: photo.caption, sourceIds: [photo.source.id] }] };
     const [scene] = await layoutSlides(content, STUDIO_THEME, 'cover');
     const document = { slides: [{ id: id(112), content, scene }], themes: [{ definition: STUDIO_THEME }], media: [], project: { title: content.title } };
-    const captured = { storage_path: path, format: 'pptx', render_options: {}, visual_source_snapshot: [photo.source] };
+    const captured = { storage_path: path, format: 'pptx', audience: 'internal', render_options: {}, visual_source_snapshot: [photo.source] };
     let manifest = captured, allowed = true;
     const operations: Record<string, unknown>[] = [];
     const { ctx } = fixture({ get allowed() { return allowed; }, pitch: input => {
@@ -348,6 +348,10 @@ describe('archived visual export manifest', () => {
     await runRenderExport(ctx, command);
     expect(archive.upload).not.toHaveBeenCalled();
     expect(operations.at(-1)).toMatchObject({ action: 'export_fail', errorCode: 'PITCH_SOURCE_CHANGED' });
+    manifest = { ...captured, audience: 'client' };
+    await runRenderExport(ctx, { projectId: command.projectId, exportId: command.exportId });
+    expect(archive.upload).not.toHaveBeenCalled();
+    expect(operations.at(-1)).toMatchObject({ action: 'export_fail' });
     manifest = captured;
     await runRenderExport(ctx, command);
     expect(operations.at(-1)).toMatchObject({ action: 'export_complete', sha256: contentHash(archive.bytes()) });
@@ -394,7 +398,7 @@ describe('archived visual export manifest', () => {
       if (input.action === 'export_context') return {
         slides: [{ id: id(112), content: appendix.content, scene: appendix.scenes[0] }],
         themes: [{ definition: STUDIO_THEME }], media: [], project: { title: appendix.content.title },
-        export: { storage_path: path, format: 'pptx', render_options: {}, visual_source_snapshot: [appendix.reference.source] },
+        export: { storage_path: path, format: 'pptx', audience: 'internal', render_options: {}, visual_source_snapshot: [appendix.reference.source] },
       };
       return {};
     } });
@@ -403,6 +407,24 @@ describe('archived visual export manifest', () => {
     expect(archive.upload).toHaveBeenCalledTimes(1);
     expect(operations.some(input => input.action === 'export_complete')).toBe(false);
     expect(operations.at(-1)).toMatchObject({ action: 'export_fail', errorCode: 'PITCH_SOURCE_AUDIT_UNAVAILABLE' });
+  });
+
+  it('persists a claimed export failure after the rendering deadline has aborted', async () => {
+    const deadline = new AbortController();
+    const operations: Record<string, unknown>[] = [];
+    const { ctx } = fixture({ pitch: input => {
+      operations.push(input);
+      if (input.action === 'export_claim') {
+        deadline.abort(new DOMException('Rendering exceeded its deadline', 'TimeoutError'));
+        return { claimed: true };
+      }
+      return {};
+    } });
+    await runRenderExport({ ...ctx, signal: deadline.signal }, command);
+    expect(operations).toEqual([
+      expect.objectContaining({ action: 'export_claim' }),
+      expect.objectContaining({ action: 'export_fail', workerToken: operations[0]?.workerToken, errorCode: 'PITCH_WORKER_TIMEOUT' }),
+    ]);
   });
 });
 

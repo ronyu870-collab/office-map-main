@@ -12,7 +12,7 @@ import { artifactName, exportFormats, MIME } from '../render/format';
 import { inspectMedia, sceneMediaReferences, type SceneMedia } from '../render/media';
 import { artifactVisualSourcesSchema, assertArtifactVisualSources, prepareVisualDelivery } from '../visual-data/artifact';
 import { fitResolvedVisualImages, getVisualPageReceipts, resolveReferencedVisualMedia } from '../visual-data/resolve';
-import { makeFile, mediaRowSchema, pitchRpc, readFile, uploadFile, type PitchContext } from './store';
+import { makeFile, mediaRowSchema, persistRenderExportFailure, pitchRpc, readFile, uploadFile, type PitchContext } from './store';
 
 // Include the deployed build so an updated renderer cannot silently reuse a
 // package produced with earlier rendering code.
@@ -143,11 +143,14 @@ export class ExportEligibilityError extends Error {
 export async function runRenderExport(ctx: PitchContext, command: { projectId: string; exportId: string; audience?: 'internal' | 'client' }) {
   const args = { projectId: command.projectId, exportId: command.exportId, workerToken: randomUUID(),
     ...(command.audience && { audience: command.audience }) };
+  let claimed = false;
   try {
     const claim = z.object({ claimed: z.boolean() }).parse(await pitchRpc(ctx, { action: 'export_claim', ...args }));
     if (!claim.claimed) return;
+    claimed = true;
     const context = previewContextSchema.extend({ selected: z.literal(true).optional(), export: z.object({ storage_path: z.string(), format: z.enum(exportFormats),
-      render_options: z.object({ page: z.number().optional(), pages: z.array(z.number()).optional() }), visual_source_snapshot: artifactVisualSourcesSchema,
+      audience: z.enum(['internal', 'client']), render_options: z.object({ page: z.number().optional(), pages: z.array(z.number()).optional() }),
+      visual_source_snapshot: artifactVisualSourcesSchema,
     }), project: z.object({ title: z.string() }) }).parse(await pitchRpc(ctx, { action: 'export_context', ...args }));
     const selected = context.export.render_options.page;
     const slides = context.selected ? context.slides : context.export.render_options.pages ? context.export.render_options.pages.map(i => context.slides[i]) : selected === undefined ? context.slides : [context.slides[selected]];
@@ -155,7 +158,7 @@ export async function runRenderExport(ctx: PitchContext, command: { projectId: s
     const pins = getVisualPageReceipts([{ sources: context.export.visual_source_snapshot }]);
     assertArtifactVisualSources(pins, getVisualPageReceipts(slides.map(s => s.content)));
     const format = context.export.format, scenes = slides.map(s => s.scene);
-    const file = await prepareVisualDelivery(ctx, pins, sceneMediaReferences(scenes), { format, audience: command.audience ?? 'internal', stage: 'export' }, async resolved => {
+    const file = await prepareVisualDelivery(ctx, pins, sceneMediaReferences(scenes), { format, audience: context.export.audience, stage: 'export' }, async resolved => {
       const pages = scenes.map(scene => ({ scene: fitResolvedVisualImages(scene, resolved), theme: pageTheme(scene, context.themes) }));
       const pdfPageMedia = format === 'pdf' ? createPdfPageMedia(ctx, context.media, pages.map(p => p.scene), resolved) : null;
       const media = pdfPageMedia ? [] : await loadMedia(ctx, context.media, scenes, { resolved });
@@ -178,7 +181,15 @@ export async function runRenderExport(ctx: PitchContext, command: { projectId: s
     });
     await pitchRpc(ctx, { action: 'export_complete', ...args, sha256: file.sha256, size: file.size });
   } catch (error) {
-    try { await pitchRpc(ctx, { action: 'export_fail', ...args, errorCode: error instanceof Error ? error.message : 'PITCH_EXPORT_FAILED' }); } catch { /* Revoked/expired identity leaves a bounded, explicitly pending receipt. */ }
+    const message = error instanceof Error ? error.message : '';
+    const timedOut = ctx.signal.aborted && ctx.signal.reason?.name === 'TimeoutError';
+    const errorCode = timedOut ? 'PITCH_WORKER_TIMEOUT' : /^PITCH_[A-Z_]{1,94}$/.test(message) ? message : 'PITCH_EXPORT_FAILED';
+    try {
+      await persistRenderExportFailure(ctx, { ...args, beforeClaim: !claimed, errorCode });
+    } catch {
+      // Authorized status polling still settles the lease if cleanup cannot reach the database.
+      console.error('Pitch export failure could not be recorded', { exportId: args.exportId, errorCode });
+    }
   }
 }
 export async function downloadArtifact(ctx: PitchContext, input: { projectId: string; exportId: string; audience: 'internal' | 'client' }) {

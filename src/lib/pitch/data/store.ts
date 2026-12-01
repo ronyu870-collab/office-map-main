@@ -22,6 +22,9 @@ export async function authorizePitch(request: Request, dependencies: PitchDepend
 export async function pitchRpc(ctx: PitchContext, input: Record<string, unknown>): Promise<unknown> {
   ctx.signal.throwIfAborted();
   if (ctx.identity.expiresAt <= Date.now()) throw new Error('PITCH_DENIED');
+  return callPitchRpc(ctx, input);
+}
+async function callPitchRpc(ctx: PitchContext, input: Record<string, unknown>): Promise<unknown> {
   const { data, error } = await ctx.client.rpc('pitch_studio_access', { p_actor: ctx.identity.actorId, p_session: ctx.identity.sessionId, p_input: input }).abortSignal(ctx.signal);
   if (error) {
     if (error.code === '42501') throw new Error('PITCH_DENIED');
@@ -30,6 +33,14 @@ export async function pitchRpc(ctx: PitchContext, input: Record<string, unknown>
     throw new Error('PITCH_UNAVAILABLE');
   }
   return data;
+}
+export async function persistRenderExportFailure(ctx: PitchContext, input: {
+  projectId: string; exportId: string; audience?: 'internal' | 'client';
+  workerToken: string; beforeClaim: boolean; errorCode: string;
+}) {
+  // Cleanup can only fail an owned receipt and must survive the worker's abort
+  // or session expiry. The database checks the receipt and worker token.
+  await callPitchRpc({ ...ctx, signal: AbortSignal.timeout(5000) }, { ...input, action: 'export_fail' });
 }
 export const digest = bytesDigest;
 export function makeFile(path: string, mime: string, bytes: Uint8Array): FileReference {
