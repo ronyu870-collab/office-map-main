@@ -1,6 +1,7 @@
 import { fireEvent, waitFor, within } from '@testing-library/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapController } from '../MapController';
+import type { BuildingWithMetrics } from '@/src/types';
 
 const mocks = vi.hoisted(() => ({ audit:vi.fn(), loadPhoto: vi.fn(), loadStoredPhoto: vi.fn(), from: vi.fn() }));
 vi.mock('@/src/utils/audit',()=>({logAction:mocks.audit}));
@@ -313,8 +314,64 @@ describe('地图项目预览仅按需加载', () => {
 it('keeps pending identity in its hover reading even when unverified launch fields exist', () => {
   const controller=new MapController();
   controller.showFutureSupplyHoverTooltip({...future,status:'pending',launch_year:2030,launch_quarter:'Q1'},100,100);
-  expect(document.body).toHaveTextContent('待核实项目');
-  expect(document.body).not.toHaveTextContent('预计入市');
-  expect(document.body).not.toHaveTextContent('2030');
+  const tooltip = document.querySelector('[role="tooltip"]')!;
+  expect(tooltip).toHaveClass('map-hover-tooltip');
+  expect(tooltip).toHaveAttribute('aria-hidden', 'false');
+  expect(tooltip.querySelector('.map-hover-tooltip__badge')).toHaveTextContent('待核实项目');
+  expect(tooltip).toHaveTextContent('时间状态');
+  expect(tooltip).toHaveTextContent('体量');
+  expect(tooltip).not.toHaveTextContent('预计入市');
+  expect(tooltip).not.toHaveTextContent('2030');
+  expect(tooltip.querySelector('[style]')).toBeNull();
   controller.destroy();
+});
+
+it('reuses the hover card for verified supply and positions it using its measured size', () => {
+  const controller = new MapController();
+  controller.showFutureSupplyHoverTooltip({ ...future, status: 'pending' }, 100, 100);
+  const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]')!;
+  Object.defineProperties(tooltip, {
+    offsetWidth: { value: 240 },
+    offsetHeight: { value: 104 },
+  });
+  try {
+    controller.showFutureSupplyHoverTooltip({
+      ...future, launch_year: 2027, launch_quarter: 'Q2', total_area: 80000,
+    }, window.innerWidth - 8, window.innerHeight - 4);
+    expect(document.querySelector('[role="tooltip"]')).toBe(tooltip);
+    expect(tooltip.querySelector('.map-hover-tooltip__heading')).toHaveTextContent(future.name);
+    expect(tooltip.querySelector('.map-hover-tooltip__badge')).toHaveTextContent('商业未来供应');
+    expect(tooltip).toHaveTextContent('预计入市');
+    expect(tooltip).toHaveTextContent('2027年 Q2');
+    expect(tooltip).toHaveTextContent('80,000 ㎡');
+    expect(tooltip.style.left).toBe(`${window.innerWidth - 264}px`);
+    expect(tooltip.style.top).toBe(`${window.innerHeight - 120}px`);
+  } finally {
+    controller.destroy();
+  }
+  expect(tooltip).not.toBeInTheDocument();
+});
+
+it('shows the latest stock rent and vacancy in the same hover card layout', () => {
+  const controller = new MapController();
+  const building = {
+    ...existing,
+    metrics: [
+      { record_year: 2026, record_quarter: 2, is_locked: true, net_effective_rent: 140, vacancy_rate: .047 },
+      { record_year: 2026, record_quarter: 3, is_locked: true, net_effective_rent: 153.2, vacancy_rate: .12 },
+    ],
+  } as BuildingWithMetrics;
+  try {
+    controller['showHoverTooltip'](building, 100, 100);
+    const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]')!;
+    expect(tooltip.querySelector('.map-hover-tooltip__heading')).toHaveTextContent(building.name);
+    expect(tooltip.querySelector('.map-hover-tooltip__badge')).toBeNull();
+    expect(Array.from(tooltip.querySelectorAll('.map-hover-tooltip__label'), element => element.textContent))
+      .toEqual(['净有效租金', '空置率']);
+    expect(Array.from(tooltip.querySelectorAll('.map-hover-tooltip__value'), element => element.textContent))
+      .toEqual(['¥153', '12.0%']);
+    expect(tooltip.querySelector('[style]')).toBeNull();
+  } finally {
+    controller.destroy();
+  }
 });

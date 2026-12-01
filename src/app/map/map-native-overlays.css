@@ -5,44 +5,39 @@
  */
 
 body:has(#map-container) .map-submarket-bubble {
-  --sm-accent: #245b78;
-  --sm-size: 108px;
   --sm-collision-x: 0px;
   --sm-collision-y: 0px;
-  /* Submarket business briefs require a separate third line for A/B inventory. */
-  --sm-render-size: 108px;
-  width: var(--sm-render-size);
-  height: var(--sm-render-size);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  width: max-content;
+  min-width: 88px;
+  max-width: 232px;
+  min-height: 44px;
   gap: 2px;
-  padding: 6px 4px;
+  padding: var(--cd-space-2) var(--cd-space-3);
   appearance: none;
-  font: inherit;
-  overflow: hidden;
   cursor: pointer;
   user-select: none;
-  border: 1px solid #ffffff;
-  border-radius: 50%;
+  border: 1px solid #fff;
+  border-radius: 12px;
   background: var(--sm-accent);
-  color: var(--sm-foreground, #ffffff);
-  box-shadow: 0 2px 6px rgb(23 42 58 / .16);
-  contain: layout paint style;
-  transform: translate3d(var(--sm-collision-x), var(--sm-collision-y), 0) scale(1);
-  transform-origin: center;
-  transition: transform var(--cd-motion-normal) var(--cd-ease-out), box-shadow var(--cd-motion-fast) var(--cd-ease-state);
+  color: var(--sm-foreground);
+  box-shadow: 0 2px 6px rgba(23, 32, 51, 0.14);
+  font: 400 var(--cd-font-size-xs)/1.5 Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  text-align: start;
+  transform: translate3d(var(--sm-collision-x), var(--sm-collision-y), 0);
+  transition: transform var(--cd-motion-normal) var(--cd-ease-out);
 }
 
-body:has(#map-container) .map-submarket-bubble:focus-visible {
-  outline: 3px solid #003e7e;
-  outline-offset: 2px;
-}
-body:has(#map-container) .map-submarket-bubble--name-only:focus-visible {
-  outline: 2px solid #ffffff;
-  outline-offset: -5px;
+body:has(#map-container) .map-submarket-bubble--compact {
+  min-width: 0;
+  gap: 0;
+  padding: var(--cd-space-1) var(--cd-space-2);
+  border-color: var(--cd-color-border-strong);
+  box-shadow: none;
 }
 
 /* AMap Marker#setOpacity is not reliable enough for custom HTML content in all
@@ -50,6 +45,7 @@ body:has(#map-container) .map-submarket-bubble--name-only:focus-visible {
  * building tier, keep every submarket bubble physically hidden for the entire
  * zoom gesture as well. This prevents a one-frame flash when zoomstart adds
  * the map-is-zooming class before AMap applies the next opacity update. */
+body:has(#map-container) .map-submarket-bubble[hidden],
 body:has(#map-container[data-marker-tier="dot"]) .map-submarket-bubble,
 body:has(#map-container[data-marker-tier="building"]) .map-submarket-bubble {
   display: none !important;
@@ -70,61 +66,85 @@ body:has(#map-container) .map-submarket-bubble.is-expanding {
   filter: saturate(0.96) brightness(1.025);
 }
 
+body:has(#map-container) .map-submarket-bubble:focus-visible {
+  outline: 3px solid var(--cd-color-brand);
+  outline-offset: 2px;
+}
+
 body:has(#map-container) .map-submarket-bubble__name {
-  width: calc(var(--sm-render-size) - 22px);
-  max-height: 32px;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  text-align: center;
+  font-size: var(--cd-font-size-md);
+  font-weight: 600;
   overflow-wrap: anywhere;
-  font-family: Arial, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 16px;
-  letter-spacing: -0.01em;
-  color: var(--sm-foreground, #ffffff);
 }
 
-body:has(#map-container) .map-submarket-bubble__metrics {
+body:has(#map-container) .map-submarket-bubble--compact .map-submarket-bubble__name {
+  font-size: inherit;
+}
+
+body:has(#map-container) .map-submarket-bubble__details {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.map-hover-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(180px, calc(100vw - 32px));
+  max-width: min(288px, calc(100vw - 32px));
+  padding: var(--cd-space-2) var(--cd-space-3);
+  background: var(--cd-color-surface-alt);
+  border: 1px solid var(--cd-color-border);
+  border-radius: var(--cd-radius-lg);
+  box-shadow: 0 6px 18px rgba(23, 32, 51, 0.08);
+  color: var(--cd-color-text-primary);
+  font: 400 var(--cd-font-size-xs)/1.5 Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
+  transition: opacity var(--cd-motion-fast) var(--cd-ease-state),
+              transform var(--cd-motion-fast) var(--cd-ease-state);
+}
+
+.map-hover-tooltip[aria-hidden="true"] {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.map-hover-tooltip__heading,
+.map-hover-tooltip__value {
+  font-size: var(--cd-font-size-md);
+  font-weight: 600;
+}
+
+.map-hover-tooltip__heading { margin-bottom: var(--cd-space-2); }
+
+.map-hover-tooltip__badge {
+  display: inline-block;
+  margin-inline-end: var(--cd-space-1);
+  padding-inline: var(--cd-space-1);
+  border-radius: var(--cd-radius-sm);
+  background: #edf3f0;
+  color: #456c5c;
+  font-size: var(--cd-font-size-xs);
+}
+
+.map-hover-tooltip__badge[data-pending="true"] {
+  background: #eef2f6;
+  color: #475569;
+}
+
+.map-hover-tooltip__metrics {
   display: flex;
-  min-width: 0;
-  max-width: calc(var(--sm-render-size) - 12px);
-  align-items: baseline;
-  justify-content: center;
-  gap: 3px;
-  overflow: visible;
-  white-space: nowrap;
-  font-family: Arial, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 18px;
-  color: var(--sm-foreground, #ffffff);
-  font-variant-numeric: tabular-nums;
+  gap: var(--cd-space-3);
 }
 
-body:has(#map-container) .map-submarket-bubble__primary {
-  flex: 0 0 auto;
-  color: var(--sm-foreground, #ffffff);
-  font-size: 14px;
-  font-weight: 600;
+.map-hover-tooltip__metrics > :nth-child(2) {
+  padding-inline-start: var(--cd-space-3);
+  border-inline-start: 1px solid var(--cd-color-border);
 }
-body:has(#map-container) .map-submarket-bubble__secondary { flex: 0 0 auto; font-weight: 400; }
-body:has(#map-container) .map-submarket-bubble__sep { flex: 0 0 auto; color: inherit; }
-body:has(#map-container) .map-submarket-bubble__count {
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.2;
-  white-space: nowrap;
-  color: var(--sm-foreground, #ffffff);
-  font-variant-numeric: tabular-nums;
-}
-body:has(#map-container) .map-submarket-bubble__context {
-  font-size: 14px;
-  line-height: 1;
-  color: var(--sm-foreground, #ffffff);
-}
+
+.map-hover-tooltip__label { color: var(--cd-color-text-secondary); }
 
 /* Selection stays outside the 34px data badge. A single neutral boundary
  * preserves category/metric colors and never paints over the badge text. */
@@ -215,20 +235,12 @@ body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map
 #map-container.map-marker-swapping { cursor: inherit; }
 
 @media (max-width: 640px) {
-  body:has(#map-container) .map-submarket-bubble__metrics { max-width: calc(var(--sm-render-size) - 12px); gap: 2px; }
   body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map-action] { min-height: 34px; font-size: 11px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .map-hover-tooltip,
   body:has(#map-container) .map-submarket-bubble,
   body:has(#map-container) .amap-info-content,
   body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map-action] { transition: none !important; animation: none !important; }
 }
-
-/* Keep mixed-market composition legible without increasing the map marker diameter. */
-body:has(#map-container) .map-submarket-bubble__count { max-width: calc(var(--sm-render-size) - 16px); white-space: normal; text-align: center; line-height: 16px; }
-body:has(#map-container) .map-submarket-bubble[aria-pressed="true"]:focus-visible { outline: 3px solid #003e7e; outline-offset: 4px; }
-
-body:has(#map-container) .map-submarket-bubble__count--mixed { display:flex; flex-wrap:wrap; justify-content:center; align-items:baseline; gap:0 3px; }
-body:has(#map-container) .map-submarket-bubble__count-item { white-space:nowrap; }
-body:has(#map-container) .map-submarket-bubble__count-divider { display:none; }

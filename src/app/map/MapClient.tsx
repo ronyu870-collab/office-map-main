@@ -203,6 +203,13 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const setIsFilterPanelOpen = React.useCallback((open: boolean) => dispatchWorkspace({ type: 'left', open }), []);
   const researchView = [workspace.right, ...workspace.history.slice().reverse()].find(view => view?.kind === 'submarket');
   const selectedSubmarket = researchView?.kind === 'submarket' ? researchView.name : null;
+  const scopedSubmarket = filterState?.submarkets.length === 1 ? filterState.submarkets[0] : null;
+  const researchSubmarket = workspace.research?.submarket ?? selectedSubmarket;
+  const previousSubmarkets = workspace.research?.filters.submarkets;
+  const overviewFilters = React.useMemo(() => filterState && scopedSubmarket && scopedSubmarket === researchSubmarket
+    && previousSubmarkets?.includes(scopedSubmarket) && previousSubmarkets.length > 1 && !queryContext && !initialIntelligenceHandoff
+    ? { ...filterState, submarkets: previousSubmarkets } : undefined,
+  [filterState, scopedSubmarket, researchSubmarket, previousSubmarkets, queryContext, initialIntelligenceHandoff]);
 
   const selectedSummary = React.useMemo(() => selectedSubmarket
     ? submarketSummary(filteredBuildings, selectedSubmarket) : null, [filteredBuildings, selectedSubmarket]);
@@ -454,7 +461,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     canvasCoordinator.current?.cancel();
     controllerRef.current?.closeWorkspaceBuilding?.();
     dispatchWorkspace({ type: 'close' });
-    dispatchWorkspace({ type: 'end-research' });
+    dispatchWorkspace({ type: 'retain' });
     window.dispatchEvent(new CustomEvent('map-workspace-selection', { detail: null }));
     controllerRef.current?.disposeWorkspaceTrend?.();
   }, [controllerRef]);
@@ -481,7 +488,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       const center = map?.getCenter?.();
       if (window.innerWidth < 1000) dispatchWorkspace({ type: 'left', open: false });
       dispatchWorkspace({ type: 'research', name, snapshot: {
-        filters: filterState ?? createDefaultFilterState(), input: searchInput,
+        filters: overviewFilters ?? filterState ?? createDefaultFilterState(), input: searchInput,
         center: center ? [center.getLng?.() ?? center.lng, center.getLat?.() ?? center.lat] : undefined,
         zoom: map?.getZoom?.(), retained: false,
       } });
@@ -495,7 +502,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     };
     window.addEventListener('map-submarket-open', open);
     return () => window.removeEventListener('map-submarket-open', open);
-  }, [controllerRef, filterState, searchInput, issueFilterCommand, cancelPendingBuildingNavigation]);
+  }, [controllerRef, filterState, overviewFilters, searchInput, issueFilterCommand, cancelPendingBuildingNavigation]);
 
   React.useEffect(() => {
     return () => filterFrameSchedulerRef.current?.cancel();
@@ -516,8 +523,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   ), [filterState, futureSupplies]);
   const futureSupplyCalendar = React.useMemo(() => buildFutureSupplyCalendar(scopedFutureSupplies), [scopedFutureSupplies]);
   React.useEffect(() => {
-    if (mapReady) controllerRef.current?.setWorkspaceSubmarket?.(filterState?.submarkets.length === 1 ? filterState.submarkets[0] : null);
-  }, [controllerRef, mapReady, filterState]);
+    if (mapReady) controllerRef.current?.setWorkspaceSubmarket?.(scopedSubmarket);
+  }, [controllerRef, mapReady, scopedSubmarket]);
   
   // 新增：地图标记渲染模式状态
   const [renderMode, setRenderMode] = React.useState<RenderMode>(returnState?.mode ?? 'default');
@@ -525,20 +532,34 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     if (mapReady) controllerRef.current?.setBaseMapPointsVisible(baseMapPointsVisible);
   }, [baseMapPointsVisible, controllerRef, mapReady]);
   const showAreaPlaceholders = !keyword && activeCompareGroups.length === 0
-    && !initialIntelligenceHandoff && !queryContext && (filterState === null || isDefaultStockFilterState(filterState));
+    && !initialIntelligenceHandoff && !queryContext && (filterState === null || isDefaultStockFilterState(overviewFilters ?? filterState));
+  const selectStock = React.useCallback((filters: SidebarFilterState, controller: MapController) => mapDataStoreRef.current.filter({
+    filterState: filters,
+    compareGroups,
+    keyword,
+    role: userRoleRef.current,
+    calculateDistance: (buildingPoint, stationPoint) => controller.calculateDistance(buildingPoint, stationPoint),
+  }), [compareGroups, keyword]);
+  const renderStock = React.useCallback((controller: MapController, buildings: Parameters<MapController['renderMarkers']>[0],
+    overviewBuildings?: Parameters<MapController['renderMarkers']>[5]) => {
+    const args: Parameters<MapController['renderMarkers']> = [buildings, renderMode, districtLeedStats,
+      activeCompareGroups.length > 0 ? activeCompareGroups : undefined, showAreaPlaceholders];
+    if (overviewBuildings) args[5] = overviewBuildings;
+    controller.renderMarkers(...args);
+  }, [renderMode, districtLeedStats, activeCompareGroups, showAreaPlaceholders]);
 
   // 🌟 CL-011: 退出周边项目对比时，恢复之前的地图标记
   const prevCompetitorRef = React.useRef(competitorBuildings);
   React.useEffect(() => {
     if (prevCompetitorRef.current !== null && competitorBuildings === null && controllerRef.current && mapReady) {
       const ctrl = controllerRef.current;
-      ctrl.renderMarkers(filteredBuildings, renderMode, districtLeedStats, activeCompareGroups.length > 0 ? activeCompareGroups : undefined, showAreaPlaceholders);
+      renderStock(ctrl, filteredBuildings, overviewFilters ? selectStock(overviewFilters, ctrl) : undefined);
       if ((filterState?.showFutureSupply ?? true) && filteredFutureSupplies.length > 0) {
         ctrl.renderFutureMarkers(filteredFutureSupplies, renderMode);
       }
     }
     prevCompetitorRef.current = competitorBuildings;
-  }, [competitorBuildings, filteredBuildings, filteredFutureSupplies, renderMode, districtLeedStats, activeCompareGroups, mapReady, showAreaPlaceholders, filterState, allBuildings]);
+  }, [competitorBuildings, filteredBuildings, filteredFutureSupplies, renderMode, mapReady, filterState, controllerRef, overviewFilters, selectStock, renderStock]);
 
   // 新增：开发者工具状态
   const [isExporting, setIsExporting] = React.useState(false);
@@ -571,18 +592,12 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     // unknown; the default category checkboxes must not silently drop it. Any
     // deliberate narrowing/search continues through the existing filter engine.
     const exactQueryGroup = queryContext && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
-    const selectStock = (filters: SidebarFilterState) => mapDataStoreRef.current.filter({
-      filterState: filters,
-      compareGroups,
-      keyword,
-      role: userRoleRef.current,
-      calculateDistance: (buildingPoint, stationPoint) => ctrl.calculateDistance(buildingPoint, stationPoint),
-    });
-    const filtered = (exactQueryGroup ? mapDataStoreRef.current.getRoleVisible(userRoleRef.current) : selectStock(activeFilterState))
+    const filtered = (exactQueryGroup ? mapDataStoreRef.current.getRoleVisible(userRoleRef.current) : selectStock(activeFilterState, ctrl))
       .filter(building => activeFilterState.submarkets.length !== 1 || activeFilterState.submarkets.includes(normalizeMapSubmarket(building.submarket)))
       .filter(building => !queryContext || queryIds.has(building.id)
       && hasBuildingLocation(building));
-    setBenchmarkStock(benchmarkFilters ? { filterKey: fullListFilterKey, buildings: selectStock(benchmarkFilters) } : undefined);
+    const overviewBuildings = overviewFilters ? selectStock(overviewFilters, ctrl) : undefined;
+    setBenchmarkStock(benchmarkFilters ? { filterKey: fullListFilterKey, buildings: overviewBuildings ?? selectStock(benchmarkFilters, ctrl) } : undefined);
 
     if (!mapReady) {
       // Business data remains usable while the SDK/tiles are loading or unavailable.
@@ -650,7 +665,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     // 竞品分析模式下跳过地图标记渲染，避免覆盖竞品标记
     if (!competitorModeRef.current) {
       if (filtered.length > 0) recordMapStartup('stock_render_start');
-      ctrl.renderMarkers(filtered, renderMode, districtLeedStats, activeCompareGroups.length > 0 ? activeCompareGroups : undefined, showAreaPlaceholders);
+      // Research retains the project's region filter. The low-zoom overview still uses the prior region scope.
+      renderStock(ctrl, filtered, overviewBuildings);
       if (filtered.length > 0) recordMapStartup('stock_render_returned');
     }
     setStats(computeStatsFromBuildings(filtered));
@@ -725,10 +741,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, districtLeedStats, compareGroups, getFilterFrameScheduler, fullListFilterKey, showAreaPlaceholders, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters]);
+  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, selectStock, renderStock]);
 
   const handleFilterChange = React.useCallback((state: SidebarFilterState) => {
     cancelPendingBuildingNavigation();
+    const researchSubmarket = workspaceRef.current.research?.submarket;
+    if (researchSubmarket && (state.submarkets.length !== 1 || state.submarkets[0] !== researchSubmarket)) {
+      dispatchWorkspace({ type: 'end-research' });
+    }
     const isDefault = isDefaultFilterState(state);
     const hasOtherWorkspaceState = activeCompareGroups.length > 0 || Boolean(keyword);
     setUserHasInteracted(!isDefault || hasOtherWorkspaceState);
@@ -1028,6 +1048,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         filterState={filterState}
         renderMode={renderMode}
         baseMapPointsVisible={baseMapPointsVisible}
+        futureMarkersEnabled={futureSupplyEnabled && competitorBuildings === null}
         onBaseMapPointsChange={visible => { readingStore.baseMapPointsVisible = visible; setBaseMapPointsVisible(visible); }}
         compareGroups={activeCompareGroups}
         filterCompareGroups={compareGroups}
@@ -1073,6 +1094,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         onRemoveFilterChip={patch => issueFilterCommand('patch', patch)}
         onResetFilters={handleResetAllFilters}
         onRenderModeChange={handleRenderModeChange}
+        onZoom={step => {
+          canvasCoordinator.current?.cancel();
+          controllerRef.current?.zoomBy(step);
+        }}
+        onResetCamera={() => {
+          canvasCoordinator.current?.cancel();
+          controllerRef.current?.resetToDefaultView(true);
+        }}
         onOpenList={() => setIsListVisible(true)}
         onCloseList={() => setIsListVisible(false)}
         onRetryMap={() => {

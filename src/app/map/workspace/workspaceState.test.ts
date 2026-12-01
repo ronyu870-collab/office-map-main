@@ -40,7 +40,7 @@ describe('map workspace navigation and physical canvas budget', () => {
     const snapshot = { filters: createDefaultFilterState(), input: '原输入', retained: false };
     const first = workspaceReducer(initialWorkspaceState, { type: 'research', name: 'CBD', snapshot });
     const next = workspaceReducer(first, { type: 'research', name: '金融街', snapshot: { ...snapshot, input: 'changed' } });
-    expect(next.research).toBe(snapshot);
+    expect(next.research).toEqual({ ...snapshot, submarket: '金融街' });
     expect(next.right).toEqual({ kind: 'submarket', name: '金融街' });
     expect(workspaceReducer(next, { type: 'retain' }).research?.retained).toBe(true);
   });
@@ -50,10 +50,10 @@ describe('map workspace navigation and physical canvas budget', () => {
     state = workspaceReducer(state, { type: 'retain' });
     const baseline = { ...initial, filters: { ...initial.filters, submarkets: ['CBD'] } };
     state = workspaceReducer(state, { type: 'research', name: '中关村', snapshot: baseline });
-    expect(state.research).toBe(baseline);
+    expect(state.research).toEqual({ ...baseline, submarket: '中关村' });
     expect(state.research?.retained).toBe(false);
     state = workspaceReducer(state, { type: 'research', name: '金融街', snapshot: initial });
-    expect(state.research).toBe(baseline);
+    expect(state.research).toEqual({ ...baseline, submarket: '金融街' });
   });
   it('never spends the minimum desktop canvas width on panels, even when resizing', () => {
     for (let width = 1000; width <= 2200; width += 10) {

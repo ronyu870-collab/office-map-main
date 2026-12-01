@@ -48,12 +48,13 @@ function openPopup(fromMarker = false) {
     expect(document.querySelector('.building-popup')).toBeNull();
     expect(shown).toHaveLength(1);
     shown[0].hover();
-    const markerHint = document.body.querySelector<HTMLElement>('div[style*="pointer-events: none"]');
-    expect(markerHint).toHaveStyle({ opacity: '1' });
+    const markerHint = document.body.querySelector<HTMLElement>('.map-hover-tooltip');
+    expect(markerHint).toHaveAttribute('aria-hidden', 'false');
+    expect(markerHint).toHaveTextContent(building.name);
     shown[0].click();
-    expect(markerHint).toHaveStyle({ opacity: '0' });
+    expect(markerHint).toHaveAttribute('aria-hidden', 'true');
     shown[0].hover();
-    expect(markerHint).toHaveStyle({ opacity: '0' });
+    expect(markerHint).toHaveAttribute('aria-hidden', 'true');
   } else {
     instance.openBuildingInfoWindow(building.id);
   }

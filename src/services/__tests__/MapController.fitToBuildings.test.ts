@@ -49,3 +49,43 @@ it('keeps radius filtering meaningful when SDK geometry is unavailable', () => {
   expect(value.calculateDistance([116, 40], [116, 40])).toBe(0);
   expect(value.calculateDistance([116, 40], [116, 40.01])).toBeCloseTo(1113.195, 1);
 });
+
+it('zooms by one step around the current center, clamps to SDK bounds and respects reduced motion', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const { controller, map } = setup();
+  const center = { lng: 116.45, lat: 39.91 };
+  let zoom = 13.2;
+  Object.assign(map, { getCenter: () => center, getZoom: () => zoom, getZooms: () => [10, 14] });
+  controller.zoomBy(1);
+  expect(map.setZoomAndCenter).toHaveBeenLastCalledWith(14, center, true, 0);
+  zoom = 14;
+  controller.zoomBy(1);
+  expect(map.setZoomAndCenter).toHaveBeenCalledOnce();
+  controller.zoomBy(-1);
+  expect(map.setZoomAndCenter).toHaveBeenLastCalledWith(13, center, true, 0);
+  controller.resetToDefaultView();
+  expect(map.setZoomAndCenter).toHaveBeenLastCalledWith(11.2, [116.460787, 39.905477], true, 0);
+});
+
+it('draws transit and district overlays in the quieter palette using their actual geometry', async () => {
+  const { controller, map } = setup();
+  const overlays = vi.fn();
+  Object.assign(map, { add: overlays, remove: vi.fn(), setFitView: vi.fn() });
+  class Overlay { constructor(readonly options: Record<string, unknown>) {} }
+  const center = [116.46, 39.91];
+  const path = [center, [116.47, 39.91], [116.47, 39.92]];
+  const station = { id: 'station', name: '建国门站', center };
+  Object.assign(controller, { AMap: { Polygon: Overlay, Polyline: Overlay, Marker: Overlay, Circle: Overlay },
+    _localMapDataCache: { districts: [{ name: '朝阳区', boundaries: [path] }], subways: [{ name: '地铁1号线', path, stations: [station] }] } });
+  await controller.drawDistrictBoundaries(['朝阳区']);
+  expect(overlays).toHaveBeenLastCalledWith(expect.objectContaining({ options:
+    expect.objectContaining({ path, strokeWeight: 1.5, strokeOpacity: .45, fillOpacity: .03, strokeStyle: 'dashed' }) }));
+  expect(await controller.fetchAndDrawSubwayLine('地铁1号线')).toEqual([station]);
+  expect(overlays).toHaveBeenLastCalledWith(expect.objectContaining({ options:
+    expect.objectContaining({ path, strokeColor: '#6b728e', strokeWeight: 2.5, strokeOpacity: .65 }) }));
+  controller.drawSubwayRadius(station, 3000);
+  expect(overlays).toHaveBeenLastCalledWith([
+    expect.objectContaining({ options: expect.objectContaining({ position: center, content: expect.stringContaining('#6b728e') }) }),
+    expect.objectContaining({ options: expect.objectContaining({ center, radius: 3000, strokeColor: '#6b728e', strokeWeight: 1.5, strokeOpacity: .35, fillOpacity: .06 }) }),
+  ]);
+});

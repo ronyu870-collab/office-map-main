@@ -81,7 +81,10 @@ function instrumentMap() {
   window.AMap.InfoWindow = class extends Popup { open(...args) { stats.nativeOpens++; super.open(...args); } };
 }
 const observations = [];
-const widths = process.env.MAP_WORKSPACE_WIDTHS ? process.env.MAP_WORKSPACE_WIDTHS.split(',').map(Number) : [1536,1280,1024,900,820,768,844,390,320];
+const aestheticsOnly = process.env.MAP_WORKSPACE_AESTHETICS_ONLY === '1';
+const shots = process.env.MAP_AESTHETICS_SHOTS ?? (aestheticsOnly ? '/tmp/map-aesthetics-shots' : undefined);
+if (shots) fs.mkdirSync(shots, { recursive: true });
+const widths = process.env.MAP_WORKSPACE_WIDTHS ? process.env.MAP_WORKSPACE_WIDTHS.split(',').map(Number) : aestheticsOnly ? [1536,390] : [1536,1280,1024,900,820,768,844,390,320];
 assert.ok(widths.length && widths.every(width=>[1536,1280,1024,900,820,768,844,390,320].includes(width)));
 try {
   for (const width of widths) {
@@ -135,11 +138,14 @@ try {
             if (dataGate) await dataGate;
             return route.fulfill({ json: { buildings: dataRows, display_overrides: [] } });
           }
-          if (url.pathname === '/api/map/submarket') return route.fulfill({ json: {
-            submarket: 'CBD', stockCount: 3, profileAvailable: true, profilePublished: true,
-            profile: { submarket: 'CBD', headline: '国际商务集聚区', overview: '测试区域介绍', industries: '', transport: '', demographics: [], policies: [], insights: [], updatedAt: '2026-11-18T00:00:00Z', updatedBy: null },
-            trends: { all: [], a: [], b: [] }, trendError: false, quarterMethod: 'same quarter', source: 'building_metrics',
-          } });
+          if (url.pathname === '/api/map/submarket') {
+            const submarket = url.searchParams.get('submarket') || 'CBD';
+            return route.fulfill({ json: {
+              submarket, stockCount: submarket === 'CBD' ? 3 : 1, profileAvailable: true, profilePublished: true,
+              profile: { submarket, headline: submarket === 'CBD' ? '国际商务集聚区' : '测试区域定位', overview: '测试区域介绍', industries: '', transport: '', demographics: [], policies: [], insights: [], updatedAt: '2026-11-18T00:00:00Z', updatedBy: null },
+              trends: { all: [], a: [], b: [] }, trendError: false, quarterMethod: 'same quarter', source: 'building_metrics',
+            } });
+          }
           if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 204 });
           return route.continue();
         }
@@ -161,6 +167,10 @@ try {
         localStorage.setItem('colliers_trusted_device_until', String(Date.now() + 86400000));
         localStorage.setItem('sb-example-auth-token', JSON.stringify(session));
       }, { origin: base.origin, session });
+      if (aestheticsOnly) {
+        observations.push(await verifySubmarketDesign(context, { base, width, stock, future, shots }));
+        continue;
+      }
       page = await context.newPage();
       console.log("viewport", width);
       page.on('pageerror', error => errors.push(error.message));
@@ -187,7 +197,9 @@ try {
       const modeGroup = await page.locator('.map-toolbar-mode-group').boundingBox();
       const toolbarActions = await page.locator('.map-toolbar-actions').boundingBox();
       assert.ok(modeGroup.x + modeGroup.width + 6 <= toolbarActions.x, 'mode/legend and project actions remain separate without overlapping');
-      assert.ok((await page.locator('.map-toolbar-search').boundingBox()).width >= 200, 'project search retains useful reading width');
+      const searchBox = await page.locator('.map-toolbar-search').boundingBox();
+      assert.ok(searchBox.width >= 200, 'project search retains useful reading width');
+      if (width === 900) assert.ok(Math.abs(searchBox.y + searchBox.height / 2 - modeGroup.y - modeGroup.height / 2) <= 1, '900px toolbar fits one row');
       for (const name of ['未来供应','项目列表']) {
         const action=page.getByRole('button',{name,exact:true});
         assert.ok((await action.innerText()).trim().length>0,'supply and list have visible action labels');
@@ -869,7 +881,7 @@ try {
         }
       }
 
-      if ([1536,390].includes(width)) observations.push(await verifySubmarketDesign(context, { base, width, stock }));
+      if ([1536,390].includes(width)) observations.push(await verifySubmarketDesign(context, { base, width, stock, future, shots }));
 
       // Use a fresh map page: the full list deliberately remains mounted after
       // closing, while earlier assertions inspect the map's entire DOM text.

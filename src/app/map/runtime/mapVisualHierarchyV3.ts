@@ -1,10 +1,9 @@
 'use client';
 import { createSubmarketBubble } from './mapSubmarketPresentation';
-import { leedFallbackBadge } from '@/src/lib/leed-display';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 
-import { createSelectionMarker, futureSupplyImage } from './mapSelectionMarker';
-import { mapBuildingLabel } from './mapMarkerLabel';
+import { createSelectionMarker, futureSupplyImage, leedMarkerVisual, markerBadgeImage } from './mapSelectionMarker';
+import { MAP_BUILDING_LABEL_STYLE, mapBuildingLabel } from './mapMarkerLabel';
 import { markerTextColor } from './mapMarkerContrast';
 
 import type { MapController } from '@/src/services/MapController';
@@ -13,12 +12,17 @@ import { mapOptionalNumber } from '../model/vacancyMetrics';
 import { controllerInternals, type ControllerInternals } from './mapNativeMarkerRenderer';
 import { latestFormalMetric } from '../model/quarterlyFacts';
 import { officeGrade } from '../model/marketIdentity';
-import { buildSubmarketBubbleEntries, mapLeedLevel } from './mapSubmarketOverview';
+import { buildSubmarketBubbleEntries } from './mapSubmarketOverview';
 
 type RenderMode = 'default' | 'rent' | 'vacancy' | 'leed';
 type MarkerTier = 'submarket' | 'dot' | 'building';
 
+type StockIcon = { type: 'image'; image: string; size: [number, number]; anchor: 'center' };
 type LayerSet = {
+  stockIcons: ((scale: number) => void)[];
+  badgeScale: number;
+  resizeDots: (size: number) => void;
+  dotSize: number;
   submarkets: any[];
   mass: any | null;
   detail: any | null;
@@ -69,15 +73,6 @@ function smoothStep(start: number, end: number, value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function latestMetric(building: any): any | null {
   return latestFormalMetric(building?.metrics);
@@ -143,16 +138,7 @@ function visualFor(building: any, mode: RenderMode, groups?: any[]) {
     fontSize = text.length > 3 ? 10.5 : 12;
     background = !hasValue ? PALETTE.neutral : percent >= 30 ? PALETTE.extreme : percent >= 20 ? PALETTE.high : percent >= 10 ? PALETTE.medium : PALETTE.low;
   } else {
-    const leed = mapLeedLevel(building?.leed_certification);
-    if (leed.includes('PLATINUM')) {
-      background = '#d9edf3'; border = '#68aebf'; textColor = '#225a68'; text = 'P';
-    } else if (leed.includes('GOLD')) {
-      background = '#eadfbd'; border = '#b69a52'; textColor = '#6f5a25'; text = 'G';
-    } else if (leed.includes('SILVER')) {
-      background = '#e7ebef'; border = '#9ca8b3'; textColor = '#52606d'; text = 'S';
-    } else {
-      background = '#eef1f4'; border = '#bdc6ce'; textColor = '#6f7c89'; text = leed === 'CERTIFIED' ? 'C' : leedFallbackBadge(leed);
-    }
+    return leedMarkerVisual(building?.leed_certification);
   }
 
   const override = mode === 'default' ? groupColor(building, groups) : undefined;
@@ -172,10 +158,9 @@ function dotImage(background: string, border: string): string {
   return dataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5.1" fill="#fff" fill-opacity=".95"/><circle cx="6" cy="6" r="4" fill="${background}" stroke="${border}" stroke-width=".7"/></svg>`);
 }
 
-function detailImage(visual: ReturnType<typeof visualFor>): string {
-  return dataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34"><circle cx="17" cy="17" r="16" fill="#fff" fill-opacity=".97"/><circle cx="17" cy="17" r="13.7" fill="${visual.background}" stroke="${visual.border}" stroke-width="1.3"/><text x="17" y="17.4" text-anchor="middle" dominant-baseline="middle" font-family="Arial,PingFang SC,Microsoft YaHei,sans-serif" font-size="${visual.fontSize}" font-weight="600" fill="${visual.textColor}">${escapeHtml(visual.text)}</text></svg>`);
+function stockIcon(visual: ReturnType<typeof visualFor>, scale = 1): StockIcon {
+  return { type: 'image', image: markerBadgeImage(visual, scale), size: [34, 34], anchor: 'center' };
 }
-
 
 function tierForZoom(zoom: number): MarkerTier {
   if (zoom < BREAKPOINTS.submarketToDot) return 'submarket';
@@ -293,7 +278,7 @@ export function installMapVisualHierarchyV3(
   let lastMode: RenderMode = 'default';
   let lastGroups: any[] | undefined;
   c.setWorkspaceSelectionRenderer?.(building => building._dataType === 'future'
-    ? futureSupplyImage(building, lastMode) : detailImage(visualFor(building, lastMode, lastGroups)));
+    ? futureSupplyImage(building, lastMode) : markerBadgeImage(visualFor(building, lastMode, lastGroups)));
   let lastShowAreaPlaceholders = false;
   let lastOverviewBuildings: any[] | undefined;
   let pendingFrame: number | null = null;
@@ -339,7 +324,7 @@ export function installMapVisualHierarchyV3(
     clearSelection();
     if (c.isWorkspaceActive?.()) return;
     if (!building || !hasMapCoordinates(building)) return;
-    const element = createSelectionMarker(detailImage(visualFor(building, lastMode, lastGroups)));
+    const element = createSelectionMarker(markerBadgeImage(visualFor(building, lastMode, lastGroups)));
     selectedMarker = new Marker({
       position: [building.location_lng, building.location_lat],
       content: element,
@@ -458,7 +443,7 @@ export function installMapVisualHierarchyV3(
         style: styles,
       });
       mass.on?.('mouseover', (event: any) => {
-        if (currentTier !== 'dot' && !zooming) return;
+        if (currentTier !== 'dot' || zooming) return;
         const building = event?.data?.__building;
         if (!building) return;
         c.showHoverTooltip?.(
@@ -469,7 +454,7 @@ export function installMapVisualHierarchyV3(
       });
       mass.on?.('mouseout', () => c.hideHoverTooltip?.());
       mass.on?.('click', (event: any) => {
-        if (currentTier === 'submarket' && !zooming) return;
+        if (currentTier !== 'dot' || zooming) return;
         openAfterZoom(event?.data?.__building);
       });
       mass.setMap?.(map);
@@ -495,6 +480,16 @@ export function installMapVisualHierarchyV3(
     });
 
     const detailItems: any[] = [];
+    const stockIcons: LayerSet['stockIcons'] = [];
+    const icons = new Map<string, StockIcon>();
+    const cachedIcon = (visual: ReturnType<typeof visualFor>, scale: number) => {
+      const key = JSON.stringify([visual, scale]);
+      const existing = icons.get(key);
+      if (existing) return existing;
+      const icon = stockIcon(visual, scale);
+      icons.set(key, icon);
+      return icon;
+    };
     const nameItems: any[] = [];
     for (const building of buildings) {
       if (!hasMapCoordinates(building)) continue;
@@ -516,8 +511,9 @@ export function installMapVisualHierarchyV3(
         zIndex: rank,
         anchor: 'center',
         extData: { id: building.id },
-        icon: { type: 'image', image: detailImage(visual), size: [34, 34], anchor: 'center' },
+        icon: cachedIcon(visual, 1),
       });
+      if (typeof icon.setIcon === 'function') stockIcons.push(scale => icon.setIcon(cachedIcon(visual, scale)));
       const showBuildingHover = (event: any) => {
         if (currentTier !== 'building' || zooming) return;
         cancelHoverHide();
@@ -532,7 +528,7 @@ export function installMapVisualHierarchyV3(
       icon.on?.('mouseover', showBuildingHover);
       icon.on?.('mouseout', hideBuildingHover);
       icon.on?.('click', () => {
-        if (currentTier !== 'building' && !zooming) return;
+        if (currentTier !== 'building' || zooming) return;
         showSelection(building);
         c.openBuildingInfoWindow?.(building.id);
       });
@@ -554,15 +550,7 @@ export function installMapVisualHierarchyV3(
           content: mapBuildingLabel(buildingName),
           direction: 'right',
           offset: [22, 0],
-          style: {
-            fontSize: 11,
-            fontWeight: '600',
-            fillColor: '#26394d',
-            strokeColor: '#ffffff',
-            strokeWidth: 3,
-            padding: '1, 2',
-            fold: false,
-          },
+          style: MAP_BUILDING_LABEL_STYLE,
         },
       });
       nameLabel.on?.('mouseover', showBuildingHover);
@@ -577,7 +565,20 @@ export function installMapVisualHierarchyV3(
 
     detail.add?.(detailItems);
     names.add?.(nameItems);
-    const set: LayerSet = { submarkets, mass, detail, names, labels, ranks, future: [], futureLabels: new Map(), futureSignature: '' };
+    const dotStyles = new Map([[12, styles]]);
+    const resizeDots = (size: number) => {
+      if (typeof mass?.setStyle !== 'function') return;
+      let resized = dotStyles.get(size);
+      if (!resized) {
+        resized = styles.map(style => ({ ...style, size: new Size(size, size), anchor: new Pixel(size / 2, size / 2) }));
+        dotStyles.set(size, resized);
+      }
+      mass.setStyle(resized);
+    };
+    const set: LayerSet = {
+      stockIcons, badgeScale: 1, resizeDots, dotSize: 12,
+      submarkets, mass, detail, names, labels, ranks, future: [], futureLabels: new Map(), futureSignature: '',
+    };
     syncFutureLayer(set, mode, tierForZoom(map.getZoom?.() ?? 11) === 'building');
     map.add?.(detail);
     map.add?.(names);
@@ -591,6 +592,25 @@ export function installMapVisualHierarchyV3(
     container.dataset.markerTier = currentTier;
 
     syncFutureLayer(current, lastMode, tierForZoom(zoom) === 'building');
+    // Scale the SVG artwork inside its fixed SDK collision and hit box.
+    // Cache six sizes and mutate icons only when the gesture crosses a step.
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    if (current && (!zooming || zoom >= BREAKPOINTS.buildingGestureStart || current.badgeScale !== 1)) {
+      const progress = smoothStep(BREAKPOINTS.buildingGestureStart, BREAKPOINTS.buildingGestureEnd, zoom);
+      const step = Math.round(progress * 5);
+      const scale = !zooming || reduced ? 1 : 0.78 + 0.22 * step / 5;
+      if (scale !== current.badgeScale) {
+        current.badgeScale = scale;
+        current.stockIcons.forEach(update => update(scale));
+      }
+    }
+    if (current && zoom < BREAKPOINTS.buildingGestureEnd) {
+      const size = reduced || zoom < 12.93 ? 12 : zoom < 13.12 ? 14 : 15;
+      if (size !== current.dotSize) {
+        current.resizeDots(size);
+        current.dotSize = size;
+      }
+    }
     const state = zooming ? gestureOpacity(zoom) : idleOpacity(currentTier, zoom);
     applyOpacity(current, state, 1);
     applyOpacity(outgoing, state, 0);

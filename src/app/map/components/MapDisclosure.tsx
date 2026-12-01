@@ -5,7 +5,7 @@ import { ChevronDown, X } from 'lucide-react';
 import { WORKSPACE_MOTION, animateWorkspace, useSurfacePresence } from '../runtime/workspaceMotion';
 
 /** Nonmodal, viewport-bounded disclosure shared by map statistics, legends and list options. */
-export function MapDisclosure({ label, children, className = '', active = true, width: preferredWidth = 264, actionMenu = false, heading, dismissLabel = '关闭' }: { label: React.ReactNode; children: React.ReactNode; className?: string; active?: boolean; width?: number; actionMenu?: boolean; heading?: string; dismissLabel?: string }) {
+export function MapDisclosure({ label, children, className = '', active = true, width: preferredWidth = 264, actionMenu = false, heading, dismissLabel = '关闭', fade = true }: { label: React.ReactNode; children: React.ReactNode; className?: string; active?: boolean; width?: number; actionMenu?: boolean; heading?: string; dismissLabel?: string; fade?: boolean }) {
   const root = React.useRef<HTMLDetailsElement>(null);
   const content = React.useRef<HTMLDivElement>(null);
   const lastFocused = React.useRef<HTMLElement | null>(null);
@@ -24,7 +24,10 @@ export function MapDisclosure({ label, children, className = '', active = true, 
   React.useLayoutEffect(() => {
     const element = content.current;
     const start = interrupted.current; interrupted.current = null;
-    const animation = animateWorkspace(element, open ? [{ opacity: 0, transform: 'translateY(-4px)', ...start }, { opacity: 1, transform: 'translateY(0)' }] : [{ opacity: 1, transform: 'translateY(0)', ...start }, { opacity: 0, transform: 'translateY(-4px)' }], open ? WORKSPACE_MOTION.state : WORKSPACE_MOTION.feedback, open ? 'none' : 'forwards');
+    const shown = { opacity: 1, transform: 'translateY(0)' };
+    const offset = { opacity: fade ? 0 : 1, transform: 'translateY(-4px)' };
+    const first = { ...(open ? offset : shown), ...start, ...(!fade && { opacity: 1 }) };
+    const animation = animateWorkspace(element, [first, open ? shown : offset], open ? WORKSPACE_MOTION.state : WORKSPACE_MOTION.feedback, open ? 'none' : 'forwards');
     return () => {
       if (element && animation && (animation.playState === 'running' || animation.pending)) {
         const style = getComputedStyle(element);
@@ -32,7 +35,7 @@ export function MapDisclosure({ label, children, className = '', active = true, 
       }
       animation?.cancel();
     };
-  }, [open]);
+  }, [open, fade]);
   const id = React.useId();
   const closeActionMenu = () => {
     if (root.current) root.current.open = false;
@@ -122,7 +125,7 @@ export function MapDisclosure({ label, children, className = '', active = true, 
       if (next) document.querySelectorAll<HTMLDetailsElement>('.map-disclosure[open]').forEach(el => { if (el !== root.current) el.open = false; });
       setOpen(next);
     }}>{label}<ChevronDown size={14} aria-hidden="true" /></summary>
-    {presence.present ? createPortal(<div ref={content} id={id} className="map-disclosure-content" tabIndex={-1} role={heading ? 'region' : undefined} aria-labelledby={heading ? `${id}-heading` : undefined} onFocusCapture={event => { if (event.target instanceof HTMLElement) lastFocused.current = event.target; }} onClick={actionMenu ? event => {
+    {(open || (fade && presence.present)) ? createPortal(<div ref={content} id={id} className="map-disclosure-content" tabIndex={-1} role={heading ? 'region' : undefined} aria-labelledby={heading ? `${id}-heading` : undefined} onFocusCapture={event => { if (event.target instanceof HTMLElement) lastFocused.current = event.target; }} onClick={actionMenu ? event => {
       if ((event.target as HTMLElement).closest('button:not([disabled]), a[href]')) closeActionMenu();
     } : undefined} inert={!open || undefined} aria-hidden={!open || undefined}>{heading ? <div className="map-disclosure-heading"><h2 id={`${id}-heading`}>{heading}</h2><button type="button" className="workspace-icon" aria-label={dismissLabel} title={dismissLabel} onClick={closeActionMenu}><X size={16} aria-hidden="true" /></button></div> : null}{presence.children}</div>, document.body) : null}
   </details>;
