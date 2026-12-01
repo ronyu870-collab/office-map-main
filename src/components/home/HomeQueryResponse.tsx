@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { responseNarrative } from '@/src/lib/intelligence/query/responsePresentation';
+import { responseNarrative, responsePresentationSchema } from '@/src/lib/intelligence/query/responsePresentation';
 import type { AnswerSelection } from '@/src/lib/intelligence/query/answerSelection';
 import { Button } from '@/src/components/ui/Button';
 import styles from './HomeQueryResultExperience.module.css';
@@ -17,12 +17,15 @@ type Props = { message?: string; result?: QueryResultView; executionStatus?: 'co
  * formal results always use the versioned adapter and verified result renderer. */
 export const HomeQueryResponse = React.memo(function HomeQueryResponse({ message, result, executionStatus, collapsed = false, answerSelection, onReveal, ...props }: Props) {
   const text = React.useMemo(() => responseNarrative(message, result, executionStatus), [message, result, executionStatus]);
+  const grounded = responsePresentationSchema.safeParse(result?.parameters.responsePresentation).data?.narrativeRole === 'grounded';
   const primary = answerSelection?.results.find(item => item.result.resultId === answerSelection.primaryResultId);
   const main = primary?.result ?? result;
   const companions = answerSelection?.results.filter(item => item.result.resultId !== answerSelection.primaryResultId) ?? [];
   return <>
     {answerSelection?.notice && <p className={styles.answerNotice} role="status">{answerSelection.notice}</p>}
-    {text && text !== answerSelection?.notice && <responseBlockRenderers.text text={text} navigation />}
+    {text && text !== answerSelection?.notice && (grounded
+      ? text.split('\n\n').map((paragraph, index) => <p className={styles.groundedParagraph} key={index}>{paragraph}</p>)
+      : <responseBlockRenderers.text text={text} navigation />)}
     {main && <>
       {collapsed && <Button variant="ghost" onClick={onReveal ?? props.onExpand}>展开本次结果</Button>}
       <div hidden={collapsed}>

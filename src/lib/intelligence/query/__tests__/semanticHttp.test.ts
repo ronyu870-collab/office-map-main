@@ -40,7 +40,7 @@ function harness() {
   const config = { revision: 'a'.repeat(64), enabled: true, allSubmarkets: true, submarkets: ['CBD', '金融街'],
     fields: ['height', 'floors', 'parking', 'totalArea', 'vacantArea', 'netEffectiveRent'],
     failRpc: null as string | null, failKind: null as string | null, modelBudget: true, available: [...quarters],
-    availableByFields: {} as Record<string, Quarter[]>,
+    availableByFields: {} as Record<string, Quarter[]>, availableByMarket: {} as Record<string, Quarter[]>,
     afterAppend: null as ((kind: string) => void) | null, afterContextRead: null as (() => void) | null };
   const result = (data: unknown) => ({ data, error: null });
   const failure = (code = 'XX000', message = 'synthetic service failure') => ({ data: null, error: { code, message } });
@@ -85,7 +85,7 @@ function harness() {
     }
     if (name === 'ai_query_available_periods') return result({ version: 'authorized-periods/1', permission_revision: config.revision,
       read_at: '2026-11-15T10:00:00Z', inventory_time: 'current_catalog', fields: args.p_fields, truncated: false,
-      periods: config.availableByFields[(args.p_fields as string[]).join(',')] ?? config.available });
+      periods: config.availableByMarket[(args.p_submarkets as string[] | null)?.join(',') ?? ''] ?? config.availableByFields[(args.p_fields as string[]).join(',')] ?? config.available });
     if (name === 'ai_query_quarterly_coverage') {
       const year = args.p_year as number, quarter = args.p_quarter as number;
       const pending = year === 2026 && quarter === 3;
@@ -199,16 +199,26 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
     expect(first.body.result.parameters.interpretation.periodBasis).toContain('不强制跨指标共同样本');
     expect(h.calls('ai_query_snapshot_read')).toHaveLength(1);
     expect(h.calls('ai_query_snapshot_read')[0][1].p_fields).toEqual(['netEffectiveRent', 'totalArea', 'vacantArea']);
-    expect(h.calls('ai_query_available_periods')).toHaveLength(2);
+    expect(h.calls('ai_query_available_periods')).toHaveLength(4);
     h.config.availableByFields = {};
     h.config.available.push({ year: 2026, quarter: 4 });
     const replay = await h.submit(question);
     expect(replay.status).toBe(202);
     expect(replay.body.requestId).toBe(first.body.requestId);
     expect(h.calls('ai_query_snapshot_read')).toHaveLength(1);
-    expect(h.calls('ai_query_available_periods')).toHaveLength(2);
+    expect(h.calls('ai_query_available_periods')).toHaveLength(4);
     expect(understandWithModel).not.toHaveBeenCalled();
   });
+  it('uses the latest common formal quarter even if one market has newer data', async () => {
+    const h = harness();
+    h.config.availableByMarket = { CBD: [quarters[2], quarters[3]], 金融街: [quarters[2]] };
+    const response = await h.submit(input('比较最新季度CBD、金融街净有效租金'));
+    expect(response.status).toBe(200);
+    expect(response.body.result.parameters.executedPlan).toMatchObject({ period: quarters[2] });
+    expect(response.body.result.parameters.interpretation.periodBasis).toContain('各子市场都有有效样本');
+    expect(h.calls('ai_query_available_periods').map(([, args]) => args.p_submarkets)).toEqual([['CBD'], ['金融街']]);
+  });
+
   it('multi-metric period lookup refuses an ungranted secondary field before any metadata or snapshot read', async () => {
     const h = harness(); h.config.fields = ['totalArea', 'netEffectiveRent'];
     const denied = await h.submit(input('最新季度CBD净有效租金和空置率'));
@@ -288,7 +298,6 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
 
   it.each([
     { question: '查询净有效租金', reason: 'scope_required' },
-    { question: 'CBD净有效租金', reason: 'period_required' },
     { question: 'CBD最贵的楼是哪栋？', reason: 'metric_required' },
     { question: 'CBD租赁成交情况', reason: 'unsupported' },
   ])('delivers $question over the actual 422 HTTP path and satisfies the browser response schema', async ({ question, reason }) => {
@@ -300,6 +309,14 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
     expect(h.calls('ai_query_snapshot_read')).toHaveLength(0);
     expect(understandWithModel).not.toHaveBeenCalled();
   });
+  it('defaults a clear conversational metric query to the latest authorized formal quarter', async () => {
+    const h = harness();
+    const response = await h.submit(input('CBD净有效租金'));
+    expect(response.status).toBe(200);
+    expect(response.body.result.parameters.executedPlan).toMatchObject({ period: quarters[3], metric: 'rent' });
+    expect(understandWithModel).not.toHaveBeenCalled();
+  });
+
   it('keeps a normal authorized factual query compatible with the same browser schema', async () => {
     const h = harness();
     const response = await h.submit(input('2026Q3 CBD净有效租金'));
@@ -314,7 +331,7 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
     const response = await h.submit(input('2026Q3CBD净有效租金水平怎么样'));
     expect(response.status).toBe(422);
     expect(response.body).toMatchObject({ status: 'clarification', reason: 'unrecognized' });
-    expect(response.body.message).toContain('模型语义解析暂不可用');
+    expect(response.body.message).toContain('暂时没能确认');
     expect(queryReplySchema.parse(response.body).status).toBe('clarification');
     expect(understandWithModel).toHaveBeenCalledOnce();
     expect(h.calls('ai_query_snapshot_read')).toHaveLength(0);
@@ -333,12 +350,13 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
   });
 
   it('T11 refuses old available-quarter clarification when authorization narrows after preparation but catalog access remains', async () => {
-    const h = harness();
+    const h = harness(), initial = input('CBD最贵的楼是哪栋？');
+    const metric = await h.submit(initial); expect(metric.status).toBe(422);
     h.config.afterAppend = kind => {
       if (kind !== 'denied') return;
       h.config.revision = 'f'.repeat(64); h.config.allSubmarkets = false; h.config.submarkets = ['金融街'];
     };
-    const response = await h.submit(input('CBD净有效租金'));
+    const response = await h.submit(input('就按净有效租金', initial.conversation.id, metric.body.requestId));
     expect(response.status).toBe(403);
     expect(response.body).not.toHaveProperty('options'); expect(response.body).not.toHaveProperty('result');
     expect(response.headers.get('x-query-delivery-token')).toBeNull();
@@ -351,7 +369,9 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
   });
 
   it('T11 also blocks clarification replay when its authorization changes after encrypted context read', async () => {
-    const h = harness(), question = input('CBD净有效租金');
+    const h = harness(), initial = input('CBD最贵的楼是哪栋？');
+    const metric = await h.submit(initial); expect(metric.status).toBe(422);
+    const question = input('就按净有效租金', initial.conversation.id, metric.body.requestId);
     const first = await h.submit(question); expect(first.status).toBe(422);
     expect(first.body.options[0].label).toBe('最新季度（2026Q3）');
     const deliveries = h.decoded(first.body.requestId, 'delivery_receipt').length;
@@ -435,7 +455,7 @@ describe('P1 actual semantic HTTP and encrypted-context integration', () => {
   it('does not invoke the semantic provider when its cross-instance budget denies the request', async () => {
     const h = harness(); identityState.modelConfigured = true; h.config.modelBudget = false;
     const result = await h.submit(input('2026Q3CBD净有效租金水平怎么样'));
-    expect(result.status).toBe(422); expect(result.body.message).toContain('额度');
+    expect(result.status).toBe(422); expect(result.body.message).toContain('再补充一个明确的查询条件');
     expect(understandWithModel).not.toHaveBeenCalled(); expect(h.calls('ai_query_snapshot_read')).toHaveLength(0);
   });
 

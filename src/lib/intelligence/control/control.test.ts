@@ -2,7 +2,7 @@ import { runAgentLoop } from '../agent/agentOrchestrator';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createModelRuntime, modelAvailability } from '../agent/modelRuntime';
+import { availableQueryModes, createModelRuntime, modelAvailability } from '../agent/modelRuntime';
 import type { AgentCompletion, ModelAdapter, ProviderId } from '../agent/modelProtocol';
 import { createDeepSeekAdapter } from '../agent/deepseekAdapter';
 import { ModelProviderError } from '../agent/modelProvider';
@@ -164,6 +164,34 @@ describe('cross-instance binding and read failures', () => {
     let paused=false;const client=db(()=>({data:{allowed:true,...active,revision:randomUUID(),paused,disabledModels:[],disabledProviders:[]},error:null}));
     const binding=await bindRuntimeControl(client,identity,signal(),randomUUID());expect(modelAvailability(actorId,binding.availabilityModels).openai).toBe(true);expect(modelAvailability(randomUUID(),binding.availabilityModels).openai).toBe(false);
     paused=true;const stopped=await bindRuntimeControl(client,identity,signal(),randomUUID());expect(modelAvailability(actorId,stopped.availabilityModels).openai).toBe(false);
+  });
+  it('advertises only live published tiers and falls back to actual per-mode environment configuration', async () => {
+    const published = snapshot();
+    let paused = false;
+    const client = db(() => ({ data: { allowed: true, ...published, paused, revision: randomUUID(),
+      disabledModels: ['ds-pro'], disabledProviders: [] }, error: null }));
+    const binding = await bindRuntimeControl(client, identity, signal(), randomUUID());
+    expect(availableQueryModes(actorId, binding)).toEqual(['quick', 'professional']);
+    paused = true;
+    expect(availableQueryModes(actorId, await bindRuntimeControl(client, identity, signal(), randomUUID()))).toEqual([]);
+    vi.stubEnv('DEEPSEEK_MODEL', 'deepseek-v4-flash');
+    expect(availableQueryModes(actorId, { beforeCall: async () => {} })).toEqual(['quick', 'professional', 'deep']);
+    vi.stubEnv('DEEPSEEK_API_KEY', '');
+    expect(availableQueryModes(actorId, { beforeCall: async () => {} })).toEqual([]);
+  });
+  it('enables Thinking for a verified deep model without inheriting it into quick mode', async () => {
+    const published = snapshot();
+    published.models = published.models.map(entry => entry.provider === 'deepseek'
+      ? { ...entry, reasoning: true, continuation: true } : entry);
+    const deepseek = adapter('deepseek');
+    for (const mode of ['quick', 'deep'] as const) {
+      const runtime = createModelRuntime({ actorId, question: '解释数据', mode,
+        control: { snapshot: published, beforeCall: async () => {} }, adapters: { deepseek },
+        revalidate: async () => {}, onAttempt: async () => {} });
+      await runtime.invoke([], signal());
+    }
+    expect(deepseek.mock.calls[0][3]?.reasoningEffort).toBeUndefined();
+    expect(deepseek.mock.calls[1][3]?.reasoningEffort).toBe('high');
   });
   it('blocks paid calls on database failure without throwing at deterministic-query binding', async () => {
     const binding=await bindRuntimeControl(db(()=>({error:{code:'08006',message:'synthetic outage'}})),identity,signal(),randomUUID());

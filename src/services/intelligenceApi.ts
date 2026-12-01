@@ -1,5 +1,5 @@
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import type { RecommendationResponse } from '@/src/lib/intelligence/recommendationEngine';
+import type { RecommendationBuildingSource, RecommendationResponse } from '@/src/lib/intelligence/recommendationEngine';
 import type { RequirementParseResult } from '@/src/lib/intelligence/requirementSchema';
 
 async function readJson<T>(response: Response, fallback: string): Promise<T> {
@@ -41,4 +41,22 @@ export async function recommendIntelligenceBuildings(
     signal,
   });
   return readJson<RecommendationResponse>(response, 'AI 推荐生成失败，请稍后重试');
+}
+
+export async function readProposalCandidates(reference: string, buildingIds: string[], accessToken: string, signal: AbortSignal) {
+  const response = await fetch('/api/intelligence/proposal-candidates', {
+    method: 'POST',
+    headers: withImpersonationHeaders({ 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` }),
+    body: JSON.stringify({ reference, buildingIds }),
+    cache: 'no-store',
+    signal,
+  });
+  const result = await readJson<{ reference: string; period: { year: number; quarter: number } | null; candidates: RecommendationBuildingSource[] }>(
+    response, '候选方案数据读取失败');
+  const period = result.period ? `${result.period.year} Q${result.period.quarter}` : null;
+  if (result.reference !== reference || result.candidates.length !== buildingIds.length
+    || new Set(result.candidates.map(item => item.id)).size !== buildingIds.length
+    || result.candidates.some(item => !buildingIds.includes(item.id) || item.metricPeriod !== null && item.metricPeriod !== period))
+    throw new Error('候选方案与原推荐结果不一致，请重新生成。');
+  return result.candidates;
 }

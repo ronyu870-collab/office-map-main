@@ -151,6 +151,8 @@ export function prepareExportResult(results: readonly QueryResult[], raw: unknow
     { key: 'export_period', label: '原结果期间', unit: null },
   ] : []), ...fields.map(key => columns.find(column => column.key === key)!)];
   if (outputColumns.length > 30) throw new Error('AGENT_EXPORT_COLUMN_LIMIT');
+  const deliveryRows = rows.map(row => ({ ...row,
+    cells: Object.fromEntries(outputColumns.map(column => [column.key, row.cells[column.key]])) }));
   const result: QueryResult = { ...base, resultId: randomUUID(), operation: 'list', analysis: null,
     dataVersion: createHash('sha256').update(JSON.stringify(results.map(item => item.dataVersion))).digest('hex'),
     // The derived table has its own shape. Original analytics and research
@@ -164,8 +166,9 @@ export function prepareExportResult(results: readonly QueryResult[], raw: unknow
       ...(lease ? { dataDomain: LEASE_DOMAIN, leaseBindings, leaseProviderMinGroupSize: Math.max(...results.map(r => typeof r.parameters.leaseProviderMinGroupSize === 'number' ? r.parameters.leaseProviderMinGroupSize : 100)) } : {}),
       agentExport: { version: 'agent-export/1', format: args.format, singleSheet: args.singleSheet,
         matchedRows, exportedRows: rows.length, selection: args, lineage } },
-    table: { id: 'export', columns: outputColumns, rows: rows.map(row => ({ ...row,
-      cells: Object.fromEntries(outputColumns.map(column => [column.key, row.cells[column.key]])) })) },
+    // Keep full archived sources and ACL inputs for recovery. The XLSX/CSV
+    // renderers project provenance from the final delivery rows and columns.
+    table: { id: 'export', columns: outputColumns, rows: deliveryRows },
     sources: [...sources.values()], limitations: [...new Set(results.flatMap(result => result.limitations)),
       '导出读取完整正式结果，不受界面分页或模型预览限制；来源、期间及原始统计口径保留。',
       ...(args.topN ? ['Top N 保留末位并列；缺失值排在最后，不当成零。'] : [])] };

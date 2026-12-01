@@ -90,6 +90,15 @@ export function useAppSession(): AppSessionContextValue {
   return context ?? standalone;
 }
 
+function clearQueryRecoveryReferences() {
+  try {
+    for (let index = sessionStorage.length - 1; index >= 0; index--) {
+      const key = sessionStorage.key(index);
+      if (key?.startsWith('trusted-query:last:')) sessionStorage.removeItem(key);
+    }
+  } catch { /* Storage is optional. */ }
+}
+
 /**
  * Root session owner.
  *
@@ -106,6 +115,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [session, setResolvedSession] = useState<AuthSessionResult | null>(null);
   const publishedSessionRef = useRef<AuthSessionResult | null>(null);
   const setSession = useCallback((value: AuthSessionResult | null) => {
+    const previous = publishedSessionRef.current;
+    if (previous && (!value || previous.user.id !== value.user.id || previous.session.user.id !== value.session.user.id
+      || previous.role !== value.role || previous.sessionId !== value.sessionId)) clearQueryRecoveryReferences();
     publishedSessionRef.current = value;
     setResolvedSession(value);
   }, []);
@@ -145,6 +157,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       } catch (error) {
         if (generation !== sessionGenerationRef.current) return null;
         console.error('解析应用会话失败:', error);
+        if (publishedSessionRef.current) return publishedSessionRef.current;
         setSession(null);
         setStatus('unauthenticated');
         setShowWarning(false);
@@ -266,6 +279,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, authSession) => {
       if (event === 'SIGNED_OUT') {
+        clearQueryRecoveryReferences();
         setAllowHomeNavigation(false);
         sessionGenerationRef.current += 1;
         inFlightSessionRef.current = null;

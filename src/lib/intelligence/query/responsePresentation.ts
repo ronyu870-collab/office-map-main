@@ -14,7 +14,8 @@ import type { ResearchAnalysis } from './researchAnalysisView';
  * copying tables, sources or model-authored values into another protocol. */
 export const responsePresentationSchema = z.object({
   version: z.literal('response-presentation/1'),
-  narrativeRole: z.enum(['analysis', 'result_summary', 'delivery_status']),
+  narrativeRole: z.enum(['analysis', 'result_summary', 'delivery_status', 'grounded']),
+  evidence: z.array(z.object({ row: z.number().int().nonnegative(), field: z.string() })).max(48).optional(),
 });
 export type ResponseBlock =
   | { type: 'text'; text: string }
@@ -153,7 +154,7 @@ export function composeResponse(message: string | undefined, result?: QueryResul
   const report = reportDescriptorSchema.safeParse(result.parameters.agentReport).data;
   const chart = agentChartDescriptorSchema.safeParse(result.parameters.agentChart).data;
   const legacyDelivery = result.parameters.responsePresentation == null && !!(exported || report || chart);
-  const narrative = presentation ? presentation.narrativeRole === 'analysis' : !legacyDelivery;
+  const narrative = presentation ? ['analysis', 'grounded'].includes(presentation.narrativeRole) : !legacyDelivery;
   const resultId = result.resultId;
   const decision = responseDecision(result, task, question);
   const tableFirst = decision.details === 'inline' && preferTable(result, question) && decision.primaryExpression !== 'file' && decision.primaryExpression !== 'research';
@@ -165,7 +166,7 @@ export function composeResponse(message: string | undefined, result?: QueryResul
   else if (decision.primaryExpression !== 'status') {
     // A short lead is useful for comparisons/research, but repeating a fact or
     // an entity's fields above its formal visual adds no information.
-    if (task !== 'profile_evidence' && ['chart', 'table'].includes(decision.primaryExpression)) blocks.push({ type: 'summary', resultId });
+    if (presentation?.narrativeRole !== 'grounded' && task !== 'profile_evidence' && ['chart', 'table'].includes(decision.primaryExpression)) blocks.push({ type: 'summary', resultId });
     if (decision.primaryExpression === 'fact') blocks.push({ type: 'metrics', resultId });
     if (decision.primaryExpression === 'entity') blocks.push({ type: 'building', resultId });
     if (tableFirst) blocks.push({ type: 'table', resultId });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { QueryClientError } from './queryClientErrors';
+import { deliveryFailureMessages, type DeliveryFailure } from '@/src/lib/intelligence/query/deliveryFailures';
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { AgentProgressEvent } from '@/src/lib/intelligence/agent/agentStreamProtocol';
 import { buildingContextSchema, type BuildingContext } from '@/src/lib/intelligence/query/buildingCards';
@@ -38,7 +39,9 @@ import { answerSelectionSchema } from '@/src/lib/intelligence/query/answerSelect
 import { resultViewSchema, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import { queryActionSchema, queryClarificationReasonSchema, queryConversationSchema, type QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
 
-const capabilitiesSchema = z.object({ modelModes: z.array(z.enum(['quick', 'professional', 'deep'])).optional(), enabled: z.boolean(), examples: z.array(z.string()).max(20), permissionRevision: z.string().optional(), internalExport: z.boolean().optional(), agentEnabled: z.boolean().optional(), agentStreamEnabled: z.boolean().optional() });
+import { modelModeSchema, type ModelMode } from '@/src/lib/intelligence/agent/modelProtocol';
+
+const capabilitiesSchema = z.object({ modelModes: z.array(modelModeSchema).max(3).optional(), enabled: z.boolean(), examples: z.array(z.string()).max(20), permissionRevision: z.string().optional(), internalExport: z.boolean().optional(), agentEnabled: z.boolean().optional(), agentStreamEnabled: z.boolean().optional() });
 export const queryReplySchema = z.object({ requestId: z.uuid().optional(), status: z.string(), reason: z.union([queryClarificationReasonSchema, z.enum(['scope_limit', 'history_reopen'])]).optional(), error: z.string().optional(), message: z.string().optional(), result: resultViewSchema.optional(), answerSelection: answerSelectionSchema.optional(), historySaved: z.boolean().optional(), isNativeAgent: z.boolean().optional(),
   conversation: queryConversationSchema.optional(), options: z.array(queryActionSchema).max(6).optional(),
   agent: z.object({
@@ -104,6 +107,21 @@ async function call(path: string, scope: QueryClientScope, signal: AbortSignal, 
   } finally { clearTimeout(timer); signal.removeEventListener('abort', relay); }
 }
 
+function deliveryError(failure: DeliveryFailure) {
+  const kind = failure === 'sign_in' || failure === 'access_denied' ? 'identity' : 'service';
+  return new QueryClientError(kind, deliveryFailureMessages[failure], failure);
+}
+
+function deliveryHttpError(status: number, body?: unknown) {
+  if (status === 401) return deliveryError('sign_in');
+  if (status === 403) return deliveryError('access_denied');
+  const code = z.object({ failureCode: z.string() }).safeParse(body).data?.failureCode;
+  if (status === 409) return deliveryError(code === 'not_ready' ? 'not_ready' : 'changed');
+  if (status === 413) return deliveryError(code === 'csv_alternative' ? 'csv_alternative' : 'scope_limit');
+  if (status === 422) return deliveryError(code === 'selection_invalid' ? 'selection_invalid' : 'unsupported');
+  return deliveryError('unavailable');
+}
+
 async function callOnce(path: string, scope: QueryClientScope, signal: AbortSignal, body?: unknown,
   downloadResultId?: string, onStreamProgress?: (event: AgentProgressEvent) => void): Promise<unknown> {
   const [{ getSessionFast }, { withImpersonationHeaders, getImpersonationTargetUserId }] = await Promise.all([
@@ -114,7 +132,8 @@ async function callOnce(path: string, scope: QueryClientScope, signal: AbortSign
     signal.throwIfAborted();
   // This is a client race guard, not authorization. The server independently
   // verifies the token, simulation, current DB session and grants every time.
-    if (!session || session.session.user.id !== scope.actorId || session.user.id !== scope.effectiveId
+    if (!session) throw deliveryError('sign_in');
+    if (session.session.user.id !== scope.actorId || session.user.id !== scope.effectiveId
       || session.sessionId !== scope.sessionId || getImpersonationTargetUserId() !== scope.targetId) throw new QueryClientError('identity', '查询身份已变化，请重新进入主页。');
     return session;
   };
@@ -127,6 +146,10 @@ async function callOnce(path: string, scope: QueryClientScope, signal: AbortSign
     const { readAgentEventStream } = await import('./agentStreamReader');
     const final = await readAgentEventStream(response, signal, onStreamProgress ?? (() => {}));
     const raw = final.reply;
+    if (!final.receipt) {
+      await currentSession();
+      return raw;
+    }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
       throw new QueryClientError('protocol', 'AI 流式终态响应格式不正确。');
     const bytes = new TextEncoder().encode(JSON.stringify(raw));
@@ -150,28 +173,38 @@ async function callOnce(path: string, scope: QueryClientScope, signal: AbortSign
     if (officeFormat && officeMimes[officeFormat] && (mime !== officeMimes[officeFormat] || !filename.endsWith('.' + officeFormat))) throw new Error('研究文件下载格式不正确。');
     if ((body as { format?: string } | undefined)?.format === 'pdf' && (mime !== 'application/pdf' || !filename.endsWith('.pdf'))) throw new Error('PDF 下载格式不正确。');
     const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > 32 * 1024 * 1024) throw new Error('下载文件超过当前支持的大小。');
+    if (bytes.byteLength > 32 * 1024 * 1024) throw deliveryError('scope_limit');
     if (mime === 'application/pdf' && new TextDecoder('ascii').decode(new Uint8Array(bytes, 0, Math.min(5, bytes.byteLength))) !== '%PDF-') throw new Error('PDF 文件内容无效。');
     if (officeFormat && officeMimes[officeFormat] && (bytes.byteLength < 4 || new Uint8Array(bytes)[0] !== 0x50 || new Uint8Array(bytes)[1] !== 0x4b)) throw new Error('研究文件内容无效。');
     const digest = await sha256(new Uint8Array(bytes));
-    if (digest !== response.headers.get('x-artifact-sha256')) throw new Error('下载校验失败，请重试。');
+    if (digest !== response.headers.get('x-artifact-sha256')) throw deliveryError('verification_failed');
     await currentSession();
     const file = { blob: new Blob([bytes], { type: mime }), filename };
     await bindReceipt(file, response, new Uint8Array(bytes)); await currentSession();
     return file;
   }
+  if (path === '/capabilities' && response.status === 403) return { enabled: false, examples: [] };
+  // A recovery may return the original terminal query's scope-limit envelope.
+  // Preserve that request reference and its normal receipt verification.
+  if ((downloadResultId || path === '/artifact' || path === '/recover' && response.status !== 413) && !response.ok) {
+    const failure = [409, 413, 422].includes(response.status) && response.headers.get('content-type')?.includes('application/json')
+      ? await response.json().catch(() => undefined) : undefined;
+    signal.throwIfAborted();
+    throw deliveryHttpError(response.status, failure);
+  }
+  if (['/capabilities', '/agent', ''].includes(path) && (response.status === 401 || response.status === 403))
+    throw new QueryClientError('identity', '查询身份已变化，请重新进入主页。');
   if (!response.headers.get('content-type')?.includes('application/json')) {
     if (response.status === 401 || response.status === 403) throw new QueryClientError('identity', '查询身份已变化，请重新进入主页。');
     throw new QueryClientError('service', '查询服务未返回可识别的结果。');
   }
-  if (path === '/capabilities' && !response.ok && response.status !== 403) throw new Error('暂时无法核对查询资格。');
+  if (path === '/capabilities' && !response.ok) throw new QueryClientError('service', '暂时无法核对查询资格。');
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.byteLength > 64 * 1024 * 1024) throw new Error('查询响应过大。');
   const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (value && typeof value === 'object') await bindReceipt(value, response, bytes);
   await currentSession();
-  if (path === '/artifact' && !response.ok) throw new Error(z.object({ error: z.string() }).safeParse(value).data?.error ?? '本次图表或下载请求未完成。');
-  if (downloadResultId) throw new Error('下载未返回文件，请稍后重试。');
+  if (downloadResultId) throw deliveryError('unavailable');
   return value;
 }
 export const trustedQueryClient = {
@@ -212,7 +245,7 @@ export const trustedQueryClient = {
       || reply.conversation.parentRequestId !== input.conversation.parentRequestId)) throw new Error('查询响应与当前对话不一致，请重试原请求。');
     return received(scope, raw, reply);
   },
-  submitAgent: async (scope: QueryClientScope, input: { idempotencyKey: string; question: string; conversation?: QueryConversation; mode?: 'quick' | 'professional' | 'deep' }, signal: AbortSignal): Promise<QueryReply> => {
+  submitAgent: async (scope: QueryClientScope, input: { idempotencyKey: string; question: string; conversation?: QueryConversation; mode?: ModelMode }, signal: AbortSignal): Promise<QueryReply> => {
     if (!input.conversation) throw new Error('需要有效的对话标识。');
     const raw = await call('/agent', scope, signal, input), reply = decodeQueryReply(raw);
     if (reply.conversation && (reply.conversation.id !== input.conversation.id
@@ -220,7 +253,7 @@ export const trustedQueryClient = {
     return received(scope, raw, reply);
   },
   submitAgentStream: async (scope: QueryClientScope,
-    input: { idempotencyKey: string; question: string; conversation: QueryConversation; mode?: 'quick' | 'professional' | 'deep' },
+    input: { idempotencyKey: string; question: string; conversation: QueryConversation; mode?: ModelMode },
     signal: AbortSignal, onProgress: (event: AgentProgressEvent) => void): Promise<QueryReply> => {
     const raw = await call('/agent/stream', scope, signal, input, undefined, onProgress);
     const reply = decodeQueryReply(raw);
@@ -229,6 +262,11 @@ export const trustedQueryClient = {
       throw new Error('AI 流式响应与当前对话不一致，请重试原请求。');
     return received(scope, raw, reply);
   },
-  recover: async (scope: QueryClientScope, requestId: string, signal: AbortSignal): Promise<QueryReply> => { const raw = await call('/recover', scope, signal, { requestId, action: 'recover' }); return received(scope, raw, decodeQueryReply(raw)); },
+  recover: async (scope: QueryClientScope, requestId: string, signal: AbortSignal): Promise<QueryReply> => {
+    const raw = await call('/recover', scope, signal, { requestId, action: 'recover' });
+    const reply = decodeQueryReply(raw);
+    if (reply.requestId && reply.requestId !== requestId) throw new QueryClientError('protocol', '恢复编号与原请求不一致。');
+    return received(scope, raw, reply);
+  },
   reportDelivery,
 };

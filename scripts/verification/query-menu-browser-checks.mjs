@@ -150,7 +150,7 @@ export async function checkAllQueryMenus(session, helpers) {
   control.exportFailures = 1;
   await download.click();
   await page.getByRole('button', { name: 'Excel', exact: true }).click();
-  await answer.getByRole('status').filter({ hasText: /合成下载失败|下载未完成|暂不可用/ }).waitFor();
+  await answer.getByRole('status').filter({ hasText: /请稍后从当前结果或历史记录继续操作/ }).waitFor();
   console.log('menus: retry download');
   await download.click();
   const file = page.waitForEvent('download');

@@ -1,3 +1,4 @@
+import { quarterSchema } from './contracts';
 import type { QueryResultView } from './presentation';
 import { resultMetricColumns, resultMetrics } from './multiMetricView';
 
@@ -19,6 +20,7 @@ export function resultAvailability(result: QueryResultView): ResultAvailability 
   };
   if (result.operation === 'list' && !leaseAggregate) return null;
   const metrics = resultMetrics(result);
+  const period = quarterSchema.safeParse(result.parameters.period).data;
   const keys = leaseAggregate ? ['count', 'area'].filter(key => result.table.columns.some(column => column.key === key))
     : metrics.length ? metrics.flatMap(metric => {
       const columns = resultMetricColumns(result, metric);
@@ -28,5 +30,6 @@ export function resultAvailability(result: QueryResultView): ResultAvailability 
   if (!keys.length || result.table.rows.some(row => keys.some(key => row.cells[key]?.kind === 'number'))) return null;
   return { kind: 'missing', title: leaseAggregate ? '该期间暂无可交付统计' : '有记录，但没有可用的指标数值',
     description: leaseAggregate ? '未返回有效统计值，不能当作零成交；期间、范围和已有来源可在数据依据中查看。'
-      : '指标缺失、无效或尚未核验，不能按零处理；具体状态可在数据依据中查看。' };
+      : period ? `${period.year}Q${period.quarter} 暂无符合本次条件的有效样本。缺失不计为零。`
+      : '本次查询缺少有效样本。具体口径和缺失情况可在数据依据中查看。' };
 }

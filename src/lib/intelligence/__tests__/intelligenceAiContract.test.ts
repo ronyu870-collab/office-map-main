@@ -1,60 +1,51 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import type { DataAuthority } from '../query/serverAuthority';
 
-const root = process.cwd();
-const source = (path: string) => readFileSync(resolve(root, path), 'utf8');
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), authority: vi.fn(), receive: vi.fn(), append: vi.fn(), rpc: vi.fn() }));
+vi.mock('../query/serverAuthority', () => ({ verifyQueryIdentity: mocks.verify, loadDataAuthority: mocks.authority }));
+vi.mock('../query/http', () => ({ queryHttpDependencies: () => ({ client: { rpc: mocks.rpc }, keys: { digestKey: new Uint8Array(32) } }) }));
+vi.mock('../query/auditStore', () => ({ createRpcAuditPort: () => ({ receive: mocks.receive, append: mocks.append }) }));
+import { requireIntelligenceAccess, runAuditedIntelligence } from '../serverContext';
 
-describe('Intelligence AI integration contract', () => {
-  it('keeps DeepSeek credentials server-only and uses structured Responses API output', () => {
-    const parser = source('src/lib/intelligence/deepSeekRequirementParser.ts');
-    const envExample = source('.env.local.example');
+const identity = { actorId: 'admin', effectiveUserId: 'admin', sessionId: 'session', expiresAt: 1e15 };
+const authority = { ...identity, permissionRevision: 'revision-1', policyVersion: 'policy-1', sessionActive: true,
+  grants: ['query:catalog', 'query:quarter', 'query:brochure'], fields: ['netEffectiveRent', 'totalArea'],
+  allBuildings: false, buildingIds: ['tower'], allSubmarkets: false, submarkets: ['CBD'] } satisfies DataAuthority;
+const signal = new AbortController().signal;
+const request = (headers?: HeadersInit) => new Request('https://example.test/api/intelligence/recommend', { headers });
 
-    expect(parser).toContain('process.env.DEEPSEEK_API_KEY');
-    expect(parser).toContain('/responses');
-    expect(parser).toContain("type: 'json_schema'");
-    expect(parser).toContain("reasoning: { effort: 'none' }");
-    expect(parser).toContain("cache: 'no-store'");
-    expect(parser).not.toContain('NEXT_PUBLIC_DEEPSEEK');
-    expect(envExample).toContain('DEEPSEEK_API_KEY=sk_REPLACE_ME');
-    expect(envExample).not.toContain('NEXT_PUBLIC_DEEPSEEK');
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubEnv('AI_QUERY_HTTP_ENABLED', 'true');
+  mocks.verify.mockResolvedValue(identity);
+  mocks.authority.mockResolvedValue(authority);
+  mocks.receive.mockResolvedValue({ replayed: false });
+});
+afterEach(vi.unstubAllEnvs);
+
+describe('legacy AI uses the common admin-only authority and durable audit', () => {
+  it('denies global disable and a self-simulation before reading any data', async () => {
+    await expect(requireIntelligenceAccess(request({ 'x-colliers-impersonate-user': 'admin' }), signal)).rejects.toThrow('QUERY_DENIED');
+    vi.stubEnv('AI_QUERY_HTTP_ENABLED', 'false');
+    await expect(requireIntelligenceAccess(request(), signal)).rejects.toThrow('QUERY_DENIED');
+    expect(mocks.verify).not.toHaveBeenCalled();
   });
 
-  it('requires verified authentication and Intelligence Preview access through one shared server boundary', () => {
-    const context = source('src/lib/intelligence/serverContext.ts');
-    const parseRoute = source('src/app/api/intelligence/parse-requirement/route.ts');
-    const recommendRoute = source('src/app/api/intelligence/recommend/route.ts');
-
-    expect(context).toContain('resolveEffectiveRequestIdentity(request, client)');
-    expect(context).toContain('isIntelligencePreviewEnabled(identity.effectiveRole)');
-    expect(parseRoute).toContain('requireIntelligenceAccess(request)');
-    expect(recommendRoute).toContain('requireIntelligenceAccess(request)');
-    expect(parseRoute).toContain('RequirementParseInputSchema.safeParse');
-    expect(recommendRoute).toContain('RequirementParseInputSchema.safeParse');
-    expect(recommendRoute).toContain('normalizeRequirementAgainstVocabulary');
+  it('rejects a verified identity with no independent query grant', async () => {
+    mocks.authority.mockResolvedValueOnce({ ...authority, grants: ['query:catalog'] });
+    await expect(requireIntelligenceAccess(request(), signal)).rejects.toThrow('QUERY_DENIED');
+    expect(mocks.receive).not.toHaveBeenCalled();
   });
 
-  it('registers privacy-preserving B summaries with managed after lifecycle', () => {
-    const parseRoute = source('src/app/api/intelligence/parse-requirement/route.ts');
-    const recommendRoute = source('src/app/api/intelligence/recommend/route.ts');
-    const auditCoverage = source('scripts/check-audit-coverage.mjs');
-
-    expect(parseRoute).toContain("action_type: 'AI_REQUIREMENT_PARSE'");
-    expect(recommendRoute).toContain("action_type: 'AI_RECOMMENDATION'");
-    expect(parseRoute).toContain('requirement_length: requirementLength');
-    expect(recommendRoute).toContain('requirement_length: requirementLength');
-    expect(recommendRoute).toContain('candidate_count: response.plan.candidateCount');
-    expect(parseRoute).toContain('await auditAIParse(');
-    expect(recommendRoute).toContain('await auditRecommendation(');
-    expect(parseRoute).not.toMatch(/\bvoid\s+auditAIParse\s*\(/);
-    expect(recommendRoute).not.toMatch(/\bvoid\s+auditRecommendation\s*\(/);
-    expect(parseRoute).toContain('scheduleAuditBestEffort(client');
-    expect(recommendRoute).toContain('scheduleAuditBestEffort(client');
-    expect(auditCoverage).toContain('server audit write is unawaited');
-    expect(auditCoverage).toContain('unawaitedServerAuditCalls');
-    expect(parseRoute).not.toContain('details: { requirement');
-    expect(recommendRoute).not.toContain('details: { requirement');
-    expect(parseRoute).not.toContain('target_name: input.data.requirement');
-    expect(recommendRoute).not.toContain('target_name: input.data.requirement');
+  it('durably audits before model execution and blocks delivery if authorization changes during audit', async () => {
+    mocks.authority.mockResolvedValueOnce(authority).mockResolvedValueOnce(authority)
+      .mockResolvedValueOnce({ ...authority, permissionRevision: 'revision-2' });
+    const context = await requireIntelligenceAccess(request(), signal);
+    await expect(runAuditedIntelligence(context, 'AI_RECOMMENDATION', '合成需求', signal, async () => {
+      expect(mocks.receive).toHaveBeenCalledOnce();
+      expect(mocks.append.mock.calls.map(call => call[1])).toEqual(['running']);
+      return { candidate: 'synthetic' };
+    })).rejects.toThrow('QUERY_DENIED');
+    expect(mocks.append.mock.calls.map(call => call[1])).toEqual(['running', 'response_generated', 'succeeded', 'correction']);
   });
 });

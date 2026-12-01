@@ -4,7 +4,7 @@ import { readAvailablePeriods, type AvailablePeriods } from './availablePeriods'
 import type { BuildingFacts, Quarter } from './contracts';
 import { parseQueryPlan, type QueryPlan } from './plan';
 import type { NumericField } from './registry';
-import type { SemanticContext, SemanticResolution } from './semanticPlanner';
+import { expandPendingQuestion, type SemanticContext, type SemanticResolution } from './semanticPlanner';
 import type { DataAuthority, VerifiedQueryIdentity } from './serverAuthority';
 import { loadDataAuthority } from './serverAuthority';
 import { readQuerySnapshots } from './snapshotReader';
@@ -13,15 +13,19 @@ import { shiftQuarter } from './relativeQuarter';
 const normalized = (value: string) => value.normalize('NFKC').replace(/[\s·•._,，。()（）\-—/\\]+/g, '').toLowerCase();
 export type BuildingIdentity = { id: string; name: string; submarket: string | null; aliases?: string[] };
 /** Similarity may offer candidates; only canonical or governed exact identities select automatically. */
-export function resolveBuildingCandidates(name: string, rows: BuildingIdentity[], exactAliases: { building_id: string }[] = [], projectAliases: { building_id: string }[] = []) {
+export function resolveBuildingCandidates(name: string, rows: BuildingIdentity[], exactAliases: { building_id: string }[] = [], projectAliases: { building_id: string }[] = [], allowShortName = false) {
   const target = normalized(name), byId = new Map(rows.map(row => [row.id, row]));
   const projects = [...new Set(projectAliases.map(row => row.building_id))].flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
-  if (projectAliases.length) return { unique: null, candidates: projects, reason: 'project' as const };
+  if (projects.length) return { unique: null, candidates: projects, reason: 'project' as const };
   const exactIds = new Set(exactAliases.map(row => row.building_id));
   const exact = rows.filter(row => normalized(row.name) === target || row.aliases?.some(alias => normalized(alias) === target) || exactIds.has(row.id));
   if (exact.length === 1) return { unique: exact[0], candidates: exact, reason: 'exact' as const };
   if (exact.length > 1) return { unique: null, candidates: exact, reason: 'ambiguous' as const };
-  return { unique: null, candidates: rows.filter(row => normalized(row.name).includes(target) || row.aliases?.some(alias => normalized(alias).includes(target))), reason: 'candidate' as const };
+  const candidates = rows.filter(row => normalized(row.name).includes(target) || row.aliases?.some(alias => normalized(alias).includes(target)));
+  const shortName = (value: string) => normalized(value).replace(/(?:大厦|写字楼|中心|广场|大楼|办公楼)$/, '');
+  if (allowShortName && candidates.length === 1 && target.length >= 2 && shortName(candidates[0].name) === target)
+    return { unique: candidates[0], candidates, reason: 'short_name' as const };
+  return { unique: null, candidates, reason: 'candidate' as const };
 }
 export function buildingLocationTarget(question: string): string | null {
   const match = /^(?:请问)?(.{2,80}?)(?:(?:位于|属于)(?:哪个|哪一)子市场|在哪(?:个|一)?子市场)[。？?]?$/.exec(question.trim());
@@ -31,6 +35,7 @@ export function buildingLocationTarget(question: string): string | null {
 function parseBuildingIntroduction(question: string): string | null {
   const text = question.normalize('NFKC').trim().replace(/[。？?]$/, '');
   const match = /^(?:请)?(?:介绍(?:一下)?|了解一下|查看|查一下)(.{2,80}?)$/.exec(text)
+    ?? /^(?:请问)?(.{2,32}?)(?:怎么样|如何|咋样)$/.exec(text)
     ?? /^(.{2,80})的(?:楼宇|项目)(?:概况|信息)$/.exec(text);
   if (!match) return null;
   const separator = /(?:[,，;；]+\s*(?:并(?:提供|附上|查看)?|再(?:提供|附上|查看)?|附上|包括|以及)?|(?:并提供|并附上|并查看|包含|包括|以及))/.exec(match[1]);
@@ -43,8 +48,10 @@ function parseBuildingIntroduction(question: string): string | null {
 }
 export function buildingProfileTarget(question: string): string | null {
   const target = parseBuildingIntroduction(question);
-  return target && (/大厦|中心|广场|大楼|写字楼|楼宇|楼座|[一二三四五六1-6]期|[A-Z]座/i.test(target)
-    || /的(?:楼宇|项目)(?:概况|信息)[。？?]?$/.test(question.trim())) ? target : null;
+  if (!target || /净有效租金|空置率|什么|市场|市况|行情|趋势|评级|概念|价格|怎么计算|费用|统计/.test(target)) return null;
+  return /大厦|中心|广场|大楼|写字楼|楼宇|楼座|[一二三四五六1-6]期|[A-Z]座/i.test(target)
+    || /^(?:请)?(?:介绍(?:一下)?|了解一下).{2,24}[。？?]?$|(?:怎么样|如何|咋样|的(?:楼宇|项目)(?:概况|信息))[。？?]?$/.test(question.trim())
+    ? target : null;
 }
 const emptyContext = (): SemanticContext => ({ version: 'colliers-semantic-context/1', comparisonSubmarkets: [] });
 function clarify(question: string, context: SemanticContext, message: string, rows: BuildingIdentity[] = []): SemanticResolution {
@@ -59,10 +66,10 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
   context?: SemanticContext; buildingSelection?: BuildingSelection; allowProjectProfile?: boolean; signal: AbortSignal }): Promise<{ resolution: SemanticResolution; availability?: AvailablePeriods } | null> {
   const { client, authority, signal } = input;
   const context = input.context ?? emptyContext();
-  const option = context.pending?.clarification.options.find(item => item.question === input.question && item.id.startsWith('building:'));
+  const option = context.pending?.clarification.options.find(item => item.question === expandPendingQuestion(input.question, context) && item.id.startsWith('building:'));
   const selection = input.buildingSelection ?? (option ? { ids: [option.id.slice(9)], intent: 'profile' as const } : undefined);
   const locationTarget = selection ? null : buildingLocationTarget(input.question);
-  const profileTarget = selection || locationTarget ? null : parseBuildingIntroduction(input.question);
+  const profileTarget = selection || locationTarget ? null : buildingProfileTarget(input.question);
   const target = locationTarget ?? profileTarget;
   if (!selection && !target) return null;
   if (input.buildingSelection && input.question !== buildingIntentQuestions[input.buildingSelection.intent]) {
@@ -93,19 +100,24 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
     ]);
     if (exact.error || project.error) throw new Error('QUERY_READ_UNAVAILABLE');
     const aliasesById = new Map(aliases.map(row => [row.id, Array.isArray(row.former_names) ? row.former_names.filter(value => typeof value === 'string') : []]));
-    const resolved = resolveBuildingCandidates(target, rows.map(row => ({ ...row, aliases: aliasesById.get(row.id) })), exact.data ?? [], project.data ?? []);
+    const resolved = resolveBuildingCandidates(target, rows.map(row => ({ ...row, aliases: aliasesById.get(row.id) })), exact.data ?? [], project.data ?? [], !!profileTarget);
     const market = resolved.candidates[0]?.submarket;
     if (locationTarget && resolved.reason !== 'candidate' && market
       && resolved.candidates.every(candidate => candidate.submarket === market)) {
       buildingLocation = { subject: locationTarget, submarket: market };
       chosen = resolved.candidates;
-    } else if (input.allowProjectProfile && profileTarget && resolved.reason === 'project' && resolved.candidates.length) {
+    } else if (input.allowProjectProfile && profileTarget && /中心|广场|园区|[一二三四五六1-6]期/.test(profileTarget) && resolved.reason === 'project' && resolved.candidates.length) {
       chosen = resolved.candidates;
     } else if (!resolved.unique || locationTarget) {
       if ((await loadDataAuthority(client, input.identity, signal)).permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+      const towerOrder = (name: string) => name.replace(/([一二三四五六七八九])(?=[座栋期])/g, value => String('一二三四五六七八九'.indexOf(value) + 1));
       return { resolution: clarify(input.question, context, resolved.candidates.length
         ? `${resolved.reason === 'project' ? '该名称对应项目或多栋楼座，不能自动选定其中一栋。' : '尚不能唯一确定楼宇。'}请选择具体项目${resolved.candidates.length > 5 ? '；这里只列出前5个候选，也可输入更完整名称' : ''}。`
-        : '当前获权目录中没有唯一匹配的楼宇。请提供系统中的完整楼名；不会按相似名称自动关联。', resolved.candidates) };
+        : '当前获权目录中没有唯一匹配的楼宇。请提供系统中的完整楼名；不会按相似名称自动关联。', [...resolved.candidates].sort((left, right) => {
+          const nearby = context.lastPlan?.scope.submarkets ?? [];
+          return Number(nearby.includes(right.submarket ?? '')) - Number(nearby.includes(left.submarket ?? ''))
+            || (left.submarket ?? '').localeCompare(right.submarket ?? '', 'zh-CN') || towerOrder(left.name).localeCompare(towerOrder(right.name), 'zh-CN', { numeric: true });
+        })) };
     } else chosen = [resolved.unique];
   }
   const intent = selection?.intent ?? 'profile';
@@ -144,6 +156,6 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
   return { availability, resolution: { kind: 'plan', plan, context: { version: 'colliers-semantic-context/1', lastPlan: plan, comparisonSubmarkets: [] },
     interpretation: { version: 'colliers-semantic-planner/1', method: 'bounded_semantic_rules', resolvedQuestion: intent === 'peers' ? '查询所选项目所属子市场的获权楼宇目录（包含所选项目）' : `${chosen.map(row => row.name).join('、')}：${intent === 'rent_trend' ? '近四个季度净有效租金趋势' : '楼宇信息与已有获权指标'}`,
       periodBasis: period ? `按所选楼宇获权有效记录定位 ${period.year}Q${period.quarter}，不是实时数据` : '没有可用季度时只展示目录与获权楼书参数',
-      periods, availableThrough: period, unavailablePeriods: [], inherited: [], ...(buildingLocation ? { buildingLocation } : {}), ...(profileTarget ? { buildingProfile: true } : {}), notices: ['楼宇按明确主键匹配；项目级和同名候选必须确认。'] },
+      periods, availableThrough: period, unavailablePeriods: [], inherited: [], ...(buildingLocation ? { buildingLocation } : {}), ...(profileTarget || option ? { buildingProfile: true } : {}), notices: ['楼宇按明确主键匹配；项目级和同名候选必须确认。'] },
     limitations: ['本表中的楼层数按原来源口径。建筑面积、建成年份及地址以单独获权的目录或楼书资料为准。', ...(intent === 'peers' ? ['同子市场目录包含当前项目，不以名称排除或合并楼座。'] : [])] } };
 }

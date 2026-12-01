@@ -8,6 +8,9 @@ import { installSyntheticMap } from './fixtures/map-adapter.mjs';
 const base = new URL(process.argv[2]);
 const baseline = process.argv.includes('--baseline');
 const identityBaseline = process.argv.includes('--identity-baseline');
+const scoped = !baseline && !identityBaseline;
+const reference = '12345678-3333-4333-8333-333333333333';
+const readsPerSet = scoped ? 1 : 3;
 assert.ok(['127.0.0.1', 'localhost'].includes(base.hostname), 'isolated loopback builds only');
 const { chromium } = createRequire(import.meta.url)(process.env.PERF_PLAYWRIGHT_MODULE || 'playwright-core');
 const browser = await chromium.launch({ ...(process.env.PERF_BROWSER_CHANNEL === 'chromium' ? {} : { channel: 'chrome' }), headless: true });
@@ -27,7 +30,7 @@ const projects = [
   { id: 'gamma', name: '合成中心东座', former_names: ['合成旧楼东座'] },
   { id: 'delta', name: '合成丁楼' }, { id: 'epsilon', name: '合成戊楼' },
 ];
-const draft = { version: 1, clientName: '', requirementFingerprint: 'fixture', updatedAt: '2026-11-10T00:00:00Z',
+const draft = { version: 1, clientName: '', requirementFingerprint: 'fixture', proposalReference: reference, updatedAt: '2026-11-10T00:00:00Z',
   requirement: { parsed: { city: '北京', locations: [], area: { minSqm: null, maxSqm: null }, rent: { minDailyRmbSqm: null, maxDailyRmbSqm: null, basis: 'unspecified' },
     moveInMonth: null, grades: [], metro: { preferred: false, maxDistanceMeters: null }, greenCertifications: [], otherPreferences: [], unresolved: [] },
     capabilities: [], appliedCapabilities: [], evaluationCapabilities: [] },
@@ -49,6 +52,16 @@ try {
       await context.route('**/*', async route => {
         const req = route.request(); const url = new URL(req.url());
         if (url.origin === base.origin) {
+          if (scoped && url.pathname === '/api/intelligence/proposal-candidates') {
+            const { reference: received, buildingIds: ids } = req.postDataJSON();
+            assert.equal(received, reference);
+            requests.push({ table: 'proposal-candidates', ids, scoped: req.headers().authorization === `Bearer ${token}`,
+              secondAccount: req.headers().authorization === `Bearer ${secondSession.access_token}` });
+            return route.fulfill({ json: { reference, period: { year: 2026, quarter: 3 },
+              candidates: projects.filter(row => ids.includes(row.id)).map(row => ({ ...row, grade: 'A', submarket: 'CBD',
+                metricPeriod: '2026 Q3', metrics: { netEffectiveRentMonthly: 440, vacancyRate: 0.15 },
+                brochure: { address: '合成地址' } })) } });
+          }
           if (url.pathname === '/api/map/data') {
             if (url.searchParams.get('mode') === 'future') return route.fulfill({ json: { future_supplies: [] } });
             return route.fulfill({ json: { display_overrides: [], buildings: projects.map((row, index) => ({ ...row,
@@ -101,7 +114,7 @@ try {
       const articles = page.getByRole('article');
       const firstHeading = page.getByRole('heading', { name: '合成甲楼' });
       await firstHeading.waitFor();
-      assert.equal(requests.length, 3);
+      assert.equal(requests.length, readsPerSet);
       const name = page.getByPlaceholder('例如：XX科技有限公司');
       await name.fill('合成客户');
       await name.press('Tab');
@@ -109,7 +122,7 @@ try {
       await articles.first().getByRole('button', { name: '下移' }).click();
       await articles.first().getByRole('heading', { name: '合成乙楼' }).waitFor();
       assert.equal(await name.inputValue(), '合成客户');
-      const extraFromMetadataAndOrder = requests.length - 3;
+      const extraFromMetadataAndOrder = requests.length - readsPerSet;
       assert.equal(extraFromMetadataAndOrder, baseline ? 6 : 0);
       await page.getByRole('button', { name: '打印 / 导出 PDF' }).click();
       if (!baseline && !identityBaseline) {
@@ -128,8 +141,8 @@ try {
       await articles.first().getByRole('button', { name: '移除' }).click();
       await page.getByRole('heading', { name: '合成甲楼' }).waitFor();
       assert.equal(await page.getByRole('heading', { name: '合成乙楼' }).count(), 0);
-      assert.equal(requests.length, baseline ? 12 : 6);
-      assert.ok(requests.slice(-3).every(read => read.ids.length === 1 && read.ids[0] === 'alpha'));
+      assert.equal(requests.length, baseline ? 12 : 2 * readsPerSet);
+      assert.ok(requests.slice(-readsPerSet).every(read => read.ids.length === 1 && read.ids[0] === 'alpha'));
       assert.ok(requests.every(read => read.scoped));
       let paginationPages;
       if (!baseline && !identityBaseline) {
@@ -228,7 +241,7 @@ try {
         }
         accountSwitch = { previousClientVisible: identityBaseline, previousCandidateReads: requests.filter(read => read.secondAccount).length };
       }
-      observations.push({ width, initialReads: 3, extraFromMetadataAndOrder, selectedSetReads: 3, printAction: 'pass', paginationPages, mapHandoff, accountSwitch });
+      observations.push({ width, initialReads: readsPerSet, extraFromMetadataAndOrder, selectedSetReads: readsPerSet, printAction: 'pass', paginationPages, mapHandoff, accountSwitch });
     } finally { await context.close(); }
   }
   console.log(JSON.stringify({ status: 'pass', baseline, identityBaseline, browser: await browser.version(), environment: 'local production build with isolated data and SDK', observations }));

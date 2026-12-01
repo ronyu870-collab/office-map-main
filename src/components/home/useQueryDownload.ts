@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import type { ArtifactInput } from '@/src/lib/intelligence/query/artifacts';
+import { deliveryActionMessage } from '@/src/services/queryClientErrors';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
 
 export type DownloadState = 'ready' | 'preparing' | 'dispatched' | 'failed';
@@ -24,8 +25,8 @@ export function useQueryDownload(scope: QueryClientScope, requestId: string, res
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       void trustedQueryClient.reportDelivery(scope, file, 'browser_download_dispatched');
       setState('dispatched'); setMessage('已发起下载');
-    } catch {
-      if (!controller.signal.aborted) { setState('failed'); setMessage('文件暂不可用或下载失败，请重试。'); }
+    } catch (error) {
+      if (!controller.signal.aborted) { setState('failed'); setMessage(deliveryActionMessage(error)); }
     } finally { if (active.current === controller) active.current = null; }
   }
   return { state, message, busy: state === 'preparing', download };

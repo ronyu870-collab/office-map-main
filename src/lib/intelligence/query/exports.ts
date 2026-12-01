@@ -1,9 +1,13 @@
+import { z } from 'zod';
 import { readWorkbookBundle } from './workbookBundle';
-import { projectResultTable } from './tableView';
+import { gradeLabel, projectResultTable, restoredResultTableView, type TableFilter } from './tableView';
+import { quarterSchema } from './contracts';
+import { QUESTION_SUBMARKETS } from './question';
+import { Decimal } from './decimal';
 import { presentWorkbook } from './workbookPresentation';
 import { distributionAnalysisSchema, distributionStatLabels } from './distribution';
 import { buildResultChart } from './charts';
-import { resultViewSchema, resultSummary, units } from './presentation';
+import { resultViewSchema, resultSummary, sourceSchema, units } from './presentation';
 import type { QueryResult, ResultCell } from './result';
 import { resultDigest } from './result';
 import { metricLabels, resultMetricColumns, resultMetrics } from './multiMetricView';
@@ -24,9 +28,130 @@ function csvCell(value: string | number): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+export function referencedExportSources(result: Pick<QueryResult, 'table' | 'sources'>): QueryResult['sources'] {
+  const ids = new Set<string>();
+  for (const row of result.table.rows) {
+    for (const column of result.table.columns) {
+      for (const id of row.cells[column.key].sourceIds) ids.add(id);
+    }
+  }
+  return result.sources.filter(source => ids.has(source.id)).map(source => {
+    // Composite raw records can carry sibling fields. The delivered cell
+    // already retains its typed value and the source retains its locator.
+    const raw = source.rawValue;
+    return sourceSchema.parse({ ...source, rawValue: raw !== null && typeof raw === 'object' ? null : raw });
+  });
+}
+
+/** Authorization and lineage stay in the archive. File metadata describes
+ * only the delivered table, using an allowlist rather than nested snapshots. */
+const scopeMetadata = z.object({
+  inventory: z.enum(['tracked', 'all_authorized']).optional(),
+  submarkets: z.array(z.enum(QUESTION_SUBMARKETS)).max(30).optional(),
+  from: z.iso.date().optional(), to: z.iso.date().optional(),
+  source: z.enum(['live', 'history', 'combined']).optional(),
+});
+const periodMetadata = z.object({
+  period: quarterSchema.nullable().optional(), base: quarterSchema.optional(), current: quarterSchema.optional(),
+  start: quarterSchema.optional(), end: quarterSchema.optional(),
+});
+const snapshotMethod = z.object({
+  mode: z.enum(['paired', 'per_period']).optional(),
+  metric: z.enum(['rent', 'vacancy', 'totalArea']).optional(),
+  metrics: z.array(z.enum(['rent', 'vacancy', 'totalArea'])).max(3).optional(),
+  scope: z.unknown().optional(), executedPlan: z.object({ scope: z.unknown() }).optional(),
+});
+const exportSelection = z.object({
+  filters: z.array(z.object({ field: z.string(), operator: z.enum(['eq', 'contains', 'gte', 'lte']),
+    value: z.union([z.string().max(160), z.number().finite()]) })).max(10).optional(),
+  topN: z.number().int().positive().max(50_000).optional(),
+});
+const exportDescriptor = z.object({
+  selection: exportSelection.optional(),
+  lineage: z.array(z.object({ resultId: z.uuid(), parameters: z.record(z.string(), z.unknown()) })).max(20).optional(),
+});
+
+const archivedFilters = z.object({
+  filters: z.array(z.object({ key: z.string(), value: z.string().max(100),
+    operator: z.enum(['eq', 'gte', 'lte']).optional() })).max(10),
+});
+
+function exportMetadata(result: Pick<QueryResult, 'table' | 'sources' | 'parameters'>, viewFilters: TableFilter[] = []) {
+  const sources = referencedExportSources(result);
+  const periods = new Map(sources.flatMap(({ period }) => period ? [[`${period.year}Q${period.quarter}`, period] as const] : []));
+  const descriptor = exportDescriptor.safeParse(result.parameters.agentExport).data;
+  const rowResultIds = new Set(result.table.rows.flatMap(row => {
+    const cell = row.cells.export_result_id;
+    return cell?.kind === 'text' ? [cell.value] : [];
+  }));
+  const snapshots = descriptor?.lineage?.filter(item => rowResultIds.has(item.resultId)
+    || descriptor.lineage?.length === 1 && result.table.rows.length > 0)
+    ?? [{ parameters: result.parameters, resultId: undefined }];
+  const methods = snapshots.map(({ resultId, parameters }) => {
+    const method = snapshotMethod.safeParse(parameters).data;
+    const period = periodMetadata.safeParse(parameters).data;
+    const metrics = method?.metrics ?? (method?.metric ? [method.metric] : []);
+    const statistical = result.table.columns.some(column => column.unit !== null);
+    const scope = scopeMetadata.safeParse(method?.executedPlan?.scope ?? method?.scope).data;
+    return { ...(resultId && rowResultIds.size ? { resultId } : {}), periods: period, scope,
+      sampling: statistical ? method?.mode === 'paired' ? '配对样本' : method?.mode === 'per_period' ? '各期样本' : undefined : undefined,
+      calculation: statistical ? metrics.flatMap(metric => {
+        const delivered = result.table.columns.some(column => metric === 'rent' ? column.unit === 'CNY/m2/month'
+          : metric === 'vacancy' ? column.unit === 'ratio' || column.unit === 'percentage_point' : column.unit === 'm2' && /总面积/.test(column.label));
+        if (!delivered) return [];
+        return [metric === 'rent' ? '净有效租金按有效总面积加权' : metric === 'vacancy'
+          ? '空置率为同批有效样本的空置面积合计除以总面积合计' : '季度总面积累加有效面积记录'];
+      }) : [],
+    };
+  });
+  const filters: Array<{ key: string; value: string; operator?: string; resultId?: string }> = [
+    ...viewFilters,
+    ...snapshots.flatMap(({ parameters, resultId }) =>
+      (archivedFilters.safeParse(parameters.agentTableView).data?.filters ?? [])
+        .map(filter => ({ ...filter, ...(resultId && rowResultIds.size ? { resultId } : {}) }))),
+    ...(descriptor?.selection?.filters?.map(({ field, operator, value }) => ({ key: field, operator, value: String(value) })) ?? []),
+  ];
+  const deliveredFilters = filters.flatMap(filter => {
+    const column = result.table.columns.find(column => column.key === filter.key);
+    if (!column) return [];
+    const operator = filter.operator ?? 'eq';
+    const visible = column.unit !== null ? operator !== 'contains' && !!Decimal.parse(filter.value)
+      : result.table.rows.some(row => {
+        const cell = row.cells[filter.key];
+        const owner = row.cells.export_result_id;
+        if (filter.resultId && (owner?.kind !== 'text' || owner.value !== filter.resultId)) return false;
+        if (cell?.kind !== 'text') return false;
+        const value = filter.key === 'grade' ? gradeLabel(cell.value) : cell.value;
+        return operator === 'eq' && (value === filter.value || cell.value === filter.value)
+          || operator === 'contains' && value.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase());
+      });
+    return visible ? [{ field: filter.key, operator, value: filter.value, resultId: filter.resultId }] : [];
+  });
+  const selection = z.object({ kind: z.enum(['filtered', 'selected']) }).safeParse(result.parameters.tableSelection).data;
+  const scopeNotes = [
+    ...(selection ? [selection.kind === 'filtered' ? '仅导出浏览器当前筛选行。' : '仅导出已选行。'] : []),
+    ...(filters.length ? ['仅包含所用结果筛选条件命中的记录。'] : []),
+    ...(descriptor?.selection?.topN ? [`取指定排序前 ${descriptor.selection.topN} 条，保留末位并列。`] : []),
+  ];
+  const limitations = [
+    '仅反映获权数据范围。文件按交付行列裁剪，原统计和分母沿用原查询计算。',
+    '未记录、无效或冲突的数值不按零处理。',
+    ...(methods.some(method => method.sampling === '各期样本') ? ['各期有效样本可能不同，比对时应核对样本构成。'] : []),
+    ...(methods.some(method => method.sampling === '配对样本') ? ['配对统计仅计入各期均有效的共同样本。'] : []),
+    ...(sources.some(source => source.verification === 'database_only') ? ['部分来源只关联数据库记录，尚未关联核验原件。'] : []),
+    ...(sources.some(source => source.verification === 'historical') ? ['历史来源不证明当前仍然有效。'] : []),
+    ...(sources.some(source => source.verification === 'unreviewed') ? ['未独立核验的资料须与原件及适用日期对照。'] : []),
+    ...(sources.some(source => source.table === 'lease_research_snapshot') ? ['成交面积不等于净吸纳量。未经核验的跨表重叠仍可能存在。'] : []),
+  ];
+  return { fields: result.table.columns.map(column => column.key), exportedRows: result.table.rows.length,
+    periods: [...periods.values()], methods, scopeNotes, filters: deliveredFilters, limitations };
+}
+
 /** Return a package: the download layer must deliver both CSV and its manifest. */
 export function buildCsvPackage(result: QueryResult) {
   const columns = result.table.columns;
+  const agentExport = result.parameters.agentExport !== undefined;
+  const metadata = agentExport ? exportMetadata(result) : undefined;
   const rows: (string | number)[][] = [
     ['result_id', 'entity_id', ...columns.flatMap(column => [`${column.label}${column.unit ? ` (${column.unit})` : ''}`, `${column.key}:状态`, `${column.key}:精确值`, `${column.key}:来源`])],
     ...result.table.rows.map(row => [result.resultId, row.entityId, ...columns.flatMap(column => {
@@ -37,7 +162,7 @@ export function buildCsvPackage(result: QueryResult) {
   return {
     resultId: result.resultId,
     csv: '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n',
-    manifest: JSON.stringify({ resultId: result.resultId, digest: resultDigest(result), snapshotId: result.snapshotId, dataVersion: result.dataVersion, parameters: result.parameters, analysis: result.analysis, sources: result.sources, limitations: result.limitations, numericRepresentation: 'numeric为展示近似值；精确值为未舍入分子/分母' }, null, 2),
+    manifest: JSON.stringify({ resultId: result.resultId, digest: resultDigest(result), snapshotId: result.snapshotId, dataVersion: result.dataVersion, parameters: metadata ?? result.parameters, analysis: agentExport ? null : result.analysis, sources: agentExport ? referencedExportSources(result) : result.sources, limitations: metadata?.limitations ?? result.limitations, numericRepresentation: 'numeric为展示近似值；精确值为未舍入分子/分母' }, null, 2),
   };
 }
 
@@ -81,13 +206,15 @@ export async function buildXlsx(result: QueryResult): Promise<Uint8Array> {
       ['工作表', '结果编号', '数据版本', '来源编号', '来源表', '记录编号', '字段', '期别', '核验状态'],
     ];
     const methods: (string | number | null)[][] = [['工作表', '元数据', '值']];
+    let hasUnknown = false;
     for (const { name, snapshot } of bundle.sheets) {
       const { table } = projectResultTable(snapshot);
       const sheet = append(name, [
         ['实体编号', ...table.columns.map(column => column.label + (column.unit ? ` (${units[column.unit] ?? column.unit})` : ''))],
         ...table.rows.map(row => [row.entityId, ...table.columns.map(column => {
           const cell = row.cells[column.key];
-          return cell.kind === 'unknown' ? null : cellValue(cell);
+          hasUnknown ||= cell.kind === 'unknown';
+          return cellValue(cell);
         })]),
       ]);
       sheet['!autofilter'] = { ref: XLSX.utils.encode_range({ r: 0, c: 0 }, { r: table.rows.length, c: table.columns.length }) };
@@ -97,28 +224,30 @@ export async function buildXlsx(result: QueryResult): Promise<Uint8Array> {
           if (cell?.t === 'n') cell.z = '0.00%';
         }
       }
-      for (const source of snapshot.sources) provenance.push([
+      for (const source of referencedExportSources({ table, sources: snapshot.sources })) provenance.push([
         name, snapshot.resultId, snapshot.dataVersion, source.id, source.table, source.recordId, source.field,
         source.period ? `${source.period.year}Q${source.period.quarter}` : '', source.verification,
       ]);
       for (const [key, value] of [
         ['结果编号', snapshot.resultId], ['数据行数', String(table.rows.length)],
-        ['范围及读取口径', JSON.stringify(snapshot.parameters)], ['限制', snapshot.limitations.join('\n')],
+        ['交付范围与口径', JSON.stringify(exportMetadata({ ...snapshot, table }, restoredResultTableView(snapshot).filters))],
       ]) methods.push(...metadataRows(key, value).map(row => [name, ...row]));
     }
+    if (hasUnknown) methods.push(['全部', '缺值状态', '未记录：缺少可用记录。无效：未通过指标有效性校验。冲突：候选值不一致。未核验：来源尚未达到核验要求。']);
     append('来源', provenance);
     append('口径与快照', methods);
     return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
   }
+  const includeEntityId = !result.parameters.agentExport || !!result.parameters.tableSelection;
   const dataSheet = append('数据', [
-    [...(result.parameters.agentExport ? [] : ['entity_id']), ...result.table.columns.map(column => `${column.label}${column.unit ? ` (${column.unit})` : ''}`)],
-    ...result.table.rows.map(row => [...(result.parameters.agentExport ? [] : [row.entityId]), ...result.table.columns.map(column => cellValue(row.cells[column.key]))]),
+    [...(includeEntityId ? ['entity_id'] : []), ...result.table.columns.map(column => `${column.label}${column.unit ? ` (${column.unit})` : ''}`)],
+    ...result.table.rows.map(row => [...(includeEntityId ? [row.entityId] : []), ...result.table.columns.map(column => cellValue(row.cells[column.key]))]),
   ]);
   dataSheet['!autofilter'] = { ref: XLSX.utils.encode_range({ r: 0, c: 0 },
-    { r: result.table.rows.length, c: result.table.columns.length - (result.parameters.agentExport ? 1 : 0) }) };
+    { r: result.table.rows.length, c: result.table.columns.length - (includeEntityId ? 0 : 1) }) };
   result.table.columns.forEach((column, index) => {
     if (column.unit === 'ratio') result.table.rows.forEach((_, row) => {
-      const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: index + (result.parameters.agentExport ? 0 : 1) })];
+      const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: index + (includeEntityId ? 1 : 0) })];
       if (cell?.t === 'n') cell.z = '0.00%';
     });
   });
@@ -173,14 +302,16 @@ export async function buildXlsx(result: QueryResult): Promise<Uint8Array> {
       return [row.entityId, column.key, cell.kind === 'unknown' ? cell.state : 'valid', cell.kind === 'number' ? cell.value.exact.numerator : '', cell.kind === 'number' ? cell.value.exact.denominator : '', cell.sourceIds.join(';')];
     })),
   ]);
+  const agentExport = result.parameters.agentExport !== undefined;
+  const metadata = agentExport ? exportMetadata(result) : undefined;
   append('来源', [
     ['source_id', 'table', 'record_id', 'field', 'entity_id', 'record_version', 'raw_value', 'unit', 'period', 'verification', 'original', 'recorded_at', 'business_as_of'],
-    ...result.sources.map(source => [source.id, source.table, source.recordId, source.field, source.entityId, source.recordVersion, typeof source.rawValue === 'string' ? source.rawValue : JSON.stringify(source.rawValue) ?? '', source.unit, JSON.stringify(source.period), source.verification, JSON.stringify(source.original), source.recordedAt, source.businessAsOf]),
+    ...(agentExport ? referencedExportSources(result) : result.sources).map(source => [source.id, source.table, source.recordId, source.field, source.entityId, source.recordVersion, typeof source.rawValue === 'string' ? source.rawValue : JSON.stringify(source.rawValue) ?? '', source.unit, JSON.stringify(source.period), source.verification, JSON.stringify(source.original), source.recordedAt, source.businessAsOf]),
   ]);
   append('口径与快照', [
     ['key', 'value'], ['result_id', result.resultId], ['snapshot_id', result.snapshotId], ['data_version', result.dataVersion],
-    ['registry_version', result.registryVersion], ['digest', resultDigest(result)], ...metadataRows('parameters', JSON.stringify(result.parameters)),
-    ...metadataRows('analysis', JSON.stringify(result.analysis)), ...metadataRows('limitations', result.limitations.join('\n')),
+    ['registry_version', result.registryVersion], ['digest', resultDigest(result)], ...metadataRows('parameters', JSON.stringify(metadata ?? result.parameters)),
+    ...metadataRows('analysis', JSON.stringify(agentExport ? null : result.analysis)), ...metadataRows('limitations', (metadata?.limitations ?? result.limitations).join('\n')),
     ['metadata_parts', '超过单元格限制的元数据按 part 序号拼接后解析，不截断。'],
     ['numeric_precision', '数据页为数值型展示近似值；精确值与来源页保留未舍入分子/分母。'],
     ['intended_use', '仅供内部分析；对客成品须另行核验与授权。'],

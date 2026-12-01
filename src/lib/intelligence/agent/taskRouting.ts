@@ -1,11 +1,16 @@
 import { expandPendingQuestion, resolveSemanticQuestion, type SemanticContext } from '../query/semanticPlanner';
 import { buildingLocationTarget, buildingProfileTarget } from '../query/buildingIntent';
 import { requiresDataFactEvidence } from './queryObligation';
-import type { QueryPlan } from '../query/plan';
+import { parseQueryPlan, type QueryPlan } from '../query/plan';
+import { resultBuildingRows } from '../query/buildingCards';
+import { projectResultTable } from '../query/tableView';
+import { resultViewSchema } from '../query/presentation';
+import { agentExportDescriptorSchema } from '../query/exportProtocol';
 import { restoredResultTableView, type ResultTableView, type ResultTableReference } from '../query/tableView';
 import { externalModelForbidden } from './modelContext';
 import { readMetroScreeningRequest, readSiteSelectionRequest, walkingOnlyThreshold, type SiteSelectionRequest } from './siteSelection';
 import type { MetroScreeningRequest } from '../query/metroScreening';
+import { requestedArtifactFormats } from './artifactFulfillment';
 
 export type ExecutionRoute = 'direct_response' | 'deterministic_query' | 'single_interpretation' | 'bounded_agent' | 'deep_research';
 export type TaskRoute = {
@@ -16,6 +21,8 @@ export type TaskRoute = {
   reply?: string;
   exportFormat?: 'xlsx' | 'csv_zip';
   reusePrevious?: boolean;
+  explainPrevious?: boolean;
+  repeatExport?: boolean;
   reuseComparison?: boolean;
   reusePriorExport?: 'auto' | 'separate';
   catalogLookup?: 'location' | 'profile';
@@ -103,12 +110,47 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
     return { route: 'direct_response', taskType: 'query', question, capabilities: true };
   if (/^(?:你能够查询哪些季度|你能查询哪些季度|有哪些可用季度|可以查询哪些季度|which quarters are available)$/i.test(text))
     return { route: 'direct_response', taskType: 'query', question, capabilities: true, availablePeriods: true };
+  const expandedQuestion = savedContext ? expandPendingQuestion(text, savedContext) : text;
+  if (savedContext?.pending?.clarification.options.some(option => option.id.startsWith('building:') && option.question === expandedQuestion))
+    return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'profile', question: expandedQuestion };
   if (buildingLocationTarget(text)) return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'location', question: text };
   if (buildingProfileTarget(text)) return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'profile', question: text };
   if (precedingMarketComparison(text)) {
     if (hasPreviousComparison) return { route: 'deterministic_query', taskType: 'query', question, reuseComparison: true };
     if ((contextPlan?.scope.submarkets?.length ?? 0) < 2)
       return { route: 'direct_response', taskType: 'query', question, reply: '当前会话没有两份查询条件一致且可重新核验的结果。请明确要比较的两个子市场及指标。' };
+  }
+  if (/^(?:请)?(?:这个数(?:字)?怎么看|这(?:个结果|组数据)?意味着什么|为什么差这么多|为什么差这么大|这说明了什么|这有什么影响|怎么理解(?:这个结果|这个数)?|(?:解读|解释|分析)(?:一下)?(?:刚才|上面|这组|这份)(?:的)?(?:结果|数据|指标|差异))$/u.test(text))
+    return hasPreviousResult ? { route: 'deterministic_query', taskType: 'analysis', question, reusePrevious: true, explainPrevious: true }
+      : { route: 'direct_response', taskType: 'analysis', question, reply: '你想解读哪项数据？可以打开原结果再问，或告诉我楼宇、区域及指标。' };
+  if (/^(?:(?:还是|就用|再给我|打开|下载)(?:刚才|上一轮|前面)那份(?:导出|文件)(?:吧)?|还是刚才那份导出)$/u.test(text))
+    return previousResult && agentExportDescriptorSchema.safeParse(previousResult.parameters.agentExport).success
+      ? { route: 'deterministic_query', taskType: 'artifact', question, reusePrevious: true, repeatExport: true }
+      : { route: 'direct_response', taskType: 'artifact', question, reply: '请先打开那份导出所在的回答，我会沿用原文件。' };
+  if (/^(?:请)?(?:把)?(?:这两栋|排名前两栋|排名前两座)(?:楼)?(?:对比|比较)(?:一下)?$/u.test(text)) {
+    const view = resultViewSchema.safeParse(previousResult);
+    const ranked = /排名前两/.test(text);
+    if (view.success && (contextPlan?.operation === 'rank' || !ranked && contextPlan?.operation === 'list')
+      && (!ranked || view.data.operation === 'rank')) {
+      const projected = ranked ? { ...view.data, parameters: { ...view.data.parameters, agentTableView: undefined } } : projectResultTable(view.data);
+      const bound = new Map(resultBuildingRows(projected).map(row => [row.id, row]));
+      const rows = projected.table.rows.flatMap(row => {
+        const building = bound.get(row.entityId);
+        return building ? [building] : [];
+      });
+      const exactPair = rows.length === 2 && rows.length === projected.table.rows.length;
+      if (exactPair && view.data.table.rows.length === 2 && !ranked)
+        return { route: 'deterministic_query', taskType: 'analysis', question, reusePrevious: true, explainPrevious: true };
+      const firstTwoBound = projected.table.rows.length >= 2
+        && projected.table.rows.slice(0, 2).every(row => bound.has(row.entityId));
+      if (exactPair || ranked && firstTwoBound) {
+        const fields = contextPlan.operation === 'rank' ? [contextPlan.field] : contextPlan.fields;
+        return { route: 'deterministic_query', taskType: 'analysis', question, explainPrevious: true,
+          plan: parseQueryPlan({ operation: 'list', fields, period: contextPlan.period, filter: contextPlan.filter,
+            scope: { ...contextPlan.scope, buildingIds: rows.slice(0, 2).map(row => row.id) } }) };
+      }
+    }
+    return { route: 'direct_response', taskType: 'query', question, reply: '请指出要比较的两栋楼，或在榜单上指定比较排名前两栋。' };
   }
   const priorComparison = /^(?:请)?(?:把|将)(?:刚才|上次|前面)的?(?:对比|比较)(?:结果|表格)?\s*导出(?:为|成)?\s*(Excel|xlsx|CSV)(?:文件)?$/i.exec(text)
     ?? /^(?:请)?导出(?:刚才|上次|前面)的?(?:对比|比较)(?:结果|表格)?(?:为|成)?\s*(Excel|xlsx|CSV)?(?:文件)?$/i.exec(text);
@@ -122,6 +164,8 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
       return { route: 'deterministic_query', taskType: 'artifact', question, reusePrevious: true, exportFormat: format };
     return { route: 'direct_response', taskType: 'artifact', question, reply: '当前会话没有可重新核验的对比结果。请打开原对比后再导出。' };
   }
+  if (text === '把本次查询结果导出Excel' && hasPreviousResult)
+    return { route: 'deterministic_query', taskType: 'artifact', question, reusePrevious: true, exportFormat: 'xlsx' };
   const workbook = !research && priorWorkbookRequest(text);
   if (workbook && (priorResultCount > 1 || workbook.count || workbook.separate)) {
     if (priorResultCount < 2 || workbook.count && priorResultCount !== workbook.count)
@@ -216,6 +260,11 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
         reply: resolution.clarification.message, pendingSemantic: resolution.context };
     }
   }
+  const needsToolPlanning = /成交|租赁|楼书|文档|资料|报告|Stacking|供应|地图|图|横轴|纵轴|[xy]轴|原因|为什么|分析差异|核对|检查|并|综合|研究|lease|transaction|document|report|axis|why|research/i.test(query);
+  if (!exported && !chart && !needsToolPlanning && !context?.pending
+    && ['period_required', 'unavailable_periods'].includes(resolution.clarification.reason)
+    && !requestedArtifactFormats(text).length)
+    return { route: 'single_interpretation', taskType: 'query', question: query };
   if (context?.pending) {
     const chosen = expandPendingQuestion(query, context);
     if (chosen !== query) {
@@ -227,7 +276,7 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
   }
   // A narrow semantic extraction gets no domain tools and cannot recurse into
   // the Agent. Unknown conditions stay fail-closed in the formal planner.
-  if (!/成交|租赁|楼书|文档|资料|报告|Stacking|供应|地图|图|横轴|纵轴|[xy]轴|原因|为什么|分析差异|核对|检查|并|综合|研究|lease|transaction|document|report|axis|why|research/i.test(query)
+  if (!needsToolPlanning
     && /净有效租金|空置率|季度总面积|建筑高度|楼层数|总车位数|楼宇列表/.test(query)
     && !/导出|生成|Excel|CSV|xlsx|PNG|SVG/i.test(query))
     return { route: 'single_interpretation', taskType: exportFormat ? 'artifact' : 'query', question: exported ? query : question,

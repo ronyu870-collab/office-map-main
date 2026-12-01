@@ -169,8 +169,17 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
         assert.equal(recorded[0].usageStatus, 'unknown_reserved');
         assert.equal(recorded[0].fallback, false);
       }
-      env({ DEEPSEEK_API_KEY: '' }); const missing = await submit(who); assert.equal(missing.status, 200, JSON.stringify(missing.body)); assert.deepEqual(missing.calls.map(c => c.provider), ['openai']);
-      assert.equal((await attempts(missing.body.requestId))[0].usageStatus, 'not_sent'); env({ DEEPSEEK_API_KEY: 'synthetic-ds' });
+      // Automatic routing can choose another available mode first. Pin quick
+      // so this scenario still exercises a missing primary and its fallback.
+      env({ DEEPSEEK_API_KEY: '' });
+      const missing = await submit(who, { input: { idempotencyKey: randomUUID(), question: '解释风险的含义',
+        conversation: { id: randomUUID() }, mode: 'quick' } });
+      assert.equal(missing.status, 200, JSON.stringify(missing.body));
+      assert.deepEqual(missing.calls.map(c => c.provider), ['openai']);
+      const missingAttempts = await attempts(missing.body.requestId);
+      assert.deepEqual(missingAttempts.map(record => [record.mode, record.provider, record.usageStatus, record.fallback]),
+        [['quick', 'deepseek', 'not_sent', false], ['quick', 'openai', 'provider_reported', true]]);
+      env({ DEEPSEEK_API_KEY: 'synthetic-ds' });
     });
     await check('AI6模型运营 / 真实 Auth 后比较三档的流式状态、输出、原生工具续接及账本', async () => {
       const who = await actor('thinking');
@@ -190,6 +199,7 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
           assert.equal(reply.calls[0].body.reasoning_effort, effort);
           const records = await attempts(reply.body.requestId);
           assert.equal(records.length, 1);
+          assert.equal(records[0].mode, mode);
           assert.equal(records[0].reasoningEffort, effort ?? null);
 
           for (const query of [false, true]) {
@@ -217,10 +227,10 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
             const first = stream.streamEvents.find(row => row.event.type === (query ? 'run_completed' : 'message_delta'));
             assert.ok(first && start.ms <= first.ms && first.ms <= stream.durationMs);
             assert.equal(stream.calls.length, query ? 2 : 1);
-            for (const request of stream.calls) {
+            for (const [index, request] of stream.calls.entries()) {
               assert.equal(request.provider, 'deepseek');
               assert.equal(request.body.model, model);
-              assert.equal(request.body.stream, true);
+              assert.equal(request.body.stream, true, `${mode}/${query ? 'query' : 'concept'} supplier round ${index + 1}`);
               assert.equal(request.body.reasoning_effort, effort);
               assert.deepEqual(request.body.thinking, { type: effort ? 'enabled' : 'disabled' });
             }
@@ -241,7 +251,7 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
             assert.ok(!JSON.stringify(audit).includes(PRIVATE_THINKING));
             const usage = audit.map(event => event.content).filter(content => content.protocol === 'agent-model-attempt/1');
             assert.equal(usage.length, stream.calls.length);
-            assert.ok(usage.every(record => record.usageStatus === 'provider_reported' && record.model === model
+            assert.ok(usage.every(record => record.mode === mode && record.usageStatus === 'provider_reported' && record.model === model
               && record.reasoningEffort === (effort ?? null) && record.inputTokens === 120 && record.outputTokens === 40
               && record.cachedInputTokens === 20 && record.reasoningTokens === (effort ? 25 : null)
               && record.billing.actualUsd === null && record.estimateUsd > 0));
@@ -261,8 +271,17 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
       const who = await actor('stream'); env({ AI_PROVIDER_QUICK: 'openai', AI_MODEL_FALLBACK_ENABLED: 'false' });
       const greeting = await submit(who, { stream: true, input: { idempotencyKey: randomUUID(), question: '你好', conversation: { id: randomUUID() } } });
       assert.match(greeting.body, /event: run_completed/); assert.doesNotMatch(greeting.body, /event: message_delta/); assert.equal(greeting.calls.length, 0);
-      const explanation = { idempotencyKey: randomUUID(), question: '解释空置率的含义。', conversation: { id: randomUUID() } };
+      const explanation = { idempotencyKey: randomUUID(), question: '解释空置率的含义。', conversation: { id: randomUUID() }, mode: 'quick' };
       const stream = await submit(who, { stream: true, input: explanation }); assert.match(stream.body, /event: run_completed/); assert.match(stream.body, /deliveryToken/); assert.match(stream.body, /event: message_delta/);
+      assert.deepEqual(stream.calls.map(call => call.provider), ['openai']);
+      const completed = stream.streamEvents.at(-1).event.reply;
+      const replay = await submit(who, { stream: true, input: explanation });
+      assert.equal(replay.status, 200);
+      assert.deepEqual(replay.streamEvents.map(item => item.event), [{ type: 'run_already_received', requestId: completed.requestId }]);
+      assert.equal(replay.calls.length, 0);
+      const restored = await recover(who, completed.requestId);
+      assert.equal(restored.status, 200);
+      assert.equal(restored.body.message, completed.message);
       const truncated = await submit(who, { stream: true, truncated: true, input: { ...explanation, idempotencyKey: randomUUID() } }); assert.match(truncated.body, /event: run_failed/); assert.doesNotMatch(truncated.body, /event: run_completed|event: message_delta/);
     });
     await check('AI5模型运营 / token与估算费用上限在付费前拒绝，取消和撤权不回退', async () => {

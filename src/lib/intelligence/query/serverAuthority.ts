@@ -20,7 +20,7 @@ export async function verifyQueryIdentity(request: Request, client: SupabaseClie
   const authorization = request.headers.get('authorization') ?? '';
   if (!/^Bearer\s+\S+$/i.test(authorization) || authorization.length > 16384) throw new Error('QUERY_UNAUTHENTICATED');
   const resolved = await resolveEffectiveRequestIdentity(request, client);
-  if ('response' in resolved) throw new Error('QUERY_UNAUTHENTICATED');
+  if ('response' in resolved) throw new Error(resolved.response.status >= 500 ? 'QUERY_AUTHORITY_UNAVAILABLE' : 'QUERY_UNAUTHENTICATED');
   // Claims are decoded only after the existing resolver verified this token with Auth.
   const token = authorization.replace(/^Bearer\s+/i, '');
   const sessionId = getSessionIdFromAccessToken(token);

@@ -45,7 +45,7 @@ import { readReportHistory } from './reportHistory';
 import { exportAuthorizedTable } from './exportTableTool';
 import type { QueryResult } from '../query/result';
 import { estimateAgentCostRange } from './agentCost';
-import { createModelRuntime, modelModeSchema } from './modelRuntime';
+import { availableQueryModes, chooseModelMode, createModelRuntime, modelModeSchema } from './modelRuntime';
 import { validatedResultTableView } from '../query/tableView';
 import { precedingMarketComparison, resumesResearch, routeTask } from './taskRouting';
 import { mapExplicitlyExcluded, siteSelectionPlan, siteSelectionScope } from './siteSelection';
@@ -58,7 +58,14 @@ import { REGISTERED_AGENT_TOOL_NAMES, STRUCTURED_DATA_TOOL_NAMES, WORKSET_TOOL_N
 import { AuthorizedResultWorkset, type WorksetOwner } from './resultWorkset';
 import { PRESENTATION_TOOL_NAMES, runResultPresentationTool } from './resultTools';
 import { AGENT_CONVERSATION_PROTOCOL, readAgentHistory, trimAgentHistory } from './agentConversation';
-import { responseBuildingLocation } from '../query/responsePresentation';
+import { requiresDataFactEvidence } from './queryObligation';
+import { groundedNarrative } from './groundedNarrative';
+import { buildSemanticSuggestions } from '../query/semanticPlanner';
+import { authorizeConversationPlan } from '../query/conversationStore';
+import { quarterSchema } from '../query/contracts';
+import { QUESTION_SUBMARKETS } from '../query/question';
+import { resultSummary, resultViewSchema } from '../query/presentation';
+import { responseBuildingLocation, responseResultContent } from '../query/responsePresentation';
 import { resultAvailability } from '../query/resultAvailability';
 import { selectedAnswerResult, type AnswerSelection } from '../query/answerSelection';
 import { answerTask, applyAnswerPolicy, assertLeaseDetailIntent, hasExplicitLeaseWindow, isLatestLeaseQuestion } from './answerPolicy';
@@ -141,17 +148,19 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       } catch { /* The attempted body is still durably accounted for. */ }
     }
     let identity: VerifiedQueryIdentity | undefined;
+    let identityUnavailable = false;
     const impersonationDenied = request.headers.has(IMPERSONATION_REQUEST_HEADER);
     if (!body.rejection) {
       const safeHeaders = new Headers(request.headers);
       safeHeaders.delete(IMPERSONATION_REQUEST_HEADER);
       try { identity = await verifyQueryIdentity(new Request(request.url, { headers: safeHeaders }), client); }
-      catch { /* Never invent an actor for an invalid token. */ }
+      catch (error) { identityUnavailable = !(error instanceof Error && error.message === 'QUERY_UNAUTHENTICATED'); }
     }
     if (identity && parsed) requestId = scopedAgentId(identity, parsed.idempotencyKey);
     await recordQueryIntake(client, keys, { requestId, body, identity, entry: 'query_submission', impersonationDenied });
     if (body.rejection) return json({ status: 'rejected', requestId,
       error: '提交内容过长或中断，未执行 AI 请求。' }, body.rejection === 'body_too_large' ? 413 : 400);
+    if (identityUnavailable) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
     if (!identity) return json({ status: 'denied', requestId, error: '登录状态无效，请重新登录。' }, 401);
     if (!parsed || !dependencies.enabled || impersonationDenied
       || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')
@@ -171,7 +180,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const receipt = await audit.receive({ requestId, submittedText: valid.question,
       plan: { resolution: 'server_agent/1' }, authority: pending,
       metadata: { protocol: AGENT_CONVERSATION_PROTOCOL, relation: 'initial_agent_submission',
-        conversation: valid.conversation, idempotencyKey: valid.idempotencyKey } });
+        conversation: valid.conversation, idempotencyKey: valid.idempotencyKey, ...(valid.mode ? { mode: valid.mode } : {}) } });
     received = true;
     if (receipt.replayed) {
       await fresh();
@@ -265,7 +274,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         || current.policyVersion !== authority.policyVersion) throw new Error('QUERY_DENIED');
     };
     const control = await bindRuntimeControl(client, actor, signal, requestId);
-    const runtime = createModelRuntime({ control, actorId: actor.actorId, question: valid.question, mode: valid.mode ?? (research.task ? 'deep' : undefined),
+    const modelModes = availableQueryModes(actor.actorId, control);
+    const automaticMode = research.task ? 'deep' : chooseModelMode(valid.question);
+    const mode = valid.mode ?? (modelModes.length && !modelModes.includes(automaticMode) ? modelModes[0] : automaticMode);
+    const runtime = createModelRuntime({ control, actorId: actor.actorId, question: valid.question, mode,
       hasChartContext: !!history.contextChart,
       contextDomains: [...(leaseResults.size ? ['lease' as const] : []), ...(businessResults.size ? ['business' as const] : []),
         ...(knowledgeResults.size ? ['knowledge' as const] : [])],
@@ -311,9 +323,18 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const needsSelection = () => new Set([...queriedIds, ...referencedIds]).size > 1
       && (!selectedAnswer || comparisonRequested && !selectedAnswer.results.some(item => item.role === 'comparison'));
 
-    const previousResult = imported.length === 1 && !research.task ? imported[0] : undefined;
+    const previousResult = !research.task ? history.contextResult ?? (imported.length === 1 ? imported[0] : undefined) : undefined;
     const taskRoute = routeTask(redactSubmittedCredentials(valid.question).text, history.contextSemantic ?? history.contextPlan,
       !!research.task, !!previousResult, previousResult, (history.contextComparisonIds?.length ?? 0) > 1, imported.length);
+    const priorSuggestion = history.contextSuggestions?.find(item => item.question === taskRoute.question || item.question === valid.question);
+    if (priorSuggestion) {
+      taskRoute.route = 'deterministic_query'; taskRoute.taskType = 'query';
+      taskRoute.plan = priorSuggestion.plan; taskRoute.reply = undefined;
+    }
+    if (taskRoute.repeatExport && !authority.grants.includes('export:internal')) {
+      taskRoute.route = 'direct_response'; taskRoute.reusePrevious = false;
+      taskRoute.reply = '当前权限不包含这份导出的下载资格。';
+    }
     const metroScreening = taskRoute.metroSelection && await screenMetroCandidates(client, actor, authority, taskRoute.metroSelection, signal);
     if (typeof metroScreening === 'string') {
       taskRoute.route = 'direct_response';
@@ -348,7 +369,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         }
       }
     }
-    await audit.append(requestId, 'tool_finished', { executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), phase: 'task_routed' });
+    await audit.append(requestId, 'tool_finished', { executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), phase: 'task_routed', requestedMode: valid.mode ?? 'auto' });
     let execution: Awaited<ReturnType<typeof runAgentLoop<import('../query/result').QueryResult>>>;
     try {
       execution = await runAgentLoop({
@@ -376,6 +397,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         },
         invoke: async (messages, currentSignal, _onDelta, purpose = 'agent') => {
           if (!observer) return runtime.invoke(messages, currentSignal, undefined, purpose);
+          // Formal queries consume the supplier stream on the server. The
+          // browser receives the verified result through the final receipt.
+          if (history.contextResult || requiresDataFactEvidence(valid.question, history.contextPlan))
+            return runtime.invoke(messages, currentSignal, async () => {}, purpose);
           // Bound provisional updates; never make a DB authorization RPC for
           // every individual supplier token. Every visible batch must pass a
           // live permission-revision check before it reaches the browser.
@@ -650,7 +675,8 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
             // Bounded migration for previous native Tool Calling clients.
             observation = await queryVerifiedRealEstate({ client, keys, identity: actor, audit: audit!,
               requestId, authority, signal: toolSignal, allowProjectProfile: taskRoute.catalogLookup === 'profile',
-              ...(taskRoute.route === 'single_interpretation' ? { interpret: runtime.interpret, contextPlan: history.contextPlan } : {}) }, args.question);
+              contextSemantic: history.contextSemantic, contextPlan: history.contextPlan,
+              ...(taskRoute.route === 'single_interpretation' ? { interpret: runtime.interpret } : {}) }, args.question);
           } else if (STRUCTURED_DATA_TOOL_NAMES.has(name)) {
             observation = await executeStructuredDataTool({ client, keys, identity: actor, audit: audit!,
               requestId, authority, signal: toolSignal }, name as StructuredDataToolName, args);
@@ -878,30 +904,76 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       execution.executionStatus = first ? 'partial' : 'limited';
       execution.unresolvedFailures.push({ tool: 'select_answer_results', code: 'conditions_required' });
     }
-    // Persist presentation intent with the archived snapshot. Delivery prose is
-    // rendered by attachments; substantive partial-execution warnings stay in
-    // the narrative. No keyword removal or model-supplied presentation values.
+    const auditedSuggestions: ReturnType<typeof buildSemanticSuggestions> = [];
+    let hasGroundedNarrative = false;
     if (execution.result) {
       if (generatedResults.length) execution.result = generatedResults.find(r => r.resultId === execution.result!.resultId)
         ?? generatedResults.at(-1)!;
-      const delivery = !!(preparedExport || preparedReport || chartFile || preparedResearch);
-      const listing = !taskRoute.conceptExample && !isKnowledgeResult(execution.result) && !isResearchResult(execution.result)
-        && !/(?:详细|完整报告|解释方法|为什么|原因|方法说明)/.test(valid.question);
-      const narrativeRole = delivery ? 'delivery_status' : listing ? 'result_summary' : 'analysis';
-      // Already-generated files bind the original digest. Never mutate their
-      // snapshot after generation; their versioned artifact descriptor is the
-      // legacy adapter's presentation input.
-      if (!delivery) execution.result = { ...execution.result, parameters: { ...execution.result.parameters,
-        responsePresentation: { version: 'response-presentation/1', narrativeRole } } };
-      if (execution.executionStatus === 'completed') {
-        if (narrativeRole === 'delivery_status') execution.answer = '文件已准备好，可从附件下载。仅供内部分析。';
-        else if (narrativeRole === 'result_summary') execution.answer = '查询结果见下方表格。';
+      const result = execution.result;
+      const delivery = !!(preparedExport || preparedReport || chartFile || preparedResearch || result.parameters.agentExport);
+      if (delivery && !fulfillment.missing.length && execution.executionStatus === 'completed') {
+        execution.answer = taskRoute.repeatExport ? '原导出可在下面下载。' : '文件已准备好，可从附件下载。仅供内部分析。';
+      }
+      const mapDelivery = preparedMap || execution.toolNames.includes('prepare_map_selection');
+      if (!delivery && (mapDelivery || isKnowledgeResult(result) || taskRoute.conceptExample)) {
+        execution.result = { ...result, parameters: { ...result.parameters,
+          responsePresentation: { version: 'response-presentation/1', narrativeRole: mapDelivery ? 'result_summary' : 'analysis' } } };
+      }
+      if (!delivery && taskRoute.explainPrevious && !fulfillment.missing.length && (isLeaseResult(result) || isBusinessResult(result))) {
+        const view = resultViewSchema.parse(result);
+        execution.answer = isLeaseResult(result)
+          ? [...resultSummary(view), '比较活跃度时，建议先对齐查询期间、区域与成交来源，再核对成交笔数和面积样本。'].join(' ')
+          : [...resultSummary(view), result.parameters.businessTool === 'query_building_dossier'
+            ? '这些资料可用于核对楼宇的已记录特征。做选址判断前，请核对字段日期和原始资料，并另查当前的租金与可租条件。'
+            : '建议先核对适用范围、资料日期和原始来源，再与同口径的数据比较。'].join(' ');
+        execution.result = { ...result, parameters: { ...result.parameters,
+          responsePresentation: { version: 'response-presentation/1', narrativeRole: 'analysis' } } };
+        hasGroundedNarrative = true;
+      }
+      if (!delivery && !taskRoute.conceptExample && !mapDelivery && !isKnowledgeResult(result) && !isResearchResult(result)
+        && !isBusinessResult(result) && !isLeaseResult(result) && !fulfillment.missing.length) {
+        const view = resultViewSchema.parse(result);
+        const narrative = await groundedNarrative(view, {
+          question: taskRoute.question,
+          ...(taskRoute.explainPrevious && !taskRoute.modelForbidden ? { interpret: async messages => {
+            try {
+              const completion = await runtime.interpret(messages, signal);
+              execution.calls++;
+              execution.model = completion.model;
+              execution.inputTokens = execution.inputTokens === null || completion.inputTokens === null
+                ? null : execution.inputTokens + completion.inputTokens;
+              execution.outputTokens = execution.outputTokens === null || completion.outputTokens === null
+                ? null : execution.outputTokens + completion.outputTokens;
+              return completion.message.content;
+            } catch (error) { if (error instanceof ModelProviderError) return null; throw error; }
+          } } : {}),
+        });
+        const plan = result.parameters.executedPlan ? parseQueryPlan(result.parameters.executedPlan) : undefined;
+        const actions = [];
+        if (plan) {
+          const periods = z.object({ periods: z.array(quarterSchema).max(40) }).safeParse(view.parameters.availablePeriods).data?.periods ?? [];
+          auditedSuggestions.push(...buildSemanticSuggestions({ plan, availablePeriods: periods, authority, offerHistory: true,
+            allowedSubmarkets: authority.allSubmarkets ? QUESTION_SUBMARKETS : authority.submarkets }).filter(action => {
+              try { authorizeConversationPlan(action.plan, authority); return true; } catch { return false; }
+            }));
+          if (plan.operation === 'rank' && result.table.rows.length >= 2) actions.push({ id: 'compare_shortlist', label: '对比排名前两栋', question: '排名前两栋对比一下' });
+          if (authority.grants.includes('export:internal') && result.table.rows.length) actions.push({ id: 'export_result', label: '导出本次查询结果', question: '把本次查询结果导出Excel' });
+        }
+        actions.push(...auditedSuggestions.map(({ id, label, question }) => ({ id, label, question })));
+        execution.result = { ...result, parameters: { ...result.parameters,
+          ...(actions.length ? { suggestions: actions.slice(0, 5) } : {}),
+          responsePresentation: { version: 'response-presentation/1', narrativeRole: narrative ? 'grounded' : 'result_summary',
+            ...(narrative ? { evidence: narrative.refs } : {}) } } };
+        hasGroundedNarrative = !!narrative;
+        const observed = resultAvailability(view);
+        execution.answer = narrative?.text ?? taskRoute.reply ?? (observed ? observed.description : responseResultContent(view, null).conclusion ?? '可以按楼宇核对本次返回的记录。');
+        if (taskRoute.siteSelection && narrative) execution.answer += ' 季度空置面积与楼书信息仅供初筛。';
       }
     }
     if (execution.result) {
       const primary = execution.result;
       const location = responseBuildingLocation(primary as AnswerSelection['results'][number]['result']);
-      if (location) execution.answer = location.subject + location.scope + location.submarket + ' 子市场。';
+      if (location && !taskRoute.explainPrevious) execution.answer = location.subject + location.scope + location.submarket + ' 子市场。';
       if (generatedResults.length) {
         // Keep trusted, deterministic analysis on its original data shape.
         // An export is a derived list and must not inherit incompatible
@@ -969,7 +1041,11 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       }
       if (taskRoute.conceptExample && selectedAnswer.status === 'unavailable') selectedAnswer = { ...selectedAnswer,
         status: 'partial', notice: '该季度范围没有可核验的有效案例数值。' };
-      if (selectedAnswer.notice && !taskRoute.conceptExample) execution.answer = selectedAnswer.notice;
+      if (selectedAnswer.notice && !taskRoute.conceptExample && !hasGroundedNarrative) execution.answer = selectedAnswer.notice;
+    }
+    if (execution.result && !execution.answer.trim()) {
+      execution.answer = isKnowledgeResult(execution.result) ? '可以按来源和原件位置核对本次取得的资料。'
+        : resultSummary(resultViewSchema.parse(execution.result)).join(' ') || '可以查看本次结果及其数据依据。';
     }
     await audit.append(requestId, 'accounting', { provider: 'server_policy', executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), status: execution.executionStatus, formalResult: !!execution.result, filesRequested: fulfillment.requested.length, filesCompleted: fulfillment.requested.filter(f => fulfillment.available.includes(f)).length, reusedTools: toolTrace.filter(t => t.reused).length,
       model: execution.model, modelCalls: execution.calls, toolCalls: execution.toolCalls,
@@ -1002,6 +1078,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       ...(businessAnswer ? {resolution:{protocol:'business-research/1'}} : {}),
       ...(leaseResults.size ? { leaseContext: true } : {}),
       ...(leaseAnswer ? { resolution: { protocol: 'lease-research/1' } } : {}),
+      ...(auditedSuggestions.length ? { suggestions: auditedSuggestions } : {}),
       ...(taskRoute.pendingSemantic ? { semanticContext: taskRoute.pendingSemantic } : {}),
       ...(answerPlan ? { plan: answerPlan, resolution: { protocol: 'research-conversation/1' } } : {}),
       ...(preparedReport ? { reportFile } : {}),
@@ -1024,7 +1101,8 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     completed = true;
     // History indexing is optional until the owner-only RPC is deployed.
     const historySaved = await recordHistorySubmission(client, keys, actor, valid.conversation.id, requestId);
-    const responseBody = { requestId, status: execution.result ? 'ready' : 'assistant',
+    const pendingOptions = taskRoute.pendingSemantic?.pending?.clarification.options;
+    const responseBody = { requestId, ...(pendingOptions?.length ? { options: pendingOptions.map(({ id, label, question }) => ({ id, label, question })) } : {}), status: execution.result ? 'ready' : 'assistant',
       message: execution.answer, ...(execution.result ? { result: execution.result } : {}),
       ...(selectedAnswer ? { answerSelection: selectedAnswer } : {}),
       conversation: valid.conversation, historySaved,

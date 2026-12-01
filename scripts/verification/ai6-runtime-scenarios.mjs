@@ -443,7 +443,14 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
       };
       const clarify = await ask('比较2026Q2 CBD、金融街和望京的租金、空置率和市场存量，按子市场列出表格');
       assert.match(clarify.message, /请选择要比较的指标/);
-      const grouped = await ask('净有效租金', clarify);
+      assert.ok(clarify.options?.some(option => option.id === 'net_effective_rent'));
+      const restored = await recover(analyst, clarify.requestId);
+      assert.equal(restored.status, 200);
+      assert.equal(restored.body.requestId, clarify.requestId);
+      assert.equal(restored.body.message, clarify.message);
+      assert.deepEqual(restored.body.options, clarify.options);
+      assert.deepEqual(restored.body.conversation, clarify.conversation);
+      const grouped = await ask('净有效租金', restored.body);
       assert.equal(grouped.result.table.rows.length, 3);
       for (const row of grouped.result.table.rows) {
         const sample = catalog.filter(item => item.market === row.cells.name.value);

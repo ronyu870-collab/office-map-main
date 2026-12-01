@@ -50,6 +50,7 @@ export type RequirementCapability = {
 export type RequirementParseResult = {
   parsed: ParsedRequirement;
   capabilities: RequirementCapability[];
+  proposalReference?: string;
   meta: {
     model: string;
     durationMs: number;

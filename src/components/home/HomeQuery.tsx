@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { ArrowUpRight, ArrowDown, ChevronDown, ChevronRight, CircleHelp, History, Maximize2, Minimize2, PanelRight, Pencil, Plus, X } from 'lucide-react';
 import { Button } from '@/src/components/ui/Button';
 import { IconButton } from '@/src/components/ui/IconButton';
+import type { ModelMode } from '@/src/lib/intelligence/agent/modelProtocol';
 import { trustedQueryClient, queryScopeKey, type QueryAccess, type QueryClientScope, type QueryReply } from '@/src/services/trustedQueryClient';
 import { queryActionSchema, type QueryAction, type QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
 import { HomeQueryDetailProvider, HomeQueryDetailPanel, useQueryDetail } from './HomeQueryDetailPanel';
@@ -12,7 +13,7 @@ import { HomeQueryComposer, type QueryComposerHandle } from './HomeQueryComposer
 import { HomeQueryResponse } from './HomeQueryResponse';
 import { resultSummary, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import { QueryWelcome, AssistantHeading, QueryWorkingIndicator, queryStarters } from './HomeQueryExperience';
-import { QueryClientError, queryFailureMessage, queryServiceMessage } from '@/src/services/queryClientErrors';
+import { deliveryActionMessage, QueryClientError, queryFailureMessage, queryServiceMessage } from '@/src/services/queryClientErrors';
 import { readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { HistoryOpened } from '@/src/lib/intelligence/query/historyProtocol';
 import { useQueryPresentationReceipt } from './useQueryPresentationReceipt';
@@ -32,17 +33,27 @@ const HomeQueryResearchPanel = dynamic(() => import('./HomeQueryResearchPanel').
 // the shared workspace. An explicit loading component adds a local boundary.
 const HomeQueryMarkdown = dynamic(() => import('./HomeQueryMarkdown').then(module => module.HomeQueryMarkdown), { loading: () => null });
 const HomeQueryAssistantActions = dynamic(() => import('./HomeQueryAssistantActions').then(module => module.HomeQueryAssistantActions), { loading: () => null });
-type Attempt = { idempotencyKey: string; question: string; requestId?: string; conversation?: QueryConversation; buildingSelection?: BuildingSelection; replayRequestId?: string };
+type Attempt = { idempotencyKey: string; question: string; requestId?: string; transport?: 'query' | 'agent' | 'stream'; mode?: ModelMode; conversation?: QueryConversation; buildingSelection?: BuildingSelection; replayRequestId?: string };
 type Turn = { attempt: Attempt; reply: QueryReply | null; message: string };
 const CLOSED: QueryAccess = { enabled: false, examples: [] };
 
 /** A different verified identity must never inherit even in-memory questions. */
 export function HomeQuery({ scope, displayName }: { scope: QueryClientScope; displayName?: string }) {
-  return <HomeQueryDetailProvider key={queryScopeKey(scope)}><HomeQuerySession scope={scope} displayName={displayName} /></HomeQueryDetailProvider>;
+  const key = queryScopeKey(scope);
+  const previousKey = React.useRef(key);
+  React.useEffect(() => {
+    if (previousKey.current !== key) {
+      try { sessionStorage.removeItem(`trusted-query:last:${previousKey.current}`); } catch { /* Storage is optional. */ }
+      previousKey.current = key;
+    }
+  }, [key]);
+  return <HomeQueryDetailProvider key={key}><HomeQuerySession scope={scope} displayName={displayName} /></HomeQueryDetailProvider>;
 }
 function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; displayName?: string }) {
   const detail = useQueryDetail();
   const [access, setAccess] = React.useState<QueryAccess>(CLOSED);
+  const [modeChoice, setModeChoice] = React.useState<ModelMode | 'auto'>('auto');
+  const selectedMode = modeChoice !== 'auto' && access.modelModes?.includes(modeChoice) ? modeChoice : 'auto';
   const [accessError, setAccessError] = React.useState(false);
   const composerHandle = React.useRef<QueryComposerHandle>(null);
   const setDraft = React.useCallback((value: string) => composerHandle.current?.setValue(value), []);
@@ -130,6 +141,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const clearSaved = React.useCallback(() => { setSavedId(null); try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ } }, [storageKey]);
   const resetConversation = React.useCallback((clearDraft = true) => {
     generation.current++; current.current?.abort(); current.current = null;
+    if (clearDraft) setModeChoice('auto');
     earlierRequest.current?.abort(); earlierRequest.current = null;
     setHistoryContextEpoch(value => value + 1);
     setHistoryCursor(undefined); setHistoryLoading(false); setHistoryError(''); setHelpOpen(false);
@@ -162,16 +174,23 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
           resetConversation();
           if (changed) setMessage('查询权限已变化，旧结果已收起，请重新查询。');
         }
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted || !alive.current) return;
-        setAccess(CLOSED); setAccessError(true); resetConversation();
+        if (error instanceof QueryClientError && error.kind === 'identity') {
+          first = false;
+          revision.current = undefined;
+          setAccess(CLOSED); setAccessError(false); resetConversation();
+        } else {
+          setAccessError(true);
+        }
       }
     };
     void refresh();
     const focus = () => { if (document.visibilityState === 'visible') void refresh(); };
+    window.addEventListener('online', focus);
     window.addEventListener('focus', focus); document.addEventListener('visibilitychange', focus);
     const timer = window.setInterval(focus, 30000);
-    return () => { alive.current = false; previous?.abort(); current.current?.abort(); current.current = null; earlierRequest.current?.abort(); window.clearInterval(timer); window.removeEventListener('focus', focus); document.removeEventListener('visibilitychange', focus); };
+    return () => { alive.current = false; previous?.abort(); current.current?.abort(); current.current = null; earlierRequest.current?.abort(); window.clearInterval(timer); window.removeEventListener('focus', focus); window.removeEventListener('online', focus); document.removeEventListener('visibilitychange', focus); };
   }, [scope, storageKey, resetConversation]);
 
 
@@ -185,30 +204,21 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       // An interrupted new query must not restore the previous question's ID.
       clearSaved();
     }
+    const agentAvailable = access.agentEnabled === true && !!next.conversation && !next.buildingSelection && !next.replayRequestId
+      && (!next.conversation.resumeToken || resumedAgent);
+    const transport = next.transport ?? (agentAvailable ? access.agentStreamEnabled ? 'stream' : 'agent' : 'query');
+    next = { ...next, transport };
     setBusy(true); setTerminalFailure(false); setCollapsed(false); setStreamDraft(''); setMessage(recovering ? '正在核对权限并恢复结果…' : '正在处理你的问题…'); setReply(null); setAttempt(next);
     setBuildingSelection(null);
     let observedRequestId = next.requestId;
     try {
-      const useAgent = access.agentEnabled === true && !!next.conversation && !next.buildingSelection && !next.replayRequestId
-        && (!next.conversation.resumeToken || resumedAgent);
       const payload = { idempotencyKey: next.idempotencyKey, question: next.question, ...(next.conversation ? { conversation: next.conversation } : {}), ...(next.buildingSelection ? { buildingSelection: next.buildingSelection } : {}), ...(next.replayRequestId ? { replayRequestId: next.replayRequestId } : {}) };
-      const result = recovering && next.requestId ? await trustedQueryClient.recover(scope, next.requestId, controller.signal)
-        : useAgent && access.agentStreamEnabled === true
-          ? await trustedQueryClient.submitAgentStream(scope, payload as typeof payload & { conversation: QueryConversation },
+      const useStream = transport === 'stream';
+      let result = recovering && next.requestId ? await trustedQueryClient.recover(scope, next.requestId, controller.signal)
+        : useStream
+          ? await trustedQueryClient.submitAgentStream(scope, { ...payload, ...(next.mode ? { mode: next.mode } : {}) } as typeof payload & { conversation: QueryConversation },
             controller.signal, event => {
               if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
-              const labels: Record<string, string> = {
-                query_verified_real_estate: '核对房地产数据',
-                search_buildings: '检索楼宇资料',
-                get_building_profile: '核对楼宇信息',
-                query_quarterly_metrics: '查询季度指标',
-                compare_market_segments: '比较子市场',
-                analyze_market_trends: '分析季度趋势',
-                plan_research_task: '建立研究计划',
-                advance_research_task: '执行研究步骤',
-                review_research_task: '核对范围、来源与统计口径',
-                generate_research_deliverable: '生成内部研究文件',
-              };
               if (event.type === 'run_started') {
                 // The terminal frame may never arrive. Keep only this opaque,
                 // identity-scoped reference so recovery reads the original run
@@ -216,20 +226,30 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
                 observedRequestId = event.requestId;
                 setAttempt({ ...next, requestId: event.requestId }); setSavedId(event.requestId);
                 try { sessionStorage.setItem(storageKey, event.requestId); } catch { /* Mounted-session recovery remains available. */ }
-                setMessage('正在研究你的问题…');
+                setMessage('正在确认查询范围…');
               }
               else if (event.type === 'tool_started') {
-                setStreamDraft(''); setMessage('正在' + (labels[event.name] ?? '执行已授权数据查询') + '…');
+                setStreamDraft(''); setMessage(queryProgress(next.question, event.name));
               } else if (event.type === 'tool_completed') setMessage(event.status === 'ready'
-                ? '数据步骤已完成，正在整理回答…' : '部分数据步骤未完成，正在整理说明…');
+                ? '正在把数据与结论对应起来…' : '正在核对哪些内容可以回答…');
               else if (event.type === 'message_delta') {
                 setStreamDraft(current => (current + event.delta).slice(0, 12000));
                 setMessage('正在生成回答…');
               }
             })
-          : useAgent ? await trustedQueryClient.submitAgent(scope, payload, controller.signal)
+          : transport === 'agent' ? await trustedQueryClient.submitAgent(scope, { ...payload, ...(next.mode ? { mode: next.mode } : {}) }, controller.signal)
             : await trustedQueryClient.submit(scope, payload, controller.signal);
       if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
+      if (!recovering && useStream && result.status === 'already_received' && result.requestId) {
+        if (observedRequestId && result.requestId !== observedRequestId) throw new QueryClientError('protocol', '恢复编号与原请求不一致。');
+        observedRequestId = result.requestId;
+        setAttempt({ ...next, requestId: observedRequestId }); setSavedId(observedRequestId);
+        try { sessionStorage.setItem(storageKey, observedRequestId); } catch { /* Storage is optional. */ }
+        setMessage('请求已接收，正在检查状态…');
+        recovering = true;
+        result = await trustedQueryClient.recover(scope, observedRequestId, controller.signal);
+        if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
+      }
       const updated = { ...next, requestId: result.requestId ?? observedRequestId }; setAttempt(updated);
       // Capacity rejection and a confirmed failed recovery are terminal for
       // this request key. A smaller edited question gets its own new key.
@@ -242,7 +262,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         setSavedId(updated.requestId); try { sessionStorage.setItem(storageKey, updated.requestId); } catch { /* Recovery also works in this mounted session. */ }
       }
       if (result.status === 'denied') {
-        setAccess(CLOSED); resetConversation();
+        setAccess(CLOSED); setAccessError(false); resetConversation();
         setMessage(result.error ?? '当前查询资格已不可用，请重新核对权限。');
         return;
       }
@@ -252,8 +272,9 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       // Only completed, attributed turns become parents. A restored old request
       // without this page's conversation cannot silently seed a new dialogue.
       const responseConversation = result.conversation ?? next.conversation;
+      const recoveredOptions = recovering && !next.conversation && result.status === 'assistant' && !!result.options?.length;
       if ((result.status === 'ready' || result.status === 'assistant' || result.status === 'clarification') && result.requestId
-        && responseConversation && responseConversation.id === next.conversation?.id) { setConversationId(responseConversation.id); setParentRequest(result.requestId); setResumedContext(null); }
+        && responseConversation && (recoveredOptions || responseConversation.id === next.conversation?.id)) { setConversationId(responseConversation.id); setParentRequest(result.requestId); setResumedContext(null); }
       if (result.status === 'ready' && result.result) setMessage('研究结果已生成。');
       else if (result.status === 'assistant') setMessage('');
       else if (historyExpired) setMessage('此历史上下文已过期，请重新打开历史记录后继续分析。也可以开始一个新问题。');
@@ -264,11 +285,11 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       else if (result.status === 'running' || result.status === 'received') setMessage('请求已接收，服务端仍在处理。可检查状态并恢复原结果；不会重新查数。');
       else if (['already_received', 'succeeded', 'changed'].includes(result.status)) setMessage('请求已接收，可检查状态并恢复原结果；不会重新查数。');
       else if (result.status === 'unavailable') setMessage(queryServiceMessage(result.error));
-      else { setMessage(result.error ?? '本次请求没有可恢复的结果，请检查权限或修改条件后重新查询。'); if (result.status === 'denied') clearSaved(); }
+      else setMessage(result.error ?? '本次请求没有可恢复的结果，请检查权限或修改条件后重新查询。');
     } catch (error) {
       if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
-      if (error instanceof QueryClientError && error.kind === 'identity') { setAccess(CLOSED); resetConversation(); }
-      setStreamDraft(''); setMessage(queryFailureMessage(error));
+      if (error instanceof QueryClientError && error.kind === 'identity') { setAccess(CLOSED); setAccessError(false); resetConversation(); }
+      setStreamDraft(''); setMessage(recovering ? deliveryActionMessage(error, 'recover') : queryFailureMessage(error));
     } finally {
       if (current.current === controller) current.current = null;
       if (alive.current && ticket === generation.current) setBusy(false);
@@ -284,7 +305,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     input.current?.focus({ preventScroll: true });
   }, [expanded, focusWorkspace, setDraft]);
   function newAttempt(question: string, parent = parentRequest): Attempt {
-    return { idempotencyKey: crypto.randomUUID(), question,
+    return { idempotencyKey: crypto.randomUUID(), question, ...(selectedMode !== 'auto' ? { mode: selectedMode } : {}),
       ...(buildingSelection ? { buildingSelection } : {}),
       conversation: { id: conversationId, ...(parent ? { parentRequestId: parent } : {}),
         ...(resumedContext?.parentRequestId === parent && resumedContext?.resumeToken ? { resumeToken: resumedContext.resumeToken } : {}) } };
@@ -520,7 +541,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         {longResult(reply?.result) && <Button variant="ghost" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>收起本次结果</Button>}
       </> : undefined} />}
       {(reply?.status === 'assistant' || assistantHelp) && reply?.requestId && <HomeQueryAssistantActions scope={scope} requestId={reply.requestId} conversationId={reply.conversation?.id ?? conversationId} message={reply.message ?? ''} internalExport={access.internalExport === true} />}
-      {activeTurn && activeContext && needsConditions && <QueryActions label="请选择查询口径" actions={reply?.options} disabled={busy} onSelect={action => followUp(action, activeTurn)} />}
+      {activeTurn && activeContext && (needsConditions || reply?.status === 'assistant') && <QueryActions label="请选择查询口径" actions={reply?.options} disabled={busy} onSelect={action => followUp(action, activeTurn)} />}
       {ready && reply?.historySaved === false && <p role="status" className={styles.saveStatus}>本次结果已留存，历史列表暂不可用。</p>}
       {activeTurn && activeContext && ready && !collapsed && <QueryActions label="继续分析" actions={suggestions(reply)} disabled={busy} onSelect={action => followUp(action, activeTurn)} />}
       {(retry || recoveryAvailable) && <div className={`${styles.actions} ${styles.turnActions}`}>
@@ -535,13 +556,14 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     </div>
     </div>
     <div className={workspaceStyles.inputDock}>
+    {access.enabled && accessError && <p role="status" className={styles.status}>暂时无法核对查询资格，已保留当前内容。连接恢复后可继续。</p>}
     {scroll.unseen && <div className={workspaceStyles.jump}><Button variant="secondary" onClick={scroll.toLatest}><ArrowDown size={14} aria-hidden="true" />回到最新消息</Button></div>}
     <div ref={workspaceComposerSlotRef} className={workspaceStyles.composerSlot}>
     <div ref={workspaceComposerRef} className={`${styles.composer} ${access.enabled ? styles.enabled : ''}`}>
       {buildingSelection && <div className={styles.selectionContext}><span>来自地图 · 已选择 {buildingSelection.ids.length} 栋楼宇</span><Button variant="ghost" onClick={() => setBuildingSelection(null)}>移除项目范围</Button></div>}
-      <HomeQueryComposer editorRef={input} composingRef={composing} handle={composerHandle} enabled={access.enabled} busy={busy} followUp={!!attempt}
+      <HomeQueryComposer modelModes={access.modelModes} modelMode={selectedMode} onModelModeChange={setModeChoice} editorRef={input} composingRef={composing} handle={composerHandle} enabled={access.enabled} busy={busy} followUp={!!attempt}
         onFocus={() => { if (access.enabled && mode === 'compact') focusWorkspace(); }} onSubmit={submitDraft} onStop={stopWaiting}
-        status={message || (accessError ? '暂时无法核对查询资格，请稍后重进主页。原业务入口仍可使用。' : '目前请使用下方业务入口。')} />
+        status={accessError ? '暂时无法核对查询资格，连接恢复后可继续。' : message || '目前请使用下方业务入口。'} />
     </div>
     </div>
     {access.enabled && emptyConversation && !expanded && <StarterQuestions starters={starters} onSelect={edit} />}
@@ -569,7 +591,7 @@ const PreviousTurn = React.memo(function PreviousTurn({ turn, scope, internalExp
   const help = turn.reply?.reason === 'assistant_help';
   const text = turn.reply?.message ?? turn.message;
   const longText = text.length > 240;
-  const actions = turn.reply?.status === 'clarification' ? turn.reply.options : suggestions(turn.reply);
+  const actions = turn.reply?.options ?? suggestions(turn.reply);
   const controls = <>
     {turn.reply?.requestId && !help && <QueryActions label={turn.reply.status === 'clarification' ? '请选择查询口径' : '基于这条回答继续分析'}
       actions={actions} disabled={!canFollowUp} onSelect={onFollowUp} />}
@@ -608,9 +630,19 @@ function historyTurn(snapshot: HistoryOpened['selected'], conversation: QueryCon
 function longResult(result?: QueryResultView): boolean {
   return !!result && (result.table.rows.length > 5 || result.table.columns.length > 6 || result.parameters.researchTask != null);
 }
+function queryProgress(question: string, tool: string) {
+  if (/导出|下载|文件|Excel|CSV/i.test(question) && /export|deliverable/.test(tool)) return '正在按当前范围整理文件…';
+  if (/选址|推荐|地铁|步行/.test(question) && /screen|building|query_plan|dossier/.test(tool)) return '正在筛选候选楼宇并核对可用指标…';
+  if (/共同|最新|最近一期/.test(question) && /季度|比较|对比/.test(question)) return '正在核对各区域都适用的正式季度…';
+  if (/比较|对比|差异|排名/.test(question)) return '正在按同一口径核对比较对象…';
+  if (/profile|dossier|search_buildings/.test(tool)) return '正在核对楼宇名称与档案来源…';
+  if (/coverage|review/.test(tool)) return '正在核对样本、期间和来源…';
+  if (/quarter|verified_real_estate|query_plan/.test(tool)) return '正在读取这个范围的正式数据…';
+  return '正在核对回答所需的资料…';
+}
 function suggestions(reply: QueryReply | null): QueryAction[] {
   const parsed = queryActionSchema.array().max(6).safeParse(reply?.result?.parameters.suggestions);
-  return parsed.success ? parsed.data.slice(0, 2) : [];
+  return parsed.success ? parsed.data : [];
 }
 function StarterQuestions({ starters, onSelect }: { starters: { question: string; label: string }[]; onSelect: (question: string) => void }) {
   if (!starters.length) return null;

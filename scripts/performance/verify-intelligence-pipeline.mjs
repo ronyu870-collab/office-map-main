@@ -9,7 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseServerTiming } from './server-timing.mjs';
 
 const baseline = process.argv.includes('--baseline');
-const versioned = !baseline && !process.argv.includes('--uncached-catalog');
+const scoped = !baseline && !process.argv.includes('--uncached-catalog') && !process.argv.includes('--legacy-versioned-catalog');
+const versioned = !scoped && !baseline && !process.argv.includes('--uncached-catalog');
 const require = createRequire(import.meta.url);
 const admin = '22222222-2222-4222-8222-222222222222';
 const viewer = '33333333-3333-4333-8333-333333333333';
@@ -27,8 +28,8 @@ for (let i = 0; i < 620; i++) buildings.push({
 });
 const metric = { building_id: project, record_year: 2026, record_quarter: 3, asking_rent: 180, net_effective_rent: 155, vacancy_rate: 0.08 };
 const brochure = { building_id: project, address: '隔离示例地址', metro_access: '距地铁300米', standard_floor_area: 2000 };
-const metricRows = buildings.map(({ id }) => ({ ...metric, building_id: id }));
-const brochureRows = buildings.slice(0, 370).map(({ id }) => ({ ...brochure, building_id: id }));
+const metricRows = buildings.map(({ id }, index) => ({ ...metric, id: index + 1, building_id: id, is_locked: true, is_draft: false }));
+const brochureRows = buildings.slice(0, 370).map(({ id }) => ({ ...brochure, id, building_id: id }));
 const parsed = {
   city: '北京', locations: [{ raw: '望京', kind: 'submarket', normalizedDistrict: null, normalizedSubmarket: '望京' }],
   area: { minSqm: null, maxSqm: null }, rent: { minDailyRmbSqm: null, maxDailyRmbSqm: null, basis: 'unspecified' },
@@ -41,6 +42,8 @@ const probes = [];
 let probe;
 let options = {};
 let closedModel = 0;
+const streams = new Map();
+const revision = 'f'.repeat(64);
 const fixture = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
   const send = (status, payload) => {
@@ -54,7 +57,7 @@ const fixture = createServer(async (req, res) => {
     return JSON.parse(Buffer.concat(chunks).toString());
   }
   if (pathname === '/auth/v1/user') {
-    const id = [admin, viewer].find(id => req.headers.authorization === `Bearer ${browserToken(id)}`) ??
+    const id = [admin, viewer, peer].find(id => req.headers.authorization === `Bearer ${browserToken(id)}`) ??
       ({ 'Bearer synthetic-admin': admin, 'Bearer synthetic-admin-refresh': admin,
         'Bearer synthetic-peer': peer, 'Bearer synthetic-viewer': viewer })[req.headers.authorization];
     return id ? send(200, { id, email: 'fixture@example.test', aud: 'authenticated' }) : send(401, {});
@@ -65,6 +68,86 @@ const fixture = createServer(async (req, res) => {
   }
   const current = probe;
   const runOptions = options;
+  if (scoped && pathname.startsWith('/rest/v1/rpc/')) {
+    const name = pathname.split('/').at(-1), input = await body();
+    if (name === 'ai_query_authority') {
+      const { p_actor, p_effective, p_session } = input;
+      if (p_actor !== p_effective || p_actor !== p_session || ![admin, peer].includes(p_actor)) return send(200, { allowed: false });
+      return send(200, { allowed: true, access_policy: 'admin-only/1', actor_id: p_actor, effective_user_id: p_effective,
+        session_id: p_session, policy_version: 'fixture', permission_revision: revision,
+        capabilities: ['query:catalog', 'query:brochure', 'query:quarter'], fields: ['netEffectiveRent', 'totalArea'],
+        all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] });
+    }
+    if (name === 'ai_control_runtime') return send(200, { allowed: true, version: null, revision: admin,
+      paused: runOptions.paused === true, disabledProviders: [], disabledModels: [], config: null, models: null });
+    if (name === 'ai_query_model_budget' || name === 'ai_model_budget') {
+      assert.equal(streams.get(input.p_request_id)?.state, 'running');
+      if (name === 'ai_model_budget') current.budget.push(input.p_action);
+      return send(200, { allowed: !runOptions.rejectBudget });
+    }
+    if (name === 'ai_query_audit_receive_operational' || name === 'ai_query_audit_append_operational') {
+      const event = { request_id: input.p_request_id, event_id: input.p_event_id, kind: input.p_kind ?? 'received',
+        payload_digest: input.p_payload_digest, cipher: input.p_cipher };
+      const stream = streams.get(event.request_id) ?? { actor: input.p_actor, events: [], state: 'received' };
+      event.sequence = stream.events.length + 1;
+      stream.events.push(event);
+      if (['running', 'succeeded', 'failed', 'denied', 'cancelled'].includes(event.kind)) stream.state = event.kind;
+      streams.set(event.request_id, stream);
+      if (event.kind === 'succeeded') current.audits.push({ user_id: stream.actor });
+      return send(200, { event_id: event.event_id, sequence: event.sequence, event_hash: revision, replayed: false });
+    }
+    if (name === 'ai_query_result_read') {
+      const stream = streams.get(input.p_request_id);
+      if (!stream || input.p_actor !== stream.actor) return send(200, { allowed: false });
+      return send(200, { allowed: true, state: stream.state, permission_revision: revision,
+        head_sequence: stream.events.length, head_hash: revision, events: stream.events });
+    }
+    return send(404, { message: 'Unexpected fixture RPC' });
+  }
+  if (scoped && ['/rest/v1/buildings', '/rest/v1/building_metrics', '/rest/v1/building_brochure_data'].includes(pathname)) {
+    const offset = Number(searchParams.get('offset') ?? 0);
+    const limit = Number(searchParams.get('limit') ?? 1000);
+    const select = searchParams.get('select');
+    const filter = (field, rows) => {
+      const ids = searchParams.get(field)?.slice(4, -1).split(',');
+      return ids ? rows.filter(row => ids.includes(row[field])) : rows;
+    };
+    let rows;
+    if (pathname.endsWith('/buildings')) {
+      current.buildings.push({ offset, select });
+      if (runOptions.failBuildings) return send(500, { message: 'fixture catalog unavailable' });
+      rows = filter('id', runOptions.rename ? [{ ...buildings[0], name: runOptions.rename }, ...buildings.slice(1)] : buildings);
+    } else if (pathname.endsWith('/building_metrics')) {
+      assert.equal(searchParams.get('is_locked'), 'eq.true');
+      assert.equal(searchParams.get('is_draft'), 'not.is.true');
+      const period = select === 'record_year,record_quarter';
+      current.metrics.push(period ? 'period' : 'evidence');
+      rows = filter('building_id', metricRows).map(row => ({ ...row, record_quarter: runOptions.quarter ?? row.record_quarter }));
+      if (!period) {
+        rows = rows.filter(row => searchParams.get('record_quarter') === `eq.${row.record_quarter}`);
+        current.evidenceReady++;
+      }
+    } else {
+      current.brochure++;
+      rows = filter('building_id', brochureRows);
+      current.evidenceReady++;
+    }
+    const result = rows.slice(offset, offset + Math.min(limit, runOptions.cap ?? 1000));
+    res.setHeader('Content-Range', result.length ? `${offset}-${offset + result.length - 1}/${rows.length}` : `*/${rows.length}`);
+    return send(200, result);
+  }
+  if (scoped && pathname === '/chat/completions') {
+    const input = await body();
+    assert.equal(input.response_format?.type, 'json_object');
+    current.models.push({ model: input.model, vocabularyOk: input.messages[0]?.content.includes('["望京","中关村"]'),
+      requirementMatched: input.messages.at(-1)?.content === (runOptions.text ?? text), evidenceReady: current.evidenceReady });
+    res.once('close', () => { if (!res.writableFinished) closedModel++; });
+    if (runOptions.rejectModels) return send(403, { error: { message: runOptions.text ?? text } });
+    await delay(runOptions.modelMs ?? 560);
+    const output = runOptions.parseBudget ? { ...parsed, rent: { minDailyRmbSqm: 5, maxDailyRmbSqm: null, basis: 'net_effective' } } : parsed;
+    return send(200, { id: 'synthetic', model: input.model, usage: { prompt_tokens: 400, completion_tokens: 160 },
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(output) } }] });
+  }
   if (pathname === '/rest/v1/rpc/intelligence_recommendation_catalog') {
     const input = await body();
     assert.deepEqual(Object.keys(input), ['p_known_version']);
@@ -132,7 +215,7 @@ async function waitForManagedAudit(observation) {
 }
 function reset(next = {}) {
   options = next;
-  probe = { buildings: [], catalogs: [], catalogBytes: 0, metrics: [], brochure: 0, evidenceReady: 0, models: [], audits: [] };
+  probe = { buildings: [], catalogs: [], catalogBytes: 0, metrics: [], brochure: 0, evidenceReady: 0, models: [], audits: [], budget: [] };
   return probe;
 }
 async function portFor(server) {
@@ -158,7 +241,7 @@ async function verifyBrowser(origin, path) {
         await context.route('**/*', async route => {
           const request = route.request();
           const url = new URL(request.url());
-          if (url.origin === origin) return url.pathname !== path && url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
+          if (url.origin === origin) return url.pathname !== path && (!scoped || url.pathname !== '/api/intelligence/proposal-candidates') && url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
           if (url.origin !== 'https://example.supabase.co') return route.abort();
           const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': '*' };
           if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
@@ -235,7 +318,7 @@ async function verifyBrowser(origin, path) {
           await card.getByRole('button', { name: '已确认' }).waitFor();
           const failed = reset({ rejectModels: true, text: updated });
           await page.getByRole('button', { name: '重新推荐' }).click();
-          await page.getByRole('alert').filter({ hasText: 'DeepSeek 请求失败' }).waitFor();
+          await page.getByRole('alert').filter({ hasText: scoped ? '操作暂不可用' : 'DeepSeek 请求失败' }).waitFor();
           assert.equal(failed.audits.length, 0);
           await card.getByRole('button', { name: '已确认' }).waitFor();
         }
@@ -249,6 +332,7 @@ async function verifyBrowser(origin, path) {
           const record = JSON.parse(sessionStorage.getItem(`colliers:intelligence-proposal-draft:${oldStorage ? 'v1' : 'v2'}`));
           return oldStorage ? record : record?.draft;
         }, baseline);
+        if (scoped) assert.match(draft.proposalReference, /^[a-f0-9-]{36}$/);
         assert.deepEqual(draft.items.map(row => row.buildingId), [project]);
         assert.equal(draft.requirement.parsed.locations[0].normalizedSubmarket, '望京');
         await page.getByRole('heading', { name: buildings[0].name }).waitFor();
@@ -272,13 +356,24 @@ try {
     DEEPSEEK_FALLBACK_MODEL: 'fixture-fallback', PERF_ISOLATED_SERVER_TIMING: 'local' };
   delete env.VERCEL;
   delete env.VERCEL_ENV;
-  child = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const fixtureImport = scoped ? ['--import', 'data:text/javascript,' + encodeURIComponent(`
+    const fetchOriginal = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const address = new URL(input instanceof Request ? input.url : String(input));
+      if (address.origin === 'https://api.deepseek.com') return fetchOriginal(${JSON.stringify(upstream)} + address.pathname, init);
+      if (address.hostname !== '127.0.0.1') throw new Error('Isolated fixture rejected outbound fetch');
+      return fetchOriginal(input, init);
+    };`)] : [];
+  if (scoped) Object.assign(env, { DEEPSEEK_API_BASE_URL: 'https://api.deepseek.com', DEEPSEEK_MODEL: 'deepseek-v4-flash',
+    AI_QUERY_HTTP_ENABLED: 'true', AI_QUERY_AUDIT_KEY_ID: 'fixture',
+    AI_QUERY_AUDIT_ENCRYPTION_KEY: '1'.repeat(64), AI_QUERY_AUDIT_DIGEST_KEY: '2'.repeat(64) });
+  child = spawn(process.execPath, [...fixtureImport, require.resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { logs = (logs + data).slice(-3000); });
   const path = '/api/intelligence/recommend';
   const parsePath = '/api/intelligence/parse-requirement';
   const submit = (route = path, token = 'synthetic-admin', requirement = text, signal = AbortSignal.timeout(7000), extra = {}) => fetch(origin + route, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extra },
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${scoped ? browserToken(token === 'synthetic-viewer' ? viewer : token === 'synthetic-peer' ? peer : admin) : token}` } : {}), ...extra },
     body: JSON.stringify({ requirement }), signal,
   });
   reset();
@@ -298,16 +393,17 @@ try {
     const before = performance.now();
     const response = await submit();
     assert.equal(response.status, 200, logs);
-    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.match(response.headers.get('cache-control'), /no-store/);
     const result = await response.json();
     const responseMs=performance.now()-before;
     const stages = parseServerTiming(path, response.headers.get('server-timing'));
-    assert.ok(stages && stages.model > 0 && stages.candidates > 0 && stages.audit >= 0);
+    assert.ok(stages && stages.model > 0 && stages.candidates > 0 && (scoped || stages.audit >= 0));
     assert.equal(result.meta.latestMetricPeriod, '2026 Q3');
     assert.equal(result.meta.universeCount, buildings.length);
     assert.equal(result.plan.candidateCount, 1);
-    assert.deepEqual(result.plan.recommendations.map(row => [row.id, row.metricPeriod, row.brochure.address]), [[project, '2026 Q3', brochure.address]]);
-    assert.equal(measured.buildings.length, baseline ? 2 : versioned ? 0 : 1);
+    assert.deepEqual(result.plan.recommendations.map(row => [row.id, row.metricPeriod, row.brochure?.address ?? null]),
+      [[project, '2026 Q3', scoped ? null : brochure.address]]);
+    assert.equal(measured.buildings.length, scoped || baseline ? 2 : versioned ? 0 : 1);
     assert.equal(measured.catalogs.length, versioned ? 1 : 0);
     if (versioned) {
       if (round === 0) assert.equal(measured.catalogs[0], null);
@@ -316,15 +412,22 @@ try {
         assert.ok(measured.catalogBytes < probes[0].catalogBytes / 100);
       }
     }
-    assert.deepEqual(measured.metrics.sort(), baseline ? ['evidence', 'period'] : ['evidence']);
+    if (scoped) {
+      assert.ok(measured.metrics.includes('period') && measured.metrics.filter(kind => kind === 'evidence').length >= 2);
+      assert.equal(measured.brochure, 0, 'fields outside the query authority must not be read');
+    }
+    else assert.deepEqual(measured.metrics.sort(), baseline ? ['evidence', 'period'] : ['evidence']);
     assert.equal(measured.models.length, 1);
     assert.equal(measured.models[0].vocabularyOk, true);
     assert.equal(measured.models[0].requirementMatched, true);
-    assert.equal(measured.models[0].evidenceReady, baseline ? 2 : 0, 'the model can start before independent evidence is ready');
+    if (scoped) {
+      assert.ok(measured.models[0].evidenceReady > 0);
+      assert.deepEqual(measured.budget, ['reserve', 'settle']);
+    } else assert.equal(measured.models[0].evidenceReady, baseline ? 2 : 0);
     await waitForManagedAudit(measured);
     assert.equal(measured.audits.length, 1);
     assert.equal(measured.audits[0].user_id, admin);
-    assert.equal(measured.audits[0].action_type, 'AI_RECOMMENDATION');
+    if (!scoped) assert.equal(measured.audits[0].action_type, 'AI_RECOMMENDATION');
     assert.ok(!JSON.stringify(measured.audits).includes(text));
     const buildingReads = measured.buildings.length + measured.catalogs.length;
     probes.push({ totalMs: Math.round(responseMs), stages, buildingReads, catalogBytes: measured.catalogBytes,
@@ -364,9 +467,35 @@ try {
     assert.equal(invalid.models.length + invalid.audits.length, 0);
   }
   const failure = reset({ failBuildings: true });
-  assert.equal((await submit()).status, 500);
+  assert.equal((await submit()).status, scoped ? 503 : 500);
   assert.equal(failure.models.length + failure.audits.length, 0, 'catalog failure must not send the private text to the model');
-  if (!baseline) {
+  if (scoped) {
+    const capped = reset({ cap: 400, modelMs: 10 });
+    const response = await submit();
+    assert.equal(response.status, 200, logs);
+    const { plan } = await response.json();
+    assert.deepEqual(capped.buildings.map(row => row.offset), [0, 400]);
+    const readProposal = (actorId = admin) => fetch(origin + '/api/intelligence/proposal-candidates', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${browserToken(actorId)}` },
+      body: JSON.stringify({ reference: plan.effectiveResult.proposalReference, buildingIds: [project] }),
+    });
+    reset({ quarter: 4 });
+    const proposal = await readProposal();
+    // Disappearance of the original period is a conflict, never a fallback to the new quarter.
+    assert.equal(proposal.status, 409, logs);
+    reset();
+    const restored = await readProposal();
+    assert.equal(restored.status, 200, logs);
+    assert.deepEqual((await restored.json()).period, { year: 2026, quarter: 3 });
+    assert.equal((await readProposal(peer)).status, 403);
+    const paused = reset({ paused: true });
+    assert.equal((await submit()).status, 503);
+    assert.equal(paused.models.length, 0);
+    const deniedBudget = reset({ rejectBudget: true });
+    assert.equal((await submit()).status, 503);
+    assert.equal(deniedBudget.models.length, 0);
+  }
+  if (!baseline && !scoped) {
     const capped = reset({ cap: 400, missingCatalog: true, tryFallback: true, text: `${text}；只用于隔离回归` });
     const capResponse = await submit(path, 'synthetic-admin', options.text);
     assert.equal(capResponse.status, 200, logs);
@@ -398,19 +527,20 @@ try {
   assert.equal(parseResponse.status, 200, logs);
   const parseResult = await parseResponse.json();
   assert.deepEqual(parseResult.parsed.locations, parsed.locations);
-  assert.deepEqual(parse.metrics, ['period']);
+  if (scoped) assert.ok(parse.metrics.length > 0 && parse.metrics.every(item => item === 'period'));
+  else assert.deepEqual(parse.metrics, ['period']);
   if (versioned) {
     assert.match(parse.catalogs[0], /^[a-f0-9]{64}$/);
     assert.ok(parse.catalogBytes < 120);
     assert.equal(parseResult.capabilities.find(row => row.key === 'rent')?.dataBasis, 'building_metrics.net_effective_rent · 2026 Q4');
   }
   await waitForManagedAudit(parse);
-  assert.equal(parse.audits[0].action_type, 'AI_REQUIREMENT_PARSE');
+  if (!scoped) assert.equal(parse.audits[0].action_type, 'AI_REQUIREMENT_PARSE');
   const sorted = probes.map(row => row.totalMs).sort((a, b) => a - b);
-  const browser = await verifyBrowser(origin, path);
-  console.log(JSON.stringify({ status: 'pass', baseline, versioned, scenario: 'isolated production Next route, held evidence and synthetic model',
+  const browser = process.argv.includes('--http-only') ? null : await verifyBrowser(origin, path);
+  console.log(JSON.stringify({ status: 'pass', baseline, versioned, scoped, scenario: 'isolated production Next route, held evidence and synthetic model',
     fixtureRows: { buildings: buildings.length, metrics: metricRows.length, brochures: brochureRows.length },
-    medianMs: sorted[Math.floor(sorted.length / 2)], probes, browser, rejectionProtected: true, modelCancelReachedProvider: !baseline }, null, 2));
+    medianMs: sorted[Math.floor(sorted.length / 2)], probes, browser, rejectionProtected: true, modelCancelReachedProvider: !baseline && (!scoped || browser !== null) }, null, 2));
 } finally {
   if (child && child.exitCode === null) {
     const done = once(child, 'exit');

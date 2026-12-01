@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildAggregateResult } from '@/src/lib/intelligence/query/result';
 import { fixture } from '@/src/lib/intelligence/query/__tests__/fixtures';
+import { QueryClientError } from '@/src/services/queryClientErrors';
 
 const client = vi.hoisted(() => ({ capabilities: vi.fn(), submit: vi.fn(), recover: vi.fn(), chart: vi.fn(), download: vi.fn(), reportDelivery: vi.fn() }));
 vi.mock('@/src/services/trustedQueryClient', () => ({
@@ -129,6 +130,39 @@ describe('homepage AI P1 structured conversation and request ownership', () => {
     expect(client.submit.mock.calls[0][1].conversation.id).not.toBe(oldInput.conversation.id);
   });
 
+  it('guides recovery after a temporary failure while keeping the draft and original request reference', async () => {
+    const key = `trusted-query:last:${JSON.stringify([scope.actorId, scope.effectiveId, scope.sessionId, scope.targetId])}`;
+    sessionStorage.setItem(key, requestIds[0]);
+    client.recover
+      .mockRejectedValueOnce(new QueryClientError('service', 'internal failure', 'unavailable'))
+      .mockRejectedValueOnce(new QueryClientError('identity', 'internal failure', 'sign_in'));
+    const { input } = await open();
+    fireEvent.change(input, { target: { value: '还未发送的追问' } });
+    fireEvent.click(await screen.findByRole('button', { name: '检查状态并恢复结果' }));
+    await screen.findByText(/暂时无法恢复原结果/);
+    expect(input).toHaveValue('还未发送的追问');
+    expect(sessionStorage.getItem(key)).toBe(requestIds[0]);
+    fireEvent.click(await screen.findByRole('button', { name: '检查状态并恢复结果' }));
+    await screen.findByText(/请重新登录/);
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(client.recover.mock.calls.map(call => call[1])).toEqual([requestIds[0], requestIds[0]]);
+    expect(client.submit).not.toHaveBeenCalled();
+  });
+
+  it('lets a reloaded page answer a recovered clarification in the original conversation', async () => {
+    sessionStorage.setItem(`trusted-query:last:${JSON.stringify([scope.actorId, scope.effectiveId, scope.sessionId, scope.targetId])}`, requestIds[0]);
+    const conversation = { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' };
+    client.recover.mockResolvedValue({ status: 'assistant', requestId: requestIds[0], conversation,
+      message: '请选择租金口径。', options: [{ id: 'rent', label: '净有效租金', question: '按净有效租金查询' }] });
+    client.submit.mockImplementationOnce(async (_scope, input: Submission) => response(input, 1));
+    await open();
+    fireEvent.click(await screen.findByRole('button', { name: '检查状态并恢复结果' }));
+    fireEvent.click(await screen.findByRole('button', { name: '净有效租金' }));
+    await waitFor(() => expect(client.submit).toHaveBeenCalledOnce());
+    expect(client.submit.mock.calls[0][1]).toMatchObject({ question: '按净有效租金查询',
+      conversation: { ...conversation, parentRequestId: requestIds[0] } });
+  });
+
   it('starts a separate conversation without inheriting the previous conditions or discarding a draft', async () => {
     client.submit.mockImplementation(async (_scope, input: Submission) => response(input, client.submit.mock.calls.length - 1));
     const { input } = await open(); send(input, '2026Q3 CBD租金'); await screen.findByRole('region', { name: '查询结果' });
@@ -161,10 +195,10 @@ describe('homepage AI P1 structured conversation and request ownership', () => {
     expect(client.submit.mock.calls[2][1].conversation.id).not.toBe(client.submit.mock.calls[0][1].conversation.id);
   });
 
-  it('T11 clears drafts, history, recovery and context when capability verification fails', async () => {
+  it('T11 clears drafts, history, recovery and context when capabilities confirm access is closed', async () => {
     client.submit.mockImplementationOnce(async (_scope, input: Submission) => response(input, 0));
     const { input } = await open(); send(input, '待清除的问题'); await screen.findByRole('region', { name: '查询结果' });
-    fireEvent.change(input, { target: { value: '敏感草稿' } }); client.capabilities.mockRejectedValue(new Error('offline')); fireEvent.focus(window);
+    fireEvent.change(input, { target: { value: '敏感草稿' } }); client.capabilities.mockResolvedValue({ enabled: false, examples: [] }); fireEvent.focus(window);
     await waitFor(() => expect(input).toBeDisabled()); expect(input).toHaveValue('');
     expect(screen.queryByText('待清除的问题')).not.toBeInTheDocument(); expect(sessionStorage.length).toBe(0);
     client.capabilities.mockResolvedValue(access); fireEvent.focus(window); await waitFor(() => expect(input).toBeEnabled());

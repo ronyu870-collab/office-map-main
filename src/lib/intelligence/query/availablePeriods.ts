@@ -13,6 +13,7 @@ const schema = z.strictObject({
   truncated: z.boolean(), periods: z.array(quarterSchema).max(40),
 });
 export type AvailablePeriods = z.infer<typeof schema> & {
+  commonSubmarkets?: readonly string[];
   availabilityMethod?: 'intersection_of_independently_valid_metric_periods';
   fieldGroups?: Array<Pick<z.infer<typeof schema>, 'fields' | 'periods' | 'truncated' | 'read_at'>>;
 };
@@ -61,4 +62,22 @@ export async function readAvailablePeriodGroups(client: SupabaseClient, identity
     read_at: readings.map(reading => reading.read_at).sort().at(-1)!, truncated: readings.some(reading => reading.truncated),
     availabilityMethod: 'intersection_of_independently_valid_metric_periods',
     fieldGroups: readings.map(({ fields, periods, truncated, read_at }) => ({ fields, periods, truncated, read_at })) };
+}
+
+/** Intersect valid periods by market. A union would use a period where one
+ * comparison side had no sample. The final reads still verify each sample. */
+export async function readCommonMarketPeriods(client: SupabaseClient, identity: VerifiedQueryIdentity, authority: DataAuthority,
+  scope: QueryPlan['scope'], groups: NumericField[][], signal: AbortSignal): Promise<AvailablePeriods> {
+  const markets = scope.submarkets ?? [];
+  if (markets.length < 2) return readAvailablePeriodGroups(client, identity, authority, scope, groups, signal);
+  const readings: AvailablePeriods[] = [];
+  for (let index = 0; index < markets.length; index += 4) {
+    readings.push(...await Promise.all(markets.slice(index, index + 4).map(market =>
+      readAvailablePeriodGroups(client, identity, authority, { ...scope, submarkets: [market] }, groups, signal))));
+  }
+  const key = (period: z.infer<typeof quarterSchema>) => period.year * 4 + period.quarter;
+  const valid = readings.slice(1).map(reading => new Set(reading.periods.map(key)));
+  return { ...readings[0], periods: readings[0].periods.filter(period => valid.every(set => set.has(key(period)))),
+    truncated: readings.some(reading => reading.truncated), read_at: readings.map(reading => reading.read_at).sort().at(-1)!,
+    commonSubmarkets: markets };
 }

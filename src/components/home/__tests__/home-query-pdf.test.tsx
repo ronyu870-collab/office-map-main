@@ -41,7 +41,7 @@ it('keeps the server-generated state and allows retry when the download is denie
   client.download.mockRejectedValue(new Error('无法访问此请求。'));
   render(<HomeQueryResult result={result()} presentation="compact" requestId={requestId} scope={scope} internalExport />);
   fireEvent.click(screen.getByRole('button', { name: '下载 PDF 研究报告' }));
-  await screen.findByText('文件暂不可用或下载失败，请重试。');
+  await screen.findByText(/请稍后从当前结果或历史记录继续操作/);
   expect(client.reportDelivery).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'browser_download_dispatched');
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: '下载 PDF 研究报告' })).toBeEnabled();

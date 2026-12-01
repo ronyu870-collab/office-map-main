@@ -31,8 +31,17 @@ describe('authenticated Agent streaming HTTP envelope', () => {
     const final = await readAgentEventStream(result, new AbortController().signal, event => { events.push(event.type); });
     expect(events).toEqual(['run_started', 'tool_started', 'tool_completed', 'message_delta']);
     expect(final.reply).toMatchObject({ status: 'assistant', message: '北京市场' });
-    expect(final.receipt.deliveryToken).toBe('bounded-signed-test-token');
+    expect(final.receipt?.deliveryToken).toBe('bounded-signed-test-token');
     expect(state.run).toHaveBeenCalledOnce();
+  });
+
+  it('returns an identified pending response for a duplicate durable receipt', async () => {
+    const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    state.run.mockReset().mockResolvedValueOnce(Response.json({ requestId, status: 'already_received' }, { status: 202 }));
+    await expect(readAgentEventStream(handleAgentStream(request(), fakeDeps),
+      new AbortController().signal, vi.fn())).resolves.toEqual({
+      reply: { requestId, status: 'already_received' }, receipt: null,
+    });
   });
 
   it('refuses unsigned or denied runs even if prior deltas were produced', async () => {
