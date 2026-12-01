@@ -90,6 +90,25 @@ function recipePorts(scenario: "leasing-agency" | "office-comparison" | "market-
 }
 
 describe("Proposal Director review and generation", () => {
+  it("uses saved candidate order for a new site selection and resamples for an explicit submarket", async () => {
+    const director = ports();
+    const candidates = [...competitors, { ...target, submarket: "CBD" }];
+    director.buildings = async () => candidates;
+    const sampleQuestion = request("制作CBD五个甲级写字楼的选址对比。");
+    const sampled = await directProposal(sampleQuestion, director, newSignal());
+    expect(sampled.status).toBe("ready");
+    if (sampled.status !== "ready") throw new Error("Expected regional sample");
+    const initial = sampled.snapshot.brief.buildingIds;
+    const replacement = candidates.find(candidate => !initial.includes(candidate.id))!;
+    const expected = [...initial.slice(1), replacement.id];
+    director.scope = async () => ({ scope, defaults: { buildingIds: expected } });
+
+    const resampled = await directProposal(sampleQuestion, director, newSignal());
+    expect(resampled).toMatchObject({ status: "ready", selection: "scoped-sample", snapshot: { brief: { buildingIds: initial } } });
+    const reviewed = await directProposal(request("用已关联的五栋甲级写字楼制作办公选址方案。"), director, newSignal());
+    expect(reviewed).toMatchObject({ status: "ready", selection: "explicit", snapshot: { brief: { buildingIds: expected } } });
+  });
+
   it("keeps the pinned project scope for a numeric requirement and cannot fill a one-building scope", async () => {
     const director = ports();
     let pinned = competitors.slice(0, 2).map(building => building.id);

@@ -178,6 +178,8 @@ let detail: ReturnType<typeof initial>,
   bindingResponse: (() => unknown) | undefined,
   proposalSource: { id: string; detail: unknown } | undefined;
 const proposalId = "66666666-6666-4666-8666-666666666666";
+const defaultBuilding = { id: assetId, name: "工作台核对楼宇" };
+let workspaceBuildings: (typeof defaultBuilding)[];
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 function fixtureLayout(scene: SlideScene, layoutId?: string, variant?: string) {
   return slideSceneSchema.parse({ ...scene, layoutId: layoutId ?? scene.layoutId,
@@ -191,6 +193,7 @@ beforeEach(() => {
   loseSaveReceipt = false;
   expandedCatalog = false;
   workspaceBuildingLookup = false;
+  workspaceBuildings = [defaultBuilding];
   templateCapabilities = [];
   promotionPlanBuilding = undefined;
   sitePlanBuildingIds = undefined;
@@ -233,7 +236,7 @@ beforeEach(() => {
       else if (c.action === "capabilities")
         body = { allowedDynamic: templateCapabilities, buildingSearch: workspaceBuildingLookup };
       else if (c.action === "buildings")
-        body = { items: [{ id: assetId, name: "工作台核对楼宇" }], next: null };
+        body = { items: workspaceBuildings.filter(building => building.name.includes(c.q ?? "")), next: null };
       else if (path === "library" && c.action === "search")
         body = { items: [{ id: sourceId, version: 2, alt: "替代外观图" }] };
       else if (c.action === "shares") body = [];
@@ -1224,6 +1227,76 @@ describe("Pitch workspace continuous editing", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 1000)); });
     expect(writes.filter(entry => entry.action === "save")).toHaveLength(0);
     expect(detail.project.version).toBe(1);
+  });
+
+  it.each(["封面先改", "附页先改"])("saves both titles through navigation and autosave (%s)", async order => {
+    const appendix = clone(detail.slides[0]);
+    appendix.id = sourceId;
+    appendix.content.title = "历史楼层附页";
+    appendix.content.disclosure = "restricted";
+    detail.slides.push(appendix);
+    const user = await enter();
+    const cover = screen.getByRole("button", { name: /^打开第 1 页：/ });
+    const openAppendix = () => user.click(screen.getByRole("button", { name: "打开第 2 页：历史楼层附页" }));
+    const editTitle = (value: string) => fireEvent.change(screen.getByLabelText("页面标题"), { target: { value } });
+
+    let acknowledge!: () => void;
+    beforeSave = () => new Promise<void>(resolve => { acknowledge = resolve; });
+    if (order === "封面先改") editTitle("验收封面");
+    await openAppendix();
+    expect(screen.getByLabelText("页面标题")).toHaveValue("历史楼层附页");
+    editTitle("历史楼层附页 · 待补");
+    await user.click(cover);
+    if (order === "附页先改") editTitle("验收封面");
+    await waitFor(() => expect(acknowledge).toBeTypeOf("function"));
+    expect(writes.filter(entry => entry.action === "save")).toEqual([
+      expect.objectContaining({ expectedVersion: 1, activeSlide: order === "封面先改" ? sourceId : pageId }),
+    ]);
+    beforeSave = undefined;
+    await act(async () => acknowledge());
+    const bar = within(screen.getByRole("banner"));
+    await waitFor(() => expect(bar.getByRole("status")).toHaveTextContent(/^已保存$/));
+    expect(detail.project.version).toBe(3);
+    expect(detail.workspace.active_slide).toBe(pageId);
+    expect(detail.slides.map(slide => slide.content.title)).toEqual(["验收封面", "历史楼层附页 · 待补"]);
+    expect(detail.slides[1].content).toMatchObject({
+      disclosure: "restricted", dataAsOf: appendix.content.dataAsOf, blocks: appendix.content.blocks,
+    });
+    await user.click(bar.getByRole("button", { name: "更多项目操作" }));
+    expect(bar.getByRole("button", { name: "保存" })).toBeDisabled();
+  });
+
+  it("autosaves the exact replacement after a removal-only request is already in flight", async () => {
+    workspaceBuildingLookup = true;
+    const replacement = { id: proposalId, name: "备选办公楼" };
+    workspaceBuildings.push(replacement);
+    detail.workspace.context.buildingIds = [sourceId, defaultBuilding.id, pageId];
+    const user = await enter();
+    await user.click(screen.getByRole("button", { name: "数据" }));
+    await user.click(screen.getByText("项目设置", { selector: "summary" }));
+    const buildings = within(await screen.findByRole("group", { name: "关联项目" }));
+    const search = buildings.getByLabelText("搜索楼宇");
+    fireEvent.change(search, { target: { value: defaultBuilding.name } });
+
+    let acknowledge!: () => void;
+    beforeSave = () => new Promise<void>(resolve => { acknowledge = resolve; });
+    await user.click(await buildings.findByRole("button", { name: "移除" + defaultBuilding.name }));
+    await waitFor(() => expect(acknowledge).toBeTypeOf("function"), { timeout: 3000 });
+    expect(writes.filter(entry => entry.action === "save")).toEqual([
+      expect.objectContaining({ expectedVersion: 1, context: expect.objectContaining({ buildingIds: [sourceId, pageId] }) }),
+    ]);
+    fireEvent.change(search, { target: { value: replacement.name } });
+    await user.click(await buildings.findByRole("button", { name: replacement.name }));
+    beforeSave = undefined;
+    await act(async () => acknowledge());
+
+    const expected = [sourceId, pageId, replacement.id];
+    await waitFor(() => expect(detail.workspace.context.buildingIds).toEqual(expected), { timeout: 3000 });
+    expect(revisions.get(2)?.workspace.context.buildingIds).toEqual([sourceId, pageId]);
+    expect(writes.filter(entry => entry.action === "save").slice(1)).toEqual([
+      expect.objectContaining({ expectedVersion: 2, context: expect.objectContaining({ buildingIds: expected }) }),
+    ]);
+    expect(screen.getByLabelText("搜索楼宇")).toBe(search);
   });
 
   it("rebases edits made during a save without replaying an acknowledged page duplication", async () => {

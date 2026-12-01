@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { SaxesParser } from "saxes";
@@ -414,6 +415,15 @@ function waitForPitchCommand(page, endpoint, action, predicate = () => true) {
   }, { timeout: 60_000 });
 }
 
+async function waitForWorkspaceSave(page, projectId, matches) {
+  const response = await waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save", reply => {
+    const command = reply.request().postDataJSON();
+    return command.projectId === projectId && matches(command);
+  });
+  assert.ok(response.ok(), `workspace save HTTP ${response.status()}`);
+  return response.json();
+}
+
 async function closeFlagshipBrowser(browser) {
   let timer;
   try {
@@ -746,6 +756,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     const button = (name) => page.getByRole("button", { name, exact: true });
+    const saved = projectBar(page).getByRole("status").filter({ hasText: /^已保存$/ });
     for (const scenario of flagshipScenarios) {
       const result = { scenario: scenario.scenario, stage: "planning" };
       report.push(result);
@@ -792,19 +803,29 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
           assert.equal(appendix?.content.dataAsOf, "2026-11-18");
         }
         const editedTitle = `隔离验收 · ${scenario.button}`;
-        await page.getByLabel("页面标题", { exact: true }).fill(editedTitle);
+        const cover = created.slides[0];
+        const titleField = page.getByLabel("页面标题", { exact: true });
         if (appendix) {
           await slideButton(page, appendixIndex + 1, appendix.content.title).click();
-          await page.getByLabel("页面标题", { exact: true }).fill(appendixTitle);
-          await slideButton(page, 1).click();
+          // Leaving the appendix flushes edits. Save the cover last so it is active on reopen.
+          await Promise.all([
+            waitForWorkspaceSave(page, projectId, command =>
+              command.pages.some(edit => edit.id === appendix.id && edit.title === appendixTitle)),
+            (async () => {
+              await titleField.fill(appendixTitle);
+              await slideButton(page, 1, cover.content.title).click();
+            })(),
+          ]);
         }
-        const [savedResponse] = await Promise.all([
-          waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save"),
-          projectAction(page, "保存"),
+        await Promise.all([
+          waitForWorkspaceSave(page, projectId, command =>
+            command.activeSlide === cover.id && command.pages.some(edit => edit.id === cover.id && edit.title === editedTitle)),
+          titleField.fill(editedTitle),
         ]);
-        assert.ok(savedResponse.ok(), `workspace save HTTP ${savedResponse.status()}`);
+        await saved.waitFor();
         const reopened = await readProject(projectId);
         assert.ok(reopened.project.version > created.project.version);
+        assert.equal(reopened.workspace.active_slide, cover.id);
         assert.equal(reopened.slides[0].content.title, editedTitle);
         if (appendix) {
           const updated = reopened.slides[appendixIndex].content;
@@ -912,27 +933,30 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
           await search.fill(oldCandidate.name);
           await projectBuildings.getByRole("button", { name: "移除" + oldCandidate.name, exact: true }).click();
           await search.fill(newCandidate.name);
-          await projectBuildings.getByRole("button", { name: newCandidate.name, exact: true }).click();
           const [savedCandidates] = await Promise.all([
-            waitForPitchCommand(page, "/api/intelligence/pitch/workspace", "save"), projectAction(page, "保存"),
+            waitForWorkspaceSave(page, projectId, command => isDeepStrictEqual(command.context.buildingIds, expected)),
+            projectBuildings.getByRole("button", { name: newCandidate.name, exact: true }).click(),
           ]);
-          assert.ok(savedCandidates.ok());
-          assert.deepEqual((await savedCandidates.json()).workspace.context.buildingIds, expected);
+          assert.deepEqual(savedCandidates.workspace.context.buildingIds, expected, "saved candidate IDs and order");
+          await saved.waitFor();
           await openAssistant(page, "新建");
-          const question = "制作CBD五个甲级写字楼的选址对比。";
+          const question = "用已关联的五栋甲级写字楼制作办公选址方案。";
           await page.getByLabel("需要制作什么页面？").fill(question);
           const [replacementHttp] = await Promise.all([
             waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_plan"), button("规划正式提案").click(),
           ]);
           const replacement = await replacementHttp.json();
           assert.ok(replacementHttp.ok() && replacement.status === "ready", replacement.error ?? replacement.message ?? replacement.status);
-          assert.deepEqual(replacement.brief.buildingIds, expected);
+          assert.equal(replacement.selection, "explicit");
+          assert.deepEqual(replacement.brief.buildingIds, expected, "reviewed candidate IDs and order");
           const child = await confirmFlagshipProposal(page, button("确认并生成 Pitch"));
           const changed = await readProject(child);
           assert.notEqual(child, projectId);
-          assert.deepEqual(changed.workspace.context.buildingIds, expected);
+          assert.deepEqual(changed.workspace.context.buildingIds, expected, "generated project candidate IDs and order");
           assert.equal(changed.project.parent_project_id, projectId);
-          assert.equal((await readProject(projectId)).slides[0].content.title, editedTitle);
+          const original = await readProject(projectId);
+          assert.equal(original.slides[0].content.title, editedTitle);
+          assert.deepEqual(original.workspace.context.buildingIds, expected, "source project candidate IDs and order after generation");
           result.replacedCandidate = true;
         }
         if (scenario.scenario === "building-promotion") {
@@ -1035,6 +1059,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         result.stage = "completed";
       } catch (error) {
         result.error = String(error instanceof Error ? error.message : error).split("\n")[0];
+        console.error(`Pitch flagship ${scenario.scenario} failed during ${result.stage}`, error);
       }
     }
     await writeFile(`${output}/results.json`, JSON.stringify(report, null, 2) + "\n");
