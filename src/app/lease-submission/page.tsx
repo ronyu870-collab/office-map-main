@@ -339,6 +339,11 @@ export default function LeaseSubmissionPage() {
   const progressLabel = progress ? complete ? '本周已完成' : '本周进行中' : progressPending ? '周进度加载中' : '周进度暂不可用';
   const admin = isUserAdmin(userRole);
   const coreReadFailed = Boolean(progressError || submissionsError);
+  const monitoringLink = admin ? (
+    <Link href="/lease-submission/monitoring" className="inline-flex min-h-11 items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] sm:min-h-8">
+      团队监控
+    </Link>
+  ) : null;
 
   return (
     <div className="min-h-screen bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]" inert={buildingSelection !== null}>
@@ -353,12 +358,13 @@ export default function LeaseSubmissionPage() {
           homeHref="/"
           actions={(
             <>
-              {admin && <Link href="/lease-submission/monitoring" className="hidden h-8 items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] sm:inline-flex">团队监控</Link>}
+              {monitoringLink && <div className="hidden sm:flex">{monitoringLink}</div>}
               {admin && !getImpersonationTargetUserId() && <LeaseExpiryLink variant="compact" />}
               {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[11px] font-medium text-slate-400">只读模式</span>}
             </>
           )}
         />
+        {monitoringLink && <div className="flex justify-end px-3 sm:hidden">{monitoringLink}</div>}
       </header>
 
       <main className="mx-auto max-w-[1500px] space-y-3 p-3 sm:p-5">

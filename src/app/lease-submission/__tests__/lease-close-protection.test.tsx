@@ -246,6 +246,39 @@ describe('existing record close protection', () => {
   });
 });
 
+describe('existing lease edit payload', () => {
+  async function saveRemarks(initialData: LeaseTransaction) {
+    state.update.mockResolvedValue({ success: true, data: { ...initialData, remarks: 'Updated note' } });
+    fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Updated note' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
+    const confirmation = await screen.findByRole('dialog', { name: '确认更新成交记录' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
+  }
+
+  it('keeps the exact date when only remarks are edited', async () => {
+    const initialData = { ...record, building_grade: '甲级', transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', updated_at: '2024-03-16T00:00:00Z' };
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData} />);
+
+    await saveRemarks(initialData);
+
+    expect(state.update).toHaveBeenCalledWith(initialData.id, expect.objectContaining({
+      transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', remarks: 'Updated note',
+    }), initialData.submitter_id, initialData.updated_at);
+  });
+
+  it('loads and saves low monthly rent in the stored unit', async () => {
+    const initialData = { ...record, building_grade: '甲级', face_rent: 20, effective_rent: 15 };
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData} />);
+
+    expect(screen.getByLabelText(/表面租金 \(元\/㎡\/月\)/)).toHaveValue(20);
+    expect(screen.getByLabelText(/有效租金 \(元\/㎡\/月\)/)).toHaveValue(15);
+    await saveRemarks(initialData);
+
+    expect(state.update.mock.calls[0][1]).toMatchObject({ face_rent: 20, effective_rent: 15 });
+  });
+});
+
 
 describe('duplicate confirmation preserves validated values', () => {
   it('keeps cleared optional numbers null after duplicate and edit confirmation', async () => {
