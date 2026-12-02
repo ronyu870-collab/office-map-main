@@ -5,13 +5,14 @@ import { contain, cover } from '../render/geometry';
 import { cellText } from '../render/format';
 import type { sceneComponents } from './components';
 import { LayoutError, lineHeight, wrapText } from './metrics';
+import { lineEvidence, sourcedParagraphLines, type PageEvidence } from './page-evidence';
 
 type Tools = ReturnType<typeof sceneComponents>;
 type Block<K extends SlideContent['blocks'][number]['kind']> = Extract<SlideContent['blocks'][number], { kind: K }>;
 type Text = Extract<SceneElement, { kind: 'text' }>;
 type Image = Extract<SceneElement, { kind: 'image' }>;
 type Box = Pick<SceneElement, 'x' | 'y' | 'w' | 'h'>;
-type Plan = { composition: string; groups: SceneElement[][]; footer?: Box };
+type Plan = { composition: string; groups: SceneElement[][]; footer?: Box; evidence?: PageEvidence[] };
 type Candidate = { name: string; box: Box; fit: Image['fit']; text: Box; preferred?: boolean };
 
 function groupsOf<T>(items: T[], size: number) {
@@ -100,8 +101,8 @@ function coverPlan(content: SlideContent, t: Tools, images: Block<'image'>[], al
 
 function imageTextPlan(content: SlideContent, t: Tools, images: Block<'image'>[], safe: Box, alternate: boolean): Plan {
   if (images.length > 1) throw new LayoutError('PITCH_IMAGE_COUNT', '单图文布局最多接受一张图片。');
-  const copy = paragraphs(content).join('\n\n'), image = images[0], profile = DESIGN_PROFILES[t.theme.profile!];
-  if (!copy) throw new LayoutError('PITCH_REQUIRED_CONTENT', '图文布局需要至少一段正文。');
+  const copy = content.blocks.filter(block => block.kind === 'paragraph'), image = images[0], profile = DESIGN_PROFILES[t.theme.profile!];
+  if (!copy.length) throw new LayoutError('PITCH_REQUIRED_CONTENT', '图文布局需要至少一段正文。');
   const gap = t.theme.gridGap + .13, imageW = (safe.w - gap) * profile.imageShare, textW = safe.w - gap - imageW;
   const options: Candidate[] = [
     { name: alternate ? 'image-left' : 'image-right',
@@ -114,7 +115,7 @@ function imageTextPlan(content: SlideContent, t: Tools, images: Block<'image'>[]
   ];
   const candidates = image ? options : [{ name: 'text-only', box: safe, text: { ...safe, w: safe.w * .76 }, fit: 'contain' as const }];
   const ranked = candidates.flatMap(candidate => {
-    const lines = t.lines(copy, candidate.text.w), per = Math.floor(candidate.text.h / t.lh);
+    const lines = sourcedParagraphLines(copy, text => t.lines(text, candidate.text.w)), per = Math.floor(candidate.text.h / t.lh);
     if (per < 1) return [];
     const pages = Math.ceil(lines.length / per);
     return [{ candidate, lines, per, score: (candidate.preferred ? .8 : 0) - (image ? cropLoss(candidate.box, image, candidate.fit) * 2.5 : 0) - (pages - 1) * 2 }];
@@ -122,9 +123,10 @@ function imageTextPlan(content: SlideContent, t: Tools, images: Block<'image'>[]
   for (const { candidate: c, lines, per } of ranked) {
     try {
       const media = image ? photo(t, image, c.box, c.fit) : [];
-      return { composition: c.name, groups: groupsOf(lines, per).map(group => [
-        t.text(group.join('\n'), c.text.x, c.text.y, c.text.w, group.length * t.lh + .008, 'body', false, undefined, 'body'), ...media,
-      ]) };
+      const pages = groupsOf(lines, per);
+      return { composition: c.name, groups: pages.map(group => [
+        t.text(group.map(line => line.text).join('\n'), c.text.x, c.text.y, c.text.w, group.length * t.lh + .008, 'body', false, undefined, 'body'), ...media,
+      ]), evidence: pages.map(group => [...lineEvidence(group), ...images]) };
     } catch (error) {
       if (!(error instanceof LayoutError) || error.code !== 'PITCH_IMAGE_CAPTION_CAPACITY') throw error;
     }
@@ -145,16 +147,19 @@ export function designComposition(id: string, content: SlideContent, t: Tools, s
   }
   if (id === 'image-text') return imageTextPlan(content, t, images, safe, alternate);
   if (id === 'strategy-framework' || id === 'decision-next-steps') {
-    const steps = content.blocks.flatMap(block => block.kind === 'timeline' ? block.entries : []);
+    const steps = content.blocks.flatMap(block => block.kind === 'timeline' ? block.entries.map(step => ({ step, block })) : []);
     if (!steps.length) throw new LayoutError('PITCH_REQUIRED_CONTENT', '行动计划需要至少一个有日期的步骤。');
+    const textBlocks = content.blocks.filter(block => block.kind === 'paragraph');
     const copy = paragraphs(content).join('\n\n');
     if (id === 'decision-next-steps' && !copy) throw new LayoutError('PITCH_REQUIRED_CONTENT', '决策页需要提供决策内容。');
     const inset = copy ? safe.w * .34 : 0, x = safe.x + inset, w = safe.w - inset;
     const copyWidth = inset - .45;
     const dateW = w * .24, textX = x + dateW, textW = w - dateW;
     const groups: SceneElement[][] = [];
+    const evidence: PageEvidence[] = [];
     let rowY = safe.y, group: SceneElement[] = [];
-    for (const step of steps) {
+    let used: Block<'timeline'>[] = [];
+    for (const { step, block } of steps) {
       const headingH = measured(t, step.title, textW, 'body', 'subheading');
       const height = Math.max(
         measured(t, step.date, dateW - .14, 'body', 'body'),
@@ -162,54 +167,70 @@ export function designComposition(id: string, content: SlideContent, t: Tools, s
       ) + .38;
       if (height > safe.h) throw new LayoutError('PITCH_TEXT_CAPACITY', '单条行动过长，请拆分。');
       if (rowY + height > safe.y + safe.h) {
-        groups.push(group); group = []; rowY = safe.y;
+        groups.push(group); evidence.push(used); group = []; used = []; rowY = safe.y;
       }
       group.push({ kind: 'line', direction: 'horizontal', arrow: false, x, y: rowY, w, h: .001 },
         place(t, step.date, x, rowY + .18, dateW - .14, 'body', 'body'),
         place(t, step.title, textX, rowY + .18, textW, 'body', 'subheading', true),
         place(t, step.description, textX, rowY + .25 + headingH, textW, 'body', 'body'));
       rowY += height;
+      used.push(block);
     }
     groups.push(group);
+    evidence.push(used);
     if (copy) {
-      const copyPages = groupsOf(t.lines(copy, copyWidth), Math.floor(safe.h / t.lh));
-      copyPages.forEach((lines, i) => { (groups[i] ??= []).unshift(place(t, lines.join('\n'), safe.x, safe.y, copyWidth, 'body', 'body')); });
+      const copyPages = groupsOf(sourcedParagraphLines(textBlocks, text => t.lines(text, copyWidth)), Math.floor(safe.h / t.lh));
+      copyPages.forEach((lines, i) => {
+        (groups[i] ??= []).unshift(place(t, lines.map(line => line.text).join('\n'), safe.x, safe.y, copyWidth, 'body', 'body'));
+        evidence[i] = [...(evidence[i] ?? []), ...lineEvidence(lines)];
+      });
     }
-    return { composition: copy ? 'decision-and-actions' : 'action-ledger', groups };
+    return { composition: copy ? 'decision-and-actions' : 'action-ledger', groups, evidence };
   }
   if (['photo-triptych', 'photo-gallery', 'hero-caption', 'photo-pair'].includes(id) && images.length) {
-    const copy = paragraphs(content);
+    const textBlocks = content.blocks.filter(block => block.kind === 'paragraph');
     const photoCount = images.length;
     // Keep unmatched or additional paragraphs on continuation pages in reading order.
     const paired = id === 'photo-triptych' || id === 'photo-gallery';
     const cols = safe.w >= 10 && photoCount >= 5 ? 5 : Math.min(photoCount, id === 'hero-caption' ? 1 : 4);
     const gap = .19, w = (safe.w - (cols - 1) * gap) / cols;
-    const groups = groupsOf(images, cols).map((set, page) => {
+    const photoPages = groupsOf(images, cols);
+    const evidence: PageEvidence[] = photoPages.map((set, index) => [
+      ...set, ...(paired ? textBlocks.slice(index * cols, index * cols + set.length) : []),
+    ]);
+    const groups = photoPages.map((set, page) => {
       const photos = set.map((image, i) => ({
         ...image,
-        caption: [image.caption ?? image.alt, paired ? copy[page * cols + i] : undefined].filter(Boolean).join('\n'),
+        caption: [image.caption ?? image.alt, paired ? textBlocks[page * cols + i]?.text : undefined].filter(Boolean).join('\n'),
       }));
       const reserved = Math.max(...photos.map(image => measured(t, caption(image), w, 'body', 'caption'))) + .008;
       return photos.flatMap((image, i) => photo(t, image, { ...safe, x: safe.x + (w + gap) * i, w,
         h: cols >= 4 ? Math.min(safe.h, 3.7) : Math.min(safe.h, 4.05) }, 'cover', reserved));
     });
-    for (const paragraph of copy.slice(paired ? photoCount : 0)) {
+    for (const block of textBlocks.slice(paired ? photoCount : 0)) {
+      const { text: paragraph } = block;
       if (!paired && groups.length === 1) {
         const group = groups[0], used = Math.max(...group.map(e => e.y + e.h));
         const candidate = place(t, paragraph, safe.x, used + .16, safe.w, 'body', 'body');
-        if (candidate.y + candidate.h <= safe.y + safe.h) { group.push(candidate); continue; }
+        if (candidate.y + candidate.h <= safe.y + safe.h) {
+          group.push(candidate);
+          evidence[0] = [...evidence[0], block];
+          continue;
+        }
       }
-      groups.push(...groupsOf(t.lines(paragraph, safe.w), Math.floor(safe.h / t.lh)).map(lines =>
-        [place(t, lines.join('\n'), safe.x, safe.y, safe.w, 'body', 'body')]));
+      const remaining = groupsOf(t.lines(paragraph, safe.w), Math.floor(safe.h / t.lh));
+      groups.push(...remaining.map(lines => [place(t, lines.join('\n'), safe.x, safe.y, safe.w, 'body', 'body')]));
+      evidence.push(...remaining.map(() => [block]));
     }
-    return { composition: cols >= 3 ? 'photo-matrix' : 'photo-spread', groups };
+    return { composition: cols >= 3 ? 'photo-matrix' : 'photo-spread', groups, evidence };
   }
   if (id === 'photo-kpi' && images.length === 1) {
     const w = safe.w * DESIGN_PROFILES[t.theme.profile].imageShare, x = safe.x + w + .38;
     const metrics = content.blocks.filter(b => b.kind === 'metric');
     if (!metrics.length) throw new LayoutError('PITCH_REQUIRED_CONTENT', '照片指标页需要至少一个指标。');
     const image = photo(t, images[0], { ...safe, w });
-    const groups = groupsOf(metrics, 3).map(set => {
+    const metricPages = groupsOf(metrics, 3);
+    const groups = metricPages.map(set => {
       const elements: SceneElement[] = [...image];
       let y = safe.y;
       for (const metric of set) {
@@ -230,6 +251,6 @@ export function designComposition(id: string, content: SlideContent, t: Tools, s
       return elements;
     });
     if (groups.some(group => group.some(e => e.y + e.h > safe.y + safe.h + .01))) throw new LayoutError('PITCH_TEXT_CAPACITY', '指标名称或单位需要更多空间，请拆分页面。');
-    return { composition: 'photo-with-metrics', groups };
+    return { composition: 'photo-with-metrics', groups, evidence: metricPages.map(set => [...images, ...set]) };
   }
 }

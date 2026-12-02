@@ -24,15 +24,16 @@ export function libraryImagesForReplacement(slide: Slide) {
   return images.map(image => ({ id: image.mediaAssetId, version: image.mediaVersion, alt: image.alt.slice(0, 400) }));
 }
 
-export function ImageReplacement({ call, originals, pending, selectedIndex, disabled, onChange }: {
+export function ImageReplacement({ call, originals, pending, selectedIndex, autoOpen = selectedIndex !== undefined, disabled, onChange }: {
   call: Call;
   originals: Images;
   pending?: Images;
   selectedIndex?: number;
+  autoOpen?: boolean;
   disabled: boolean;
   onChange: (images: Images | undefined) => void;
 }) {
-  const [open, setOpen] = useState(selectedIndex !== undefined);
+  const [open, setOpen] = useState(autoOpen);
   const [query, setQuery] = useState("");
   const [retry, setRetry] = useState(0);
   const [response, setResponse] = useState<{ key: string; items: Images; error?: string }>();
@@ -40,7 +41,7 @@ export function ImageReplacement({ call, originals, pending, selectedIndex, disa
   const key = JSON.stringify([query.trim(), retry]);
   const result = response?.key === key ? response : undefined;
 
-  useEffect(() => { if (open && selectedIndex !== undefined) search.current?.focus(); }, [open, selectedIndex]);
+  useEffect(() => { if (open && (autoOpen || selectedIndex !== undefined)) search.current?.focus(); }, [autoOpen, open, selectedIndex]);
   useEffect(() => {
     if (!open) return;
     const request = new AbortController();

@@ -432,7 +432,9 @@ export async function verifyPitchWorkspace({
       assert.equal(detail.slides[0].content.title, "画布内修改的标题");
       assert.equal(detail.slides[0].content.disclosure, "internal");
       assert.equal(detail.slides[0].scene.elements[targetIndex].x, move.x);
-      assert.ok(detail.slides[0].scene.elements.some(e => e.purpose === "source" && e.text.replace(/\s/g, "").includes("未经业务数据核验")));
+      assert.ok(detail.slides[0].content.sources.some(s => s.label.includes("未经业务数据核验")));
+      assert.ok(detail.slides[0].scene.elements.some(e => e.purpose === "source" && e.text.replace(/\s/g, "").includes("含人工补充，仅供内部参考")));
+      assert.ok(!detail.slides[0].scene.elements.some(e => e.purpose === "source" && e.text.replace(/\s/g, "").includes("未经业务数据核验")));
       const newVersion = detail.project.version;
       const otherPages = detail.slides.slice(1).map(slide => ({ id: slide.id, content: slide.content, scene: slide.scene }));
       const restore = { action: "restore_page", projectId: detail.project.id, slideId: before.id,
@@ -555,8 +557,7 @@ export async function verifyPitchWorkspace({
         ).verifyPitchWorkspaceBrowser({
           app,
           who: admin,
-          projectId: detail.project.id,
-          projectTitle: detail.project.title,
+          detail,
         });
         detail = (
           await workspace(admin, {

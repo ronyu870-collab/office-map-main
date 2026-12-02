@@ -596,6 +596,26 @@
     ]
   },
   {
+    "id": "pitch-workspace-proposal-preview",
+    "roots": [
+      "src/components/pitch/workspace/ProposalPreview.tsx"
+    ],
+    "file": "src/components/pitch/workspace/ProposalPreview.focus.test.tsx",
+    "cases": [
+      "keeps site requirements focused through delayed candidate results and Chinese composition"
+    ]
+  },
+  {
+    "id": "pitch-workspace-recovery",
+    "roots": [
+      "src/components/pitch/workspace/WorkspaceRecovery.tsx"
+    ],
+    "file": "src/components/pitch/workspace/WorkspaceRecovery.focus.test.tsx",
+    "cases": [
+      "keeps replacement search focused through Chinese composition, delayed results and no matches"
+    ]
+  },
+  {
     "id": "pitch-workspace-image-replacement",
     "roots": [
       "src/components/pitch/workspace/ImageReplacement.tsx"

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { pitchRpc, type PitchContext } from '../data/store';
+import { proposalRequiresReview } from './proposal-retry';
 
 const confirmationSchema = z.object({
   taskId: z.uuid(),
@@ -13,15 +14,17 @@ const receiptSchema = z.object({
   id: z.uuid(),
   source_project_id: z.uuid(),
   error_code: z.string().nullable().optional(),
+  attempts: z.number().int().nonnegative().optional(),
   state: z.enum(['queued', 'processing', 'completed', 'failed', 'cancelled']),
 });
 const claimSchema = z.object({
   claimed: z.boolean(),
   task: z.object({
     source_project_id: z.uuid(),
-    command: z.object({ confirmation: confirmationSchema }),
+    command: z.unknown(),
   }).optional(),
 });
+const storedCommand = z.object({ confirmation: z.unknown() });
 
 async function proposalReceipt(ctx: PitchContext, input: unknown, sourceProjectId: string,
   action: 'workspace_proposal_start' | 'workspace_proposal_lookup',
@@ -35,7 +38,8 @@ async function proposalReceipt(ctx: PitchContext, input: unknown, sourceProjectI
     taskId: receipt.id,
     state: receipt.state === 'processing' ? 'running' as const : receipt.state,
     ...(receipt.state === 'completed' ? { projectId: receipt.source_project_id } : {}),
-    ...(receipt.state === 'failed' && receipt.error_code === 'PITCH_EDITION_LAYOUT' ? { errorCode: receipt.error_code } : {}),
+    ...(receipt.state === 'failed' ? { attempts: receipt.attempts,
+      ...(receipt.error_code && proposalRequiresReview(receipt.error_code) ? { errorCode: receipt.error_code } : {}) } : {}),
   };
 }
 
@@ -58,11 +62,13 @@ export async function runProposalTask(ctx: PitchContext, projectId: string, task
   const job = { projectId, taskId, token: randomUUID() };
   try {
     const claim = claimSchema.parse(await pitchRpc(ctx, { action: 'workspace_proposal_claim', ...job }));
-    if (!claim.claimed || !claim.task) return;
+    if (!claim.claimed) return;
+    if (!claim.task) throw new Error('PITCH_PROPOSAL_REVIEW_REQUIRED');
     const assemble = async () => {
       await pitchRpc(ctx, { action: 'workspace_proposal_assemble', ...job });
     };
-    const generation = await prepare(ctx, claim.task.command.confirmation, claim.task.source_project_id, assemble);
+    const confirmation = storedCommand.safeParse(claim.task.command);
+    const generation = await prepare(ctx, confirmation.success ? confirmation.data.confirmation : undefined, claim.task.source_project_id, assemble);
     ctx.signal.throwIfAborted();
     await pitchRpc(ctx, { action: 'workspace_proposal_complete', ...job, generation });
   } catch (error) {

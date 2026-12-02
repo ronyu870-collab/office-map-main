@@ -12,6 +12,8 @@ import { LayoutError } from "../layout/metrics";
 import { DocumentError } from "@/src/lib/intelligence/knowledge/safeArchive";
 import { renderSharedSlide } from "./sharing";
 import { workspaceReadSchema, workspaceCommandSchema } from "./protocol";
+import { recoveryCommandSchema, handleRecoveryCommand } from "./recovery";
+import { proposalAttemptLimit, proposalRequiresReview, proposalReviewMessage } from "./proposal-retry";
 import { reviewHandoff, startHandoff } from "./handoff";
 import { applyDataRefresh, previewDataRefresh, readDocumentBindings } from "./documentBindings";
 import {
@@ -38,7 +40,13 @@ const headers = {
 };
 const reply = (value: unknown, status = 200) =>
   Response.json(value, { status, headers });
-const taskReceipt = z.object({ state: z.string(), workflow: z.enum(["workspace", "proposal"]).optional() });
+const taskReceipt = z.object({
+  state: z.string(),
+  workflow: z.enum(["workspace", "proposal"]).optional(),
+  source_project_id: z.uuid().nullish(),
+  error_code: z.string().nullish(),
+  attempts: z.number().int().nonnegative().optional(),
+});
 export async function handleWorkspaceRequest(
   request: Request,
   deps: PitchDependencies,
@@ -50,9 +58,23 @@ export async function handleWorkspaceRequest(
     const dispatchQueuedTask = (projectId: string, taskId: string, receipt: unknown) => {
       if (!schedule) return;
       const task = taskReceipt.parse(receipt);
-      if (task.state === "queued" && task.workflow !== "proposal") {
-        schedule(() => runWorkspaceTask({ ...ctx, signal: AbortSignal.timeout(45000) }, projectId, taskId, stackingPort));
-      }
+      if (task.state !== "queued") return;
+      schedule(async () => {
+        const worker = { ...ctx, signal: AbortSignal.timeout(45000) };
+        if (task.workflow === "proposal") {
+          const { runStoredProposalTask } = await import("../ai/proposal-generation-runtime");
+          await runStoredProposalTask(worker, projectId, taskId);
+          return;
+        }
+        await runWorkspaceTask(worker, projectId, taskId, stackingPort);
+      });
+    };
+    const verifyTaskCompletion = async (projectId: string, receipt: unknown) => {
+      const task = taskReceipt.parse(receipt);
+      if (task.state !== "completed" || task.workflow !== "proposal") return;
+      if (!task.source_project_id) throw new Error("PITCH_INVALID");
+      const { verifyProposalCompletion } = await import("../ai/proposal-generation-runtime");
+      await verifyProposalCompletion(ctx, projectId, task.source_project_id);
     };
     if (!isQuerySameOrigin(request))
       return reply({ error: "请求来源不受信任。" }, 403);
@@ -101,6 +123,8 @@ export async function handleWorkspaceRequest(
     } catch {
       return reply({ error: "JSON 格式不合法。" }, 400);
     }
+    const recovery = recoveryCommandSchema.safeParse(raw);
+    if (recovery.success) return reply(await handleRecoveryCommand(ctx, recovery.data));
     const c = workspaceCommandSchema.parse(raw);
     if (c.action === "get") return reply(await getWorkspace(ctx, c.projectId));
     if (c.action === "review_handoff") return reply(await reviewHandoff(ctx, c, stackingPort));
@@ -129,13 +153,32 @@ export async function handleWorkspaceRequest(
     if (c.action === "copy") return reply(await copyWorkspace(ctx, c));
     if (c.action === "restore") return reply(await restoreWorkspace(ctx, c));
     if (c.action === "restore_page") return reply(await restoreWorkspacePage(ctx, c));
-    if (c.action === "start" || c.action === "retry") {
+    if (c.action === "start") {
       if (!schedule) throw new Error("PITCH_WORKER_UNAVAILABLE");
-      const receipt =
-        c.action === "start"
-          ? await startWorkspaceTask(ctx, c)
-          : await pitchRpc(ctx, { ...c, action: "workspace_task_retry" });
+      const receipt = await startWorkspaceTask(ctx, c);
       dispatchQueuedTask(c.projectId, c.taskId, receipt);
+      return reply(receipt, 202);
+    }
+    if (c.action === "retry") {
+      if (!schedule) throw new Error("PITCH_WORKER_UNAVAILABLE");
+      const previous = taskReceipt.parse(await pitchRpc(ctx, { ...c, action: "workspace_task_status" }));
+      const proposal = previous.workflow === "proposal";
+      if (proposal && previous.state === "failed") {
+        if (proposalRequiresReview(previous.error_code))
+          return reply({ code: "PITCH_PROPOSAL_REVIEW_REQUIRED", error: proposalReviewMessage }, 409);
+        if ((previous.attempts ?? 0) >= proposalAttemptLimit)
+          return reply({ code: "PITCH_PROPOSAL_ATTEMPT_LIMIT", error: "已达到生成尝试上限，请重新预览并确认方案。" }, 409);
+      }
+      let receipt: unknown;
+      try {
+        receipt = await pitchRpc(ctx, { ...c, action: "workspace_task_retry" });
+      } catch (error) {
+        if (proposal && error instanceof Error && error.message === "PITCH_CONFLICT")
+          return reply({ code: "PITCH_PROPOSAL_REVIEW_REQUIRED", error: proposalReviewMessage }, 409);
+        throw error;
+      }
+      dispatchQueuedTask(c.projectId, c.taskId, receipt);
+      await verifyTaskCompletion(c.projectId, receipt);
       return reply(receipt, 202);
     }
     if (c.action === "status" || c.action === "cancel") {
@@ -143,6 +186,7 @@ export async function handleWorkspaceRequest(
       // A request may have stopped between enqueue and scheduling. Every
       // recovered worker still needs to win the original task's atomic claim.
       if (c.action === "status") dispatchQueuedTask(c.projectId, c.taskId, receipt);
+      await verifyTaskCompletion(c.projectId, receipt);
       return reply(receipt);
     }
     const result = await pitchRpc(ctx, {

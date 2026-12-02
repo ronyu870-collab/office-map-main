@@ -21,6 +21,37 @@ describe('Business assets preserve confirmed meaning and source scope',()=>{
  });
  it('does not accept invented language, future protocol, external code or unbound AI insight input',()=>{expect(assistedInputSchema.safeParse({protocol:'pitch-assisted/1',facts:[randomUUID()],draft:content,status:'requires-independent-authorization'}).success).toBe(false);expect(recipeSchema.safeParse({...recipe('custom-content'),execute:'SQL'}).success).toBe(false);});
  it('routes metric plans and keeps capabilities without a source unavailable',()=>{const p=dynamic();expect(quarterPlans(p)[0]).toMatchObject({operation:'trend',metric:'rent',mode:'per_period'});expect(quarterPlans({...p,templateId:'vacancy-trend'})[0]).toMatchObject({metric:'vacancy'});expect(()=>quarterPlans({...p,templateId:'project-comparison'})).toThrow();expect(DYNAMIC_CAPABILITIES.filter(d=>d.status==='unavailable').map(d=>d.id)).toEqual(['lease-area-distribution']);});
+ it('keeps all grouped columns in the authorized review while omitting audit counters from the generated slide', () => {
+  const date = '2026-09-30', period = { year: 2026, quarter: 3 };
+  const columns = [
+    ['name', '子市场'], ['period', '期间'], ['value', '净有效租金'], ['usedCount', '有效样本'],
+    ['denominator', '有效面积分母'], ['coverage', '候选覆盖'], ['vacancy_value', '空置率'],
+    ['vacancy_coverage', '空置率 · 候选覆盖'],
+  ].map(([key, label]) => ({ key, label, unit: null }));
+  const result = resultViewSchema.parse({
+    resultId: randomUUID(), snapshotId: 'test-snapshot', createdAt: date + 'T00:00:00Z', dataVersion: 'v1',
+    scopeFingerprint: 'scope', registryVersion: '1', operation: 'group_aggregate', parameters: {}, analysis: {},
+    limitations: [], sources: [{ id: 'record', table: 'building_metrics', recordId: 'record', field: 'rent',
+      entityId: 'building', recordVersion: '1', rawValue: 95, unit: 'CNY/m2/month', period, recordedAt: null,
+      businessAsOf: date, verification: 'database_only', original: null }],
+    table: { id: 'test-table', columns, rows: ['CBD', '燕莎'].map(entityId => ({ entityId,
+      cells: Object.fromEntries(columns.map(column => [column.key, { kind: 'text',
+        value: column.key.endsWith('coverage') ? '缺失 0、无效 0' : column.key === 'name' ? entityId : column.label,
+        sourceIds: ['record'] }])) })) },
+  });
+  const submarkets = ['CBD', '燕莎'];
+  const p = dynamicParametersSchema.parse({ ...dynamic(), templateId: 'quarter-market-summary', chart: 'table', fields: [], submarkets,
+    analysisResult: { requestId: randomUUID(), resultId: result.resultId,
+      plan: { operation: 'group_aggregate', groupBy: 'submarket', metric: 'rent', scope: { inventory: 'tracked', submarkets }, period } } });
+  const reviewed = resultContent(result, p, 'zh', date, 0, 'review');
+  const tables = reviewed.blocks.flatMap(block => block.kind === 'table' ? [block] : []);
+  expect(tables).toHaveLength(2);
+  expect(tables.every(block => block.columns.length <= 6 && block.rows.length === 2
+    && block.columns.slice(0, 2).join('/') === '子市场/期间')).toBe(true);
+  expect(tables.flatMap(block => block.columns)).toEqual(expect.arrayContaining(columns.map(column => column.label)));
+  expect(JSON.stringify(resultContent(result, p, 'zh', date, 0).blocks)).not.toMatch(/候选覆盖|缺失 0、无效 0/);
+ });
+
  it('rejects empty rent-comparison samples with PITCH_DATA_UNAVAILABLE instead of failing chart schema validation',()=>{
   const p=dynamicParametersSchema.parse({...dynamic(),templateId:'rent-comparison',buildingIds:[randomUUID(),randomUUID()],chart:'bar'});
   const empty=resultViewSchema.parse({resultId:randomUUID(),snapshotId:'snap-1',createdAt:'2026-09-30T00:00:00Z',dataVersion:'v1',scopeFingerprint:'f'.repeat(64),registryVersion:'1',operation:'list',parameters:{},analysis:null,limitations:[],sources:[{id:'src-1',table:'building_metrics',recordId:'rec-1',field:'net_effective_rent',entityId:'ent-1',recordVersion:'1',rawValue:null,unit:'CNY/m2/month',period:{year:2026,quarter:3},recordedAt:null,businessAsOf:'2026-09-30',verification:'database_only',original:null}],table:{id:'tbl-1',columns:[{key:'name',label:'楼宇',unit:null}],rows:[]}});

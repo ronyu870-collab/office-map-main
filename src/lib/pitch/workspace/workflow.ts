@@ -8,7 +8,8 @@ import { pitchRpc, digest, mediaRowSchema, type PitchContext } from "../data/sto
 import { loadMedia, studioRegistry } from "../data/renderWorkflow";
 import { sceneMediaReferences } from "../render/media";
 import { fitResolvedVisualImages, getVisualPageReceipts, resolveReferencedVisualMedia } from "../visual-data/resolve";
-import { layoutSlides, sceneSourceLine } from "../layout/engine";
+import { layoutSlides } from "../layout/engine";
+import { sourceCaption } from "../layout/source-caption";
 import { numberDeckPages } from "../layout/pagination";
 import { sceneComponents } from "../layout/components";
 import { sceneFont } from "../layout/metrics";
@@ -300,7 +301,7 @@ export async function prepareWorkspaceSave(
         const editedIds = new Set(edit.objectTexts?.map(item => item.id));
         textScene = { ...textChange.scene, elements: textChange.scene.elements.map(element => {
           if (element.kind !== "text" || (element.purpose !== "source" && !editedIds.has(element.editorId ?? ""))) return element;
-          const value = element.purpose === "source" ? sceneSourceLine(content) : element.text;
+          const value = element.purpose === "source" ? sourceCaption(content) : element.text;
           const rendered = formatter.text(value, element.x, element.y, element.w, element.h, element.role, element.bold);
           if (rendered.kind !== "text") return element;
           return { ...element, text: rendered.text };

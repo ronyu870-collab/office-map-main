@@ -5,7 +5,8 @@ import { quarterSchema } from '@/src/lib/intelligence/query/contracts';
 import type { QueryResult } from '@/src/lib/intelligence/query/result';
 import type { PitchScope } from '../contracts/content';
 import type { BusinessDataBinding, PitchContextSnapshot, ProposalBrief, VisualAssetReference } from '../integration-contracts';
-import { resultSummary, resultViewSchema, units } from '@/src/lib/intelligence/query/presentation';
+import { slideMethod } from '../business/slide-method';
+import { resultViewSchema, units } from '@/src/lib/intelligence/query/presentation';
 import { periodEnd } from './page-content';
 import type { BoundBuilding, Distribution, Evidence, Field, Market, Metrics, Period, ProposalData } from './projection';
 
@@ -144,7 +145,7 @@ function marketProjection(context: UnifiedProposalContext, brief: ProposalBrief,
   const metrics: Metrics & { period: Period } = { period };
   for (const record of aggregates) metrics[resultMetric(record)!] = numeric(record.result.table.rows[0]?.cells ?? {}, 'value');
   const summary = resultViewSchema.safeParse(aggregates[0].result);
-  const coverage = summary.success ? resultSummary(summary.data).slice(1).join(' ') : '';
+  const coverage = summary.success ? slideMethod(summary.data, brief.language === 'en').join(' ') : '';
   return {
     city: brief.city, name: submarket ?? brief.city, submarket,
     quarter: receipt(context, metrics, aggregates, periodEnd(period)),

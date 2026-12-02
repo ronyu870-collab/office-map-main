@@ -138,7 +138,11 @@ export async function planProposalRevision(ctx: PitchContext, input: ProposalRev
           const request = proposalRequestSchema.safeParse({ question, projectId: project.id, city: project.city,
             language, period: prior.period, buildingIds: prior.buildingIds });
           if (!request.success) return null;
-          const draft = await (services?.prepareReplan ?? prepareProposal)(ctx, request.data);
+          const draft = services?.prepareReplan ? await services.prepareReplan(ctx, request.data)
+            : await prepareProposal(ctx, request.data, undefined, undefined, async reviewed => {
+              const { previewProposalGeneration } = await import("./proposal-generation-runtime");
+              return previewProposalGeneration(ctx, reviewed, current.project.id, current);
+            });
           if (draft.status !== "ready" || draft.generationAvailable === false || draft.brief.scenario !== savedScenario
             || draft.brief.language !== language || draft.brief.period !== prior.period
             || draft.brief.targetClient !== (client || null)
@@ -215,8 +219,10 @@ export async function planProposalRevision(ctx: PitchContext, input: ProposalRev
             buildingIds: workspace.context.buildingIds, language: workspace.context.language, period: period ?? undefined });
           const isEdition = scope === "document" && workspace.context.business === "market-report";
           const proposal = await prepareProposal(ctx, request, undefined, undefined, isEdition ? async reviewed => {
-            const { previewMarketEdition } = await import("./proposal-generation-runtime");
-            editionReview = await previewMarketEdition(ctx, current, reviewed);
+            const { previewProposalGeneration } = await import("./proposal-generation-runtime");
+            const preview = await previewProposalGeneration(ctx, reviewed, current.project.id, current);
+            editionReview = preview?.editionReview;
+            return preview;
           } : undefined);
           if (proposal.status !== "ready") return null;
           refreshPlan = proposal;

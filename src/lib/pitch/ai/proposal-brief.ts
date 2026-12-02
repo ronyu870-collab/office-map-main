@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { QUESTION_SUBMARKETS } from "@/src/lib/intelligence/query/question";
+import { readProposalRequirements, type ProposalRequirements, type ProposalRequirementText } from "./proposal-requirements";
+import { proposalPageSelectionSchema } from "./proposal-page-protocol";
 
 export const proposalScenarios = [
   "leasing-agency",
@@ -21,11 +23,7 @@ const scenarioRules = [
 
 const priorities = ["cost", "availability", "commute", "leasing-strategy", "market-trend", "building-quality"] as const;
 export type ProposalPriority = (typeof priorities)[number];
-export type ClientRequirement = { kind: "area" | "budget"; text: string };
-const clientRequirementPatterns = [
-  ["area", /(?:需求面积|面积需求|面积要求|选址面积|拟租面积|(?:办公|租赁)?面积\s*[:：]?\s*(?:至少|不低于|不超过|最多|需要))\s*[:：]?\s*(?:约(?:为)?|为)?\s*\d[\d,]*(?:\.\d+)?\s*(?:平方米|平米|㎡|m[²2])/iu],
-  ["budget", /(?:月租)?预算\s*[:：]?\s*(?:月租|每月)?\s*(?:约(?:为)?|不超过|上限(?:为)?|最多|为)?\s*\d[\d,]*(?:\.\d+)?\s*(?:万元|万|元)(?:\s*[\/／]\s*(?:月|年))?/u],
-] as const;
+export type ClientRequirement = ProposalRequirementText;
 const priorityRules = [
   ["cost", /租金|预算|成本|rent|budget|cost/i],
   ["availability", /空置|面积|可租|vacancy|availability|floor area/i],
@@ -68,6 +66,7 @@ export const confirmedProposalSchema = z.strictObject({
   taskId: z.uuid(),
   planId: z.uuid(),
   contextFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  pageSelection: proposalPageSelectionSchema.optional(),
   interpretationReceipt: proposalInterpretationReceiptSchema.optional(),
   request: proposalRequestSchema.extend({ projectId: z.uuid() }),
 }).refine(input => input.projectId === input.request.projectId);
@@ -91,6 +90,7 @@ export type ProposalBrief = {
   priorities: (typeof priorities)[number][];
   requestedPriorities: ProposalPriority[];
   clientRequirements: ClientRequirement[];
+  selectionRequirements: ProposalRequirements;
   pages: number;
   requiresInterpretation: boolean;
 };
@@ -115,6 +115,8 @@ function naturalNumber(value?: string) {
   return 10 * (tens ? digit(tens) : 1) + digit(ones);
 }
 
+const comparisonClause = /[,，;；]\s*(?=重点|优先|主要|关注|突出|侧重|着重|控制|限制|(?:(?:每月|月租|年租|租金|净有效租金|报价|全包)\s*){0,3}预算|(?:(?:需求|选址|拟租|可租|计租|建筑|办公|使用|套内)\s*){0,2}面积|拟租|可接受|[一二两三四五六七八九十\d]+页|(?:(?:monthly|daily|annual|asking rent|net effective rent|all.in)\s+){0,2}budget\b|(?:(?:floor|gross|usable|office|leasable)\s+)?area\b)/iu;
+
 export function readProposalBrief(input: ProposalRequest): ProposalBrief {
   const question = normalizeProposalQuestion(input.question);
   const matches = scenarioRules.filter(([, pattern]) => pattern.test(question)).map(([scenario]) => scenario);
@@ -129,7 +131,7 @@ export function readProposalBrief(input: ProposalRequest): ProposalBrief {
   const namedBuilding = /(?:为|关于|以)\s*(.{2,60}?)\s*(?:制作|生成|出具|做一份|做一套|做)(?=.{0,50}(?:招商|推介|楼宇介绍|项目介绍))/i.exec(question)?.[1];
   const suffixBuilding = /^(?:请|帮我|请帮我)?\s*(?:制作|生成|做一份)?\s*(.{2,60}?)(?:的)?(?:高端)?(?:招商代理提案|项目推介|楼宇推介|楼宇介绍)/i.exec(question)?.[1];
   const comparison = /(?:比较|对比)\s*(.{3,100}?)\s*(?:的)?(?:项目|楼宇|写字楼)?\s*(?:[。.!！]|$)/i.exec(question)?.[1]
-    ?.split(/[,，;；]\s*(?=重点|优先|主要|关注|突出|侧重|着重|控制|限制|[一二两三四五六七八九十\d]+页)/u, 1)[0];
+    ?.split(comparisonClause, 1)[0];
   const listedBuildings = comparison && /[、,]|\s+vs\.?\s+/i.test(comparison)
     ? comparison.split(/\s*(?:[、,]|\s+vs\.?\s+)\s*/i).map(value => value.trim()).filter(Boolean)
     : [];
@@ -145,11 +147,7 @@ export function readProposalBrief(input: ProposalRequest): ProposalBrief {
     return index < 0 ? [] : [{ priority, index }];
   }).sort((a, b) => a.index - b.index).map(({ priority }) => priority);
   const requestedScenario = scenario ? scenarioDefaults[scenario] : null;
-  const clientRequirements = clientRequirementPatterns.flatMap(([kind, pattern]) => {
-    const values = new Set([...input.question.matchAll(new RegExp(pattern.source, pattern.flags + "g"))]
-      .map(([text]) => text).filter(text => text.length <= 100));
-    return [...values].slice(0, 2).map(text => ({ kind, text }));
-  });
+  const { original: clientRequirements, ...selectionRequirements } = readProposalRequirements(input.question);
   const explicitStyle = /高端|精致|premium|luxury/i.test(question) ? "premium"
     : /研究(?:风格|主题)|research (?:style|theme)/i.test(question) ? "research"
       : /(?:商务|专业)(?:风格|主题)|(?:professional|business) (?:style|theme)/i.test(question) ? "professional" : undefined;
@@ -175,6 +173,7 @@ export function readProposalBrief(input: ProposalRequest): ProposalBrief {
     priorities: explicitPriorities.length ? explicitPriorities : requestedScenario?.priorities ?? [],
     requestedPriorities: explicitPriorities,
     clientRequirements,
+    selectionRequirements,
     pages: pageCount && pageCount >= 3 && pageCount <= 20 ? pageCount : requestedScenario?.pages ?? 8,
     requiresInterpretation: !scenario || matches.length > 1
       || (!!scenario && ["leasing-agency", "building-promotion"].includes(scenario) && !buildingQuery && !input.buildingIds.length && !input.projectId)

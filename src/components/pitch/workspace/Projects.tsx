@@ -11,6 +11,7 @@ type Row = {
   updated_at: string;
   page_count: number;
   deleted_at: string | null;
+  recovery_required?: boolean;
 };
 export function Projects({
   call,
@@ -117,6 +118,7 @@ export function Projects({
                 {row.page_count} 页 ·{" "}
                 {new Date(row.updated_at).toLocaleString("zh-CN")}
               </span>
+              {row.recovery_required && <span>部分资料需要重新核对</span>}
             </button>
             {!recentOnly && <div className={styles.actions}>
               {row.deleted_at ? (

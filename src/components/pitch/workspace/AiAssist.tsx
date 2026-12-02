@@ -50,14 +50,17 @@ const stateLabel: Record<string, string> = {
 };
 export function AiAssist({
   call,
+  currentPageRevision,
   initialQuestion = "",
   autoPlan = false,
   city,
   projectVersion,
   onProposalGenerated,
+  onPlanClient,
   revision,
   projectId,
   buildingIds,
+  projectBuildingIds = buildingIds,
   period,
   language,
   admin,
@@ -71,14 +74,17 @@ export function AiAssist({
   onExport,
 }: {
   call: Call;
+  currentPageRevision?: React.ReactNode;
   initialQuestion?: string;
   autoPlan?: boolean;
   city?: string;
   projectVersion?: number;
   onProposalGenerated?: (id: string) => Promise<void>;
+  onPlanClient?: (question: string) => void;
   revision?: Omit<ProposalRevisionProps, "call" | "question" | "onGenerated">;
   projectId: string;
   buildingIds: string[];
+  projectBuildingIds?: string[];
   period: string;
   language: "zh" | "en";
   admin: boolean;
@@ -91,6 +97,7 @@ export function AiAssist({
   onCanvasSaved?: (result: unknown) => void;
   onExport: () => void;
 }) {
+  const [mode, setMode] = React.useState<"create" | "revise">("create");
   const [question, setQuestion] = React.useState(initialQuestion),
     [plan, setPlan] = React.useState<PreparedPitch | null>(null),
     [q, setQ] = React.useState(""),
@@ -245,10 +252,14 @@ export function AiAssist({
       setOutlineSent(true);
     });
   return (
-    <div className={styles.form} aria-label="Pitch 辅助">
-      <h2>提案助手</h2>
+    <div className={styles.assistant} aria-label="Pitch 辅助">
+      <div className={styles.modeTabs} role="group" aria-label="提案助手模式">
+        <button type="button" aria-pressed={mode === "create"} onClick={() => setMode("create")}>新建</button>
+        <button type="button" aria-pressed={mode === "revise"} disabled={!revision?.detail.slides.length}
+          onClick={() => setMode("revise")}>修改</button>
+      </div>
       <label>
-        需要制作什么页面？
+        {mode === "create" ? "需要制作什么页面？" : "想怎样修改当前提案？"}
         <textarea
           rows={3}
           maxLength={1000}
@@ -257,13 +268,24 @@ export function AiAssist({
           placeholder="生成燕莎空置率趋势页面"
         />
       </label>
-      {projectVersion && onProposalGenerated && <ProposalPreview call={call} projectId={projectId} city={city}
-        question={question} language={language} period={period} buildingIds={buildingIds}
-        initialQuestion={autoPlan ? initialQuestion : undefined} projectVersion={projectVersion}
-        onGenerated={onProposalGenerated} disabled={busy} />}
-      {revision?.detail.slides.length ? <ProposalRevision call={call} question={question} onGenerated={onProposalGenerated} {...revision} /> : null}
-      <details open={initialQuestion.trim() ? true : undefined}>
-        <summary>提案结构建议</summary>
+      {projectVersion && onProposalGenerated && <div hidden={mode !== "create"}>
+        <ProposalPreview call={call} projectId={projectId} city={city} compactActions
+          question={question} language={language} period={period}
+          buildingIds={projectBuildingIds.length === buildingIds.length && projectBuildingIds.every((id, index) => id === buildingIds[index])
+            ? [] : buildingIds}
+          initialQuestion={autoPlan ? initialQuestion : undefined} projectVersion={projectVersion}
+          onGenerated={onProposalGenerated} disabled={busy || mode !== "create"} onPlanClient={onPlanClient} />
+      </div>}
+      {!!revision?.detail.slides.length && <div hidden={mode !== "revise"}>
+        <ProposalRevision call={call} question={question} onGenerated={onProposalGenerated} {...revision}
+          disabled={revision.disabled || mode !== "revise"} />
+        {currentPageRevision && <details>
+          <summary>当前页文字修订</summary>
+          {currentPageRevision}
+        </details>}
+      </div>}
+      <details hidden={mode !== "create"}>
+        <summary>推荐提纲</summary>
         <Button
           disabled={working || busy}
           variant={sections.length ? "secondary" : "primary"}
@@ -283,7 +305,7 @@ export function AiAssist({
             })
           }
         >
-          推荐提纲
+          获取提纲建议
         </Button>
         <p>在「数据」中关联 1–5 栋楼宇并设置默认季度后，可加入正式数据章节。仅供内部使用。</p>
         <label className={styles.check}>
@@ -415,6 +437,9 @@ export function AiAssist({
           </Button>
         )}
       </details>
+      <details>
+        <summary>更多页面与素材工具</summary>
+        <div className={styles.form}>
       <Button
         disabled={working || busy || !question.trim()}
         onClick={() =>
@@ -745,6 +770,8 @@ export function AiAssist({
           停止后续操作
         </Button>
       )}
+        </div>
+      </details>
       {error && <p role="alert">{error}</p>}
     </div>
   );

@@ -2,7 +2,7 @@ import { PATTERN_BY_ID } from '../layout/patterns/catalog';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { designThemeSchema, type DesignTheme } from '../design/theme';
-import { slideContentSchema } from '../contracts/content';
+import { slideContentSchema, type SlideContent } from '../contracts/content';
 import { pitchRpc, mediaRowSchema, digest, type PitchContext } from '../data/store';
 import { loadMedia } from '../data/renderWorkflow';
 import { assetContext, assetInput } from '../library/workflow';
@@ -45,7 +45,7 @@ export async function saveBusinessProfile(ctx:PitchContext,c:{assetId:string;exp
   asset.state='draft';asset.allowClientExport=false;asset.allowExternalAi=false;
   return pitchRpc(ctx,{action:'business_profile_save',assetId:c.assetId,expectedVersion:c.expectedVersion,profile,asset,sha256:hash(asset.content),tokens:documentTokens(JSON.stringify([asset.content,profile])),media:profileMedia(profile)});
 }
-export async function prepareBusinessProject(ctx:PitchContext,command:BusinessGenerationCommand,expectedAssetVersions?:ReadonlyMap<string,number>, expectedDataFingerprint?:string, compareOutline = false, preparedSnapshot?: PitchDataSnapshot, expectedBinding?: DataBinding & { dataVersion:string }) {
+export async function prepareBusinessProject(ctx:PitchContext,command:BusinessGenerationCommand,expectedAssetVersions?:ReadonlyMap<string,number>, expectedDataFingerprint?:string, compareOutline = false, preparedSnapshot?: PitchDataSnapshot, expectedBinding?: DataBinding & { dataVersion:string }, projectPages = false) {
   const registry=z.object({theme:z.object({definition:designThemeSchema})}).parse(await pitchRpc(ctx,{action:'registry',templateId:'business-content',templateVersion:1,themeId:command.themeId,themeVersion:command.themeVersion}));
   const theme=registry.theme.definition,bindings:{id:string;version:number}[]=[],snapshots:PitchDataSnapshot[]=[],recipes:{id:string;revision:number}[]=[],groups:PageGroup[]=[],mediaRows:MediaRow[]=[];
   // Keep one fact receipt per authorized query and source-only content for each
@@ -135,18 +135,18 @@ export async function prepareBusinessProject(ctx:PitchContext,command:BusinessGe
     }
     for(const page of buildBusinessPages(recipe,assets,command.language,part.length,part.variant))groups.push({...page,content:part.title?{...page.content,title:part.title}:page.content});
   }
-  const { capturedAssets, slides, generated, changes } = await prepareBusinessPages(ctx, groups, theme, mediaRows);
+  const { capturedAssets, slides, generated, changes, slideGroups } = await prepareBusinessPages(ctx, groups, theme, mediaRows, projectPages);
   const visualSources = getVisualPageReceipts(slides.map(page => page.content));
   const input={...command,action:'business_generate_commit',requestKey:hash(visualSources.length ? [command,visualSources] : command),bindings,snapshots,recipes,changes,generated,slides};
   checkGenerationSize(input);
-  return { input, capturedAssets, snapshotsByPart };
+  return { input, capturedAssets, snapshotsByPart, slideGroups };
 }
 
 export function checkGenerationSize(input: unknown) {
   if(Buffer.byteLength(JSON.stringify(input))>8*1024*1024)throw new DocumentError('PITCH_PAGE_LIMIT','本次内容超过生成容量，请缩小范围或拆分提案。');
 }
 
-export async function prepareBusinessPages(ctx: PitchContext, groups: readonly PageGroup[], theme: DesignTheme, mediaRows: MediaRow[]) {
+export async function prepareBusinessPages(ctx: PitchContext, groups: readonly PageGroup[], theme: DesignTheme, mediaRows: MediaRow[], projectPages = false) {
   const slides=[],generated=[];const slideGroups: number[] = [];const changes:{group:number;reason:string}[]=[];
   const capturedAssets: { assetId:string; snapshotIndex:number; contentIndex:number }[]=[];
   for(const [group,page]of groups.entries()) {
@@ -154,25 +154,52 @@ export async function prepareBusinessPages(ctx: PitchContext, groups: readonly P
     let parts: Awaited<ReturnType<typeof layoutAuthorizedPhotoPage>>;
     let normalized = false;
     try {
-      parts = await layoutAuthorizedPhotoPage(content, theme, page.layoutId, page.variant);
-      if (parts.length > 1) changes.push({ group, reason: 'PITCH_TEXT_CAPACITY' });
+      parts = await layoutAuthorizedPhotoPage(content, theme, page.layoutId, page.variant, projectPages);
+      if (parts.length > 1 && (!projectPages || parts.some(part =>
+        part.scenes.some(scene => scene.layoutId !== page.layoutId)))) changes.push({ group, reason: 'PITCH_TEXT_CAPACITY' });
     } catch (error) {
       if (!(error instanceof LayoutError) || PATTERN_BY_ID.has(page.layoutId)) throw error;
       parts = [];
       for (const part of await normalizationPlan(content, theme)) {
-        parts.push({ content: part.content, scenes: await layoutSlides(part.content, theme, part.layoutId, part.variant) });
+        const projectedPages = projectPages ? [] as SlideContent[] : undefined;
+        const scenes = await layoutSlides(part.content, theme, part.layoutId, part.variant, projectedPages);
+        parts.push(...(projectedPages ? scenes.map((scene, index) => ({ content: projectedPages[index], scenes: [scene] }))
+          : [{ content: part.content, scenes }]));
       }
-      normalized = true;
+      normalized = !projectPages;
       changes.push({ group, reason: error.code });
     }
+    // Dynamic table continuations use the same immutable query capture. Keep
+    // its refreshable logical content where the physical page has exactly the
+    // same sources and the logical content carries no separate media.
+    if (projectPages && page.capture && !content.blocks.some(block => block.kind === 'image' || block.kind === 'team')) {
+      const sourceIds = new Set(content.sources.map(source => source.id));
+      parts = parts.map(part => part.content.sources.length === sourceIds.size &&
+        part.content.sources.every(source => sourceIds.has(source.id)) ? { ...part, content } : part);
+    }
     const assetId = randomUUID();
-    if (page.capture) capturedAssets.push({ assetId, ...page.capture });
+    if (page.capture && !projectPages) capturedAssets.push({ assetId, ...page.capture });
     if (normalized) generated.push({ id: assetId, content, sha256: hash(content) });
     for (const [index, part] of parts.entries()) {
       const id = normalized || index === 0 ? assetId : randomUUID();
       if (!normalized) generated.push({ id, content: part.content, sha256: hash(part.content) });
+      if (page.capture && projectPages) capturedAssets.push({ assetId: id, ...page.capture });
       for (const scene of part.scenes) {
-        slides.push({ slideId: randomUUID(), assetId: id, assetVersion: 1, content: part.content, scene, theme });
+        let savedScene = scene;
+        if (projectPages && (scene.pagination?.count ?? 1) > 1 && JSON.stringify(part.content) !== JSON.stringify(content)) {
+          try {
+            const standalone = await layoutSlides(part.content, theme, scene.layoutId, scene.variant);
+            // Use the address in the content the workspace will actually lay out.
+            // Full logical captures above retain their original continuation address.
+            const body = (page: typeof scene) => JSON.stringify(page.elements.filter(element =>
+              element.kind !== 'text' || element.role === 'body' && (!element.purpose || element.purpose === 'content')));
+            const matches = standalone.length === 1 ? standalone : standalone.filter(page => body(page) === body(scene));
+            if (matches.length === 1) savedScene = { ...scene, pagination: matches[0].pagination };
+          } catch (error) {
+            if (!(error instanceof LayoutError)) throw error;
+          }
+        }
+        slides.push({ slideId: randomUUID(), assetId: id, assetVersion: 1, content: part.content, scene: savedScene, theme });
         slideGroups.push(group);
       }
     }

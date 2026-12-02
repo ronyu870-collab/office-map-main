@@ -8,13 +8,15 @@
 
 | 动作 | 入参 | 返回 |
 | --- | --- | --- |
-| `proposal_plan` | `input` 包含 `question`，可附当前 `projectId`、明确选择的 `buildingIds`、期间、语言及 `analysisResultId` | 已审阅范围的 Brief、按顺序排列的 ProposalPlan、逐页证据引用与缺项，或明确的待确认状态 |
-| `proposal_generate` | `confirmation` 包含实际项目版本、`taskId`、`planId`、`contextFingerprint` 及原请求 `request`。若审阅返回 `interpretationReceipt`，原样附在 `confirmation` 中 | 返回任务状态。完成收据包含已生成的私人子项目。归档审阅用 `generationAvailable` 标识是否可提交 |
+| `proposal_plan` | `input` 包含 `question`，可附当前 `projectId`、明确选择的 `buildingIds`、期间、语言及 `analysisResultId` | 已审阅范围的 Brief、ProposalPlan、证据及缺项。可生成的提案返回按实际排版顺序排列的 `pageReview`，含页键、版式、摘要、来源、拟用照片和必留条件。 |
+| `proposal_generate` | `confirmation` 包含实际项目版本、`taskId`、`planId`、`contextFingerprint` 及原请求 `request`。附上审阅返回的 `interpretationReceipt` 和按原序提交的 `pageSelection`。 | 返回任务状态。完成收据包含已生成的私人子项目。归档审阅用 `generationAvailable` 标识是否可提交。 |
 | `proposal_revision` | `input` 包含项目、预期版本、用户原话和明确选择的当前页／页面／对象 | 匹配项目和页面版本的结构化审阅计划，或具体修改意图及可用性 |
 | `proposal_apply_photo` | 使用换图审阅返回的 `confirmation`，其中包含原修订请求与内容指纹 | 原子保存换图后的工作台状态，或明确的版本／来源冲突 |
 | `proposal_apply_language` | 使用原位语言审阅返回的 `confirmation` | 保存原项目的语言、已核对译文和原生对象，或返回版本／来源冲突 |
 
 标准生成使用现有可信查询模板，在原业务生成提交点核对数据。重复提交同一请求及任务 ID 可读取相同授权下的已生成子项目。原项目仅作为作用域、版本和主题来源。同步业务生成和持久任务使用同一审阅复核逻辑。持久任务先由 Agent 06 固定确认输入及目标子项目，再由领取租约的工作进程重新审阅并制作页面。重复确认、取消、失联恢复和重试使用原任务 ID。AI 核对原审阅和来源，工作台负责原子提交和完成收据。
+
+选页确认绑定原计划、当前项目版本、实际排版和所选页序。后台按同一流水线重建并复核，按选中页重新编号，保留实际引用的素材和正式凭据。数据库在任务完成事务内校验实际保存页序。失败重试读取原确认，旧确认沿用全选。项目、资料、权限或页序变化时返回重新核对。
 
 常见请求零模型调用。复杂请求只在现有 AI 开关、本人权限、项目外部处理资格及运营配置均允许时进入一次无工具结构化调用。发送内容限本次用户问题和有界槽位协议，不发送业务数据、原件、已读楼书、照片或历史案例。供应商选择、预算预留及实际用量继续由 Colliers AI 运行时管理。缓存只保存通过校验的解释槽位，区分操作者、会话、权限与模型配置。每次生成仍重查当前来源和正式季度。
 

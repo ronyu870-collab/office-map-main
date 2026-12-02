@@ -10,6 +10,7 @@ import type { PitchCandidate, UnifiedPitchRequest } from './unified-context-prot
 const metadataRow = z.object({
   id: z.uuid(), city: z.string().nullable(), submarket: z.string().nullable(),
   former_names: z.unknown(), location_lng: z.number().nullable(), location_lat: z.number().nullable(),
+  project_type: z.string().nullable(),
 });
 export type Metadata = z.infer<typeof metadataRow>;
 
@@ -19,9 +20,11 @@ export async function readPitchCatalogMetadata(ctx: PitchContext, rows: readonly
   const authorizedMarkets = new Map(rows.map(row => [row.id, row.dimensions?.submarket?.value ?? null]));
   const groups = Array.from({ length: Math.ceil(ids.length / 180) }, (_, i) => ids.slice(i * 180, (i + 1) * 180));
   const results = await Promise.all(groups.map(async group => {
-    const { data, error } = await ctx.client.from('buildings').select('id,city,submarket,former_names,location_lng,location_lat')
+    // The authorized tracked catalog admits future stock. Reconcile every
+    // admitted row before the callers narrow to operational stock.
+    const { data, error } = await ctx.client.from('buildings').select('id,city,submarket,former_names,location_lng,location_lat,project_type')
       .in('id', group).eq('is_active', true).eq('tracking_scope', 'tracked').is('merged_into_id', null)
-      .or('project_type.neq.future,project_type.is.null').abortSignal(ctx.signal);
+      .abortSignal(ctx.signal);
     if (error) throw new Error('QUERY_READ_UNAVAILABLE');
     const returned = metadataRow.array().parse(data);
     if (returned.length !== group.length || returned.some(row => !group.includes(row.id) || authorizedMarkets.get(row.id) !== row.submarket)

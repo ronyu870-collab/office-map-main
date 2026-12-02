@@ -43,6 +43,45 @@ await check('single and multi-page Office ZIP contains native editable text, tab
   assert.equal(Object.keys(zip.files).filter(n => /vbaProject|customXml|externalLink/i.test(n)).length, 0);
   const single = await JSZip.loadAsync(await renderPitchPptx('Single', [pages[0]], media)); assert.ok(single.file('ppt/slides/slide1.xml')); assert.equal(single.file('ppt/slides/slide2.xml'), null);
 });
+await check('native PPTX shows concise captions while stored source labels remain auditable', async () => {
+  const content = sample('two-columns');
+  content.sources[0] = { ...content.sources[0], kind: 'record', label: '已授权正式数据库 · building_metrics / buildings',
+    recordId: 'fixture-result' };
+  content.sources.push({ ...content.sources[0], id: '44444444-4444-4444-8444-444444444444',
+    recordId: 'workspace:test', label: '用户输入 · 未经业务数据核验' });
+  const scene = (await layoutSlides(content, STUDIO_THEME, 'two-columns'))[0];
+  const zip = await JSZip.loadAsync(await renderPitchPptx('Business captions', [{ scene, theme: STUDIO_THEME }], []));
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string');
+  assert.match(xml, /正式数据库/);
+  assert.match(xml, /含人工补充，仅供内部参考/);
+  assert.match(xml, /测试数据/);
+  assert.doesNotMatch(xml, /building_metrics|未经业务数据核验/);
+  assert.match(content.sources[0].label, /building_metrics/);
+});
+await check('native PPTX keeps historical reporting period, map observation date and lease qualifications distinct', async () => {
+  const { leaseSlideMethod } = require('../../../src/lib/pitch/business/slide-method.ts');
+  const content = sample('two-columns');
+  const buildingId = '44444444-4444-4444-8444-444444444444';
+  const versionHash = 'a'.repeat(64), contentHash = 'b'.repeat(64);
+  content.dataAsOf = '2026-06-30';
+  content.sources[0] = { ...content.sources[0], kind: 'record', label: '楼宇目录', dataAsOf: '2026-11-28',
+    version: versionHash, sha256: contentHash,
+    visual: { id: buildingId, kind: 'map', buildingIds: [buildingId], version: 1, versionHash, contentHash,
+      origin: { type: 'building-locations', buildingIds: [buildingId] } } };
+  const { slideContentSchema } = require('../../../src/lib/pitch/contracts/content.ts');
+  const lease = sample('two-columns');
+  lease.blocks[0].text = leaseSlideMethod(false);
+  const scenes = await Promise.all([content, lease].map(item => layoutSlides(slideContentSchema.parse(item), STUDIO_THEME, 'two-columns')));
+  const zip = await JSZip.loadAsync(await renderPitchPptx('Reporting limitations', scenes.flat().map(scene => ({ scene, theme: STUDIO_THEME })), []));
+  const mapXml = await zip.file('ppt/slides/slide1.xml').async('string');
+  assert.match(mapXml, /期间 2026-06-30/);
+  assert.match(mapXml, /地图目录观察日 2026-11-28/);
+  const leaseXml = await zip.file('ppt/slides/slide2.xml').async('string');
+  const text = [...leaseXml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(match => match[1]).join('');
+  assert.match(text, /跨表未经核实的记录仍可能重复/);
+  assert.match(text, /统计仅覆盖样本/);
+  assert.match(text, /成交面积与净吸纳量口径不同/);
+});
 for (const chartType of ['column', 'bar', 'line', 'pie', 'combo']) await check(`native ${chartType} chart and embedded workbook only contain visible series`, async () => {
   const content = sample('chart-insight'), chart = content.blocks[0]; chart.chartType = chartType;
   if (chartType === 'pie') chart.series[0].values = [100, 110, 120, 118];

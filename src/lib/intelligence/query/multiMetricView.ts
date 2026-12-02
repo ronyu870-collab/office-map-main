@@ -39,16 +39,17 @@ export function resultMetricColumns(result: QueryResultView, metric: ResultMetri
   const parsed = z.partialRecord(metricSchema, z.record(z.string().max(80), z.string().max(80))).safeParse(result.parameters.metricColumns);
   if (!parsed.success) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
   const all = parsed.data, columns = all[metric], keys = operationKeys[result.operation];
-  if (!columns || Object.keys(all).length !== metrics.length || !metrics.every(item => Object.hasOwn(all, item))
+  if (!columns || !keys || Object.keys(all).length !== metrics.length || metrics.some(item => !Object.hasOwn(all, item))
     || Object.keys(columns).length !== keys.length) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
   const actual = new Set(result.table.columns.map(column => column.key));
   // Stored JSON objects may reorder keys. Rebuild display order only after
   // verifying every binding against the canonical key and the archived table.
   return Object.fromEntries(keys.map(key => {
+    const mapped = columns[key];
     const expected = metricDimensionKeys.has(key) || index === 0 ? key : `${metric}_${key}`;
-    if (columns[key] !== expected || !actual.has(expected)
-      || result.table.rows.some(row => !Object.hasOwn(row.cells, expected))) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
-    return [key, expected];
+    if (!Object.hasOwn(columns, key) || mapped !== expected || !actual.has(mapped)
+      || result.table.rows.some(row => !Object.hasOwn(row.cells, mapped))) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
+    return [key, mapped];
   }));
 }
 

@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- individual layers are authenticated SVG previews. */
 "use client";
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/src/components/ui";
 import type { SlideContent } from "@/src/lib/pitch/contracts/content";
 import { boxFits, normalizedRotation, rotateVector, visualBounds, type SceneBox } from "@/src/lib/pitch/contracts/scene-geometry";
@@ -8,6 +9,7 @@ import type { SlideScene, SceneElement } from "@/src/lib/pitch/contracts/scene";
 import { canMoveObject, canScaleObject, constrainedScale, constrainGroupDelta, objectId, objectOverlap, objectRotation, sceneLayerEntries, sceneObjectGroups, textAnchors, validObjectOrder, type ObjectMove, type ObjectText, type ObjectGroup } from "@/src/lib/pitch/workspace/object-layout";
 import type { Call } from "./client";
 import styles from "./workspace.module.css";
+import type { CanvasChanges } from "./draftEdits";
 
 type Layer = { id: string | null; url: string };
 type Position = Pick<ObjectMove, "x" | "y" | "scale" | "rotation" | "allowOverlap">;
@@ -50,7 +52,7 @@ function nearestGuide(box: SceneBox, references: SceneBox[], axis: Axis, limit: 
   }
   return best;
 }
-type Changes = { moves: ObjectMove[]; texts: ObjectText[]; order?: string[]; groups?: ObjectGroup[] };
+type Changes = CanvasChanges;
 type History = { past: Changes[]; present: Changes; future: Changes[] };
 type HistoryAction = { type: "record"; update: (value: Changes) => Changes } | { type: "undo" | "redo" };
 function editHistory(state: History, action: HistoryAction): History {
@@ -81,7 +83,7 @@ export function splitLayers(svg: string): Layer[] {
   });
 }
 
-export function ObjectCanvas({ call, projectId, slideId, scene, content, allowParagraphs, lockedParagraphs, pendingMoves, pendingTexts, pendingOrder, pendingGroups, onSelectionChange, imageReplacement, photoReplacement, materialSource, onApply, onClose }: {
+export function ObjectCanvas({ call, projectId, slideId, scene, content, allowParagraphs, lockedParagraphs, pendingMoves, pendingTexts, pendingOrder, pendingGroups, onSelectionChange, imageReplacement, photoReplacement, materialSource, bufferRef, saving, onChange, inspectorHost }: {
   call: Call;
   projectId: string;
   slideId: string;
@@ -97,8 +99,10 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
   imageReplacement?: { identify: (id: string) => number | undefined; open: (index: number) => void };
   photoReplacement?: { canOpen: (id: string) => boolean; open: (id: string) => void };
   materialSource?: { canOpen: (element: SceneElement) => boolean; open: (element: SceneElement) => void };
-  onApply: (changes: Changes) => void;
-  onClose: () => void;
+  bufferRef: React.RefObject<{ commit: () => boolean; hasPending: () => boolean } | null>;
+  saving: boolean;
+  onChange: (before: Changes, after: Changes) => void;
+  inspectorHost?: HTMLDivElement | null;
 }) {
   const [layers, setLayers] = React.useState<Layer[]>([]);
   const [error, setError] = React.useState("");
@@ -106,15 +110,28 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
   const [angleInput, setAngleInput] = React.useState<{ id: string; value: string } | null>(null);
   const [selected, setSelected] = React.useState<string | null>(null);
   const [marked, setMarked] = React.useState<string[]>([]);
-  const [history, dispatch] = React.useReducer(editHistory, {
-    past: [], present: { moves: pendingMoves ?? [], texts: pendingTexts ?? [], order: pendingOrder, groups: pendingGroups }, future: [],
+  const [undoHistory, setHistory] = React.useState<{ key: string; past: Changes[]; future: Changes[] }>({
+    key: "", past: [], future: [],
   });
-  const { moves, texts, order, groups: groupPatch } = history.present;
+  const present: Changes = { moves: pendingMoves ?? [], texts: pendingTexts ?? [], order: pendingOrder, groups: pendingGroups };
+  const { moves, texts, order, groups: groupPatch } = present;
+  const sceneKey = JSON.stringify(scene);
+  const history: History = undoHistory.key === sceneKey
+    ? { ...undoHistory, present } : { past: [], present, future: [] };
+  function dispatch(action: HistoryAction) {
+    const next = editHistory(history, action);
+    if (next === history) return;
+    setHistory({ key: sceneKey, past: next.past, future: next.future });
+    onChange(present, next.present);
+  }
   const [typing, setTyping] = React.useState<{ id: string; value: string } | null>(null);
+  const textInput = React.useRef<typeof typing>(null);
+  const composing = React.useRef(false);
+  const blurredDuringComposition = React.useRef(false);
+  const [dragging, setDragging] = React.useState(false);
   const [dragPreview, setDragPreview] = React.useState<DragPreview>(emptyDrag);
   const board = React.useRef<HTMLDivElement | null>(null);
   const drag = React.useRef<Drag | null>(null);
-  const sceneKey = JSON.stringify(scene);
   const entries = React.useMemo(() => scene.elements.map((element, i) => ({ element, id: objectId(element, i) })), [scene]);
   const entryById = React.useMemo(() => new Map(entries.map(entry => [entry.id, entry])), [entries]);
   const originalOrder = entries.filter(entry => canMoveObject(entry.element)).map(entry => entry.id);
@@ -122,8 +139,7 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
   const orderedEntries = validOrder ? sceneLayerEntries(entries, order) : entries;
   const originalGroups = React.useMemo(() => sceneObjectGroups(entries), [entries]);
   const groups = groupPatch ?? originalGroups;
-  const memberGroups = React.useMemo(() => new Map(groups.flatMap(group =>
-    group.memberIds.map(id => [id, group] as const))), [groups]);
+  const memberGroups = new Map(groups.flatMap(group => group.memberIds.map(id => [id, group] as const)));
   const groupFor = (id: string) => memberGroups.get(id);
   const selectedGroup = selected ? groupFor(selected) : undefined;
   const currentOrder = validOrder && order ? order : originalOrder;
@@ -143,8 +159,7 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
     const block = anchor?.kind === "paragraph" ? content.blocks[anchor.block] : undefined;
     return block?.kind === "paragraph" ? block.text : "";
   };
-  const hasChanges = !!(moves.length || texts.length || order || groupPatch);
-  const localEdits = hasChanges || !!typing;
+  const localEdits = !!typing || !!angleInput || dragging;
   React.useEffect(() => {
     onSelectionChange?.({ ids: marked.length ? marked : selected ? [selected] : [], dirty: localEdits });
   }, [localEdits, marked, onSelectionChange, selected]);
@@ -160,6 +175,7 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
         result.scene.elements.some((element, index) => split[index + 1]?.id !== objectId(element, index)))
         throw new Error("未能读取完整的对象图层。");
       setLayers(split);
+      setError("");
     }).catch(cause => {
       if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : "对象图层未加载。");
     });
@@ -240,6 +256,7 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
   function endDrag(event: React.PointerEvent<HTMLButtonElement>) {
     if (drag.current?.pointer !== event.pointerId) return;
     drag.current = null;
+    setDragging(false);
     setDragPreview(emptyDrag);
   }
 
@@ -328,20 +345,47 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
     ? (texts.find(change => change.id === id)?.text ?? element.text).slice(0, 55)
     : element.kind === "image" ? element.alt || "图片"
     : ({ chart: "图表", table: "表格", shape: "形状", map: "地图", brand: "品牌标识", line: "版式线条" } as Record<string,string>)[element.kind] ?? "对象";
-  function startTyping(id: string) {
-    if (anchors.has(id)) setTyping({ id, value: texts.find(text => text.id === id)?.text ?? canonicalText(id) });
+  function updateTyping(value: typeof typing) {
+    textInput.current = value;
+    setTyping(value);
   }
-  function commitText() {
-    if (!typing) return;
-    const { id, value } = typing, text = value.trim(), anchor = anchors.get(id);
-    if (!anchor || !text || text.length > anchor.maxLength) return;
+  function startTyping(id: string) {
+    if (anchors.has(id)) updateTyping({ id, value: texts.find(text => text.id === id)?.text ?? canonicalText(id) });
+  }
+  function commitText(restoreFocus = false) {
+    if (composing.current) return false;
+    if (!textInput.current) return true;
+    const { id, value } = textInput.current, text = value.trim(), anchor = anchors.get(id);
+    if (!anchor || !text || text.length > anchor.maxLength) {
+      setBoundsMessage("请输入有效的画布文字，或按 Escape 取消本次编辑。");
+      return false;
+    }
     dispatch({ type: "record", update: before => {
       const rest = before.texts.filter(change => change.id !== id);
       return { ...before, texts: text === canonicalText(id) ? rest : [...rest, { id, text }] };
     } });
-    setTyping(null);
-    requestAnimationFrame(() => board.current?.querySelector<HTMLButtonElement>(`[data-canvas-id="${id}"]`)?.focus());
+    updateTyping(null);
+    setBoundsMessage("");
+    if (restoreFocus) requestAnimationFrame(() => board.current?.querySelector<HTMLButtonElement>(`[data-canvas-id="${id}"]`)?.focus());
+    return true;
   }
+  function commitAngle() {
+    if (!angleInput) return true;
+    const entry = entryById.get(angleInput.id);
+    const angle = Number(angleInput.value);
+    if (!entry || !angleInput.value.trim() || !Number.isInteger(angle) || angle < -180 || angle > 180) {
+      setBoundsMessage("请输入 -180° 到 180° 之间的整数，或按 Escape 取消本次编辑。");
+      return false;
+    }
+    changeRotation(entry.id, entry.element, angle);
+    setAngleInput(null);
+    return true;
+  }
+  React.useLayoutEffect(() => {
+    bufferRef.current = { commit: () => !drag.current && commitText() && commitAngle(),
+      hasPending: () => !!(textInput.current || drag.current || angleInput) };
+    return () => { bufferRef.current = null; };
+  });
   const picked = entries.find(entry => entry.id === selected);
   const pickedPosition = picked ? position(picked.id, picked.element) : null;
   const pickedScale = pickedPosition?.scale ?? 1;
@@ -358,6 +402,54 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
     const delta = ((event.clientX - start.startX) * axis.x + (event.clientY - start.startY) * axis.y) / (dx * dx + dy * dy);
     return resizeFrom(start.origin, element, (start.origin.scale ?? 1) + delta);
   }
+  const selectedTools = picked && !typing && canScaleObject(picked.element) ? (
+    <div className={styles.objectTools}>
+      {!inspectorHost && imageIndex !== undefined && imageReplacement &&
+        <Button variant="secondary" onClick={() => imageReplacement.open(imageIndex)}>更换所选图片</Button>}
+      {canReplacePhoto && photoReplacement &&
+        <Button variant="secondary" onClick={() => photoReplacement.open(picked.id)}>更换楼宇照片</Button>}
+      {materialSource?.canOpen(picked.element) && marked.length <= 1 &&
+        <Button variant="ghost" onClick={() => materialSource.open(picked.element)}>查看素材来源</Button>}
+      <Button variant="ghost" onClick={() => {
+        const at = position(picked.id, picked.element);
+        place(picked.id, resizeFrom(at, picked.element, (at.scale ?? 1) - .1));
+      }}>缩小所选</Button>
+      <Button variant="ghost" onClick={() => {
+        const at = position(picked.id, picked.element);
+        place(picked.id, resizeFrom(at, picked.element, (at.scale ?? 1) + .1));
+      }}>放大所选</Button>
+      <output aria-label="所选对象缩放">{Math.round((position(picked.id, picked.element).scale ?? 1) * 100)}%</output>
+      <Button variant="ghost" onClick={() => changeRotation(
+        picked.id, picked.element, (position(picked.id, picked.element).rotation ?? 0) - 15,
+      )}>左转 15°</Button>
+      <Button variant="ghost" onClick={() => changeRotation(
+        picked.id, picked.element, (position(picked.id, picked.element).rotation ?? 0) + 15,
+      )}>右转 15°</Button>
+      <Button variant="ghost" disabled={!position(picked.id, picked.element).rotation}
+        onClick={() => changeRotation(picked.id, picked.element, 0)}>角度归零</Button>
+      <label className={styles.rotationField}>
+        旋转角度
+        <input type="number" min={-180} max={180} step={1}
+          value={angleInput?.id === picked.id ? angleInput.value : position(picked.id, picked.element).rotation ?? 0}
+          onChange={event => setAngleInput({ id: picked.id, value: event.target.value })}
+          onBlur={() => { commitAngle(); }}
+          onKeyDown={event => {
+            if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+            if (event.key === "Escape") { event.preventDefault(); setAngleInput(null); setBoundsMessage(""); }
+          }}
+        />
+      </label>
+      <output aria-label="所选对象角度">{position(picked.id, picked.element).rotation ?? 0}°</output>
+      <label className={styles.overlapField}>
+        <input type="checkbox" checked={position(picked.id, picked.element).allowOverlap ?? false}
+          onChange={event => place(picked.id, { ...position(picked.id, picked.element), allowOverlap: event.target.checked })} />
+        允许与其他已开启的图片或形状叠放
+      </label>
+    </div>
+  ) : null;
+  const selectedPosition = pickedPosition && <output aria-label="所选对象位置" aria-live="polite" className={styles.objectPosition}>
+    横向 {pickedPosition.x.toFixed(2)} 英寸 · 纵向 {pickedPosition.y.toFixed(2)} 英寸
+  </output>;
   return (
     <section className={styles.objectEditor} aria-label="画布对象编辑" onKeyDown={event => {
       if (typing || event.target instanceof HTMLInputElement || event.nativeEvent.isComposing || !(event.metaKey || event.ctrlKey) ||
@@ -365,15 +457,6 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
       event.preventDefault();
       dispatch({ type: event.shiftKey ? "redo" : "undo" });
     }}>
-      <div className={styles.objectTools}>
-        <Button variant="ghost" onClick={onClose}>返回预览</Button>
-        <Button variant="ghost" disabled={!!typing || !history.past.length} onClick={() => dispatch({ type: "undo" })}>撤销画布操作</Button>
-        <Button variant="ghost" disabled={!!typing || !history.future.length} onClick={() => dispatch({ type: "redo" })}>重做画布操作</Button>
-        {picked && anchors.has(picked.id) && !typing &&
-          <Button variant="ghost" onClick={() => startTyping(picked.id)}>编辑所选文字</Button>}
-        <Button disabled={!!error || !layers.length || !hasChanges || !!typing || !validOrder}
-          onClick={() => onApply(history.present)}>{texts.length || order || groupPatch ? "应用到页面" : "应用位置"}</Button>
-      </div>
       {error && <p role="alert">{error}</p>}
       {!validOrder && <p role="alert">图层已变化，请丢弃未应用的调整后重试。</p>}
       {boundsMessage && <p role="status">{boundsMessage}</p>}
@@ -405,11 +488,22 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
             width: `${element.w * factor / scene.width * 100}%`, height: `${element.h * factor / scene.height * 100}%` };
           if (typing?.id === id) return <textarea key={id} className={styles.objectTextInput}
             aria-label="画布文字" autoFocus style={bounds} maxLength={anchors.get(id)?.maxLength}
-            value={typing.value} onChange={event => setTyping({ id, value: event.target.value })}
+            value={typing.value} onChange={event => updateTyping({ id, value: event.target.value })}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={event => {
+              composing.current = false;
+              updateTyping({ id, value: event.currentTarget.value });
+              if (blurredDuringComposition.current) commitText();
+              blurredDuringComposition.current = false;
+            }}
+            onBlur={() => {
+              if (composing.current) blurredDuringComposition.current = true;
+              else commitText();
+            }}
             onKeyDown={event => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Escape") { event.preventDefault(); setTyping(null); }
-              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); commitText(); }
+              if (event.nativeEvent.isComposing || composing.current) return;
+              if (event.key === "Escape") { event.preventDefault(); updateTyping(null); setBoundsMessage(""); }
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); commitText(true); }
             }} />;
           const label = layerName(id, element);
           return <button
@@ -421,11 +515,13 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
             onClick={() => setSelected(id)}
             onFocus={() => setSelected(id)}
             onPointerDown={event => {
+              if (saving) return;
               if (event.button !== 0 || drag.current || !board.current) return;
               setSelected(id);
               if (typeof event.currentTarget.setPointerCapture !== "function") return;
               drag.current = { id, pointer: event.pointerId, startX: event.clientX, startY: event.clientY, origin: p, members: moveOrigins(id), rect: board.current.getBoundingClientRect() };
               event.currentTarget.setPointerCapture(event.pointerId);
+              setDragging(true);
             }}
             onPointerMove={event => {
               const start = drag.current;
@@ -460,11 +556,13 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
               top: `${(pickedPosition.y + picked.element.h * pickedScale / 2 + resizeCorner.y) / scene.height * 100}%`,
             }}
             onPointerDown={event => {
+              if (saving) return;
               if (event.button !== 0 || drag.current || !board.current ||
                 typeof event.currentTarget.setPointerCapture !== "function") return;
               drag.current = { id: picked.id, pointer: event.pointerId, startX: event.clientX,
                 startY: event.clientY, origin: pickedPosition, rect: board.current.getBoundingClientRect(), resizing: true };
               event.currentTarget.setPointerCapture(event.pointerId);
+              setDragging(true);
             }}
             onPointerMove={event => {
               const next = draggedScale(event, picked.element);
@@ -489,6 +587,12 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
           />
         )}
       </div>}
+      <div className={styles.objectTools}>
+        <Button variant="ghost" disabled={!!typing || !history.past.length} onClick={() => dispatch({ type: "undo" })}>撤销画布操作</Button>
+        <Button variant="ghost" disabled={!!typing || !history.future.length} onClick={() => dispatch({ type: "redo" })}>重做画布操作</Button>
+        {picked && anchors.has(picked.id) && !typing &&
+          <Button variant="ghost" onClick={() => startTyping(picked.id)}>编辑所选文字</Button>}
+      </div>
       {layers.length > 0 && <details className={styles.layerPanel}>
         <summary>图层（从上到下）</summary>
         <ol>
@@ -530,63 +634,16 @@ export function ObjectCanvas({ call, projectId, slideId, scene, content, allowPa
         </div>
       </details>}
       {typing && <div className={styles.objectTools}>
-        <Button variant="ghost" onClick={() => setTyping(null)}>取消文字修改</Button>
-        <Button variant="secondary" disabled={!typing.value.trim()} onClick={commitText}>完成文字编辑</Button>
+        <Button variant="ghost" onMouseDown={event => event.preventDefault()} onClick={() => { if (!composing.current) { updateTyping(null); setBoundsMessage(""); } }}>取消文字修改</Button>
+        <Button variant="secondary" disabled={!typing.value.trim()} onMouseDown={event => event.preventDefault()} onClick={() => commitText(true)}>完成文字编辑</Button>
       </div>}
-      {picked && !typing && canScaleObject(picked.element) && (
-        <div className={styles.objectTools}>
-          {imageIndex !== undefined && imageReplacement &&
-            <Button variant="secondary" onClick={() => imageReplacement.open(imageIndex)}>更换所选图片</Button>}
-          {canReplacePhoto && photoReplacement &&
-            <Button variant="secondary" onClick={() => photoReplacement.open(picked.id)}>更换楼宇照片</Button>}
-          {materialSource?.canOpen(picked.element) && marked.length <= 1 &&
-            <Button variant="ghost" onClick={() => materialSource.open(picked.element)}>查看素材来源</Button>}
-          <Button variant="ghost" onClick={() => {
-            const at = position(picked.id, picked.element);
-            place(picked.id, resizeFrom(at, picked.element, (at.scale ?? 1) - .1));
-          }}>缩小所选</Button>
-          <Button variant="ghost" onClick={() => {
-            const at = position(picked.id, picked.element);
-            place(picked.id, resizeFrom(at, picked.element, (at.scale ?? 1) + .1));
-          }}>放大所选</Button>
-          <output aria-label="所选对象缩放">{Math.round((position(picked.id, picked.element).scale ?? 1) * 100)}%</output>
-          <Button variant="ghost" onClick={() => changeRotation(
-            picked.id, picked.element, (position(picked.id, picked.element).rotation ?? 0) - 15,
-          )}>左转 15°</Button>
-          <Button variant="ghost" onClick={() => changeRotation(
-            picked.id, picked.element, (position(picked.id, picked.element).rotation ?? 0) + 15,
-          )}>右转 15°</Button>
-          <Button variant="ghost" disabled={!position(picked.id, picked.element).rotation}
-            onClick={() => changeRotation(picked.id, picked.element, 0)}>角度归零</Button>
-          <label className={styles.rotationField}>
-            旋转角度
-            <input type="number" min={-180} max={180} step={1}
-              value={angleInput?.id === picked.id ? angleInput.value : position(picked.id, picked.element).rotation ?? 0}
-              onChange={event => setAngleInput({ id: picked.id, value: event.target.value })}
-              onBlur={() => {
-                if (angleInput?.id !== picked.id) return;
-                const angle = Number(angleInput.value);
-                if (angleInput.value.trim() && Number.isInteger(angle) && angle >= -180 && angle <= 180)
-                  changeRotation(picked.id, picked.element, angle);
-                else setBoundsMessage("请输入 -180° 到 180° 之间的整数。");
-                setAngleInput(null);
-              }}
-              onKeyDown={event => {
-                if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
-              }}
-            />
-          </label>
-          <output aria-label="所选对象角度">{position(picked.id, picked.element).rotation ?? 0}°</output>
-          <label className={styles.overlapField}>
-            <input type="checkbox" checked={position(picked.id, picked.element).allowOverlap ?? false}
-              onChange={event => place(picked.id, { ...position(picked.id, picked.element), allowOverlap: event.target.checked })} />
-            允许与其他已开启的图片或形状叠放
-          </label>
-        </div>
-      )}
-      {picked && <output aria-live="polite" className={styles.objectPosition}>
-        横向 {position(picked.id, picked.element).x.toFixed(2)} 英寸 · 纵向 {position(picked.id, picked.element).y.toFixed(2)} 英寸
-      </output>}
+      {picked && (inspectorHost ? createPortal(
+        <section className={styles.selectedObject} aria-label="所选对象属性">
+          <h3>所选对象</h3>
+          <p>{layerName(picked.id, picked.element)}</p>
+          {selectedPosition}
+          {selectedTools}
+        </section>, inspectorHost) : <>{selectedTools}{selectedPosition}</>)}
     </section>
   );
 }

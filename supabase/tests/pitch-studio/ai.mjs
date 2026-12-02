@@ -23,6 +23,8 @@ import {
   HIDDEN_SECRET,
 } from "./library-fixtures.mjs";
 import { installPitchDataFixture } from "./business-data-fixture.mjs";
+import { BUILDINGS } from "../ai-query-authority/snapshot-fixture.mjs";
+import { grantPitchInventory, insertPitchInventoryMaterial, installPitchInventoryFixture } from "./inventory-fixture.mjs";
 import { grantQuery } from "../ai-query-authority/database.mjs";
 const require = createRequire(import.meta.url),
   ai = require("../../../src/lib/pitch/ai/workflow.ts"),
@@ -1201,6 +1203,133 @@ try {
         ),
       );
       await writeFile("tmp/pitch-ai/隔离AI业务闭环.pptx", file.bytes);
+    },
+  );
+  await check(
+    "constrained proposal selects the verified later buildings and keeps quarterly references out of the shortlist",
+    async () => {
+      await installPitchInventoryFixture(db);
+      const proposalScope = { ...scope, city: "北京" };
+      await db.setup.query(`insert into private.pitch_grants(user_id,organization_id,region,city,business_line,can_generate,valid_until,granted_by)
+        values ($1,$2,$3,$4,$5,true,now()+interval '1 day',$1)`, [ADMIN, proposalScope.organizationId,
+        proposalScope.region, proposalScope.city, proposalScope.businessLine]);
+      await db.setup.query("update public.buildings set city='北京' where id=any($1::uuid[])", [BUILDINGS]);
+      const future = randomUUID();
+      await db.setup.query("insert into public.buildings(id,name,grade,city,submarket,project_type) values($1,'隔离未来供应','A','北京','CBD','future')", [future]);
+      const rows = (area, askingRent) => [{ floor_unit: "1201", area_sqm: area, area_basis: "建筑面积", asking_rent: askingRent,
+        management_fee: 0, rent_basis: "month", rent_unit: "sqm", availability_status: "可租", price_note: "报价含税不含物业费" }];
+      await insertPitchInventoryMaterial(db, BUILDINGS[0], { details: rows(600, 260) });
+      await insertPitchInventoryMaterial(db, BUILDINGS[1], { details: rows(510, 210).map(unit => ({ ...unit, area_basis: "套内面积" })) });
+      const exactMaterial = await insertPitchInventoryMaterial(db, BUILDINGS[2], { details: rows(510, 200) });
+      await insertPitchInventoryMaterial(db, BUILDINGS[3], { details: rows(540, 220) });
+      let missingMetadata;
+      let futureMetadataRead = false;
+      const actor = { ...admin, client: { ...admin.client, from(table) {
+        assert.equal(table, "buildings");
+        return { select(fields) {
+          assert.equal(fields, "id,city,submarket,former_names,location_lng,location_lat,project_type");
+          return { in(column, ids) {
+            assert.equal(column, "id");
+            const filter = { eq: () => filter, is: () => filter,
+              async abortSignal() {
+                const result = await db.setup.query(`select id,city,submarket,former_names,location_lng,location_lat,project_type from public.buildings
+                  where id=any($1::uuid[]) and is_active and tracking_scope='tracked' and merged_into_id is null
+                    and id is distinct from $2::uuid`, [ids, missingMetadata ?? null]);
+                futureMetadataRead ||= result.rows.some(row => row.id === future);
+                return { data: result.rows, error: null };
+              } };
+            return filter;
+          } };
+        } };
+      } } };
+      const { directProposal } = require("../../../src/lib/pitch/ai/proposal-director.ts");
+      const { proposalRequestSchema } = require("../../../src/lib/pitch/ai/proposal-brief.ts");
+      const { createProposalDirectorPorts } = require("../../../src/lib/pitch/ai/proposal-runtime.ts");
+      const sourceId = randomUUID();
+      const fixturePage = (pageKind, layoutId, title) => ({
+        pageKind, layoutId, businessIntent: "fact", data: [], visuals: [], content: {
+          protocol: "colliers-pitch/1", locale: "zh", title, disclosure: "internal", isTestData: true, dataAsOf: "2026-09-30",
+          blocks: [{ kind: "paragraph", text: title, sourceIds: [sourceId] }], sources: [{ id: sourceId, kind: "synthetic",
+            label: "隔离来源", locator: "自建测试场景", version: "test/1", dataAsOf: "2026-09-30" }],
+        },
+      });
+      const ports = createProposalDirectorPorts(actor, { compose: async () => ({
+        pages: [fixturePage("cover", "cover", "隔离封面"), fixturePage("profile", "two-columns", "隔离样本")],
+        gaps: [], recipeVersion: "inventory-fixture/1",
+      }) });
+      const run = (question, projectId) => directProposal(proposalRequestSchema.parse({ question, period: "2026-Q3", projectId }), ports, actor.signal);
+      const question = "制作北京CBD对比2栋写字楼的选址方案，建筑面积500至520平方米，报价租金预算不超过230元/平方米/月";
+      const denied = await run(question);
+      assert.equal(denied.status, "clarification", JSON.stringify(denied));
+      assert.ok(denied.candidateReviews.some(candidate => candidate.status === "reference"));
+      assert.ok(denied.candidateReviews.every(candidate => !candidate.unit));
+
+      await grantPitchInventory(db);
+      const reviewed = await run(question);
+      assert.equal(reviewed.status, "ready", JSON.stringify(reviewed));
+      assert.deepEqual(reviewed.snapshot.brief.buildingIds, BUILDINGS.slice(2));
+      assert.deepEqual(reviewed.candidateReviews.map(({ status, tier }) => [status, tier]), [["exact", 0], ["relaxed", 5]]);
+      assert.equal(reviewed.selectionReview.proofs[0].source.locator, `building_sales_materials/${exactMaterial}/1`);
+      assert.equal((await run(question)).plan.contextFingerprint, reviewed.plan.contextFingerprint);
+      assert.ok(futureMetadataRead, "tracked query scope must admit the future row");
+      missingMetadata = BUILDINGS[2];
+      try {
+        await assert.rejects(ports.buildings({ city: "北京", submarkets: ["CBD"], matching: true }, actor.signal), /QUERY_SCOPE_CHANGED/);
+      } finally { missingMetadata = undefined; }
+      const usable = await run(question.replace("建筑面积", "套内面积"));
+      assert.equal(usable.status, "clarification", JSON.stringify(usable));
+      assert.equal(usable.selectionShortfall, 1);
+      assert.deepEqual(usable.candidateReviews.filter(candidate => candidate.status === "exact").map(candidate => candidate.id), [BUILDINGS[1]]);
+      assert.ok(usable.candidateReviews.every(candidate => candidate.id !== future));
+
+      const createSource = async buildingIds => {
+        const projectId = randomUUID();
+        await db.rpc(ADMIN, { action: "workspace_create", projectId, title: "隔离提案源范围", scope: proposalScope,
+          themeId: "colliers-default-v1", themeVersion: 2, context: { buildingIds, language: "zh" } });
+        return projectId;
+      };
+      const requestWithoutSubmarket = question.replace("CBD", "");
+      const pinned = await run(requestWithoutSubmarket, await createSource([BUILDINGS[0], BUILDINGS[1]]));
+      assert.equal(pinned.status, "ready", JSON.stringify(pinned));
+      assert.deepEqual(pinned.snapshot.brief.buildingIds, BUILDINGS.slice(0, 2));
+      assert.ok(pinned.candidateReviews.every(candidate => candidate.explicit));
+      const onePinned = await run(requestWithoutSubmarket, await createSource([BUILDINGS[0]]));
+      assert.equal(onePinned.status, "clarification", JSON.stringify(onePinned));
+      assert.equal(onePinned.selectionShortfall, 1);
+      assert.deepEqual(onePinned.candidateReviews.map(candidate => candidate.id), [BUILDINGS[0]]);
+      const landing = await run(requestWithoutSubmarket);
+      const replay = await run(requestWithoutSubmarket, await createSource([]));
+      assert.equal(landing.status, "ready", JSON.stringify(landing));
+      assert.equal(replay.status, "ready", JSON.stringify(replay));
+      assert.deepEqual(replay.snapshot.brief.buildingIds, landing.snapshot.brief.buildingIds);
+      assert.equal(replay.plan.contextFingerprint, landing.plan.contextFingerprint);
+
+      const { layoutSlides } = require("../../../src/lib/pitch/layout/engine.ts");
+      const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+      const { buildProposalPageReview, selectedProposalPageIndexes } = require("../../../src/lib/pitch/ai/proposal-page-selection.ts");
+      const { createProposalPageSelection } = require("../../../src/lib/pitch/ai/proposal-page-protocol.ts");
+      const physical = (await Promise.all(reviewed.pages.map(async page =>
+        (await layoutSlides(page.content, STUDIO_THEME, page.layoutId)).map(scene => ({
+          id: page.id, pageKind: reviewed.plan.slides.find(slide => slide.id === page.id).pageKind, content: page.content, scene,
+        }))))).flat();
+      const pageReview = buildProposalPageReview(reviewed.plan.contextFingerprint, physical);
+      assert.equal(pageReview.pages[0].key, "page-01");
+      assert.equal(pageReview.pages[0].title, "隔离封面");
+      assert.ok(pageReview.pages[0].lockedReason);
+      const requested = await createProposalPageSelection(pageReview.paginationFingerprint, [pageReview.pages.at(-1).key]);
+      assert.throws(() => selectedProposalPageIndexes(pageReview, requested), /PITCH_PROPOSAL_REVIEW_REQUIRED/);
+      const selected = await createProposalPageSelection(pageReview.paginationFingerprint, ["page-01", pageReview.pages.at(-1).key]);
+      assert.deepEqual(selectedProposalPageIndexes(pageReview, selected), [0, pageReview.pages.length - 1]);
+
+      const hard = await run(question.replace("建筑面积500至520", "建筑面积必须在500至520"));
+      assert.equal(hard.status, "clarification", JSON.stringify(hard));
+      assert.equal(hard.selectionShortfall, 1);
+      assert.ok(hard.candidateReviews.some(candidate => candidate.id === BUILDINGS[3] && candidate.status === "outside"));
+
+      await db.setup.query("update private.pitch_proposal_inventory_grants set enabled=false where user_id=$1", [ADMIN]);
+      const revoked = await run(question);
+      assert.equal(revoked.status, "clarification", JSON.stringify(revoked));
+      assert.ok(revoked.candidateReviews.every(candidate => !candidate.unit));
     },
   );
   await check(

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PitchContext } from '../data/store';
 import { describe, expect, it, vi } from 'vitest';
 import { loadPitchDemoContext, loadUnifiedPitchContext } from './adapter';
+import { createProposalDirectorPorts } from '../ai/proposal-runtime';
 import { profileFieldNames } from '@/src/lib/intelligence/business/protocol';
 
 const id = (n: number) => '10101010-1010-4010-8010-' + String(n).padStart(12, '0');
@@ -17,7 +18,8 @@ const catalog = [
   ...Array.from({ length: 6 }, (_, i) => ({ id: id(10 + i), name: '合成CBD' + i, submarket: 'CBD', grade: i > 3 ? 'P' : 'A',
     city: '北京市', former_names: [], location_lng: null, location_lat: null })),
   { id: id(20), name: '合成外市', submarket: 'CBD', grade: 'A', city: '外市', former_names: [], location_lng: null, location_lat: null },
-];
+].map(row => ({ ...row, project_type: 'stock' }));
+const future = { ...catalog[0], id: id(21), name: '合成未来供应', submarket: 'CBD', project_type: 'future' };
 const quarterly = (building: string, year: number) => ({
   totalArea: '30000', vacantArea: building === id(1) ? '0' : '3000',
   netEffectiveRent: building === id(10) ? null : year < 2026 ? '200' : '250',
@@ -25,10 +27,12 @@ const quarterly = (building: string, year: number) => ({
 type Quarter = { year: number; quarter: number };
 type Args = { p_inventory?: string; p_building_ids?: string[]; p_submarkets?: string[]; p_fields?: string[];
   p_periods?: Quarter[]; p_plan?: { tool: string; fields?: string[]; buildingIds?: string[]; submarkets?: string[] } };
-type Options = { noExport?: boolean; denyBusiness?: boolean; denyLease?: boolean; restrictedFactual?: boolean; revokeOnDelivery?: boolean; projectAlias?: boolean };
+type Options = { noExport?: boolean; denyBusiness?: boolean; denyLease?: boolean; restrictedFactual?: boolean; revokeOnDelivery?: boolean;
+  projectAlias?: boolean; future?: boolean; omitMetadata?: string };
 
 function fixture(options: Options = {}) {
   let authorityReads = 0;
+  const catalogRows = options.future ? [...catalog, future] : catalog;
   const business = (args: Args) => {
     const plan = args.p_plan!;
     if (options.denyBusiness) return { allowed: false };
@@ -44,7 +48,7 @@ function fixture(options: Options = {}) {
           name: market, published: market === '燕莎' ? 'true' : 'false' })] };
     });
     else records = plan.buildingIds!.flatMap(buildingId => {
-      const building = catalog.find(row => row.id === buildingId)!;
+      const building = catalogRows.find(row => row.id === buildingId)!;
       if (plan.tool === 'query_building_towers') return ['A', 'B'].map((code, i) => ({
         id: id(500 + i), name: building.name, buildingId, data: [evidence('stacking_plan_towers', id(100 + i), { tower: code + ' 座', towerCode: code })],
       }));
@@ -72,7 +76,7 @@ function fixture(options: Options = {}) {
         fields: args.p_fields, truncated: false, periods: [q2] };
     } else if (method === 'ai_query_snapshot_read') {
       const fields = args.p_fields ?? [], periods = args.p_periods ?? [];
-      const rows = catalog.filter(row => (!args.p_building_ids || args.p_building_ids.includes(row.id)) && (!args.p_submarkets || args.p_submarkets.includes(row.submarket)))
+      const rows = catalogRows.filter(row => (!args.p_building_ids || args.p_building_ids.includes(row.id)) && (!args.p_submarkets || args.p_submarkets.includes(row.submarket)))
         .map(row => ({ id: row.id, name: row.name, submarket: row.submarket, grade: row.grade, is_active: true, tracking_scope: 'tracked', version: v,
           brochures: [], metrics: periods.filter(period => fields.length && (period.year < 2026 || period.quarter <= 2)).map(period => ({
             id: row.id + ':' + period.year + ':' + period.quarter, year: period.year, quarter: period.quarter, recorded_at: source, version: v,
@@ -97,7 +101,7 @@ function fixture(options: Options = {}) {
     const query = {
       select: () => query, eq: () => query, is: () => query, or: () => query, limit: () => query,
       in: (key: string, ids: string[]) => {
-        if (table === 'buildings' && key === 'id') values = catalog.filter(row => ids.includes(row.id));
+        if (table === 'buildings' && key === 'id') values = catalogRows.filter(row => ids.includes(row.id) && row.id !== options.omitMetadata);
         if (table === 'lease_building_project_map' && options.projectAlias) values = [{ building_id: id(1) }, { building_id: id(2) }];
         return query;
       },
@@ -112,6 +116,20 @@ function fixture(options: Options = {}) {
 }
 
 describe('Unified Pitch Context from the real query adapters', () => {
+  it('reconciles authorized future rows before narrowing both selection and composition to current stock', async () => {
+    const { ctx } = fixture({ future: true });
+    const initial = await createProposalDirectorPorts(ctx).buildings({ city: '北京', submarkets: ['CBD'], matching: true }, ctx.signal);
+    expect(initial.map(row => row.id)).toContain(id(10));
+    expect(initial.map(row => row.id)).not.toContain(future.id);
+    const fresh = await loadUnifiedPitchContext(ctx, { scenario: 'site-selection', city: '北京', submarkets: ['CBD'], period: q2 });
+    expect(fresh.buildings.map(row => row.buildingId)).not.toContain(future.id);
+    expect(fresh.candidates.map(row => row.buildingId)).toContain(id(10));
+
+    const changed = fixture({ future: true, omitMetadata: id(10) }).ctx;
+    await expect(createProposalDirectorPorts(changed).buildings({ city: '北京', submarkets: ['CBD'], matching: true }, changed.signal))
+      .rejects.toThrow('QUERY_SCOPE_CHANGED');
+  });
+
   it('resolves the agency project, preserves distinct tower IDs, formal zeros, source conflicts and permitted research', async () => {
     const { ctx, rpc } = fixture();
     const result = await loadPitchDemoContext(ctx, 'xiaoyun-agency');

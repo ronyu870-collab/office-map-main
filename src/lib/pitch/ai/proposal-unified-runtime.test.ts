@@ -149,8 +149,22 @@ describe("authorized proposal recipe sources", () => {
 
   it("keeps the financial client's stated conditions distinct from verified property facts and from unknown conditions", async () => {
     const { director, signal } = fixture();
+    const proofVersion = "a".repeat(64);
+    const validThrough = "2026-07-10";
+    const unitSources = buildings.map((_, index) => ({ id: id(300 + index), kind: "record" as const, label: "隔离业主销控",
+      recordId: id(310 + index), locator: `building_sales_materials/${id(310 + index)}/1`, version: proofVersion, dataAsOf: date }));
+    director.inventory = async () => ({ observedOn: "2026-07-01", candidates: buildings.map((building, index) => ({ ...building, units: [{
+      label: `单元 ${index + 1}`, areaSqm: 3000, areaBasis: "office", availability: "available", asOf: date, validThrough,
+      quote: { value: 40, unit: "sqm", period: "month", basis: "asking", areaBasis: "office" },
+      sourceLabel: unitSources[index].label, sourceVersion: proofVersion, sourceRow: unitSources[index].locator,
+    }] })), proofs: unitSources.map((source, index) => ({ source, snapshot: {
+      id: "proposal-inventory", entityId: buildings[index].id, dataVersion: proofVersion, dataAsOf: date, results: [],
+      binding: { domain: "business", policyVersion: "pitch-inventory/1", permissionRevision: "test", dataVersion: proofVersion, dataAsOf: date, disclosure: "internal" },
+      inventory: { scope, materialId: source.recordId, rowIndex: 1, version: proofVersion, dataAsOf: date, validThrough },
+    } })) });
     const question = proposalRequestSchema.parse({
       question: "为某金融企业制作燕莎两栋候选楼宇的选址方案，重点核对通勤，办公面积至少3000平方米，月租预算不超过15万元",
+      buildingIds: buildings.map(building => building.id),
     });
     const plan = await directProposal(question, director, signal);
     if (plan.status !== "ready") throw new Error(plan.code);
@@ -166,6 +180,8 @@ describe("authorized proposal recipe sources", () => {
     ]));
     expect(page?.sources).toEqual([expect.objectContaining({ label: "本次选址需求输入" })]);
     expect(plan.plan.slides.find(slide => slide.pageKind === "requirements")?.data).toEqual([]);
+    expect(plan.candidateReviews).toEqual(buildings.map(({ id }) => expect.objectContaining({ id, explicit: true, status: "exact" })));
+    expect(plan.selectionReview?.proofs.map(proof => proof.source)).toEqual(unitSources);
     const afterCreate = await directProposal({ ...question, projectId: id(20) }, director, signal);
     expect(afterCreate).toMatchObject({ status: "ready", plan: { id: plan.plan.id } });
   });

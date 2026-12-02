@@ -5,7 +5,7 @@ import { executeQueryPlan } from '@/src/lib/intelligence/query/executePlan';
 import { comparisonQuarters, quarterComparisons, quarterLabel } from './quarter-comparison';
 import { aggregateQuarter } from '@/src/lib/intelligence/query/analytics';
 import { loadDataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
-import { resultViewSchema, cellText, units, resultSummary, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
+import { resultViewSchema, cellText, units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import { buildResultChart } from '@/src/lib/intelligence/query/charts';
 import { loadLeaseSnapshot, buildLeaseResult, authorizeLeasePlan } from '@/src/lib/intelligence/lease/research';
 import { leasePlanSchema } from '@/src/lib/intelligence/lease/protocol';
@@ -16,6 +16,7 @@ import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';
 import { readQuarterlyResearchSnapshot } from './quarterly-research';
 import { analysisPlanAtPeriod, readAnalysisPlan } from './analysis-source';
 import { quarterKey } from '@/src/lib/intelligence/query/contracts';
+import { slideMethod, slideResultColumns } from './slide-method';
 import { DYNAMIC_CAPABILITIES } from './recipes';
 import type { DynamicParameters } from './protocol';
 export type DataBinding = { domain: 'quarter'|'lease'; permissionRevision: string; policyVersion: string };
@@ -60,8 +61,8 @@ export function quarterPlans(p: DynamicParameters): QueryPlan[] {
 }
 function quarterDate(year:number,quarter:number) {return new Date(Date.UTC(year,quarter*3,0)).toISOString().slice(0,10);}
 
-function analysisTables(table: QueryResultView['table'], sourceIds: string[]): SlideContent['blocks'] {
-  const { columns, rows } = table;
+function analysisTables({ rows }: QueryResultView['table'], columns: QueryResultView['table']['columns'],
+  sourceIds: string[]): SlideContent['blocks'] {
   if (!rows.length || rows.length > 200 || !columns.length)
     return rejected('获权分析没有可展示的结果，或行数超出文档容量。');
   const identityKeys = new Set(['name', 'submarket', 'grade', 'period']);
@@ -77,7 +78,7 @@ function analysisTables(table: QueryResultView['table'], sourceIds: string[]): S
     rows: rows.map(row => group.map(column => cellText(row.cells[column.key], column.unit))), sourceIds }));
 }
 
-export function resultContent(r: QueryResultView, p: DynamicParameters, language: 'zh'|'en', asOf:string, index:number): SlideContent {
+export function resultContent(r: QueryResultView, p: DynamicParameters, language: 'zh'|'en', asOf:string, index:number, projection: 'slide' | 'review' = 'slide'): SlideContent {
   const capability=DYNAMIC_CAPABILITIES.find(c=>c.id===p.templateId)!;
   const sourceId=randomUUID(), sourceIds=[sourceId];
   const marketSummary = p.templateId === 'quarter-market-summary';
@@ -85,7 +86,7 @@ export function resultContent(r: QueryResultView, p: DynamicParameters, language
   const title = p.analysisResult ? (language === 'en' ? 'Authorized analysis results' : '已授权分析结果')
     : p.researchScope ? researchTitle : language === 'en' ? (marketSummary ? 'Quarterly market indicators' : p.templateId) : capability.name;
   const provenance={id:sourceId,kind:'record' as const,label:'已授权正式数据库 · '+[...new Set(r.sources.map(s=>s.table))].join(' / '),recordId:r.resultId,locator:`结果 ${r.resultId}`,version:r.dataVersion.slice(0,100),dataAsOf:asOf};
-  const columns=r.table.columns;
+  const columns=projection === 'review' ? r.table.columns : slideResultColumns(r);
   const rows=[...r.table.rows];
   if(['rent-comparison','vacancy-comparison'].includes(p.templateId)&&index===0) {
     if(!rows.length)return rejected('当前授权范围内没有可生成的样本；未创建空页。');
@@ -100,7 +101,7 @@ export function resultContent(r: QueryResultView, p: DynamicParameters, language
   const trend=r.operation==='trend';
   const blocks:SlideContent['blocks']=[];
   if (p.analysisResult && r.operation !== 'aggregate') {
-    blocks.push(...analysisTables(r.table, sourceIds));
+    blocks.push(...analysisTables(r.table, columns, sourceIds));
   } else if (marketSummary) {
     if (rows.length !== 1 || !p.analysisResult && columns.length > 12) return rejected('季度汇总超出页面容量，请缩小范围。');
     const labels = language === 'en' ? ['Metric and coverage', 'Quarter result'] : ['指标与口径', '本期结果'];
@@ -185,10 +186,10 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
   }
   const core = compareOutline ? results.slice(0, 1) : results;
   const content=core.map((r,i)=>resultContent(r,p,language,asOf,i));
-  // Method, denominators, unknowns and dedup/period caveats survive as native text continuation pages.
-  for(const [i,r]of core.entries()) {
-    const base=content[i];const notes=[...resultSummary(r),...r.limitations];
-    if(notes.length)content.push({...base,title:base.title+' · '+(language==='en'?'Method and coverage':'口径与覆盖'),subtitle:undefined,blocks:notes.flatMap(s=>(s.match(/[\s\S]{1,3900}/g)??[]).map(text=>({kind:'paragraph' as const,text,sourceIds:base.sources.map(v=>v.id)})))});
+  for (const [index, result] of core.entries()) {
+    const base = content[index];
+    content.push({ ...base, title: base.title + (language === 'en' ? ' · Methodology' : ' · 统计口径'),
+      blocks: [{ kind: 'paragraph', text: slideMethod(result, language === 'en').join(' '), sourceIds: base.sources.map(source => source.id) }] });
   }
   if (compareOutline) {
     const baseline = comparisonQuarters(p.period);
