@@ -7,6 +7,7 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
+  BookOpen,
   Languages,
   ChevronDown,
   ClipboardList,
@@ -89,14 +90,20 @@ const BUSINESS_WORKSPACES: WorkspaceModule[] = [
     icon: FileSearch,
   },
   {
-    href: '/quarterly-research',
+    href: '/research',
+    module: 'research',
+    title: '研究报告中心',
+    icon: BookOpen,
+  },
+  {
+    href: '/quarterly-research/v2',
     module: 'quarterly-research',
     title: '北京写字楼季度研究',
     adminOnly: true,
     icon: FileText,
   },
   {
-    href: '/occupier-insights',
+    href: '/occupier-insights/v2',
     module: 'occupier-insights',
     title: '企业选址洞察报告',
     adminOnly: true,

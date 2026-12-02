@@ -177,8 +177,11 @@ function ResearchReader({ token }: { token: string }) {
       }}>
         {researchEditions.map(value => <option key={value} value={value}>{value.replace('Q', ' Q')}</option>)}
       </select></label>
-      {available && pitchEnabled && <PitchHandoffLink source={{ kind: 'quarterly-research', edition }}
-        className={styles.pitchLink} label="将本期正式样本加入 Pitch" />}
+      <div className={styles.toolbarActions}>
+        <Link href="/quarterly-research/v2" className={styles.previewLink}>体验新版原生原型 →</Link>
+        {available && pitchEnabled && <PitchHandoffLink source={{ kind: 'quarterly-research', edition }}
+          className={styles.pitchLink} label="将本期正式样本加入 Pitch" />}
+      </div>
     </header>
     {available && connectionFailure === requestKey && <p className={styles.connection} role="status">{disconnected}</p>}
     {available ? <iframe ref={iframe} className={styles.frame} title={`${edition} 北京写字楼交互研究`} srcDoc={frame.html}

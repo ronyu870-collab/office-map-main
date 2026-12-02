@@ -1,0 +1,84 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { streamText } from 'ai';
+import { errorDetails } from './errors';
+import { controlledSdkModel, readModelControl } from './modelControl';
+import { fixture, identity, sessionId } from './testFixture';
+
+vi.mock('server-only', () => ({}));
+
+const requestId = sessionId;
+const signal = new AbortController().signal;
+beforeEach(() => {
+  vi.stubEnv('DEEPSEEK_API_KEY', 'test-provider-token');
+  vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
+  vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
+  vi.stubEnv('AI_OPENAI_ENABLED', '');
+});
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+const usage = { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 };
+
+function modelResponse() {
+  const chunk = { id: 'model-turn', object: 'chat.completion.chunk', created: 1, model: 'fixture' };
+  const data = [
+    { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: '结果' }, finish_reason: null }] },
+    { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage },
+  ].map(value => 'data: ' + JSON.stringify(value) + '\n\n').join('');
+  return new Response(data + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+it('reserves before the official compatible SDK sends its fetch and settles reported usage', async () => {
+  const db = fixture();
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const fetchProvider = vi.fn(async (_url, init) => {
+    const reservation = db.calls.find(call => call.name === 'ai_model_budget' && call.args.p_action === 'reserve');
+    expect(reservation?.args).toMatchObject({ p_actor: actor.actorId, p_request_id: requestId,
+      p_input: { attempt: 1, provider: 'deepseek', reserveUsd: expect.any(Number) } });
+    expect(JSON.parse(init.body).thinking).toEqual({ type: 'disabled' });
+    return modelResponse();
+  });
+  vi.stubGlobal('fetch', fetchProvider);
+  const checkAuthority = vi.fn().mockResolvedValue(undefined);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal, checkAuthority });
+  const result = streamText({ model: runtime.model, prompt: '合成查询', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
+  expect(await result.text).toBe('结果');
+  await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+  expect(checkAuthority).toHaveBeenCalledOnce();
+  expect(fetchProvider).toHaveBeenCalledOnce();
+  expect(db.calls.find(call => call.args.p_action === 'settle')?.args).toMatchObject({
+    p_input: { attempt: 1, usageStatus: 'provider_reported' },
+  });
+});
+
+it('does not construct a model for restricted data or non-whitelisted OpenAI actors', async () => {
+  const { client } = fixture();
+  const actor = identity();
+  const control = await readModelControl(client, actor, signal);
+  const args = { client, identity: actor, requestId, control, signal, checkAuthority: async () => undefined };
+  expect(() => controlledSdkModel({ ...args, classification: 'restricted' })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
+  vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'openai');
+  vi.stubEnv('AI_OPENAI_ENABLED', 'true');
+  vi.stubEnv('AI_OPENAI_ACTOR_IDS', '');
+  expect(() => controlledSdkModel({ ...args, classification: 'internal' })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
+});
+
+it('blocks the paid SDK fetch when the actual request exceeds the cumulative budget', async () => {
+  const db = fixture();
+  vi.stubEnv('AI_AGENT_MAX_TOKENS', '1000');
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '256');
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const fetchProvider = vi.fn();
+  vi.stubGlobal('fetch', fetchProvider);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, classification: 'internal', requestId, control, signal,
+    checkAuthority: async () => undefined });
+  const result = streamText({ model: runtime.model, prompt: '测'.repeat(1500), maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
+  const parts = [];
+  for await (const part of result.fullStream) parts.push(part);
+  const failure = parts.find(part => part.type === 'error');
+  expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('BUDGET_EXCEEDED');
+  expect(fetchProvider).not.toHaveBeenCalled();
+  expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
+});

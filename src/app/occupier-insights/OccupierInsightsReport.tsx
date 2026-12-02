@@ -216,7 +216,10 @@ export function OccupierInsightsReport() {
       <nav className={styles.chapters} aria-label="报告章节">
         {chapters.map(([id,label])=><a key={id} href={'#'+id} data-chapter-link={id}>{label}</a>)}
       </nav>
-      {canNavigateInternally && <Link href="/" className={styles.back} aria-label="返回首页"><ArrowLeft size={16} aria-hidden="true" /><span>返回首页</span></Link>}
+      {canNavigateInternally && <div style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
+        <Link href="/occupier-insights/v2" className={styles.back}><span>体验新版编辑原型 →</span></Link>
+        <Link href="/" className={styles.back} aria-label="返回首页"><ArrowLeft size={16} aria-hidden="true" /><span>返回首页</span></Link>
+      </div>}
       <div className={styles.readingTrack} aria-hidden="true"><span data-reading-progress /></div>
     </header>
     <main>

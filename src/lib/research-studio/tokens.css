@@ -1,0 +1,27 @@
+/* Shared Colliers Research Studio editorial tokens.
+ * Warm stone ground + gentle paper surfaces + restrained brand blue accent.
+ * Strictly 3 core type scales + 1 display hero title, 2 weights (400 / 600).
+ */
+:root {
+  --rs-ground: #f4f3ef;
+  --rs-surface: #faf9f6;
+  --rs-surface-muted: #eceae3;
+  --rs-surface-hover: #f0eee7;
+  --rs-border: #dcd8ce;
+  --rs-border-strong: #c8c3b6;
+  --rs-ink: #1e252b;
+  --rs-ink-muted: #5a636b;
+  --rs-brand: #0a4a84;
+  --rs-brand-soft: #e5edf5;
+  --rs-brand-mid: #4676a3;
+  --rs-warm: #a65233;
+  --rs-warm-soft: #f5e9e4;
+  --rs-sage: #2d6a54;
+  --rs-sage-soft: #e5f0eb;
+  --rs-illustrative: #8a929a;
+
+  --rs-fs-hero: clamp(24px, 2.5vw, 32px);
+  --rs-fs-heading: clamp(19px, 1.6vw, 22px);
+  --rs-fs-body: 15px;
+  --rs-fs-meta: 13px;
+}
