@@ -9,6 +9,7 @@ import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { canReadQuarterlyResearch, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import {
   trackReportDisplayed,
@@ -338,7 +339,9 @@ export function QuarterlyResearchFlagship() {
                   <span className={styles.heroEditionTag}>{payload.shortTitle} · 季度研究</span>
                   <span>{payload.scope}</span>
                 </div>
-                <h1 className={styles.heroTitle}>{payload.headline}</h1>
+                <h1 className={styles.heroTitle} aria-label={payload.headline}>
+                  {payload.headline.split(/(?<=，)/).map((clause, index) => <span key={index}>{clause}</span>)}
+                </h1>
                 <p className={styles.heroSubtitle}>{payload.intro}</p>
               </div>
 
@@ -371,6 +374,7 @@ export function QuarterlyResearchFlagship() {
             <div className={styles.heroPhotoCol}>
               <Image
                 src="/occupier-insights/office-cover.webp"
+                loading="eager"
                 alt="北京核心商务区写字楼实景"
                 width={1200}
                 height={800}
@@ -409,7 +413,9 @@ export function QuarterlyResearchFlagship() {
                     : styles.kpiDeltaPositive
                 }`}
               >
-                环比 {payload.citySummary.vacancyQoqReported} · 同比 {payload.citySummary.vacancyYoyReported}
+                <span className={styles.changePart}>环比 {formatVacancyChange(payload.citySummary.vacancyQoqReported)}</span>
+                {' · '}
+                <span className={styles.changePart}>同比 {formatVacancyChange(payload.citySummary.vacancyYoyReported)}</span>
               </span>
               {compareQ2 && payload.citySummary.priorVacancyDisplay && (
                 <span className={styles.kpiPrior}>

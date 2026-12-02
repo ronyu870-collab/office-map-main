@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
 import styles from '../flagship.module.css';
 
@@ -13,10 +14,6 @@ type RentVacancyMatrixProps = {
   onTrackControl: (control: string) => void;
 };
 
-const W = 720;
-const H = 430;
-const PAD_L = 56;
-const PAD_R = 44;
 const PAD_T = 38;
 const PAD_B = 48;
 
@@ -47,6 +44,23 @@ export function RentVacancyMatrix({
   onTrackControl,
 }: RentVacancyMatrixProps) {
   const [showTrajectory, setShowTrajectory] = useState(false);
+
+  const chartRef = useRef<SVGSVGElement>(null);
+  const [width, setWidth] = useState(720);
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(Math.min(720, Math.round(entry.contentRect.width)));
+    });
+    observer.observe(chart);
+    return () => observer.disconnect();
+  }, []);
+  const compact = width < 480;
+  const W = width;
+  const H = compact ? 285 : 430;
+  const PAD_L = compact ? 35 : 56;
+  const PAD_R = compact ? 16 : 44;
 
   const coreRows = useMemo(
     () => payload.metrics.filter(row => row.isCoreSubmarket && row.rent !== null && row.vacancy !== null),
@@ -165,6 +179,7 @@ export function RentVacancyMatrix({
       <div className={styles.twoColMatrix}>
         <div className={styles.panel}>
           <svg
+            ref={chartRef}
             viewBox={`0 0 ${W} ${H}`}
             className={styles.chartSvg}
             role="img"
@@ -195,14 +210,16 @@ export function RentVacancyMatrix({
               全市均值 {avgRent}元
             </text>
             <text x={W - PAD_R - 4} y={avgY - 8} textAnchor="end" fontSize="11.5" fill="#6c7783">
-              全市空置 {avgVac}%
+              {compact ? '全市 ' : '全市空置 '}{avgVac}%
             </text>
+            {!compact && (<>
             <text x={W - PAD_R - 6} y={H - PAD_B - 8} textAnchor="end" fontSize="11.5" fill="#266650">
               高租 · 低空置（稳健）
             </text>
             <text x={PAD_L + 6} y={H - PAD_B - 8} fontSize="11.5" fill="#6c7783">
               低租 · 低空置
             </text>
+            </>)}
 
             {/* Optional Q2 -> Q3 Trajectory vectors */}
             {showTrajectory &&
@@ -233,7 +250,7 @@ export function RentVacancyMatrix({
             {coreRows.map(row => {
               const cx = xPos(row.rent!);
               const cy = yPos(row.vacancy!);
-              const radius = Math.max(6.5, Math.min(16, Math.sqrt(row.stock10kSqm ?? 90) * 0.8));
+              const radius = Math.max(6.5, Math.min(16, Math.sqrt(row.stock10kSqm ?? 90) * 0.8)) * (compact ? 0.65 : 1);
               const isSelected = row.area === selectedArea;
               const isCompared = row.area === compareArea;
               const fill = isSelected
@@ -254,6 +271,7 @@ export function RentVacancyMatrix({
                     onTrackControl(`scatter_select_${row.area}`);
                   }}
                 >
+                  <title>{`${row.area}，净有效租金 ${row.rent} 元/㎡/月，空置率 ${row.vacancy}%`}</title>
                   <circle
                     cx={cx}
                     cy={cy}
@@ -263,7 +281,7 @@ export function RentVacancyMatrix({
                     stroke="#fcfbf8"
                     strokeWidth={isSelected ? 2.5 : 1.5}
                   />
-                  <text
+                  {(!compact || isSelected || isCompared) && <text
                     x={cx + offset.dx}
                     y={cy + offset.dy}
                     textAnchor={offset.anchor}
@@ -272,7 +290,7 @@ export function RentVacancyMatrix({
                     fill={isSelected ? '#0b4b85' : '#18222c'}
                   >
                     {row.area}
-                  </text>
+                  </text>}
                 </g>
               );
             })}
@@ -281,6 +299,23 @@ export function RentVacancyMatrix({
               净有效租金（元/㎡/月）
             </text>
           </svg>
+          {compact && (
+            <div className={styles.chartAreaPicker} role="group" aria-label="在图上查看片区">
+              {coreRows.map(row => (
+                <button
+                  key={row.area}
+                  type="button"
+                  aria-pressed={row.area === selectedArea}
+                  onClick={() => {
+                    onSelectArea(row.area);
+                    onTrackControl(`scatter_select_${row.area}`);
+                  }}
+                >
+                  {row.area}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Right: Dual-Submarket Precision Comparison */}
@@ -332,7 +367,7 @@ export function RentVacancyMatrix({
             <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'space-between' }}>
               <div>
                 {buildDumbbell('净有效租金', primaryRow.rent, secondaryRow.rent, 100, 380, '元', '元')}
-                {buildDumbbell('空置率', primaryRow.vacancy, secondaryRow.vacancy, 0, 35, '%', 'pct')}
+                {buildDumbbell('空置率', primaryRow.vacancy, secondaryRow.vacancy, 0, 35, '%', ' 个百分点')}
                 {buildDumbbell('甲级存量', primaryRow.stock10kSqm, secondaryRow.stock10kSqm, 0, 1450, '万㎡', '万㎡')}
               </div>
 
@@ -340,11 +375,11 @@ export function RentVacancyMatrix({
                 <span className={styles.focusSummaryTitle}>季度变化对照</span>
                 <span className={styles.sectionLead}>
                   <strong>{primaryRow.area}</strong>：租金环比 {primaryRow.rentQoqReported} · 空置率环比{' '}
-                  {primaryRow.vacancyQoqReported}
+                  {formatVacancyChange(primaryRow.vacancyQoqReported)}
                 </span>
                 <span className={styles.sectionLead}>
                   <strong>{secondaryRow.area}</strong>：租金环比 {secondaryRow.rentQoqReported} · 空置率环比{' '}
-                  {secondaryRow.vacancyQoqReported}
+                  {formatVacancyChange(secondaryRow.vacancyQoqReported)}
                 </span>
               </div>
             </div>

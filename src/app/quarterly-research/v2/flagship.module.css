@@ -1,4 +1,5 @@
 .page {
+  --rs-max-width: clamp(1320px, 86vw, 1984px);
   min-height: 100svh;
   flex: 1 0 auto;
   width: 100%;
@@ -165,15 +166,11 @@
 /* Editorial Hero Cover (Asymmetric 7:5 + Borderless Metric Shelf) */
 .heroCover {
   display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  background: var(--rs-surface);
-  border-radius: var(--rs-radius-lg);
-  box-shadow: var(--rs-shadow-md);
-  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.14fr);
 }
 
 .heroCopyCol {
-  padding: clamp(28px, 4vw, 48px);
+  padding: clamp(22px, 4vw, 64px) clamp(24px, 4vw, 64px) clamp(22px, 4vw, 64px) 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -195,7 +192,10 @@
 }
 
 .heroTitle {
-  font-size: var(--rs-fs-hero);
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+  font-size: clamp(32px, 2.7vw, 55px);
+  max-width: 15em;
+  text-wrap: balance;
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -0.025em;
@@ -203,11 +203,14 @@
   color: var(--rs-ink);
 }
 
+.heroTitle span { display: inline-block; max-width: 100%; }
+
 .heroSubtitle {
   margin: 0;
   font-size: var(--rs-fs-body);
   color: var(--rs-ink-muted);
   max-width: 56ch;
+  text-wrap: pretty;
   line-height: 1.72;
 }
 
@@ -220,12 +223,15 @@
 
 .heroPhotoCol {
   position: relative;
-  min-height: 280px;
+  min-height: clamp(290px, 20vw, 440px);
+  border-radius: var(--rs-radius-md);
   background: var(--rs-surface-muted);
   overflow: hidden;
 }
 
 .heroPhoto {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -240,10 +246,8 @@
 }
 
 .kpiCard {
-  background: var(--rs-surface);
-  border-radius: var(--rs-radius-md);
-  box-shadow: var(--rs-shadow-sm);
-  padding: 20px 22px;
+  padding: 14px 6px 12px 0;
+  border-top: 1px solid var(--rs-border-strong);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -277,6 +281,8 @@
   font-size: var(--rs-fs-meta);
   color: var(--rs-ink-muted);
 }
+
+.changePart { display: inline-block; }
 
 .kpiDeltaPressure {
   color: var(--rs-warm);
@@ -453,6 +459,25 @@
   color: var(--rs-ink-muted);
 }
 
+.chartAreaPicker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--rs-border);
+}
+.chartAreaPicker button {
+  min-height: 44px;
+  color: var(--rs-ink-muted);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.chartAreaPicker button[aria-pressed="true"] {
+  color: var(--rs-brand);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  font-weight: 600;
+}
 .chartSvg {
   width: 100%;
   height: auto;
@@ -570,6 +595,20 @@
   gap: 12px;
   flex: 1;
 }
+
+.cartogramBenchmark {
+  grid-column: 2;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-radius: var(--rs-radius-md);
+  background: var(--rs-surface);
+  color: var(--rs-ink-muted);
+  font-size: var(--rs-fs-meta);
+}
+.cartogramBenchmark strong { font-size: 17px; color: var(--rs-ink); }
 
 .cartogramTile {
   border: 2px solid transparent;
@@ -965,55 +1004,47 @@
   background: var(--rs-brand-soft);
 }
 
-/* Focus Projects — Clean 3-Column Editorial Directory */
-.projectGrid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+.projectList,
+.trackingList ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
 }
 
 .projectCard {
-  background: var(--rs-surface-subtle);
-  border-radius: var(--rs-radius-md);
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.projectCardLinked {
-  background: var(--rs-surface);
-  box-shadow: var(--rs-shadow-sm);
-  grid-column: span 1;
+  padding: 10px 0;
+  border-top: 1px solid var(--rs-border);
 }
 
 .projectTop {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 18px;
 }
 
-.projectName {
-  font-weight: 600;
-  color: var(--rs-ink);
-}
-
-.projectCode {
-  font-size: 12.5px;
-  color: var(--rs-ink-soft);
-  white-space: nowrap;
-}
-
-.projectLinkedBadge {
+.projectAction {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--rs-sage);
-  font-weight: 600;
+  grid-column: 3;
+  color: var(--rs-brand);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  min-height: 44px;
 }
-
+.projectAttributes { overflow-wrap: anywhere; }
+.projectAttributes, .projectCode, .trackingList li span:last-child {
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+  margin: 0;
+}
+.trackingList { border-top: 1px solid var(--rs-border-strong); }
+.trackingList summary { cursor: pointer; color: var(--rs-brand); padding: 12px 0; }
+.trackingList li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; }
 .assetDossier {
   margin-top: 4px;
   padding-top: 12px;
@@ -1098,8 +1129,11 @@
   }
 
   .heroPhotoCol {
-    max-height: 240px;
+    min-height: 0;
+    height: clamp(160px, 32vw, 265px);
   }
+
+  .heroCopyCol { padding: 0 0 24px; }
 
   .kpiShelf {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1117,9 +1151,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .projectGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+
 }
 
 @media (max-width: 680px) {
@@ -1137,15 +1169,18 @@
 
   .qoqStatList,
   .conclusionGrid,
-  .macroGrid,
-  .projectGrid {
+  .macroGrid {
     grid-template-columns: 1fr;
   }
 
-  .cartogramGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto;
-  }
+  .cartogramGrid { gap: 6px; }
+  .cartogramStage { padding: 8px; min-height: 0; gap: 8px; }
+  .cartogramTile { padding: 8px 4px; gap: 5px; }
+  .cartogramValue { font-size: 16px; }
+  .compassHint { display: none; }
+  .cartogramGrid { grid-template-rows: repeat(3, minmax(84px, auto)); }
+  .cartogramBenchmark { padding: 6px 3px; }
+  .panel { padding: 16px; }
 
   .rankRow {
     grid-template-columns: 80px minmax(0, 1fr) 64px 48px;

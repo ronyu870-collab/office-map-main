@@ -156,6 +156,9 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
         if (table === 'buildings') {
           return {
             select: (cols: string) => {
+              const masterFields = cols.split('building_metrics(')[0].split(',');
+              expect(masterFields).not.toContain('address');
+              expect(masterFields).not.toContain('total_area');
               if (cols.includes('building_metrics')) {
                 return {
                   eq: () => ({
@@ -244,23 +247,17 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
           };
         }
         if (table === 'building_brochure_data') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: async () => ({
-                  data: {
-                    name_en: 'CITIC Tower',
-                    gfa_total: 437000,
-                    standard_floor_area: 3200,
-                    height: 528,
-                    floors_above: 108,
-                    metro: '地铁10号线金台夕照站',
-                  },
-                  error: null,
-                }),
-              }),
-            }),
+          const data = {
+            name_en: 'CITIC Tower',
+            address: '北京市朝阳区光华路10号院',
+            gfa_total: 437000,
+            standard_floor_area: 3200,
+            building_height: 528,
+            floors_above: 108,
+            metro_access: '地铁10号线金台夕照站',
           };
+          const latestRow = { maybeSingle: async () => ({ data, error: null }) };
+          return { select: () => ({ eq: () => ({ order: () => ({ limit: () => latestRow }) }) }) };
         }
         if (table === 'building_photos') {
           return {
@@ -305,6 +302,8 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
     expect(dossier!.latestOperating.rent).toBe(310);
     expect(dossier!.peerComparison.submarketAvgRent).toBe(295);
     expect(dossier!.peerComparison.rentDiffVsSubmarket).toBe(15);
+    expect(dossier!.building.address).toBeNull();
+    expect(dossier!.brochureSpecs.address).toBe('北京市朝阳区光华路10号院');
     expect(dossier!.brochureSpecs.heightMeters).toBe(528);
     expect(dossier!.photos).toHaveLength(1);
     expect(dossier!.materials).toHaveLength(1);

@@ -200,109 +200,47 @@ export function ResearchHubPage() {
       <main className={styles.main}>
         {/* Editorial Publications Cover & Companions */}
         <section id="hub-flagships" className={styles.section}>
-          <div className={styles.masthead}>
-            <div>
-              <h1 className={styles.heroTitle}>北京商业地产研究出版与智能研报</h1>
-              <p className={styles.heroLead}>
-                汇聚高力北京写字楼季度研究、企业需求专题洞察、16 区深层市场图鉴与实时专题研报，支持一键下钻至单栋楼宇档案与 Pitch 提案。
+          <article className={styles.leadCover}>
+            <div className={styles.leadBody}>
+              <p className={styles.leadMeta}>
+                {payload.canAccessQuarterly ? '2026 年第三季度' : '2026 年企业需求专题'}
               </p>
+              <h1 className={styles.leadTitle} aria-label={payload.canAccessQuarterly ? '北京写字楼市场季度研究' : '中国企业办公需求洞察'}>
+                <span>{payload.canAccessQuarterly ? '北京写字楼' : '中国企业'}</span>
+                <span>{payload.canAccessQuarterly ? '市场季度研究' : '办公需求洞察'}</span>
+              </h1>
+              <p className={styles.leadSummary}>
+                {payload.canAccessQuarterly
+                  ? '新增供应 56.9 万㎡，净吸纳量 15.1 万㎡。集中交付推动全市甲级写字楼空置率升至 19.8%。'
+                  : '中国大陆受访企业中，45.7% 处于优化阶段，25.9% 处于整合阶段。三类行业的选址清单帮助团队把调查结果用于北京看房。'}
+              </p>
+              <div className={styles.leadActions}>
+                <Link
+                  href={payload.canAccessQuarterly ? '/quarterly-research/v2' : '/occupier-insights/v2'}
+                  className={styles.primaryBtn}
+                >
+                  {payload.canAccessQuarterly ? '阅读本期季报 →' : '阅读企业洞察 →'}
+                </Link>
+                <Link
+                  href={payload.canAccessQuarterly ? '/quarterly-research' : '/occupier-insights'}
+                  className={styles.quietLink}
+                >
+                  对照旧版
+                </Link>
+              </div>
             </div>
-          </div>
-
-          {/* Magazine Cover Lead Story */}
-          {payload.canAccessQuarterly ? (
-            <article className={styles.leadCover}>
-              <div className={styles.leadPhotoWrap}>
-                <Image
-                  src="/occupier-insights/office-district.webp"
-                  alt="北京核心商务区甲级写字楼建筑群"
-                  width={1200}
-                  height={800}
-                  unoptimized
-                  className={styles.leadPhoto}
-                />
-              </div>
-              <div className={styles.leadBody}>
-                <div>
-                  <span className={styles.leadMeta}>2026 Q3 封面季报 · 北京甲级写字楼</span>
-                  <h2 className={styles.leadTitle}>北京写字楼市场季度研究</h2>
-                  <p className={styles.leadSummary}>
-                    需求持续释放，集中供应推高空置压力。完整呈现 2026 Q2 与 Q3 正式披露对比、8 大核心片区空间分化、未来三年新增供应及重点片区项目档案。
-                  </p>
-                </div>
-
-                <div className={styles.leadMetrics}>
-                  <div>
-                    <span className={styles.leadMetricValue}>199.66 元</span>
-                    <span className={styles.leadMetricLabel}>净有效租金 / ㎡ / 月</span>
-                  </div>
-                  <div>
-                    <span className={styles.leadMetricValue}>19.8%</span>
-                    <span className={styles.leadMetricLabel}>全市甲级空置率</span>
-                  </div>
-                  <div>
-                    <span className={styles.leadMetricValue}>15.1 万㎡</span>
-                    <span className={styles.leadMetricLabel}>本季净吸纳量</span>
-                  </div>
-                </div>
-
-                <div className={styles.leadActions}>
-                  <Link href="/quarterly-research/v2" className={styles.primaryBtn}>
-                    阅读本期季报 →
-                  </Link>
-                  <Link href="/quarterly-research" className={styles.quietLink}>
-                    对照旧版报告
-                  </Link>
-                </div>
-              </div>
-            </article>
-          ) : (
-            <article className={styles.leadCover}>
-              <div className={styles.leadPhotoWrap}>
-                <Image
-                  src="/occupier-insights/office-workplace-panorama.webp"
-                  alt="现代企业协作型办公空间实景"
-                  width={1200}
-                  height={800}
-                  unoptimized
-                  className={styles.leadPhoto}
-                />
-              </div>
-              <div className={styles.leadBody}>
-                <div>
-                  <span className={styles.leadMeta}>2026 专题洞察 · 全员可阅</span>
-                  <h2 className={styles.leadTitle}>中国企业办公需求洞察报告</h2>
-                  <p className={styles.leadSummary}>
-                    基于 205 家受访企业实证调研：71.6% 仍将办公场所视为核心战略支点。按三大行业切换北京看房优先级，并附交互式选址核验清单。
-                  </p>
-                </div>
-
-                <div className={styles.leadMetrics}>
-                  <div>
-                    <span className={styles.leadMetricValue}>71.6%</span>
-                    <span className={styles.leadMetricLabel}>处于优化与整合阶段</span>
-                  </div>
-                  <div>
-                    <span className={styles.leadMetricValue}>205 家</span>
-                    <span className={styles.leadMetricLabel}>有效企业样本</span>
-                  </div>
-                  <div>
-                    <span className={styles.leadMetricValue}>3 大行业</span>
-                    <span className={styles.leadMetricLabel}>北京看房优先级</span>
-                  </div>
-                </div>
-
-                <div className={styles.leadActions}>
-                  <Link href="/occupier-insights/v2" className={styles.primaryBtn}>
-                    阅读新版数字杂志 →
-                  </Link>
-                  <Link href="/occupier-insights" className={styles.quietLink}>
-                    对照旧版
-                  </Link>
-                </div>
-              </div>
-            </article>
-          )}
+            <div className={styles.leadPhotoWrap}>
+              <Image
+                src={payload.canAccessQuarterly ? '/occupier-insights/office-district.webp' : '/occupier-insights/office-workplace-panorama.webp'}
+                alt=""
+                loading="eager"
+                width={1200}
+                height={800}
+                unoptimized
+                className={styles.leadPhoto}
+              />
+            </div>
+          </article>
 
           {/* Balanced 2-Column Editorial Companions */}
           <div className={styles.companionGrid}>
@@ -322,12 +260,12 @@ export function ResearchHubPage() {
                   <div>
                     <h3 className={styles.companionTitle}>中国企业办公需求洞察报告</h3>
                     <p className={styles.companionDesc}>
-                      205 家受访企业实证发现：71.6% 仍将办公场所视为核心战略支点，附三大行业北京看房优先级与可复制决策清单。
+                      71.6% 的中国大陆受访企业处于优化或整合阶段。按行业查看北京选址时优先核验的条件。
                     </p>
                   </div>
                   <div className={styles.companionFooter}>
                     <Link href="/occupier-insights/v2" className={styles.inlineAction}>
-                      阅读新版数字杂志 →
+                      阅读企业洞察 →
                     </Link>
                     <Link href="/occupier-insights" className={styles.quietLink}>
                       旧版对照
@@ -350,14 +288,14 @@ export function ResearchHubPage() {
               </div>
               <div className={styles.companionBody}>
                 <div>
-                  <h3 className={styles.companionTitle}>北京 16 区办公市场深层图鉴</h3>
+                  <h3 className={styles.companionTitle}>北京 16 个子市场图鉴</h3>
                   <p className={styles.companionDesc}>
-                    横向对比北京 16 个核心商务区与产业园的租金、空置率与存量基准，一键下钻单栋楼宇的资产研究档案与未来供应。
+                    查看各商务区和产业园的租金、空置率、存量与楼宇档案。
                   </p>
                 </div>
                 <div className={styles.companionFooter}>
                   <Link href="/research/submarkets" className={styles.inlineAction}>
-                    进入 16 区市场图鉴 →
+                    查看子市场图鉴 →
                   </Link>
                   <Link href="/map" className={styles.quietLink}>
                     打开楼宇地图
@@ -402,7 +340,7 @@ export function ResearchHubPage() {
             <div>
               <h2 className={styles.sectionTitle}>专题智能研报</h2>
               <p className={styles.sectionSub}>
-                基于在管数据库实时生成，按研究议题自动匹配图表与楼宇清单
+                比较商圈表现，查看未来供应，或寻找符合条件的楼宇。
               </p>
             </div>
             <Link href="/intelligence" className={styles.primaryBtn}>

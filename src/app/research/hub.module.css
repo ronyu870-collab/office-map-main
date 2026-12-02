@@ -1,4 +1,5 @@
 .page {
+  --rs-max-width: clamp(1320px, 86vw, 1984px);
   flex: 1 0 auto;
   width: 100%;
   min-height: 100svh;
@@ -26,110 +27,59 @@
   gap: 24px;
 }
 
-/* Opening Masthead */
-.masthead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-  flex-wrap: wrap;
-}
-
-.heroTitle {
-  margin: 0;
-  font-size: var(--rs-fs-hero);
-  line-height: 1.2;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  color: var(--rs-ink);
-}
-
-.heroLead {
-  margin: 10px 0 0;
-  font-size: var(--rs-fs-body);
-  color: var(--rs-ink-muted);
-  max-width: 62ch;
-}
-
-/* Featured Lead Story (Asymmetric 7:5 Magazine Cover) */
 .leadCover {
   display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  background: var(--rs-surface);
-  border-radius: var(--rs-radius-lg);
-  box-shadow: var(--rs-shadow-md);
-  overflow: hidden;
-  min-height: 360px;
-}
-
-.leadPhotoWrap {
-  position: relative;
-  min-height: 280px;
-  background: var(--rs-surface-muted);
-  overflow: hidden;
-}
-
-.leadPhoto {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  transition: transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.leadCover:hover .leadPhoto {
-  transform: scale(1.02);
+  grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr);
+  align-items: stretch;
 }
 
 .leadBody {
-  padding: clamp(28px, 3.6vw, 44px);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 24px;
+  align-items: flex-start;
+  justify-content: center;
+  padding: clamp(28px, 3.5vw, 72px) clamp(30px, 4vw, 90px) clamp(28px, 3.5vw, 72px) 0;
 }
 
 .leadMeta {
-  font-size: var(--rs-fs-meta);
+  margin: 0 0 16px;
   color: var(--rs-brand);
   font-weight: 600;
 }
 
 .leadTitle {
-  margin: 8px 0 12px;
-  font-size: clamp(22px, 2.2vw, 28px);
-  line-height: 1.28;
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  margin: 0;
   color: var(--rs-ink);
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+  font-size: clamp(34px, 3.2vw, 62px);
+  line-height: 1.25;
+  font-weight: 600;
+  text-wrap: balance;
 }
+
+.leadTitle span { display: inline-block; }
 
 .leadSummary {
-  margin: 0;
+  max-width: 30em;
+  margin: 18px 0 26px;
+  font-size: clamp(16px, 1vw, 19px);
+  line-height: 1.75;
   color: var(--rs-ink-muted);
-  line-height: 1.7;
 }
 
-.leadMetrics {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  padding-top: 18px;
-  border-top: 1px solid var(--rs-border);
+.leadPhotoWrap {
+  position: relative;
+  min-height: clamp(330px, 24vw, 524px);
+  border-radius: var(--rs-radius-md);
+  overflow: hidden;
 }
 
-.leadMetricValue {
-  display: block;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--rs-ink);
-}
-
-.leadMetricLabel {
-  display: block;
-  font-size: var(--rs-fs-meta);
-  color: var(--rs-ink-muted);
-  margin-top: 2px;
+.leadPhoto {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .leadActions {
@@ -182,22 +132,16 @@
 
 .companionCard {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  background: var(--rs-surface);
-  border-radius: var(--rs-radius-md);
-  box-shadow: var(--rs-shadow-sm);
-  overflow: hidden;
-  transition: box-shadow 200ms ease, transform 200ms ease;
-}
-
-.companionCard:hover {
-  box-shadow: var(--rs-shadow-md);
-  transform: translateY(-1px);
+  grid-template-columns: clamp(120px, 12vw, 230px) minmax(0, 1fr);
+  align-items: center;
+  border-top: 1px solid var(--rs-border-strong);
+  padding-top: 18px;
 }
 
 .companionPhotoWrap {
   background: var(--rs-surface-muted);
-  min-height: 180px;
+  height: clamp(128px, 10vw, 180px);
+  border-radius: var(--rs-radius-sm);
   overflow: hidden;
 }
 
@@ -209,7 +153,7 @@
 }
 
 .companionBody {
-  padding: 22px 24px;
+  padding: 10px clamp(14px, 2vw, 30px);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -491,9 +435,8 @@
     grid-template-columns: 1fr;
   }
 
-  .leadPhotoWrap {
-    max-height: 260px;
-  }
+  .leadBody { padding: 0 0 24px; }
+  .leadPhotoWrap { min-height: 0; height: clamp(170px, 36vw, 310px); }
 
   .companionGrid {
     grid-template-columns: 1fr;
@@ -506,13 +449,16 @@
   }
 
   .companionCard {
-    grid-template-columns: 1fr;
+    grid-template-columns: 78px minmax(0, 1fr);
+    align-items: start;
+    gap: 14px;
+    padding-top: 14px;
   }
 
-  .companionPhotoWrap {
-    height: 160px;
-    min-height: 160px;
-  }
+  .companionPhotoWrap { height: 84px; }
+  .companionBody { padding: 0; }
+  .leadSummary { margin: 12px 0 18px; }
+  .leadMeta { margin-bottom: 8px; }
 
   .indexRow {
     grid-template-columns: 1fr;
@@ -527,11 +473,6 @@
   .indexTrail {
     justify-content: space-between;
     padding-top: 4px;
-  }
-
-  .leadMetrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
   }
 
   .filterBtn,

@@ -162,10 +162,10 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
   it('renders ResearchHubPage with all 3 flagship cards, filters AI reports, and exposes quick submarket links', async () => {
     render(<ResearchHubPage />);
 
-    expect(await screen.findByRole('heading', { name: '北京商业地产研究出版与智能研报' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '北京写字楼市场季度研究', level: 1 })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /阅读本期季报/ })).toHaveAttribute('href', '/quarterly-research/v2');
-    expect(screen.getByRole('link', { name: /阅读新版数字杂志/ })).toHaveAttribute('href', '/occupier-insights/v2');
-    expect(screen.getByRole('link', { name: /进入 16 区市场图鉴/ })).toHaveAttribute('href', '/research/submarkets');
+    expect(screen.getByRole('link', { name: /阅读企业洞察/ })).toHaveAttribute('href', '/occupier-insights/v2');
+    expect(screen.getByRole('link', { name: /查看子市场图鉴/ })).toHaveAttribute('href', '/research/submarkets');
 
     // All 3 AI items visible initially
     expect(screen.getByText('CBD 与望京-酒仙桥核心指标对标')).toBeInTheDocument();
@@ -199,7 +199,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
 
     expect(await screen.findByText('仅限管理员访问')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /阅读本期季报/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /进入 16 区市场图鉴/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /查看子市场图鉴/ })).toBeInTheDocument();
   });
 
   it('renders AiWebReportPage with adaptive chart, view toggle, building dossier links, V2 evidence drawer, and Pitch handoff', async () => {

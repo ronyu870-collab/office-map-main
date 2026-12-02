@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { HistoryPoint, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import styles from '../flagship.module.css';
 
@@ -42,9 +43,8 @@ export function HistoryDualChart({
   const safeIndex = Math.min(Math.max(activeIndex, 0), Math.max(0, series.length - 1));
   const activePoint: HistoryPoint | null = series[safeIndex] ?? null;
 
-  const reportedPoints = useMemo(() => series.filter(p => p.status === 'reported'), [series]);
-  const currentPoint = reportedPoints[reportedPoints.length - 1] ?? null;
-  const priorPoint = reportedPoints.length >= 2 ? reportedPoints[reportedPoints.length - 2] : null;
+  const currentPoint = series.find(p => p.period === payload.edition && p.status === 'reported');
+  const priorPoint = series.find(p => p.period === payload.previousId && p.status === 'reported');
 
   const submarketQoqChanges = useMemo(() => {
     return payload.metrics
@@ -54,7 +54,7 @@ export function HistoryDualChart({
         vacancy: row.vacancyDisplay,
         rent: row.rentDisplay,
         vacDelta: parsePercentDelta(row.vacancyQoqReported),
-        vacDeltaText: row.vacancyQoqReported,
+        vacDeltaText: formatVacancyChange(row.vacancyQoqReported, 'number'),
         rentDeltaText: row.rentQoqReported,
       }))
       .sort((a, b) => (b.vacDelta ?? 0) - (a.vacDelta ?? 0));
@@ -157,21 +157,31 @@ export function HistoryDualChart({
   const barStep = innerW / Math.max(1, series.length);
   const barW = Math.max(4, Math.min(11, barStep * 0.38));
 
-  const maxDirectBar = Math.max(
-    1,
-    payload.citySummary.supply ?? 0,
-    payload.citySummary.absorption ?? 0,
-    priorPoint?.supply ?? 0,
-    priorPoint?.absorption ?? 0,
-  );
+  const comparison = [
+    {
+      label: payload.previousShortTitle,
+      supply: priorPoint?.supply ?? null,
+      absorption: payload.citySummary.absorptionPrevious ?? priorPoint?.absorption ?? null,
+    },
+    {
+      label: payload.shortTitle,
+      supply: payload.citySummary.supply ?? currentPoint?.supply ?? null,
+      absorption: payload.citySummary.absorption ?? currentPoint?.absorption ?? null,
+    },
+  ];
+  const comparisonValues = comparison.flatMap(group => [group.supply, group.absorption]).filter(v => v !== null);
+  const high = Math.max(0, ...comparisonValues);
+  const low = Math.min(0, ...comparisonValues);
+  const comparisonScale = 112 / (high - low || 1);
+  const comparisonBaseline = 142 + low * comparisonScale;
 
   return (
     <section id="scene-history" className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <h2 className={styles.sectionTitle}>新增供应集中释放，去化速度未能同步。</h2>
+          <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '新增供应集中释放，去化速度未能同步。' : '净吸纳量回升，空置率降至 17.5%。'}</h2>
           <p className={styles.sectionLead}>
-            默认聚焦 {payload.previousShortTitle} 与 {payload.shortTitle} 正式披露变化；可随时切换查看 2019—2026 长期趋势参考。
+            对照 {payload.previousShortTitle} 与 {payload.shortTitle} 的供需、租金和空置率。
           </p>
         </div>
 
@@ -223,7 +233,7 @@ export function HistoryDualChart({
           <div className={styles.panel}>
             <div className={styles.sectionHeadingGroup}>
               <strong>全市甲级供需与租空对照（{payload.previousShortTitle} → {payload.shortTitle}）</strong>
-              <span className={styles.sectionLead}>全部为季度研究正式披露数值</span>
+              <span className={styles.sectionLead}>新增供应及净吸纳量，单位为万平方米</span>
             </div>
 
             <svg
@@ -232,39 +242,35 @@ export function HistoryDualChart({
               role="img"
               aria-label="当期与上期全市供需正式对照柱图"
             >
-              {[
-                {
-                  label: priorPoint?.period.replace('Q', ' Q') || payload.previousShortTitle,
-                  supply: priorPoint?.supply ?? 0,
-                  absorption: priorPoint?.absorption ?? payload.citySummary.absorptionPrevious ?? 0,
-                  cx: 125,
-                },
-                {
-                  label: currentPoint?.period.replace('Q', ' Q') || payload.shortTitle,
-                  supply: payload.citySummary.supply ?? currentPoint?.supply ?? 0,
-                  absorption: payload.citySummary.absorption ?? currentPoint?.absorption ?? 0,
-                  cx: 325,
-                },
-              ].map(group => {
-                const sH = Math.max(4, (group.supply / (maxDirectBar * 1.22)) * 124);
-                const aH = Math.max(4, (Math.max(0, group.absorption) / (maxDirectBar * 1.22)) * 124);
+              <line x1="36" y1={comparisonBaseline} x2="424" y2={comparisonBaseline} stroke="rgba(24,34,44,0.24)" />
+              {comparison.map((group, index) => {
+                const cx = 125 + index * 200;
                 return (
                   <g key={group.label}>
-                    <rect x={group.cx - 46} y={148 - sH} width={38} height={sH} rx={6} fill="#0b4b85" />
-                    <text x={group.cx - 27} y={148 - sH - 8} textAnchor="middle" fontSize="13" fontWeight="600" fill="#18222c">
-                      {group.supply}万㎡
-                    </text>
-                    <rect x={group.cx + 8} y={148 - aH} width={38} height={aH} rx={6} fill="#266650" />
-                    <text x={group.cx + 27} y={148 - aH - 8} textAnchor="middle" fontSize="13" fontWeight="600" fill="#266650">
-                      {group.absorption}万㎡
-                    </text>
-                    <text x={group.cx} y={172} textAnchor="middle" fontSize="13" fontWeight="600" fill="#55616d">
+                    {[
+                      { value: group.supply, x: cx - 29, color: '#0b4b85' },
+                      { value: group.absorption, x: cx + 29, color: '#266650' },
+                    ].map(({ value, x, color }) => {
+                      const tip = comparisonBaseline - (value ?? 0) * comparisonScale;
+                      const labelY = value !== null && value < 0 ? tip + 15 : tip - 8;
+                      return (
+                        <g key={x}>
+                          {value !== null && value !== 0 && (
+                            <rect x={x - 18} y={Math.min(tip, comparisonBaseline)} width={36}
+                              height={Math.abs(value) * comparisonScale} rx={3} fill={color} />
+                          )}
+                          <text x={x} y={labelY} textAnchor="middle" fontSize="13" fontWeight="600" fill={color}>
+                            {value === null ? '未披露' : value}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <text x={cx} y={178} textAnchor="middle" fontSize="13" fontWeight="600" fill="#55616d">
                       {group.label}
                     </text>
                   </g>
                 );
               })}
-              <line x1="36" y1="148" x2="424" y2="148" stroke="rgba(24,34,44,0.14)" />
             </svg>
 
             <div className={styles.legendItems} style={{ fontSize: 13.5, color: 'var(--rs-ink-muted)' }}>
@@ -300,7 +306,7 @@ export function HistoryDualChart({
                       : styles.kpiDeltaPositive
                   }`}
                 >
-                  环比 {payload.citySummary.vacancyQoqReported}
+                  环比 {formatVacancyChange(payload.citySummary.vacancyQoqReported)}
                 </span>
               </div>
             </div>
@@ -309,8 +315,8 @@ export function HistoryDualChart({
           {/* Right: 8 Submarkets Real QoQ Vacancy Delta Diverging Bars */}
           <div className={styles.panel}>
             <div className={styles.sectionHeadingGroup}>
-              <strong>8 大子市场本季空置率环比变化（点击联动选中）</strong>
-              <span className={styles.sectionLead}>向左为去化改善（空置率下降），向右为供应承压（空置率上升）</span>
+              <strong>8 个子市场的空置率环比变化</strong>
+              <span className={styles.sectionLead}>按当季报告列示的百分点变动。向左为下降，向右为上升。</span>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -336,7 +342,7 @@ export function HistoryDualChart({
                         className={styles.divergeFill}
                         style={{
                           left: isUp ? '50%' : `${50 - halfPct}%`,
-                          width: `${Math.max(2, halfPct)}%`,
+                          width: `${halfPct}%`,
                           background: isUp ? 'var(--rs-warm)' : 'var(--rs-sage)',
                         }}
                       />
@@ -474,7 +480,7 @@ export function HistoryDualChart({
                       x={cx - barW - 0.5}
                       y={supY}
                       width={barW}
-                      height={Math.max(1, supH)}
+                      height={supH}
                       rx={2}
                       fill={isRep ? '#0b4b85' : '#b7bec6'}
                       opacity={isActive ? 1 : isRep ? 0.92 : 0.72}
@@ -483,7 +489,7 @@ export function HistoryDualChart({
                       x={cx + 0.5}
                       y={absTop}
                       width={barW}
-                      height={Math.max(1, absH)}
+                      height={absH}
                       rx={2}
                       fill={isRep ? '#266650' : '#c6ccd2'}
                       opacity={isActive ? 1 : isRep ? 0.92 : 0.72}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
 import styles from '../flagship.module.css';
 
@@ -152,8 +153,8 @@ export function SpatialSubmarketWorkspace({
     <section id="scene-spatial" className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <h2 className={styles.sectionTitle}>东部四区空置率突破 20%，西部金融街与中关村保持韧性。</h2>
-          <p className={styles.sectionLead}>点击任一北京方位板块或右侧排行条目，同步联动下方二维矩阵对比</p>
+          <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '东部四区空置率超过 20%，金融街与中关村相对较低。' : '燕莎空置率达 27.1%，金融街为 9.1%。'}</h2>
+          <p className={styles.sectionLead}>选择图中片区或排行条目，可在租金与空置率对照图中查看该区域。</p>
         </div>
 
         <div className={styles.toolbar}>
@@ -212,7 +213,7 @@ export function SpatialSubmarketWorkspace({
         <div className={styles.panel}>
           <div className={styles.chartLegend}>
             <strong>北京 8 大核心甲级子市场方位热力图</strong>
-            <span>按北京真实地理方位排布</span>
+            <span>{activeMetric === 'vacancy' ? '环比变动单位为百分点' : '按北京方位排布'}</span>
           </div>
 
           <div className={styles.cartogramStage}>
@@ -229,7 +230,7 @@ export function SpatialSubmarketWorkspace({
                 const isSelected = selectedArea === slot.area;
                 const delta =
                   row && activeMetric === 'vacancy'
-                    ? `环比 ${row.vacancyQoqReported}`
+                    ? `环比 ${formatVacancyChange(row.vacancyQoqReported, 'number')}`
                     : row && activeMetric === 'rent'
                       ? `环比 ${row.rentQoqReported}`
                       : slot.compass;
@@ -261,28 +262,9 @@ export function SpatialSubmarketWorkspace({
                 );
               })}
 
-              {/* Center Beijing Reference Badge in Row 3 Col 2 */}
-              <div
-                style={{
-                  gridColumn: 2,
-                  gridRow: 3,
-                  borderRadius: 12,
-                  background: 'rgba(252, 251, 248, 0.72)',
-                  padding: '14px 16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <span style={{ fontSize: 12.5, color: 'var(--rs-ink-soft)' }}>全市甲级基准</span>
-                <div>
-                  <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--rs-ink)' }}>
-                    {cityRow ? formatMetricValue(cityRow, activeMetric) : '—'}
-                  </div>
-                  <div style={{ fontSize: 12.5, color: 'var(--rs-ink-muted)' }}>
-                    共 8 大核心片区
-                  </div>
-                </div>
+              <div className={styles.cartogramBenchmark}>
+                <span>全市甲级</span>
+                <strong>{cityRow ? formatMetricValue(cityRow, activeMetric) : '—'}</strong>
               </div>
             </div>
 
@@ -315,7 +297,7 @@ export function SpatialSubmarketWorkspace({
             </strong>
             {cityRow && activeMetric !== 'stock' && (
               <span>
-                竖线：全市均值 {formatMetricValue(cityRow, activeMetric)}
+                全市均值 {formatMetricValue(cityRow, activeMetric)}{activeMetric === 'vacancy' && ' · 环比单位为百分点'}
               </span>
             )}
           </div>
@@ -328,7 +310,7 @@ export function SpatialSubmarketWorkspace({
               const isHighVacancy = activeMetric === 'vacancy' && (row.vacancy ?? 0) >= 20;
               const qoqText =
                 activeMetric === 'vacancy'
-                  ? row.vacancyQoqReported
+                  ? formatVacancyChange(row.vacancyQoqReported, 'number')
                   : activeMetric === 'rent'
                     ? row.rentQoqReported
                     : '';
@@ -372,7 +354,7 @@ export function SpatialSubmarketWorkspace({
                 租金 {selectedRow.rentDisplay} 元/㎡/月（环比 {selectedRow.rentQoqReported} / 同比 {selectedRow.rentYoyReported}）
               </div>
               <div className={styles.sectionLead}>
-                空置率 {selectedRow.vacancyDisplay}（环比 {selectedRow.vacancyQoqReported} / 同比 {selectedRow.vacancyYoyReported}）
+                空置率 {selectedRow.vacancyDisplay}（环比 {formatVacancyChange(selectedRow.vacancyQoqReported)} / 同比 {formatVacancyChange(selectedRow.vacancyYoyReported)}）
               </div>
               {compareQ2 && (selectedRow.priorRent !== null || selectedRow.priorVacancy !== null) && (
                 <div className={styles.kpiPrior}>
@@ -463,8 +445,8 @@ export function SpatialSubmarketWorkspace({
                         空置率{sortKey === 'vacancy' ? (sortDir === 'desc' ? ' ↓' : ' ↑') : ''}
                       </button>
                     </th>
-                    <th>空置环比</th>
-                    <th>空置同比</th>
+                    <th>空置率环比（百分点）</th>
+                    <th>空置率同比（百分点）</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -489,8 +471,8 @@ export function SpatialSubmarketWorkspace({
                       <td>{row.rentQoqReported}</td>
                       <td>{row.rentYoyReported}</td>
                       <td>{row.vacancyDisplay}</td>
-                      <td>{row.vacancyQoqReported}</td>
-                      <td>{row.vacancyYoyReported}</td>
+                      <td>{formatVacancyChange(row.vacancyQoqReported, 'number')}</td>
+                      <td>{formatVacancyChange(row.vacancyYoyReported, 'number')}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -503,8 +485,8 @@ export function SpatialSubmarketWorkspace({
               <table className={styles.dataTable}>
                 <thead>
                   <tr>
-                    {payload.gradeB.headers.map(h => (
-                      <th key={h}>{h}</th>
+                    {payload.gradeB.headers.map((h, i) => (
+                      <th key={i}>{i === 6 || i === 7 ? `空置率${h}（百分点）` : h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -512,7 +494,7 @@ export function SpatialSubmarketWorkspace({
                   {payload.gradeB.rows.map((cells, idx) => (
                     <tr key={`gb-${idx}`} className={cells[0] === '全市' ? styles.rowCitywide : undefined}>
                       {cells.map((cell, cIdx) => (
-                        <td key={cIdx}>{cell}</td>
+                        <td key={cIdx}>{cIdx === 6 || cIdx === 7 ? formatVacancyChange(cell, 'number') : cell}</td>
                       ))}
                     </tr>
                   ))}

@@ -455,7 +455,7 @@ export async function loadBuildingAssetDossier(
   const { data: building, error: buildingError } = await client
     .from('buildings')
     .select(
-      'id,name,former_names,submarket,district,grade,address,completion_year,total_area,leasable_area,leed_certification,property_management',
+      'id,name,former_names,submarket,district,grade,completion_year,leasable_area,leed_certification,property_management',
     )
     .eq('id', canonicalId)
     .eq('is_active', true)
@@ -486,6 +486,8 @@ export async function loadBuildingAssetDossier(
       .from('building_brochure_data')
       .select('*')
       .eq('building_id', canonicalId)
+      .order('created_at', { ascending: false })
+      .limit(1)
       .maybeSingle(),
     client
       .from(BUILDING_PHOTO_TABLE)
@@ -504,7 +506,7 @@ export async function loadBuildingAssetDossier(
     client
       .from('buildings')
       .select(
-        'id,name,submarket,grade,total_area,building_metrics(record_year,record_quarter,total_area,net_effective_rent,vacant_area,vacancy_rate,is_locked,is_draft)',
+        'id,name,submarket,grade,building_metrics(record_year,record_quarter,total_area,net_effective_rent,vacant_area,vacancy_rate,is_locked,is_draft)',
       )
       .eq('is_active', true)
       .eq('tracking_scope', 'tracked')
@@ -516,7 +518,7 @@ export async function loadBuildingAssetDossier(
   if (metricsRes.error) throw new Error('DOSSIER_METRICS_READ_FAILED');
 
   const history: BuildingMetricHistoryPoint[] = ((metricsRes.data ?? []) as RawMetricRow[]).map(row => {
-    const area = finiteNum(row.total_area) ?? finiteNum(b.total_area);
+    const area = finiteNum(row.total_area);
     const rent = finiteNum(row.net_effective_rent);
     const vacantAreaSqm = finiteNum(row.vacant_area);
     return {
@@ -541,7 +543,7 @@ export async function loadBuildingAssetDossier(
       const peerProduct = peerGrade === 'park' ? 'park' : peerGrade === 'a' || peerGrade === 'b' ? 'office' : 'other';
       if (productType !== 'other' && peerProduct !== productType) continue;
       const peerLatest = latestFormalMetric(peer.building_metrics ?? []);
-      const peerArea = finiteNum(peerLatest?.total_area) ?? finiteNum(peer.total_area);
+      const peerArea = finiteNum(peerLatest?.total_area);
       const peerRent = finiteNum(peerLatest?.net_effective_rent);
       const peerVac = normalizeVacancyPct(
         finiteNum(peerLatest?.vacancy_rate),
@@ -643,9 +645,9 @@ export async function loadBuildingAssetDossier(
       district: b.district ?? null,
       grade: b.grade ?? null,
       productType,
-      address: b.address ?? null,
+      address: null,
       completionYear: b.completion_year != null ? String(b.completion_year) : null,
-      totalAreaSqm: latest?.totalAreaSqm ?? finiteNum(b.total_area),
+      totalAreaSqm: latest?.totalAreaSqm ?? null,
       leasableAreaSqm: finiteNum(b.leasable_area),
       leed: b.leed_certification ?? null,
       formerNames: Array.isArray(b.former_names) ? b.former_names.filter(Boolean) : [],
@@ -655,7 +657,7 @@ export async function loadBuildingAssetDossier(
       rent: latest?.rent ?? null,
       vacancyRate: latest?.vacancyRate ?? null,
       vacantAreaSqm: latest?.vacantAreaSqm ?? null,
-      totalAreaSqm: latest?.totalAreaSqm ?? finiteNum(b.total_area),
+      totalAreaSqm: latest?.totalAreaSqm ?? null,
     },
     peerComparison: {
       submarket,
@@ -680,19 +682,19 @@ export async function loadBuildingAssetDossier(
       gfaTotalSqm: finiteNum(brochure?.gfa_total),
       gfaOfficeSqm: finiteNum(brochure?.gfa_office),
       standardFloorAreaSqm: finiteNum(brochure?.standard_floor_area),
-      heightMeters: finiteNum(brochure?.height),
+      heightMeters: finiteNum(brochure?.building_height),
       floorsAbove: finiteNum(brochure?.floors_above),
       floorsBelow: finiteNum(brochure?.floors_below),
-      parkingSpaces: finiteNum(brochure?.parking),
-      elevators: finiteNum(brochure?.elevators),
-      metro: strOrNull(brochure?.metro),
+      parkingSpaces: finiteNum(brochure?.parking_total),
+      elevators: finiteNum(brochure?.elevator_passenger),
+      metro: strOrNull(brochure?.metro_access),
       propertyManagement: strOrNull(brochure?.property_management) ?? strOrNull(b.property_management),
-      deliveryStandard: strOrNull(brochure?.delivery),
-      hvac: strOrNull(brochure?.hvac),
-      telecom: strOrNull(brochure?.telecom),
-      leed: strOrNull(brochure?.leed),
-      well: strOrNull(brochure?.well),
-      greenStandard: strOrNull(brochure?.green_standard),
+      deliveryStandard: strOrNull(brochure?.delivery_standard),
+      hvac: strOrNull(brochure?.hvac_system),
+      telecom: strOrNull(brochure?.telecom_provider),
+      leed: strOrNull(brochure?.leed_certification),
+      well: strOrNull(brochure?.well_certification),
+      greenStandard: strOrNull(brochure?.green_building_standard),
     },
     photos,
     materials,

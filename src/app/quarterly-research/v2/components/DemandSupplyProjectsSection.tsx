@@ -35,92 +35,85 @@ export function DemandSupplyProjectsSection({
   const isUnsoldPlot = (item: FocusProjectItem) => /未出售|待出让/.test(item.name);
   const activeNamedItems = activeZoneData.items.filter(item => !isUnsoldPlot(item));
   const unsoldPlots = activeZoneData.items.filter(isUnsoldPlot);
-  const matchedCount = activeNamedItems.filter(item => item.linkedBuilding !== null).length;
-  const orderedZoneItems = [
-    ...activeNamedItems.filter(item => item.linkedBuilding !== null),
-    ...activeNamedItems.filter(item => item.linkedBuilding === null),
-  ];
+  const linkedItems = activeNamedItems.filter(item => item.linkedBuilding !== null);
+  const unlinkedItems = activeNamedItems.filter(item => item.linkedBuilding === null);
 
-  const renderProjectCard = (item: FocusProjectItem) => {
+  const renderLinkedProject = (item: FocusProjectItem) => {
     const linked = item.linkedBuilding;
-    const isExpanded = expandedProjectId === item.id;
+    if (!linked) return null;
+    const isExpanded = linked.dossierAvailable === true && expandedProjectId === item.id;
+    const attributes = [
+      linked.buildingName !== item.name && linked.buildingName,
+      linked.grade,
+      item.deliveryYear,
+      linked.photos.length > 0 && `${linked.photos.length} 张照片`,
+      linked.materials.length > 0 && `${linked.materials.length} 份资料`,
+    ].filter(Boolean);
 
     return (
-      <div
-        key={item.id}
-        className={`${styles.projectCard} ${linked ? styles.projectCardLinked : ''}`}
-      >
+      <li key={item.id} className={styles.projectCard}>
         <div className={styles.projectTop}>
-          <span className={styles.projectName}>{item.name}</span>
-          <span className={styles.projectCode}>
-            {item.code ? item.code : item.deliveryYear ? `${item.deliveryYear}` : ''}
-          </span>
+          <div>
+            <strong>{item.name}</strong>
+            {!!attributes.length && <p className={styles.projectAttributes}>{attributes.join(' · ')}</p>}
+          </div>
+          {item.code && <span className={styles.projectCode}>{item.code}</span>}
+          {!linked.dossierAvailable && linked.mapHref && (
+            <Link href={linked.mapHref} className={styles.projectAction}>在地图查看</Link>
+          )}
+          {linked.dossierAvailable === true && (
+            <button
+              type="button"
+              className={styles.projectAction}
+              aria-expanded={isExpanded}
+              onClick={() => {
+                setExpandedProjectId(prev => (prev === item.id ? null : item.id));
+                onTrackControl(`project_dossier_${item.zone}`);
+              }}
+            >
+              {isExpanded ? '收起档案' : '查看楼宇档案'}
+            </button>
+          )}
         </div>
 
-        {linked ? (
-          <>
-            <div className={styles.projectTop}>
-              <span className={styles.projectLinkedBadge}>
-                已关联楼宇 · {linked.grade || '甲级'}
-                {linked.photos.length > 0 ? ` · ${linked.photos.length} 图` : ''}
-                {linked.materials.length > 0 ? ` · ${linked.materials.length} 资料` : ''}
-              </span>
-              <button
-                type="button"
-                className={styles.toggleButton}
-                style={{ minHeight: 30, padding: '0 10px' }}
-                aria-expanded={isExpanded}
-                onClick={() => {
-                  setExpandedProjectId(prev => (prev === item.id ? null : item.id));
-                  onTrackControl(`project_dossier_${item.zone}`);
-                }}
-              >
-                {isExpanded ? '收起档案' : '查看楼宇档案'}
-              </button>
+        {isExpanded && (
+          <div className={styles.assetDossier}>
+            <div>
+              {linked.submarket ? `${linked.submarket} · ` : ''}
+              {linked.district || ''}
+              {linked.totalAreaSqm ? ` · 建筑面积 ${Math.round(linked.totalAreaSqm).toLocaleString('zh-CN')} ㎡` : ''}
             </div>
-
-            {isExpanded && (
-              <div className={styles.assetDossier}>
-                <div>
-                  {linked.submarket ? `${linked.submarket} · ` : ''}
-                  {linked.district || ''}
-                  {linked.totalAreaSqm ? ` · 建筑面积 ${Math.round(linked.totalAreaSqm).toLocaleString('zh-CN')} ㎡` : ''}
-                </div>
-                {linked.address && <div>地址：{linked.address}</div>}
-                {linked.materials.length > 0 && (
-                  <div>
-                    资料目录：{linked.materials.map(m => `${m.title}（${m.kind}）`).join('、')}
-                  </div>
-                )}
-                <div className={styles.assetLinks}>
-                  <Link href={`/research/buildings/${linked.buildingId}`} className={styles.subtleLink} style={{ padding: 0, color: 'var(--rs-brand)', fontWeight: 600 }}>
-                    打开资产研究档案 →
-                  </Link>
-                  <Link href={linked.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
-                    地图定位
-                  </Link>
-                  {linked.photos.map(photo => (
-                    <a
-                      key={photo.id}
-                      href={photo.accessUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className={styles.subtleLink}
-                      style={{ padding: 0 }}
-                    >
-                      查看照片：{photo.caption}
-                    </a>
-                  ))}
-                </div>
+            {linked.address && <div>地址：{linked.address}</div>}
+            {linked.materials.length > 0 && (
+              <div>
+                资料目录：{linked.materials.map(m => `${m.title}（${m.kind}）`).join('、')}
               </div>
             )}
-          </>
-        ) : (
-          <span className={styles.sectionLead}>
-            {item.deliveryYear ? `预计/入市 ${item.deliveryYear}` : '待入库跟踪项目'}
-          </span>
+            <div className={styles.assetLinks}>
+              <Link href={`/research/buildings/${linked.buildingId}`} className={styles.subtleLink} style={{ padding: 0, color: 'var(--rs-brand)', fontWeight: 600 }}>
+                打开资产研究档案 →
+              </Link>
+              {linked.mapHref && (
+                <Link href={linked.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
+                  地图定位
+                </Link>
+              )}
+              {linked.photos.map(photo => (
+                <a
+                  key={photo.id}
+                  href={photo.accessUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={styles.subtleLink}
+                  style={{ padding: 0 }}
+                >
+                  查看照片：{photo.caption}
+                </a>
+              ))}
+            </div>
+          </div>
         )}
-      </div>
+      </li>
     );
   };
 
@@ -256,12 +249,13 @@ export function DemandSupplyProjectsSection({
       <div className={styles.panel}>
         <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
           <div className={styles.sectionHeadingGroup}>
-            <strong>
-              重点片区项目名录
-              {matchedCount > 0 ? ` · 已关联 ${matchedCount} 栋在管楼宇档案` : ` · 共 ${activeNamedItems.length} 个跟踪项目`}
-            </strong>
+            <strong>重点片区项目名录 · {activeNamedItems.length} 个项目</strong>
             <span className={styles.sectionLead}>
-              已关联系统楼宇的项目自动置顶，点击可直接展开实景照片、楼书目录与资产研究档案
+              {payload.assetLinkStatus === 'unavailable'
+                ? '楼宇档案暂未载入，以下为季报披露的项目。'
+                : linkedItems.length > 0
+                  ? `${linkedItems.length} 个项目已对应到楼宇目录。`
+                  : '本片区暂无可打开的楼宇档案。'}
             </span>
           </div>
 
@@ -299,9 +293,25 @@ export function DemandSupplyProjectsSection({
           </div>
         )}
 
-        <div className={styles.projectGrid}>
-          {orderedZoneItems.map(renderProjectCard)}
-        </div>
+        {linkedItems.length > 0 && (
+          <ul className={styles.projectList}>{linkedItems.map(renderLinkedProject)}</ul>
+        )}
+
+        {unlinkedItems.length > 0 && (
+          <details key={activeZone} className={styles.trackingList} open={linkedItems.length === 0}>
+            <summary>
+              {linkedItems.length > 0 ? '其他跟踪项目' : '季报项目名单'}（{unlinkedItems.length}）
+            </summary>
+            <ul>
+              {unlinkedItems.map(item => (
+                <li key={item.id}>
+                  <span>{item.name}</span>
+                  <span>{[item.code, item.deliveryYear].filter(Boolean).join(' · ')}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
 
         {unsoldPlots.length > 0 && (
           <div className={styles.unsoldNote}>
