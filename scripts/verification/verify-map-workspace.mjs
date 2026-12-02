@@ -861,6 +861,7 @@ try {
           dataGate = new Promise(resolve => { releaseData = resolve; });
           await page.evaluate(()=>sessionStorage.clear());
           await page.goto(new URL('/map',base).href);
+          await openMapDrawingTools(page);
           await liveStats.getByText('更新中',{exact:true}).waitFor();
           assert.equal(await liveStats.getAttribute('aria-busy'),'true');
           const updatingBox=await liveStats.getByText('更新中',{exact:true}).boundingBox();
