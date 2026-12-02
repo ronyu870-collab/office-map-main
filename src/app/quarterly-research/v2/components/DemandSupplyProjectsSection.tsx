@@ -1,5 +1,6 @@
 'use client';
 
+import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
 import { useState } from 'react';
 import Link from 'next/link';
 import type { FocusProjectItem, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
@@ -32,91 +33,88 @@ export function DemandSupplyProjectsSection({
   const maxShareVal = Math.max(...forecastShares.map(s => s.pct), 1);
 
   const activeZoneData = payload.projects[activeZone];
-  const matchedCount = activeZoneData.items.filter(item => item.linkedBuilding !== null).length;
-  const orderedZoneItems = [
-    ...activeZoneData.items.filter(item => item.linkedBuilding !== null),
-    ...activeZoneData.items.filter(item => item.linkedBuilding === null),
-  ];
+  const isUnsoldPlot = (item: FocusProjectItem) => /未出售|待出让/.test(item.name);
+  const activeNamedItems = activeZoneData.items.filter(item => !isUnsoldPlot(item));
+  const unsoldPlots = activeZoneData.items.filter(isUnsoldPlot);
+  const linkedItems = activeNamedItems.filter(item => item.linkedBuilding !== null);
+  const unlinkedItems = activeNamedItems.filter(item => item.linkedBuilding === null);
 
-  const renderProjectCard = (item: FocusProjectItem) => {
+  const renderLinkedProject = (item: FocusProjectItem) => {
     const linked = item.linkedBuilding;
-    const isExpanded = expandedProjectId === item.id;
+    if (!linked) return null;
+    const isExpanded = linked.dossierAvailable === true && expandedProjectId === item.id;
+    const attributes = [
+      linked.buildingName !== item.name && linked.buildingName,
+      formatResearchGrade(linked.grade),
+      item.deliveryYear,
+      linked.photos.length > 0 && `${linked.photos.length} 张照片`,
+      linked.materials.length > 0 && `${linked.materials.length} 份资料`,
+    ].filter(Boolean);
 
     return (
-      <div
-        key={item.id}
-        className={`${styles.projectCard} ${linked ? styles.projectCardLinked : ''}`}
-      >
+      <li key={item.id} className={styles.projectCard}>
         <div className={styles.projectTop}>
-          <span className={styles.projectName}>
-            {item.code ? `${item.code} · ` : ''}
-            {item.name}
-          </span>
-          <span className={styles.projectTag}>
-            {item.deliveryYear ? `预计/入市 ${item.deliveryYear}` : '原件项目'}
-          </span>
+          <div>
+            <strong>{item.name}</strong>
+            {!!attributes.length && <p className={styles.projectAttributes}>{attributes.join(' · ')}</p>}
+          </div>
+          {item.code && <span className={styles.projectCode}>{item.code}</span>}
+          {!linked.dossierAvailable && linked.mapHref && (
+            <Link href={linked.mapHref} className={styles.projectAction}>在地图查看</Link>
+          )}
+          {linked.dossierAvailable === true && (
+            <button
+              type="button"
+              className={styles.projectAction}
+              aria-expanded={isExpanded}
+              onClick={() => {
+                setExpandedProjectId(prev => (prev === item.id ? null : item.id));
+                onTrackControl(`project_dossier_${item.zone}`);
+              }}
+            >
+              {isExpanded ? '收起档案' : '查看楼宇档案'}
+            </button>
+          )}
         </div>
 
-        {linked ? (
-          <>
-            <div className={styles.projectTop}>
-              <span className={styles.projectLinkedBadge}>
-                已关联系统楼宇 · {linked.grade || '甲级'}
-                {linked.photos.length > 0 ? ` · ${linked.photos.length} 张授权图` : ''}
-                {linked.materials.length > 0 ? ` · ${linked.materials.length} 份资料` : ''}
-              </span>
-              <button
-                type="button"
-                className={styles.toggleButton}
-                style={{ minHeight: 32, padding: '0 8px' }}
-                aria-expanded={isExpanded}
-                onClick={() => {
-                  setExpandedProjectId(prev => (prev === item.id ? null : item.id));
-                  onTrackControl(`project_dossier_${item.zone}`);
-                }}
-              >
-                {isExpanded ? '收起档案' : '查看楼宇档案'}
-              </button>
+        {isExpanded && (
+          <div className={styles.assetDossier}>
+            <div>
+              {linked.submarket ? `${linked.submarket} · ` : ''}
+              {linked.district || ''}
+              {linked.totalAreaSqm ? ` · 建筑面积 ${Math.round(linked.totalAreaSqm).toLocaleString('zh-CN')} ㎡` : ''}
             </div>
-
-            {isExpanded && (
-              <div className={styles.assetDossier}>
-                <div>
-                  {linked.submarket ? `${linked.submarket} · ` : ''}
-                  {linked.district || ''}
-                  {linked.totalAreaSqm ? ` · 建筑面积 ${Math.round(linked.totalAreaSqm).toLocaleString('zh-CN')} ㎡` : ''}
-                </div>
-                {linked.address && <div>地址：{linked.address}</div>}
-                {linked.materials.length > 0 && (
-                  <div>
-                    资料目录：{linked.materials.map(m => `${m.title}（${m.kind}）`).join('、')}
-                  </div>
-                )}
-                <div className={styles.assetLinks}>
-                  <Link href={`/research/buildings/${linked.buildingId}`} className={styles.subtleLink} style={{ padding: 0 }}>
-                    打开资产研究档案 →
-                  </Link>
-                  <Link href={linked.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
-                    在地图中定位
-                  </Link>
-                  {linked.photos.map(photo => (
-                    <a
-                      key={photo.id}
-                      href={photo.accessUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className={styles.subtleLink}
-                      style={{ padding: 0 }}
-                    >
-                      查看授权照片：{photo.caption}
-                    </a>
-                  ))}
-                </div>
+            {linked.address && <div>地址：{linked.address}</div>}
+            {linked.materials.length > 0 && (
+              <div>
+                资料目录：{linked.materials.map(m => `${m.title}（${m.kind}）`).join('、')}
               </div>
             )}
-          </>
-        ) : null}
-      </div>
+            <div className={styles.assetLinks}>
+              <Link href={`/research/buildings/${linked.buildingId}`} className={styles.subtleLink} style={{ padding: 0, color: 'var(--rs-brand)', fontWeight: 600 }}>
+                打开资产研究档案 →
+              </Link>
+              {linked.mapHref && (
+                <Link href={linked.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
+                  地图定位
+                </Link>
+              )}
+              {linked.photos.map(photo => (
+                <a
+                  key={photo.id}
+                  href={photo.accessUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={styles.subtleLink}
+                  style={{ padding: 0 }}
+                >
+                  查看照片：{photo.caption}
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+      </li>
     );
   };
 
@@ -124,31 +122,28 @@ export function DemandSupplyProjectsSection({
     <section id="scene-outlook" className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <span className={styles.sectionKicker}>05 · 需求结构、未来供应与重点项目联动</span>
           <h2 className={styles.sectionTitle}>科技与金融领衔需求，未来三年新增供应集中于通州与丽泽。</h2>
+          <p className={styles.sectionLead}>拆解前三季度成交行业占比、2026–2028 年新增供应预测与三大重点片区项目进展</p>
         </div>
       </div>
 
       {/* Top Row: Industry Demand + Future Supply */}
       <div className={styles.twoColBalanced}>
-        {/* Demand Structure */}
         <div className={styles.panel}>
           <div className={styles.sectionHeadingGroup}>
-            <span className={styles.sectionKicker}>需求结构 · 前三行业合计占 {topThreeTotal}%</span>
-            <span style={{ fontSize: 13, color: '#5a636b' }}>
-              {payload.industry.period} · {payload.industry.basis}（{payload.industry.source}）
+            <strong>需求结构 · 前三行业合计占 {topThreeTotal}%</strong>
+            <span className={styles.sectionLead}>
+              {payload.industry.period} · {payload.industry.basis}
             </span>
           </div>
 
           <div className={styles.industryList}>
             {payload.industry.items.map((item, idx) => (
               <div key={item.name} className={styles.industryRow}>
-                <span style={{ fontWeight: idx < 3 ? 600 : 400, color: idx < 3 ? '#1e252b' : '#5a636b' }}>
-                  {item.name}
-                </span>
-                <div className={styles.industryBarTrack}>
+                <span style={{ fontWeight: idx < 3 ? 600 : 400 }}>{item.name}</span>
+                <div className={styles.industryTrack}>
                   <div
-                    className={idx < 3 ? styles.industryBarTop : styles.industryBarRest}
+                    className={`${styles.industryFill} ${idx < 3 ? styles.industryFillTop : ''}`}
                     style={{ width: `${(item.value / maxIndustryVal) * 100}%` }}
                   />
                 </div>
@@ -157,22 +152,19 @@ export function DemandSupplyProjectsSection({
             ))}
           </div>
 
-          <div className={styles.panelCaption}>
-            <span>{payload.industry.scopeNote}</span>
-          </div>
+          {payload.industry.scopeNote && <span className={styles.sectionLead}>{payload.industry.scopeNote}</span>}
         </div>
 
-        {/* Future Supply: Clean Total Bar Chart + Side-by-side Regional Share List */}
         <div className={styles.panel}>
-          <div className={styles.sectionHeader}>
+          <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
             <div className={styles.sectionHeadingGroup}>
-              <span className={styles.sectionKicker}>未来新增供应预测（{payload.forecast.unit}）</span>
-              <span style={{ fontSize: 13, color: '#5a636b' }}>来源：{payload.forecast.source}</span>
+              <strong>未来新增供应预测（万平方米）</strong>
+              <span className={styles.sectionLead}>2026F – 2028F 分年度体量与片区分布</span>
             </div>
-
-            <div className={styles.segmented} role="group" aria-label="未来供应口径">
+            <div className={styles.segmented} role="group" aria-label="未来供应口径切换">
               <button
                 type="button"
+                aria-pressed={forecastScope === 'a'}
                 className={`${styles.segmentBtn} ${forecastScope === 'a' ? styles.segmentBtnActive : ''}`}
                 onClick={() => {
                   setForecastScope('a');
@@ -183,6 +175,7 @@ export function DemandSupplyProjectsSection({
               </button>
               <button
                 type="button"
+                aria-pressed={forecastScope === 'ab'}
                 className={`${styles.segmentBtn} ${forecastScope === 'ab' ? styles.segmentBtnActive : ''}`}
                 onClick={() => {
                   setForecastScope('ab');
@@ -194,38 +187,31 @@ export function DemandSupplyProjectsSection({
             </div>
           </div>
 
-          <div className={styles.forecastSplit}>
-            {/* Left: Annual Totals Bar Chart */}
-            <svg
-              viewBox="0 0 240 190"
-              className={styles.chartSvg}
-              role="img"
-              aria-label="未来三年新增供应年度总量柱图"
-            >
-              {[0, Math.round(maxForecastVal / 2), maxForecastVal].map(t => {
-                const y = 152 - (t / maxForecastVal) * 116;
+          <div className={styles.forecastGrid}>
+            <svg viewBox="0 0 260 226" className={styles.chartSvg} role="img" aria-label="未来三年新增供应年度柱状图">
+              {[0, Math.round(maxForecastVal / 2), maxForecastVal].map(tick => {
+                const y = 186 - (tick / (maxForecastVal * 1.18)) * 150;
                 return (
-                  <g key={t}>
-                    <line x1="26" y1={y} x2="226" y2={y} stroke="#e7e4dc" strokeWidth="1" />
-                    <text x="22" y={y + 4} textAnchor="end" fontSize="11" fill="#5a636b">
-                      {t}
+                  <g key={tick}>
+                    <line x1="34" y1={y} x2="246" y2={y} stroke="#ece8df" />
+                    <text x="28" y={y + 4} textAnchor="end" fontSize="11" fill="#55616d">
+                      {tick}
                     </text>
                   </g>
                 );
               })}
-
               {payload.forecast.years.map((year, idx) => {
                 const val = forecastSeries[idx] ?? 0;
-                const barH = (val / maxForecastVal) * 116;
-                const x = 44 + idx * 62;
-                const y = 152 - barH;
+                const h = (val / (maxForecastVal * 1.18)) * 150;
+                const x = 52 + idx * 66;
+                const y = 186 - h;
                 return (
                   <g key={year}>
-                    <rect x={x} y={y} width="34" height={Math.max(2, barH)} fill="#0a4a84" />
-                    <text x={x + 17} y={y - 7} textAnchor="middle" fontSize="12.5" fontWeight="600" fill="#1e252b">
+                    <rect x={x} y={y} width="38" height={Math.max(4, h)} rx="6" fill="#0b4b85" />
+                    <text x={x + 19} y={y - 8} textAnchor="middle" fontSize="12.5" fontWeight="600" fill="#18222c">
                       {val}万
                     </text>
-                    <text x={x + 17} y="172" textAnchor="middle" fontSize="12" fill="#5a636b">
+                    <text x={x + 19} y="208" textAnchor="middle" fontSize="12" fill="#55616d">
                       {year}
                     </text>
                   </g>
@@ -233,182 +219,172 @@ export function DemandSupplyProjectsSection({
               })}
             </svg>
 
-            {/* Right: Regional Share Horizontal Bars (Mobile Tappable) */}
             <div className={styles.shareList}>
-              <div style={{ fontSize: 13, color: '#5a636b', marginBottom: 2 }}>
-                区域结构占比（示意，轻点可高亮查看）
-              </div>
-              {forecastShares.map((item, idx) => {
-                const isActive = selectedShareArea === item.area;
+              <span className={styles.sectionLead}>片区供应占比（轻点高亮）</span>
+              {forecastShares.map(share => {
+                const active = selectedShareArea === share.area;
                 return (
                   <button
-                    key={item.area}
+                    key={share.area}
                     type="button"
-                    className={`${styles.shareRow} ${isActive ? styles.shareRowActive : ''}`}
-                    onClick={() => setSelectedShareArea(prev => (prev === item.area ? null : item.area))}
+                    className={`${styles.shareRow} ${active ? styles.shareRowActive : ''}`}
+                    onClick={() => setSelectedShareArea(prev => (prev === share.area ? null : share.area))}
                   >
-                    <span>{item.area}</span>
-                    <div className={styles.industryBarTrack}>
+                    <span>{share.area}</span>
+                    <div className={styles.industryTrack}>
                       <div
-                        className={idx < 3 || isActive ? styles.industryBarTop : styles.industryBarRest}
-                        style={{ width: `${(item.pct / maxShareVal) * 100}%` }}
+                        className={`${styles.industryFill} ${active || share.pct >= 20 ? styles.industryFillTop : ''}`}
+                        style={{ width: `${(share.pct / maxShareVal) * 100}%` }}
                       />
                     </div>
-                    <span style={{ textAlign: 'right' }}>{item.pct}%</span>
+                    <span style={{ textAlign: 'right', fontWeight: active ? 600 : 400 }}>{share.pct}%</span>
                   </button>
                 );
               })}
             </div>
           </div>
-
-          <div className={styles.panelCaption}>
-            <span>{payload.forecast.note}</span>
-          </div>
         </div>
       </div>
 
-      {/* Focus Zone Projects with Real Building Asset Links */}
+      {/* Focus Zone Projects + Real Building Links */}
       <div className={styles.panel}>
-        <div className={styles.sectionHeader}>
+        <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
           <div className={styles.sectionHeadingGroup}>
-            <span className={styles.sectionKicker}>
-              重点片区项目清单 · 系统楼宇精确匹配 {matchedCount}/{activeZoneData.items.length}
-            </span>
-            <span style={{ fontSize: 13, color: '#5a636b' }}>
-              {activeZoneData.source}
-              {activeZoneData.note ? ` · ${activeZoneData.note}` : ''}
-              {' · 已精确匹配系统楼宇的项目置顶并可展开真实档案，其余项目按报告原件字段呈现'}
+            <strong>重点片区项目名录 · {activeNamedItems.length} 个项目</strong>
+            <span className={styles.sectionLead}>
+              {payload.assetLinkStatus === 'unavailable'
+                ? '楼宇档案暂未载入，以下为季报披露的项目。'
+                : linkedItems.length > 0
+                  ? `${linkedItems.length} 个项目已对应到楼宇目录。`
+                  : '本片区暂无可打开的楼宇档案。'}
             </span>
           </div>
 
           <div className={styles.segmented} role="tablist" aria-label="重点片区切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeZone === 'cbd'}
-              className={`${styles.segmentBtn} ${activeZone === 'cbd' ? styles.segmentBtnActive : ''}`}
-              onClick={() => {
-                setActiveZone('cbd');
-                onTrackControl('projects_zone_cbd');
-              }}
-            >
-              CBD 核心区（{payload.projects.cbd.items.length}）
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeZone === 'lize'}
-              className={`${styles.segmentBtn} ${activeZone === 'lize' ? styles.segmentBtnActive : ''}`}
-              onClick={() => {
-                setActiveZone('lize');
-                onTrackControl('projects_zone_lize');
-              }}
-            >
-              丽泽（{payload.projects.lize.items.length}）
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeZone === 'canal'}
-              className={`${styles.segmentBtn} ${activeZone === 'canal' ? styles.segmentBtnActive : ''}`}
-              onClick={() => {
-                setActiveZone('canal');
-                onTrackControl('projects_zone_canal');
-              }}
-            >
-              运河商务区（{payload.projects.canal.items.length}）
-            </button>
+            {([
+              ['cbd', `CBD 核心区 (${payload.projects.cbd.items.filter(i => !isUnsoldPlot(i)).length})`],
+              ['lize', `丽泽 (${payload.projects.lize.items.length})`],
+              ['canal', `运河商务区 (${payload.projects.canal.items.length})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={activeZone === key}
+                className={`${styles.segmentBtn} ${activeZone === key ? styles.segmentBtnActive : ''}`}
+                onClick={() => {
+                  setActiveZone(key);
+                  setExpandedProjectId(null);
+                  onTrackControl(`focus_zone_${key}`);
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {activeZone === 'canal' && (
-          <div className={styles.readoutStrip}>
-            <strong>运河商务区概览（{payload.projects.canal.observationPeriod || '原件口径'}）</strong>
-            <span>已交付可租存量：{payload.projects.canal.stock ?? '—'} 万㎡</span>
-            <span>平均成交日租：{payload.projects.canal.rentDaily ?? '—'} 元/㎡/天</span>
-            <span>空置率：{payload.projects.canal.vacancy != null ? `${payload.projects.canal.vacancy}%` : '—'}</span>
+        {activeZone === 'canal' && payload.projects.canal.stock !== null && (
+          <div className={styles.chartReadout}>
+            <span>
+              <strong>运河商务区（截至 {payload.projects.canal.observationPeriod || '2026Q2末'}）</strong>：在管体量{' '}
+              {payload.projects.canal.stock} 万㎡ · 平均租金 {payload.projects.canal.rentDaily} 元/㎡/天 · 空置率{' '}
+              {payload.projects.canal.vacancy}%
+            </span>
           </div>
         )}
 
-        <div className={styles.projectGrid}>
-          {orderedZoneItems.map(renderProjectCard)}
-        </div>
+        {linkedItems.length > 0 && (
+          <ul className={styles.projectList}>{linkedItems.map(renderLinkedProject)}</ul>
+        )}
+
+        {unlinkedItems.length > 0 && (
+          <details key={activeZone} className={styles.trackingList} open={linkedItems.length === 0}>
+            <summary>
+              {linkedItems.length > 0 ? '其他跟踪项目' : '季报项目名单'}（{unlinkedItems.length}）
+            </summary>
+            <ul>
+              {unlinkedItems.map(item => (
+                <li key={item.id}>
+                  <span>{item.name}</span>
+                  <span>{[item.code, item.deliveryYear].filter(Boolean).join(' · ')}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+
+        {unsoldPlots.length > 0 && (
+          <div className={styles.unsoldNote}>
+            另有 {unsoldPlots.length} 宗待出让地块未列入在建项目：{unsoldPlots.map(p => p.code || p.name).join('、')}
+          </div>
+        )}
       </div>
 
-      {/* Three-Point Research Conclusion */}
+      {/* Closing Takeaways */}
       <div className={styles.conclusionGrid}>
         {payload.conclusions.threePoints.map(point => (
-          <div key={point.label} className={styles.conclusionCell}>
-            <span className={styles.conclusionLabel}>{point.label}</span>
+          <div key={point.label} className={styles.conclusionCard}>
+            <strong>{point.label}</strong>
             <span>{point.text}</span>
           </div>
         ))}
       </div>
 
-      {/* Collapsible Footer Appendix: Macro + Definitions + Provenance */}
+      {/* Collapsible Macro & Provenance Appendix */}
       <div id="scene-appendix" className={styles.appendixBar}>
         <div>
           <strong>宏观背景与指标口径附录</strong>
-          <span className={styles.sectionKicker} style={{ marginLeft: 10 }}>
-            宏观经济 {payload.macro.items.length} 项 · 指标定义 · 数据边界与免责声明
+          <span className={styles.sectionLead} style={{ marginLeft: 12 }}>
+            宏观经济 {payload.macro.items.length} 项 · 统计范围与数据声明
           </span>
         </div>
         <button
           type="button"
-          className={`${styles.toggleButton} ${appendixOpen ? styles.toggleButtonActive : ''}`}
           aria-expanded={appendixOpen}
+          className={`${styles.toggleButton} ${appendixOpen ? styles.toggleButtonActive : ''}`}
           onClick={() => {
-            setAppendixOpen(open => !open);
-            onTrackControl('toggle_macro_appendix');
+            setAppendixOpen(v => !v);
+            onTrackControl(appendixOpen ? 'collapse_macro_appendix' : 'expand_macro_appendix');
           }}
         >
-          {appendixOpen ? '收起宏观与口径附录' : '展开宏观背景与口径附录'}
+          {appendixOpen ? '收起宏观背景与口径附录' : '展开宏观背景与口径附录'}
         </button>
       </div>
 
       {appendixOpen && (
         <div className={styles.panel}>
-          <div>
-            <div className={styles.panelCaption} style={{ marginBottom: 10 }}>
-              <strong>北京宏观经济背景（{payload.macro.period}）</strong>
-              <span>来源：{payload.macro.source}</span>
-            </div>
-            <div className={styles.macroGrid}>
-              {payload.macro.items.map(item => (
-                <div key={item.indicator} className={styles.macroItem}>
-                  <span style={{ fontSize: 13, color: '#5a636b' }}>{item.indicator}</span>
-                  <strong>{item.value}</strong>
-                  <span style={{ fontSize: 13, color: '#0a4a84' }}>
-                    {item.change} · {item.period}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ borderTop: '1px solid #dcd8ce', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#5a636b' }}>
-            <strong style={{ color: '#1e252b' }}>指标定义与口径边界</strong>
-            {Object.entries(payload.unitNotes).map(([key, note]) => (
-              <div key={key}>
-                <strong>{key === 'rent' ? '净有效租金' : key === 'vacancy' ? '空置率' : '空置率变化'}：</strong>
-                {note}
+          <strong>宏观经济背景（{payload.macro.period}）</strong>
+          <div className={styles.macroGrid}>
+            {payload.macro.items.map(item => (
+              <div key={item.indicator} className={styles.macroCard}>
+                <span className={styles.kpiLabel}>{item.indicator}</span>
+                <strong>{item.value}</strong>
+                <span className={styles.sectionLead}>
+                  {item.change} · {item.period}
+                </span>
               </div>
             ))}
-            {payload.limitations.map((item, idx) => (
-              <div key={idx}>• {item}</div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13.5, color: 'var(--rs-ink-muted)' }}>
+            <strong>指标口径与来源说明</strong>
+            {Object.entries(payload.unitNotes).map(([k, v]) => (
+              <div key={k}>• {v}</div>
             ))}
-            <div>• 本期 LEED 认证专题：{payload.availability.leed ? '已提供' : '本期原件未提供，如实留空'}。</div>
+            {payload.limitations.map((lim, i) => (
+              <div key={i}>• {lim}</div>
+            ))}
             <div>
-              • 证据包校验：V2 共享证据底座已签发（{payload.evidence.packageId.slice(0, 18)}… · 含正式披露 {payload.evidence.reportedCount} 组、预测总量 {payload.evidence.forecastTotalCount} 组、交互示意 {payload.evidence.illustrativeCount} 组）。
+              • 证据摘要：{payload.evidence.packageId.slice(0, 18)}…（正式披露 {payload.evidence.reportedCount} 项）
             </div>
           </div>
         </div>
       )}
 
-      {/* Calm left-aligned footer */}
       <footer className={styles.footer}>
         <div>
-          <strong>{payload.sourceLabel}</strong> · {payload.scope} · 仅限高力国际内部管理员审阅
+          <strong>{payload.shortTitle} 北京写字楼市场季度研究</strong> · 高力国际北京研究部
         </div>
         {payload.disclaimer && <div>{payload.disclaimer}</div>}
       </footer>

@@ -2,20 +2,20 @@
   position: sticky;
   top: 0;
   z-index: 30;
-  background: rgba(244, 243, 239, 0.94);
-  backdrop-filter: blur(8px);
+  background: rgba(245, 243, 238, 0.88);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--rs-border);
 }
 
 .topBarInner {
-  max-width: 1240px;
+  max-width: var(--rs-max-width);
   margin: 0 auto;
-  padding: 8px clamp(16px, 3vw, 32px);
+  padding: 10px clamp(16px, 3vw, 32px);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 54px;
+  min-height: 58px;
 }
 
 .brandGroup {
@@ -31,12 +31,16 @@
   font-size: var(--rs-fs-meta);
   white-space: nowrap;
   min-height: 36px;
+  padding: 0 8px;
+  border-radius: var(--rs-radius-sm);
   display: inline-flex;
   align-items: center;
+  transition: color 140ms ease, background 140ms ease;
 }
 
 .homeLink:hover {
   color: var(--rs-brand);
+  background: var(--rs-brand-soft);
 }
 
 .topDivider {
@@ -53,12 +57,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  letter-spacing: -0.01em;
 }
 
 .sceneNav {
   display: flex;
   align-items: center;
   gap: 4px;
+  padding: 3px;
+  background: var(--rs-surface-subtle);
+  border-radius: var(--rs-radius-pill);
 }
 
 .sceneAnchor {
@@ -66,11 +74,12 @@
   border: 0;
   color: var(--rs-ink-muted);
   font-size: var(--rs-fs-meta);
-  padding: 6px 10px;
-  min-height: 36px;
+  padding: 6px 13px;
+  min-height: 32px;
+  border-radius: var(--rs-radius-pill);
   cursor: pointer;
   white-space: nowrap;
-  border-bottom: 2px solid transparent;
+  transition: color 140ms ease, background 140ms ease;
 }
 
 .sceneAnchor:hover {
@@ -78,15 +87,16 @@
 }
 
 .sceneAnchorActive {
+  background: var(--rs-surface);
   color: var(--rs-brand);
   font-weight: 600;
-  border-bottom-color: var(--rs-brand);
+  box-shadow: 0 1px 3px rgba(24, 34, 44, 0.08);
 }
 
 .topActions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -95,34 +105,38 @@
   align-items: center;
   gap: 6px;
   min-height: 36px;
-  padding: 0 10px;
+  padding: 0 13px;
   border: 1px solid var(--rs-border-strong);
+  border-radius: var(--rs-radius-pill);
   background: var(--rs-surface);
   color: var(--rs-ink);
   font-size: var(--rs-fs-meta);
   cursor: pointer;
   white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 
 .drawerToggle:hover {
   background: var(--rs-surface-hover);
+  border-color: var(--rs-brand);
 }
 
 .drawerBackdrop {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(30, 37, 43, 0.28);
+  background: rgba(24, 34, 44, 0.28);
+  backdrop-filter: blur(2px);
   display: flex;
   justify-content: flex-end;
 }
 
 .drawerPanel {
-  width: min(340px, 88vw);
+  width: min(350px, 88vw);
   height: 100%;
   background: var(--rs-surface);
-  border-left: 1px solid var(--rs-border);
-  padding: 20px;
+  box-shadow: -12px 0 36px rgba(24, 34, 44, 0.12);
+  padding: 24px 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -133,7 +147,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 12px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--rs-border);
 }
 
@@ -145,9 +159,10 @@
 }
 
 .drawerClose {
-  min-width: 40px;
-  min-height: 40px;
-  border: 1px solid var(--rs-border);
+  min-width: 36px;
+  min-height: 36px;
+  border: 1px solid var(--rs-border-strong);
+  border-radius: var(--rs-radius-pill);
   background: transparent;
   color: var(--rs-ink);
   cursor: pointer;
@@ -165,29 +180,30 @@
 .drawerItem {
   text-align: left;
   border: 0;
+  border-radius: var(--rs-radius-sm);
   background: transparent;
   color: var(--rs-ink);
   font-size: var(--rs-fs-body);
-  padding: 10px 12px;
+  padding: 10px 14px;
   min-height: 44px;
   cursor: pointer;
-  border-left: 2px solid transparent;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .drawerItem:hover {
-  background: var(--rs-surface-muted);
-  border-left-color: var(--rs-brand);
+  background: var(--rs-brand-soft);
+  color: var(--rs-brand);
 }
 
 .drawerMeta {
   margin-top: auto;
-  padding-top: 14px;
+  padding-top: 16px;
   border-top: 1px solid var(--rs-border);
   font-size: var(--rs-fs-meta);
   color: var(--rs-ink-muted);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .appendixBar {
@@ -196,9 +212,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
+  padding: 18px 22px;
   background: var(--rs-surface);
-  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-md);
+  box-shadow: var(--rs-shadow-sm);
 }
 
 .appendixSubtitle {
@@ -211,17 +228,20 @@
   display: inline-flex;
   align-items: center;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 0 14px;
   border: 1px solid var(--rs-border-strong);
+  border-radius: var(--rs-radius-pill);
   background: var(--rs-surface);
   color: var(--rs-ink);
   font-size: var(--rs-fs-meta);
   cursor: pointer;
   white-space: nowrap;
+  transition: all 140ms ease;
 }
 
 .appendixToggle:hover {
-  background: var(--rs-surface-hover);
+  border-color: var(--rs-brand);
+  color: var(--rs-brand);
 }
 
 .appendixToggleActive {
@@ -232,16 +252,17 @@
 }
 
 .appendixBody {
+  margin-top: 8px;
   background: var(--rs-surface);
-  border: 1px solid var(--rs-border);
-  border-top: 0;
-  padding: clamp(16px, 2.2vw, 24px);
+  border-radius: var(--rs-radius-md);
+  box-shadow: var(--rs-shadow-sm);
+  padding: clamp(18px, 2.4vw, 28px);
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1080px) {
   .sceneNav {
     display: none;
   }
@@ -249,8 +270,8 @@
 
 @media (max-width: 640px) {
   .topBarInner {
-    padding: 6px 12px;
-    gap: 8px;
+    padding: 8px 14px;
+    min-height: 54px;
   }
 
   .homeLink,
@@ -258,13 +279,13 @@
     display: none;
   }
 
-  .topTitle {
-    font-size: 14px;
+  .drawerToggle {
+    min-height: 40px;
+    padding: 0 14px;
   }
 
-  .drawerToggle,
   .appendixToggle {
-    min-height: 44px;
+    min-height: 42px;
   }
 
   .appendixSubtitle {

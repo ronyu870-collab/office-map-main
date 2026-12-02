@@ -41,6 +41,15 @@ describe('OccupierInsightsEditorial v2 second flagship benchmark', () => {
     expect(readingAudit).not.toHaveBeenCalled();
   });
 
+  it('offers the selected checklist as text if the browser cannot copy it', () => {
+    render(<OccupierInsightsEditorial />);
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fireEvent.click(screen.getByRole('button', { name: '复制核验清单' }));
+    const text = screen.getByRole('textbox', { name: '可手动复制的核验清单' });
+    expect((text as HTMLTextAreaElement).value).toContain('- [x]');
+    expect(screen.queryByRole('button', { name: '已复制清单' })).not.toBeInTheDocument();
+  });
+
   it('supports all 5 occupier acceptance tasks, interactive checklist, full 62-datum appendix, and authenticated map link', () => {
     render(<OccupierInsightsEditorial />);
 

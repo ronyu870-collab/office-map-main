@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import type { AiWebReportPayload, ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
@@ -139,12 +139,15 @@ const aiReportFixture: AiWebReportPayload = {
 
 const fetcher = vi.fn();
 let activeHubFixture: ResearchHubPayload = hubAdminFixture;
+let activeReport: AiWebReportPayload = aiReportFixture;
 
 beforeEach(() => {
   ctx.status = 'authenticated';
   activeHubFixture = hubAdminFixture;
+  activeReport = aiReportFixture;
+  ctx.session.user.id = 'admin-1';
   fetcher.mockReset().mockImplementation(async (input: string) => {
-    const payload = input.includes('/api/research/ai/') ? aiReportFixture : activeHubFixture;
+    const payload = input.includes('/api/research/ai/') ? activeReport : activeHubFixture;
     return new Response(JSON.stringify({ payload }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -162,10 +165,10 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
   it('renders ResearchHubPage with all 3 flagship cards, filters AI reports, and exposes quick submarket links', async () => {
     render(<ResearchHubPage />);
 
-    expect(await screen.findByRole('heading', { name: '北京商业地产研究出版与智能研报' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /进入 V2 旗舰研报/ })).toHaveAttribute('href', '/quarterly-research/v2');
-    expect(screen.getByRole('link', { name: /阅读新版数字杂志/ })).toHaveAttribute('href', '/occupier-insights/v2');
-    expect(screen.getByRole('link', { name: /进入 16 区市场图鉴/ })).toHaveAttribute('href', '/research/submarkets');
+    expect(await screen.findByRole('heading', { name: '北京写字楼市场季度研究', level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /阅读本期季报/ })).toHaveAttribute('href', '/quarterly-research/v2');
+    expect(screen.getByRole('link', { name: /阅读企业洞察/ })).toHaveAttribute('href', '/occupier-insights/v2');
+    expect(screen.getByRole('link', { name: /查看子市场图鉴/ })).toHaveAttribute('href', '/research/submarkets');
 
     // All 3 AI items visible initially
     expect(screen.getByText('CBD 与望京-酒仙桥核心指标对标')).toBeInTheDocument();
@@ -198,8 +201,8 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     render(<ResearchHubPage />);
 
     expect(await screen.findByText('仅限管理员访问')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /进入 V2 旗舰研报/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /进入 16 区市场图鉴/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /阅读本期季报/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /查看子市场图鉴/ })).toBeInTheDocument();
   });
 
   it('renders AiWebReportPage with adaptive chart, view toggle, building dossier links, V2 evidence drawer, and Pitch handoff', async () => {
@@ -216,32 +219,94 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'CBD 与望京-酒仙桥：租金与空置率结构对标' })).toBeInTheDocument();
-    expect(screen.getByText('动态构图：区域对比图鉴')).toBeInTheDocument();
-    expect(screen.getByText('V2 证据包已核验')).toBeInTheDocument();
+    expect(screen.getByRole('figure', { name: aiReportFixture.chart.title })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '图表' })).toHaveAttribute('aria-pressed', 'true');
 
     // Building dossier deep links from both table and entity card
-    const dossierLink = screen.getByRole('link', { name: /打开资产研究档案/ });
+    const dossierLink = within(screen.getByRole('complementary', { name: '相关楼宇' })).getByRole('link', { name: '国贸大厦A座' });
     expect(dossierLink).toHaveAttribute('href', `/research/buildings/${BUILDING_ID}`);
 
     // Pitch handoff preserves exact building UUIDs
-    const pitchLink = screen.getByRole('link', { name: '移交至 Pitch Studio' });
+    const pitchLink = screen.getByRole('link', { name: '加入 Pitch 提案' });
     const handoff = readPitchHandoff(new URL(pitchLink.getAttribute('href')!, window.location.origin).hash);
     expect(handoff).toEqual({ source: { kind: 'buildings', buildingIds: [BUILDING_ID] } });
 
     // Toggle to table-only mode
-    fireEvent.click(screen.getByRole('button', { name: '仅看全量表' }));
-    expect(screen.queryByText('核心商务区')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '明细表' }));
+    expect(screen.queryByRole('figure', { name: aiReportFixture.chart.title })).not.toBeInTheDocument();
     expect(screen.getByRole('table')).toBeInTheDocument();
 
     // Expand V2 evidence provenance appendix
-    fireEvent.click(screen.getByRole('button', { name: /展开证据来源与摘要校验/ }));
-    expect(screen.getByText(/SHA-256 验真通过/)).toBeInTheDocument();
-    expect(screen.getByText(/CBD 最新季度楼宇指标汇总/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /查看来源 1：CBD/ }));
+    expect(screen.getByRole('button', { name: '收起来源' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/完整性校验通过/)).toBeVisible();
+    expect(screen.getByText('CBD 最新季度楼宇指标汇总')).toBeVisible();
 
     // Copy Markdown brief
-    fireEvent.click(screen.getByRole('button', { name: '复制 Markdown 简报' }));
-    expect(await screen.findByRole('button', { name: '已复制证据简报 ✓' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '复制研究简报' }));
+    expect(await screen.findByRole('button', { name: '已复制简报' })).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText.mock.calls[0][0]).toContain('ep1-aistage41234567890');
+  });
+
+  it('keeps saved questions and Markdown answers, and reports a clipboard failure', async () => {
+    activeReport = {
+      ...aiReportFixture, sourceKind: 'v2_conversation',
+      question: '这两个候选项目各有哪些约束？',
+      executiveSummary: '最近一次答复。', sections: [
+        { id: 'turn-1', title: '第一轮', question: '第一轮原始提问？', body: '**原始答复**含两点。', evidenceRefs: [] },
+        { id: 'turn-2', title: '第二轮', question: '这两个候选项目各有哪些约束？', body: '最近一次答复。', evidenceRefs: ['ev-cbd-avg'] },
+      ],
+    };
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    render(<AiWebReportPage reportId="saved" />);
+    expect(await screen.findByRole('heading', { level: 1, name: activeReport.question })).toBeVisible();
+    expect(screen.getByText('原始答复').tagName).toBe('STRONG');
+    expect(screen.getByText('第一轮原始提问？')).toBeVisible();
+    expect(screen.getAllByText('最近一次答复。')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '复制研究简报' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('无法访问剪贴板');
+    expect(screen.queryByRole('button', { name: '已复制简报' })).not.toBeInTheDocument();
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: '打印 / 导出 PDF' }));
+    expect(print).toHaveBeenCalledTimes(1);
+    print.mockRestore();
+  });
+
+  it('does not chart zero citations for a saved conversation without sources', async () => {
+    activeReport = { ...aiReportFixture, sourceKind: 'v2_conversation', evidence: { ...aiReportFixture.evidence, sources: [] } };
+    render(<AiWebReportPage reportId="no-sources" />);
+    expect(await screen.findByRole('heading', { name: '最新答复' })).toBeVisible();
+    expect(screen.queryByRole('group', { name: '数据视图' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
+  });
+
+  it('keeps zero distinct from missing values in a supply chart', async () => {
+    activeReport = { ...aiReportFixture, composition: 'supply_outlook', chart: {
+      kind: 'supply_bars', title: '未来供应面积', primaryLabel: '供应面积', primaryUnit: '万㎡', items: [
+        { label: 'CBD', primaryValue: null }, { label: '丽泽', primaryValue: 0 }, { label: '通州', primaryValue: 5.3 },
+      ],
+    } };
+    render(<AiWebReportPage reportId="supply" />);
+    const figure = await screen.findByRole('figure', { name: '未来供应面积' });
+    const values = within(figure);
+    expect(values.getByText('未披露').parentElement!.querySelector('i')).toBeNull();
+    expect(values.getByText('0').parentElement!.querySelector('i')).toBeNull();
+    expect(values.getByText('5.3').parentElement!.querySelector('i')).toBeTruthy();
+  });
+
+  it('shows available rows when the chart has no disclosed measurements, and clears a private report on identity change', async () => {
+    activeReport = { ...aiReportFixture, chart: { ...aiReportFixture.chart, items: [
+      { label: 'CBD', primaryValue: null, secondaryValue: null },
+    ] } };
+    const { rerender } = render(<AiWebReportPage reportId="sample" />);
+    expect(await screen.findByText('当前样本未披露可绘图的数值，已列出可查明细。')).toBeVisible();
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: '国贸大厦A座' })).toBeVisible();
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    ctx.session.user.id = 'other-user';
+    rerender(<AiWebReportPage reportId="sample" />);
+    expect(screen.queryByText(aiReportFixture.headline)).not.toBeInTheDocument();
+    expect(await screen.findByText('报告不存在，或当前账号没有查看权限。')).toBeVisible();
   });
 });

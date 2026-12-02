@@ -1,10 +1,15 @@
 import 'server-only';
+import { readPagedRows } from '@/src/utils/readPagedRows';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ResearchEdition } from '@/src/config/quarterlyResearch';
-import { resolveBuildingEntity, type BuildingIdentity } from '@/src/lib/business-core/entities';
+import {
+  normalizeSubmarket,
+  resolveBuildingEntity,
+  type BuildingIdentity,
+} from '@/src/lib/business-core/entities';
 import {
   createEvidence,
   createEvidencePackage,
@@ -15,6 +20,7 @@ import {
   type EvidenceValue,
 } from '@/src/lib/business-core/evidence';
 import { BUILDING_PHOTO_TABLE, photoSummaries } from '@/src/lib/building-photos/model';
+import { formatVacancyChange } from './formatVacancyChange';
 import type {
   FocusProjectItem,
   HistoryPoint,
@@ -484,24 +490,14 @@ export async function matchFocusProjectsToBuildings(
   if (!client || projects.length === 0) return { matched, status: 'unavailable' };
 
   try {
-    const [{ data: buildings, error: buildingError }, { data: nameAliases, error: aliasError }] = await Promise.all([
-      client
-        .from('buildings')
-        .select('id,name,submarket,district,grade,address,total_area,former_names')
-        .eq('is_active', true)
-        .eq('tracking_scope', 'tracked')
-        .limit(1000),
-      client
-        .from('lease_building_name_map')
-        .select('building_id,alias_name')
-        .eq('market_code', 'BJ')
-        .in('verification_status', ['AUTO_VERIFIED', 'MANUAL_VERIFIED'])
-        .limit(1000),
+    const [buildings, nameAliases] = await Promise.all([
+      readPagedRows((from, to) => client.from('buildings')
+        .select('id,name,submarket,district,grade,former_names,project_type')
+        .eq('is_active', true).eq('tracking_scope', 'tracked').order('id').range(from, to)),
+      readPagedRows((from, to) => client.from('lease_building_name_map')
+        .select('building_id,alias_name').eq('market_code', 'BJ')
+        .in('verification_status', ['AUTO_VERIFIED', 'MANUAL_VERIFIED']).order('alias_name').range(from, to)),
     ]);
-
-    if (buildingError || !Array.isArray(buildings)) {
-      return { matched, status: 'unavailable' };
-    }
 
     type BuildingRow = {
       id: string;
@@ -509,14 +505,13 @@ export async function matchFocusProjectsToBuildings(
       submarket: string | null;
       district: string | null;
       grade: string | null;
-      address: string | null;
-      total_area: number | null;
+      project_type: string | null;
       former_names?: string[] | null;
     };
 
     const rows = buildings as BuildingRow[];
     const aliasesByBuilding = new Map<string, string[]>();
-    if (!aliasError && Array.isArray(nameAliases)) {
+    if (nameAliases.length) {
       for (const row of nameAliases as Array<{ building_id: string; alias_name: string }>) {
         if (!row.building_id || !row.alias_name) continue;
         const list = aliasesByBuilding.get(row.building_id) ?? [];
@@ -533,37 +528,62 @@ export async function matchFocusProjectsToBuildings(
     }));
     const rowById = new Map(rows.map(row => [row.id, row]));
 
-    const zoneSubmarket = (zone: FocusProjectItem['zone']): string | undefined => {
-      if (zone === 'cbd') return 'CBD';
-      if (zone === 'lize') return '丽泽';
-      return undefined;
-    };
+    const zoneSubmarket = { cbd: 'CBD', lize: '丽泽', canal: '通州' } as const;
+    // CBD plot codes belong to the edition. The other sections use row numbers.
+    function cbdPlotCodes(name: string): string[] {
+      const normalized = name.normalize('NFKC').toUpperCase().replace(/[–—]/g, '-');
+      return Array.from(normalized.matchAll(/(?<![A-Z0-9])Z-?(\d+[A-Z]?(?:-\d+[A-Z]?)?)(?![A-Z0-9-])/g), match => match[1]);
+    }
 
-    const resolvedPairs: Array<{ projectId: string; building: BuildingRow; reason: 'exact' | 'id' }> = [];
+    const resolvedPairs: Array<{ projectId: string; building: BuildingRow }> = [];
     for (const project of projects) {
-      // Strictly governed exact entity resolution; never accept fuzzy or ambiguous matches.
-      const scopedResult = resolveBuildingEntity(
-        { name: project.name, submarket: zoneSubmarket(project.zone) },
-        catalog,
-      );
-      const fallbackResult = scopedResult.unique
-        ? scopedResult
-        : resolveBuildingEntity({ name: project.name }, catalog);
+      if (!project.name.trim() || /未出售|待出让/.test(project.name)) continue;
+      const scoped = catalog.filter(row => normalizeSubmarket(row.submarket) === zoneSubmarket[project.zone]);
+      const nameHit = resolveBuildingEntity({ name: project.name }, scoped);
+      let hit = nameHit.unique;
 
-      if (fallbackResult.unique && (fallbackResult.reason === 'exact' || fallbackResult.reason === 'id')) {
-        const record = rowById.get(fallbackResult.unique.id);
-        if (record) {
-          resolvedPairs.push({ projectId: project.id, building: record, reason: fallbackResult.reason });
+      if (project.zone === 'cbd' && project.code) {
+        const [code] = cbdPlotCodes(project.code);
+        if (code) {
+          const plotRows = scoped.filter(row => cbdPlotCodes(row.name).includes(code));
+          const namedPlots = hit ? cbdPlotCodes(hit.name) : [];
+          if (namedPlots.length && !namedPlots.includes(code)) continue;
+          if (plotRows.length) {
+            const namedId = hit?.id;
+            if (namedId && !plotRows.some(row => row.id === namedId)) continue;
+            // A split tower/ownership or several buildings on one plot need their own identity.
+            if (!hit && plotRows.length === 1 && nameHit.reason !== 'ambiguous') {
+              const row = plotRows[0];
+              const unitScoped = /[A-Z0-9一二三四五六七八九十东南西北]+(?:座|栋|号楼|塔楼)|[高中低]区|产权|[东西南北]塔/i.test(row.name);
+              if (!unitScoped && cbdPlotCodes(row.name).length === 1) hit = row;
+            }
+          }
         }
       }
+
+      const building = hit && rowById.get(hit.id);
+      if (building) resolvedPairs.push({ projectId: project.id, building });
     }
 
     const matchedIds = [...new Set(resolvedPairs.map(item => item.building.id))];
+    const futureIds = resolvedPairs.filter(({ building }) => building.project_type === 'future').map(({ building }) => building.id);
+    const futureSupplyByBuilding = new Map<string, string>();
+    const brochureByBuilding = new Map<string, { address: string | null; gfa_total: number | null }>();
     const photosByBuilding = new Map<string, Array<{ id: string; caption: string; accessUrl: string }>>();
     const materialsByBuilding = new Map<string, Array<{ id: string; title: string; kind: string; updatedAt: string | null }>>();
 
     if (matchedIds.length > 0) {
-      const [photosResult, materialsResult] = await Promise.all([
+      const [suppliesResult, brochureResult, photosResult, materialsResult] = await Promise.all([
+        futureIds.length
+          ? client.from('future_supplies').select('building_id,id').in('building_id', futureIds)
+              .or('is_entered_market.is.null,is_entered_market.eq.false')
+          : Promise.resolve({ data: [] }),
+        client
+          .from('building_brochure_data')
+          .select('building_id,address,gfa_total')
+          .in('building_id', matchedIds)
+          .order('created_at', { ascending: false })
+          .limit(1000),
         client
           .from(BUILDING_PHOTO_TABLE)
           .select('id,building_id,caption')
@@ -579,6 +599,11 @@ export async function matchFocusProjectsToBuildings(
           .order('created_at', { ascending: false })
           .limit(200),
       ]);
+
+      for (const row of suppliesResult.data ?? []) futureSupplyByBuilding.set(row.building_id, row.id);
+      for (const row of brochureResult.data ?? []) {
+        if (!brochureByBuilding.has(row.building_id)) brochureByBuilding.set(row.building_id, row);
+      }
 
       if (!photosResult.error && Array.isArray(photosResult.data)) {
         const grouped = new Map<string, unknown[]>();
@@ -623,18 +648,22 @@ export async function matchFocusProjectsToBuildings(
 
     for (const pair of resolvedPairs) {
       const b = pair.building;
+      const brochure = brochureByBuilding.get(b.id);
+      const dossierAvailable = b.project_type === null || (typeof b.project_type === 'string' && b.project_type !== 'future');
+      const futureId = futureSupplyByBuilding.get(b.id);
       matched.set(pair.projectId, {
         buildingId: b.id,
         buildingName: b.name,
         submarket: b.submarket,
         district: b.district,
         grade: b.grade,
-        address: b.address,
-        totalAreaSqm: typeof b.total_area === 'number' && Number.isFinite(b.total_area) ? b.total_area : null,
-        matchReason: pair.reason,
+        address: brochure?.address ?? null,
+        totalAreaSqm: parseNumber(brochure?.gfa_total),
+        matchReason: 'exact',
+        dossierAvailable,
         photos: photosByBuilding.get(b.id) ?? [],
         materials: materialsByBuilding.get(b.id) ?? [],
-        mapHref: `/map?building=${encodeURIComponent(b.id)}`,
+        mapHref: dossierAvailable ? `/map?building=${encodeURIComponent(b.id)}` : futureId ? `/map?future=${encodeURIComponent(futureId)}` : null,
       });
     }
 
@@ -661,13 +690,14 @@ export async function loadQuarterlyFlagshipPayload(
     : ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽'];
   const coreSet = new Set(coreAreas);
 
+  const previousId = report.previous_id || (edition === '2026Q3' ? '2026Q2' : '2026Q1');
   const priorRaw = pack.prior_disclosed ?? [];
-  const priorByArea = new Map<string, RawMetric>(priorRaw.map(row => [row.area, row]));
+  const priorByArea = new Map(priorRaw.filter(row => row.period === previousId).map(row => [row.area, row]));
 
   const metrics = (pack.metrics ?? []).map(row => normalizeMetricRow(row, coreSet, priorByArea));
   const priorDisclosed = priorRaw.map(row => normalizeMetricRow(row, coreSet, new Map()));
   const cityRow = metrics.find(row => row.isCitywide) ?? metrics[0];
-  const priorCityRow = priorDisclosed.find(row => row.isCitywide) ?? null;
+  const priorCityRow = priorDisclosed.find(row => row.isCitywide && row.period === previousId) ?? null;
 
   const editionPeriodIndex = demo.periods.indexOf(edition);
   const effectivePeriods = editionPeriodIndex >= 0
@@ -689,6 +719,8 @@ export async function loadQuarterlyFlagshipPayload(
     }));
 
   const citySeries = filteredDemoRows.filter(row => row.area === '全市');
+  const currentReportedPoint = citySeries.find(row => row.period === edition && row.status === 'reported');
+  const currentSupply = report.city?.supply ?? currentReportedPoint?.supply ?? null;
   const firstReported = citySeries.find(row => row.status === 'reported')?.period || '2026Q2';
   const submarketSeries: Record<string, HistoryPoint[]> = {};
   for (const area of coreAreas) {
@@ -728,11 +760,11 @@ export async function loadQuarterlyFlagshipPayload(
   const threePoints = [
     {
       label: '本期已发生',
-      text: `本季净吸纳 ${report.city?.absorption ?? '—'} 万㎡（前三季度累计 ${report.city?.absorption_ytd ?? '—'} 万㎡），新增供应 ${report.city?.supply ?? '—'} 万㎡。`,
+      text: `本季净吸纳 ${report.city?.absorption ?? '—'} 万㎡${report.city?.absorption_ytd != null ? `（年内累计 ${report.city.absorption_ytd} 万㎡）` : ''}，新增供应 ${currentSupply ?? '—'} 万㎡。`,
     },
     {
       label: '当前压力',
-      text: `全市甲级净有效租金 ${cityRow?.rentDisplay ?? '—'} 元/㎡/月（环比 ${cityRow?.rentQoqReported ?? '—'}），空置率 ${cityRow?.vacancyDisplay ?? '—'}（环比 ${cityRow?.vacancyQoqReported ?? '—'}）。`,
+      text: `全市甲级净有效租金 ${cityRow?.rentDisplay ?? '—'} 元/㎡/月（环比 ${cityRow?.rentQoqReported ?? '—'}），空置率 ${cityRow?.vacancyDisplay ?? '—'}（环比 ${formatVacancyChange(cityRow?.vacancyQoqReported ?? '—')}）。`,
     },
     {
       label: '未来供应',
@@ -744,7 +776,7 @@ export async function loadQuarterlyFlagshipPayload(
     edition,
     title: pack.title || report.title || edition,
     shortTitle: report.short_title || edition.replace('Q', ' Q'),
-    previousId: report.previous_id || (edition === '2026Q3' ? '2026Q2' : '2026Q1'),
+    previousId,
     previousShortTitle: report.previous_short_title || (edition === '2026Q3' ? '2026 Q2' : '2026 Q1'),
     scope: pack.scope || '北京甲级写字楼市场',
     sourceVersion: pack.source_version || edition,
@@ -760,7 +792,7 @@ export async function loadQuarterlyFlagshipPayload(
       absorption: report.city?.absorption ?? null,
       absorptionPrevious: report.city?.absorption_previous ?? null,
       absorptionYtd: report.city?.absorption_ytd ?? null,
-      supply: report.city?.supply ?? null,
+      supply: currentSupply,
       source: report.city?.source || '',
       rent: cityRow?.rent ?? null,
       rentDisplay: cityRow?.rentDisplay ?? '—',
