@@ -1,7 +1,6 @@
 import 'server-only';
-import { deepSeekModelForMode } from '../../intelligence/agent/modelProvider';
+import { deepSeekModelForMode, environmentModels } from './environment';
 import { modelSchema, type LiveControl, type RegisteredModel } from '../../intelligence/control/config';
-import { environmentControl } from '../../intelligence/control/environment';
 import type { ModelProvider } from './policy';
 import { modelRoles, type ModelRole } from './roles';
 
@@ -58,8 +57,8 @@ export function configuredModel(provider: ModelProvider, modelId: string, config
   const parsed = registration && modelSchema.safeParse(Object.fromEntries(Object.entries(registration).filter(([key]) => key !== 'vision')));
   const model = registration
     ? parsed?.success && parsed.data.enabled && parsed.data.verification === 'verified' && parsed.data.verifiedAt ? parsed.data : null
-    : environmentControl(env).models.find(entry => entry.provider === provider && entry.model === modelId);
-  if (!model) return null;
+    : environmentModels(env).find(entry => entry.provider === provider && entry.model === modelId);
+  if (!model?.streaming) return null;
   return {
     provider, modelId, registrationId: model.id, baseUrl, apiKeyEnv, contextLimit: model.contextLimit, outputLimit: model.outputLimit,
     capabilities: { supportsTools: model.tools, supportsStructuredOutput: model.structured, supportsVision: registration?.vision === true },

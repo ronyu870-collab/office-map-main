@@ -1,0 +1,162 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { authorizeScopedPlan, loadDataAuthority, readQuerySnapshots } from '../authority';
+import { normalizeSubmarket, resolveBuildingEntity } from '../entities';
+import { officeGrade } from '../semantics';
+import { profileFieldNames } from '../../intelligence/business/protocol';
+
+import { knowledgeAccess } from '../../intelligence/knowledge/research';
+import { documentSchema } from '../../intelligence/knowledge/protocol';
+import { BUILDING_PHOTO_TABLE, photoSummaries } from '../../building-photos/model';
+import { accessPolicy, businessIdentity, delivery, queryProject, type BusinessQueryContext, type QueryPlan, type QueryResult } from './index';
+
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const profileFieldSchema = z.enum(profileFieldNames);
+
+const text = (value: string) => ({ kind: 'text' as const, value, sourceIds: [] });
+
+async function loadCatalog(context: BusinessQueryContext, scope: QueryPlan['scope']) {
+  const { client, request: { signal } } = context;
+  const actor = await businessIdentity(context);
+  const authority = await loadDataAuthority(client, actor, signal);
+  const plan = { operation: 'list', fields: [], period: null, scope } as const satisfies QueryPlan;
+  authorizeScopedPlan(plan, authority);
+  const [snapshot] = await readQuerySnapshots(client, actor, authority, plan, signal);
+  return { actor, authority, rows: snapshot.rows, version: snapshot.dataVersion };
+}
+
+const submarketAliases: Readonly<Record<string, string>> = {
+  'financial street': '金融街', 'beijing financial street': '金融街', 'central business district': 'CBD',
+  'zhongguancun': '中关村', 'wangjing-jiuxianqiao': '望京-酒仙桥', 'wangjing jiuxianqiao': '望京-酒仙桥',
+  'lufthansa': '燕莎', 'dongzhimen': '东直门', 'east second ring': '东二环', 'yizhuang': '亦庄',
+  'olympic area': '亚奥', 'lishuiqiao': '立水桥', 'lize': '丽泽', 'tongzhou': '通州',
+};
+export function canonicalBusinessSubmarket(name: string) {
+  return normalizeSubmarket(submarketAliases[name.trim().toLowerCase()] ?? name);
+}
+
+export async function queryEntityResolution(context: BusinessQueryContext, input: {
+  name: string; kind: 'building' | 'submarket'; submarket?: string;
+}) {
+  const { client, request: { signal } } = context;
+  const queryScope = { inventory: 'tracked', ...(input.submarket && { submarkets: [canonicalBusinessSubmarket(input.submarket)] }) } as const;
+  const { actor, authority, rows, version } = await loadCatalog(context, { ...queryScope });
+  const name = input.name.normalize('NFKC').trim();
+  const buildings = rows.map(row => ({ id: row.id, name: row.name, submarket: row.dimensions?.submarket?.value ?? null }));
+  let candidates: { id: string; name: string; submarket: string | null }[] = [];
+  let reason: string;
+  if (input.kind === 'submarket') {
+    const market = canonicalBusinessSubmarket(name);
+    const found = buildings.some(row => row.submarket && canonicalBusinessSubmarket(row.submarket) === market);
+    if (found) candidates = [{ id: market, name: market, submarket: market }];
+    reason = found ? 'exact' : 'missing';
+  } else {
+    const aliasPairs = await Promise.all([
+      client.from('lease_building_name_map').select('building_id').eq('market_code', 'BJ').eq('alias_name', name)
+        .in('verification_status', ['AUTO_VERIFIED', 'MANUAL_VERIFIED']).limit(100).abortSignal(signal),
+      client.from('lease_building_project_map').select('building_id').eq('market_code', 'BJ').eq('alias_name', name)
+        .in('verification_status', ['AUTO_VERIFIED_PROJECT', 'MANUAL_VERIFIED_PROJECT']).limit(100).abortSignal(signal),
+    ]);
+    if (aliasPairs.some(pair => pair.error || (pair.data?.length ?? 0) >= 100)) throw new Error('QUERY_READ_UNAVAILABLE');
+    const aliases = new Map<string, string[]>();
+    for (let offset = 0; offset < buildings.length; offset += 300) {
+      const ids = buildings.slice(offset, offset + 300).map(row => row.id);
+      const [catalog, brochures] = await Promise.all([
+        client.from('buildings').select('id,former_names').in('id', ids).abortSignal(signal),
+        authority.grants.includes('query:brochure')
+          ? client.from('building_brochure_data').select('building_id,name_cn,name_en').in('building_id', ids).limit(1000).abortSignal(signal)
+          : null,
+      ]);
+      if (catalog.error || brochures?.error || (brochures?.data?.length ?? 0) >= 1000) throw new Error('QUERY_READ_UNAVAILABLE');
+      for (const row of catalog.data ?? []) aliases.set(row.id, row.former_names ?? []);
+      for (const row of brochures?.data ?? []) {
+        const names = [row.name_cn, row.name_en].filter((value): value is string => typeof value === 'string');
+        aliases.set(row.building_id, [...(aliases.get(row.building_id) ?? []), ...names]);
+      }
+    }
+    const resolved = resolveBuildingEntity({ name }, buildings.map(row => ({ ...row, aliases: aliases.get(row.id) })),
+      aliasPairs[0].data ?? [], aliasPairs[1].data ?? []);
+    candidates = resolved.candidates.slice(0, 30).map(row => ({ id: row.id, name: row.name, submarket: row.submarket }));
+    reason = candidates.length ? resolved.reason : 'missing';
+  }
+  const current = await loadDataAuthority(client, actor, signal);
+  if (current.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+  const dataVersion = hash([version, candidates, reason]);
+  const result: QueryResult = {
+    resultId: randomUUID(), createdAt: new Date().toISOString(), dataVersion, snapshotId: version, scopeFingerprint: hash(input),
+    registryVersion: 'business-entity/1', operation: 'list', parameters: { ...input, resolution: reason }, analysis: null, sources: [],
+    table: { id: 'entities', columns: [{ key: 'name', label: '名称', unit: null }, { key: 'submarket', label: '子市场', unit: null }],
+      rows: candidates.map(row => ({ entityId: row.id, cells: { name: text(row.name), submarket: row.submarket ? text(row.submarket)
+        : { kind: 'unknown', state: 'missing', reason: 'submarket_missing', sourceIds: [] } } })) },
+    limitations: reason === 'exact' ? [] : ['候选仅用于消歧，无唯一匹配时请确认名称。'],
+  };
+  return delivery(result, accessPolicy(actor, { ...authority, classification: 'internal', exportAllowedAtRead: false }),
+    { sourceType: 'authorized-entity-catalog', observedAt: null, period: null, metric: 'entity_resolution' });
+}
+
+export async function narrowCatalogScope(context: BusinessQueryContext, scope: QueryPlan['scope'], options: {
+  grade?: 'a' | 'b' | 'park'; districts?: string[];
+}): Promise<QueryPlan['scope'] | null> {
+  if (!options.grade && !options.districts?.length) return scope;
+  const { rows, authority, actor } = await loadCatalog(context, scope);
+  let ids = rows.filter(row => !options.grade || officeGrade(row.dimensions?.grade?.value) === options.grade).map(row => row.id);
+  if (options.districts?.length) {
+    const eligible: string[] = [];
+    for (let start = 0; start < ids.length; start += 300) {
+      const { data, error } = await context.client.from('buildings').select('id,district').in('id', ids.slice(start, start + 300))
+        .abortSignal(context.request.signal);
+      if (error) throw new Error('QUERY_READ_UNAVAILABLE');
+      eligible.push(...(data ?? []).filter(row => options.districts?.includes(row.district)).map(row => row.id));
+    }
+    ids = eligible;
+  }
+  const after = await loadDataAuthority(context.client, actor, context.request.signal);
+  if (after.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+  if (ids.length > 500) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
+  return ids.length ? { ...scope, buildingIds: ids } : null;
+}
+
+export async function queryBuildingProfile(context: BusinessQueryContext, buildingId: string, fields?: Extract<import('./index').BusinessPlan,
+  { tool: 'query_building_dossier' }>['fields']) {
+  const actor = await businessIdentity(context);
+  const { data, error } = await context.client.rpc('ai_business_research_snapshot', {
+    p_actor: actor.actorId, p_effective: actor.effectiveUserId, p_session: actor.sessionId, p_plan: { tool: 'capabilities' },
+  }).abortSignal(context.request.signal);
+  if (error) throw new Error('QUERY_READ_UNAVAILABLE');
+  if (data?.allowed !== true || !data.modules?.includes('profile')) throw new Error('QUERY_DENIED');
+  const permitted = z.array(profileFieldSchema).parse(data.profileFields);
+  if (!(fields ?? permitted).length) throw new Error('QUERY_DENIED');
+  return queryProject(context, { tool: 'query_building_dossier', buildingIds: [buildingId], fields: fields ?? permitted });
+}
+
+export async function queryBuildingAssets(context: BusinessQueryContext, buildingId: string) {
+  const { client, request: { signal } } = context;
+  const { actor, authority, rows } = await loadCatalog(context, { inventory: 'tracked', buildingIds: [buildingId] });
+  if (rows.length !== 1) throw new Error('QUERY_DENIED');
+  const [catalog, photos] = await Promise.all([
+    knowledgeAccess(client, actor, signal, { action: 'catalog', buildingIds: [buildingId] }),
+    client.from(BUILDING_PHOTO_TABLE).select('id,caption,created_at').eq('building_id', buildingId).eq('status', 'ready')
+      .order('sort_order').order('id').limit(101).abortSignal(signal),
+  ]);
+  if (photos.error) throw new Error('QUERY_READ_UNAVAILABLE');
+  if ((photos.data?.length ?? 0) > 100) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
+  const documents = z.array(documentSchema).parse(catalog.documents).filter(doc => doc.buildingId === buildingId);
+  const current = await loadDataAuthority(client, actor, signal);
+  if (current.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+  const metadata = [
+    ...documents.map(doc => ({ id: doc.id, label: doc.title, type: doc.mime, version: doc.version })),
+    ...photoSummaries(photos.data).map(photo => ({ id: photo.id, label: photo.caption, type: 'image', version: hash(photos.data?.find(row => row.id === photo.id)) })),
+  ];
+  const dataVersion = hash(metadata);
+  const columns = [{ key: 'name', label: '真实资料名称', unit: null }, { key: 'kind', label: '资料类别', unit: null }];
+  const result: QueryResult = { resultId: randomUUID(), createdAt: new Date().toISOString(), dataVersion,
+    snapshotId: dataVersion, scopeFingerprint: hash(buildingId), registryVersion: 'asset-metadata/1',
+    operation: 'list', parameters: { buildingId }, analysis: null, limitations: ['仅交付现有资料及照片目录元数据。'],
+    table: { id: 'building-assets', columns, rows: metadata.map(row => ({ entityId: row.id, cells: { name: text(row.label), kind: text(row.type) } })) },
+    sources: metadata.map(row => ({ id: 'asset:' + row.id + ':' + row.version, table: row.type === 'image' ? BUILDING_PHOTO_TABLE : 'building_sales_materials',
+      recordId: row.id, entityId: buildingId, field: 'metadata', recordVersion: row.version, rawValue: { title: row.label, type: row.type },
+      unit: 'text', period: null, recordedAt: null, businessAsOf: null, verification: 'database_only', original: null })) };
+  return delivery(result, accessPolicy(actor, { policyVersion: 'asset-metadata/1',
+    permissionRevision: hash([authority.permissionRevision, catalog.revision]), classification: 'restricted', exportAllowedAtRead: false }),
+  { sourceType: 'authorized-building-assets', observedAt: null, period: null, metric: 'building_assets' });
+}
