@@ -1,0 +1,889 @@
+import 'server-only';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { ResearchEdition } from '@/src/config/quarterlyResearch';
+import { resolveBuildingEntity, type BuildingIdentity } from '@/src/lib/business-core/entities';
+import {
+  createEvidence,
+  createEvidencePackage,
+  verifyEvidencePackage,
+  type EvidenceAccessPolicy,
+  type EvidenceInput,
+  type EvidencePackage,
+  type EvidenceValue,
+} from '@/src/lib/business-core/evidence';
+import { BUILDING_PHOTO_TABLE, photoSummaries } from '@/src/lib/building-photos/model';
+import type {
+  FocusProjectItem,
+  HistoryPoint,
+  LinkedBuildingAsset,
+  MapPathShape,
+  QuarterlyFlagshipPayload,
+  ResearchDataStatus,
+  SubmarketMetricRow,
+} from './flagshipTypes';
+
+type RawMetric = {
+  area: string;
+  period: string;
+  source?: string;
+  stock_10k_sqm?: string | number | null;
+  rent?: string | number | null;
+  rent_qoq_reported?: string | null;
+  rent_yoy_reported?: string | null;
+  vacancy?: string | number | null;
+  vacancy_qoq_reported?: string | null;
+  vacancy_yoy_reported?: string | null;
+  vacancy_qoq_original?: number | null;
+  value_status?: Record<string, string>;
+};
+
+type RawEditionBundle = {
+  pack: {
+    id: string;
+    title: string;
+    status?: string;
+    scope?: string;
+    source_version?: string;
+    observation_period?: string;
+    areas?: string[];
+    default_regions?: string[];
+    headline?: string;
+    intro?: string;
+    editorial_source?: string;
+    metrics?: RawMetric[];
+    prior_disclosed?: RawMetric[];
+    industry?: {
+      period?: string;
+      basis?: string;
+      source?: string;
+      scope_note?: string;
+      items?: Array<{ name: string; value: number; status?: string }>;
+    };
+    forecast?: {
+      unit?: string;
+      years?: string[];
+      a?: Record<string, number[]>;
+      ab?: Record<string, number[]>;
+      source?: string;
+      shares_a?: Array<[string, number]>;
+      shares_ab?: Array<[string, number]>;
+    };
+    unit_notes?: Record<string, string>;
+    limitations?: string[];
+  };
+  report: {
+    id: string;
+    title?: string;
+    short_title?: string;
+    previous_id?: string;
+    previous_short_title?: string;
+    source_sha256?: string;
+    source_label?: string;
+    report_file?: string;
+    city?: {
+      absorption?: number | null;
+      absorption_previous?: number | null;
+      absorption_ytd?: number | null;
+      supply?: number | null;
+      source?: string;
+    };
+    stock?: {
+      total?: number | null;
+      grade_a?: number | null;
+      premium?: number | null;
+      regular?: number | null;
+      grade_b?: number | null;
+      unit?: string;
+      source?: string;
+      note?: string;
+      shares?: Array<[string, number]>;
+    };
+    grade_b?: {
+      headers?: string[];
+      rows?: string[][];
+      source?: string;
+      note?: string;
+    };
+    cbd?: {
+      source?: string;
+      note?: string;
+      projects?: Array<[string, string]>;
+    };
+    lize?: {
+      source?: string;
+      note?: string;
+      headers?: string[];
+      rows?: Array<[string, string, string]>;
+    };
+    canal?: {
+      source?: string;
+      note?: string;
+      observation_period?: string;
+      stock?: number | null;
+      rent_daily?: number | null;
+      vacancy?: number | null;
+      projects?: Array<[string, string]>;
+    };
+    forecast?: {
+      unit?: string;
+      years?: string[];
+      a?: Record<string, number[]>;
+      ab?: Record<string, number[]>;
+      source?: string;
+      shares_a?: Array<[string, number]>;
+      shares_ab?: Array<[string, number]>;
+    };
+    macro?: {
+      source?: string;
+      period?: string;
+      items?: Array<[string, string, string, string]>;
+    };
+    copy?: Record<string, { title?: string[]; analysis?: string }>;
+    disclaimer?: string;
+    availability?: Record<string, boolean>;
+  };
+};
+
+type RawDemoData = {
+  periods: string[];
+  history_end?: string;
+  rows: Array<{
+    area: string;
+    period: string;
+    rent: number | null;
+    vacancy: number | null;
+    stock: number | null;
+    supply: number | null;
+    absorption: number | null;
+    status: 'illustrative' | 'reported';
+  }>;
+  provenance?: { note?: string } | string;
+};
+
+type RawMapsData = Record<
+  string,
+  {
+    source?: string;
+    note?: string;
+    crop?: [number, number, number, number];
+    paths?: MapPathShape[];
+  }
+>;
+
+export type FlagshipAccessActor = Readonly<{
+  actorId: string;
+  effectiveUserId: string;
+  sessionId: string;
+}>;
+
+export type BuildingAssetLookupResult = {
+  matched: Map<string, LinkedBuildingAsset>;
+  status: 'linked' | 'unavailable';
+};
+
+const SOURCE_ROOT = join(process.cwd(), 'private', 'quarterly-research');
+const Q3_PACK_DIR = join(SOURCE_ROOT, 'source', '2026Q3', '季度内容包');
+
+const editionCache = new Map<string, RawEditionBundle>();
+let demoCache: RawDemoData | null = null;
+let mapsCache: RawMapsData | null = null;
+
+function parseNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[,%\s]+/g, '').trim();
+  if (!cleaned || cleaned === '—' || cleaned === '-' || cleaned === 'N/A') return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function roundTo(value: number, digits = 2): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function parseWindowJson<T>(source: string, globalName: string): T {
+  const pattern = new RegExp(`^\\s*window\\.${globalName}\\s*=\\s*`);
+  const stripped = source.trim().replace(pattern, '').replace(/;\s*$/, '');
+  return JSON.parse(stripped) as T;
+}
+
+async function loadDemoData(): Promise<RawDemoData> {
+  if (demoCache) return demoCache;
+  const raw = await readFile(join(Q3_PACK_DIR, 'demo.js'), 'utf8');
+  demoCache = parseWindowJson<RawDemoData>(raw, 'DEMO');
+  return demoCache;
+}
+
+async function loadMapsData(): Promise<RawMapsData> {
+  if (mapsCache) return mapsCache;
+  const raw = await readFile(join(Q3_PACK_DIR, 'maps.js'), 'utf8');
+  mapsCache = parseWindowJson<RawMapsData>(raw, 'REPORT_MAPS');
+  return mapsCache;
+}
+
+async function loadRawEdition(edition: ResearchEdition): Promise<RawEditionBundle> {
+  const cached = editionCache.get(edition);
+  if (cached) return cached;
+
+  if (edition === '2026Q3') {
+    const raw = await readFile(join(Q3_PACK_DIR, 'q3.json'), 'utf8');
+    const parsed = JSON.parse(raw) as RawEditionBundle;
+    editionCache.set(edition, parsed);
+    return parsed;
+  }
+
+  const html = await readFile(join(SOURCE_ROOT, `${edition}.html`), 'utf8');
+  const match = html.match(/window\.RESEARCH_EDITIONS\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+  if (!match) throw new Error(`QUARTERLY_EDITION_PARSE_FAILED:${edition}`);
+  const editions = JSON.parse(match[1]) as Record<string, RawEditionBundle>;
+  const target = editions[edition];
+  if (!target?.pack || !target?.report) {
+    throw new Error(`QUARTERLY_EDITION_MISSING:${edition}`);
+  }
+  editionCache.set(edition, target);
+  return target;
+}
+
+function toDataStatus(value: string | undefined, fallback: ResearchDataStatus = 'reported'): ResearchDataStatus {
+  if (value === 'reported' || value === 'illustrative' || value === 'forecast_total') return value;
+  return fallback;
+}
+
+function normalizeMetricRow(
+  raw: RawMetric,
+  coreSet: Set<string>,
+  priorByArea: Map<string, RawMetric>,
+): SubmarketMetricRow {
+  const prior = priorByArea.get(raw.area);
+  const rent = parseNumber(raw.rent);
+  const vacancy = parseNumber(raw.vacancy);
+  const stock10kSqm = parseNumber(raw.stock_10k_sqm);
+  const priorRent = prior ? parseNumber(prior.rent) : null;
+  const priorVacancy = prior ? parseNumber(prior.vacancy) : null;
+  const priorStock10kSqm = prior ? parseNumber(prior.stock_10k_sqm) : null;
+
+  return {
+    area: raw.area,
+    isCitywide: raw.area === '全市',
+    isCoreSubmarket: coreSet.has(raw.area),
+    period: raw.period,
+    source: raw.source || '',
+    stock10kSqm,
+    stockDisplay: raw.stock_10k_sqm != null && String(raw.stock_10k_sqm).trim() !== '' ? String(raw.stock_10k_sqm) : '—',
+    rent,
+    rentDisplay: raw.rent != null && String(raw.rent).trim() !== '' ? String(raw.rent) : '—',
+    rentQoqReported: raw.rent_qoq_reported || '—',
+    rentYoyReported: raw.rent_yoy_reported || '—',
+    vacancy,
+    vacancyDisplay: raw.vacancy != null && String(raw.vacancy).trim() !== '' ? String(raw.vacancy) : '—',
+    vacancyQoqReported: raw.vacancy_qoq_reported || '—',
+    vacancyYoyReported: raw.vacancy_yoy_reported || '—',
+    vacancyQoqOriginal: typeof raw.vacancy_qoq_original === 'number' ? raw.vacancy_qoq_original : parseNumber(raw.vacancy_qoq_reported),
+    priorRent,
+    priorVacancy,
+    priorStock10kSqm,
+    disclosedRentDiff: rent !== null && priorRent !== null ? roundTo(rent - priorRent, 2) : null,
+    disclosedVacancyDiffPct: vacancy !== null && priorVacancy !== null ? roundTo(vacancy - priorVacancy, 2) : null,
+    valueStatus: {
+      rent: toDataStatus(raw.value_status?.rent, 'reported'),
+      vacancy: toDataStatus(raw.value_status?.vacancy, 'reported'),
+    },
+  };
+}
+
+function buildFocusProjects(report: RawEditionBundle['report']): {
+  cbd: FocusProjectItem[];
+  lize: FocusProjectItem[];
+  canal: FocusProjectItem[];
+} {
+  const cbd = (report.cbd?.projects ?? []).map(([code, name], index) => ({
+    id: `cbd:${code || index}:${name}`,
+    zone: 'cbd' as const,
+    code: code || null,
+    name,
+    deliveryYear: null,
+    linkedBuilding: null,
+  }));
+  const lize = (report.lize?.rows ?? []).map(([code, name, deliveryYear], index) => ({
+    id: `lize:${code || index}:${name}`,
+    zone: 'lize' as const,
+    code: code || null,
+    name,
+    deliveryYear: deliveryYear || null,
+    linkedBuilding: null,
+  }));
+  const canal = (report.canal?.projects ?? []).map(([name, deliveryYear], index) => ({
+    id: `canal:${index + 1}:${name}`,
+    zone: 'canal' as const,
+    code: String(index + 1),
+    name,
+    deliveryYear: deliveryYear || null,
+    linkedBuilding: null,
+  }));
+  return { cbd, lize, canal };
+}
+
+function evidenceSafe(value: unknown): EvidenceValue {
+  return JSON.parse(
+    JSON.stringify(value, (_key, child: unknown) => {
+      if (typeof child === 'number' && !Number.isFinite(child)) return null;
+      return child;
+    }),
+  ) as EvidenceValue;
+}
+
+export function buildQuarterlyEvidencePackage(
+  payload: Omit<QuarterlyFlagshipPayload, 'evidence'>,
+  actor: FlagshipAccessActor,
+): { bundle: EvidencePackage; summary: QuarterlyFlagshipPayload['evidence'] } {
+  const permissionRevision = createHash('sha256')
+    .update(JSON.stringify({ edition: payload.edition, actorId: actor.actorId, scope: 'quarterly-research:admin' }))
+    .digest('hex')
+    .slice(0, 16);
+
+  const accessPolicy: EvidenceAccessPolicy = {
+    actorId: actor.actorId,
+    effectiveUserId: actor.effectiveUserId,
+    sessionId: actor.sessionId,
+    policyVersion: 'quarterly-research-flagship/1',
+    permissionRevision,
+    classification: 'confidential',
+    exportAllowedAtRead: true,
+    externalModel: 'requires_disclosure_check',
+  };
+
+  const inputs: EvidenceInput[] = [];
+  let reportedCount = 0;
+  let illustrativeCount = 0;
+  let forecastTotalCount = 0;
+
+  for (const row of payload.metrics) {
+    reportedCount += 1;
+    inputs.push({
+      entityIds: [`submarket:${row.area}`],
+      sourceType: 'quarterly-research-report',
+      sourceVersion: payload.sourceVersion,
+      observedAt: payload.edition,
+      period: payload.edition,
+      metric: 'grade_a_submarket_metrics',
+      value: evidenceSafe({
+        area: row.area,
+        stock10kSqm: row.stock10kSqm,
+        rent: row.rent,
+        rentQoqReported: row.rentQoqReported,
+        rentYoyReported: row.rentYoyReported,
+        vacancy: row.vacancy,
+        vacancyQoqReported: row.vacancyQoqReported,
+        vacancyYoyReported: row.vacancyYoyReported,
+        disclosedRentDiff: row.disclosedRentDiff,
+        disclosedVacancyDiffPct: row.disclosedVacancyDiffPct,
+      }),
+      unit: 'CNY/sqm/month | % | 10k sqm',
+      scope: evidenceSafe({ scope: payload.scope, isCoreSubmarket: row.isCoreSubmarket }),
+      quality: evidenceSafe({
+        dataStatus: 'reported',
+        source: row.source,
+        sourceSha256: payload.sourceSha256,
+      }),
+      accessPolicy,
+    });
+  }
+
+  reportedCount += 1;
+  inputs.push({
+    entityIds: ['market:北京甲级写字楼'],
+    sourceType: 'quarterly-research-report',
+    sourceVersion: payload.sourceVersion,
+    observedAt: payload.edition,
+    period: payload.industry.period || payload.edition,
+    metric: 'demand_industry_share',
+    value: evidenceSafe(payload.industry.items),
+    unit: '%',
+    scope: evidenceSafe({ basis: payload.industry.basis, scopeNote: payload.industry.scopeNote }),
+    quality: evidenceSafe({ dataStatus: 'reported', source: payload.industry.source }),
+    accessPolicy,
+  });
+
+  forecastTotalCount += 1;
+  inputs.push({
+    entityIds: ['market:北京写字楼未来供应'],
+    sourceType: 'quarterly-research-report',
+    sourceVersion: payload.sourceVersion,
+    observedAt: payload.edition,
+    period: evidenceSafe(payload.forecast.years),
+    metric: 'future_supply_forecast_totals',
+    value: evidenceSafe({
+      years: payload.forecast.years,
+      seriesA: payload.forecast.seriesA,
+      seriesAB: payload.forecast.seriesAB,
+    }),
+    unit: payload.forecast.unit,
+    scope: evidenceSafe({ scope: payload.scope }),
+    quality: evidenceSafe({
+      dataStatus: 'forecast_total',
+      source: payload.forecast.source,
+      regionalSplitStatus: 'illustrative',
+    }),
+    accessPolicy,
+  });
+
+  illustrativeCount += 1;
+  inputs.push({
+    entityIds: payload.coreAreas.map(area => `submarket:${area}`),
+    sourceType: 'quarterly-research-history-series',
+    sourceVersion: payload.sourceVersion,
+    observedAt: payload.history.historyEnd,
+    period: evidenceSafe({
+      start: payload.history.periods[0] || null,
+      end: payload.history.historyEnd,
+      reportedStart: payload.history.reportedStartPeriod,
+    }),
+    metric: 'historical_supply_demand_rent_vacancy',
+    value: evidenceSafe({
+      illustrativePeriods: payload.history.citySeries.filter(p => p.status === 'illustrative').length,
+      reportedPeriods: payload.history.citySeries.filter(p => p.status === 'reported').length,
+    }),
+    unit: 'mixed',
+    scope: evidenceSafe({ scope: payload.scope }),
+    quality: evidenceSafe({
+      dataStatus: 'illustrative',
+      note: payload.history.provenanceNote,
+    }),
+    accessPolicy,
+  });
+
+  const bundle = createEvidencePackage(inputs.map(input => createEvidence(input)));
+  const verified = verifyEvidencePackage(bundle, bundle.digest);
+
+  return {
+    bundle,
+    summary: {
+      version: bundle.version,
+      packageId: bundle.packageId,
+      digest: bundle.digest,
+      verified,
+      classification: accessPolicy.classification,
+      itemCount: bundle.evidence.length,
+      reportedCount,
+      illustrativeCount,
+      forecastTotalCount,
+      permissionRevision,
+    },
+  };
+}
+
+export async function matchFocusProjectsToBuildings(
+  projects: FocusProjectItem[],
+  client: SupabaseClient | null,
+): Promise<BuildingAssetLookupResult> {
+  const matched = new Map<string, LinkedBuildingAsset>();
+  if (!client || projects.length === 0) return { matched, status: 'unavailable' };
+
+  try {
+    const [{ data: buildings, error: buildingError }, { data: nameAliases, error: aliasError }] = await Promise.all([
+      client
+        .from('buildings')
+        .select('id,name,submarket,district,grade,address,total_area,former_names')
+        .eq('is_active', true)
+        .eq('tracking_scope', 'tracked')
+        .limit(1000),
+      client
+        .from('lease_building_name_map')
+        .select('building_id,alias_name')
+        .eq('market_code', 'BJ')
+        .in('verification_status', ['AUTO_VERIFIED', 'MANUAL_VERIFIED'])
+        .limit(1000),
+    ]);
+
+    if (buildingError || !Array.isArray(buildings)) {
+      return { matched, status: 'unavailable' };
+    }
+
+    type BuildingRow = {
+      id: string;
+      name: string;
+      submarket: string | null;
+      district: string | null;
+      grade: string | null;
+      address: string | null;
+      total_area: number | null;
+      former_names?: string[] | null;
+    };
+
+    const rows = buildings as BuildingRow[];
+    const aliasesByBuilding = new Map<string, string[]>();
+    if (!aliasError && Array.isArray(nameAliases)) {
+      for (const row of nameAliases as Array<{ building_id: string; alias_name: string }>) {
+        if (!row.building_id || !row.alias_name) continue;
+        const list = aliasesByBuilding.get(row.building_id) ?? [];
+        list.push(row.alias_name);
+        aliasesByBuilding.set(row.building_id, list);
+      }
+    }
+
+    const catalog: BuildingIdentity[] = rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      submarket: row.submarket,
+      aliases: [...(row.former_names ?? []), ...(aliasesByBuilding.get(row.id) ?? [])],
+    }));
+    const rowById = new Map(rows.map(row => [row.id, row]));
+
+    const zoneSubmarket = (zone: FocusProjectItem['zone']): string | undefined => {
+      if (zone === 'cbd') return 'CBD';
+      if (zone === 'lize') return '丽泽';
+      return undefined;
+    };
+
+    const resolvedPairs: Array<{ projectId: string; building: BuildingRow; reason: 'exact' | 'id' }> = [];
+    for (const project of projects) {
+      // Strictly governed exact entity resolution; never accept fuzzy or ambiguous matches.
+      const scopedResult = resolveBuildingEntity(
+        { name: project.name, submarket: zoneSubmarket(project.zone) },
+        catalog,
+      );
+      const fallbackResult = scopedResult.unique
+        ? scopedResult
+        : resolveBuildingEntity({ name: project.name }, catalog);
+
+      if (fallbackResult.unique && (fallbackResult.reason === 'exact' || fallbackResult.reason === 'id')) {
+        const record = rowById.get(fallbackResult.unique.id);
+        if (record) {
+          resolvedPairs.push({ projectId: project.id, building: record, reason: fallbackResult.reason });
+        }
+      }
+    }
+
+    const matchedIds = [...new Set(resolvedPairs.map(item => item.building.id))];
+    const photosByBuilding = new Map<string, Array<{ id: string; caption: string; accessUrl: string }>>();
+    const materialsByBuilding = new Map<string, Array<{ id: string; title: string; kind: string; updatedAt: string | null }>>();
+
+    if (matchedIds.length > 0) {
+      const [photosResult, materialsResult] = await Promise.all([
+        client
+          .from(BUILDING_PHOTO_TABLE)
+          .select('id,building_id,caption')
+          .in('building_id', matchedIds)
+          .eq('status', 'ready')
+          .order('sort_order')
+          .limit(200),
+        client
+          .from('building_sales_materials')
+          .select('id,building_id,title,original_name,created_at')
+          .in('building_id', matchedIds)
+          .eq('status', 'ready')
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ]);
+
+      if (!photosResult.error && Array.isArray(photosResult.data)) {
+        const grouped = new Map<string, unknown[]>();
+        for (const row of photosResult.data as Array<{ building_id: string }>) {
+          const list = grouped.get(row.building_id) ?? [];
+          list.push(row);
+          grouped.set(row.building_id, list);
+        }
+        for (const [buildingId, items] of grouped.entries()) {
+          const valid = photoSummaries(items).slice(0, 4).map(photo => ({
+            id: photo.id,
+            caption: photo.caption,
+            accessUrl: `/api/map/building-photos?building_id=${encodeURIComponent(buildingId)}&photo_id=${encodeURIComponent(photo.id)}&preview=1`,
+          }));
+          if (valid.length) photosByBuilding.set(buildingId, valid);
+        }
+      }
+
+      if (!materialsResult.error && Array.isArray(materialsResult.data)) {
+        for (const row of materialsResult.data as Array<{
+          id: string;
+          building_id: string;
+          title: string | null;
+          original_name: string | null;
+          created_at: string | null;
+        }>) {
+          const list = materialsByBuilding.get(row.building_id) ?? [];
+          if (list.length >= 4) continue;
+          const title = (row.title || row.original_name || '').trim();
+          if (!title) continue;
+          const ext = (row.original_name || '').split('.').pop()?.toUpperCase() || '资料';
+          list.push({
+            id: row.id,
+            title,
+            kind: ext.length <= 6 ? ext : '资料',
+            updatedAt: row.created_at ?? null,
+          });
+          materialsByBuilding.set(row.building_id, list);
+        }
+      }
+    }
+
+    for (const pair of resolvedPairs) {
+      const b = pair.building;
+      matched.set(pair.projectId, {
+        buildingId: b.id,
+        buildingName: b.name,
+        submarket: b.submarket,
+        district: b.district,
+        grade: b.grade,
+        address: b.address,
+        totalAreaSqm: typeof b.total_area === 'number' && Number.isFinite(b.total_area) ? b.total_area : null,
+        matchReason: pair.reason,
+        photos: photosByBuilding.get(b.id) ?? [],
+        materials: materialsByBuilding.get(b.id) ?? [],
+        mapHref: `/map?building=${encodeURIComponent(b.id)}`,
+      });
+    }
+
+    return { matched, status: 'linked' };
+  } catch {
+    return { matched, status: 'unavailable' };
+  }
+}
+
+export async function loadQuarterlyFlagshipPayload(
+  edition: ResearchEdition,
+  actor: FlagshipAccessActor,
+  client: SupabaseClient | null = null,
+): Promise<QuarterlyFlagshipPayload> {
+  const [rawEdition, demo, maps] = await Promise.all([
+    loadRawEdition(edition),
+    loadDemoData(),
+    loadMapsData(),
+  ]);
+
+  const { pack, report } = rawEdition;
+  const coreAreas = (pack.areas && pack.areas.length > 0)
+    ? [...pack.areas]
+    : ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽'];
+  const coreSet = new Set(coreAreas);
+
+  const priorRaw = pack.prior_disclosed ?? [];
+  const priorByArea = new Map<string, RawMetric>(priorRaw.map(row => [row.area, row]));
+
+  const metrics = (pack.metrics ?? []).map(row => normalizeMetricRow(row, coreSet, priorByArea));
+  const priorDisclosed = priorRaw.map(row => normalizeMetricRow(row, coreSet, new Map()));
+  const cityRow = metrics.find(row => row.isCitywide) ?? metrics[0];
+  const priorCityRow = priorDisclosed.find(row => row.isCitywide) ?? null;
+
+  const editionPeriodIndex = demo.periods.indexOf(edition);
+  const effectivePeriods = editionPeriodIndex >= 0
+    ? demo.periods.slice(0, editionPeriodIndex + 1)
+    : [...demo.periods];
+  const periodSet = new Set(effectivePeriods);
+
+  const filteredDemoRows: HistoryPoint[] = demo.rows
+    .filter(row => periodSet.has(row.period))
+    .map(row => ({
+      period: row.period,
+      area: row.area,
+      rent: row.rent,
+      vacancy: row.vacancy,
+      stock: row.stock,
+      supply: row.supply,
+      absorption: row.absorption,
+      status: row.status === 'reported' ? 'reported' : 'illustrative',
+    }));
+
+  const citySeries = filteredDemoRows.filter(row => row.area === '全市');
+  const firstReported = citySeries.find(row => row.status === 'reported')?.period || '2026Q2';
+  const submarketSeries: Record<string, HistoryPoint[]> = {};
+  for (const area of coreAreas) {
+    submarketSeries[area] = filteredDemoRows.filter(row => row.area === area);
+  }
+
+  const mapEntry = maps['2026Q2'] ?? Object.values(maps)[0];
+  const mapPaths = (mapEntry?.paths ?? []).map(item => ({
+    area: item.area,
+    d: item.d,
+    ...(item.transform ? { transform: item.transform } : {}),
+    ...(item.shape ? { shape: item.shape } : {}),
+  }));
+
+  const rawForecast = report.forecast ?? pack.forecast;
+  const forecastKey = rawForecast?.a?.[edition] ? edition : Object.keys(rawForecast?.a ?? {})[0] || edition;
+  const seriesA = rawForecast?.a?.[forecastKey] ?? [];
+  const seriesAB = rawForecast?.ab?.[forecastKey] ?? [];
+
+  const focusGroups = buildFocusProjects(report);
+  const allProjects = [...focusGroups.cbd, ...focusGroups.lize, ...focusGroups.canal];
+  const assetLookup = await matchFocusProjectsToBuildings(allProjects, client);
+
+  const attachAssets = (items: FocusProjectItem[]) =>
+    items.map(item => ({
+      ...item,
+      linkedBuilding: assetLookup.matched.get(item.id) ?? null,
+    }));
+
+  const defaultFirst = pack.default_regions?.[0] && coreSet.has(pack.default_regions[0]) ? pack.default_regions[0] : 'CBD';
+  const defaultSecond = pack.default_regions?.[1] && coreSet.has(pack.default_regions[1]) && pack.default_regions[1] !== defaultFirst
+    ? pack.default_regions[1]
+    : (defaultFirst === '金融街' ? 'CBD' : '金融街');
+
+  const conclusionTitle = report.copy?.conclusion?.title?.join('') || pack.headline || '';
+  const conclusionAnalysis = report.copy?.conclusion?.analysis || pack.intro || '';
+  const threePoints = [
+    {
+      label: '本期已发生',
+      text: `本季净吸纳 ${report.city?.absorption ?? '—'} 万㎡（前三季度累计 ${report.city?.absorption_ytd ?? '—'} 万㎡），新增供应 ${report.city?.supply ?? '—'} 万㎡。`,
+    },
+    {
+      label: '当前压力',
+      text: `全市甲级净有效租金 ${cityRow?.rentDisplay ?? '—'} 元/㎡/月（环比 ${cityRow?.rentQoqReported ?? '—'}），空置率 ${cityRow?.vacancyDisplay ?? '—'}（环比 ${cityRow?.vacancyQoqReported ?? '—'}）。`,
+    },
+    {
+      label: '未来供应',
+      text: `甲级写字楼预计 ${(rawForecast?.years ?? []).map((year, idx) => `${year} ${seriesA[idx] ?? '—'}万㎡`).join('、')}，主要集中在通州、丽泽与 CBD。`,
+    },
+  ];
+
+  const basePayload: Omit<QuarterlyFlagshipPayload, 'evidence'> = {
+    edition,
+    title: pack.title || report.title || edition,
+    shortTitle: report.short_title || edition.replace('Q', ' Q'),
+    previousId: report.previous_id || (edition === '2026Q3' ? '2026Q2' : '2026Q1'),
+    previousShortTitle: report.previous_short_title || (edition === '2026Q3' ? '2026 Q2' : '2026 Q1'),
+    scope: pack.scope || '北京甲级写字楼市场',
+    sourceVersion: pack.source_version || edition,
+    sourceLabel: report.source_label || `${edition}研究报告`,
+    sourceSha256: report.source_sha256 || '',
+    reportFile: report.report_file || '',
+    headline: pack.headline || report.copy?.overview?.title?.join('') || '',
+    intro: pack.intro || '',
+    editorialSource: pack.editorial_source || '',
+    coreAreas,
+    defaultRegions: [defaultFirst, defaultSecond],
+    citySummary: {
+      absorption: report.city?.absorption ?? null,
+      absorptionPrevious: report.city?.absorption_previous ?? null,
+      absorptionYtd: report.city?.absorption_ytd ?? null,
+      supply: report.city?.supply ?? null,
+      source: report.city?.source || '',
+      rent: cityRow?.rent ?? null,
+      rentDisplay: cityRow?.rentDisplay ?? '—',
+      rentQoqReported: cityRow?.rentQoqReported ?? '—',
+      rentYoyReported: cityRow?.rentYoyReported ?? '—',
+      vacancy: cityRow?.vacancy ?? null,
+      vacancyDisplay: cityRow?.vacancyDisplay ?? '—',
+      vacancyQoqReported: cityRow?.vacancyQoqReported ?? '—',
+      vacancyYoyReported: cityRow?.vacancyYoyReported ?? '—',
+      stock10kSqm: cityRow?.stock10kSqm ?? report.stock?.grade_a ?? null,
+      stockDisplay: cityRow?.stockDisplay ?? (report.stock?.grade_a != null ? String(report.stock.grade_a) : '—'),
+      priorRent: cityRow?.priorRent ?? priorCityRow?.rent ?? null,
+      priorVacancy: cityRow?.priorVacancy ?? priorCityRow?.vacancy ?? null,
+      priorStock10kSqm: cityRow?.priorStock10kSqm ?? priorCityRow?.stock10kSqm ?? null,
+      priorRentDisplay: priorCityRow?.rentDisplay ?? (cityRow?.priorRent != null ? String(cityRow.priorRent) : null),
+      priorVacancyDisplay: priorCityRow?.vacancyDisplay ?? (cityRow?.priorVacancy != null ? `${cityRow.priorVacancy}%` : null),
+    },
+    stock: {
+      total: report.stock?.total ?? null,
+      gradeA: report.stock?.grade_a ?? null,
+      premium: report.stock?.premium ?? null,
+      regular: report.stock?.regular ?? null,
+      gradeB: report.stock?.grade_b ?? null,
+      unit: report.stock?.unit || '万平方米',
+      source: report.stock?.source || '',
+      note: report.stock?.note || '',
+      shares: (report.stock?.shares ?? []).map(([area, sharePct]) => ({ area, sharePct })),
+    },
+    metrics,
+    priorDisclosed,
+    history: {
+      periods: effectivePeriods,
+      historyEnd: effectivePeriods[effectivePeriods.length - 1] || edition,
+      reportedStartPeriod: firstReported,
+      citySeries,
+      submarketSeries,
+      provenanceNote:
+        typeof demo.provenance === 'string'
+          ? demo.provenance
+          : demo.provenance?.note || '2019Q1—2026Q1 为交互示意序列（非原件底表）；2026Q2—2026Q3 为正式披露数据。',
+    },
+    mapGeometry: {
+      source: mapEntry?.source || '原报告区位示意',
+      note: mapEntry?.note || '按原报告位置与形状提取的区位示意，不是精确 GIS 边界。',
+      viewBox: '210 -15 710 705',
+      paths: mapPaths,
+    },
+    gradeB: {
+      headers: report.grade_b?.headers ?? [],
+      rows: report.grade_b?.rows ?? [],
+      source: report.grade_b?.source || '',
+      note: report.grade_b?.note || '',
+    },
+    industry: {
+      period: pack.industry?.period || '',
+      basis: pack.industry?.basis || '',
+      source: pack.industry?.source || '',
+      scopeNote: pack.industry?.scope_note || '',
+      items: (pack.industry?.items ?? []).map(item => ({
+        name: item.name,
+        value: item.value,
+        status: toDataStatus(item.status, 'reported'),
+      })),
+    },
+    forecast: {
+      unit: rawForecast?.unit || '万平方米',
+      years: rawForecast?.years ?? ['2026F', '2027F', '2028F'],
+      seriesA,
+      seriesAB,
+      sharesA: (rawForecast?.shares_a ?? []).map(([area, pct]) => ({ area, pct })),
+      sharesAB: (rawForecast?.shares_ab ?? []).map(([area, pct]) => ({ area, pct })),
+      source: rawForecast?.source || '',
+      note: '年度供应总量来自报告预测；右侧区域占比为结构示意，不作为精确分项底表导出。',
+    },
+    projects: {
+      cbd: {
+        source: report.cbd?.source || '',
+        note: report.cbd?.note || '',
+        items: attachAssets(focusGroups.cbd),
+      },
+      lize: {
+        source: report.lize?.source || '',
+        note: report.lize?.note || '',
+        items: attachAssets(focusGroups.lize),
+      },
+      canal: {
+        source: report.canal?.source || '',
+        note: report.canal?.note || '',
+        observationPeriod: report.canal?.observation_period || '',
+        stock: report.canal?.stock ?? null,
+        rentDaily: report.canal?.rent_daily ?? null,
+        vacancy: report.canal?.vacancy ?? null,
+        items: attachAssets(focusGroups.canal),
+      },
+    },
+    conclusions: {
+      headline: conclusionTitle,
+      analysis: conclusionAnalysis,
+      threePoints,
+    },
+    macro: {
+      source: report.macro?.source || '',
+      period: report.macro?.period || '',
+      items: (report.macro?.items ?? []).map(([indicator, value, change, period]) => ({
+        indicator,
+        value,
+        change,
+        period,
+      })),
+    },
+    unitNotes: pack.unit_notes ?? {},
+    limitations: pack.limitations ?? [],
+    disclaimer: report.disclaimer || '',
+    availability: report.availability ?? { leed: false },
+    assetLinkStatus: assetLookup.status,
+  };
+
+  const { summary } = buildQuarterlyEvidencePackage(basePayload, actor);
+  return { ...basePayload, evidence: summary };
+}
+
+export function clearQuarterlyFlagshipCacheForTests(): void {
+  editionCache.clear();
+  demoCache = null;
+  mapsCache = null;
+}

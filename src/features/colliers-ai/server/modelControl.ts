@@ -1,0 +1,96 @@
+import 'server-only';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
+import { controlConfigSchema, modelSchema } from '@/src/lib/intelligence/control/config';
+import { estimateModelCharge, resolveModelRoute, type DataClassification, type ModelCharge, type ModelUsage } from '@/src/lib/shared-intelligence/models';
+import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
+import { ColliersError } from './errors';
+
+const runtimeSchema = z.object({
+  allowed: z.literal(true), version: z.uuid().nullable(), revision: z.uuid(), paused: z.boolean(),
+  disabledProviders: z.array(z.enum(['openai', 'deepseek'])), disabledModels: z.array(z.string()),
+  config: controlConfigSchema.nullable(), models: z.array(modelSchema).nullable(),
+});
+
+export async function readModelControl(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal) {
+  const { data, error } = await client.rpc('ai_control_runtime', { p_actor: identity.actorId, p_session: identity.sessionId }).abortSignal(signal);
+  signal.throwIfAborted();
+  if (data?.allowed === false) throw new ColliersError('FORBIDDEN');
+  const parsed = runtimeSchema.safeParse(data);
+  if (error || !parsed.success) throw new ColliersError('SERVICE_UNAVAILABLE');
+  return parsed.data;
+}
+type Control = Awaited<ReturnType<typeof readModelControl>>;
+
+function routeInput(control: Control, actorId: string, dataClassification: DataClassification) {
+  const policy = control.config?.modes.professional;
+  const chosen = control.models?.find(model => model.id === policy?.model);
+  if (control.version && (!chosen || !policy)) throw new ColliersError('SERVICE_UNAVAILABLE');
+  return {
+    actor: { id: actorId }, role: 'chat.agent', dataClassification,
+    overrideConfig: { liveControl: control, ...(chosen && {
+      primary: { provider: chosen.provider, modelId: chosen.model }, registeredModels: control.models ?? [],
+    }) },
+  } as const;
+}
+
+export function modelRoleSummary(control: Control, actorId: string) {
+  const resolved = resolveModelRoute(routeInput(control, actorId, 'internal'));
+  return resolved.ok ? { role: resolved.route.role, available: true, provider: resolved.route.provider }
+    : { role: 'chat.agent', available: false, reason: resolved.code };
+}
+
+export function controlledSdkModel(input: {
+  client: SupabaseClient; identity: VerifiedQueryIdentity; requestId: string; classification: DataClassification;
+  control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
+}) {
+  const { client, identity, control, requestId } = input;
+  const policy = control.config?.modes.professional.limits;
+  const limits = policy && { maxRequestTokens: policy.tokens, maxRequestUsd: policy.usd,
+    maxTaskTokens: policy.tokens, maxTaskUsd: policy.usd, maxOutputTokens: policy.outputTokens };
+  let attempt = 0;
+  let pending: { attempt: number; reserved: ModelCharge } | undefined;
+  let taskUsed: ModelCharge = { tokens: 0, estimatedUsd: 0 };
+  const rpc = async (action: 'reserve' | 'settle', payload: object, signal: AbortSignal) => {
+    const { data, error } = await client.rpc('ai_model_budget', { p_actor: identity.actorId, p_session: identity.sessionId,
+      p_request_id: requestId, p_action: action, p_input: payload }).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(4500)]));
+    signal.throwIfAborted();
+    if (error || data?.allowed !== true) throw new ColliersError('BUDGET_EXCEEDED');
+  };
+  const route = routeInput(control, identity.actorId, input.classification);
+  const sdk = resolveSdkModel({ ...route, budget: { inputTokens: 0, limits } }, async (url, init) => {
+    const signal = AbortSignal.any([input.signal, ...(init?.signal ? [init.signal] : [])]);
+    signal.throwIfAborted();
+    if (pending || attempt >= Math.min(policy?.attempts ?? 6, 6) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
+    const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
+    if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
+    // A UTF-8 byte bound over the actual provider body includes message framing
+    // and tool schemas. Extra headroom covers provider-added framing.
+    const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification),
+      budget: { inputTokens: Buffer.byteLength(init.body, 'utf8') + 256, limits, taskUsed } });
+    if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'
+      ? 'BUDGET_EXCEEDED' : 'POLICY_DENIED');
+    if (!sdk.ok || admission.route.provider !== sdk.route.provider || admission.route.modelId !== sdk.route.modelId) throw new ColliersError('POLICY_DENIED');
+    const reserved = admission.route.reservation;
+    await rpc('reserve', { attempt: ++attempt, provider: admission.route.provider, modelId: admission.route.registrationId,
+      configurationVersion: live.version, reserveUsd: reserved.estimatedUsd }, signal);
+    pending = { attempt, reserved };
+    signal.throwIfAborted();
+    return fetch(url, { ...init, signal });
+  });
+  if (!sdk.ok) throw new ColliersError(sdk.code === 'POLICY_DENIED' || sdk.code === 'BUDGET_EXCEEDED' ? sdk.code : 'SERVICE_UNAVAILABLE');
+  return {
+    model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens,
+    timeout: Math.min(sdk.route.timeoutMs, policy?.timeoutMs ?? Infinity),
+    maxTools: policy?.tools ?? 12,
+    async settle(usage?: ModelUsage) {
+      if (!pending) return;
+      const cost = usage ? estimateModelCharge(usage, sdk.route.rates) : pending.reserved;
+      await rpc('settle', { attempt: pending.attempt, usageStatus: usage ? 'provider_reported' : 'unknown_reserved',
+        estimateUsd: cost.estimatedUsd }, AbortSignal.timeout(5000));
+      taskUsed = { tokens: taskUsed.tokens + cost.tokens, estimatedUsd: taskUsed.estimatedUsd + cost.estimatedUsd };
+      pending = undefined;
+    },
+  };
+}

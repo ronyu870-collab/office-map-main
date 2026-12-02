@@ -77,8 +77,8 @@ try {
     const nav = page.getByRole('navigation', { name: '业务入口' });
     const businessOrder = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
     if (variant === 'after') {
-      assert.deepEqual(businessOrder, ['/map', '/lease-submission', '/update', '/oss',
-        ...(role === 'admin' ? ['/quarterly-research', '/occupier-insights', '/intelligence'] : [])]);
+      assert.deepEqual(businessOrder, ['/map', '/lease-submission', '/update', '/oss', '/research',
+        ...(role === 'admin' ? ['/quarterly-research/v2', '/occupier-insights/v2', '/intelligence'] : [])]);
       assert.equal(await nav.getByText('仅管理员可见', { exact: true }).count(), role === 'admin' ? 2 : 0);
       if (role === 'admin') {
         for (const name of ['北京写字楼季度研究', '企业选址洞察报告']) {
@@ -132,7 +132,7 @@ try {
       await page.screenshot({ path: fileURLToPath(new URL(`${variant}-activity-${key}.png`, out)), fullPage: true });
       if (role === 'admin') {
         await page.getByRole('link', { name: '企业选址洞察报告', exact: true }).click();
-        await page.waitForURL('**/occupier-insights');
+        await page.waitForURL('**/occupier-insights/v2');
         await page.goBack();
         await page.getByRole('link', { name: '季度数据填报', exact: true }).waitFor();
       } else {

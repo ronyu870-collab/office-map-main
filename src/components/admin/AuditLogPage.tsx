@@ -40,7 +40,7 @@ const EXCLUSION_BUTTON = 'rounded-md border px-2.5 py-1.5 text-[13px] transition
 function exclusionClass(active: boolean) {
   return `${EXCLUSION_BUTTON} ${active ? 'border-[#24478f] bg-blue-50 text-[#24478f]' : 'border-zinc-200 text-zinc-600'}`;
 }
-const MODULE_NAMES: Record<string, string> = { building_data_ai_enrichment:'AI 楼宇数据补齐',building_photos:'楼宇图片', 'stacking-plan':'Stacking Plan','quarterly-research':'季度研究','occupier-insights':'企业选址洞察',map:'楼宇地图', compare:'楼宇对比', admin:'管理后台', update:'季度填报', bi:'商业分析', intelligence:'业务智能', 'lease-submission':'租赁成交', oss:'研究资料库', login:'登录', home:'首页', settings:'修改密码' };
+const MODULE_NAMES: Record<string, string> = { building_data_ai_enrichment:'AI 楼宇数据补齐',building_photos:'楼宇图片', 'stacking-plan':'Stacking Plan','quarterly-research':'季度研究','occupier-insights':'企业选址洞察',research:'研究报告中心',map:'楼宇地图', compare:'楼宇对比', admin:'管理后台', update:'季度填报', bi:'商业分析', intelligence:'业务智能', 'lease-submission':'租赁成交', oss:'研究资料库', login:'登录', home:'首页', settings:'修改密码' };
 
 const AUTH_ACTIONS = ['LOGIN','LOGIN_FAILED','LOGOUT'];
 const HIGH_RISK_SET = new Set(HIGH_RISK_ACTIONS);

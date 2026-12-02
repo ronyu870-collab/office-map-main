@@ -1,7 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { assistantHelpSchema } from './assistantHelp';
-import { authorizePlan } from './admission';
+import { authorizeScopedPlan as authorizeConversationPlan } from '@/src/lib/business-core/authority/scope';
+export { authorizeConversationPlan };
 import { decryptAuditContent } from './auditCrypto';
 import type { AuditKeys } from './auditStore';
 import { queryActionSchema, queryConversationSchema, SEMANTIC_PROTOCOL_VERSION, type QueryConversation } from './conversationProtocol';
@@ -18,11 +19,6 @@ const metadataSchema = z.object({ protocol: z.literal(SEMANTIC_PROTOCOL_VERSION)
 const resolutionSchema = z.object({ protocol: z.literal(SEMANTIC_PROTOCOL_VERSION), semanticContext: z.unknown(),
   turn: z.number().int().min(1).max(40), suggestions: z.array(queryActionSchema.extend({ plan: z.unknown() })).max(5).optional() });
 
-export function authorizeConversationPlan(plan: QueryPlan, authority: DataAuthority) {
-  authorizePlan(plan, authority);
-  if ((!authority.allSubmarkets && plan.scope.submarkets?.some(value => !authority.submarkets.includes(value)))
-    || (!authority.allBuildings && plan.scope.buildingIds?.some(value => !authority.buildingIds.includes(value)))) throw new Error('QUERY_DENIED');
-}
 export type StoredConversation = { context?: SemanticContext; plan?: QueryPlan; clarification?: SemanticClarification;
   turn: number; state: string; suggestions: Array<z.infer<typeof queryActionSchema> & { plan: QueryPlan }> };
 

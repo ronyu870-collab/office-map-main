@@ -1,0 +1,142 @@
+import { vi } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DataAuthority, VerifiedQueryIdentity } from '@/src/lib/business-core';
+import { syntheticQ3 } from '@/src/lib/business-core/semantics/coverage.fixture';
+
+const uuid = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
+export const buildingId = uuid(1);
+export const viewerId = uuid(2);
+export const sessionId = uuid(3);
+const documentId = uuid(4);
+export const revision = 'a'.repeat(64);
+const date = '2026-11-20T00:00:00Z';
+const q2 = { year: 2026, quarter: 2 };
+
+export function identity(id = buildingId): VerifiedQueryIdentity {
+  return { actorId: id, effectiveUserId: id, sessionId, expiresAt: Date.now() + 300000 };
+}
+
+export function requestFor(path: string, value?: unknown, options: { actor?: string; method?: string; signal?: AbortSignal; signed?: boolean } = {}) {
+  const actor = identity(options.actor);
+  const payload = Buffer.from(JSON.stringify({ sub: actor.actorId, exp: Math.floor(actor.expiresAt / 1000), session_id: actor.sessionId })).toString('base64url');
+  return new Request('https://example.test' + path, {
+    method: options.method ?? (value === undefined ? 'GET' : 'POST'), body: value === undefined ? undefined : JSON.stringify(value),
+    headers: options.signed === false ? {} : { Authorization: 'Bearer e30.' + payload + '.fixture', 'Content-Type': 'application/json' },
+    signal: options.signal,
+  });
+}
+
+export const dataAuthority: DataAuthority = {
+  ...identity(), policyVersion: 'v2-test-policy', permissionRevision: revision,
+  sessionActive: true, grants: ['query:catalog', 'query:quarter', 'query:brochure', 'export:internal'],
+  fields: ['height', 'totalArea', 'netEffectiveRent', 'vacantArea'], allBuildings: true, allSubmarkets: true, buildingIds: [], submarkets: [],
+};
+
+const leaseRecords = Array.from({ length: 13 }, (_, index) => ({
+  id: 'live:' + uuid(index + 20), source: 'live', fingerprint: revision,
+  buildingId, building: '合成金融大厦', alias: '合成金融大厦', match: 'exact', submarket: '金融街', industry: '金融',
+  start: index === 1 ? '2026-08-01' : '2026-06-12', end: index === 1 ? '2026-08-01' : '2026-06-12',
+  precision: 'date', area: String(1300 - index * 50), quality: 'OPERATIONAL', financials: {},
+}));
+const leaseMetadata = leaseRecords.map((row, index) => ({
+  source_record_id: row.id.slice(5), record_source: row.source, building_grade: index === 0 ? 'BP' : 'A',
+  district: '西城区', company: '合成租户' + index, demand_type: '新租',
+}));
+
+export function fixture() {
+  const settings = { revoke: false, revision, detail: true, export: true };
+  const files = new Map<string, Uint8Array>();
+  const received = new Set<string>();
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const control = { allowed: true, version: null, revision: uuid(5), paused: false,
+    disabledProviders: [], disabledModels: [], config: null, models: null };
+  const rpc = vi.fn((name: string, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    const response = (data: unknown) => ({ abortSignal: async () => ({ data, error: null }) });
+    if (name === 'ai_query_authority') {
+      return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
+        actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
+        policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants,
+        fields: dataAuthority.fields, all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] });
+    }
+    if (name === 'ai_query_snapshot_read') {
+      const fields = args.p_fields as string[];
+      const periods = args.p_periods as { year: number; quarter: number }[];
+      const submarkets = (args.p_submarkets as string[] | null) ?? ['CBD', '金融街'];
+      const ids = args.p_building_ids as string[] | null;
+      const values = { height: '210', netEffectiveRent: '230', totalArea: '10000', vacantArea: '1200' };
+      const project = (keys: string[]) => Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
+      const rows = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
+        { id: uuid(9), name: '合成 CBD 楼宇', submarket: 'CBD' }].filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
+        .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
+          metrics: fields.some(field => field !== 'height') ? periods.map(period => ({ id: row.id + '-q' + period.quarter,
+            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height')) })) : [],
+          brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height']) }] : [],
+        }));
+      return response({ snapshot_id: uuid(6), database_snapshot: '1:2:', read_at: date, expected_count: rows.length,
+        complete: true, periods, fields, inventory_time: 'current_catalog', brochure_selection: 'all_unresolved_record_candidates', rows });
+    }
+    if (name === 'ai_query_quarterly_coverage') {
+      return response({ ...syntheticQ3, permission_revision: settings.revision, fields: args.p_fields, year: args.p_year, quarter: args.p_quarter });
+    }
+    if (name === 'ai_query_available_periods') return response({ version: 'authorized-periods/1', permission_revision: settings.revision,
+      read_at: date, inventory_time: 'current_catalog', fields: args.p_fields, truncated: false, periods: [q2] });
+    if (name === 'ai_lease_research_snapshot') return response({ allowed: true, version: 'lease-research/1',
+      permission_revision: settings.revision, sources: ['live', 'history'], details: settings.detail, financials: false,
+      export: settings.export, minGroupSize: 3, rows: leaseRecords, links: [] });
+    if (name === 'ai_business_research_snapshot') {
+      const { tool } = args.p_plan as { tool: string };
+      if (tool === 'capabilities') return response({ allowed: true, modules: ['profile', 'stacking'], profileFields: ['submarket', 'height'] });
+      const stack = tool === 'query_stacking_plan';
+      const record = (table: string, values: Record<string, string>) => ({ table, id: stack ? uuid(11) : buildingId,
+        version: revision, recordedAt: date, asOf: date, period: null, values });
+      return response({ allowed: true, version: 'business-research/1', permission_revision: settings.revision, export: settings.export,
+        records: [{ id: stack ? uuid(11) : buildingId, name: '合成金融大厦', buildingId,
+          data: stack ? [record('stacking_plan_floors', { floor: '12', floorArea: '600', use: 'office' }),
+            record('stacking_plan_spaces', { status: 'vacant', verification: 'verified', unit: '1201', unitArea: '100' })]
+            : [record('buildings', { name: '合成金融大厦', submarket: '金融街' }), record('building_brochure_data', { height: '210' })] }],
+      });
+    }
+    if (name === 'ai_knowledge_access') return response({ allowed: true, revision: settings.revision,
+      documents: [{ id: documentId, buildingId, title: '合成楼书', version: revision, sha256: revision, mime: 'application/pdf',
+        size: 512, date: null, updatedAt: date, online: true, indexed: false }] });
+    if (name === 'ai_control_runtime') return response(control);
+    if (name === 'ai_model_budget') return response({ allowed: true });
+    if (name.startsWith('ai_query_audit_')) {
+      const replayed = name.includes('receive') && received.has(String(args.p_request_id));
+      if (name.includes('receive')) received.add(String(args.p_request_id));
+      return response({ event_id: args.p_event_id, sequence: 1, event_hash: revision, replayed });
+    }
+    throw new Error(name);
+  });
+  function from(table: string) {
+    const where: Record<string, unknown> = {};
+    const chain = {
+      select: (columns: string) => { where.columns = columns; return chain; }, order: () => chain, limit: () => chain,
+      eq: (key: string, value: string) => { where[key] = value; return chain; },
+      in: (key: string, values: string[]) => { where[key] = values; return chain; },
+      maybeSingle: async () => ({ data: { role: 'admin' }, error: null }),
+      abortSignal: async () => ({ error: null, data: table === 'lease_transactions_read_v1'
+        ? leaseMetadata.filter(row => row.record_source === where.record_source && (where.source_record_id as string[]).includes(row.source_record_id))
+          .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => String(where.columns).split(',').includes(name))))
+        : table === 'building_photos' ? [{ id: uuid(7), caption: '合成照片', created_at: date }]
+          : table === 'buildings' ? [{ id: buildingId, former_names: ['合成旧名'], district: '西城区' }]
+            : table === 'building_brochure_data' ? [{ building_id: buildingId, name_en: 'Synthetic Tower' }] : [] }),
+    };
+    return chain;
+  }
+  const client = { rpc, from: vi.fn(from), auth: { getUser: async (token: string) => ({
+    data: { user: { id: JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub } }, error: null,
+  }) }, storage: { from: () => ({
+    upload: async (path: string, value: Uint8Array) => {
+      if (files.has(path)) return { error: { statusCode: '409' } };
+      files.set(path, value); return { error: null };
+    },
+    download: async (path: string) => ({ error: files.has(path) ? null : {}, data: new Blob([Buffer.from(files.get(path) ?? [])]) }),
+    list: async (path: string, opts: { offset: number; limit: number }) => ({ error: null,
+      data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
+        .sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) }),
+    remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
+  }) } } as unknown as SupabaseClient;
+  return { client, settings, files, calls, control };
+}

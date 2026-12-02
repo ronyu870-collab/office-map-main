@@ -1,0 +1,114 @@
+export type AiReportComposition =
+  | 'submarket_comparison'
+  | 'supply_outlook'
+  | 'site_selection'
+  | 'asset_comparison';
+
+export type AiReportChartKind = 'comparison_bars' | 'supply_bars' | 'asset_rank';
+
+export type AiReportKeyMetric = {
+  label: string;
+  value: string;
+  subtext: string;
+  tone?: 'brand' | 'warm' | 'sage' | 'neutral';
+};
+
+export type AiReportChartItem = {
+  label: string;
+  primaryValue: number | null;
+  secondaryValue?: number | null;
+  badge?: string;
+  buildingId?: string;
+};
+
+export type AiReportSection = {
+  id: string;
+  title: string;
+  body: string;
+  evidenceRefs: string[];
+};
+
+export type AiReportCitedBuilding = {
+  id: string;
+  name: string;
+  submarket: string;
+  grade: string | null;
+  rent: number | null;
+  vacancyRate: number | null;
+  totalAreaSqm: number | null;
+  latestPeriod: string | null;
+};
+
+export type AiReportSourceRecord = {
+  id: string;
+  table: string;
+  label: string;
+  period: string | null;
+};
+
+export type AiReportPitchTarget =
+  | { kind: 'buildings'; buildingIds: string[] }
+  | { kind: 'submarket'; key: string }
+  | { kind: 'analysis-result'; id: string; resultId?: string };
+
+export type AiWebReportPayload = {
+  id: string;
+  sourceKind: 'v2_conversation' | 'live_benchmark';
+  composition: AiReportComposition;
+  compositionLabel: string;
+  question: string;
+  headline: string;
+  executiveSummary: string;
+  generatedAt: string;
+  dataVersion: string;
+  keyMetrics: AiReportKeyMetric[];
+  chart: {
+    kind: AiReportChartKind;
+    title: string;
+    primaryLabel: string;
+    primaryUnit: string;
+    secondaryLabel?: string;
+    secondaryUnit?: string;
+    items: AiReportChartItem[];
+  };
+  sections: AiReportSection[];
+  table: {
+    title: string;
+    columns: Array<{ key: string; label: string }>;
+    rows: Array<{
+      id: string;
+      buildingId?: string;
+      cells: Record<string, string | number | null>;
+    }>;
+  };
+  citedBuildings: AiReportCitedBuilding[];
+  pitchTarget: AiReportPitchTarget | null;
+  limitations: string[];
+  evidence: {
+    version: 'evidence-package/1';
+    packageId: string;
+    digest: string;
+    verified: boolean;
+    itemCount: number;
+    sources: AiReportSourceRecord[];
+  };
+};
+
+export type AiReportListItem = {
+  id: string;
+  sourceKind: 'v2_conversation' | 'live_benchmark';
+  composition: AiReportComposition;
+  compositionLabel: string;
+  title: string;
+  question: string;
+  updatedAt: string;
+  tag: string;
+};
+
+export type ResearchHubPayload = {
+  generatedAt: string;
+  userRole: string;
+  canAccessQuarterly: boolean;
+  aiReports: AiReportListItem[];
+  quickSubmarkets: string[];
+};

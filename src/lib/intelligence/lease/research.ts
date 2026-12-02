@@ -8,8 +8,11 @@ import { FIELD_REGISTRY_VERSION } from '../query/registry';
 import { LEASE_DOMAIN, leaseBindingSchema, leaseFinancialFields, leasePlanSchema, leaseSnapshotSchema,
   type LeasePlan, type LeaseRow, type LeaseSnapshot } from './protocol';
 
+type RecordMetadata = { company?: string | null; demand_type?: string | null; building_grade: string | null; district: string | null };
+
 const hash = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 export const leaseSnapshotHash = (s: LeaseSnapshot) => hash(s);
+export const leaseRecordEntityId = (id: string) => hash(id);
 const unknown = (reason = 'missing'): ResultCell => ({ kind: 'unknown', state: reason === 'invalid' ? 'invalid' : reason === 'disclosure_threshold' ? 'unverified' : 'missing', reason, sourceIds: [] });
 const text = (value: string | null): ResultCell => value === null || value === '' ? unknown() : ({ kind: 'text', value, sourceIds: [] });
 function number(value: unknown): ResultCell {
@@ -19,6 +22,7 @@ function number(value: unknown): ResultCell {
 const labels: Record<string, [string, string | null]> = {
   building: ['楼宇或项目', null], submarket: ['子市场', null], industry: ['行业', null], period: ['成交期间', null],
   precision: ['期间精度', null], identity: ['楼宇匹配状态', null], source: ['记录来源', null], area: ['成交面积', 'm2'],
+  tenant: ['租户名称', null], leaseType: ['租赁类型', null], buildingGrade: ['成交记录楼宇等级', null], district: ['行政区', null],
   count: ['成交记录数', 'transaction_count'], areaValidCount: ['有效面积记录数', 'transaction_count'],
   liveFaceRent: ['当前成交面价（录入口径）', 'lease_rent_raw'], historyFaceRent: ['历史成交面价（原始口径）', 'lease_rent_raw'],
   liveEffectiveRent: ['当前有效租金（非已核验净有效口径）', 'lease_rent_raw'],
@@ -64,11 +68,12 @@ function areaBand(raw: LeaseRow['area']) {
 }
 
 export function buildLeaseResult(snapshot: LeaseSnapshot, raw: unknown,
-  options: { includeDetailSources?: boolean } = {}): QueryResult {
+  options: { includeDetailSources?: boolean; metadata?: ReadonlyMap<string, RecordMetadata>; includeRow?: (row: LeaseRow) => boolean } = {}): QueryResult {
   const plan = leasePlanSchema.parse(raw); authorizeLeasePlan(plan, snapshot);
   const dedup = deduplicateLeaseRows(snapshot, plan.source);
   let uncertainDates = 0, boundaryDates = 0;
   const rows = dedup.rows.filter(row => {
+    if (options.includeRow && !options.includeRow(row)) return false;
     if (plan.submarkets && !plan.submarkets.includes(row.submarket ?? '')) return false;
     if (plan.buildingIds && (!['exact', 'reference'].includes(row.match) || !row.buildingId || !plan.buildingIds.includes(row.buildingId))) return false;
     if (plan.buildingName && row.building !== plan.buildingName && row.alias !== plan.buildingName) return false;
@@ -86,17 +91,23 @@ export function buildLeaseResult(snapshot: LeaseSnapshot, raw: unknown,
   if (plan.mode === 'details') {
     fields = plan.fields ?? ['building', 'submarket', 'industry', 'period', 'precision', 'identity', 'source', 'area'];
     if (new Set(fields).size !== fields.length) throw new Error('LEASE_DUPLICATE_FIELDS');
+    if (options.metadata) fields = [...fields, 'tenant', 'leaseType', 'buildingGrade', 'district'];
     resultRows = rows.map(row => {
       const cells: Record<string, ResultCell> = { building: text(row.building), submarket: text(row.submarket), industry: text(row.industry),
         period: text(row.start === row.end ? row.start : row.start + ' / ' + row.end), precision: text(row.precision),
         identity: text(row.match), source: text(row.source === 'live' ? '当前成交' : '历史成交'), area: number(row.area) };
+      const metadata = options.metadata?.get(row.id);
+      if (options.metadata) Object.assign(cells, {
+        tenant: text(metadata?.company ?? null), leaseType: text(metadata?.demand_type ?? null),
+        buildingGrade: text(metadata?.building_grade ?? null), district: text(metadata?.district ?? null),
+      });
       for (const f of leaseFinancialFields) {
         const applicable = f.startsWith('live') ? row.source === 'live' : f.startsWith('history') ? row.source === 'history' : true;
         const key = f.replace(/^(live|history)/, '').replace(/^./, s => s.toLowerCase());
         cells[f] = applicable ? number(row.financials[key as keyof LeaseRow['financials']]) : unknown('not_applicable');
       }
       // Opaque identifier, not a customer identity or an operational row key.
-      return { entityId: hash(row.id), cells };
+      return { entityId: leaseRecordEntityId(row.id), cells };
     });
   } else {
     const groups = new Map<string, { label: string; rows: LeaseRow[] }>();
@@ -152,11 +163,11 @@ export function buildLeaseResult(snapshot: LeaseSnapshot, raw: unknown,
     while (boundary && boundary.kind !== 'unknown' && count < resultRows.length && JSON.stringify(resultRows[count].cells[key]) === JSON.stringify(boundary)) count++;
     resultRows = resultRows.slice(0, count);
   }
-  const version = leaseSnapshotHash(snapshot), scope = hash(plan);
+  const version = options.metadata ? hash([leaseSnapshotHash(snapshot), [...options.metadata].sort(([a], [b]) => a.localeCompare(b))]) : leaseSnapshotHash(snapshot), scope = hash(plan);
   // A snapshot-level provenance reference exposes no original row values or customer IDs.
   const sourceId = 'lease:' + version + ':' + scope;
   const detailSources: SourceRef[] = [];
-  const detailRows = options.includeDetailSources && plan.mode === 'details' ? new Map(rows.map(row => [hash(row.id), row])) : null;
+  const detailRows = options.includeDetailSources && plan.mode === 'details' ? new Map(rows.map(row => [leaseRecordEntityId(row.id), row])) : null;
   resultRows = resultRows.map(row => {
     const record = detailRows?.get(row.entityId);
     return { ...row, cells: Object.fromEntries(fields.map(f => {

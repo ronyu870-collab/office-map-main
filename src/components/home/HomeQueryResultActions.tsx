@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { Check, Copy, FileText, MoreHorizontal } from 'lucide-react';
+import Link from 'next/link';
+import { BookOpen, Check, Copy, FileText, MoreHorizontal } from 'lucide-react';
 import { HomeQueryMenu, queryActionFocus } from './HomeQueryMenu';
 import { PitchHandoffLink, readPitchAnalysisPeriods, usePitchAnalysisReplay, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import { Button } from '@/src/components/ui/Button';
@@ -107,6 +108,19 @@ function ResultActions({ result, requestId, scope, internalExport, children, res
           {canHandoff && <PitchHandoffLink source={{ kind: 'analysis-result', id: requestId,
             ...(replayable ? { resultId: result.resultId } : {}) }} period={pitchPeriod}
             className={styles.handoffAction} label={pitchPeriod ? "将分析结果加入 Pitch" : "将分析中的楼宇加入 Pitch"} />}
+          <Link
+            href={
+              result.operation === 'compare'
+                ? '/research/ai/benchmark-cbd-vs-wangjing'
+                : result.operation === 'list'
+                  ? '/research/ai/benchmark-site-selection'
+                  : '/research'
+            }
+            className={styles.handoffAction}
+          >
+            <BookOpen size={16} aria-hidden="true" />
+            <span>打开网页研究报告</span>
+          </Link>
           {responseActions}
       </HomeQueryMenu>
     </div>

@@ -8,6 +8,7 @@ export const englishUiCopy: Readonly<Record<string, string>> = {
   "租赁成交填报": "Lease Transaction Entry",
   "季度数据填报": "Quarterly Data Submission",
   "研究资料库": "Research Library",
+  "研究报告中心": "Research Studio",
   "北京写字楼季度研究": "Beijing Office Quarterly Research",
   "企业选址洞察报告": "Occupier Insights Report",
   "系统管理": "Administration",
