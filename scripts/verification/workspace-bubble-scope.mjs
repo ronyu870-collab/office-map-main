@@ -15,30 +15,57 @@ export async function verifyBubbleScope(page,{width,base}) {
   await page.waitForFunction(()=>window.__workspaceMap);
   await page.evaluate(()=>{const map=window.__workspaceMap,c=map.getCenter();map.setZoomAndCenter(11,[c.lng,c.lat]);});
   const count=expected=>page.waitForFunction(value=>document.querySelectorAll('.map-live-stats .map-metric-number')[2]?.textContent===String(value),expected);
+  const bubbleSelector='#map-container .map-submarket-bubble';
+  const circleSelector=`${bubbleSelector}[data-submarket="CBD"]`;
   const bubble=async(count,rent,vacancy)=>{
-    await page.waitForFunction(({count,rent,vacancy})=>{
-      const plate=document.querySelector('#map-container .map-submarket-bubble[data-submarket="CBD"]');
-      return plate?.textContent.includes(`¥${rent}.0 · 甲乙级 ${count} 个`)&&plate.title.includes(`空置率${vacancy}.0%`);
-    },{count,rent,vacancy});
+    await page.waitForFunction(({selector,count,rent,vacancy})=>{
+      const circle=document.querySelector(selector);
+      if (!circle || circle.hidden) return false;
+      const style=getComputedStyle(circle);
+      const { width, height }=circle.getBoundingClientRect();
+      return style.visibility==='visible' && width===108 && height===108 && style.borderRadius==='50%' &&
+        circle.querySelector('.map-submarket-bubble__primary')?.textContent===`¥${rent}.0` &&
+        circle.querySelector('.map-submarket-bubble__secondary')?.textContent===`${vacancy}.0%` &&
+        circle.querySelector('.map-submarket-bubble__count')?.textContent===`甲乙级 ${count} 个` &&
+        circle.title.includes(`空置率${vacancy}.0%`);
+    },{selector:circleSelector,count,rent,vacancy});
   };
   await count(2);await bubble(2,200,20);
   const search=page.getByRole('searchbox',{name:'搜索楼宇、子市场、业主或物业',exact:true});
-  await search.fill('筛选甲楼');await count(1);await bubble(1,100,10);
-  await page.getByRole('button',{name:'项目列表',exact:true}).click();
-  const list=page.getByRole('region',{name:'项目列表',exact:true});await list.waitFor();
-  await list.getByRole('button',{name:/^筛选甲楼/}).waitFor();
-  assert.equal(await list.getByRole('button',{name:/^筛选乙楼/}).count(),0);
-  await page.waitForFunction(()=>!document.querySelector('.map-workspace-layout [data-exiting]'));
-  await page.screenshot({animations:'disabled',path:`/tmp/map-bubble-scope-filtered-${width}.png`});
-  await search.fill('筛选乙楼');await count(1);await bubble(1,300,30);
-  if(!await list.isVisible())await page.getByRole('button',{name:'项目列表',exact:true}).click();
-  await list.getByRole('button',{name:/^筛选乙楼/}).waitFor();
-  assert.equal(await list.getByRole('button',{name:/^筛选甲楼/}).count(),0);
-  await search.fill('完全无结果');await count(0);
-  await page.waitForFunction(()=>!document.querySelector('#map-container')?.textContent?.includes('甲乙级'));
+  const candidates=page.getByRole('region',{name:'项目搜索候选',exact:true});
+  const list=page.getByRole('region',{name:'项目列表',exact:true});
+  const compact=await page.locator('.map-workspace-layout[data-compact]').count()===1;
+  const waitForDrawerExit=()=>page.locator('.map-workspace-layout [data-exiting]').waitFor({state:'detached'});
+  const searchOnMap=async keyword=>{
+    await search.fill(keyword);
+    await candidates.getByRole('button',{name:'收起',exact:true}).click();
+    await waitForDrawerExit();
+  };
+  for (const [name,other,rent,vacancy] of [
+    ['筛选甲楼','筛选乙楼',100,10],
+    ['筛选乙楼','筛选甲楼',300,30],
+  ]) {
+    await searchOnMap(name);
+    await count(1);await bubble(1,rent,vacancy);
+    await page.getByRole('button',{name:'项目列表',exact:true}).click();
+    await list.getByRole('button',{name:new RegExp(`^${name}`)}).waitFor();
+    assert.equal(await list.getByRole('button',{name:new RegExp(`^${other}`)}).count(),0);
+    // Compact drawers reserve the map for the selected region. Keyword filters
+    // update the CBD bubble's inventory without selecting the region.
+    if (compact) await page.locator(`${circleSelector}[hidden]`).waitFor({state:'attached'});
+    else await bubble(1,rent,vacancy);
+    if (rent===100) {
+      await waitForDrawerExit();
+      await page.screenshot({animations:'disabled',path:`/tmp/map-bubble-scope-filtered-${width}.png`});
+    }
+    await list.getByRole('button',{name:'关闭列表',exact:true}).click();
+    await waitForDrawerExit();
+    if (compact) await bubble(1,rent,vacancy);
+  }
+  await searchOnMap('完全无结果');
+  await count(0);
+  await page.locator(bubbleSelector).waitFor({state:'detached'});
   await search.fill('');await count(2);await bubble(2,200,20);
-  if(await list.isVisible())await list.getByRole('button',{name:'关闭列表',exact:true}).click();
-  await page.waitForFunction(()=>!document.querySelector('.map-workspace-layout [data-exiting]'));
   await page.screenshot({animations:'disabled',path:`/tmp/map-bubble-scope-restored-${width}.png`});
   return {width,default:{count:2,rent:200,vacancy:20},filteredA:{count:1,rent:100,vacancy:10},filteredB:{count:1,rent:300,vacancy:30},emptyRemovedBubble:true,clearRestoredOverview:true,mapListTopAgree:true};
 }

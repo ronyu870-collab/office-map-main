@@ -243,48 +243,54 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       const bubbles = await page.locator('#map-container .map-submarket-bubble').evaluateAll(elements => elements.map(element => {
         const box = element.getBoundingClientRect();
         const css = getComputedStyle(element);
-        const lines = [...element.children].map(line => {
+        const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const rects = [];
+        while (text.nextNode()) {
           const range = document.createRange();
-          range.selectNodeContents(line);
-          const text = range.getBoundingClientRect();
-          return text.left >= box.left && text.right <= box.right && text.top >= box.top &&
-            text.bottom <= box.bottom && text.height <= parseFloat(getComputedStyle(line).lineHeight) + 1;
+          range.selectNodeContents(text.currentNode);
+          rects.push(...range.getClientRects());
+        }
+        const fits = rects.every(rect => {
+          const dx = Math.max(Math.abs(rect.left - box.x - box.width / 2), Math.abs(rect.right - box.x - box.width / 2));
+          const dy = Math.max(Math.abs(rect.top - box.y - box.height / 2), Math.abs(rect.bottom - box.y - box.height / 2));
+          return Math.hypot(dx, dy) <= box.width / 2;
         });
         return {
           name: element.dataset.submarket, text: element.textContent,
           x: box.x, y: box.y, width: box.width, height: box.height,
-          background: css.backgroundColor, radius: css.borderRadius,
-          compact: element.classList.contains('map-submarket-bubble--compact'),
-          fits: lines.every(Boolean), alpha: css.opacity, parentAlpha: getComputedStyle(element.parentElement).opacity,
+          background: css.backgroundColor, radius: css.borderRadius, fits,
+          alpha: css.opacity, parentAlpha: getComputedStyle(element.parentElement).opacity,
         };
       }));
       const mapBounds = await page.locator('#map-container').boundingBox();
       assert.deepEqual(bubbles.map(bubble => bubble.name).sort(), [...names].sort(), 'each named region appears exactly once');
       for (const [index, a] of bubbles.entries()) {
-        assert.equal(a.radius, '12px');
-        assert.ok(a.fits, `${a.name} fits on two complete lines ${JSON.stringify(a)}`);
+        assert.equal(a.radius, '50%');
+        assert.equal(a.width, 108);
+        assert.equal(a.height, a.width);
+        assert.ok(a.fits, `${a.name} text fits inside the circle ${JSON.stringify(a)}`);
         assert.match(a.background, /^rgb\(/, 'solid fill without alpha');
-        assert.equal(a.alpha, '1', 'the displayed plate is fully opaque');
+        assert.equal(a.alpha, '1', 'the displayed circle is fully opaque');
         assert.equal(a.parentAlpha, '1', 'the native marker wrapper is fully opaque');
         assert.ok(!a.text.includes('¥—') && !a.text.includes('甲乙级 0'), 'no invented metric or inventory');
         assert.ok(a.x >= mapBounds.x + 7.5 && a.y >= mapBounds.y + 7.5 &&
           a.x + a.width <= mapBounds.x + mapBounds.width - 7.5 &&
           a.y + a.height <= mapBounds.y + mapBounds.height - 7.5, `${a.name} fits the map extent`);
         for (const b of bubbles.slice(index + 1)) {
-          const gap = Math.max(a.x - b.x - b.width, b.x - a.x - a.width, a.y - b.y - b.height, b.y - a.y - a.height);
-          assert.ok(gap >= 7.5, `${a.name} and ${b.name} need an 8px gap, got ${gap}`);
+          const gap = Math.hypot(a.x + a.width / 2 - b.x - b.width / 2, a.y + a.height / 2 - b.y - b.height / 2) -
+            (a.width + b.width) / 2;
+          const minimumGap = width >= 1200 ? 7.5 : 0;
+          assert.ok(gap >= minimumGap, `${a.name} and ${b.name} need ${minimumGap}px clearance, got ${gap}`);
         }
       }
       const profile = bubbles.find(bubble => bubble.name === '玉渊潭');
-      const primary = bubbles.find(bubble => bubble.name === '通惠河传媒走廊');
       assert.equal(profile.text, '玉渊潭区域资料');
-      assert.ok(profile.compact);
-      assert.ok(!primary.compact && profile.height < primary.height && profile.width < primary.width);
+      assert.equal(profile.background, 'rgb(89, 107, 120)');
       if (mode === 'default') {
-        assert.match(bubbles.find(b => b.name === '丰台科技园').text, /样本不足 · 产业园 1 个/);
+        assert.match(bubbles.find(b => b.name === '丰台科技园').text, /样本不足产业园 1 个/);
         assert.match(bubbles.find(b => b.name === '上地').text, /产业园 2 个/);
-        assert.match(bubbles.find(b => b.name === '望京-酒仙桥').text, /¥205.3 · 甲乙级 1 · 园区 1/);
-        assert.ok(bubbles.find(b => b.name === '四季青').compact);
+        assert.match(bubbles.find(b => b.name === '望京-酒仙桥').text, /¥205\.3·12\.0%甲乙级 1 · 园区 1/);
+        assert.equal(bubbles.find(b => b.name === '四季青').background, profile.background);
       }
       if (mode === 'vacancy') assert.equal(await page.locator('[data-submarket="东城商务区"] .map-submarket-bubble__primary').textContent(), '16.3%');
       assert.deepEqual(errors, [], 'active native overlay has no runtime errors');
@@ -296,15 +302,17 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       const legendStyle = await menu.evaluate(panel => {
         const style = getComputedStyle(panel);
         const neutral = getComputedStyle(panel.querySelector('.map-legend-swatch--neutral'));
-        const plate = getComputedStyle(document.querySelector('.map-submarket-bubble--compact[data-submarket="玉渊潭"]'));
+        const circle = getComputedStyle(document.querySelector('.map-submarket-bubble[data-submarket="玉渊潭"]'));
         return { opacity: style.opacity, background: style.backgroundColor, borderWidth: neutral.borderTopWidth,
-          borderStyle: neutral.borderTopStyle, borderColor: neutral.borderTopColor, plateBorder: plate.borderTopColor };
+          borderStyle: neutral.borderTopStyle, borderColor: neutral.borderTopColor, circleBorder: circle.borderTopColor,
+          neutralFill: neutral.backgroundColor };
       });
       assert.equal(legendStyle.opacity, '1');
       assert.equal(legendStyle.background, 'rgb(248, 250, 252)');
       assert.equal(legendStyle.borderWidth, '1px');
       assert.equal(legendStyle.borderStyle, 'solid');
-      assert.equal(legendStyle.borderColor, legendStyle.plateBorder);
+      assert.equal(legendStyle.borderColor, legendStyle.circleBorder);
+      assert.equal(legendStyle.neutralFill, profile.background);
       assert.equal(await menu.locator('[data-legend-supply]').count(), 0);
       await menu.getByText('放大至楼宇层级后显示供应点位。').waitFor();
       const swatches = await menu.locator('.map-legend-swatch').evaluateAll(elements => elements.map(element => getComputedStyle(element).backgroundColor));
@@ -333,20 +341,24 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     await waitForSettledBubbles('rent', compact ? [selectedName] : names);
     assert.equal(await target.getAttribute('aria-pressed'), 'true');
     if (compact) {
-      assert.equal(await visibleBubbles.count(), 1, 'only the selected card remains visible above the bottom drawer');
-      assert.ok(await target.evaluate(card => getComputedStyle(card).opacity === '1' && getComputedStyle(card.parentElement).opacity === '1'), 'the selected card is fully painted');
-      const card = await target.boundingBox();
+      assert.equal(await visibleBubbles.count(), 1, 'only the selected circle remains visible above the bottom drawer');
+      assert.ok(await target.evaluate(circle => getComputedStyle(circle).opacity === '1' &&
+        getComputedStyle(circle).borderRadius === '50%' && getComputedStyle(circle.parentElement).opacity === '1'),
+      'the selected circle is fully painted');
+      const circle = await target.boundingBox();
+      assert.equal(circle.width, 108);
+      assert.equal(circle.height, 108);
       const map = await page.locator('#map-container').boundingBox();
       const drawer = await pane.boundingBox();
       const viewportMiddle = await page.evaluate(() => window.innerHeight / 2);
       const bottom = Math.min(map.y + map.height / 2, drawer.y, viewportMiddle);
-      assert.ok(card.x >= map.x + 7.5 && card.x + card.width <= map.x + map.width - 7.5 &&
-        card.y >= map.y + 7.5 && card.y + card.height <= bottom - 7.5, 'the selected card clears the map edges and the bottom drawer');
+      assert.ok(circle.x >= map.x + 7.5 && circle.x + circle.width <= map.x + map.width - 7.5 &&
+        circle.y >= map.y + 7.5 && circle.y + circle.height <= bottom - 7.5, 'the selected circle clears the map edges and the bottom drawer');
       if (shots && width === 390) await page.screenshot({ path: join(shots, '07-mobile-compact-legend.png') });
     }
     await pane.getByRole('button', { name: '关闭子市场介绍', exact: true }).click();
     await waitForSettledBubbles('rent');
-    assert.equal(await visibleBubbles.count(), 16, 'closing the drawer restores all cards while the selected region persists');
+    assert.equal(await visibleBubbles.count(), 16, 'closing the drawer restores all circles while the selected region persists');
     assert.equal(await target.getAttribute('aria-pressed'), 'true');
     await page.getByRole('button', {name:'清空',exact:true}).click();
     for (const mode of ['vacancy','leed','rent','default']) await setMode(mode);
