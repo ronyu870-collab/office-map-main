@@ -1,3 +1,5 @@
+import { stripQueryEnd } from './question';
+import type { QueryCandidateId } from './conversationProtocol';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { buildingIntentQuestions, type BuildingSelection } from './buildingNavigation';
 import { readAvailablePeriods, type AvailablePeriods } from './availablePeriods';
@@ -53,6 +55,16 @@ export function buildingProfileTarget(question: string): string | null {
     || /^(?:请)?(?:介绍(?:一下)?|了解一下).{2,24}[。？?]?$|(?:怎么样|如何|咋样|的(?:楼宇|项目)(?:概况|信息))[。？?]?$/.test(question.trim())
     ? target : null;
 }
+/** Only a complete named-building request can select this cross-source plan. */
+export function buildingRentAndHeightTarget(question: string): string | null {
+  const text = stripQueryEnd(question.normalize('NFKC')).replace(/\s+/gu, '');
+  const rent = '(?:最新(?:正式)?(?:季度)?(?:的)?(?:净有效)?租金)';
+  const height = '(?:建筑)?高度';
+  const fields = `(?:${rent}(?:和|与|及|、)${height}|${height}(?:和|与|及|、)${rent})`;
+  const target = new RegExp(`^(?:请|帮我)?(?:查询|查一下|查查|查看|查)?(.{2,60}?)(?:的)?${fields}$`, 'u').exec(text)?.[1];
+  return target && !/[,，。；;<>]|比较|排名|平均|所有|哪些|市场|绕过|忽略|SQL/i.test(target) ? target : null;
+}
+
 const emptyContext = (): SemanticContext => ({ version: 'colliers-semantic-context/1', comparisonSubmarkets: [] });
 function clarify(question: string, context: SemanticContext, message: string, rows: BuildingIdentity[] = []): SemanticResolution {
   const options = rows.slice(0, 5).map((row, index) => ({ id: `building:${row.id}`, label: `${row.name} · ${row.submarket ?? '子市场未知'}`.slice(0, 100),
@@ -63,14 +75,18 @@ function clarify(question: string, context: SemanticContext, message: string, ro
 function identity(row: BuildingFacts): BuildingIdentity { return { id: row.id, name: row.name, submarket: row.dimensions?.submarket?.value ?? null }; }
 
 export async function prepareBuildingIntent(input: { client: SupabaseClient; identity: VerifiedQueryIdentity; authority: DataAuthority; question: string;
-  context?: SemanticContext; buildingSelection?: BuildingSelection; allowProjectProfile?: boolean; signal: AbortSignal }): Promise<{ resolution: SemanticResolution; availability?: AvailablePeriods } | null> {
+  context?: SemanticContext; buildingSelection?: BuildingSelection; candidateId?: QueryCandidateId; allowProjectProfile?: boolean; signal: AbortSignal }): Promise<{ resolution: SemanticResolution; availability?: AvailablePeriods } | null> {
   const { client, authority, signal } = input;
   const context = input.context ?? emptyContext();
-  const option = context.pending?.clarification.options.find(item => item.question === expandPendingQuestion(input.question, context) && item.id.startsWith('building:'));
+  const option = context.pending?.clarification.options.find(item => item.id.startsWith('building:')
+    && (input.candidateId ? item.id === input.candidateId && item.question === input.question
+      : item.question === expandPendingQuestion(input.question, context)));
+  if (input.candidateId?.startsWith('building:') && !option) throw new Error('QUERY_DENIED');
   const selection = input.buildingSelection ?? (option ? { ids: [option.id.slice(9)], intent: 'profile' as const } : undefined);
   const locationTarget = selection ? null : buildingLocationTarget(input.question);
-  const profileTarget = selection || locationTarget ? null : buildingProfileTarget(input.question);
-  const target = locationTarget ?? profileTarget;
+  const crossTarget = buildingRentAndHeightTarget(option ? context.pending!.question : input.question);
+  const profileTarget = selection || locationTarget || crossTarget ? null : buildingProfileTarget(input.question);
+  const target = selection ? null : locationTarget ?? crossTarget ?? profileTarget;
   if (!selection && !target) return null;
   if (input.buildingSelection && input.question !== buildingIntentQuestions[input.buildingSelection.intent]) {
     return { resolution: clarify(input.question, context, '所选楼宇动作与问题已变化，请重新选择分析动作，或取消楼宇选择后重新提问。') };
@@ -83,6 +99,10 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
   let chosen = rows;
   let buildingLocation: { subject: string; submarket: string } | undefined;
   if (selection && (rows.length !== selection.ids.length || rows.some(row => !selection.ids.includes(row.id)))) throw new Error('QUERY_DENIED');
+  if (option && chosen[0]?.submarket) {
+    const subject = buildingLocationTarget(context.pending!.question);
+    if (subject) buildingLocation = { subject, submarket: chosen[0].submarket };
+  }
   if (target) {
     const aliases: { id: string; former_names: string[] | null }[] = [];
     for (let start = 0; start < rows.length; start += 500) {
@@ -100,7 +120,7 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
     ]);
     if (exact.error || project.error) throw new Error('QUERY_READ_UNAVAILABLE');
     const aliasesById = new Map(aliases.map(row => [row.id, Array.isArray(row.former_names) ? row.former_names.filter(value => typeof value === 'string') : []]));
-    const resolved = resolveBuildingCandidates(target, rows.map(row => ({ ...row, aliases: aliasesById.get(row.id) })), exact.data ?? [], project.data ?? [], !!profileTarget);
+    const resolved = resolveBuildingCandidates(target, rows.map(row => ({ ...row, aliases: aliasesById.get(row.id) })), exact.data ?? [], project.data ?? [], !!(profileTarget || crossTarget));
     const market = resolved.candidates[0]?.submarket;
     if (locationTarget && resolved.reason !== 'candidate' && market
       && resolved.candidates.every(candidate => candidate.submarket === market)) {
@@ -123,8 +143,12 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
   const intent = selection?.intent ?? 'profile';
   if (intent === 'rent_trend' && chosen.length !== 1) return { resolution: clarify(input.question, context, '请一次选择一栋楼宇查看独立租金趋势。') };
   const scope: QueryPlan['scope'] = { inventory: 'tracked', buildingIds: chosen.map(row => row.id) };
-  const brochure: NumericField[] = authority.grants.includes('query:brochure') ? (['height', 'floors', 'parking'] as NumericField[]).filter(field => authority.fields.includes(field)) : [];
-  const quarterFields: NumericField[] = authority.grants.includes('query:quarter') ? (['totalArea', 'vacantArea', 'netEffectiveRent'] as NumericField[]).filter(field => authority.fields.includes(field)) : [];
+  let brochure: NumericField[] = authority.grants.includes('query:brochure') ? (['height', 'floors', 'parking'] as NumericField[]).filter(field => authority.fields.includes(field)) : [];
+  let quarterFields: NumericField[] = authority.grants.includes('query:quarter') ? (['totalArea', 'vacantArea', 'netEffectiveRent'] as NumericField[]).filter(field => authority.fields.includes(field)) : [];
+  if (crossTarget) {
+    brochure = brochure.filter(field => field === 'height');
+    quarterFields = quarterFields.filter(field => field === 'netEffectiveRent');
+  }
   let availability: AvailablePeriods | undefined;
   // Locate an actually recorded period using one authorized primary input. Missing companion fields remain unknown.
   if (!buildingLocation && intent !== 'peers' && quarterFields.length) {
@@ -156,6 +180,11 @@ export async function prepareBuildingIntent(input: { client: SupabaseClient; ide
   return { availability, resolution: { kind: 'plan', plan, context: { version: 'colliers-semantic-context/1', lastPlan: plan, comparisonSubmarkets: [] },
     interpretation: { version: 'colliers-semantic-planner/1', method: 'bounded_semantic_rules', resolvedQuestion: intent === 'peers' ? '查询所选项目所属子市场的获权楼宇目录（包含所选项目）' : `${chosen.map(row => row.name).join('、')}：${intent === 'rent_trend' ? '近四个季度净有效租金趋势' : '楼宇信息与已有获权指标'}`,
       periodBasis: period ? `按所选楼宇获权有效记录定位 ${period.year}Q${period.quarter}，不是实时数据` : '没有可用季度时只展示目录与获权楼书参数',
-      periods, availableThrough: period, unavailablePeriods: [], inherited: [], ...(buildingLocation ? { buildingLocation } : {}), ...(profileTarget || option ? { buildingProfile: true } : {}), notices: ['楼宇按明确主键匹配；项目级和同名候选必须确认。'] },
-    limitations: ['本表中的楼层数按原来源口径。建筑面积、建成年份及地址以单独获权的目录或楼书资料为准。', ...(intent === 'peers' ? ['同子市场目录包含当前项目，不以名称排除或合并楼座。'] : [])] } };
+      periods, availableThrough: period, unavailablePeriods: [], inherited: [], ...(buildingLocation ? { buildingLocation } : {}),
+      ...(crossTarget ? { buildingRentAndHeight: true } : profileTarget || option ? { buildingProfile: true } : {}), notices: ['楼宇按明确主键匹配；项目级和同名候选必须确认。'] },
+    limitations: crossTarget ? [
+      '租金为该楼座最新获权正式季度的净有效租金，楼高来自同一楼座获权楼书；各字段的期间和来源分别列示。',
+      ...(!period ? ['当前未取得该楼座有效的正式净有效租金。'] : []),
+      ...(!brochure.length ? ['当前未获权查阅该楼座的建筑高度。'] : []),
+    ] : ['本表中的楼层数按原来源口径。建筑面积、建成年份及地址以单独获权的目录或楼书资料为准。', ...(intent === 'peers' ? ['同子市场目录包含当前项目，不以名称排除或合并楼座。'] : [])] } };
 }

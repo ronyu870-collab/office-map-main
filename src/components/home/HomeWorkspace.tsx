@@ -23,6 +23,8 @@ import {
 
 import { WorkspaceShell } from '@/src/components/layout';
 import { HomeIntentLink } from './HomeIntentLink';
+import { HomeQueryBoundary } from './HomeQueryBoundary';
+import { queryScopeKey } from '@/src/services/trustedQueryClient';
 import { HomeQuery } from './HomeQuery';
 import styles from './HomeWorkspace.module.css';
 import type { HomeTeamActivityProps } from './HomeTeamActivity';
@@ -419,6 +421,18 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     impersonationActive: isImpersonating,
   }));
   const canSeeIntelligence = Boolean(activeSession && !isImpersonating && !targetUserId && isIntelligencePreviewEnabled(activeRole));
+  const visibleQueryScope = canSeeIntelligence ? queryScopeKey(queryScope) : null;
+  const previousQueryScope = React.useRef(visibleQueryScope);
+  React.useEffect(() => {
+    const previous = previousQueryScope.current;
+    previousQueryScope.current = visibleQueryScope;
+    if (previous && !visibleQueryScope) {
+      const reason = status === 'unauthenticated' ? 'signed_out'
+        : !activeSession || isImpersonating || targetUserId ? 'identity_changed' : 'access_revoked';
+      console.info('AI_WORKSPACE_EXIT', { reason });
+      try { sessionStorage.removeItem(`trusted-query:last:${previous}`); } catch { /* Storage is optional. */ }
+    }
+  }, [visibleQueryScope, status, activeSession, isImpersonating, targetUserId]);
   const canSeeAdminReportCards = canReadQuarterlyResearch(activeRole, isImpersonating);
   // 首页入口的可见范围不改变企业选址洞察报告的公开分享链接。
   const visibleBusinessWorkspaces = activeSession ? BUSINESS_WORKSPACES.filter(workspace =>
@@ -475,7 +489,9 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
             <h1 id="home-title" className="sr-only">{t("主页")}</h1>
             <div className={styles.workSurface}>
               {(canSeeIntelligence || !activeSession) && <div className={styles.queryArea}>
-                {activeSession ? <HomeQuery scope={queryScope} displayName={activeSession.displayName} />
+                {activeSession ? <HomeQueryBoundary surface="workspace" resetKey={visibleQueryScope}>
+                  <HomeQuery scope={queryScope} displayName={activeSession.displayName} />
+                </HomeQueryBoundary>
                   : <div className={styles.querySkeleton} aria-hidden="true" />}
               </div>}
               <nav className={styles.navigation} aria-label={t("业务入口")}>

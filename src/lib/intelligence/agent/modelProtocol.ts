@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const modelFinishReasonSchema = z.enum(['stop', 'tool_calls', 'length', 'content_filter',
+  'insufficient_system_resource', 'function_call', 'completed', 'incomplete', 'failed', 'cancelled']);
 export const modelModeSchema = z.enum(['quick', 'professional', 'deep']);
 export type ModelMode = z.infer<typeof modelModeSchema>;
 
@@ -18,6 +20,8 @@ export type AgentCompletion = {
   inputTokens: number | null; outputTokens: number | null;
   cachedInputTokens?: number | null; reasoningTokens?: number | null;
   providerRequestId?: string;
+  httpStatus?: number;
+  finishReason?: string;
 };
 export type AgentToolDefinition = { name: string; description: string; parameters: Record<string, unknown> };
 export type ReasoningEffort = 'low' | 'high' | 'max';

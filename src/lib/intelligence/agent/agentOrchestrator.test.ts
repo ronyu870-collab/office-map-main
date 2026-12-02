@@ -109,7 +109,7 @@ describe('Colliers AI 4.0 native Agent loop', () => {
     expect(result.unresolvedFailures).toEqual([
       { tool: 'query_verified_real_estate', code: 'source_unavailable' },
     ]);
-    expect(result.answer).toContain('未取得可核验的完整结果');
+    expect(result.answer).toContain('未取得可核验的数据结果');
   });
 
   it('forces a verified catalog read before describing CBD buildings', async () => {
@@ -180,6 +180,18 @@ describe('Colliers AI 4.0 native Agent loop', () => {
       invoke: vi.fn().mockResolvedValue(completion(null, many)) }))
       .rejects.toThrow('AGENT_TOOL_BUDGET_EXCEEDED');
     expect(runTool).not.toHaveBeenCalled();
+  });
+
+  it('delivers the verified result when the final quick-mode step exceeds the tool budget', async () => {
+    const result = { resultId: randomUUID() };
+    const runTool = vi.fn().mockResolvedValue({ content: '{"status":"ready"}', result });
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(completion(null, [{ id: 'first', question: '查数' }]))
+      .mockResolvedValueOnce(completion(null, [{ id: 'last', question: '补充' }]));
+    const out = await runAgentLoop({ question: '综合查数', signal, runTool, invoke, limits: { rounds: 2, tools: 1 } });
+    expect(out).toMatchObject({ result, executionStatus: 'partial',
+      unresolvedFailures: [{ tool: 'execution', code: 'tool_limit' }] });
+    expect(runTool).toHaveBeenCalledOnce();
   });
 
   it('inherits only verified server-provided history, not arguments from the browser', async () => {
@@ -262,7 +274,7 @@ describe('Colliers AI 4.0 native Agent loop', () => {
     const result = await runAgentLoop({ question: '查询CBD所有楼宇', signal, invoke, runTool });
     expect(result.executionStatus).toBe('limited');
     expect(result.unresolvedFailures).toEqual([{ tool: 'query_verified_real_estate', code: 'source_unavailable' }]);
-    expect(result.answer).toContain('未取得可核验的完整结果');
+    expect(result.answer).toContain('未取得可核验的数据结果');
   });
 
   it('fails closed after repeated invalid requests, never unbounded retries', async () => {

@@ -31,6 +31,18 @@ describe('management HTTP trusted boundary',()=>{
   const response=await handleManagement(request({action:'tasks',from:new Date(Date.now()-60000).toISOString(),to:new Date().toISOString()}),deps);
   expect(response.status).toBe(403);expect(await response.json()).toEqual({status:'denied'});expect(reads).toBe(2);
  });
+ it('reads legacy operational rows and events before the Phase 1 migration',async()=>{
+  const requestId=crypto.randomUUID(),at=new Date().toISOString();
+  const legacy={route:'bounded_agent',mode:'professional',errorCode:'timeout'};
+  const deps=dependencies(name=>name==='ai_control_manage'?current():{
+   allowed:true,asOf:at,request:{request_id:requestId,received_at:at,updated_at:at,last_sequence:2,state:'failed',metadata:legacy},
+   events:[{event_id:crypto.randomUUID(),sequence:2,at,metadata:{protocol:'ai-operations/1',kind:'failed',type:'lifecycle',...legacy}}],
+   hasMore:false,
+  });
+  const response=await handleManagement(request({action:'detail',requestId}),deps);
+  expect(response.status).toBe(200);
+  expect((await response.json()).data).toMatchObject({request:{metadata:legacy},events:[{metadata:legacy}]});
+ });
  it('uses the actual production router for fixed offline evaluations without a paid adapter or arbitrary executor',async()=>{
   const deps=dependencies((name,args)=>name==='ai_control_admin'?{allowed:true,run:{summary:(args.p_input as {summary:unknown}).summary}}:current());const response=await handleManagement(request({action:'evaluate'}),deps);expect(response.status).toBe(200);
   const body=await response.json();expect(body.data.run.summary.paidCalls).toBe(0);expect(body.data.run.summary.results.every((r:{state:string})=>r.state==='offline_passed')).toBe(true);

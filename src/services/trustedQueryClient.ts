@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { agentFailureCodeSchema } from '@/src/lib/intelligence/agent/agentFailures';
 import { QueryClientError } from './queryClientErrors';
 import { deliveryFailureMessages, type DeliveryFailure } from '@/src/lib/intelligence/query/deliveryFailures';
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
@@ -37,12 +38,12 @@ import type { ArtifactInput } from '@/src/lib/intelligence/query/artifacts';
 import type { ChartRequest, ResultChart } from '@/src/lib/intelligence/query/charts';
 import { answerSelectionSchema } from '@/src/lib/intelligence/query/answerSelection';
 import { resultViewSchema, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
-import { queryActionSchema, queryClarificationReasonSchema, queryConversationSchema, type QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
+import { queryActionSchema, queryClarificationReasonSchema, queryConversationSchema, type QueryCandidateId, type QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
 
 import { modelModeSchema, type ModelMode } from '@/src/lib/intelligence/agent/modelProtocol';
 
 const capabilitiesSchema = z.object({ modelModes: z.array(modelModeSchema).max(3).optional(), enabled: z.boolean(), examples: z.array(z.string()).max(20), permissionRevision: z.string().optional(), internalExport: z.boolean().optional(), agentEnabled: z.boolean().optional(), agentStreamEnabled: z.boolean().optional() });
-export const queryReplySchema = z.object({ requestId: z.uuid().optional(), status: z.string(), reason: z.union([queryClarificationReasonSchema, z.enum(['scope_limit', 'history_reopen'])]).optional(), error: z.string().optional(), message: z.string().optional(), result: resultViewSchema.optional(), answerSelection: answerSelectionSchema.optional(), historySaved: z.boolean().optional(), isNativeAgent: z.boolean().optional(),
+export const queryReplySchema = z.object({ requestId: z.uuid().optional(), status: z.string(), reason: z.union([queryClarificationReasonSchema, z.enum(['scope_limit', 'history_reopen'])]).optional(), error: z.string().optional(), failureCode: agentFailureCodeSchema.optional(), message: z.string().optional(), result: resultViewSchema.optional(), answerSelection: answerSelectionSchema.optional(), historySaved: z.boolean().optional(), isNativeAgent: z.boolean().optional(),
   conversation: queryConversationSchema.optional(), options: z.array(queryActionSchema).max(6).optional(),
   agent: z.object({
     model: z.string().max(120), modelCalls: z.number().int().nonnegative(),
@@ -69,7 +70,10 @@ const replySchema = queryReplySchema;
 export type QueryReply = z.infer<typeof replySchema>;
 function decodeQueryReply(value: unknown): QueryReply {
   const decoded = replySchema.safeParse(value);
-  if (!decoded.success) throw new QueryClientError('protocol', '查询响应协议不兼容。');
+  if (!decoded.success) {
+    const requestId = z.object({ requestId: z.uuid() }).safeParse(value).data?.requestId;
+    throw new QueryClientError('protocol', '查询响应协议不兼容。', undefined, undefined, requestId);
+  }
   return decoded.data;
 }
 export type QueryAccess = z.infer<typeof capabilitiesSchema>;
@@ -192,16 +196,19 @@ async function callOnce(path: string, scope: QueryClientScope, signal: AbortSign
     signal.throwIfAborted();
     throw deliveryHttpError(response.status, failure);
   }
-  if (['/capabilities', '/agent', ''].includes(path) && (response.status === 401 || response.status === 403))
+  if (['/capabilities', '/agent', ''].includes(path) && response.status === 401)
     throw new QueryClientError('identity', '查询身份已变化，请重新进入主页。');
   if (!response.headers.get('content-type')?.includes('application/json')) {
-    if (response.status === 401 || response.status === 403) throw new QueryClientError('identity', '查询身份已变化，请重新进入主页。');
+    if (response.status === 401) throw new QueryClientError('identity', '查询身份已变化，请重新进入主页。');
+    if (response.status === 403) throw deliveryError('access_denied');
     throw new QueryClientError('service', '查询服务未返回可识别的结果。');
   }
   if (path === '/capabilities' && !response.ok) throw new QueryClientError('service', '暂时无法核对查询资格。');
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.byteLength > 64 * 1024 * 1024) throw new Error('查询响应过大。');
-  const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+  catch { throw new QueryClientError('protocol', '查询响应无法解析。'); }
   if (value && typeof value === 'object') await bindReceipt(value, response, bytes);
   await currentSession();
   if (downloadResultId) throw deliveryError('unavailable');
@@ -239,13 +246,13 @@ export const trustedQueryClient = {
   originalDocument: async (scope:QueryClientScope,input:{requestId:string;resultId:string;sourceId:string;action:'original'},signal:AbortSignal):Promise<{blob:Blob;filename:string}>=>
     received(scope,null,await call('/document',scope,signal,input,input.resultId) as {blob:Blob;filename:string}),
   capabilities: async (scope: QueryClientScope, signal: AbortSignal): Promise<QueryAccess> => capabilitiesSchema.parse(await call('/capabilities', scope, signal)),
-  submit: async (scope: QueryClientScope, input: { idempotencyKey: string; question: string; conversation?: QueryConversation; buildingSelection?: BuildingSelection; replayRequestId?: string }, signal: AbortSignal): Promise<QueryReply> => {
+  submit: async (scope: QueryClientScope, input: { idempotencyKey: string; question: string; candidateId?: QueryCandidateId; conversation?: QueryConversation; buildingSelection?: BuildingSelection; replayRequestId?: string }, signal: AbortSignal): Promise<QueryReply> => {
     const raw = await call('', scope, signal, input), reply = decodeQueryReply(raw);
     if (reply.conversation && (!input.conversation || reply.conversation.id !== input.conversation.id
       || reply.conversation.parentRequestId !== input.conversation.parentRequestId)) throw new Error('查询响应与当前对话不一致，请重试原请求。');
     return received(scope, raw, reply);
   },
-  submitAgent: async (scope: QueryClientScope, input: { idempotencyKey: string; question: string; conversation?: QueryConversation; mode?: ModelMode }, signal: AbortSignal): Promise<QueryReply> => {
+  submitAgent: async (scope: QueryClientScope, input: { idempotencyKey: string; question: string; candidateId?: QueryCandidateId; conversation?: QueryConversation; mode?: ModelMode }, signal: AbortSignal): Promise<QueryReply> => {
     if (!input.conversation) throw new Error('需要有效的对话标识。');
     const raw = await call('/agent', scope, signal, input), reply = decodeQueryReply(raw);
     if (reply.conversation && (reply.conversation.id !== input.conversation.id
@@ -253,7 +260,7 @@ export const trustedQueryClient = {
     return received(scope, raw, reply);
   },
   submitAgentStream: async (scope: QueryClientScope,
-    input: { idempotencyKey: string; question: string; conversation: QueryConversation; mode?: ModelMode },
+    input: { idempotencyKey: string; question: string; candidateId?: QueryCandidateId; conversation: QueryConversation; mode?: ModelMode },
     signal: AbortSignal, onProgress: (event: AgentProgressEvent) => void): Promise<QueryReply> => {
     const raw = await call('/agent/stream', scope, signal, input, undefined, onProgress);
     const reply = decodeQueryReply(raw);

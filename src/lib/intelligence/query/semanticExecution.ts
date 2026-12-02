@@ -5,7 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuditPort } from './admission';
 import type { AuditKeys } from './auditStore';
 import { readAvailablePeriodGroups, readCommonMarketPeriods, type AvailablePeriods } from './availablePeriods';
-import { SEMANTIC_PROTOCOL_VERSION, type QueryConversation } from './conversationProtocol';
+import { SEMANTIC_PROTOCOL_VERSION, type QueryCandidateId, type QueryConversation } from './conversationProtocol';
 import { authorizeConversationPlan, readConversation } from './conversationStore';
 import { quarterKey, type Quarter } from './contracts';
 import { MODEL_INTENT_LIMITS, semanticModelConfigured, understandWithModel } from './modelIntent';
@@ -24,7 +24,7 @@ import { resolveAssistantHelp } from './assistantHelp';
 import { readQuarterlyCoverage, describeQuarterlyCoverage, type QuarterlyCoverage } from './quarterlySources';
 
 type Input = { client: SupabaseClient; keys: AuditKeys; identity: VerifiedQueryIdentity; authority: DataAuthority;
-  audit: AuditPort; requestId: string; conversation: QueryConversation; question: string; buildingSelection?: BuildingSelection; receivedAt: Date; signal: AbortSignal; modelInvoke?: import('./modelIntent').SemanticModelInvoke; allowStandaloneModel?: boolean; allowProjectProfile?: boolean; preferLatest?: boolean; serverContext?: import('./semanticPlanner').SemanticContext };
+  audit: AuditPort; requestId: string; conversation: QueryConversation; question: string; buildingSelection?: BuildingSelection; candidateId?: QueryCandidateId; receivedAt: Date; signal: AbortSignal; modelInvoke?: import('./modelIntent').SemanticModelInvoke; allowStandaloneModel?: boolean; allowProjectProfile?: boolean; preferLatest?: boolean; serverContext?: import('./semanticPlanner').SemanticContext };
 
 function planPeriodFieldGroups(plan: QueryPlan) {
   if ('metrics' in plan && plan.metrics) {
@@ -54,7 +54,7 @@ export async function prepareSemanticExecution(input: Input) {
     metadata: { protocol: SEMANTIC_PROTOCOL_VERSION, semanticContext: help.context, turn,
       modelStatus: 'not_needed', suggestions: [], assistantHelp: true } };
 
-  const building = await prepareBuildingIntent({ client, identity, authority, question, context, buildingSelection: input.buildingSelection,
+  const building = await prepareBuildingIntent({ client, identity, authority, question, context, buildingSelection: input.buildingSelection, candidateId: input.candidateId,
     allowProjectProfile: input.allowProjectProfile, signal });
   if (building) {
     const { resolution, availability } = building;
@@ -86,7 +86,10 @@ export async function prepareSemanticExecution(input: Input) {
   // Ambiguity/unsupported conditions need no business metadata. A known temporal intent does.
   if (fieldGroups.length && (action || resolution.kind === 'plan' || ['period_required','unavailable_periods','unrecognized'].includes(resolution.clarification.reason))) {
     authorizeConversationPlan({ operation: 'list', fields: [], period: null, scope }, authority);
-    const common = (scope.submarkets?.length ?? 0) > 1 && !action
+    // Point-in-time comparisons need a common quarter. A rolling trend keeps
+    // every market on the scope's latest timeline and marks individual gaps.
+    const rolling = /(?:最近|过去|近)\s*(?:一年|[二两三四五六七八九十0-9]{1,2}\s*个?\s*(?:已结束)?季度)/.test(question.normalize('NFKC'));
+    const common = (scope.submarkets?.length ?? 0) > 1 && !action && !rolling
       && (/最新|最近一期/.test(question) || !!input.preferLatest && !context?.lastPlan && resolution.kind === 'clarification' && resolution.clarification.reason === 'unavailable_periods');
     availability = await (common ? readCommonMarketPeriods : readAvailablePeriodGroups)(client, identity, authority, scope, fieldGroups, signal);
     resolution = resolve(availability.periods);

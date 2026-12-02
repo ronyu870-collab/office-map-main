@@ -2,6 +2,9 @@ import { handleAgentSubmission } from './agentHttp';
 import type { queryHttpDependencies } from '../query/http';
 import { agentStreamEventSchema, type AgentStreamEvent } from './agentStreamProtocol';
 
+import { agentFailureCodeSchema, agentFailureMessages } from './agentFailures';
+import { z } from 'zod';
+
 type StreamEvent = AgentStreamEvent;
 const MAX_EVENT_BYTES = 64 * 1024 * 1024;
 const encode = new TextEncoder();
@@ -36,21 +39,23 @@ export function handleAgentStream(request: Request, dependencies: ReturnType<typ
             return;
           }
           if (response.status !== 200 || !result || !['ready', 'assistant'].includes(result.status)) {
-            await emit({ type: 'run_failed', status: response.status >= 400 ? response.status : 503,
-              message: typeof result?.error === 'string' ? result.error : 'AI 请求未完成。' });
+            const failureCode = agentFailureCodeSchema.safeParse(result?.failureCode).data;
+            const requestId = z.uuid().safeParse(result?.requestId).data;
+            await emit({ type: 'run_failed', requestId, failureCode, status: response.status >= 400 ? response.status : 503,
+              message: failureCode ? agentFailureMessages[failureCode] : 'AI 请求未完成。' });
             return;
           }
           const deliveryToken = response.headers.get('x-query-delivery-token');
           const bodySha256 = response.headers.get('x-query-body-sha256');
           if (!deliveryToken || !bodySha256) {
-            await emit({ type: 'run_failed', status: 503,
+            await emit({ type: 'run_failed', status: 503, failureCode: 'invalid_response',
               message: 'AI 响应未取得可信交付凭据，不能标记为成功。' });
             return;
           }
           await emit({ type: 'run_completed', reply: result, receipt: { deliveryToken, bodySha256 } });
         } catch {
           if (!aborter.signal.aborted) {
-            try { await emit({ type: 'run_failed', status: 503, message: 'AI 流式连接中断，不能确认请求已完成。' }); }
+            try { await emit({ type: 'run_failed', status: 503, failureCode: 'stream_interrupted', message: 'AI 流式连接中断，不能确认请求已完成。' }); }
             catch { /* Closed clients cannot receive error events. */ }
           }
         } finally {

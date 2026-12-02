@@ -62,6 +62,9 @@ function stableResult(result, resultId) {
   return resultViewSchema.parse(copy);
 }
 const aggregate = stableResult(buildAggregateResult(fixture(), 'rent'), '11111111-1111-4111-8111-111111111111');
+const grounded = { ...aggregate, parameters: { ...aggregate.parameters,
+  responsePresentation: { version: 'response-presentation/1', narrativeRole: 'grounded', evidence: [{ row: 0, field: 'value' }] } } };
+const groundedConclusion = '2026Q3 CBD 净有效租金为 170 元/㎡/月。';
 const vacancyResult = stableResult(buildAggregateResult(fixture(), 'vacancy'), '11111111-2222-4222-8222-111111111111');
 const relationship = stableResult(buildRelationshipResult(fixture()), '11111111-3333-4333-8333-111111111111');
 const regionSnapshots = crossTrendSnapshots(crossTrendPlan());
@@ -133,7 +136,7 @@ const historyEntries = ['CBD 季度租金跟踪', '金融街与 CBD 区域对比
 }));
 const notices = [{ id: 1, content: '季度数据已更新，请核对负责楼宇的填报进度。', updated_at: '2026-11-17T02:00:00Z', is_active: true }, { id: 2, content: '地图支持查看楼宇照片、租赁成交及历史季度指标。', updated_at: '2026-11-16T02:00:00Z', is_active: true }];
 const records = [];
-const fixtureDigest = createHash('sha256').update(JSON.stringify({ examples, aggregate, vacancyResult, relationship, regional, longMarkdown, trend, tableResult, ranking, distribution, entity, fileResult, pdfResult, leaseSelection, historyEntries, notices })).digest('hex');
+const fixtureDigest = createHash('sha256').update(JSON.stringify({ examples, aggregate, grounded, groundedConclusion, vacancyResult, relationship, regional, longMarkdown, trend, tableResult, ranking, distribution, entity, fileResult, pdfResult, leaseSelection, historyEntries, notices })).digest('hex');
 const baseline = execFileSync('git', ['-C', sourceRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const sourceDiff = execFileSync('git', ['-C', sourceRoot, 'diff', '--', 'src/components/home', 'src/styles/tokens.css'], { encoding: 'utf8' });
 const sourceDiffSha256 = createHash('sha256').update(sourceDiff).digest('hex');
@@ -206,9 +209,11 @@ async function makePage(width, capability = 'enabled', role = 'admin') {
         control.lastBody = body;
         if (control.answer === 'waiting') await new Promise(done => { control.release = done; });
         const shared = { requestId, conversation: body.conversation, options: [] };
-        if (control.answer === 'failure') return json({ ...shared, status: 'unavailable' });
+        if (control.answer === 'failure') return route.fulfill({ status: 503, json: { ...shared, status: 'unavailable' } });
         if (control.answer === 'clarification') return json({ ...shared, status: 'clarification', reason: 'period_required', message: '你想查看哪个季度的净有效租金？选择季度后，我会按当前获权样本继续查询。', options: [{ id: 'quarter', label: '2026 年第三季度', question: '2026Q3 CBD 净有效租金' }] });
         if (control.answer === 'long-markdown') return json({ ...shared, status: 'clarification', reason: 'assistant_help', message: longMarkdown });
+        if (control.answer === 'grounded') return json({ ...shared, status: 'ready', historySaved: true,
+          result: grounded, message: groundedConclusion });
         if (['professional', 'aggregate', 'vacancy', 'relationship', 'regional', 'complex', 'table', 'ranking', 'distribution', 'entity', 'file', 'pdf', 'lease-unknown', 'lease-alternative'].includes(control.answer)) {
           control.currentResult = ({ professional, table: tableResult, aggregate, vacancy: vacancyResult, relationship, regional, complex: trend, ranking, distribution, entity, file: fileResult, pdf: pdfResult, 'lease-unknown': leaseUnknown, 'lease-alternative': leaseSummary })[control.answer];
           return json({ ...shared, status: 'ready', historySaved: true, result: control.currentResult, ...(control.answer === 'lease-alternative' ? { answerSelection: leaseSelection } : {}) });
@@ -572,6 +577,19 @@ try {
     await sourcePanel.waitFor({ state: 'detached' });
     assert.equal(await sourceTrigger.evaluate(node => node === document.activeElement && node === window.__p2SourceTrigger), true, 'closing sources restores the original metric control');
     session.interactionChecks.sourcePanelKeyboardFocus = true;
+    if (variant === 'after') {
+      await send(session, 'CBD 最新正式季度的净有效租金是多少？', 'grounded');
+      const answer = page.getByRole('article', { name: '本次问答', exact: true });
+      const evidence = answer.getByRole('button', { name: '查看结论依据', exact: true });
+      const lead = await answer.getByText(groundedConclusion, { exact: true }).boundingBox();
+      const button = await evidence.boundingBox();
+      assert.ok(lead && button && Math.abs(lead.x - button.x) <= 2, 'conclusion evidence shares the paragraph left edge');
+      assert.ok(button.y >= lead.y + lead.height - 2 && button.y - lead.y - lead.height < 20, 'conclusion evidence sits just below the paragraph');
+      await evidence.click();
+      await sourcePanel.waitFor();
+      await sourcePanel.getByRole('button', { name: '关闭来源', exact: true }).click();
+      session.interactionChecks.conclusionEvidenceAxis = true;
+    }
     await send(session, '比较 CBD 各个季度的净有效租金趋势，并核对共同有效样本', 'complex');
     await page.getByRole('region', { name: '查询结果', exact: true }).last().waitFor();
     await page.getByRole('figure', { name: '同源查询图表', exact: true }).waitFor();
@@ -782,8 +800,10 @@ try {
       assert.equal(failed.question, leaseDetailQuestion);
       assert.equal(page.url(), pageBeforeLeaseFailure);
       assert.equal(await page.locator('#colliers-ai').getAttribute('data-mode'), modeBeforeLeaseFailure);
+      await page.getByRole('button', { name: '检查状态并恢复结果', exact: true }).waitFor();
       await page.locator('#home-query').fill('下一条还未提交的问题');
       control.answer = 'lease-unknown';
+      const recoveries = session.calls.filter(call => call.path === '/api/intelligence/query/recover').length;
       const retried = page.waitForResponse(response => new URL(response.url()).pathname === '/api/intelligence/query'
         && response.request().method() === 'POST');
       await page.getByRole('button', { name: '重试本次请求', exact: true }).click();
@@ -791,6 +811,7 @@ try {
       assert.equal(request.question, leaseDetailQuestion);
       assert.equal(request.idempotencyKey, failed.idempotencyKey);
       assert.deepEqual(request.conversation, failed.conversation);
+      assert.equal(session.calls.filter(call => call.path === '/api/intelligence/query/recover').length, recoveries);
       assert.equal(await page.locator('#home-query').inputValue(), '下一条还未提交的问题');
       assert.equal(page.url(), pageBeforeLeaseFailure);
       session.interactionChecks.leaseDetailFailureRetry = { passed: true, sameIdempotencyKey: true, sameConversation: true, pendingDraftPreserved: true };

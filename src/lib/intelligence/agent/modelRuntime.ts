@@ -1,3 +1,4 @@
+import { modelFinishReasonSchema } from './modelProtocol';
 import { deploymentLimits, selectConfiguredModel, type RegisteredModel } from '../control/config';
 import { environmentControl } from '../control/environment';
 import type { RuntimeControlBinding } from '../control/runtimeControl';
@@ -67,6 +68,7 @@ export function availableQueryModes(actorId: string, control: RuntimeControlBind
 type Rates = { input: number; output: number; basis: string };
 export type ModelAttempt = {
   protocol: 'agent-model-attempt/1'; mode: ModelMode; attempt: number; provider: ProviderId; model: string;
+  httpStatus?: number; finishReason?: string;
   state: 'completed' | 'failed'; errorCode?: string; fallback: boolean; durationMs: number;
   inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; reasoningTokens: number | null;
   reasoningEffort?: ReasoningEffort | null;
@@ -153,7 +155,6 @@ export function createModelRuntime(input: { actorId: string; question: string; m
   onReserve?: (reservation: { tokens: number; usd: number }, signal: AbortSignal) => Promise<void> }) {
   const scoped = input.scopedProfile ? scopedModelProfileSchema.parse(input.scopedProfile) : undefined;
   const mode = chooseModelMode(input.question, input.mode), configured = scoped?.provider ?? process.env[`AI_PROVIDER_${mode.toUpperCase()}`] ?? 'deepseek';
-  if (!['deepseek', 'openai'].includes(configured)) throw new ModelProviderError('invalid_configuration');
   // A content-specific grant pins the provider/model. Ordinary mode selection
   // and fallback cannot expand that grant; live beforeCall controls still apply.
   const snapshot = scoped ? undefined : input.control?.snapshot;
@@ -191,6 +192,7 @@ export function createModelRuntime(input: { actorId: string; question: string; m
     return { model, rates };
   };
   const invokeInternal = async (originalMessages: AgentMessage[], signal: AbortSignal, onDelta?: (delta: string) => Promise<void>, purpose: 'agent' | 'semantic_intent' | 'synthesis' = 'agent'): Promise<AgentCompletion> => {
+    if (!['deepseek', 'openai'].includes(configured)) throw new ModelProviderError('invalid_configuration');
     if (externalModelForbidden(input.question)) throw new ModelProviderError('disclosure_denied');
     const messages = compactModelContext(originalMessages);
     for (;;) {
@@ -259,9 +261,14 @@ export function createModelRuntime(input: { actorId: string; question: string; m
       const cached = Math.min(result?.inputTokens ?? 0, Math.max(0, result?.cachedInputTokens ?? 0));
       const estimateUsd = notSent ? 0 : known ? ((result!.inputTokens! - cached) * rates.input + cached * (selected?.cachedInputRate ?? rates.input) + result!.outputTokens! * rates.output) / 1e6 : reserveUsd;
       tokens += chargedTokens; spent += estimateUsd;
-      const errorCode = failure instanceof ModelProviderError ? failure.code : signal.aborted ? 'cancelled'
+      const errorCode = signal.aborted ? (signal.reason?.name === 'TimeoutError' ? 'run_timeout' : 'cancelled')
+        : failure instanceof ModelProviderError ? failure.code
         : failure instanceof Error && failure.message === 'QUERY_DENIED' ? 'authorization_denied' : failure ? 'provider_unavailable' : undefined;
-      const record: ModelAttempt = { ...(snapshot ? { configurationVersion: snapshot.version } : {}), purpose, context, protocol: 'agent-model-attempt/1', mode, attempt: attempts, provider, model: result?.model ?? model,
+      const httpStatus = result?.httpStatus ?? (failure instanceof ModelProviderError ? failure.httpStatus : undefined);
+      const finishReason = modelFinishReasonSchema.safeParse(result?.finishReason
+        ?? (failure instanceof ModelProviderError ? failure.finishReason : undefined)).data;
+      const record: ModelAttempt = { ...(snapshot ? { configurationVersion: snapshot.version } : {}), purpose, context, protocol: 'agent-model-attempt/1', mode, attempt: attempts, provider, model,
+        ...(httpStatus !== undefined ? { httpStatus } : {}), ...(finishReason ? { finishReason } : {}),
         state: failure ? 'failed' : 'completed', ...(errorCode ? { errorCode } : {}), fallback: fallbackUsed,
         durationMs: Math.max(0, Date.now() - started), inputTokens: result?.inputTokens ?? null, outputTokens: result?.outputTokens ?? null,
         cachedInputTokens: result?.cachedInputTokens ?? null, reasoningTokens: result?.reasoningTokens ?? null,

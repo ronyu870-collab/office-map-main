@@ -83,7 +83,7 @@
 @media (pointer: coarse) { .chartSettings > summary { min-height: 44px; } }
 
 /* The answer owns one reading axis; only the data surface may grow wider. */
-.answer, .metrics, .entity, .sourceSummary, .answerNotice, .resultRole, .resultActions { width: 100%; max-width: var(--cd-ai-reading-width); margin-inline: auto; }
+.answer, .metrics, .entity, .sourceSummary, .answerNotice, .resultRole, .resultActions, .groundedResponse, .conclusionEvidence { width: 100%; max-width: var(--cd-ai-reading-width); margin-inline: auto; }
 .fact { flex: 1 1 160px; min-width: 0; }
 .factScope { flex-basis: 100%; margin: 0; color: var(--cd-color-text-secondary); }
 .fact h3, .entity h3 { margin: 0 0 var(--cd-space-2); font-size: var(--cd-ai-body-size); font-weight: 400; color: var(--cd-color-text-secondary); }
@@ -94,7 +94,7 @@
 .entity dd { margin: var(--cd-space-1) 0 0; font-variant-numeric: tabular-nums; }
 .details > summary { min-height: 36px; width: 100%; max-width: var(--cd-ai-reading-width); margin-inline: auto; padding-block: var(--cd-space-2); cursor: pointer; color: var(--cd-color-text-secondary); }
 .details > summary:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 3px; border-radius: var(--cd-radius-sm); }
-.answerNotice { margin-block: 0 var(--cd-space-4); font-size: var(--cd-ai-body-size); line-height: var(--cd-ai-body-leading); }
+.answerNotice { margin-block: var(--cd-space-2) var(--cd-space-4); font-size: var(--cd-ai-body-size); line-height: var(--cd-ai-body-leading); }
 .resultRole { color: var(--cd-color-text-secondary); margin-block: var(--cd-space-2); }
 .comparisonResult { margin-top: var(--cd-space-6); }
 @media (max-width: 639px) {

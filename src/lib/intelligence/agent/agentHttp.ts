@@ -1,3 +1,8 @@
+import { bindRankingIntent, rankResultFromArchive, readRankingIntent } from './rankingIntent';
+import { attachSemanticExecution, prepareSemanticExecution } from '../query/semanticExecution';
+import { buildingRentAndHeightTarget, buildingLocationTarget } from '../query/buildingIntent';
+import type { SemanticOption } from '../query/semanticPlanner';
+import { agentFailureMessages, type AgentFailureCode } from './agentFailures';
 import { bindRuntimeControl } from '../control/runtimeControl';
 import { readAvailablePeriods, readAvailablePeriodGroups } from '../query/availablePeriods';
 import { numericFields, type NumericField } from '../query/registry';
@@ -31,7 +36,7 @@ import { isQuerySameOrigin } from '../query/sameOrigin';
 import { prepareDelivery } from '../query/deliveryToken';
 import { prepareQueryJsonResponse } from '../query/jsonResponse';
 import { loadDataAuthority, verifyQueryIdentity, type VerifiedQueryIdentity } from '../query/serverAuthority';
-import { queryConversationSchema } from '../query/conversationProtocol';
+import { queryConversationSchema, queryCandidateIdSchema } from '../query/conversationProtocol';
 import { parseQueryPlan, planOutputFields } from '../query/plan';
 import { shiftQuarter } from '../query/relativeQuarter';
 import { completeWithDeepSeek, ModelProviderError } from './modelProvider';
@@ -48,7 +53,7 @@ import { estimateAgentCostRange } from './agentCost';
 import { availableQueryModes, chooseModelMode, createModelRuntime, modelModeSchema } from './modelRuntime';
 import { validatedResultTableView } from '../query/tableView';
 import { precedingMarketComparison, resumesResearch, routeTask } from './taskRouting';
-import { mapExplicitlyExcluded, siteSelectionPlan, siteSelectionScope } from './siteSelection';
+import { mapExplicitlyExcluded, siteSelectionNotice, siteSelectionPlan, siteSelectionScope } from './siteSelection';
 import { nextAgentMemory } from './agentMemory';
 import { queryVerifiedRealEstate, executeStructuredDataTool } from './verifiedDataTool';
 import { structuredQueryPlan } from './structuredQueryPlan';
@@ -57,7 +62,7 @@ import { recordHistorySubmission } from '../query/historyStore';
 import { REGISTERED_AGENT_TOOL_NAMES, STRUCTURED_DATA_TOOL_NAMES, WORKSET_TOOL_NAMES, type StructuredDataToolName } from './toolRegistry';
 import { AuthorizedResultWorkset, type WorksetOwner } from './resultWorkset';
 import { PRESENTATION_TOOL_NAMES, runResultPresentationTool } from './resultTools';
-import { AGENT_CONVERSATION_PROTOCOL, readAgentHistory, trimAgentHistory } from './agentConversation';
+import { AGENT_CONVERSATION_PROTOCOL, readAgentHistory, trimAgentHistory, type AgentTurnState } from './agentConversation';
 import { requiresDataFactEvidence } from './queryObligation';
 import { groundedNarrative } from './groundedNarrative';
 import { buildSemanticSuggestions } from '../query/semanticPlanner';
@@ -65,15 +70,15 @@ import { authorizeConversationPlan } from '../query/conversationStore';
 import { quarterSchema } from '../query/contracts';
 import { QUESTION_SUBMARKETS } from '../query/question';
 import { resultSummary, resultViewSchema } from '../query/presentation';
-import { responseBuildingLocation, responseResultContent } from '../query/responsePresentation';
-import { resultAvailability } from '../query/resultAvailability';
+import { answerDisplayPreferences, responseBuildingLocation, responseResultContent } from '../query/responsePresentation';
+import { buildingMetricGap, resultAvailability } from '../query/resultAvailability';
 import { selectedAnswerResult, type AnswerSelection } from '../query/answerSelection';
 import { answerTask, applyAnswerPolicy, assertLeaseDetailIntent, hasExplicitLeaseWindow, isLatestLeaseQuestion } from './answerPolicy';
 
 const inputSchema = z.strictObject({
   idempotencyKey: z.uuid(), question: z.string().min(1).max(6000).refine(s => !!s.trim()),
-  conversation: queryConversationSchema, mode: modelModeSchema.optional(),
-});
+  conversation: queryConversationSchema, mode: modelModeSchema.optional(), candidateId: queryCandidateIdSchema.optional(),
+}).refine(value => !value.candidateId || !!value.conversation.parentRequestId);
 type Dependencies = { client: SupabaseClient; keys: AuditKeys; enabled: boolean; invokeModel?: typeof completeWithDeepSeek };
 export type AgentStreamObserver = (event:
   | { type: 'run_started'; requestId: string }
@@ -91,43 +96,36 @@ function scopedAgentId(identity: VerifiedQueryIdentity, idempotencyKey: string):
   const hex = bytes.toString('hex');
   return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
 }
-function providerMessage(error: unknown): string {
+function agentFailure(error: unknown, deadline?: AbortSignal): AgentFailureCode {
+  if (deadline?.aborted) return 'run_timeout';
   if (error instanceof ModelProviderError) {
     switch (error.code) {
-      case 'budget_exceeded':
-        if (error.budgetReason === 'admission_service_unavailable') return '模型预算服务暂不可用，本轮未调用模型。';
-        if (error.budgetReason === 'account_admission') return '本轮模型调用额度预算校验未通过，未调用供应商。';
-        if (error.budgetReason === 'token_reservation') return '下一次模型调用的输入和输出预留超出本轮 token 预算，未继续调用供应商。';
-        if (error.budgetReason === 'cost_reservation') return '下一次模型调用的费用预留超出本轮估算预算，未继续调用供应商。';
-        return '本轮模型调用已达到 token 或费用估算预算，未继续调用供应商。';
-      case 'disclosure_denied': return '当前账号未获准向该模型供应商披露请求，未调用供应商。';
-      case 'stream_interrupted': return '模型供应商流式连接中断，未取得完整回复。';
-      case 'not_configured': return '模型供应商尚未配置，本轮未调用模型。';
-      case 'unauthorized': return '模型供应商 API 鉴权或访问资格失败（401／403），请核对生产密钥。';
-      case 'payment_required': return '模型供应商 API 余额或付费状态异常（402），本轮未生成模型回复。';
-      case 'model_not_found': return '模型供应商当前模型不可用（404），请核对生产模型配置。';
-      case 'rate_limited': return '模型供应商请求过于频繁（429），请稍后重试。';
-      case 'timeout': return '模型供应商连接超时，本轮未完成。';
-      case 'invalid_configuration': return '模型供应商生产接口配置无效，请联系管理员核对。';
-      case 'invalid_response': return '模型供应商返回不符合响应协议，本轮未完成。';
-      default: return '模型供应商服务暂时不可用，本轮未生成模型回复。';
+      case 'timeout': return 'provider_timeout';
+      case 'budget_exceeded': return error.budgetReason === 'admission_service_unavailable' ? 'budget_unavailable' : 'budget_exceeded';
+      case 'parameter_rejected': case 'rate_limited': case 'disclosure_denied':
+      case 'invalid_response': case 'stream_interrupted': return error.code;
+      case 'not_configured': case 'invalid_configuration': case 'unauthorized':
+      case 'model_not_found': case 'payment_required': return 'provider_configuration';
+      default: return 'query_unavailable';
     }
   }
-  if (error instanceof Error && error.message === 'REPORT_HISTORY_RESULT_LIMIT') return '当前对话的历史正式结果超过 8 个，本轮未生成 PDF；请开始新对话并按所需范围查询后组合，不会截断结果。';
-  if (error instanceof Error && error.message === 'REPORT_HISTORY_CYCLE') return '历史引用无效，本轮未生成 PDF，请开始新对话。';
-  if (error instanceof Error && error.message === 'AGENT_CONTEXT_UNAVAILABLE') return '之前的对话已过期或权限已变化，请开始新对话。';
-  if (error instanceof Error && error.message === 'AGENT_RESUME_NOT_SUPPORTED') return '旧会话暂不能以 Agent 模式直接续接，请开始新对话。';
-  if (error instanceof Error && error.message === 'AGENT_TOKEN_BUDGET_EXCEEDED') return '本轮研究超过模型 token 安全预算，未执行后续工具或生成新的结论。';
-  if (error instanceof Error && error.message === 'AGENT_TOOL_BUDGET_EXCEEDED') return '本次研究超过安全工具执行上限，未将部分过程误报为完成。';
-  if (error instanceof Error && error.message === 'AGENT_TOOL_RECOVERY_EXHAUSTED') return '工具连续失败或参数无效，已达到受控修正上限，本轮未将失败任务认定为完成。';
-  if (error instanceof Error && error.message === 'AGENT_WORKSET_LIMIT') return '本轮已达到可信结果工作集容量上限，请缩小任务范围后重新查询。';
-  if (error instanceof Error && error.message === 'AGENT_TOOL_RESULT_TOO_LARGE') return '工具返回内容超过安全上限，须使用分页或缩小范围。';
-  if (error instanceof Error && error.message === 'LEASE_SNAPSHOT_LIMIT') return '获权成交数据池超过 20000 条，本轮未交付部分数据；请由授权维护者缩小正式研究授权范围后重试。';
-  if (error instanceof Error && error.message === 'QUERY_READ_UNAVAILABLE') return '授权数据源读取失败，本轮未能取得可核验的正式结果。';
-  if (error instanceof Error && error.message === 'QUERY_AUTHORITY_UNAVAILABLE') return '权限复核服务暂不可用，已停止查询与结果交付。';
-  if (error instanceof Error && error.message === 'QUERY_DENIED') return '查询权限已变化或当前没有该数据的访问资格。';
-  return '本次 AI 执行未完成，请查看执行状态或重新发起请求。';
+  if (error instanceof Error) {
+    switch (error.message) {
+      case 'AGENT_ROUND_LIMIT': case 'AGENT_TOOL_BUDGET_EXCEEDED': case 'AGENT_TOOL_RECOVERY_EXHAUSTED': return 'tool_limit';
+      case 'AGENT_TOKEN_BUDGET_EXCEEDED': return 'budget_exceeded';
+      case 'AGENT_CONTEXT_UNAVAILABLE': case 'AGENT_RESUME_NOT_SUPPORTED': case 'REPORT_HISTORY_CYCLE': return 'context_unavailable';
+      case 'AGENT_WORKSET_LIMIT': case 'AGENT_TOOL_RESULT_TOO_LARGE': case 'LEASE_SNAPSHOT_LIMIT': case 'REPORT_HISTORY_RESULT_LIMIT': return 'scope_exceeded';
+      case 'QUERY_AUTHORITY_UNAVAILABLE': return 'authority_unavailable';
+      case 'QUERY_DENIED': return 'access_denied';
+    }
+  }
+  return 'query_unavailable';
 }
+
+const failureStatuses: Partial<Record<AgentFailureCode, number>> = {
+  parameter_rejected: 422, rate_limited: 429, tool_limit: 409,
+  provider_timeout: 504, run_timeout: 504, access_denied: 403,
+};
 
 /** Agent-specific authenticated route, preserving existing formal results, sources
  * and DB RLS. LLM requests are suggestions; the service remains the authority. */
@@ -137,7 +135,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
   let requestId: string = randomUUID();
   let audit: ReturnType<typeof createRpcAuditPort> | undefined;
   let received = false, completed = false;
-  let checkpointPreserved = false;
+  let checkpointPreserved = false, replayed = false, corrected = false;
+  let deadline: AbortSignal | undefined;
+  let requestedMode: 'auto' | z.infer<typeof modelModeSchema> = 'auto';
+  let effectiveModel: { mode: z.infer<typeof modelModeSchema>; configurationVersion: string } | undefined;
   try {
     const body = await readQueryBody(request, keys.digestKey);
     let parsed: z.infer<typeof inputSchema> | undefined;
@@ -161,13 +162,15 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     if (body.rejection) return json({ status: 'rejected', requestId,
       error: '提交内容过长或中断，未执行 AI 请求。' }, body.rejection === 'body_too_large' ? 413 : 400);
     if (identityUnavailable) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
-    if (!identity) return json({ status: 'denied', requestId, error: '登录状态无效，请重新登录。' }, 401);
+    if (!identity) return json({ status: 'denied', requestId, failureCode: 'sign_in', error: '登录状态无效，请重新登录。' }, 401);
     if (!parsed || !dependencies.enabled || impersonationDenied
       || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')
-      || !isQuerySameOrigin(request)) return json({ status: 'denied', requestId,
+      || !isQuerySameOrigin(request)) return json({ status: 'denied', requestId, failureCode: 'access_denied',
         error: '请求不满足当前 AI 资格或输入协议。' }, 403);
     const valid = parsed, actor = identity;
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(54000)]);
+    deadline = AbortSignal.timeout(54000);
+    const signal = AbortSignal.any([request.signal, deadline]);
+    requestedMode = valid.mode ?? 'auto';
     const fresh = async () => {
       const authority = await loadDataAuthority(client, actor, signal);
       if (!authority.grants.includes('query:catalog')) throw new Error('QUERY_DENIED');
@@ -180,19 +183,21 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const receipt = await audit.receive({ requestId, submittedText: valid.question,
       plan: { resolution: 'server_agent/1' }, authority: pending,
       metadata: { protocol: AGENT_CONVERSATION_PROTOCOL, relation: 'initial_agent_submission',
-        conversation: valid.conversation, idempotencyKey: valid.idempotencyKey, ...(valid.mode ? { mode: valid.mode } : {}) } });
+        conversation: valid.conversation, idempotencyKey: valid.idempotencyKey, ...(valid.candidateId ? { candidateId: valid.candidateId } : {}), ...(valid.mode ? { mode: valid.mode } : {}) } });
     received = true;
-    if (receipt.replayed) {
+    replayed = receipt.replayed;
+    if (replayed) {
       await fresh();
       return json({ requestId, status: 'already_received',
         error: '同一请求已记录。请勿重复提交；此请求不会再次调用模型供应商。' }, 202);
     }
     const authority = await fresh();
+    await observer?.({ type: 'run_started', requestId });
     const worksetOwner: WorksetOwner = { requestId, actorId: actor.actorId,
       effectiveUserId: actor.effectiveUserId, sessionId: actor.sessionId,
       permissionRevision: authority.permissionRevision, policyVersion: authority.policyVersion };
     const workset = new AuthorizedResultWorkset(worksetOwner);
-    await audit.append(requestId, 'running', { phase: 'agent_planning', provider: 'server_policy',
+    await audit.append(requestId, 'running', { phase: 'agent_planning', requestedMode, provider: 'server_policy',
       permissionRevision: authority.permissionRevision, policyVersion: authority.policyVersion });
     const admitModel = async (currentSignal: AbortSignal) => {
       const budget = await client.rpc('ai_query_model_budget', {
@@ -202,26 +207,33 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       currentSignal.throwIfAborted();
       if (budget.error || budget.data?.allowed !== true) throw new ModelProviderError('budget_exceeded', budget.error ? 'admission_service_unavailable' : 'account_admission');
     };
+    const rankingFollowup = !!readRankingIntent(valid.question) || valid.candidateId?.startsWith('rank:') === true;
     const history = await readAgentHistory(client, actor, keys, authority, valid.conversation, signal,
-      precedingMarketComparison(valid.question));
+      precedingMarketComparison(valid.question), rankingFollowup);
     const previousResearch = history.contextResult && isResearchResult(history.contextResult)
       && resumesResearch(redactSubmittedCredentials(valid.question).text, history.at(-1)?.user)
       ? history.contextResult : undefined;
     const research = new ResearchExecution(previousResearch);
+    const priorFormalResults = research.task ? research.results
+      : (history.contextResults ?? (history.contextResult ? [history.contextResult] : [])).filter(result => !isResearchResult(result));
+    const previousResult = research.task ? undefined : history.contextResult ?? (priorFormalResults.length === 1 ? priorFormalResults[0] : undefined);
+    const taskRoute = routeTask(redactSubmittedCredentials(valid.question).text, history.contextSemantic ?? history.contextPlan,
+      !!research.task, !!previousResult, previousResult, (history.contextComparisonIds?.length ?? 0) > 1, priorFormalResults.length);
+    const usePriorWorkset = !rankingFollowup && (taskRoute.route === 'bounded_agent' || taskRoute.route === 'deep_research'
+      || taskRoute.reusePrevious || taskRoute.reuseComparison || taskRoute.reusePriorExport);
     let researchTouched = false;
     const reportHistory = /PDF/i.test(valid.question) && !research.task && authority.grants.includes('export:internal')
       ? await readReportHistory(client, actor, keys, authority, valid.conversation, signal) : undefined;
     for (const result of reportHistory?.results ?? []) workset.register(result, worksetOwner);
-    for (const result of history.contextResults ?? [])
+    for (const result of usePriorWorkset ? history.contextResults ?? [] : [])
       if (!isResearchResult(result) && !reportHistory?.results.some(item => item.resultId === result.resultId)) workset.register(result, worksetOwner);
-    if (research.task) for (const section of researchSections(history.contextResult!)) workset.register(section.result, worksetOwner);
-    if (history.contextResult && !isResearchResult(history.contextResult) && !reportHistory?.results.some(r => r.resultId === history.contextResult!.resultId))
+    if (usePriorWorkset && research.task) for (const section of researchSections(history.contextResult!)) workset.register(section.result, worksetOwner);
+    if (usePriorWorkset && history.contextResult && !isResearchResult(history.contextResult) && !reportHistory?.results.some(r => r.resultId === history.contextResult!.resultId))
       workset.register(history.contextResult, worksetOwner);
     if (reportHistory) {
       const priorCheck = history.contextRecheck;
       history.contextRecheck = async () => { await priorCheck?.(); await reportHistory.recheck(); };
     }
-    await observer?.({ type: 'run_started', requestId });
     await audit.append(requestId, 'tool_started', { tool: 'model_agent', provider: 'server_policy',
       operation: 'native_tool_calling', historyTurns: history.length });
     const agentStartedAt = Date.now();
@@ -230,6 +242,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const providerRequestIds: string[] = [];
     const toolTrace: Array<{ name: string; status: 'ready' | 'limited'; reused: boolean;
       durationMs: number | null; errorCode?: string }> = [];
+    let lastAgentPhase: NonNullable<AgentEvent['phase']> = 'understanding';
     const onEvent = async (event: AgentEvent) => {
       if (event.type === 'model_finished') {
         completedModels++;
@@ -240,8 +253,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         reportedOutput = reportedOutput === null || event.outputTokens === null || event.outputTokens === undefined
           ? null : reportedOutput + event.outputTokens;
       } else if (event.type === 'phase_changed') {
-        if (event.phase) await observer?.({ type: 'phase_changed', phase: event.phase,
-          ...(event.tools ? { tools: event.tools } : {}) });
+        if (event.phase) {
+          lastAgentPhase = event.phase;
+          await observer?.({ type: 'phase_changed', phase: event.phase, ...(event.tools ? { tools: event.tools } : {}) });
+        }
       } else if (event.type === 'tool_started') {
         if (event.name) await observer?.({ type: 'tool_started', name: event.name });
       } else if (event.type === 'tool_finished') {
@@ -255,8 +270,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     // All results live only in this authenticated request, never in process globals.
     // A revocation invalidates every reference, including cached/deduplicated reads.
     const knowledgeResults=new Map<string,QueryResult>();
-    const imported = research.task ? research.results
-      : (history.contextResults ?? (history.contextResult ? [history.contextResult] : [])).filter(result => !isResearchResult(result));
+    const imported = usePriorWorkset ? priorFormalResults : [];
     for (const r of imported) if(r.parameters.knowledgeBindings || r.parameters.publicBindings) knowledgeResults.set(r.resultId,r);
     const businessResults = new Map<string,QueryResult>();
     for (const r of imported) if(r.parameters.businessBindings) businessResults.set(r.resultId,r);
@@ -277,6 +291,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const modelModes = availableQueryModes(actor.actorId, control);
     const automaticMode = research.task ? 'deep' : chooseModelMode(valid.question);
     const mode = valid.mode ?? (modelModes.length && !modelModes.includes(automaticMode) ? modelModes[0] : automaticMode);
+    effectiveModel = { mode, configurationVersion: control.snapshot?.version ?? 'environment/1' };
     const runtime = createModelRuntime({ control, actorId: actor.actorId, question: valid.question, mode,
       hasChartContext: !!history.contextChart,
       contextDomains: [...(leaseResults.size ? ['lease' as const] : []), ...(businessResults.size ? ['business' as const] : []),
@@ -319,15 +334,58 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const historicalDataRequested = comparisonRequested
       || /(?:查|展示|显示|分析|总结|概括|继续).*(?:数据|统计|结果|季度|租金|成交|排名|趋势)/.test(valid.question)
         && !/(?:解释|说明|介绍).*(?:方法|口径|含义|定义|规则)/.test(valid.question);
-    const referencedIds = new Set<string>(historicalDataRequested ? workset.manifest(worksetOwner).map(item => item.resultId) : []);
+    const referencedIds = new Set<string>(historicalDataRequested && !taskRoute.explainPrevious ? workset.manifest(worksetOwner).map(item => item.resultId) : []);
     const needsSelection = () => new Set([...queriedIds, ...referencedIds]).size > 1
       && (!selectedAnswer || comparisonRequested && !selectedAnswer.results.some(item => item.role === 'comparison'));
 
-    const previousResult = !research.task ? history.contextResult ?? (imported.length === 1 ? imported[0] : undefined) : undefined;
-    const taskRoute = routeTask(redactSubmittedCredentials(valid.question).text, history.contextSemantic ?? history.contextPlan,
-      !!research.task, !!previousResult, previousResult, (history.contextComparisonIds?.length ?? 0) > 1, imported.length);
+    const pendingIntent = history.contextSemantic?.pending;
+    const clarify = (message: string, options: SemanticOption[] = []) => {
+      taskRoute.route = 'direct_response';
+      taskRoute.reply = message;
+      taskRoute.pendingSemantic = {
+        version: 'colliers-semantic-context/1', comparisonSubmarkets: history.contextSemantic?.comparisonSubmarkets ?? history.contextPlan?.scope.submarkets ?? [],
+        ...(history.contextPlan ? { lastPlan: history.contextPlan } : {}),
+        pending: { question: taskRoute.question, clarification: { code: 'conditions_required', reason: 'ambiguous_reference', message, options } },
+      };
+    };
+    if (valid.candidateId) {
+      const chosen = pendingIntent?.clarification.options.find(option => option.id === valid.candidateId && option.question === valid.question);
+      if (!chosen) throw new Error('QUERY_DENIED');
+      if (valid.candidateId.startsWith('building:')) {
+        taskRoute.route = 'deterministic_query'; taskRoute.taskType = 'query';
+        taskRoute.catalogLookup = buildingRentAndHeightTarget(pendingIntent!.question) ? 'selected_building'
+          : buildingLocationTarget(pendingIntent!.question) ? 'location' : 'profile';
+        taskRoute.question = valid.question;
+      } else if (taskRoute.ranking?.kind !== 'export_name') throw new Error('QUERY_DENIED');
+    }
+    let rankedSelection: QueryResult | undefined;
+    if (taskRoute.ranking) {
+      const ranking = history.rankingResult ?? rankResultFromArchive(history.contextResult);
+      const bound = ranking && bindRankingIntent(ranking, taskRoute.ranking, valid.candidateId);
+      if (bound?.choices) {
+        clarify('该名次有并列楼宇，请选择要导出的一栋。', bound.choices.slice(0, 5)
+          .map(choice => ({ ...choice, label: choice.label.slice(0, 100), question: taskRoute.question })));
+      } else if (bound?.result) {
+        rankedSelection = bound.result;
+        workset.register(rankedSelection, worksetOwner);
+      } else {
+        clarify('当前会话没有可核验的对应名次，或前两名存在跨位并列。请打开原榜单并明确楼宇。');
+      }
+    }
+    let preparedPeriod: Awaited<ReturnType<typeof prepareSemanticExecution>> | undefined;
+    if (taskRoute.resolvePeriods) {
+      preparedPeriod = await prepareSemanticExecution({ client, keys, identity: actor, authority, audit, requestId,
+        conversation: { id: valid.conversation.id }, question: taskRoute.question, receivedAt: new Date(), signal, allowStandaloneModel: false,
+        serverContext: taskRoute.resolvePeriods.context });
+      if (preparedPeriod.resolution.kind === 'plan') taskRoute.plan = preparedPeriod.resolution.plan;
+      else {
+        taskRoute.route = 'direct_response';
+        taskRoute.reply = preparedPeriod.resolution.clarification.message;
+        taskRoute.pendingSemantic = preparedPeriod.resolution.context;
+      }
+    }
     const priorSuggestion = history.contextSuggestions?.find(item => item.question === taskRoute.question || item.question === valid.question);
-    if (priorSuggestion) {
+    if (priorSuggestion && !valid.candidateId && !taskRoute.ranking && !taskRoute.resolvePeriods) {
       taskRoute.route = 'deterministic_query'; taskRoute.taskType = 'query';
       taskRoute.plan = priorSuggestion.plan; taskRoute.reply = undefined;
     }
@@ -354,27 +412,39 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       taskRoute.plan = undefined;
       taskRoute.reply = `${taskRoute.reply ?? ''}当前身份没有该案例指标的查询资格。`;
     }
+    let siteMetroScreening: Exclude<Awaited<ReturnType<typeof screenMetroCandidates>>, string> | undefined;
     if (taskRoute.siteSelection) {
       const site = taskRoute.siteSelection;
       if (!authority.grants.includes('query:quarter') || !authority.fields.includes('netEffectiveRent')) {
         taskRoute.route = 'direct_response';
         taskRoute.reply = '当前身份无权查阅正式季度净有效租金，无法按预算初筛楼宇。';
       } else {
-        const period = site.period ?? (await readAvailablePeriods(client, actor, authority,
-          siteSelectionScope(site), ['netEffectiveRent'], signal)).periods.at(-1);
-        if (period) taskRoute.plan = siteSelectionPlan(site, period);
-        else {
-          taskRoute.route = 'direct_response';
-          taskRoute.reply = '当前获权的选址范围没有可用于预算初筛的正式净有效租金记录。';
+        const screening = site.metroRadiusMeters ? await screenMetroCandidates(client, actor, authority, {
+          radiusMeters: site.metroRadiusMeters, submarkets: site.submarkets, mapRequested: site.mapRequested,
+        }, signal, true) : undefined;
+        if (typeof screening === 'string') {
+          taskRoute.route = 'direct_response'; taskRoute.reply = screening;
+        } else {
+          siteMetroScreening = screening;
+          const buildingIds = screening?.candidates.map(item => item.buildingId);
+          const period = site.period ?? (await readAvailablePeriods(client, actor, authority,
+            siteSelectionScope(site, buildingIds), ['netEffectiveRent'], signal)).periods.at(-1);
+          if (period) taskRoute.plan = siteSelectionPlan(site, period, buildingIds);
+          else {
+            taskRoute.route = 'direct_response';
+            taskRoute.reply = '当前获权的选址范围没有可用于预算初筛的正式净有效租金记录。';
+          }
         }
       }
     }
+    if (taskRoute.route === 'deterministic_query' && !taskRoute.reusePrevious && !taskRoute.reuseComparison && !taskRoute.reusePriorExport)
+      referencedIds.clear();
     await audit.append(requestId, 'tool_finished', { executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), phase: 'task_routed', requestedMode: valid.mode ?? 'auto' });
     let execution: Awaited<ReturnType<typeof runAgentLoop<import('../query/result').QueryResult>>>;
     try {
       execution = await runAgentLoop({
         question: redactSubmittedCredentials(valid.question).text,
-        taskRoute, previousResultId: history.contextResults?.length === 1 ? history.contextResults[0].resultId : history.contextResult?.resultId,
+        taskRoute, rankingResult: rankedSelection, previousResultId: history.contextResults?.length === 1 ? history.contextResults[0].resultId : history.contextResult?.resultId,
         previousComparisonIds: history.contextComparisonIds,
         ...(taskRoute.reusePriorExport ? { priorExportResultIds: imported.map(result => result.resultId) } : {}),
         history, memory: history.memory, limits: runtime.limits,
@@ -676,13 +746,17 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
             observation = await queryVerifiedRealEstate({ client, keys, identity: actor, audit: audit!,
               requestId, authority, signal: toolSignal, allowProjectProfile: taskRoute.catalogLookup === 'profile',
               contextSemantic: history.contextSemantic, contextPlan: history.contextPlan,
+              ...(taskRoute.catalogLookup && valid.candidateId?.startsWith('building:') ? { candidateId: valid.candidateId } : {}),
               ...(taskRoute.route === 'single_interpretation' ? { interpret: runtime.interpret } : {}) }, args.question);
           } else if (STRUCTURED_DATA_TOOL_NAMES.has(name)) {
             observation = await executeStructuredDataTool({ client, keys, identity: actor, audit: audit!,
               requestId, authority, signal: toolSignal }, name as StructuredDataToolName, args);
           } else throw new Error('AGENT_UNREGISTERED_TOOL');
-          if (observation.result && name === 'execute_query_plan' && metroScreening && typeof metroScreening !== 'string')
-            observation.result = attachMetroScreening(observation.result, metroScreening);
+          if (observation.result && name === 'execute_query_plan') {
+            if (preparedPeriod?.resolution.kind === 'plan') observation.result = attachSemanticExecution(observation.result, preparedPeriod);
+            const screening = siteMetroScreening ?? metroScreening;
+            if (screening && typeof screening !== 'string') observation.result = attachMetroScreening(observation.result, screening);
+          }
           if (observation.result && name === 'execute_query_plan'
             && (taskRoute.planNotices?.length || taskRoute.unavailableFields?.length || taskRoute.siteSelection)) {
             let result = observation.result;
@@ -710,7 +784,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
                   ...(requestedBuildingArea ? { requestedBuildingArea, missingBuildingArea, deniedBuildingArea, unavailableBuildingArea } : {}),
                 } } : {}),
               },
-              limitations: [...new Set([...result.limitations, ...(taskRoute.planNotices ?? [])])] };
+              limitations: [...new Set([...result.limitations, ...(taskRoute.planNotices ?? []), ...(taskRoute.siteSelection ? [siteSelectionNotice(taskRoute.siteSelection)] : [])])] };
           }
           if (observation.result) {
             queriedIds.add(observation.result.resultId);
@@ -723,7 +797,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         },
       });
     } catch (error) {
-      await audit.append(requestId, 'accounting', { provider: 'server_policy', executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), status: 'incomplete', toolTrace,
+      await audit.append(requestId, 'accounting', { provider: 'server_policy', executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), phase: lastAgentPhase, status: 'incomplete', failureCode: agentFailure(error, deadline), toolTrace,
         modelCallsCompleted: completedModels, inputTokens: reportedInput, outputTokens: reportedOutput,
         providerRequestIds: providerRequestIds.slice(0, 6),
         cost: null, costStatus: 'planning_range_not_invoice',
@@ -760,7 +834,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         const primary = candidates[0];
         const selection: AnswerSelection = { version: 'answer-selection/1', task: answerTask(valid.question, primary),
           status: 'partial', primaryResultId: primary.resultId,
-          notice: candidates.length > 1 ? '已保存多份中间查询结果，尚未确认最终主结果；原任务尚未全部完成。' : '已保存正式结果，原任务尚未全部完成。', results: candidates.map((result, i) => ({ role: i ? 'comparison' : 'primary', result: result as AnswerSelection['results'][number]['result'] })) };
+          notice: candidates.length > 1 ? '已保存本轮查到的结果。恢复后可指定要继续比较的范围。' : '已保存正式结果，可通过历史记录恢复。', results: candidates.map((result, i) => ({ role: i ? 'comparison' : 'primary', result: result as AnswerSelection['results'][number]['result'] })) };
         await audit.append(requestId, 'tool_finished', { protocol: 'agent-answer/1', answerContext: true,
           resolution: { protocol: 'answer-selection/1' }, permissionRevision: authority.permissionRevision,
           history: trimAgentHistory(history, valid.question, selection.notice!), memory: nextAgentMemory(history.memory, valid.question, primary),
@@ -782,13 +856,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     execution.outputTokens = runtime.records.some(r => r.usageStatus === 'unknown_reserved') ? null : runtime.records.reduce((n, r) => n + (r.outputTokens ?? 0), 0);
     if(execution.unresolvedFailures.some(item=>item.code==='knowledge_public_search_disabled'))execution.answer='公开搜索服务尚未启用，本轮没有联网或发送外部查询。需由维护者配置正式搜索服务及公开研究授权。';
     if (execution.unresolvedFailures.some(item => item.code === 'lease_scope_too_large')) execution.answer = '获权成交数据池超过20000条，未返回部分结果。请由授权维护者缩小正式研究授权范围后重试；本轮未完成成交查询。';
-    if (!preparedChart && (execution.toolNames.some(name => ['prepare_chart', 'create_chart', 'modify_chart'].includes(name))
-      || execution.unresolvedFailures.some(item => ['create_chart', 'modify_chart'].includes(item.tool)))) execution.answer = '本轮未生成图表。请核对获权字段、单位、范围及图表规格后重试。';
     if (preparedChart && (!selectedAnswer || selectedAnswer.primaryResultId === preparedChart.resultId)) {
       execution.result = preparedChart;
       execution.answer = chartFile ? '服务器已生成 ' + (chartFile.format === 'png_zip' ? 'PNG' : 'SVG') + ' 图片与来源包，可通过本条回答下载；尚未发起浏览器下载，未确认本机保存。'
         : '已使用本次获权结果生成同源图表，图表与来源见本条回答；图表修改不改变正式数值。';
-      if (execution.unresolvedFailures.length) execution.answer += '\n部分步骤未完成。';
     }
     if (preparedExport && !preparedChart) {
       execution.result = preparedExport;
@@ -814,7 +885,6 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     if(preparedMap && !preparedChart && !preparedExport && !preparedReport) {
       execution.result=preparedMap;
       execution.answer='已准备获权楼宇的地图操作，可通过本条回答打开地图；尚未打开地图或改变当前地图选择。';
-      if(execution.unresolvedFailures.length) execution.answer+='部分步骤未完成，请查看执行限制。';
     }
     if (preparedReport) {
       execution.result = preparedReport;
@@ -856,16 +926,22 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       if (researchFailures.length) execution.answer += '\n' + [...new Set(researchFailures)].join('');
       if (descriptor.state !== 'reviewed' || execution.unresolvedFailures.length) execution.executionStatus = 'partial';
     }
-    const fulfillment = artifactFulfillment(valid.question, execution.result, generatedResults);
-    if (fulfillment.missing.length) {
+    const plannedFormat = taskRoute.route !== 'direct_response' ? taskRoute.exportFormat ?? taskRoute.chartExport : undefined;
+    const fulfillment = artifactFulfillment(valid.question, execution.result, generatedResults, plannedFormat);
+    const deliveryNotices: string[] = [];
+    if (fulfillment.missing.length && !taskRoute.pendingSemantic?.pending) {
       for (const format of fulfillment.missing) {
         const tool = fulfillment.toolFor(format);
         if (!execution.unresolvedFailures.some(f => f.tool === tool)) execution.unresolvedFailures.push({ tool, code: 'not_generated' });
       }
       execution.executionStatus = execution.result ? 'partial' : 'limited';
-      const delivered = fulfillment.requested.filter(f => fulfillment.available.includes(f));
-      execution.answer = (delivered.length ? delivered.map(f => artifactLabels[f]).join('、') + ' 已可下载。' : '')
-        + '本轮未生成 ' + fulfillment.missing.map(f => artifactLabels[f]).join('、') + ' 文件，任务尚未全部完成。请核对范围或重试。';
+      for (const format of fulfillment.missing) {
+        const failure = execution.unresolvedFailures.find(item => item.tool === fulfillment.toolFor(format));
+        const recovery = failure?.code === 'export_not_authorized' ? '当前身份缺少该格式所需的导出权限。'
+          : failure && ['delivery_limit', 'delivery_capacity'].includes(failure.code) ? '超出本轮交付容量，请分次生成。' : '请核对范围后重试。';
+        deliveryNotices.push(`本轮未生成 ${artifactLabels[format]} 文件。${recovery}`);
+      }
+      if (!execution.result) execution.answer = deliveryNotices.join(' ');
     }
     const terminalDelivery = generatedResults.length > 0;
     if (!execution.result && execution.toolCalls === 0 && isLatestLeaseQuestion(valid.question) && !hasExplicitLeaseWindow(valid.question))
@@ -895,7 +971,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       selectedAnswer = first ? { version: 'answer-selection/1',
         task: comparisonRequested ? 'comparison' : answerTask(valid.question, first),
         status: 'partial', primaryResultId: first.resultId,
-        notice: '以下是本轮已核验的查询结果。综合结论尚未完成，请对照各项范围、期间和来源。',
+        notice: '这些结果各自已核验。请指定要放在一起比较的范围、期间或指标。',
         results: retained.map((result, index) => ({ role: index === 0 ? 'primary' : comparisonRequested ? 'comparison' : 'supporting',
           result: result as AnswerSelection['results'][number]['result'] })),
       } : undefined;
@@ -904,14 +980,32 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       execution.executionStatus = first ? 'partial' : 'limited';
       execution.unresolvedFailures.push({ tool: 'select_answer_results', code: 'conditions_required' });
     }
+    const chartRequested = taskRoute.route !== 'direct_response' && (taskRoute.chartType || answerDisplayPreferences(valid.question).wantsChart);
+    const chartDelivered = preparedChart && (selectedAnswer?.results.some(item => item.result.parameters.agentChart
+      && item.result.resultId === preparedChart?.resultId) || !!execution.result?.parameters.agentChart
+      || generatedResults.some(result => result.parameters.agentChart));
+    if (chartRequested && !chartDelivered) {
+      deliveryNotices.push('本轮未生成所请求的图表。请核对指标、单位或范围后重试。');
+      if (!execution.unresolvedFailures.some(item => item.tool === 'create_chart'))
+        execution.unresolvedFailures.push({ tool: 'create_chart', code: 'not_generated' });
+      execution.executionStatus = execution.result ? 'partial' : 'limited';
+      if (!execution.result && !taskRoute.pendingSemantic) execution.answer = deliveryNotices.join(' ');
+    }
     const auditedSuggestions: ReturnType<typeof buildSemanticSuggestions> = [];
     let hasGroundedNarrative = false;
+    let missingBuildingMetrics: string | undefined;
     if (execution.result) {
       if (generatedResults.length) execution.result = generatedResults.find(r => r.resultId === execution.result!.resultId)
         ?? generatedResults.at(-1)!;
       const result = execution.result;
+      missingBuildingMetrics = buildingMetricGap(result as AnswerSelection['results'][number]['result']);
+      if (missingBuildingMetrics) {
+        execution.executionStatus = 'partial';
+        if (!execution.unresolvedFailures.some(item => item.tool === 'query_verified_real_estate' && item.code === 'no_valid_sample'))
+          execution.unresolvedFailures.push({ tool: 'query_verified_real_estate', code: 'no_valid_sample' });
+      }
       const delivery = !!(preparedExport || preparedReport || chartFile || preparedResearch || result.parameters.agentExport);
-      if (delivery && !fulfillment.missing.length && execution.executionStatus === 'completed') {
+      if (delivery && !deliveryNotices.length) {
         execution.answer = taskRoute.repeatExport ? '原导出可在下面下载。' : '文件已准备好，可从附件下载。仅供内部分析。';
       }
       const mapDelivery = preparedMap || execution.toolNames.includes('prepare_map_selection');
@@ -935,6 +1029,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         const view = resultViewSchema.parse(result);
         const narrative = await groundedNarrative(view, {
           question: taskRoute.question,
+          explain: taskRoute.explainPrevious,
           ...(taskRoute.explainPrevious && !taskRoute.modelForbidden ? { interpret: async messages => {
             try {
               const completion = await runtime.interpret(messages, signal);
@@ -956,7 +1051,7 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
             allowedSubmarkets: authority.allSubmarkets ? QUESTION_SUBMARKETS : authority.submarkets }).filter(action => {
               try { authorizeConversationPlan(action.plan, authority); return true; } catch { return false; }
             }));
-          if (plan.operation === 'rank' && result.table.rows.length >= 2) actions.push({ id: 'compare_shortlist', label: '对比排名前两栋', question: '排名前两栋对比一下' });
+          if (result.operation === 'rank' && result.table.rows.length >= 2) actions.push({ id: 'compare_shortlist', label: '对比排名前两栋', question: '排名前两栋对比一下' });
           if (authority.grants.includes('export:internal') && result.table.rows.length) actions.push({ id: 'export_result', label: '导出本次查询结果', question: '把本次查询结果导出Excel' });
         }
         actions.push(...auditedSuggestions.map(({ id, label, question }) => ({ id, label, question })));
@@ -967,6 +1062,9 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         hasGroundedNarrative = !!narrative;
         const observed = resultAvailability(view);
         execution.answer = narrative?.text ?? taskRoute.reply ?? (observed ? observed.description : responseResultContent(view, null).conclusion ?? '可以按楼宇核对本次返回的记录。');
+        if (taskRoute.explainPrevious && history.turnState?.lastSuccessfulTurn
+          && history.turnState.lastSuccessfulTurn.requestId !== history.turnState.lastSubmittedTurn)
+          execution.answer = '以下解读最近一份已核验的结果。\n\n' + execution.answer;
         if (taskRoute.siteSelection && narrative) execution.answer += ' 季度空置面积与楼书信息仅供初筛。';
       }
     }
@@ -1008,7 +1106,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       };
       else selectedAnswer = { ...selectedAnswer, results: selectedAnswer.results.map(item =>
         item.result.resultId === primary.resultId ? { ...item, result: primary as typeof item.result } : item) };
-      selectedAnswer = applyAnswerPolicy(valid.question, selectedAnswer, execution.executionStatus);
+      const optionalFailure = execution.unresolvedFailures.length > 0 && !deliveryNotices.length
+        && execution.unresolvedFailures.every(item => item.tool === 'model_synthesis');
+      if (optionalFailure && !needsSelection()) selectedAnswer = { ...selectedAnswer, status: 'answered' };
+      selectedAnswer = applyAnswerPolicy(valid.question, selectedAnswer, optionalFailure && !needsSelection() ? 'completed' : execution.executionStatus);
       if (primary.parameters.metroScreening && taskRoute.reply)
         selectedAnswer = { ...selectedAnswer, notice: [selectedAnswer.notice, taskRoute.reply].filter(Boolean).join(' ') };
       // Data-summary ownership must not swallow a separate, trusted action
@@ -1023,21 +1124,24 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         : '本轮未准备地图操作。当前结果无法准备所选操作，尚未打开地图。' : undefined;
       if (mapNotice) selectedAnswer = { ...selectedAnswer,
         notice: [selectedAnswer.notice, mapNotice].filter(Boolean).join(' ') };
-      if (execution.executionStatus !== 'completed') {
-        // Summary ownership stays with formal blocks even after partial tool
-        // execution. A separate trusted notice retains what did not complete;
-        // no arbitrary supplier prose or Markdown table is scanned/deleted.
-        const onlyMapFailure = mapNotice && execution.unresolvedFailures.length > 0
-          && execution.unresolvedFailures.every(item => item.tool === 'prepare_map_selection');
-        const executionNotice = fulfillment.missing.length || researchTouched && isResearchResult(primary) ? execution.answer
-          : execution.unresolvedFailures.some(item => ['delivery_limit', 'delivery_capacity'].includes(item.code))
-            ? '交付内容超过本轮容量，已有成果仍可下载；其余部分请分次生成，任务尚未全部完成。'
-          : execution.unresolvedFailures.some(item => item.code === 'analysis_not_available')
-            ? '文件已生成，但尚未取得可核验的分析结论；任务尚未全部完成。'
-          : onlyMapFailure || primary.parameters.metroScreening && execution.unresolvedFailures.every(item => item.tool === 'verified_data' && item.code === 'unsupported')
-            || selectedAnswer.notice && execution.unresolvedFailures.every(item => ['select_answer_results', 'query_building_dossier'].includes(item.tool))
-              ? undefined : '部分步骤未取得可核验的完整结果，任务尚未全部完成。';
-        selectedAnswer = { ...selectedAnswer, notice: [selectedAnswer.notice, executionNotice].filter(Boolean).join(' ') };
+      if (execution.unresolvedFailures.some(item => item.code === 'analysis_not_available'))
+        deliveryNotices.push('文件已生成。所请求的分析缺少可核验数据，请补充范围后重试。');
+      if (execution.unresolvedFailures.some(item => ['delivery_limit', 'delivery_capacity'].includes(item.code))
+        && (deliveryNotices.length || fulfillment.requested.length > 1 || /(?:分别|各自).*(?:导出|生成)/.test(valid.question)))
+        deliveryNotices.push('其余所请求的内容超出单次交付容量，请分次生成。');
+      if (!selectedAnswer.notice && !deliveryNotices.length && execution.unresolvedFailures.some(item =>
+        ['query_verified_real_estate', 'execute_query_plan', 'query_quarterly_metrics'].includes(item.tool)
+        && ['source_unavailable', 'timeout'].includes(item.code)))
+        selectedAnswer = { ...selectedAnswer, notice: '仍有查询范围未能核验，请核对期间或缩小范围后重试。' };
+      if (deliveryNotices.length) selectedAnswer = { ...selectedAnswer, deliveryNotice: deliveryNotices.join(' ') };
+      const incomplete = execution.unexecutedQuery
+        ? '已返回本轮核验到的数据。达到本轮执行上限，后续查询尚未执行。请缩小范围或分开查询。'
+        : execution.unresolvedFailures.some(item => item.tool === 'execution' && ['tool_limit', 'round_limit'].includes(item.code))
+          ? '达到本轮执行上限，后续操作尚未执行。可以分开提交剩余要求。' : undefined;
+      const mainNotice = [incomplete, missingBuildingMetrics].filter(Boolean).join(' ');
+      if (mainNotice) {
+        selectedAnswer = { ...selectedAnswer, notice: [selectedAnswer.notice, mainNotice].filter(Boolean).join(' ') };
+        if (hasGroundedNarrative) execution.answer = [execution.answer, selectedAnswer.notice].filter(Boolean).join('\n\n');
       }
       if (taskRoute.conceptExample && selectedAnswer.status === 'unavailable') selectedAnswer = { ...selectedAnswer,
         status: 'partial', notice: '该季度范围没有可核验的有效案例数值。' };
@@ -1047,7 +1151,8 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       execution.answer = isKnowledgeResult(execution.result) ? '可以按来源和原件位置核对本次取得的资料。'
         : resultSummary(resultViewSchema.parse(execution.result)).join(' ') || '可以查看本次结果及其数据依据。';
     }
-    await audit.append(requestId, 'accounting', { provider: 'server_policy', executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), status: execution.executionStatus, formalResult: !!execution.result, filesRequested: fulfillment.requested.length, filesCompleted: fulfillment.requested.filter(f => fulfillment.available.includes(f)).length, reusedTools: toolTrace.filter(t => t.reused).length,
+    if (selectedAnswer?.deliveryNotice) execution.answer = [execution.answer, selectedAnswer.deliveryNotice].filter(Boolean).join('\n\n');
+    await audit.append(requestId, 'accounting', { provider: 'server_policy', executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(), phase: execution.phases.at(-1) ?? lastAgentPhase, status: execution.executionStatus, formalResult: !!execution.result, filesRequested: fulfillment.requested.length, filesCompleted: fulfillment.requested.filter(f => fulfillment.available.includes(f)).length, reusedTools: toolTrace.filter(t => t.reused).length,
       model: execution.model, modelCalls: execution.calls, toolCalls: execution.toolCalls,
       toolTrace, phases: execution.phases, workset: workset.manifest(worksetOwner),
       providerRequestIds: providerRequestIds.slice(0, 6), toolNames: execution.toolNames,
@@ -1063,13 +1168,23 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
     const archivedCharts = selectedAnswer?.results.map(item => item.result).filter(r => r.parameters.agentChart) ?? [];
     const archivedChart = archivedCharts.find(r => r.resultId === preparedChart?.resultId) ?? archivedCharts.at(-1);
     const archivedChartFile = archivedChart && generatedChartFiles.find(file => file.resultId === archivedChart.resultId);
+    const rankingResult = rankResultFromArchive(execution.result);
+    const lastSuccessfulTurn = answerPlan && !taskRoute.ranking && !resultAvailability(resultViewSchema.parse(execution.result))
+      && !execution.unresolvedFailures.some(item => item.tool === 'select_answer_results' && item.code === 'conditions_required')
+      ? { requestId, plan: answerPlan } : history.turnState?.lastSuccessfulTurn;
+    const rankingSource = rankingResult ? { requestId, rankingSourceResultId: rankingResult.resultId }
+      : history.rankingSource;
+    const turnState: AgentTurnState = { lastSubmittedTurn: requestId,
+      ...(lastSuccessfulTurn ? { lastSuccessfulTurn } : {}), ...(rankingSource ? { rankingSource } : {}),
+      ...(taskRoute.pendingSemantic?.pending ? { pendingClarification: requestId } : {}) };
     await audit.append(requestId, 'tool_finished', {
-      protocol: 'agent-answer/1', provider: 'server_policy', model: execution.model,
+      protocol: 'agent-answer/1', turnState, provider: 'server_policy', model: execution.model,
       permissionRevision: authority.permissionRevision,
       history: trimAgentHistory(history, valid.question, execution.answer),
       memory: nextAgentMemory(history.memory, valid.question, execution.result), executionRoute: taskRoute.route, taskType: taskRoute.taskType, operations: runtime.summary(),
       toolTrace, phases: execution.phases, workset: workset.manifest(worksetOwner),
       executionStatus: execution.executionStatus, ...(selectedAnswer ? { answerStatus: selectedAnswer.status } : {}), unresolvedFailures: execution.unresolvedFailures,
+      ...(execution.unexecutedQuery ? { unexecutedQuery: true } : {}),
       ...(researchAnswer ? { researchContext: true, resolution: { protocol: 'deep-research/1' } } : {}),
       ...(researchFiles ? { researchFiles, researchFileState: 'server_generated' } : {}),
       ...(knowledgeResults.size ? {knowledgeContext:true}: {}),
@@ -1124,37 +1239,41 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       const workbookDelivered = generatedResults.some(result => result.parameters.agentWorkbook !== undefined);
       const supplementalDossierDenied = execution.unresolvedFailures.some(failure =>
         failure.tool === 'query_building_dossier' && failure.code === 'field_not_available');
-      if (preparedReport || researchAnswer || workbookDelivered || execution.result && (supplementalDossierDenied || metroScreening && typeof metroScreening !== 'string')) {
+      if (preparedReport || researchAnswer || workbookDelivered || execution.result && (supplementalDossierDenied || siteMetroScreening || metroScreening && typeof metroScreening !== 'string')) {
         const read = await readOwnResult(client, actor, requestId, 'archive', signal);
         await recoverOwnResult(client, actor, keys, requestId, read, signal, workbookDelivered ? { exporting: true } : undefined);
       }
     } catch (error) {
-      await audit.append(requestId, 'correction', { reason: 'result_sources_changed_before_response', delivery: 'not_sent' });
+      await audit.append(requestId, 'correction', { reason: 'result_sources_changed_before_response',
+        failureCode: agentFailure(error, deadline), delivery: 'not_sent' });
+      corrected = true;
       throw error;
     }
     const finalAuthority = await fresh();
     if (finalAuthority.permissionRevision !== authority.permissionRevision
       || finalAuthority.policyVersion !== authority.policyVersion) {
       await audit.append(requestId, 'correction', { reason: 'authorization_changed_before_response',
-        delivery: 'not_sent' });
-      return json({ status: 'denied', requestId, error: '查询权限已变化，结果未交付。' }, 403);
+        failureCode: 'access_denied', delivery: 'not_sent' });
+      return json({ status: 'denied', requestId, failureCode: 'access_denied', error: '查询权限已变化，结果未交付。' }, 403);
     }
     return response;
   } catch (error) {
-    if (audit && received && !completed) {
-      const cancelled = request.signal.aborted;
-      const reason = error instanceof Error ? error.message : 'AGENT_UNKNOWN_ERROR';
-      const denied = reason === 'QUERY_DENIED';
-      try { await audit.append(requestId, cancelled ? 'cancelled' : denied ? 'denied' : 'failed',
-        { stage: 'agent_execution', reason: error instanceof ModelProviderError ? error.code
-          : denied ? 'authorization_revoked' : 'agent_execution_failed', delivery: 'not_sent' }); }
-      catch { /* Audit persistence unavailable: never deliver a successful result. */ }
+    const failureCode = request.signal.aborted ? 'cancelled' : agentFailure(error, deadline);
+    const denied = failureCode === 'access_denied';
+    if (audit && received && !replayed && !checkpointPreserved && !corrected) {
+      try {
+        await audit.append(requestId, completed ? 'correction' : failureCode === 'cancelled' ? 'cancelled' : denied ? 'denied' : 'failed', {
+          phase: completed ? 'result_delivery' : 'agent_execution', requestedMode, failureCode, delivery: 'not_sent',
+          ...(effectiveModel ? { operations: effectiveModel } : {}), ...(denied ? { reason: 'authorization_revoked' } : {}),
+          ...(failureCode === 'cancelled' ? { status: 'cancelled' } : {}),
+          ...(error instanceof ModelProviderError && error.budgetReason ? { budgetRejection: error.budgetReason } : {}),
+        });
+      } catch { /* Audit persistence unavailable: never deliver a successful result. */ }
     }
-    if (request.signal.aborted) return json({ requestId, status: 'cancelled',
-      error: checkpointPreserved ? '执行已中断，已有正式结果已记录，可从历史恢复；任务尚未全部完成。' : '浏览器已中断请求，不能确认服务端是否完全停止。' }, 409);
-    if (checkpointPreserved) return json({ requestId, status: 'cancelled', error: '本轮执行受到预算、时间或服务异常限制，已有正式结果已记录，可从历史恢复；任务尚未全部完成。' }, 409);
-    return json({ requestId, status: error instanceof Error && error.message === 'QUERY_DENIED' ? 'denied' : 'unavailable',
-      error: providerMessage(error) },
-      error instanceof Error && error.message === 'QUERY_DENIED' ? 403 : 503);
+    const status = denied ? 'denied' : checkpointPreserved || request.signal.aborted ? 'cancelled' : 'unavailable';
+    // A recoverable interruption has the same HTTP contract regardless of its cause.
+    return json({ requestId, status,
+      failureCode, error: agentFailureMessages[failureCode] + (checkpointPreserved ? ' 已保存的正式结果可恢复。' : '') },
+      status === 'cancelled' ? 409 : failureStatuses[failureCode] ?? 503);
   }
 }

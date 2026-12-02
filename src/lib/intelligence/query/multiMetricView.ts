@@ -20,7 +20,9 @@ const operationKeys: Readonly<Record<string, readonly string[]>> = {
 /** Reads saved metadata only. No field, sample or value is inferred by the UI. */
 export function resultMetrics(result: Pick<QueryResultView, 'operation' | 'parameters'>): ResultMetric[] {
   if (result.parameters.metrics !== undefined) {
-    const metrics = metricsSchema.parse(result.parameters.metrics);
+    const parsed = metricsSchema.safeParse(result.parameters.metrics);
+    if (!parsed.success) throw new Error('MULTI_METRIC_METADATA_INVALID');
+    const metrics = parsed.data;
     if (!supported.has(result.operation) || metrics[0] !== result.parameters.metric || new Set(metrics).size !== metrics.length)
       throw new Error('MULTI_METRIC_METADATA_INVALID');
     return metrics;
@@ -34,15 +36,18 @@ export function resultMetricColumns(result: QueryResultView, metric: ResultMetri
   const metrics = resultMetrics(result), index = metrics.indexOf(metric);
   if (index < 0) throw new Error('RESULT_METRIC_NOT_AVAILABLE');
   if (metrics.length === 1) return Object.fromEntries(result.table.columns.map(column => [column.key, column.key]));
-  const all = z.partialRecord(metricSchema, z.record(z.string().max(80), z.string().max(80))).parse(result.parameters.metricColumns);
-  const columns = all[metric], keys = operationKeys[result.operation];
+  const parsed = z.partialRecord(metricSchema, z.record(z.string().max(80), z.string().max(80))).safeParse(result.parameters.metricColumns);
+  if (!parsed.success) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
+  const all = parsed.data, columns = all[metric], keys = operationKeys[result.operation];
   if (!columns || !keys || Object.keys(all).length !== metrics.length || metrics.some(item => !Object.hasOwn(all, item))
     || Object.keys(columns).length !== keys.length) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
-  const tableKeys = new Set(result.table.columns.map(column => column.key));
+  const actual = new Set(result.table.columns.map(column => column.key));
+  // Stored JSON objects may reorder keys. Rebuild display order only after
+  // verifying every binding against the canonical key and the archived table.
   return Object.fromEntries(keys.map(key => {
     const mapped = columns[key];
     const expected = metricDimensionKeys.has(key) || index === 0 ? key : `${metric}_${key}`;
-    if (!Object.hasOwn(columns, key) || mapped !== expected || !tableKeys.has(mapped)
+    if (!Object.hasOwn(columns, key) || mapped !== expected || !actual.has(mapped)
       || result.table.rows.some(row => !Object.hasOwn(row.cells, mapped))) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
     return [key, mapped];
   }));
@@ -52,8 +57,10 @@ export function resultMetricAnalysis(result: QueryResultView, metric: ResultMetr
   const metrics = resultMetrics(result);
   if (!metrics.includes(metric)) throw new Error('RESULT_METRIC_NOT_AVAILABLE');
   if (metrics.length === 1) return result.analysis;
-  const analysis = z.strictObject({ version: z.literal('multi-metric/1'),
-    results: z.array(z.strictObject({ metric: metricSchema, analysis: z.unknown() })).min(2).max(3) }).parse(result.analysis);
+  const parsed = z.strictObject({ version: z.literal('multi-metric/1'),
+    results: z.array(z.strictObject({ metric: metricSchema, analysis: z.unknown() })).min(2).max(3) }).safeParse(result.analysis);
+  if (!parsed.success) throw new Error('MULTI_METRIC_ANALYSIS_INVALID');
+  const analysis = parsed.data;
   if (JSON.stringify(analysis.results.map(item => item.metric)) !== JSON.stringify(metrics)) throw new Error('MULTI_METRIC_ANALYSIS_INVALID');
   const selected = analysis.results.find(item => item.metric === metric)!.analysis;
   if (!selected || typeof selected !== 'object' || !('metric' in selected) || selected.metric !== metric) throw new Error('MULTI_METRIC_ANALYSIS_INVALID');
@@ -70,7 +77,8 @@ export function selectResultMetric(result: QueryResultView, metric: ResultMetric
   return { ...result, parameters, analysis: resultMetricAnalysis(result, metric), table: { ...result.table,
     columns: Object.entries(columns).map(([key, mapped]) => {
       const column = result.table.columns.find(item => item.key === mapped)!;
-      return { ...column, key, label: column.label.replace(`${metricLabels[metric]} · `, '') };
+      return { ...column, key, label: key === 'value' ? metricLabels[metric]
+        : column.label.replace(new RegExp(`^${metricLabels[metric]}(?: · )?`), '') };
     }), rows: result.table.rows.map(row => ({ ...row, cells: Object.fromEntries(Object.entries(columns).map(([key, mapped]) => [key, row.cells[mapped]])) })),
   } };
 }

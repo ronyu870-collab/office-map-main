@@ -97,7 +97,7 @@ describe('owner-bound Agent multi-turn context from existing encrypted audit RPC
     const client = { rpc } as unknown as SupabaseClient;
     const recovered = await readAgentHistory(client, identity, keys, authority,
       { id: conversationId, parentRequestId: requestId }, new AbortController().signal);
-    expect(recovered).toEqual(history);
+    expect([...recovered]).toEqual(history);
     expect(rpc).toHaveBeenCalledWith('ai_query_context_read', expect.objectContaining({
       p_actor: identity.actorId, p_effective: identity.effectiveUserId, p_session: identity.sessionId,
       p_request_id: requestId,
@@ -172,7 +172,7 @@ describe('owner-bound Agent multi-turn context from existing encrypted audit RPC
       { requestId, conversationId }, keys);
     const restored = await readAgentHistory(client, identity, keys, authority,
       { id: conversationId, parentRequestId: requestId, resumeToken }, new AbortController().signal);
-    expect(restored).toEqual(history);
+    expect([...restored]).toEqual(history);
     expect(stubs.read).toHaveBeenCalledOnce();
   });
 

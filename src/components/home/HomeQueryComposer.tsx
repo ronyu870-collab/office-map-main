@@ -6,17 +6,30 @@ import { Button } from '@/src/components/ui/Button';
 import { modelModeSchema, type ModelMode } from '@/src/lib/intelligence/agent/modelProtocol';
 import styles from './HomeQuery.module.css';
 
-export type QueryComposerHandle = { value: () => string; setValue: (value: string) => void };
+export function createQueryDraft() {
+  let value = '';
+  const listeners = new Set<() => void>();
+  return {
+    value: () => value,
+    setValue(next: string) {
+      value = next;
+      listeners.forEach(listener => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
 const modeLabels: Record<ModelMode, string> = { quick: '快速', professional: '专业', deep: '深度' };
 
-type Props = { modelModes?: ModelMode[]; modelMode: ModelMode | 'auto'; onModelModeChange: (mode: ModelMode | 'auto') => void; editorRef: React.RefObject<HTMLTextAreaElement | null>; composingRef: React.MutableRefObject<boolean>;
+type Props = { draftStore: ReturnType<typeof createQueryDraft>; modelModes?: ModelMode[]; modelMode: ModelMode | 'auto'; onModelModeChange: (mode: ModelMode | 'auto') => void; editorRef: React.RefObject<HTMLTextAreaElement | null>; composingRef: React.MutableRefObject<boolean>;
   enabled: boolean; busy: boolean; followUp: boolean; status: string; onFocus: () => void;
-  onSubmit: () => void; onStop: () => void; handle: React.Ref<QueryComposerHandle> };
+  onSubmit: () => void; onStop: () => void };
 /** Draft keystrokes update only the editor, never the conversation/results. The
  * same textarea remains mounted across compact/focus/fullscreen transitions. */
-export function HomeQueryComposer({ modelModes, modelMode, onModelModeChange, editorRef, composingRef, enabled, busy, followUp, status, onFocus, onSubmit, onStop, handle }: Props) {
-  const [draft, setDraft] = React.useState('');
-  React.useImperativeHandle(handle, () => ({ value: () => draft, setValue: setDraft }), [draft]);
+export function HomeQueryComposer({ draftStore, modelModes, modelMode, onModelModeChange, editorRef, composingRef, enabled, busy, followUp, status, onFocus, onSubmit, onStop }: Props) {
+  const draft = React.useSyncExternalStore(draftStore.subscribe, draftStore.value, draftStore.value);
   React.useLayoutEffect(() => {
     const node = editorRef.current;
     if (!node) return;
@@ -26,7 +39,7 @@ export function HomeQueryComposer({ modelModes, modelMode, onModelModeChange, ed
   }, [draft, enabled, editorRef]);
   return <>
     <textarea ref={editorRef} id="home-query" aria-label="向 Colliers AI 提问" aria-describedby="home-query-status" disabled={!enabled}
-      rows={1} maxLength={6000} value={draft} onChange={event => setDraft(event.target.value)}
+      rows={1} maxLength={6000} value={draft} onChange={event => draftStore.setValue(event.target.value)}
       onFocus={onFocus} onPointerDown={onFocus}
       onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }}
       placeholder={enabled ? (followUp ? '继续追问或换个问题…' : '输入楼宇或市场问题…') : '对话查询尚未开放'}

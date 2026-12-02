@@ -19,6 +19,7 @@
 .emptyState p { color: var(--cd-color-text-secondary); max-width: 76ch; line-height: 1.7; }
 .status:not(:empty) + .actions { margin-top: 8px; }
 .result { min-width: 0; margin-block: var(--cd-space-3) var(--cd-space-4); }
+[data-grounded-response] + div > .result:first-child { margin-block-start: 0; }
 .tableScroll { overflow: auto; max-height: 360px; margin-top: var(--cd-space-4); background: var(--cd-color-surface); border-block: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-sm); }
 .tableScroll table { width: 100%; border-collapse: collapse; font-size: var(--cd-font-size-md); line-height: var(--cd-line-height-normal); }
 .tableScroll th, .tableScroll td { min-width: 120px; padding: var(--cd-space-2) var(--cd-space-3); border-bottom: 1px solid var(--cd-color-border); text-align: left; vertical-align: top; }

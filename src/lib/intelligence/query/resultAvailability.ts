@@ -4,6 +4,14 @@ import { resultMetricColumns, resultMetrics } from './multiMetricView';
 
 export type ResultAvailability = { title: string; description: string; kind: 'empty' | 'missing' } | null;
 
+export function buildingMetricGap(result?: Pick<QueryResultView, 'parameters' | 'table'>): string | undefined {
+  if (!result || result.parameters.agentExport || (result.parameters.interpretation as { buildingRentAndHeight?: unknown } | undefined)?.buildingRentAndHeight !== true) return;
+  const missing = [['netEffectiveRent', '最新正式季度净有效租金'], ['height', '建筑高度']]
+    .filter(([key]) => !result.table.rows.length || result.table.rows.some(row => row.cells[key]?.kind !== 'number'))
+    .map(([, label]) => label);
+  return missing.length ? `部分回答。当前获权记录缺少有效的${missing.join('、')}。` : undefined;
+}
+
 /** Counts are evidence about a sample, never substitutes for an unrelated missing metric. */
 export function resultAvailability(result: QueryResultView): ResultAvailability {
   const lease = result.parameters.dataDomain === 'lease-research/1';

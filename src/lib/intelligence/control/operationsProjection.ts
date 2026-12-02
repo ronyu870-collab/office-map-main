@@ -1,11 +1,22 @@
 import { z } from 'zod';
+import { modelFinishReasonSchema } from '../agent/modelProtocol';
+import { agentFailureCodeSchema } from '../agent/agentFailures';
 import { errorCategory } from './errorCategory';
 
 const count=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const code=z.string().regex(/^[a-zA-Z0-9_./-]{1,120}$/);
+const commitSha = z.string().regex(/^[a-f0-9]{40}$/i);
+const requestedMode = z.enum(['auto','quick','professional','deep']);
+const deliveryState = z.enum(['not_sent','not_yet_sent','response_prepared','client_received','client_dom_committed','browser_download_dispatched','acknowledgement_only']);
+const recoveryState = z.enum(['received','running','succeeded','failed','denied','cancelled','restored','unavailable','changed']);
+const budgetRejection = z.enum(['global_daily','global_monthly','provider_daily','provider_monthly','model_daily','model_monthly','test_daily',
+  'account_admission','admission_service_unavailable','attempt_limit','token_reservation','cost_reservation','actual_token_limit','actual_cost_limit']);
 export const operationMetadataSchema=z.strictObject({
   protocol:z.literal('ai-operations/1'), kind:z.enum(['received','running','tool_started','tool_finished','accounting','response_generated','succeeded','denied','failed','cancelled','correction','delivery_receipt']),
   type:z.enum(['lifecycle','model_attempt','summary','tool']),testing:z.boolean().optional(),
+  commitSha:commitSha.optional(), requestedMode:requestedMode.optional(), sourceRequestId:z.uuid().optional(),
+  modelHttpStatus:z.number().int().min(100).max(599).optional(), finishReason:modelFinishReasonSchema.optional(),
+  deliveryState:deliveryState.optional(), recoveryState:recoveryState.optional(), budgetRejection:budgetRejection.optional(), failureCode:agentFailureCodeSchema.optional(),
   mode:z.enum(['quick','professional','deep']).optional(), configurationVersion:code.optional(),
   route:z.enum(['direct_response','deterministic_query','single_interpretation','bounded_agent','deep_research']).optional(),
   taskType:z.enum(['social','query','artifact','analysis','research']).optional(),
@@ -26,16 +37,25 @@ const object=(value:unknown):Record<string,unknown>=>value!==null&&typeof value=
 
 /** Explicit whitelist: never passes prompts, tool arguments/results, files, cipher,
  * raw supplier errors, native continuation or credentials to operational storage. */
-export function operationMetadata(kind:OperationMetadata['kind'],raw:unknown):OperationMetadata {
+export function operationMetadata(kind:OperationMetadata['kind'],raw:unknown, deploymentCommit?:string):OperationMetadata {
   const sanitized=object(raw),value=object(sanitized.content ?? raw), operations=object(value.operations), context=object(value.context);
   const data:Record<string,unknown>={protocol:'ai-operations/1',kind,type:'lifecycle'};
   const take=(target:string,source:Record<string,unknown>,key=target)=>{if(source[key]!==undefined)data[target]=source[key];};
+  data.commitSha=commitSha.safeParse(deploymentCommit).data;
   if(value.protocol==='agent-model-attempt/1'){
     data.type='model_attempt';
     for(const key of ['mode','configurationVersion','attempt','provider','model','purpose','fallback','durationMs','usageStatus','inputTokens','outputTokens','cachedInputTokens','reasoningTokens','reservationTokens','chargedTokens','estimateUsd','errorCode'])take(key,value);
+    data.modelHttpStatus=operationMetadataSchema.shape.modelHttpStatus.safeParse(value.httpStatus).data;
+    data.finishReason=modelFinishReasonSchema.safeParse(value.finishReason).data;
     take('attemptState',value,'state');
     for(const key of ['messageBytes','toolBytes','opaqueBytes','systemBytes','observationBytes'])take(key,context);
   }else{
+    data.requestedMode=requestedMode.safeParse(value.requestedMode).data;
+    data.sourceRequestId=z.uuid().safeParse(value.sourceRequestId).data;
+    data.deliveryState=deliveryState.safeParse(kind==='delivery_receipt'?value.phase:value.delivery).data;
+    data.recoveryState=recoveryState.safeParse(value.recoveryState).data;
+    data.budgetRejection=budgetRejection.safeParse(value.budgetRejection ?? operations.budgetRejection).data;
+    data.failureCode=agentFailureCodeSchema.safeParse(value.failureCode).data;
     if(value.recoveryRequested===true)data.recoveryRequested=true;
     if(value.recoveryCompleted===true){data.recoveryCompleted=true;data.status='completed';}
     take('phase',value);if(value.phase==='registered_model_test')data.testing=true;take('route',value,'executionRoute');take('taskType',value);
@@ -59,7 +79,7 @@ export function operationMetadata(kind:OperationMetadata['kind'],raw:unknown):Op
       else if(value.answerStatus==='unavailable') {data.status='incomplete';data.errorCode='answer_data_unavailable';}
       else if(value.answerStatus==='needs_conditions') data.status='clarification';
     }
-    if(kind==='correction'&&value.delivery==='not_sent'){data.status=/authorization_changed|not_granted|rejected/.test(String(value.reason))?'denied':value.status==='cancelled'?'cancelled':'failed';data.formalResult=false;data.filesCompleted=0;data.recoveryCompleted=false;}
+    if(kind==='correction'&&value.delivery==='not_sent'){data.status=data.failureCode==='access_denied'||/authorization_changed|not_granted|rejected/.test(String(value.reason))?'denied':value.status==='cancelled'?'cancelled':'failed';data.formalResult=false;data.filesCompleted=0;data.recoveryCompleted=false;}
     if(kind==='denied')data.status=value.reason==='clarification_required'?'clarification':'denied';
     if(kind==='cancelled'||kind==='failed')data.status=kind;
     const result=object(value.result ?? value);
@@ -67,6 +87,14 @@ export function operationMetadata(kind:OperationMetadata['kind'],raw:unknown):Op
     // Reasons are stable server sentinels only; free-form messages never leave the audit layer.
     if(typeof value.reason==='string'&&/^(?:[a-z_]{1,100}|(?:AGENT|QUERY)_[A-Z_]{1,90})$/.test(value.reason))data.errorCode=value.reason;
   }
+  if(data.failureCode) data.errorCode=data.failureCode;
   if(typeof data.errorCode==='string')data.errorCategory=errorCategory(data.errorCode);
-  return operationMetadataSchema.parse(data);
+  return operationMetadataSchema.parse(Object.fromEntries(Object.entries(data).filter(([,value])=>value!==undefined)));
+}
+
+// The legacy writer rejects any unknown key, even on an otherwise valid event.
+const phaseOneFields = new Set(['commitSha', 'requestedMode', 'sourceRequestId', 'modelHttpStatus',
+  'finishReason', 'deliveryState', 'recoveryState', 'budgetRejection', 'failureCode']);
+export function legacyOperationMetadata(metadata: OperationMetadata) {
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => !phaseOneFields.has(key)));
 }

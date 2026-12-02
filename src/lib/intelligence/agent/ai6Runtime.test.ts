@@ -210,7 +210,7 @@ describe('AI6 actual formal result, artifact and partial delivery', () => {
     const invoke = vi.fn().mockResolvedValueOnce({ ...completion(), message: { role: 'assistant', content: null, calls: [{ id: 'a', name: 'query_quarterly_metrics', arguments: JSON.stringify({ scope: plan.scope, period: { year: 2026, quarter: 2 }, metric: 'rent' }) }] } })
       .mockRejectedValueOnce(new ModelProviderError(code));
     const out = await runAgentLoop({ question: '综合解释CBD数据', invoke, runTool: async () => ({ result, content: '{"status":"ready"}' }), signal: signal() });
-    expect(out.result).toBe(result); expect(out.executionStatus).toBe('partial'); expect(out.answer).toContain('附加分析未生成');
+    expect(out.result).toBe(result); expect(out.executionStatus).toBe('partial'); expect(out.answer).toBe('');
   });
   it('never delivers an already obtained result after revocation', async () => {
     let revoked = false;

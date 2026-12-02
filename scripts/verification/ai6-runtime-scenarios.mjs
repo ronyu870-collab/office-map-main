@@ -6,9 +6,127 @@ import { readFile } from 'node:fs/promises';
 import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import sharp from 'sharp';
-import { loadAgentHandler } from './ai5-export-scenarios.mjs';
+import { loadAgentHandler, verifyConsultantNameWorkbook } from './ai5-export-scenarios.mjs';
+import consultant from './fixtures/ai-consultant-questions.json' with { type: 'json' };
 import { grantQuery } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { grantBusiness } from '../../supabase/tests/ai-business-research/fixture.mjs';
+
+export async function verifyAi6Consultant({ db, app, fixture, check, person, artifact, recover, exportCaps }) {
+  const owner = await person('admin', 'consultant'), other = await person('admin', 'consultant-ungranted');
+  const { subways } = JSON.parse(await readFile(new URL('../../public/data/beijing_map_data.json', import.meta.url), 'utf8'));
+  const [lng, lat] = subways[0].stations[0].center;
+  const cbd = Array.from({ length: 83 }, (_, i) => ({ id: randomUUID(), market: 'CBD', grade: i === 82 ? 'B' : 'A',
+    name: ['中信大厦', '国贸大厦B座三期', '国贸大厦A座', '汉威大厦'][i] ?? `合成顾问楼宇${i}`,
+    rent: [406.11, 366.44, 300, 200][i] ?? 180 - i, vacant: 1632, lng: i === 3 ? lng : null, lat: i === 3 ? lat : null }));
+  const finance = { id: randomUUID(), market: '金融街', grade: 'A', name: '合成金融街办公楼', rent: 305.44, vacant: 815 };
+  const hanweiOther = { id: randomUUID(), market: '丰台科技园', grade: 'A', name: '汉威国际', rent: 220, vacant: 1600 };
+  const buildings = [...cbd, finance, hanweiOther], ids = buildings.map(item => item.id);
+  const aliases = [['汉威', cbd[3].id], ['汉威', hanweiOther.id], ['国贸', cbd[1].id], ['国贸', cbd[2].id]];
+  const conversation = randomUUID();
+  let parentRequestId;
+  async function submit(question, extra = {}) {
+    const before = fixture.semanticCalls() + fixture.calls();
+    const response = await fetch(app + '/api/intelligence/query/agent', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + owner.token },
+      body: JSON.stringify({ idempotencyKey: randomUUID(), question, conversation: { id: conversation, parentRequestId }, ...extra }) });
+    const body = await response.json();
+    assert.equal(response.status, 200, `${question} ${JSON.stringify(body)}`);
+    assert.equal(body.agent.modelCalls, 0);
+    assert.equal(fixture.semanticCalls() + fixture.calls(), before);
+    assert.doesNotMatch(body.message ?? '', /部分步骤未取得|综合结论尚未完成|任务尚未全部完成/);
+    parentRequestId = body.requestId;
+    return body;
+  }
+  async function choose(question, id, label) {
+    const reply = await submit(question);
+    assert.equal(reply.options.length, 2);
+    const option = reply.options.find(item => item.id === `building:${id}`);
+    assert.match(option.label, label);
+    const selected = await submit(option.question, { candidateId: option.id });
+    assert.deepEqual(selected.result.table.rows.map(row => row.entityId), [id]);
+    assert.ok(selected.result.sources.every(source => source.entityId === id));
+    return selected;
+  }
+  async function checkModes(question, kind) {
+    const anchor = parentRequestId;
+    const quick = await submit(question, { mode: 'quick' });
+    parentRequestId = anchor;
+    const deep = await submit(question, { mode: 'deep' });
+    assert.equal(quick.result.parameters.agentChart.request.kind, kind);
+    assert.deepEqual(deep.result.parameters.agentChart.request, quick.result.parameters.agentChart.request);
+    assert.deepEqual(deep.result.table, quick.result.table);
+    assert.deepEqual(deep.result.sources, quick.result.sources);
+    for (const turn of [quick, deep]) assert.equal(turn.agent.executionStatus, 'completed');
+    return deep;
+  }
+  try {
+    const seed = JSON.stringify(buildings);
+    await db.query(`insert into public.buildings(id,name,submarket,grade,tracking_scope,location_lng,location_lat)
+      select id,name,market,grade,'tracked',lng,lat from jsonb_to_recordset($1::jsonb)
+      as b(id uuid,name text,market text,grade text,lng numeric,lat numeric)`, [seed]);
+    await db.query(`insert into public.building_metrics(building_id,record_year,record_quarter,total_area,net_effective_rent,vacant_area,is_draft,is_locked,locked_at,locked_by)
+      select id,year,quarter,10000,rent-(3-quarter),vacant,false,true,now(),$2
+      from jsonb_to_recordset($1::jsonb) as b(id uuid,rent numeric,vacant numeric)
+      cross join (values (2025,4),(2026,1),(2026,2),(2026,3)) as q(year,quarter)`, [seed, owner.id]);
+    for (const [alias, id] of aliases) await db.query('insert into public.lease_building_project_map(alias_name,building_id) values($1,$2)', [alias, id]);
+    for (const [id, height, address] of [[cbd[1].id, 296, '合成路1号'], [cbd[3].id, 100, '合成路2号']])
+      await db.query('insert into public.building_brochure_data(building_id,building_height,address) values($1,$2,$3)', [id, height, address]);
+    await grantQuery({ setup: db }, owner.id, { capabilities: exportCaps, allBuildings: false, buildingIds: ids });
+    await grantBusiness(db, owner.id, { modules: ['profile'], fields: ['address'], allSubmarkets: true, allBuildings: false, buildingIds: ids });
+    await check('AI 顾问原句 Q1→Q5：同一会话、指标口径、甲级与精确解读', async () => {
+      const q1 = await submit(consultant.Q1);
+      assert.match(q1.message, /^2026Q3 CBD 净有效租金为 [\d.]+ 元\/㎡\/月，空置率为 16\.32%。$/);
+      const q2 = await submit(consultant.Q2);
+      assert.equal(q2.message, '2026Q3 金融街 净有效租金为 305.44 元/㎡/月，空置率为 8.15%。');
+      const q3 = await submit(consultant.Q3);
+      assert.equal(q3.result.table.rows.length, 2);
+      const q4 = await submit(consultant.Q4);
+      assert.equal(q4.result.parameters.executedPlan.filter.value, 'A');
+      const q5 = await submit(consultant.Q5);
+      assert.equal(q5.result.resultId, q4.result.resultId);
+      assert.match(q5.message, /金融街和CBD.*甲级.*净有效租金.*高 159\.13 元\/㎡\/月.*空置率.*低 8\.17 个百分点/);
+      assert.match(q5.message, /有效样本.*同一批楼宇.*预算优先时可先查CBD.*连续可租面积/s);
+    });
+    await check('AI 顾问原句 Q6→Q7：汉威点选与国贸同楼座跨源', async () => {
+      const q6 = await choose(consultant.Q6, cbd[3].id, /汉威大厦.*CBD/);
+      assert.equal(q6.result.table.rows[0].cells.netEffectiveRent.value.numeric, 200);
+      assert.equal(q6.result.table.rows[0].cells.height.value.numeric, 100);
+      const q7 = await choose(consultant.Q7, cbd[1].id, /国贸大厦B座三期/);
+      const cells = q7.result.table.rows[0].cells;
+      assert.equal(cells.netEffectiveRent.value.numeric, 366.44);
+      assert.equal(cells.height.value.numeric, 296);
+      assert.ok(q7.result.sources.some(source => source.table === 'building_metrics' && source.period?.quarter === 3));
+      assert.ok(q7.result.sources.some(source => source.table === 'building_brochure_data' && source.period === null));
+    });
+    await check('AI 顾问原句 Q8→Q11：两档同源图、仅前两名比较与下载回读 XLSX', async () => {
+      assert.equal((await checkModes(consultant.Q8, 'time_series')).result.table.rows.length, 4);
+      const q9 = await checkModes(consultant.Q9, 'bar');
+      assert.equal(q9.result.table.rows.length, 5);
+      const q10 = await submit(consultant.Q10);
+      assert.deepEqual(q10.result.table.rows.map(row => row.cells.name.value), ['中信大厦', '国贸大厦B座三期']);
+      assert.equal(q10.result.table.rows[1].cells.differenceFromFirst.value.numeric, 39.67);
+      assert.equal(q10.result.parameters.agentChart, undefined);
+      assert.equal(q10.answerSelection.results.length, 1);
+      assert.doesNotMatch(JSON.stringify(q10), /合成顾问楼宇82|楼宇共 83 栋/);
+      await verifyConsultantNameWorkbook({ artifact, recover, owner, other, reply: await submit(consultant.Q11),
+        name: cbd[0].name, rankingSourceResultId: q9.result.resultId });
+    });
+    await check('AI 顾问原句 Q13：只澄清租金单位，再按正式租金、甲级与地铁距离筛选', async () => {
+      const confirmation = await submit(consultant.Q13, { mode: 'deep' });
+      assert.equal(confirmation.options.length, 1);
+      assert.match(confirmation.message, /预算.*每平方米每月/);
+      const selected = await submit(confirmation.options[0].question, { mode: 'deep' });
+      assert.deepEqual(selected.result.table.rows.map(row => row.entityId), [cbd[3].id]);
+      assert.equal(selected.result.table.rows[0].cells.metroStraightLine.value.numeric, 0);
+      assert.match(selected.answerSelection.notice, /直线距离.*步行路线待核验/);
+      assert.match(selected.answerSelection.notice, /连续可租面积/);
+    });
+  } finally {
+    for (const table of ['lease_building_project_map', 'building_brochure_data', 'building_metrics'])
+      await db.query(`delete from public.${table} where building_id=any($1::uuid[])`, [ids]);
+    await db.query('delete from public.buildings where id=any($1::uuid[])', [ids]);
+  }
+}
 
 export async function verifyAi6Runtime({ db, app, fixture, service, keys, output, check, person, artifact, recover, events, decrypt, exportCaps }) {
   const handle = await loadAgentHandler(output);
@@ -351,7 +469,10 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
       assert.deepEqual(response.body.result.table.rows.map(row => row.entityId), [ids[0]]);
       assert.equal(response.body.answerSelection.status, 'partial');
       assert.match(response.body.answerSelection.notice, /2000 ㎡连续可租面积/);
-      assert.match(response.body.answerSelection.notice, /尚无可核验的 800 米步行路径/);
+      assert.equal(response.body.result.parameters.siteSelection.walkMeters, 800);
+      assert.equal(response.body.result.parameters.metroScreening.radiusMeters, 800);
+      assert.match(response.body.answerSelection.notice, /步行上限为 800 米/);
+      assert.match(response.body.answerSelection.notice, /800 米直线距离初筛.*实际步行路线待核验/);
       const dossier = response.body.answerSelection.results.find(item => item.role === 'supporting').result;
       assert.equal(dossier.table.rows[0].cells.metro.value, metro);
       assert.deepEqual(response.body.result.parameters.agentMap.buildingIds, [ids[0]]);
@@ -606,6 +727,7 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
       mode = 'fail'; const reply = await submit(owner, '复合核对全部获权楼宇的季度市场资料');
       assert.equal(reply.status, 200, JSON.stringify(reply.body)); assert.equal(reply.body.agent.executionStatus, 'partial');
       assert.ok(reply.body.result); assert.equal(reply.calls, 2);
+      assert.doesNotMatch(reply.body.message, /附加分析未生成|部分步骤未取得|任务尚未全部完成/);
       assert.deepEqual((await recover(owner, reply.body.requestId)).body.result, reply.body.result);
       const recorded = (await events(reply.body.requestId)).filter(e => e.kind === 'accounting').map(decrypt).map(e => e.content);
       assert.equal(recorded.filter(c => c.protocol === 'agent-model-attempt/1').length, 2);
@@ -613,7 +735,8 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
     await check('AI6 / 请求中断后保留普通正式结果检查点，撤权仍拒绝恢复', async () => {
       mode = 'cancel'; const reply = await submit(owner, '复合核对全部获权楼宇的季度市场资料');
       assert.equal(reply.status, 409, JSON.stringify(reply.body));
-      assert.match(reply.body.error, /历史恢复/);
+      assert.equal(reply.body.failureCode, 'cancelled');
+      assert.match(reply.body.error, /已保存的正式结果可恢复/);
       assert.equal((await recover(owner, reply.body.requestId)).status, 200);
       await db.query('update private.ai_query_grants set enabled=false where user_id=$1', [owner.id]);
       assert.equal((await recover(owner, reply.body.requestId)).status, 403);

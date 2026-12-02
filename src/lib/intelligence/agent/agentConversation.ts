@@ -1,3 +1,4 @@
+import { rankResultFromArchive, rankingSourceSchema, type RankingSource } from './rankingIntent';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { AuditKeys } from '../query/auditStore';
@@ -22,16 +23,24 @@ const eventSchema = z.object({ request_id: z.uuid(), event_id: z.uuid(), sequenc
 const historySchema = z.array(z.strictObject({
   user: z.string().min(1).max(1800), assistant: z.string().min(1).max(3000),
 })).max(8);
-export type AgentHistory = z.infer<typeof historySchema> & { memory?: AgentMemory; contextPlan?: QueryPlan; contextSuggestions?: { question: string; plan: QueryPlan }[]; contextSemantic?: SemanticContext; contextExport?: z.infer<typeof exportContextSchema>; contextChart?: z.infer<typeof chartContextSchema>; contextResult?: QueryResult; contextResults?: QueryResult[]; contextComparisonIds?: string[]; contextRecheck?: () => Promise<void> };
+const turnStateSchema = z.strictObject({
+  lastSubmittedTurn: z.uuid(),
+  lastSuccessfulTurn: z.strictObject({ requestId: z.uuid(), plan: z.unknown().optional() }).optional(),
+  pendingClarification: z.uuid().optional(),
+  rankingSource: rankingSourceSchema.optional(),
+});
+export type AgentTurnState = z.infer<typeof turnStateSchema>;
+export type AgentHistory = z.infer<typeof historySchema> & { turnState?: AgentTurnState; rankingSource?: RankingSource; rankingResult?: QueryResult; memory?: AgentMemory; contextPlan?: QueryPlan; contextSuggestions?: { question: string; plan: QueryPlan }[]; contextSemantic?: SemanticContext; contextExport?: z.infer<typeof exportContextSchema>; contextChart?: z.infer<typeof chartContextSchema>; contextResult?: QueryResult; contextResults?: QueryResult[]; contextComparisonIds?: string[]; contextRecheck?: () => Promise<void> };
 
 /** Load only server-side encrypted previous answers from the existing owner/session-bound
  * RPC; never accept arbitrary client-provided history text as context. */
 export async function readAgentHistory(
   client: SupabaseClient, identity: VerifiedQueryIdentity, keys: AuditKeys,
-  authority: DataAuthority, conversation: QueryConversation, signal: AbortSignal, comparePrecedingMarkets = false,
+  authority: DataAuthority, conversation: QueryConversation, signal: AbortSignal, comparePrecedingMarkets = false, restoreRanking = false, failedParents = new Set<string>(),
 ): Promise<AgentHistory> {
   if (!conversation.parentRequestId) return [];
   const requestId = conversation.parentRequestId;
+  if (failedParents.size >= 8 || failedParents.has(requestId)) throw new Error('AGENT_CONTEXT_UNAVAILABLE');
   const resuming = Boolean(conversation.resumeToken);
   let restored: Awaited<ReturnType<typeof restoreOwnAgentAnswer>> | undefined;
   if (resuming) {
@@ -50,7 +59,7 @@ export async function readAgentHistory(
   signal.throwIfAborted();
   if (error || data?.allowed !== true || data.permission_revision !== authority.permissionRevision)
     throw new Error('AGENT_CONTEXT_UNAVAILABLE');
-  const events = z.array(eventSchema).min(2).max(16).parse(data.events);
+  const events = z.array(eventSchema).min(1).max(16).parse(data.events);
   if (events[0].kind !== 'received' || events[0].sequence !== 1
     || events.some(event => event.request_id !== requestId)) throw new Error('AGENT_CONTEXT_UNAVAILABLE');
   const decoded = events.map(event => ({
@@ -66,25 +75,42 @@ export async function readAgentHistory(
     || receipt?.authority?.effectiveUserId !== identity.effectiveUserId
     || receipt?.metadata?.protocol !== AGENT_CONVERSATION_PROTOCOL
     || receipt?.metadata?.conversation?.id !== conversation.id) throw new Error('AGENT_CONTEXT_UNAVAILABLE');
+  if (data.state === 'failed' || data.state === 'cancelled') {
+    const parentRequestId = z.uuid().optional().parse(receipt.metadata.conversation.parentRequestId);
+    failedParents.add(requestId);
+    const previous = await readAgentHistory(client, identity, keys, authority,
+      { id: conversation.id, parentRequestId }, signal, comparePrecedingMarkets, restoreRanking, failedParents);
+    previous.turnState = { ...previous.turnState, lastSubmittedTurn: requestId };
+    return previous;
+  }
   const prior = decoded.findLast(event => event.kind === 'tool_finished'
     && event.content?.protocol === 'agent-answer/1')?.content;
   if (!prior || prior.permissionRevision !== authority.permissionRevision
     || data.state !== 'succeeded') throw new Error('AGENT_CONTEXT_UNAVAILABLE');
   const history: AgentHistory = historySchema.parse(prior.history);
+  history.turnState = prior.turnState ? turnStateSchema.parse(prior.turnState) : {
+    lastSubmittedTurn: requestId,
+    ...(prior.plan ? { lastSuccessfulTurn: { requestId, plan: prior.plan } } : {}),
+    ...(prior.semanticContext?.pending ? { pendingClarification: requestId } : {}),
+  };
+  if (history.turnState.lastSubmittedTurn !== requestId
+    || history.turnState.pendingClarification && history.turnState.pendingClarification !== requestId)
+    throw new Error('AGENT_CONTEXT_UNAVAILABLE');
+  const activePlan = history.turnState.lastSuccessfulTurn?.plan ?? prior.plan;
   // The summary contains intent and non-authoritative references only. Older
   // assistant business claims are never replayed into a supplier prompt.
   if (prior.memory) history.memory = agentMemorySchema.parse(prior.memory);
   // Only an encrypted, owner-checked prior execution plan is inheritable.
   // An older result or source is never imported into the new request's workset.
-  if (prior.plan) {
-    const plan = parseQueryPlan(prior.plan);
+  if (activePlan) {
+    const plan = parseQueryPlan(activePlan);
     authorizeConversationPlan(plan, authority);
     history.contextPlan = plan;
   }
   if (prior.semanticContext) {
     const context = parseSemanticContext(prior.semanticContext);
     if (context.lastPlan) authorizeConversationPlan(context.lastPlan, authority);
-    history.contextSemantic = context;
+    history.contextSemantic = { ...context, ...(history.contextPlan ? { lastPlan: history.contextPlan } : {}) };
   }
   if (prior.suggestions) history.contextSuggestions = z.array(z.object({ question: z.string().min(1).max(1000), plan: z.unknown() })).max(6)
     .parse(prior.suggestions).flatMap(item => {
@@ -114,6 +140,19 @@ export async function readAgentHistory(
     }
     history.contextRecheck = restored.recheck;
     if (chartContext) history.contextChart = chartContext;
+  }
+  const currentRanking = rankResultFromArchive(history.contextResult);
+  history.rankingSource = currentRanking ? { requestId, rankingSourceResultId: currentRanking.resultId } : history.turnState.rankingSource;
+  if (restoreRanking && history.rankingSource) {
+    const source = history.rankingSource;
+    if (source.requestId === requestId) history.rankingResult = currentRanking;
+    else {
+      const ranking = await restoreOwnAgentAnswer(client, identity, keys, authority, conversation.id, source.requestId, signal);
+      history.rankingResult = rankResultFromArchive(ranking.result as QueryResult | undefined);
+      const currentRecheck = history.contextRecheck;
+      history.contextRecheck = async () => { await currentRecheck?.(); await ranking.recheck(); };
+    }
+    if (history.rankingResult?.resultId !== source.rankingSourceResultId) throw new Error('QUERY_DENIED');
   }
   if (comparePrecedingMarkets && history.contextResult && history.contextPlan?.scope.submarkets?.length === 1
     && (history.contextResults?.length ?? 0) <= 1 && !history.contextResult.parameters.agentTableView

@@ -11,6 +11,7 @@ import { resolveNumericFact } from '@/src/lib/intelligence/query/facts';
 const client = vi.hoisted(() => ({ chart: vi.fn(), download: vi.fn(), reportDelivery: vi.fn() }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client }));
 import { HomeQueryResult } from '../HomeQueryResult';
+import { HomeQueryResponse } from '../HomeQueryResponse';
 
 const scope = { actorId: 'synthetic-multi', effectiveId: 'synthetic-multi', sessionId: 'synthetic-session', targetId: null };
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -58,6 +59,35 @@ describe('P1 follow-up multi-metric result presentation', () => {
     fireEvent.click(within(screen.getByRole('region', { name: '空置率指标' })).getByRole('button'));
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('vacant_area');
     expect(screen.getByRole('region', { name: '来源详情' })).not.toHaveTextContent('net_effective_rent');
+  });
+
+  it('places the evidence next to the conclusion and a real delivery notice after it, including on restored replies', () => {
+    const result = multiResult('aggregate');
+    result.parameters.responsePresentation = { version: 'response-presentation/1', narrativeRole: 'grounded', evidence: [{ row: 0, field: 'value' }] };
+    const conclusion = '2026Q3 CBD 净有效租金为 170 元/㎡/月，空置率为 17.5%。';
+    const legacy = '部分步骤未取得可核验的完整结果，任务尚未全部完成。';
+    const missing = '本轮未生成 CSV 文件。请核对范围后重试。';
+    render(<HomeQueryResponse scope={scope} internalExport={false} presentation="expanded" onExpand={vi.fn()}
+      result={result} executionStatus="partial" message={[legacy, conclusion, missing].join('\n\n')}
+      answerSelection={{ version: 'answer-selection/1', task: 'fact', status: 'partial', notice: legacy, deliveryNotice: missing,
+        primaryResultId: result.resultId, results: [{ role: 'primary', result }] }} />);
+    const paragraph = screen.getByText(conclusion);
+    const evidence = screen.getByRole('button', { name: '查看结论依据' });
+    expect(paragraph.compareDocumentPosition(evidence)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence.compareDocumentPosition(screen.getByText(missing))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByText(legacy)).not.toBeInTheDocument();
+    fireEvent.click(evidence);
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('net_effective_rent');
+  });
+
+  it('accepts reordered archived metric bindings without changing the facts', () => {
+    const result = multiResult('aggregate');
+    const original = result.parameters.metricColumns as Record<string, Record<string, string>>;
+    result.parameters.metricColumns = Object.fromEntries(Object.entries(original).reverse()
+      .map(([metric, columns]) => [metric, Object.fromEntries(Object.entries(columns).reverse())]));
+    render(<HomeQueryResult result={result} />);
+    expect(screen.getByRole('region', { name: '净有效租金指标' })).toHaveTextContent('170');
+    expect(screen.getByRole('region', { name: '空置率指标' })).toHaveTextContent('17.5');
   });
 
   it('keeps the first trend and sample finding for every metric reachable in analysis details', async () => {

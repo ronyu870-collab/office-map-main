@@ -38,7 +38,7 @@ describe('DeepSeek official native chat completion protocol', () => {
     expect(answer.message.tool_calls).toHaveLength(1);
     expect(answer.inputTokens).toBe(210);
     expect(answer.providerRequestId).toBe('provider-req-123');
-    expect(answer.outputTokens).toBe(41);
+    expect(answer).toMatchObject({ outputTokens: 41, httpStatus: 200, finishReason: 'tool_calls' });
     const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://api.deepseek.com/chat/completions');
     const sent = JSON.parse(String(init.body));
@@ -129,13 +129,27 @@ describe('DeepSeek official native chat completion protocol', () => {
     expect(sent.stream_options).toEqual({ include_usage: true });
   });
 
-  it.each([[401, 'unauthorized'], [403, 'unauthorized'], [402, 'payment_required'], [404, 'model_not_found'], [429, 'rate_limited']])(
+  it.each([[400, 'parameter_rejected'], [422, 'parameter_rejected'], [401, 'unauthorized'], [403, 'unauthorized'], [402, 'payment_required'], [404, 'model_not_found'], [429, 'rate_limited']])(
     'reports provider HTTP %i accurately', async (status, code) => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status })));
       await expect(completeWithDeepSeek([{ role: 'user', content: '你好' }], new AbortController().signal))
-        .rejects.toMatchObject({ code });
+        .rejects.toMatchObject({ code, httpStatus: status });
     },
   );
+
+  it('classifies expiration of the 18-second supplier deadline without returning provider content', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      deadline.abort(new DOMException('synthetic timeout', 'TimeoutError'));
+      throw deadline.signal.reason;
+    }));
+    try {
+      await expect(completeWithDeepSeek([{ role: 'user', content: '测试' }], new AbortController().signal))
+        .rejects.toMatchObject({ code: 'timeout' });
+      expect(timeout).toHaveBeenCalledWith(18000);
+    } finally { timeout.mockRestore(); }
+  });
 
   it('rejects discontinued legacy model IDs before any paid request', async () => {
     process.env.DEEPSEEK_MODEL = 'deepseek-chat';

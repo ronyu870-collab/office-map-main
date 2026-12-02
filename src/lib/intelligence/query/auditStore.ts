@@ -1,4 +1,4 @@
-import { operationMetadata } from '../control/operationsProjection';
+import { legacyOperationMetadata, operationMetadata, type OperationMetadata } from '../control/operationsProjection';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -70,27 +70,37 @@ export function submissionIdentityContent(request: { submittedText: string; plan
 
 /** Real durable RPC adapter. Keys must be provisioned server-side; no fallback or browser key. */
 export function createRpcAuditPort(client: SupabaseClient, identity: VerifiedQueryIdentity, keys: AuditKeys): AuditPort {
-  let operational:boolean|undefined;
-  const persist=async(name:'ai_query_audit_receive'|'ai_query_audit_append',args:Record<string,unknown>,metadata?:unknown)=>{
-    const extended=name+'_operational';
-    if(operational!==false){
-      const result=await client.rpc(extended,{...args,...(name==='ai_query_audit_append'?{p_metadata:metadata??null}:{})}).abortSignal(AbortSignal.timeout(8000));
-      if(!result.error){operational=true;return result;}
-      if(result.error.code!=='PGRST202'||!result.error.message.includes(extended))return result;
-      operational=false;
+  let operational = true, expandedProjection = true;
+  const missingRpc = (error: { code: string; message: string }, name: string) =>
+    error.code === 'PGRST202' && error.message.includes(name);
+  const persist = async (name: 'ai_query_audit_receive' | 'ai_query_audit_append', args: Record<string, unknown>, metadata?: OperationMetadata | null) => {
+    const extended = name + '_operational';
+    const call = (rpc: string, payload: Record<string, unknown>) =>
+      client.rpc(rpc, payload).abortSignal(AbortSignal.timeout(8000));
+    if (operational) {
+      const legacy = metadata && legacyOperationMetadata(metadata);
+      if (expandedProjection && metadata && legacy && Object.keys(metadata).length !== Object.keys(legacy).length) {
+        const versioned = extended + '_v2';
+        const result = await call(versioned, { ...args, p_metadata: metadata });
+        if (!result.error || !missingRpc(result.error, versioned)) return result;
+        expandedProjection = false;
+      }
+      const result = await call(extended, { ...args, ...(name === 'ai_query_audit_append' ? { p_metadata: legacy ?? null } : {}) });
+      if (!result.error || !missingRpc(result.error, extended)) return result;
+      operational = false;
     }
-    return client.rpc(name,args).abortSignal(AbortSignal.timeout(8000));
+    return call(name, args);
   };
   if (keys.encryptionKey.byteLength!==32 || keys.digestKey.byteLength!==32) throw new Error('AUDIT_KEY_UNAVAILABLE');
   const sealed = (requestId: string,eventId: string,content: string) => ({
     p_payload_digest: auditPayloadDigest(content,keys.digestKey),
     p_cipher: encryptAuditContent(content,{requestId,eventId,actorId:identity.actorId,effectiveUserId:identity.effectiveUserId},keys.keyId,keys.encryptionKey),
   });
-  const appendOne = async (requestId: string,kind: string,content: string, projected?:unknown) => {
+  const appendOne = async (requestId: string,kind: string,content: string, projected?:OperationMetadata) => {
     const eventId=randomUUID();
     // Audit completion is independent of the browser abort signal, with its own finite deadline.
-    let metadata:unknown=null;
-    try{metadata=projected??operationMetadata(kind as Parameters<typeof operationMetadata>[0],JSON.parse(content));}catch{console.warn('AI_OPERATIONS_PROJECTION_UNAVAILABLE');}
+    let metadata:OperationMetadata | null=null;
+    try{metadata=projected??operationMetadata(kind as Parameters<typeof operationMetadata>[0],JSON.parse(content), process.env.VERCEL_GIT_COMMIT_SHA);}catch{console.warn('AI_OPERATIONS_PROJECTION_UNAVAILABLE');}
     const { data,error }=await persist('ai_query_audit_append',{
       p_request_id:requestId,p_event_id:eventId,p_kind:kind,...sealed(requestId,eventId,content),
     },metadata);
@@ -120,7 +130,7 @@ export function createRpcAuditPort(client: SupabaseClient, identity: VerifiedQue
       const bytes=Buffer.from(content,'utf8');
       if(bytes.length<=80*1024) {await appendOne(requestId,kind,content);return;}
       if(kind!=='response_generated')throw new Error('AUDIT_CONTENT_LIMIT');
-      const projected=operationMetadata(kind,detail);
+      const projected=operationMetadata(kind,detail,process.env.VERCEL_GIT_COMMIT_SHA);
       for(const part of encodeGeneratedArchive(content))await appendOne(requestId,kind,part,projected);
     },
   };

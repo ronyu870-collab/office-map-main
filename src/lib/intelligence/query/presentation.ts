@@ -53,6 +53,12 @@ export function cellText(cell: DisplayCell, unit: string | null): string {
   if (cell.kind === 'unknown' && cell.reason === 'no_common_valid_sample') return '未知：无共同有效样本';
   return cell.kind === 'text' ? cell.value : cell.kind === 'unknown' ? unknownLabels[cell.state] : formatExact(cell.value, unit);
 }
+export function cellTextWithUnit(cell: DisplayCell, unit: string | null): string {
+  const value = cellText(cell, unit);
+  if (cell.kind !== 'number' || !unit) return value;
+  const label = units[unit] ?? unit;
+  return `${value}${label === '%' ? '' : ' '}${label}`;
+}
 const coverageSchema = z.object({ total: z.number().int().nonnegative(), valid: z.number().int().nonnegative(),
   missing: z.number().int().nonnegative(), invalid: z.number().int().nonnegative(), conflict: z.number().int().nonnegative(), unverified: z.number().int().nonnegative() });
 function coverageText(input: unknown): string | null {
@@ -76,7 +82,8 @@ export function resultSummary(result: QueryResultView): string[] {
   const metrics = resultMetrics(result);
   if (metrics.length > 1) return [
     `本次同时分析${metrics.map(metric => metricLabels[metric]).join('、')}；每项分别核算有效样本和分母。`,
-    ...metrics.flatMap(metric => resultSummary(selectResultMetric(result, metric)).map(line => `${metricLabels[metric]}：${line}`)),
+    ...metrics.flatMap(metric => resultSummary(selectResultMetric(result, metric)).map(line =>
+      line.startsWith(metricLabels[metric]) ? line : `${metricLabels[metric]}：${line}`)),
     '各指标来自同一次获权快照；有效样本可以不同，不把各项数值解释为跨指标共同样本结论。',
   ];
   const analysis = z.record(z.string(), z.unknown()).safeParse(result.analysis);
@@ -90,7 +97,7 @@ export function resultSummary(result: QueryResultView): string[] {
     : '不知道：当前获权候选中没有可用于排名的有效记录。', ...(coverage ? [coverage] : [])];
   if (result.operation === 'aggregate') {
     const column = result.table.columns[0], cell = rows[0]?.cells[column?.key];
-    const value = cell && cell.kind === 'number' ? `${column.label}为 ${cellText(cell, column.unit)} ${units[column.unit ?? ''] ?? column.unit ?? ''}。`
+    const value = cell && cell.kind === 'number' ? `${metrics[0] ? metricLabels[metrics[0]] : column.label}为 ${cellTextWithUnit(cell, column.unit)}。`
       : '不知道：当前范围和季度没有足够的有效数据，不能给出这个指标。';
     const denominator = number.safeParse(a.denominator);
     const method = result.parameters.metric === 'rent' ? '按有效总面积加权计算净有效租金。' : result.parameters.metric === 'vacancy' ? '空置面积合计除以相同有效记录的总面积合计。' : '累加有效季度总面积。';

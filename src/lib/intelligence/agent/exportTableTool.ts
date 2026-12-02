@@ -159,7 +159,7 @@ export function prepareExportResult(results: readonly QueryResult[], raw: unknow
     // metadata stay in lineage; reusing them would mislabel filtered rows or
     // make the multi-metric renderer reject this list result.
     parameters: { ...Object.fromEntries(Object.entries(base.parameters).filter(([key]) =>
-      ['scope', 'period', 'executedPlan', 'relativeQuarterContext'].includes(key))), fields, exportPlans,
+      ['scope', 'period', 'executedPlan', 'relativeQuarterContext', 'rankingSourceResultId'].includes(key))), fields, exportPlans,
       ...(businessBindings.length?{businessBindings}:{}),
       ...(metroBindings.length ? { metroScreeningBindings: metroBindings } : {}),
       ...(business?{dataDomain:BUSINESS_DOMAIN,businessTool:base.parameters.businessTool}:{}),

@@ -61,7 +61,8 @@ export function combineMetricResults(parts: readonly { metric: ResultMetric; res
     for (const column of table.columns) {
       const shared = metricDimensionKeys.has(column.key), key = shared || index === 0 ? column.key : `${metric}_${column.key}`;
       mapping[column.key] = key;
-      if (!shared || index === 0) columns.push({ ...column, key, label: shared ? column.label : `${metricLabels[metric]} · ${column.label}` });
+      if (!shared || index === 0) columns.push({ ...column, key, label: shared ? column.label : column.key === 'value'
+        ? metricLabels[metric] : `${metricLabels[metric]}${column.label}` });
       for (const [rowIndex, row] of table.rows.entries()) {
         const prior = rows[rowIndex].cells[key], cell = row.cells[column.key];
         if (!cell || prior && JSON.stringify(prior) !== JSON.stringify(cell)) throw new Error('MULTI_METRIC_AXIS_MISMATCH');
