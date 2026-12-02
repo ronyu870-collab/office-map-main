@@ -20,17 +20,17 @@ type SpatialSubmarketWorkspaceProps = {
 type AppendixTab = 'gradeA' | 'gradeB' | 'stock';
 type SortKey = 'default' | 'stock' | 'rent' | 'vacancy';
 
-// Calibrated centroid positions for Beijing 8 core Grade A submarkets in map viewBox (210 -15 710 705)
-const AREA_LABEL_POSITIONS: Record<string, { x: number; y: number; dx?: number; dy?: number }> = {
-  中关村: { x: 332, y: 175 },
-  亚奥: { x: 558, y: 177 },
-  '望京-酒仙桥': { x: 758, y: 148 },
-  燕莎: { x: 724, y: 325, dx: 54, dy: -6 },
-  金融街: { x: 441, y: 458 },
-  东城商务区: { x: 616, y: 422, dx: -60, dy: -46 },
-  CBD: { x: 726, y: 462, dx: 48, dy: 24 },
-  丽泽: { x: 337, y: 628 },
-};
+// Clean Beijing directional 3x3 spatial cartogram coordinates (true compass arrangement)
+const CARTOGRAM_SLOTS: ReadonlyArray<{ area: string; col: number; row: number; compass: string }> = [
+  { area: '中关村', col: 1, row: 1, compass: '西北' },
+  { area: '亚奥', col: 2, row: 1, compass: '正北' },
+  { area: '望京-酒仙桥', col: 3, row: 1, compass: '东北' },
+  { area: '金融街', col: 1, row: 2, compass: '西二环' },
+  { area: '东城商务区', col: 2, row: 2, compass: '中心东' },
+  { area: '燕莎', col: 3, row: 2, compass: '东三环北' },
+  { area: '丽泽', col: 1, row: 3, compass: '西南' },
+  { area: 'CBD', col: 3, row: 3, compass: '东三环核' },
+];
 
 function getMetricValue(row: SubmarketMetricRow, metric: SpatialMetricKey): number | null {
   if (metric === 'vacancy') return row.vacancy;
@@ -44,21 +44,21 @@ function formatMetricValue(row: SubmarketMetricRow, metric: SpatialMetricKey): s
   return row.stock10kSqm !== null ? `${row.stockDisplay}万㎡` : '—';
 }
 
-function getChoroplethColor(value: number | null, metric: SpatialMetricKey): string {
-  if (value === null) return '#e3e0d7';
+function getTileSurface(value: number | null, metric: SpatialMetricKey): string {
+  if (value === null) return '#ebe7de';
   if (metric === 'vacancy') {
-    if (value >= 20) return '#d8a898';
-    if (value >= 15) return '#e7d5c3';
-    return '#bfd5ca';
+    if (value >= 20) return '#e9c7bc';
+    if (value >= 15) return '#eee0d0';
+    return '#cfe2d8';
   }
   if (metric === 'rent') {
-    if (value >= 230) return '#7ba1c4';
-    if (value >= 180) return '#adc4da';
-    return '#d7e2ec';
+    if (value >= 230) return '#bdd2e4';
+    if (value >= 180) return '#d5e2ee';
+    return '#e5edf4';
   }
-  if (value >= 200) return '#7ba1c4';
-  if (value >= 110) return '#adc4da';
-  return '#d7e2ec';
+  if (value >= 200) return '#bdd2e4';
+  if (value >= 110) return '#d5e2ee';
+  return '#e5edf4';
 }
 
 export function SpatialSubmarketWorkspace({
@@ -132,42 +132,41 @@ export function SpatialSubmarketWorkspace({
   const legendItems =
     activeMetric === 'vacancy'
       ? [
-          { color: '#bfd5ca', label: '< 15%（低空置）' },
-          { color: '#e7d5c3', label: '15% – 20%' },
-          { color: '#d8a898', label: '≥ 20%（承压）' },
+          { color: '#cfe2d8', label: '< 15%（低空置）' },
+          { color: '#eee0d0', label: '15% – 20%' },
+          { color: '#e9c7bc', label: '≥ 20%（承压）' },
         ]
       : activeMetric === 'rent'
         ? [
-            { color: '#d7e2ec', label: '< 180 元' },
-            { color: '#adc4da', label: '180 – 230 元' },
-            { color: '#7ba1c4', label: '≥ 230 元' },
+            { color: '#e5edf4', label: '< 180 元' },
+            { color: '#d5e2ee', label: '180 – 230 元' },
+            { color: '#bdd2e4', label: '≥ 230 元' },
           ]
         : [
-            { color: '#d7e2ec', label: '< 110 万㎡' },
-            { color: '#adc4da', label: '110 – 200 万㎡' },
-            { color: '#7ba1c4', label: '≥ 200 万㎡' },
+            { color: '#e5edf4', label: '< 110 万㎡' },
+            { color: '#d5e2ee', label: '110 – 200 万㎡' },
+            { color: '#bdd2e4', label: '≥ 200 万㎡' },
           ];
 
   return (
     <section id="scene-spatial" className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <span className={styles.sectionKicker}>03 · 8 大甲级子市场空间分化与全量数据</span>
           <h2 className={styles.sectionTitle}>东部四区空置率突破 20%，西部金融街与中关村保持韧性。</h2>
+          <p className={styles.sectionLead}>点击任一北京方位板块或右侧排行条目，同步联动下方二维矩阵对比</p>
         </div>
 
         <div className={styles.toolbar}>
-          <div className={styles.segmented} role="group" aria-label="观察指标">
-            {(
-              [
-                ['vacancy', '空置率'],
-                ['rent', '净有效租金'],
-                ['stock', '存量规模'],
-              ] as const
-            ).map(([key, label]) => (
+          <div className={styles.segmented} role="group" aria-label="空间视图指标切换">
+            {([
+              ['vacancy', '空置率'],
+              ['rent', '净有效租金'],
+              ['stock', '存量规模'],
+            ] as const).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
+                aria-pressed={activeMetric === key}
                 className={`${styles.segmentBtn} ${activeMetric === key ? styles.segmentBtnActive : ''}`}
                 onClick={() => {
                   onMetricChange(key);
@@ -179,139 +178,121 @@ export function SpatialSubmarketWorkspace({
             ))}
           </div>
 
-          <label>
-            <span className="sr-only">选择子市场</span>
-            <select
-              aria-label="选择子市场"
-              className={styles.selectInput}
-              value={selectedArea}
-              onChange={e => {
-                onSelectArea(e.target.value);
-                onTrackControl(`spatial_select_${e.target.value}`);
-              }}
-            >
-              {payload.coreAreas.map(area => (
-                <option key={area} value={area}>
-                  {area}
-                </option>
-              ))}
-            </select>
-          </label>
+          <select
+            aria-label="选择子市场"
+            className={styles.select}
+            value={selectedArea}
+            onChange={e => {
+              onSelectArea(e.target.value);
+              onTrackControl(`spatial_dropdown_${e.target.value}`);
+            }}
+          >
+            {payload.coreAreas.map(area => (
+              <option key={area} value={area}>
+                {area}
+              </option>
+            ))}
+          </select>
 
-          <button type="button" className={styles.toggleButton} onClick={onReset}>
+          <button
+            type="button"
+            className={styles.toggleButton}
+            onClick={() => {
+              onReset();
+              onTrackControl('spatial_reset');
+            }}
+          >
             重置默认
           </button>
         </div>
       </div>
 
-      <div className={styles.spatialGrid}>
-        {/* Left 55%: Interactive 8-Submarket SVG Map */}
+      <div className={styles.twoColSpatial}>
+        {/* Left: Refined Beijing Directional Spatial Cartogram */}
         <div className={styles.panel}>
-          <div className={styles.panelCaption}>
-            <span>北京 8 大甲级核心子市场空间分布（点击任意片区联动选中）</span>
-            <span>口径：{payload.mapGeometry.source}</span>
+          <div className={styles.chartLegend}>
+            <strong>北京 8 大核心甲级子市场方位热力图</strong>
+            <span>按北京真实地理方位排布</span>
           </div>
 
-          <svg
-            viewBox={payload.mapGeometry.viewBox}
-            className={styles.chartSvg}
-            role="img"
-            aria-label="北京 8 大甲级子市场空间分布图"
-          >
-            {/* Subtle concentric ring guides for spatial orientation */}
-            <circle cx="555" cy="395" r="145" fill="none" stroke="#e4e0d6" strokeDasharray="3 4" />
-            <circle cx="555" cy="395" r="265" fill="none" stroke="#e4e0d6" strokeDasharray="3 4" />
+          <div className={styles.cartogramStage}>
+            <div className={styles.compassHint}>
+              <span>西北 · 科技产业带</span>
+              <span>正北 · 奥运商圈</span>
+              <span>东北 · 望京产业带</span>
+            </div>
 
-            {/* Submarket shapes */}
-            {payload.mapGeometry.paths.map((shape, idx) => {
-              const row = rowByArea.get(shape.area);
-              const val = row ? getMetricValue(row, activeMetric) : null;
-              const isSelected = selectedArea === shape.area;
-              return (
-                <path
-                  key={`${shape.area}-${idx}`}
-                  d={shape.d}
-                  transform={shape.transform}
-                  fill={isSelected ? '#0a4a84' : getChoroplethColor(val, activeMetric)}
-                  stroke={isSelected ? '#08345e' : '#faf9f6'}
-                  strokeWidth={isSelected ? 2.6 : 1.6}
-                  style={{ cursor: 'pointer', transition: 'fill 140ms ease' }}
-                  onClick={() => {
-                    onSelectArea(shape.area);
-                    onTrackControl(`map_click_${shape.area}`);
-                  }}
-                >
-                  <title>
-                    {shape.area}：{row ? formatMetricValue(row, activeMetric) : '—'}
-                  </title>
-                </path>
-              );
-            })}
+            <div className={styles.cartogramGrid} role="group" aria-label="北京8大子市场空间矩阵">
+              {CARTOGRAM_SLOTS.map(slot => {
+                const row = rowByArea.get(slot.area);
+                const val = row ? getMetricValue(row, activeMetric) : null;
+                const isSelected = selectedArea === slot.area;
+                const delta =
+                  row && activeMetric === 'vacancy'
+                    ? `环比 ${row.vacancyQoqReported}`
+                    : row && activeMetric === 'rent'
+                      ? `环比 ${row.rentQoqReported}`
+                      : slot.compass;
 
-            {/* Direct collision-free labels with values */}
-            {payload.coreAreas.map(area => {
-              const pos = AREA_LABEL_POSITIONS[area];
-              const row = rowByArea.get(area);
-              if (!pos || !row) return null;
-              const lx = pos.x + (pos.dx ?? 0);
-              const ly = pos.y + (pos.dy ?? 0);
-              const isSelected = selectedArea === area;
-              const hasOffset = Boolean(pos.dx || pos.dy);
-
-              return (
-                <g
-                  key={`label-${area}`}
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => {
-                    onSelectArea(area);
-                    onTrackControl(`map_label_${area}`);
-                  }}
-                >
-                  {hasOffset && (
-                    <line
-                      x1={pos.x}
-                      y1={pos.y}
-                      x2={lx}
-                      y2={ly}
-                      stroke={isSelected ? '#0a4a84' : '#7b8288'}
-                      strokeWidth="1"
-                    />
-                  )}
-                  <rect
-                    x={lx - 48}
-                    y={ly - 20}
-                    width="96"
-                    height="36"
-                    rx="3"
-                    fill={isSelected ? '#0a4a84' : 'rgba(250, 249, 246, 0.92)'}
-                    stroke={isSelected ? '#0a4a84' : '#d2cec4'}
-                    strokeWidth="1"
-                  />
-                  <text
-                    x={lx}
-                    y={ly - 4}
-                    textAnchor="middle"
-                    fontSize="12.5"
-                    fontWeight="600"
-                    fill={isSelected ? '#faf9f6' : '#1e252b'}
+                return (
+                  <button
+                    key={slot.area}
+                    type="button"
+                    aria-pressed={isSelected}
+                    className={`${styles.cartogramTile} ${isSelected ? styles.cartogramTileSelected : ''}`}
+                    style={{
+                      gridColumn: slot.col,
+                      gridRow: slot.row,
+                      background: isSelected ? '#0b4b85' : getTileSurface(val, activeMetric),
+                    }}
+                    onClick={() => {
+                      onSelectArea(slot.area);
+                      onTrackControl(`map_select_${slot.area}`);
+                    }}
                   >
-                    {area}
-                  </text>
-                  <text
-                    x={lx}
-                    y={ly + 12}
-                    textAnchor="middle"
-                    fontSize="12"
-                    fill={isSelected ? '#e5edf5' : '#5a636b'}
-                  >
-                    {formatMetricValue(row, activeMetric)}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
+                    <span className={styles.cartogramAreaName}>{slot.area}</span>
+                    <div>
+                      <div className={styles.cartogramValue}>
+                        {row ? formatMetricValue(row, activeMetric) : '—'}
+                      </div>
+                      <div className={styles.cartogramDelta}>{delta}</div>
+                    </div>
+                  </button>
+                );
+              })}
 
-          <div className={styles.mapLegend}>
+              {/* Center Beijing Reference Badge in Row 3 Col 2 */}
+              <div
+                style={{
+                  gridColumn: 2,
+                  gridRow: 3,
+                  borderRadius: 12,
+                  background: 'rgba(252, 251, 248, 0.72)',
+                  padding: '14px 16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: 'var(--rs-ink-soft)' }}>全市甲级基准</span>
+                <div>
+                  <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--rs-ink)' }}>
+                    {cityRow ? formatMetricValue(cityRow, activeMetric) : '—'}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: 'var(--rs-ink-muted)' }}>
+                    共 8 大核心片区
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className={styles.compassHint}>
+              <span>西南 · 丽泽金融商务区</span>
+              <span>东三环 · CBD 核心区</span>
+            </div>
+          </div>
+
+          <div className={styles.legendItems} style={{ fontSize: 13.5, color: 'var(--rs-ink-muted)' }}>
             {legendItems.map(item => (
               <span key={item.label} className={styles.legendItem}>
                 <span className={styles.legendSwatch} style={{ background: item.color }} />
@@ -319,29 +300,30 @@ export function SpatialSubmarketWorkspace({
               </span>
             ))}
             <span className={styles.legendItem}>
-              <span className={styles.legendSwatch} style={{ background: '#0a4a84' }} />
+              <span className={styles.legendSwatch} style={{ background: '#0b4b85' }} />
               当前选中
             </span>
           </div>
         </div>
 
-        {/* Right 45%: Interactive Ranked Bar Table */}
+        {/* Right: Synchronized Ranking Bars + Selected Submarket Summary */}
         <div className={styles.panel}>
-          <div className={styles.panelCaption}>
-            <span>
+          <div className={styles.chartLegend}>
+            <strong>
               8 大子市场按
-              {activeMetric === 'vacancy' ? '空置率' : activeMetric === 'rent' ? '净有效租金' : '存量规模'}
-              排序
-            </span>
+              {activeMetric === 'vacancy' ? '空置率' : activeMetric === 'rent' ? '净有效租金' : '存量规模'}排序
+            </strong>
             {cityRow && activeMetric !== 'stock' && (
-              <span>竖线：全市均值 {formatMetricValue(cityRow, activeMetric)}</span>
+              <span>
+                竖线：全市均值 {formatMetricValue(cityRow, activeMetric)}
+              </span>
             )}
           </div>
 
-          <div className={styles.rankList} role="list" aria-label="子市场排名">
+          <div className={styles.rankList}>
             {rankedRows.map(row => {
               const val = getMetricValue(row, activeMetric) ?? 0;
-              const widthPct = Math.min(100, Math.max(4, (val / maxRankValue) * 100));
+              const pct = Math.min(100, (val / maxRankValue) * 100);
               const isSelected = row.area === selectedArea;
               const isHighVacancy = activeMetric === 'vacancy' && (row.vacancy ?? 0) >= 20;
               const qoqText =
@@ -355,101 +337,79 @@ export function SpatialSubmarketWorkspace({
                 <button
                   key={row.area}
                   type="button"
-                  className={`${styles.rankRow} ${isSelected ? styles.rankRowSelected : ''}`}
-                  aria-pressed={isSelected}
+                  className={`${styles.rankRow} ${isSelected ? styles.rankRowActive : ''}`}
                   onClick={() => {
                     onSelectArea(row.area);
-                    onTrackControl(`rank_click_${row.area}`);
+                    onTrackControl(`rank_select_${row.area}`);
                   }}
                 >
                   <span className={styles.rankArea}>{row.area}</span>
-                  <span className={styles.rankBarTrack}>
-                    <span
-                      className={`${styles.rankBarFill} ${
-                        isSelected
-                          ? styles.rankBarFillSelected
-                          : isHighVacancy
-                            ? styles.rankBarFillWarm
-                            : ''
+                  <div className={styles.rankTrack}>
+                    <div
+                      className={`${styles.rankFill} ${
+                        isSelected ? styles.rankFillSelected : isHighVacancy ? styles.rankFillHigh : ''
                       }`}
-                      style={{ display: 'block', width: `${widthPct}%` }}
+                      style={{ width: `${pct}%` }}
                     />
                     {cityAvgPercent !== null && (
-                      <span
-                        className={styles.rankAvgMarker}
-                        style={{ left: `${cityAvgPercent}%` }}
-                        title={`全市均值 ${cityRow ? formatMetricValue(cityRow, activeMetric) : ''}`}
-                      />
+                      <div className={styles.rankCityAvgLine} style={{ left: `${cityAvgPercent}%` }} />
                     )}
-                  </span>
-                  <span className={styles.rankNumbers}>
-                    <span className={styles.rankPrimaryNum}>{formatMetricValue(row, activeMetric)}</span>
-                    {qoqText && (
-                      <span
-                        className={
-                          activeMetric === 'vacancy' && qoqText.startsWith('+')
-                            ? styles.kpiDeltaWarm
-                            : activeMetric === 'vacancy' && qoqText.startsWith('-')
-                              ? styles.kpiDeltaSage
-                              : styles.kpiDelta
-                        }
-                      >
-                        {qoqText}
-                      </span>
-                    )}
-                  </span>
+                  </div>
+                  <span className={styles.rankVal}>{formatMetricValue(row, activeMetric)}</span>
+                  <span className={styles.rankChange}>{qoqText}</span>
                 </button>
               );
             })}
           </div>
 
           {selectedRow && (
-            <div className={styles.selectedSummaryBar} aria-live="polite">
-              <strong>当前选中：{selectedRow.area}</strong>
-              <span>存量 {selectedRow.stockDisplay} 万㎡</span>
-              <span>
-                租金 {selectedRow.rentDisplay} 元（环比 {selectedRow.rentQoqReported} / 同比 {selectedRow.rentYoyReported}）
-              </span>
-              <span>
-                空置率 {selectedRow.vacancyDisplay}（环比 {selectedRow.vacancyQoqReported} / 同比{' '}
-                {selectedRow.vacancyYoyReported}）
-              </span>
-              {compareQ2 && selectedRow.priorRent !== null && selectedRow.priorVacancy !== null && (
-                <span className={styles.kpiPrior}>
-                  {payload.previousShortTitle} 披露：租金 {selectedRow.priorRent} 元 · 空置率{' '}
-                  {selectedRow.priorVacancy}%
-                </span>
+            <div className={styles.focusSummaryCard}>
+              <div className={styles.focusSummaryHeader}>
+                <span className={styles.focusSummaryTitle}>当前选中：{selectedRow.area}</span>
+                <span className={styles.sectionLead}>存量 {selectedRow.stockDisplay} 万㎡</span>
+              </div>
+              <div className={styles.sectionLead}>
+                租金 {selectedRow.rentDisplay} 元/㎡/月（环比 {selectedRow.rentQoqReported} / 同比 {selectedRow.rentYoyReported}）
+              </div>
+              <div className={styles.sectionLead}>
+                空置率 {selectedRow.vacancyDisplay}（环比 {selectedRow.vacancyQoqReported} / 同比 {selectedRow.vacancyYoyReported}）
+              </div>
+              {compareQ2 && (selectedRow.priorRent !== null || selectedRow.priorVacancy !== null) && (
+                <div className={styles.kpiPrior}>
+                  {payload.previousShortTitle}：租金 {selectedRow.priorRent ?? '—'} 元 · 空置率{' '}
+                  {selectedRow.priorVacancy !== null ? `${selectedRow.priorVacancy}%` : '—'}
+                </div>
               )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Expandable Full Data Table (Grade A 10 rows / Grade B 8+ rows / Stock composition) */}
+      {/* Expandable Full Metrics & Stock Appendix */}
       <div className={styles.appendixBar}>
         <div>
           <strong>全量指标底表与存量细分</strong>
-          <span className={styles.sectionKicker} style={{ marginLeft: 10 }}>
+          <span className={styles.sectionLead} style={{ marginLeft: 12 }}>
             甲级 {payload.metrics.length} 行 · 乙级 {payload.gradeB.rows.length} 行 · 存量构成
           </span>
         </div>
         <button
           type="button"
-          className={`${styles.toggleButton} ${appendixOpen ? styles.toggleButtonActive : ''}`}
           aria-expanded={appendixOpen}
+          className={`${styles.toggleButton} ${appendixOpen ? styles.toggleButtonActive : ''}`}
           onClick={() => {
-            setAppendixOpen(open => !open);
-            onTrackControl('toggle_full_metrics_table');
+            setAppendixOpen(v => !v);
+            onTrackControl(appendixOpen ? 'collapse_full_tables' : 'expand_full_tables');
           }}
         >
-          {appendixOpen ? '收起全量数据表' : '展开全量数据（甲级 / 乙级 / 存量构成）'}
+          {appendixOpen ? '收起全量数据' : '展开全量数据（甲级 / 乙级 / 存量构成）'}
         </button>
       </div>
 
       {appendixOpen && (
         <div className={styles.panel}>
-          <div className={styles.toolbar}>
-            <div className={styles.segmented} role="tablist" aria-label="全量数据表切换">
+          <div className={styles.toolbar} role="tablist" aria-label="底表切换">
+            <div className={styles.segmented}>
               <button
                 type="button"
                 role="tab"
@@ -457,7 +417,7 @@ export function SpatialSubmarketWorkspace({
                 className={`${styles.segmentBtn} ${appendixTab === 'gradeA' ? styles.segmentBtnActive : ''}`}
                 onClick={() => setAppendixTab('gradeA')}
               >
-                甲级全量（{payload.metrics.length}行）
+                甲级市场（{payload.metrics.length} 行）
               </button>
               <button
                 type="button"
@@ -466,7 +426,7 @@ export function SpatialSubmarketWorkspace({
                 className={`${styles.segmentBtn} ${appendixTab === 'gradeB' ? styles.segmentBtnActive : ''}`}
                 onClick={() => setAppendixTab('gradeB')}
               >
-                乙级市场（{payload.gradeB.rows.length}行）
+                乙级市场（{payload.gradeB.rows.length} 行）
               </button>
               <button
                 type="button"
@@ -475,16 +435,9 @@ export function SpatialSubmarketWorkspace({
                 className={`${styles.segmentBtn} ${appendixTab === 'stock' ? styles.segmentBtnActive : ''}`}
                 onClick={() => setAppendixTab('stock')}
               >
-                存量构成
+                全市存量结构
               </button>
             </div>
-            <span className={styles.sectionKicker}>
-              {appendixTab === 'gradeA'
-                ? '点击列头可排序；原列环比与各期披露差值分开保存'
-                : appendixTab === 'gradeB'
-                  ? `${payload.gradeB.source} · ${payload.gradeB.note}`
-                  : `${payload.stock.source} · ${payload.stock.note}`}
-            </span>
           </div>
 
           {appendixTab === 'gradeA' && (
@@ -492,41 +445,45 @@ export function SpatialSubmarketWorkspace({
               <table className={styles.dataTable}>
                 <thead>
                   <tr>
-                    <th>区域</th>
+                    <th>子市场</th>
                     <th>
-                      <button type="button" className={styles.sortHeaderBtn} onClick={() => toggleSort('stock')}>
-                        存量（万㎡）{sortKey === 'stock' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                      <button type="button" className={styles.sortBtn} onClick={() => toggleSort('stock')}>
+                        存量（万㎡）{sortKey === 'stock' ? (sortDir === 'desc' ? ' ↓' : ' ↑') : ''}
                       </button>
                     </th>
                     <th>
-                      <button type="button" className={styles.sortHeaderBtn} onClick={() => toggleSort('rent')}>
-                        净有效租金（元/㎡/月）{sortKey === 'rent' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                      <button type="button" className={styles.sortBtn} onClick={() => toggleSort('rent')}>
+                        净有效租金{sortKey === 'rent' ? (sortDir === 'desc' ? ' ↓' : ' ↑') : ''}
                       </button>
                     </th>
                     <th>租金环比</th>
                     <th>租金同比</th>
                     <th>
-                      <button type="button" className={styles.sortHeaderBtn} onClick={() => toggleSort('vacancy')}>
-                        空置率{sortKey === 'vacancy' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+                      <button type="button" className={styles.sortBtn} onClick={() => toggleSort('vacancy')}>
+                        空置率{sortKey === 'vacancy' ? (sortDir === 'desc' ? ' ↓' : ' ↑') : ''}
                       </button>
                     </th>
-                    <th>空置率环比</th>
-                    <th>空置率同比</th>
+                    <th>空置环比</th>
+                    <th>空置同比</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sortedGradeARows.map(row => (
                     <tr
                       key={row.area}
-                      className={row.area === selectedArea ? styles.rowSelected : undefined}
-                      style={{ cursor: row.isCoreSubmarket ? 'pointer' : 'default' }}
+                      className={
+                        row.isCitywide
+                          ? styles.rowCitywide
+                          : row.area === selectedArea
+                            ? styles.rowHighlight
+                            : undefined
+                      }
                       onClick={() => {
                         if (row.isCoreSubmarket) onSelectArea(row.area);
                       }}
+                      style={{ cursor: row.isCoreSubmarket ? 'pointer' : 'default' }}
                     >
-                      <td>
-                        <strong>{row.area}</strong>
-                      </td>
+                      <td>{row.area}</td>
                       <td>{row.stockDisplay}</td>
                       <td>{row.rentDisplay}</td>
                       <td>{row.rentQoqReported}</td>
@@ -546,16 +503,16 @@ export function SpatialSubmarketWorkspace({
               <table className={styles.dataTable}>
                 <thead>
                   <tr>
-                    {payload.gradeB.headers.map((header, idx) => (
-                      <th key={idx}>{header}</th>
+                    {payload.gradeB.headers.map(h => (
+                      <th key={h}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {payload.gradeB.rows.map((cells, rowIdx) => (
-                    <tr key={rowIdx}>
-                      {cells.map((cell, cellIdx) => (
-                        <td key={cellIdx}>{cellIdx === 0 ? <strong>{cell}</strong> : cell}</td>
+                  {payload.gradeB.rows.map((cells, idx) => (
+                    <tr key={`gb-${idx}`} className={cells[0] === '全市' ? styles.rowCitywide : undefined}>
+                      {cells.map((cell, cIdx) => (
+                        <td key={cIdx}>{cell}</td>
                       ))}
                     </tr>
                   ))}
@@ -565,19 +522,20 @@ export function SpatialSubmarketWorkspace({
           )}
 
           {appendixTab === 'stock' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div className={styles.readoutStrip}>
-                <span>北京写字楼总存量：<strong>{payload.stock.total ?? '—'}</strong> {payload.stock.unit}</span>
-                <span>甲级：<strong>{payload.stock.gradeA ?? '—'}</strong>（超甲级 {payload.stock.premium ?? '—'} / 普通甲级 {payload.stock.regular ?? '—'}）</span>
-                <span>乙级：<strong>{payload.stock.gradeB ?? '—'}</strong> {payload.stock.unit}</span>
+            <div className={styles.macroGrid}>
+              <div className={styles.macroCard}>
+                <span className={styles.kpiLabel}>写字楼总存量</span>
+                <strong>{payload.stock.total ?? '—'} 万㎡</strong>
               </div>
-              <div className={styles.stockSharesGrid}>
-                {payload.stock.shares.map(item => (
-                  <div key={item.area} className={styles.stockShareItem}>
-                    <span>{item.area}</span>
-                    <strong>{item.sharePct}%</strong>
-                  </div>
-                ))}
+              <div className={styles.macroCard}>
+                <span className={styles.kpiLabel}>甲级写字楼（含超甲级 {payload.stock.premium ?? '—'} 万㎡）</span>
+                <strong>{payload.stock.gradeA ?? '—'} 万㎡</strong>
+              </div>
+              <div className={styles.macroCard}>
+                <span className={styles.kpiLabel}>普通甲级 / 乙级写字楼</span>
+                <strong>
+                  {payload.stock.regular ?? '—'} 万㎡ / {payload.stock.gradeB ?? '—'} 万㎡
+                </strong>
               </div>
             </div>
           )}

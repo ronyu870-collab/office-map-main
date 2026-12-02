@@ -11,7 +11,7 @@ type HistoryDualChartProps = {
   onTrackControl: (control: string) => void;
 };
 
-type ViewMode = 'city' | 'multiples';
+type ViewMode = 'reported' | 'city' | 'multiples';
 type SmallMultipleMetric = 'vacancy' | 'rent';
 
 const CHART_W = 920;
@@ -22,13 +22,18 @@ const PAD_R = 54;
 const PAD_T = 26;
 const PAD_B = 28;
 
+function parsePercentDelta(raw: string): number | null {
+  const m = raw.match(/([+-]?\d+(?:\.\d+)?)/);
+  return m ? Number(m[1]) : null;
+}
+
 export function HistoryDualChart({
   payload,
   selectedArea,
   onSelectArea,
   onTrackControl,
 }: HistoryDualChartProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('city');
+  const [viewMode, setViewMode] = useState<ViewMode>('reported');
   const [smMetric, setSmMetric] = useState<SmallMultipleMetric>('vacancy');
   const [unifiedScale, setUnifiedScale] = useState(true);
   const series = payload.history.citySeries;
@@ -36,6 +41,29 @@ export function HistoryDualChart({
 
   const safeIndex = Math.min(Math.max(activeIndex, 0), Math.max(0, series.length - 1));
   const activePoint: HistoryPoint | null = series[safeIndex] ?? null;
+
+  const reportedPoints = useMemo(() => series.filter(p => p.status === 'reported'), [series]);
+  const currentPoint = reportedPoints[reportedPoints.length - 1] ?? null;
+  const priorPoint = reportedPoints.length >= 2 ? reportedPoints[reportedPoints.length - 2] : null;
+
+  const submarketQoqChanges = useMemo(() => {
+    return payload.metrics
+      .filter(row => row.isCoreSubmarket)
+      .map(row => ({
+        area: row.area,
+        vacancy: row.vacancyDisplay,
+        rent: row.rentDisplay,
+        vacDelta: parsePercentDelta(row.vacancyQoqReported),
+        vacDeltaText: row.vacancyQoqReported,
+        rentDeltaText: row.rentQoqReported,
+      }))
+      .sort((a, b) => (b.vacDelta ?? 0) - (a.vacDelta ?? 0));
+  }, [payload.metrics]);
+
+  const maxAbsVacDelta = useMemo(() => {
+    const vals = submarketQoqChanges.map(item => Math.abs(item.vacDelta ?? 0));
+    return Math.max(2, ...vals);
+  }, [submarketQoqChanges]);
 
   const reportedStartIndex = useMemo(() => {
     const idx = series.findIndex(p => p.status === 'reported');
@@ -129,16 +157,38 @@ export function HistoryDualChart({
   const barStep = innerW / Math.max(1, series.length);
   const barW = Math.max(4, Math.min(11, barStep * 0.38));
 
+  const maxDirectBar = Math.max(
+    1,
+    payload.citySummary.supply ?? 0,
+    payload.citySummary.absorption ?? 0,
+    priorPoint?.supply ?? 0,
+    priorPoint?.absorption ?? 0,
+  );
+
   return (
     <section id="scene-history" className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <span className={styles.sectionKicker}>02 · 市场历史变化</span>
           <h2 className={styles.sectionTitle}>新增供应集中释放，去化速度未能同步。</h2>
+          <p className={styles.sectionLead}>
+            默认聚焦 {payload.previousShortTitle} 与 {payload.shortTitle} 正式披露变化；可随时切换查看 2019—2026 长期趋势参考。
+          </p>
         </div>
 
         <div className={styles.toolbar}>
-          <div className={styles.segmented} role="tablist" aria-label="历史视图切换">
+          <div className={styles.segmented} role="tablist" aria-label="历史走势视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'reported'}
+              className={`${styles.segmentBtn} ${viewMode === 'reported' ? styles.segmentBtnActive : ''}`}
+              onClick={() => {
+                setViewMode('reported');
+                onTrackControl('history_reported_focus');
+              }}
+            >
+              当期正式对照
+            </button>
             <button
               type="button"
               role="tab"
@@ -146,10 +196,10 @@ export function HistoryDualChart({
               className={`${styles.segmentBtn} ${viewMode === 'city' ? styles.segmentBtnActive : ''}`}
               onClick={() => {
                 setViewMode('city');
-                onTrackControl('history_city_dual');
+                onTrackControl('history_city_view');
               }}
             >
-              全市供需与租空
+              长期趋势参考
             </button>
             <button
               type="button"
@@ -158,424 +208,483 @@ export function HistoryDualChart({
               className={`${styles.segmentBtn} ${viewMode === 'multiples' ? styles.segmentBtnActive : ''}`}
               onClick={() => {
                 setViewMode('multiples');
-                onTrackControl('history_submarket_multiples');
+                onTrackControl('history_multiples_view');
               }}
             >
-              分区域历史走势（8区）
+              8 区走势小图
             </button>
           </div>
-
-          {viewMode === 'multiples' && (
-            <>
-              <div className={styles.segmented} role="group" aria-label="小多图指标">
-                <button
-                  type="button"
-                  className={`${styles.segmentBtn} ${smMetric === 'vacancy' ? styles.segmentBtnActive : ''}`}
-                  onClick={() => setSmMetric('vacancy')}
-                >
-                  空置率
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.segmentBtn} ${smMetric === 'rent' ? styles.segmentBtnActive : ''}`}
-                  onClick={() => setSmMetric('rent')}
-                >
-                  净有效租金
-                </button>
-              </div>
-              <button
-                type="button"
-                className={`${styles.toggleButton} ${unifiedScale ? styles.toggleButtonActive : ''}`}
-                aria-pressed={unifiedScale}
-                onClick={() => setUnifiedScale(v => !v)}
-              >
-                {unifiedScale ? '统一纵轴尺度' : '各区独立尺度'}
-              </button>
-            </>
-          )}
         </div>
       </div>
 
-      {viewMode === 'city' ? (
+      {viewMode === 'reported' ? (
+        <div className={styles.reportedCompareGrid}>
+          {/* Left: Real Reported Q2 vs Q3 Supply, Absorption, Rent, Vacancy */}
+          <div className={styles.panel}>
+            <div className={styles.sectionHeadingGroup}>
+              <strong>全市甲级供需与租空对照（{payload.previousShortTitle} → {payload.shortTitle}）</strong>
+              <span className={styles.sectionLead}>全部为季度研究正式披露数值</span>
+            </div>
+
+            <svg
+              viewBox="0 0 460 190"
+              className={styles.chartSvg}
+              role="img"
+              aria-label="当期与上期全市供需正式对照柱图"
+            >
+              {[
+                {
+                  label: priorPoint?.period.replace('Q', ' Q') || payload.previousShortTitle,
+                  supply: priorPoint?.supply ?? 0,
+                  absorption: priorPoint?.absorption ?? payload.citySummary.absorptionPrevious ?? 0,
+                  cx: 125,
+                },
+                {
+                  label: currentPoint?.period.replace('Q', ' Q') || payload.shortTitle,
+                  supply: payload.citySummary.supply ?? currentPoint?.supply ?? 0,
+                  absorption: payload.citySummary.absorption ?? currentPoint?.absorption ?? 0,
+                  cx: 325,
+                },
+              ].map(group => {
+                const sH = Math.max(4, (group.supply / (maxDirectBar * 1.22)) * 124);
+                const aH = Math.max(4, (Math.max(0, group.absorption) / (maxDirectBar * 1.22)) * 124);
+                return (
+                  <g key={group.label}>
+                    <rect x={group.cx - 46} y={148 - sH} width={38} height={sH} rx={6} fill="#0b4b85" />
+                    <text x={group.cx - 27} y={148 - sH - 8} textAnchor="middle" fontSize="13" fontWeight="600" fill="#18222c">
+                      {group.supply}万㎡
+                    </text>
+                    <rect x={group.cx + 8} y={148 - aH} width={38} height={aH} rx={6} fill="#266650" />
+                    <text x={group.cx + 27} y={148 - aH - 8} textAnchor="middle" fontSize="13" fontWeight="600" fill="#266650">
+                      {group.absorption}万㎡
+                    </text>
+                    <text x={group.cx} y={172} textAnchor="middle" fontSize="13" fontWeight="600" fill="#55616d">
+                      {group.label}
+                    </text>
+                  </g>
+                );
+              })}
+              <line x1="36" y1="148" x2="424" y2="148" stroke="rgba(24,34,44,0.14)" />
+            </svg>
+
+            <div className={styles.legendItems} style={{ fontSize: 13.5, color: 'var(--rs-ink-muted)' }}>
+              <span className={styles.legendItem}>
+                <span className={styles.legendSwatch} style={{ background: '#0b4b85' }} />
+                新增供应
+              </span>
+              <span className={styles.legendItem}>
+                <span className={styles.legendSwatch} style={{ background: '#266650' }} />
+                净吸纳量
+              </span>
+            </div>
+
+            <div className={styles.qoqStatList}>
+              <div className={styles.qoqStatCard}>
+                <span className={styles.kpiLabel}>全市净有效租金</span>
+                <strong>
+                  {payload.citySummary.priorRentDisplay ? `${payload.citySummary.priorRentDisplay} → ` : ''}
+                  {payload.citySummary.rentDisplay} 元/㎡/月
+                </strong>
+                <span className={styles.kpiDelta}>环比 {payload.citySummary.rentQoqReported}</span>
+              </div>
+              <div className={styles.qoqStatCard}>
+                <span className={styles.kpiLabel}>全市甲级空置率</span>
+                <strong>
+                  {payload.citySummary.priorVacancyDisplay ? `${payload.citySummary.priorVacancyDisplay} → ` : ''}
+                  {payload.citySummary.vacancyDisplay}
+                </strong>
+                <span
+                  className={`${styles.kpiDelta} ${
+                    payload.citySummary.vacancyQoqReported.startsWith('+')
+                      ? styles.kpiDeltaPressure
+                      : styles.kpiDeltaPositive
+                  }`}
+                >
+                  环比 {payload.citySummary.vacancyQoqReported}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: 8 Submarkets Real QoQ Vacancy Delta Diverging Bars */}
+          <div className={styles.panel}>
+            <div className={styles.sectionHeadingGroup}>
+              <strong>8 大子市场本季空置率环比变化（点击联动选中）</strong>
+              <span className={styles.sectionLead}>向左为去化改善（空置率下降），向右为供应承压（空置率上升）</span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {submarketQoqChanges.map(item => {
+                const delta = item.vacDelta ?? 0;
+                const halfPct = Math.min(48, (Math.abs(delta) / maxAbsVacDelta) * 46);
+                const isUp = delta > 0;
+                const isSelected = selectedArea === item.area;
+                return (
+                  <button
+                    key={item.area}
+                    type="button"
+                    className={`${styles.qoqBarRow} ${isSelected ? styles.qoqBarRowActive : ''}`}
+                    onClick={() => {
+                      onSelectArea(item.area);
+                      onTrackControl(`qoq_select_${item.area}`);
+                    }}
+                  >
+                    <span className={styles.rankArea}>{item.area}</span>
+                    <div className={styles.divergeTrack} aria-hidden="true">
+                      <div className={styles.divergeZero} />
+                      <div
+                        className={styles.divergeFill}
+                        style={{
+                          left: isUp ? '50%' : `${50 - halfPct}%`,
+                          width: `${Math.max(2, halfPct)}%`,
+                          background: isUp ? 'var(--rs-warm)' : 'var(--rs-sage)',
+                        }}
+                      />
+                    </div>
+                    <span
+                      style={{
+                        textAlign: 'right',
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                        color: isUp ? 'var(--rs-warm)' : delta < 0 ? 'var(--rs-sage)' : 'var(--rs-ink-muted)',
+                      }}
+                    >
+                      {item.vacDeltaText}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : viewMode === 'city' ? (
         <div className={styles.panel}>
           {activePoint && (
-            <div className={styles.readoutStrip} aria-live="polite">
-              <strong>{activePoint.period}</strong>
-              <span
-                className={
-                  activePoint.status === 'reported'
-                    ? styles.statusPillReported
-                    : styles.statusPillIllustrative
-                }
-              >
-                {activePoint.status === 'reported' ? '正式披露' : '历史交互示意（非原件底表）'}
-              </span>
-              <span>新增供应：{activePoint.supply ?? '—'} 万㎡</span>
-              <span>净吸纳：{activePoint.absorption ?? '—'} 万㎡</span>
-              <span>空置率：{activePoint.vacancy != null ? `${activePoint.vacancy}%` : '—'}</span>
-              <span>净有效租金：{activePoint.rent != null ? `${activePoint.rent} 元/㎡/月` : '—'}</span>
+            <div className={styles.chartReadout} aria-live="polite">
+              <div className={styles.legendItems}>
+                <strong>{activePoint.period}</strong>
+                <span
+                  className={`${styles.statusBadge} ${
+                    activePoint.status === 'reported' ? styles.statusReported : styles.statusIllustrative
+                  }`}
+                >
+                  {activePoint.status === 'reported' ? '正式披露' : '历史参考序列'}
+                </span>
+                <span>新增供应：{activePoint.supply ?? '—'} 万㎡</span>
+                <span>净吸纳：{activePoint.absorption ?? '—'} 万㎡</span>
+                <span>空置率：{activePoint.vacancy !== null ? `${activePoint.vacancy}%` : '—'}</span>
+                <span>净有效租金：{activePoint.rent !== null ? `${activePoint.rent} 元/㎡/月` : '—'}</span>
+              </div>
             </div>
           )}
 
-          {/* Top Chart: Supply vs Net Absorption */}
           <div>
-            <div className={styles.panelCaption}>
-              <span>上图：全市新增供应与净吸纳量（万平方米）</span>
-              <span>
-                浅灰底纹为 2019Q1—2026Q1 交互示意 · 竖线右侧为 {payload.history.reportedStartPeriod}—
-                {payload.history.historyEnd} 正式披露
-              </span>
+            <div className={styles.chartLegend} style={{ marginBottom: 6 }}>
+              <span>全市新增供应与净吸纳量（万平方米）</span>
+              <div className={styles.legendItems}>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendSwatch} style={{ background: '#0b4b85' }} />
+                  新增供应
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendSwatch} style={{ background: '#266650' }} />
+                  净吸纳量
+                </span>
+                <span style={{ color: '#0b4b85', fontWeight: 600 }}>竖线右侧为正式披露</span>
+              </div>
             </div>
+
             <svg
               viewBox={`0 0 ${CHART_W} ${TOP_H}`}
               className={styles.chartSvg}
               role="img"
-              aria-label="全市新增供应与净吸纳量历史走势图"
+              aria-label="全市新增供应与净吸纳量历史柱状图"
             >
-              {/* Illustrative shaded region */}
-              <rect
-                x={PAD_L}
-                y={PAD_T}
-                width={Math.max(0, boundaryX - PAD_L)}
-                height={topPlotH}
-                fill="#eceae3"
-                opacity="0.65"
-              />
-              {/* Boundary divider */}
-              <line
-                x1={boundaryX}
-                y1={PAD_T - 6}
-                x2={boundaryX}
-                y2={TOP_H - PAD_B}
-                stroke="#0a4a84"
-                strokeWidth="1.25"
-                strokeDasharray="4 3"
-              />
-              <text x={PAD_L + 8} y={PAD_T + 14} fontSize="12" fill="#5a636b">
-                历史交互示意（非原件底表）
-              </text>
-              <text
-                x={CHART_W - PAD_R}
-                y={PAD_T - 10}
-                textAnchor="end"
-                fontSize="12"
-                fontWeight="600"
-                fill="#0a4a84"
-              >
-                正式披露段（右侧）
-              </text>
+              {reportedStartIndex > 0 && (
+                <rect
+                  x={PAD_L}
+                  y={PAD_T}
+                  width={Math.max(0, boundaryX - PAD_L)}
+                  height={topPlotH}
+                  fill="#f0ede6"
+                  rx="6"
+                />
+              )}
+              {reportedStartIndex > 0 && reportedStartIndex < series.length && (
+                <g>
+                  <line
+                    x1={boundaryX}
+                    y1={PAD_T - 4}
+                    x2={boundaryX}
+                    y2={TOP_H - PAD_B}
+                    stroke="#0b4b85"
+                    strokeDasharray="3 3"
+                    strokeWidth="1.2"
+                  />
+                  <text x={PAD_L + 10} y={PAD_T + 16} fontSize="11.5" fill="#6c7783">
+                    2019—2026Q1 历史趋势参考
+                  </text>
+                  <text x={boundaryX - 8} y={PAD_T - 8} textAnchor="end" fontSize="11.5" fontWeight="600" fill="#0b4b85">
+                    正式披露段 →
+                  </text>
+                </g>
+              )}
 
-              {/* Y gridlines */}
-              {[0, Math.round(maxSupplyAbs / 2), maxSupplyAbs].map(tick => (
+              {[minAbsorption, 0, Math.round(maxSupplyAbs / 2), maxSupplyAbs].map(tick => (
                 <g key={tick}>
                   <line
                     x1={PAD_L}
                     y1={ySupply(tick)}
                     x2={CHART_W - PAD_R}
                     y2={ySupply(tick)}
-                    stroke={tick === 0 ? '#c8c3b6' : '#e2dfd7'}
-                    strokeWidth="1"
+                    stroke={tick === 0 ? '#b7b2a6' : '#e8e4db'}
+                    strokeWidth={tick === 0 ? 1.2 : 1}
                   />
-                  <text x={PAD_L - 8} y={ySupply(tick) + 4} textAnchor="end" fontSize="11" fill="#5a636b">
+                  <text x={PAD_L - 8} y={ySupply(tick) + 4} textAnchor="end" fontSize="11" fill="#55616d">
                     {tick}
                   </text>
                 </g>
               ))}
 
-              {/* Active vertical guide */}
-              {activePoint && (
-                <line
-                  x1={xAt(safeIndex)}
-                  y1={PAD_T}
-                  x2={xAt(safeIndex)}
-                  y2={TOP_H - PAD_B}
-                  stroke="#1e252b"
-                  strokeWidth="1"
-                  opacity="0.25"
-                />
-              )}
-
-              {/* Bars */}
               {series.map((point, idx) => {
                 const cx = xAt(idx);
                 const isRep = point.status === 'reported';
-                const sup = point.supply ?? 0;
-                const abs = point.absorption ?? 0;
-                const supY = ySupply(Math.max(0, sup));
-                const supH = Math.abs(zeroY - ySupply(sup));
-                const absY = abs >= 0 ? ySupply(abs) : zeroY;
-                const absH = Math.abs(zeroY - ySupply(abs));
+                const isActive = idx === safeIndex;
+                const supVal = point.supply ?? 0;
+                const absVal = point.absorption ?? 0;
+                const supY = ySupply(Math.max(0, supVal));
+                const supH = Math.abs(zeroY - ySupply(supVal));
+                const absTop = absVal >= 0 ? ySupply(absVal) : zeroY;
+                const absH = Math.abs(zeroY - ySupply(absVal));
 
                 return (
                   <g
                     key={point.period}
                     style={{ cursor: 'pointer' }}
                     onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => setActiveIndex(idx)}
+                    onClick={() => {
+                      setActiveIndex(idx);
+                      onTrackControl(`history_point_${point.period}`);
+                    }}
                   >
+                    {isActive && (
+                      <line x1={cx} y1={PAD_T} x2={cx} y2={TOP_H - PAD_B} stroke="#0b4b85" strokeWidth="1" opacity="0.35" />
+                    )}
                     <rect
-                      x={cx - barStep / 2}
-                      y={PAD_T}
-                      width={barStep}
-                      height={topPlotH}
-                      fill="transparent"
+                      x={cx - barW - 0.5}
+                      y={supY}
+                      width={barW}
+                      height={Math.max(1, supH)}
+                      rx={2}
+                      fill={isRep ? '#0b4b85' : '#b7bec6'}
+                      opacity={isActive ? 1 : isRep ? 0.92 : 0.72}
                     />
-                    {sup > 0 && (
-                      <rect
-                        x={cx - barW - 0.5}
-                        y={supY}
-                        width={barW}
-                        height={Math.max(1, supH)}
-                        fill={isRep ? '#0a4a84' : '#9ca5ae'}
-                        opacity={idx === safeIndex ? 1 : isRep ? 0.92 : 0.65}
-                      />
-                    )}
-                    {abs !== 0 && (
-                      <rect
-                        x={cx + 0.5}
-                        y={absY}
-                        width={barW}
-                        height={Math.max(1, absH)}
-                        fill={isRep ? '#2d6a54' : '#b7c4be'}
-                        opacity={idx === safeIndex ? 1 : isRep ? 0.92 : 0.72}
-                      />
-                    )}
+                    <rect
+                      x={cx + 0.5}
+                      y={absTop}
+                      width={barW}
+                      height={Math.max(1, absH)}
+                      rx={2}
+                      fill={isRep ? '#266650' : '#c6ccd2'}
+                      opacity={isActive ? 1 : isRep ? 0.92 : 0.72}
+                    />
+                    <rect x={cx - barStep / 2} y={PAD_T} width={barStep} height={topPlotH} fill="transparent" />
                   </g>
                 );
               })}
-
-              {/* Legend inside top-right, clear of reported tag */}
-              <g transform={`translate(${CHART_W - PAD_R - 300}, 15)`}>
-                <rect x="0" y="-8" width="10" height="10" fill="#0a4a84" />
-                <text x="15" y="1" fontSize="12" fill="#1e252b">
-                  新增供应
-                </text>
-                <rect x="86" y="-8" width="10" height="10" fill="#2d6a54" />
-                <text x="101" y="1" fontSize="12" fill="#1e252b">
-                  净吸纳量
-                </text>
-              </g>
             </svg>
           </div>
 
-          {/* Bottom Chart: Vacancy & Rent on Aligned X-Axis */}
           <div>
-            <div className={styles.panelCaption}>
-              <span>下图：全市空置率（左轴，%）与净有效租金（右轴，元/㎡/月）</span>
-              <span>点击或悬停任意季度查看同步读数</span>
+            <div className={styles.chartLegend} style={{ marginBottom: 6 }}>
+              <span>全市空置率（左轴，%）与净有效租金（右轴，元/㎡/月）</span>
+              <div className={styles.legendItems}>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendLine} style={{ background: '#b05337' }} />
+                  空置率
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendLine} style={{ background: '#0b4b85' }} />
+                  净有效租金
+                </span>
+              </div>
             </div>
+
             <svg
               viewBox={`0 0 ${CHART_W} ${BOT_H}`}
               className={styles.chartSvg}
               role="img"
-              aria-label="全市空置率与净有效租金历史走势图"
+              aria-label="全市空置率与净有效租金历史折线图"
             >
-              <rect
-                x={PAD_L}
-                y={PAD_T}
-                width={Math.max(0, boundaryX - PAD_L)}
-                height={botPlotH}
-                fill="#eceae3"
-                opacity="0.65"
-              />
-              <line
-                x1={boundaryX}
-                y1={PAD_T - 4}
-                x2={boundaryX}
-                y2={BOT_H - PAD_B}
-                stroke="#0a4a84"
-                strokeWidth="1.25"
-                strokeDasharray="4 3"
-              />
+              {reportedStartIndex > 0 && reportedStartIndex < series.length && (
+                <line
+                  x1={boundaryX}
+                  y1={PAD_T - 4}
+                  x2={boundaryX}
+                  y2={BOT_H - PAD_B}
+                  stroke="#0b4b85"
+                  strokeDasharray="3 3"
+                  strokeWidth="1.2"
+                />
+              )}
 
-              {/* Left Y axis (Vacancy %) & Right Y axis (Rent) */}
               {[vacRange.min, Math.round((vacRange.min + vacRange.max) / 2), vacRange.max].map(tick => (
                 <g key={`v-${tick}`}>
-                  <line
-                    x1={PAD_L}
-                    y1={yVac(tick)}
-                    x2={CHART_W - PAD_R}
-                    y2={yVac(tick)}
-                    stroke="#e2dfd7"
-                    strokeWidth="1"
-                  />
-                  <text x={PAD_L - 8} y={yVac(tick) + 4} textAnchor="end" fontSize="11" fill="#a65233">
+                  <line x1={PAD_L} y1={yVac(tick)} x2={CHART_W - PAD_R} y2={yVac(tick)} stroke="#ece8df" />
+                  <text x={PAD_L - 8} y={yVac(tick) + 4} textAnchor="end" fontSize="11" fill="#b05337">
                     {tick}%
                   </text>
                 </g>
               ))}
               {[rentRange.min, Math.round((rentRange.min + rentRange.max) / 2), rentRange.max].map(tick => (
-                <text
-                  key={`r-${tick}`}
-                  x={CHART_W - PAD_R + 8}
-                  y={yRent(tick) + 4}
-                  textAnchor="start"
-                  fontSize="11"
-                  fill="#0a4a84"
-                >
+                <text key={`r-${tick}`} x={CHART_W - PAD_R + 8} y={yRent(tick) + 4} fontSize="11" fill="#0b4b85">
                   {tick}
                 </text>
               ))}
 
-              {/* Active guide */}
-              {activePoint && (
-                <line
-                  x1={xAt(safeIndex)}
-                  y1={PAD_T}
-                  x2={xAt(safeIndex)}
-                  y2={BOT_H - PAD_B}
-                  stroke="#1e252b"
-                  strokeWidth="1"
-                  opacity="0.25"
-                />
+              {vacPaths.illusPath && (
+                <path d={vacPaths.illusPath} fill="none" stroke="#b05337" strokeWidth="1.6" strokeDasharray="4 4" opacity="0.65" />
               )}
+              {rentPaths.illusPath && (
+                <path d={rentPaths.illusPath} fill="none" stroke="#0b4b85" strokeWidth="1.6" strokeDasharray="4 4" opacity="0.65" />
+              )}
+              {vacPaths.repPath && <path d={vacPaths.repPath} fill="none" stroke="#b05337" strokeWidth="2.8" />}
+              {rentPaths.repPath && <path d={rentPaths.repPath} fill="none" stroke="#0b4b85" strokeWidth="2.8" />}
 
-              {/* Illustrative dashed lines */}
-              <path d={vacPaths.illusPath} fill="none" stroke="#b98a78" strokeWidth="1.8" strokeDasharray="4 3" />
-              <path d={rentPaths.illusPath} fill="none" stroke="#7f9bb4" strokeWidth="1.8" strokeDasharray="4 3" />
-
-              {/* Reported solid dark lines */}
-              <path d={vacPaths.repPath} fill="none" stroke="#a65233" strokeWidth="2.6" />
-              <path d={rentPaths.repPath} fill="none" stroke="#0a4a84" strokeWidth="2.6" />
-
-              {/* Reported data points + direct latest labels */}
               {series.map((point, idx) => {
-                const isRep = point.status === 'reported';
-                const isSelected = idx === safeIndex;
                 const cx = xAt(idx);
+                const isRep = point.status === 'reported';
+                const isActive = idx === safeIndex;
+                const showTick = idx === 0 || idx === series.length - 1 || point.period.endsWith('Q1');
                 return (
                   <g
-                    key={`pt-${point.period}`}
+                    key={`b-${point.period}`}
                     style={{ cursor: 'pointer' }}
                     onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => setActiveIndex(idx)}
+                    onClick={() => {
+                      setActiveIndex(idx);
+                      onTrackControl(`history_point_${point.period}`);
+                    }}
                   >
-                    <rect
-                      x={cx - barStep / 2}
-                      y={PAD_T}
-                      width={barStep}
-                      height={botPlotH}
-                      fill="transparent"
-                    />
-                    {point.vacancy !== null && (isRep || isSelected) && (
-                      <circle
-                        cx={cx}
-                        cy={yVac(point.vacancy)}
-                        r={isSelected ? 4.5 : 3.5}
-                        fill={isRep ? '#a65233' : '#b98a78'}
-                        stroke="#faf9f6"
-                        strokeWidth="1.5"
-                      />
+                    {isActive && (
+                      <line x1={cx} y1={PAD_T} x2={cx} y2={BOT_H - PAD_B} stroke="#0b4b85" strokeWidth="1" opacity="0.35" />
                     )}
-                    {point.rent !== null && (isRep || isSelected) && (
-                      <circle
-                        cx={cx}
-                        cy={yRent(point.rent)}
-                        r={isSelected ? 4.5 : 3.5}
-                        fill={isRep ? '#0a4a84' : '#7f9bb4'}
-                        stroke="#faf9f6"
-                        strokeWidth="1.5"
-                      />
+                    {point.vacancy !== null && (isRep || isActive) && (
+                      <circle cx={cx} cy={yVac(point.vacancy)} r={isActive ? 4.5 : 3.2} fill="#b05337" />
                     )}
+                    {point.rent !== null && (isRep || isActive) && (
+                      <circle cx={cx} cy={yRent(point.rent)} r={isActive ? 4.5 : 3.2} fill="#0b4b85" />
+                    )}
+                    {showTick && (
+                      <text
+                        x={cx}
+                        y={BOT_H - 8}
+                        textAnchor="middle"
+                        fontSize="11"
+                        fontWeight={idx === series.length - 1 ? '600' : '400'}
+                        fill={idx === series.length - 1 ? '#0b4b85' : '#55616d'}
+                      >
+                        {point.period}
+                      </text>
+                    )}
+                    <rect x={cx - barStep / 2} y={PAD_T} width={barStep} height={botPlotH} fill="transparent" />
                   </g>
                 );
               })}
-
-              {/* X-axis ticks (every Q1 + final reported period) */}
-              {series.map((point, idx) => {
-                const show = point.period.endsWith('Q1') || idx === series.length - 1;
-                if (!show) return null;
-                return (
-                  <text
-                    key={`x-${point.period}`}
-                    x={xAt(idx)}
-                    y={BOT_H - 8}
-                    textAnchor="middle"
-                    fontSize="11"
-                    fontWeight={point.status === 'reported' ? '600' : '400'}
-                    fill={point.status === 'reported' ? '#0a4a84' : '#5a636b'}
-                  >
-                    {point.period}
-                  </text>
-                );
-              })}
-
-              {/* Legend */}
-              <g transform={`translate(${CHART_W - PAD_R - 235}, 12)`}>
-                <line x1="0" y1="-3" x2="14" y2="-3" stroke="#a65233" strokeWidth="2.4" />
-                <text x="19" y="1" fontSize="12" fill="#1e252b">
-                  空置率（左）
-                </text>
-                <line x1="108" y1="-3" x2="122" y2="-3" stroke="#0a4a84" strokeWidth="2.4" />
-                <text x="127" y="1" fontSize="12" fill="#1e252b">
-                  净有效租金（右）
-                </text>
-              </g>
             </svg>
-          </div>
-
-          <div className={styles.panelCaption}>
-            <span>口径说明：{payload.history.provenanceNote}</span>
           </div>
         </div>
       ) : (
         <div className={styles.panel}>
+          <div className={styles.chartLegend}>
+            <div className={styles.toolbar}>
+              <div className={styles.segmented} role="group" aria-label="分区域小图指标切换">
+                <button
+                  type="button"
+                  aria-pressed={smMetric === 'vacancy'}
+                  className={`${styles.segmentBtn} ${smMetric === 'vacancy' ? styles.segmentBtnActive : ''}`}
+                  onClick={() => {
+                    setSmMetric('vacancy');
+                    onTrackControl('multiples_metric_vacancy');
+                  }}
+                >
+                  空置率（%）
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={smMetric === 'rent'}
+                  className={`${styles.segmentBtn} ${smMetric === 'rent' ? styles.segmentBtnActive : ''}`}
+                  onClick={() => {
+                    setSmMetric('rent');
+                    onTrackControl('multiples_metric_rent');
+                  }}
+                >
+                  净有效租金（元）
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-pressed={unifiedScale}
+                className={`${styles.toggleButton} ${unifiedScale ? styles.toggleButtonActive : ''}`}
+                onClick={() => setUnifiedScale(v => !v)}
+              >
+                {unifiedScale ? '统一纵轴' : '独立纵轴'}
+              </button>
+            </div>
+            <span>点击任一片区卡片，同步联动下方格局与对比</span>
+          </div>
+
           <div className={styles.smallMultiplesGrid}>
             {payload.coreAreas.map(area => {
               const pts = payload.history.submarketSeries[area] ?? [];
               const vals = pts
                 .map(p => (smMetric === 'vacancy' ? p.vacancy : p.rent))
                 .filter((v): v is number => v !== null);
-              const localMin = vals.length ? Math.floor(Math.min(...vals) * 0.92) : 0;
-              const localMax = vals.length ? Math.ceil(Math.max(...vals) * 1.06) : 100;
-              const min = unifiedScale ? globalSmallMultipleBounds.min : localMin;
-              const max = unifiedScale ? globalSmallMultipleBounds.max : localMax;
               const latest = pts[pts.length - 1];
-              const latestVal = latest ? (smMetric === 'vacancy' ? latest.vacancy : latest.rent) : null;
+              const latestVal = smMetric === 'vacancy' ? latest?.vacancy : latest?.rent;
+              const bounds = unifiedScale
+                ? globalSmallMultipleBounds
+                : {
+                    min: vals.length ? Math.floor(Math.min(...vals) * 0.92) : 0,
+                    max: vals.length ? Math.ceil(Math.max(...vals) * 1.06) : 100,
+                  };
+              const w = 180;
+              const h = 68;
               const repIdx = pts.findIndex(p => p.status === 'reported');
+              const px = (i: number) => 6 + (i / Math.max(1, pts.length - 1)) * (w - 12);
+              const py = (v: number) => 8 + ((bounds.max - v) / (bounds.max - bounds.min || 1)) * (h - 16);
 
-              const w = 220;
-              const h = 84;
-              const pL = 8;
-              const pR = 8;
-              const pT = 10;
-              const pB = 14;
-              const sx = (i: number) => pL + (i / Math.max(1, pts.length - 1)) * (w - pL - pR);
-              const sy = (v: number) => pT + ((max - v) / (max - min || 1)) * (h - pT - pB);
-
-              const illusPts: string[] = [];
-              const repPts: string[] = [];
-              pts.forEach((pt, idx) => {
-                const v = smMetric === 'vacancy' ? pt.vacancy : pt.rent;
+              const illus: string[] = [];
+              const rep: string[] = [];
+              pts.forEach((p, idx) => {
+                const v = smMetric === 'vacancy' ? p.vacancy : p.rent;
                 if (v === null) return;
-                const coord = `${sx(idx).toFixed(1)} ${sy(v).toFixed(1)}`;
-                if (repIdx < 0 || idx < repIdx) {
-                  illusPts.push(`${illusPts.length ? 'L' : 'M'}${coord}`);
+                const cmd = `${px(idx).toFixed(1)} ${py(v).toFixed(1)}`;
+                if (repIdx >= 0 && idx >= repIdx) {
+                  if (rep.length === 0 && idx > 0) illus.push(`L${cmd}`);
+                  rep.push(`${rep.length === 0 ? 'M' : 'L'}${cmd}`);
                 } else {
-                  if (repPts.length === 0 && idx > 0) {
-                    illusPts.push(`L${coord}`);
-                  }
-                  repPts.push(`${repPts.length ? 'L' : 'M'}${coord}`);
+                  illus.push(`${illus.length === 0 ? 'M' : 'L'}${cmd}`);
                 }
               });
 
-              const bX = repIdx > 0 ? (sx(repIdx - 1) + sx(repIdx)) / 2 : w - pR;
+              const color = smMetric === 'vacancy' ? '#b05337' : '#0b4b85';
               const isSelected = selectedArea === area;
 
               return (
                 <button
                   key={area}
                   type="button"
-                  className={`${styles.smallMultipleCard} ${isSelected ? styles.smallMultipleCardSelected : ''}`}
+                  className={`${styles.smallMultipleCard} ${isSelected ? styles.smallMultipleCardActive : ''}`}
                   onClick={() => {
                     onSelectArea(area);
-                    onTrackControl(`small_multiple_${area}`);
+                    onTrackControl(`multiples_select_${area}`);
                   }}
                 >
-                  <div className={styles.smallMultipleTop}>
-                    <span className={styles.smallMultipleName}>{area}</span>
-                    <span className={styles.smallMultipleValue}>
-                      {latestVal !== null
+                  <div className={styles.smallMultipleHead}>
+                    <span className={styles.smallMultipleArea}>{area}</span>
+                    <span className={styles.smallMultipleVal} style={{ color }}>
+                      {latestVal !== null && latestVal !== undefined
                         ? smMetric === 'vacancy'
                           ? `${latestVal}%`
                           : `${latestVal}元`
@@ -583,28 +692,17 @@ export function HistoryDualChart({
                     </span>
                   </div>
                   <svg viewBox={`0 0 ${w} ${h}`} className={styles.chartSvg} aria-hidden="true">
-                    <rect x={pL} y={pT} width={Math.max(0, bX - pL)} height={h - pT - pB} fill="#eceae3" opacity="0.7" />
-                    <line x1={bX} y1={pT} x2={bX} y2={h - pB} stroke="#0a4a84" strokeWidth="1" strokeDasharray="3 2" />
-                    <path d={illusPts.join(' ')} fill="none" stroke="#8a929a" strokeWidth="1.4" strokeDasharray="3 2" />
-                    <path
-                      d={repPts.join(' ')}
-                      fill="none"
-                      stroke={smMetric === 'vacancy' ? '#a65233' : '#0a4a84'}
-                      strokeWidth="2.4"
-                    />
-                    <text x={pL} y={h - 2} fontSize="10" fill="#5a636b">
-                      {pts[0]?.period ?? ''}
-                    </text>
-                    <text x={w - pR} y={h - 2} textAnchor="end" fontSize="10" fill="#0a4a84" fontWeight="600">
-                      {latest?.period ?? ''}
-                    </text>
+                    {illus.length > 0 && (
+                      <path d={illus.join(' ')} fill="none" stroke={color} strokeWidth="1.4" strokeDasharray="3 3" opacity="0.55" />
+                    )}
+                    {rep.length > 0 && <path d={rep.join(' ')} fill="none" stroke={color} strokeWidth="2.4" />}
+                    {latestVal !== null && latestVal !== undefined && (
+                      <circle cx={px(pts.length - 1)} cy={py(latestVal)} r="3.2" fill={color} />
+                    )}
                   </svg>
                 </button>
               );
             })}
-          </div>
-          <div className={styles.panelCaption}>
-            <span>点击任一子市场卡片即可联动下方空间分布图与二维矩阵；虚线段为历史交互示意，实线段为正式披露。</span>
           </div>
         </div>
       )}

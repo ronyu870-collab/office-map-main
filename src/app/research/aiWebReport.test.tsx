@@ -163,7 +163,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     render(<ResearchHubPage />);
 
     expect(await screen.findByRole('heading', { name: '北京商业地产研究出版与智能研报' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /进入 V2 旗舰研报/ })).toHaveAttribute('href', '/quarterly-research/v2');
+    expect(screen.getByRole('link', { name: /阅读本期季报/ })).toHaveAttribute('href', '/quarterly-research/v2');
     expect(screen.getByRole('link', { name: /阅读新版数字杂志/ })).toHaveAttribute('href', '/occupier-insights/v2');
     expect(screen.getByRole('link', { name: /进入 16 区市场图鉴/ })).toHaveAttribute('href', '/research/submarkets');
 
@@ -198,7 +198,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     render(<ResearchHubPage />);
 
     expect(await screen.findByText('仅限管理员访问')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /进入 V2 旗舰研报/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /阅读本期季报/ })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /进入 16 区市场图鉴/ })).toBeInTheDocument();
   });
 

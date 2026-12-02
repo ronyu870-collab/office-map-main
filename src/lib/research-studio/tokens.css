@@ -1,27 +1,48 @@
-/* Shared Colliers Research Studio editorial tokens.
- * Warm stone ground + gentle paper surfaces + restrained brand blue accent.
- * Strictly 3 core type scales + 1 display hero title, 2 weights (400 / 600).
+/* Colliers Research Studio — Refined Editorial Design System
+ * Warm alabaster ground, tactile elevated paper cards, restrained Colliers Blue accent.
+ * Strictly 2 weights (400 / 600), crisp typographic hierarchy, wide-screen editorial balance.
  */
 :root {
-  --rs-ground: #f4f3ef;
-  --rs-surface: #faf9f6;
-  --rs-surface-muted: #eceae3;
-  --rs-surface-hover: #f0eee7;
-  --rs-border: #dcd8ce;
-  --rs-border-strong: #c8c3b6;
-  --rs-ink: #1e252b;
-  --rs-ink-muted: #5a636b;
-  --rs-brand: #0a4a84;
-  --rs-brand-soft: #e5edf5;
-  --rs-brand-mid: #4676a3;
-  --rs-warm: #a65233;
-  --rs-warm-soft: #f5e9e4;
-  --rs-sage: #2d6a54;
-  --rs-sage-soft: #e5f0eb;
-  --rs-illustrative: #8a929a;
+  --rs-ground: #f5f3ee;
+  --rs-surface: #fcfbf8;
+  --rs-surface-subtle: #efece5;
+  --rs-surface-muted: #e8e4db;
+  --rs-surface-hover: #f3f0e8;
 
-  --rs-fs-hero: clamp(24px, 2.5vw, 32px);
-  --rs-fs-heading: clamp(19px, 1.6vw, 22px);
+  --rs-border: rgba(24, 34, 44, 0.08);
+  --rs-border-strong: rgba(24, 34, 44, 0.16);
+  --rs-shadow-sm: 0 1px 2px rgba(24, 34, 44, 0.04), 0 4px 12px rgba(24, 34, 44, 0.03);
+  --rs-shadow-md: 0 2px 6px rgba(24, 34, 44, 0.04), 0 14px 32px rgba(24, 34, 44, 0.06);
+
+  --rs-radius-sm: 8px;
+  --rs-radius-md: 12px;
+  --rs-radius-lg: 16px;
+  --rs-radius-pill: 999px;
+
+  --rs-max-width: 1320px;
+
+  --rs-ink: #18222c;
+  --rs-ink-muted: #55616d;
+  --rs-ink-soft: #6c7783;
+
+  --rs-brand: #0b4b85;
+  --rs-brand-hover: #083b6a;
+  --rs-brand-soft: rgba(11, 75, 133, 0.08);
+  --rs-brand-mid: #4b79a6;
+
+  --rs-warm: #b05337;
+  --rs-warm-soft: rgba(176, 83, 55, 0.09);
+  --rs-sage: #266650;
+  --rs-sage-soft: rgba(38, 102, 80, 0.09);
+  --rs-illustrative: #8a949e;
+
+  --rs-fs-hero: clamp(28px, 2.8vw, 36px);
+  --rs-fs-heading: clamp(20px, 1.7vw, 24px);
   --rs-fs-body: 15px;
-  --rs-fs-meta: 13px;
+  --rs-fs-meta: 13.5px;
+}
+
+::selection {
+  background: rgba(11, 75, 133, 0.16);
+  color: #18222c;
 }

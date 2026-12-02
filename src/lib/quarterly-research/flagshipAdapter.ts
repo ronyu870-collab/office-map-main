@@ -4,7 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ResearchEdition } from '@/src/config/quarterlyResearch';
-import { resolveBuildingEntity, type BuildingIdentity } from '@/src/lib/business-core/entities';
+import {
+  normalizeSubmarket,
+  resolveBuildingCandidates,
+  resolveBuildingEntity,
+  type BuildingIdentity,
+} from '@/src/lib/business-core/entities';
 import {
   createEvidence,
   createEvidencePackage,
@@ -536,24 +541,75 @@ export async function matchFocusProjectsToBuildings(
     const zoneSubmarket = (zone: FocusProjectItem['zone']): string | undefined => {
       if (zone === 'cbd') return 'CBD';
       if (zone === 'lize') return '丽泽';
+      if (zone === 'canal') return '通州';
       return undefined;
+    };
+
+    const buildNameCandidates = (rawName: string): string[] => {
+      const cleaned = rawName.trim();
+      if (!cleaned || /未出售|待出让/.test(cleaned)) return [];
+      const set = new Set<string>([cleaned]);
+      const cjkOnly = cleaned.replace(/[A-Za-z0-9\s·•._\-—/()（）]+/g, '').trim();
+      if (cjkOnly.length >= 3) set.add(cjkOnly);
+      const strippedSuffix = cjkOnly.replace(/(?:总部大楼|集团大厦|大厦|中心|广场|大楼)$/, '').trim();
+      if (strippedSuffix.length >= 2) set.add(strippedSuffix);
+      return [...set];
     };
 
     const resolvedPairs: Array<{ projectId: string; building: BuildingRow; reason: 'exact' | 'id' }> = [];
     for (const project of projects) {
-      // Strictly governed exact entity resolution; never accept fuzzy or ambiguous matches.
-      const scopedResult = resolveBuildingEntity(
-        { name: project.name, submarket: zoneSubmarket(project.zone) },
-        catalog,
-      );
-      const fallbackResult = scopedResult.unique
-        ? scopedResult
-        : resolveBuildingEntity({ name: project.name }, catalog);
+      const candidates = buildNameCandidates(project.name);
+      if (candidates.length === 0) continue;
 
-      if (fallbackResult.unique && (fallbackResult.reason === 'exact' || fallbackResult.reason === 'id')) {
-        const record = rowById.get(fallbackResult.unique.id);
+      const targetSubmarket = zoneSubmarket(project.zone);
+      const scopedCatalog = targetSubmarket
+        ? catalog.filter(row => normalizeSubmarket(row.submarket) === targetSubmarket)
+        : catalog;
+
+      let hit: BuildingIdentity | null = null;
+      let hitReason: 'exact' | 'id' = 'exact';
+
+      // 1. Strict exact / alias resolution first (scoped, then citywide)
+      for (const candidateName of candidates) {
+        const scopedExact = resolveBuildingEntity(
+          { name: candidateName, submarket: targetSubmarket },
+          catalog,
+        );
+        if (scopedExact.unique && (scopedExact.reason === 'exact' || scopedExact.reason === 'id')) {
+          hit = scopedExact.unique;
+          hitReason = scopedExact.reason;
+          break;
+        }
+        const globalExact = resolveBuildingEntity({ name: candidateName }, catalog);
+        if (globalExact.unique && (globalExact.reason === 'exact' || globalExact.reason === 'id')) {
+          hit = globalExact.unique;
+          hitReason = globalExact.reason;
+          break;
+        }
+      }
+
+      // 2. Same-submarket unique unambiguous name containment (never ambiguous >1 match)
+      if (!hit && targetSubmarket && scopedCatalog.length > 0) {
+        for (const candidateName of candidates) {
+          if (candidateName.length < 3) continue;
+          const scopedMatch = resolveBuildingCandidates(candidateName, scopedCatalog, [], [], true);
+          if (scopedMatch.unique) {
+            hit = scopedMatch.unique;
+            hitReason = 'exact';
+            break;
+          }
+          if (scopedMatch.candidates.length === 1) {
+            hit = scopedMatch.candidates[0];
+            hitReason = 'exact';
+            break;
+          }
+        }
+      }
+
+      if (hit) {
+        const record = rowById.get(hit.id);
         if (record) {
-          resolvedPairs.push({ projectId: project.id, building: record, reason: fallbackResult.reason });
+          resolvedPairs.push({ projectId: project.id, building: record, reason: hitReason });
         }
       }
     }

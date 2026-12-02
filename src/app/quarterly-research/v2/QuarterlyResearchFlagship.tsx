@@ -1,24 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import {
-  canReadQuarterlyResearch,
-  researchEditions,
-  type ResearchEdition,
-} from '@/src/config/quarterlyResearch';
+import { canReadQuarterlyResearch, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import {
   trackReportDisplayed,
   trackReportInteraction,
   type ReportDocumentDescriptor,
 } from '@/src/lib/research-studio/contract';
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
-import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import { HistoryDualChart } from './components/HistoryDualChart';
 import { SpatialSubmarketWorkspace, type SpatialMetricKey } from './components/SpatialSubmarketWorkspace';
 import { RentVacancyMatrix } from './components/RentVacancyMatrix';
@@ -26,12 +23,15 @@ import { DemandSupplyProjectsSection } from './components/DemandSupplyProjectsSe
 import styles from './flagship.module.css';
 
 const SCENE_ANCHORS = [
-  { id: 'scene-overview', shortLabel: '01 概览', fullLabel: '01 开篇与核心摘要' },
-  { id: 'scene-history', shortLabel: '02 历史走势', fullLabel: '02 市场历史变化（供需与租空）' },
-  { id: 'scene-spatial', shortLabel: '03 分区与底表', fullLabel: '03 8 大甲级子市场与全量表' },
-  { id: 'scene-matrix', shortLabel: '04 二维矩阵', fullLabel: '04 租金-空置率矩阵与双区对比' },
-  { id: 'scene-outlook', shortLabel: '05 需求与供应', fullLabel: '05 需求、未来供应与重点项目' },
+  { id: 'scene-overview', shortLabel: '核心概览', fullLabel: '01 核心概览与本季结论' },
+  { id: 'scene-history', shortLabel: '供需变化', fullLabel: '02 市场历史变化' },
+  { id: 'scene-spatial', shortLabel: '分区格局', fullLabel: '03 8 大甲级子市场格局与底表' },
+  { id: 'scene-matrix', shortLabel: '二维矩阵', fullLabel: '04 租金与空置率矩阵及双区对比' },
+  { id: 'scene-outlook', shortLabel: '需求供应', fullLabel: '05 需求结构、未来供应与重点项目' },
 ] as const;
+
+const ACCESS_CHANGED = '访问状态已变化，请重新登录或重试。';
+const TEMP_UNAVAILABLE = '报告暂时无法加载，请重试。';
 
 function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescriptor {
   return {
@@ -40,7 +40,7 @@ function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescr
     kind: 'quarterly-market',
     moduleName: 'quarterly-research',
     readingEntry: 'quarterly_research',
-    title: '北京写字楼研究',
+    title: payload.title,
     shortTitle: payload.shortTitle,
     accessScope: 'admin-only',
     scenes: SCENE_ANCHORS,
@@ -60,48 +60,46 @@ export function QuarterlyResearchFlagship() {
   const pitchEnabled = usePitchHandoffEnabled();
 
   const allowed =
-    status === 'authenticated'
-    && canReadQuarterlyResearch(session?.role, isImpersonating)
-    && !session?.user.app_metadata?.must_change_password;
+    status === 'authenticated' &&
+    canReadQuarterlyResearch(session?.role, isImpersonating) &&
+    !session?.user.app_metadata?.must_change_password &&
+    Boolean(session?.session.access_token);
+
   const token = allowed ? session?.session.access_token : undefined;
-  const owner = `${session?.user.id || ''}:${token || ''}`;
+  const owner = allowed ? session?.user.id : undefined;
 
-  const [edition, setEdition] = useState<ResearchEdition>('2026Q3');
+  const [edition, setEdition] = useState<ResearchEdition>(researchEditions[0]);
   const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState<{
-    owner: string;
-    edition: ResearchEdition;
-    payload: QuarterlyFlagshipPayload;
-  } | null>(null);
-  const [loadingEdition, setLoadingEdition] = useState(false);
+  const [loaded, setLoaded] = useState<{ owner: string; payload: QuarterlyFlagshipPayload } | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const [loadingEdition, setLoadingEdition] = useState(false);
 
-  // Shared single research selection state across all 5 scenes
   const [selectedArea, setSelectedArea] = useState<string>('CBD');
   const [compareArea, setCompareArea] = useState<string>('全市');
-  const [activeMetric, setActiveMetric] = useState<SpatialMetricKey>('vacancy');
+  const [spatialMetric, setSpatialMetric] = useState<SpatialMetricKey>('vacancy');
   const [compareQ2, setCompareQ2] = useState(false);
   const [activeScene, setActiveScene] = useState<string>('scene-overview');
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const requestKey = `${owner}:${edition}:${attempt}`;
+  const requestKey = `${owner ?? ''}:${edition}:${attempt}`;
+  const payload = allowed && loaded && loaded.owner === owner ? loaded.payload : null;
   const error = failure?.key === requestKey ? failure.message : '';
-  // Keep previous edition visible while smoothly transitioning to the newly requested edition
-  const payload = allowed && loaded?.owner === owner ? loaded.payload : null;
-  const sceneIds = useMemo(() => SCENE_ANCHORS.map(s => s.id), []);
+
+  const sceneIds = useMemo(() => SCENE_ANCHORS.map(item => item.id), []);
   useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
-  const lastLoggedRef = useRef<string | null>(null);
+
+  const loggedEditionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!allowed || !token) return;
+    if (!allowed || !token || !owner) {
+      return;
+    }
 
-    const controller = new AbortController();
     let stopped = false;
-    const headers = withImpersonationHeaders({ Authorization: `Bearer ${token}` });
+    const controller = new AbortController();
     const endpoint = `/api/quarterly-research/v2?edition=${edition}`;
 
     const clearProtected = () => {
-      stopped = true;
       controller.abort();
       setLoaded(null);
       setLoadingEdition(false);
@@ -110,55 +108,52 @@ export function QuarterlyResearchFlagship() {
     async function load() {
       setLoadingEdition(true);
       try {
-        const response = await fetch(endpoint, { headers, signal: controller.signal, cache: 'no-store' });
-        if (!response.ok) {
-          throw new Error(response.status === 403 ? '此报告仅限管理员访问。' : '报告暂时无法加载，请重试。');
+        const res = await fetch(endpoint, {
+          headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (stopped) return;
+        if (res.status === 401 || res.status === 403) {
+          clearProtected();
+          setFailure({ key: requestKey, message: ACCESS_CHANGED });
+          return;
         }
-        const data = (await response.json()) as { payload?: QuarterlyFlagshipPayload };
+        if (!res.ok) throw new Error(TEMP_UNAVAILABLE);
+        const data = (await res.json()) as { payload?: QuarterlyFlagshipPayload };
         if (stopped || !data.payload) return;
-        const nextPayload = data.payload;
-        setLoaded({ owner, edition, payload: nextPayload });
+        setLoaded({ owner: owner!, payload: data.payload });
         setFailure(null);
-        setSelectedArea(prev => (nextPayload.coreAreas.includes(prev) ? prev : nextPayload.defaultRegions[0]));
-        setCompareArea(prev =>
-          prev === '全市' || nextPayload.coreAreas.includes(prev) ? prev : '全市',
-        );
+        setLoadingEdition(false);
 
-        const auditKey = `${owner}:${nextPayload.edition}`;
-        if (lastLoggedRef.current !== auditKey) {
-          lastLoggedRef.current = auditKey;
-          trackReportDisplayed(buildDescriptor(nextPayload), true, 'v2_flagship');
+        const logKey = `${owner}:${data.payload.edition}`;
+        if (loggedEditionRef.current !== logKey) {
+          loggedEditionRef.current = logKey;
+          trackReportDisplayed(buildDescriptor(data.payload), true, 'v2_flagship');
         }
-      } catch (cause) {
+      } catch {
         if (!stopped) {
-          setFailure({
-            key: requestKey,
-            message: cause instanceof Error ? cause.message : '加载失败，请重试。',
-          });
+          setLoadingEdition(false);
+          setFailure({ key: requestKey, message: TEMP_UNAVAILABLE });
         }
-      } finally {
-        if (!stopped) setLoadingEdition(false);
       }
     }
 
     async function revalidate() {
       if (stopped || document.visibilityState === 'hidden') return;
       try {
-        const response = await fetch(endpoint, {
+        const res = await fetch(endpoint, {
           method: 'HEAD',
-          headers,
+          headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
           signal: controller.signal,
           cache: 'no-store',
         });
-        if (!response.ok) {
+        if (!stopped && (res.status === 401 || res.status === 403)) {
           clearProtected();
-          setFailure({ key: requestKey, message: '访问状态已变化，请重新登录或重试。' });
+          setFailure({ key: requestKey, message: ACCESS_CHANGED });
         }
       } catch {
-        if (!stopped) {
-          clearProtected();
-          setFailure({ key: requestKey, message: '暂时无法验证访问权限，请重试。' });
-        }
+        // Ignore transient network drops during background revalidation.
       }
     }
 
@@ -200,7 +195,7 @@ export function QuarterlyResearchFlagship() {
 
   const jumpToScene = (id: string) => {
     setActiveScene(id);
-    setDrawerOpen(false); // Always auto-close drawer immediately after navigation
+    setDrawerOpen(false);
     trackControl(id, 'anchor_jump');
     const el = document.getElementById(id);
     if (el && typeof el.scrollIntoView === 'function') {
@@ -218,7 +213,7 @@ export function QuarterlyResearchFlagship() {
   if (!allowed) {
     return (
       <main className={styles.statusPage}>
-        <h1>季度研究（新版原型）</h1>
+        <h1>北京写字楼市场季度研究</h1>
         <p>{status === 'loading' ? '正在确认登录状态…' : '此报告仅限管理员访问。'}</p>
         <div className={styles.statusActions}>
           <Link href={status === 'unauthenticated' ? '/login' : '/'} className={styles.statusLink}>
@@ -232,8 +227,8 @@ export function QuarterlyResearchFlagship() {
   if (!payload) {
     return (
       <main className={styles.statusPage}>
-        <h1>季度研究（新版原型）</h1>
-        <p role="status">{error || '正在载入结构化研究数据…'}</p>
+        <h1>北京写字楼市场季度研究</h1>
+        <p role="status">{error || '正在载入季度研究数据…'}</p>
         <div className={styles.statusActions}>
           {error && (
             <button type="button" className={styles.statusButton} onClick={() => setAttempt(v => v + 1)}>
@@ -251,17 +246,12 @@ export function QuarterlyResearchFlagship() {
     );
   }
 
-  const supplyVal = payload.citySummary.supply ?? 0;
-  const absorptionVal = Math.max(0, payload.citySummary.absorption ?? 0);
-  const ratioTotal = supplyVal + absorptionVal || 1;
-  const supplyPct = Math.round((supplyVal / ratioTotal) * 100);
-  const absorptionPct = 100 - supplyPct;
-
   return (
     <div className={styles.page}>
       <ReportTopBar
         title="北京写字楼研究"
-        homeHref="/"
+        homeHref="/research"
+        homeLabel="← 报告中心"
         statusBadge={loadingEdition ? <span className={styles.updatingBadge}>切换中…</span> : undefined}
         scenes={SCENE_ANCHORS}
         activeScene={activeScene}
@@ -303,7 +293,7 @@ export function QuarterlyResearchFlagship() {
               16区图鉴
             </Link>
             <Link href="/quarterly-research" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-              返回旧版
+              旧版对照
             </Link>
           </>
         }
@@ -313,7 +303,7 @@ export function QuarterlyResearchFlagship() {
         open={drawerOpen}
         title={`报告目录 · ${payload.shortTitle}`}
         scenes={SCENE_ANCHORS}
-        extraItems={[{ id: 'scene-appendix', label: '附录：宏观经济、指标口径与证据核验' }]}
+        extraItems={[{ id: 'scene-appendix', label: '附录：宏观经济与口径说明' }]}
         onJumpScene={jumpToScene}
         onClose={() => setDrawerOpen(false)}
         footerLinks={
@@ -338,182 +328,167 @@ export function QuarterlyResearchFlagship() {
         }
       />
 
-      {/* Main natural document flow */}
       <main className={styles.main}>
-        {/* Scene 1: Minimalist Editorial Opening + Core KPI Strip */}
+        {/* Editorial Magazine Cover + Key Figures Shelf */}
         <section id="scene-overview" className={styles.section}>
-          <div className={styles.heroBlock}>
-            <div className={styles.heroMetaRow}>
-              <div className={styles.metaPills}>
-                <span className={styles.editionTag}>{payload.shortTitle} · 正式披露</span>
-                <span>{payload.scope}</span>
-                <span>范围：全市 + 8 大甲级核心子市场</span>
-                <span>来源：{payload.editorialSource || payload.sourceLabel}</span>
+          <div className={styles.heroCover}>
+            <div className={styles.heroCopyCol}>
+              <div>
+                <div className={styles.heroMetaRow}>
+                  <span className={styles.heroEditionTag}>{payload.shortTitle} · 季度研究</span>
+                  <span>{payload.scope}</span>
+                </div>
+                <h1 className={styles.heroTitle}>{payload.headline}</h1>
+                <p className={styles.heroSubtitle}>{payload.intro}</p>
               </div>
 
-              <div className={styles.toolbar}>
-                <button
-                  type="button"
-                  className={`${styles.toggleButton} ${compareQ2 ? styles.toggleButtonActive : ''}`}
-                  aria-pressed={compareQ2}
-                  onClick={() => {
-                    setCompareQ2(prev => !prev);
-                    trackControl('overview', 'toggle_compare_prior');
-                  }}
-                >
-                  {compareQ2 ? `已叠加 ${payload.previousShortTitle} 对照` : `对比 ${payload.previousShortTitle}`}
-                </button>
+              <div className={styles.heroControls}>
+                {payload.priorDisclosed.length > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={compareQ2}
+                    className={`${styles.toggleButton} ${compareQ2 ? styles.toggleButtonActive : ''}`}
+                    onClick={() => {
+                      setCompareQ2(prev => !prev);
+                      trackControl('scene-overview', 'toggle_compare_prior');
+                    }}
+                  >
+                    {compareQ2 ? `已叠加 ${payload.previousShortTitle} 对照` : `对比 ${payload.previousShortTitle}`}
+                  </button>
+                )}
                 {pitchEnabled && (
                   <span className={styles.mobileOnly}>
                     <PitchHandoffLink
                       source={{ kind: 'quarterly-research', edition: payload.edition }}
-                      className={styles.subtleLink}
-                      label="将本期正式样本加入 Pitch"
+                      className={styles.toggleButton}
+                      label="加入 Pitch"
                     />
                   </span>
                 )}
               </div>
             </div>
 
-            <h1 className={styles.heroTitle}>{payload.headline}</h1>
-            {payload.intro && <p className={styles.heroIntro}>{payload.intro}</p>}
+            <div className={styles.heroPhotoCol}>
+              <Image
+                src="/occupier-insights/office-cover.webp"
+                alt="北京核心商务区写字楼实景"
+                width={1200}
+                height={800}
+                unoptimized
+                className={styles.heroPhoto}
+              />
+            </div>
+          </div>
 
-            {/* 5 Core KPI Summary Strip */}
-            <div className={styles.kpiStrip} aria-label="本季度核心指标摘要">
-              <div className={styles.kpiCell}>
-                <span className={styles.kpiLabel}>净有效租金</span>
-                <div className={styles.kpiValueRow}>
-                  <span className={styles.kpiValue}>{payload.citySummary.rentDisplay}</span>
-                  <span className={styles.kpiUnit}>元/㎡/月</span>
-                </div>
-                <span className={styles.kpiDelta}>
-                  环比 {payload.citySummary.rentQoqReported} · 同比 {payload.citySummary.rentYoyReported}
+          <div className={styles.kpiShelf} aria-label="全市甲级写字楼核心指标">
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>净有效租金</span>
+              <div className={styles.kpiValueRow}>
+                <span className={styles.kpiValue}>{payload.citySummary.rentDisplay}</span>
+                <span className={styles.kpiUnit}>元/㎡/月</span>
+              </div>
+              <span className={styles.kpiDelta}>
+                环比 {payload.citySummary.rentQoqReported} · 同比 {payload.citySummary.rentYoyReported}
+              </span>
+              {compareQ2 && payload.citySummary.priorRentDisplay && (
+                <span className={styles.kpiPrior}>
+                  {payload.previousShortTitle}：{payload.citySummary.priorRentDisplay} 元/㎡/月
                 </span>
-                {compareQ2 && payload.citySummary.priorRentDisplay && (
-                  <span className={styles.kpiPrior}>
-                    {payload.previousShortTitle}：{payload.citySummary.priorRentDisplay} 元
-                  </span>
-                )}
-              </div>
-
-              <div className={styles.kpiCell}>
-                <span className={styles.kpiLabel}>全市空置率</span>
-                <div className={styles.kpiValueRow}>
-                  <span className={styles.kpiValue}>{payload.citySummary.vacancyDisplay}</span>
-                </div>
-                <span
-                  className={`${styles.kpiDelta} ${
-                    payload.citySummary.vacancyQoqReported.startsWith('+')
-                      ? styles.kpiDeltaWarm
-                      : styles.kpiDeltaSage
-                  }`}
-                >
-                  环比 {payload.citySummary.vacancyQoqReported} · 同比 {payload.citySummary.vacancyYoyReported}
-                </span>
-                {compareQ2 && payload.citySummary.priorVacancyDisplay && (
-                  <span className={styles.kpiPrior}>
-                    {payload.previousShortTitle}：{payload.citySummary.priorVacancyDisplay}
-                  </span>
-                )}
-              </div>
-
-              <div className={styles.kpiCell}>
-                <span className={styles.kpiLabel}>本季新增供应</span>
-                <div className={styles.kpiValueRow}>
-                  <span className={styles.kpiValue}>{payload.citySummary.supply ?? '—'}</span>
-                  <span className={styles.kpiUnit}>万㎡</span>
-                </div>
-                <span className={styles.kpiDelta}>集中放量推高空置压力</span>
-              </div>
-
-              <div className={styles.kpiCell}>
-                <span className={styles.kpiLabel}>本季净吸纳量</span>
-                <div className={styles.kpiValueRow}>
-                  <span className={styles.kpiValue}>{payload.citySummary.absorption ?? '—'}</span>
-                  <span className={styles.kpiUnit}>万㎡</span>
-                </div>
-                <span className={styles.kpiDelta}>
-                  {payload.citySummary.absorptionYtd != null
-                    ? `前三季度累计 ${payload.citySummary.absorptionYtd} 万㎡`
-                    : `上季 ${payload.citySummary.absorptionPrevious ?? '—'} 万㎡`}
-                </span>
-              </div>
-
-              <div className={styles.kpiCell}>
-                <span className={styles.kpiLabel}>甲级写字楼总存量</span>
-                <div className={styles.kpiValueRow}>
-                  <span className={styles.kpiValue}>{payload.citySummary.stockDisplay}</span>
-                  <span className={styles.kpiUnit}>万㎡</span>
-                </div>
-                <span className={styles.kpiDelta}>
-                  {payload.stock.premium != null ? `含超甲级 ${payload.stock.premium} 万㎡` : '北京甲级核心样本'}
-                </span>
-                {compareQ2 && payload.citySummary.priorStock10kSqm !== null && (
-                  <span className={styles.kpiPrior}>
-                    {payload.previousShortTitle}：{payload.citySummary.priorStock10kSqm} 万㎡
-                  </span>
-                )}
-              </div>
+              )}
             </div>
 
-            {/* Single-line Supply vs Absorption Proportion Bar */}
-            <div className={styles.supplyRatioBar}>
-              <div className={styles.supplyRatioHeader}>
-                <span>
-                  本季供需对照：新增供应 <strong>{payload.citySummary.supply ?? '—'} 万㎡</strong> vs 净吸纳量{' '}
-                  <strong>{payload.citySummary.absorption ?? '—'} 万㎡</strong>
-                </span>
-                <span className={styles.sectionKicker}>
-                  来源：{payload.citySummary.source || payload.sourceLabel} · 仅正式披露数据参与 Pitch 移交
-                </span>
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>全市空置率</span>
+              <div className={styles.kpiValueRow}>
+                <span className={styles.kpiValue}>{payload.citySummary.vacancyDisplay}</span>
               </div>
-              <div className={styles.supplyRatioTrack} aria-hidden="true">
-                <div className={styles.supplyBarFill} style={{ width: `${supplyPct}%` }} />
-                <div className={styles.absorptionBarFill} style={{ width: `${absorptionPct}%` }} />
+              <span
+                className={`${styles.kpiDelta} ${
+                  payload.citySummary.vacancyQoqReported.startsWith('+')
+                    ? styles.kpiDeltaPressure
+                    : styles.kpiDeltaPositive
+                }`}
+              >
+                环比 {payload.citySummary.vacancyQoqReported} · 同比 {payload.citySummary.vacancyYoyReported}
+              </span>
+              {compareQ2 && payload.citySummary.priorVacancyDisplay && (
+                <span className={styles.kpiPrior}>
+                  {payload.previousShortTitle}：{payload.citySummary.priorVacancyDisplay}
+                </span>
+              )}
+            </div>
+
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>本季新增供应</span>
+              <div className={styles.kpiValueRow}>
+                <span className={styles.kpiValue}>{payload.citySummary.supply ?? '—'}</span>
+                <span className={styles.kpiUnit}>万㎡</span>
               </div>
+              <span className={styles.kpiDelta}>
+                {payload.citySummary.supply && payload.citySummary.supply > 40 ? '集中放量推高空置压力' : '新增供应节奏平稳'}
+              </span>
+            </div>
+
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>本季净吸纳量</span>
+              <div className={styles.kpiValueRow}>
+                <span className={styles.kpiValue}>{payload.citySummary.absorption ?? '—'}</span>
+                <span className={styles.kpiUnit}>万㎡</span>
+              </div>
+              <span className={styles.kpiDelta}>
+                {payload.citySummary.absorptionYtd !== null
+                  ? `前三季度累计 ${payload.citySummary.absorptionYtd} 万㎡`
+                  : `上季 ${payload.citySummary.absorptionPrevious ?? '—'} 万㎡`}
+              </span>
+            </div>
+
+            <div className={styles.kpiCard}>
+              <span className={styles.kpiLabel}>甲级写字楼总存量</span>
+              <div className={styles.kpiValueRow}>
+                <span className={styles.kpiValue}>{payload.citySummary.stockDisplay}</span>
+                <span className={styles.kpiUnit}>万㎡</span>
+              </div>
+              <span className={styles.kpiDelta}>
+                含超甲级 {payload.stock.premium ?? '—'} 万㎡
+              </span>
             </div>
           </div>
         </section>
 
-        {/* Scene 2: Market History Dual Charts + 8 Submarket Small Multiples */}
         <HistoryDualChart
           payload={payload}
           selectedArea={selectedArea}
           onSelectArea={handleSelectArea}
-          onTrackControl={control => trackControl('history', control)}
+          onTrackControl={control => trackControl('scene-history', control)}
         />
 
-        {/* Scene 3: 8-Submarket Spatial Distribution + Linked Ranking + Full Data Appendix */}
         <SpatialSubmarketWorkspace
           payload={payload}
           selectedArea={selectedArea}
-          activeMetric={activeMetric}
+          activeMetric={spatialMetric}
           compareQ2={compareQ2}
           onSelectArea={handleSelectArea}
-          onMetricChange={setActiveMetric}
+          onMetricChange={setSpatialMetric}
           onReset={() => {
-            setSelectedArea(payload.defaultRegions[0]);
-            setCompareArea('全市');
-            setActiveMetric('vacancy');
-            trackControl('spatial', 'reset');
+            setSelectedArea('CBD');
+            setSpatialMetric('vacancy');
+            setCompareQ2(false);
           }}
-          onTrackControl={control => trackControl('spatial', control)}
+          onTrackControl={control => trackControl('scene-spatial', control)}
         />
 
-        {/* Scene 4: 2D Rent-Vacancy Scatter Matrix + Dual Submarket Comparison */}
         <RentVacancyMatrix
           payload={payload}
           selectedArea={selectedArea}
           compareArea={compareArea}
           onSelectArea={handleSelectArea}
           onCompareAreaChange={setCompareArea}
-          onTrackControl={control => trackControl('matrix', control)}
+          onTrackControl={control => trackControl('scene-matrix', control)}
         />
 
-        {/* Scene 5: Demand Structure, Future Supply, Focus Projects, Conclusions & Macro Appendix */}
         <DemandSupplyProjectsSection
           payload={payload}
-          onTrackControl={control => trackControl('outlook', control)}
+          onTrackControl={control => trackControl('scene-outlook', control)}
         />
       </main>
     </div>
