@@ -1,9 +1,9 @@
 'use client';
 
 import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
-import { useState } from 'react';
 import Link from 'next/link';
 import type { FocusProjectItem, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type DemandSupplyProjectsSectionProps = {
@@ -18,11 +18,11 @@ export function DemandSupplyProjectsSection({
   payload,
   onTrackControl,
 }: DemandSupplyProjectsSectionProps) {
-  const [forecastScope, setForecastScope] = useState<ForecastScope>('a');
-  const [activeZone, setActiveZone] = useState<FocusZone>('cbd');
-  const [selectedShareArea, setSelectedShareArea] = useState<string | null>(null);
-  const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
-  const [appendixOpen, setAppendixOpen] = useState(false);
+  const [forecastScope, setForecastScope] = useReadingParam<ForecastScope>('scope','a',['a','ab']);
+  const [activeZone, setActiveZone] = useReadingParam<FocusZone>('zone','cbd',['cbd','lize','canal']);
+  const [selectedShareArea, setSelectedShareArea] = useReadingParam<string | null>('share', null);
+  const [expandedProjectId, setExpandedProjectId] = useReadingParam<string | null>('project', null);
+  const [appendixOpen, setAppendixOpen] = useReadingParam<boolean>('appendix', false);
 
   const topThreeTotal = payload.industry.items.slice(0, 3).reduce((sum, item) => sum + item.value, 0);
   const maxIndustryVal = Math.max(...payload.industry.items.map(i => i.value), 1);
@@ -129,7 +129,7 @@ export function DemandSupplyProjectsSection({
 
       {/* Top Row: Industry Demand + Future Supply */}
       <div className={styles.twoColBalanced}>
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-chart="industry">
           <div className={styles.sectionHeadingGroup}>
             <strong>需求结构 · 前三行业合计占 {topThreeTotal}%</strong>
             <span className={styles.sectionLead}>
@@ -155,7 +155,7 @@ export function DemandSupplyProjectsSection({
           {payload.industry.scopeNote && <span className={styles.sectionLead}>{payload.industry.scopeNote}</span>}
         </div>
 
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-chart="forecast">
           <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
             <div className={styles.sectionHeadingGroup}>
               <strong>未来新增供应预测（万平方米）</strong>
@@ -247,7 +247,7 @@ export function DemandSupplyProjectsSection({
       </div>
 
       {/* Focus Zone Projects + Real Building Links */}
-      <div className={styles.panel}>
+      <div className={styles.panel} data-report-chart="projects">
         <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
           <div className={styles.sectionHeadingGroup}>
             <strong>重点片区项目名录 · {activeNamedItems.length} 个项目</strong>
@@ -353,7 +353,7 @@ export function DemandSupplyProjectsSection({
       </div>
 
       {appendixOpen && (
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-appendix>
           <strong>宏观经济背景（{payload.macro.period}）</strong>
           <div className={styles.macroGrid}>
             {payload.macro.items.map(item => (

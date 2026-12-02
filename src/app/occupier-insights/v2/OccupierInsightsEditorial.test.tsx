@@ -15,6 +15,7 @@ vi.mock('@/src/components/SessionProvider', () => ({
 }));
 
 beforeEach(() => {
+  history.replaceState(null, '', '/occupier-insights/v2');
   readingAudit.mockClear();
   app.status = 'authenticated';
   app.session = { user: { id: 'viewer-1' } };
@@ -41,12 +42,19 @@ describe('OccupierInsightsEditorial v2 second flagship benchmark', () => {
     expect(readingAudit).not.toHaveBeenCalled();
   });
 
-  it('offers the selected checklist as text if the browser cannot copy it', () => {
+  it('focuses and selects the current checklist for manual copying without losing the chosen filters', () => {
     render(<OccupierInsightsEditorial />);
+    fireEvent.click(screen.getByRole('tab', { name: /整体搬迁/ }));
     fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    const selectedUrl = window.location.href;
     fireEvent.click(screen.getByRole('button', { name: '复制核验清单' }));
     const text = screen.getByRole('textbox', { name: '可手动复制的核验清单' });
-    expect((text as HTMLTextAreaElement).value).toContain('- [x]');
+    const field = text as HTMLTextAreaElement;
+    expect(field).toHaveFocus();
+    expect(field.value).toContain('- [x]');
+    expect(field.value).toContain('策略路径：整体搬迁');
+    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(field.value);
+    expect(window.location.href).toBe(selectedUrl);
     expect(screen.queryByRole('button', { name: '已复制清单' })).not.toBeInTheDocument();
   });
 

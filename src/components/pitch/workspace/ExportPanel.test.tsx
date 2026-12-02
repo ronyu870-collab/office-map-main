@@ -144,8 +144,8 @@ it('resumes a queued historical job and enables download for its original audien
   render(<ExportPanel call={call as unknown as Call} detail={saved} active={first} selected={[]}
     flush={async () => saved} canClient disabled={false} />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: '导出' }));
-  expect(screen.getByRole('button', { name: '生成文件' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '导出中…' })).toBeEnabled();
+  await user.click(await screen.findByRole('button', { name: '上次导出可下载' }, { timeout: 3500 }));
   const download = await screen.findByRole('button', { name: '下载已生成文件' }, { timeout: 3500 });
   expect(download).toBeEnabled();
   expect(call.mock.calls.map(([input]) => input)).toContainEqual({ action: 'export_status', projectId, exportId });
@@ -158,4 +158,13 @@ it('resumes a queued historical job and enables download for its original audien
   await waitFor(() => expect(browserDownload).toHaveBeenCalledOnce());
   expect(call.mock.calls.map(([input]) => input)).toContainEqual({ action: 'download', projectId, exportId, audience: 'client' });
   expect(call.mock.calls.some(([input]) => input.action === 'export_start')).toBe(false);
+});
+
+it("shows the previous file immediately if the job finished while the project was closed", async () => {
+  const saved = { ...detail, exports: [{ id: first, state: "ready", audience: "internal", filename: "已完成.pptx" }] };
+  const call = vi.fn(async () => ({ projectVersion: 3, audienceAllowed: true, pages: [] }));
+  render(<ExportPanel call={call as unknown as Call} detail={saved} active={first} selected={[]}
+    flush={async () => saved} canClient disabled={false} />);
+  await userEvent.click(screen.getByRole("button", { name: "上次导出可下载" }));
+  expect(screen.getByRole("button", { name: "下载已生成文件" })).toBeEnabled();
 });

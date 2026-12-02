@@ -3,7 +3,7 @@ import { PitchHandoffProvider } from '@/src/components/pitch/PitchHandoffLink';
 import { QuarterlyResearchFlagship } from './QuarterlyResearchFlagship';
 
 export const metadata: Metadata = {
-  title: '季度研究（新版原生原型）｜高力国际',
+  title: '北京写字楼季度研究｜高力国际',
   robots: { index: false, follow: false },
 };
 

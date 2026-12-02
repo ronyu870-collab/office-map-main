@@ -77,6 +77,7 @@ type RawEditionBundle = {
       shares_a?: Array<[string, number]>;
       shares_ab?: Array<[string, number]>;
     };
+    leed?: {source?:string;sample_date_note?:string;rows?:Array<{area:string;rent_premium_percent?:string;certified_vacancy_percent?:string;noncertified_vacancy_percent?:string}>};
     unit_notes?: Record<string, string>;
     limitations?: string[];
   };
@@ -147,6 +148,9 @@ type RawEditionBundle = {
       period?: string;
       items?: Array<[string, string, string, string]>;
     };
+    demand_comparison?: Partial<Record<'q1'|'q2',Array<[string,number|null]>>>;
+    demand_comparison_note?: string;
+    rail?: {source?:string;items?:Array<[string,string]|{label:string;title:string;description:string}>};
     copy?: Record<string, { title?: string[]; analysis?: string }>;
     disclaimer?: string;
     availability?: Record<string, boolean>;
@@ -252,6 +256,11 @@ async function loadRawEdition(edition: ResearchEdition): Promise<RawEditionBundl
   }
   editionCache.set(edition, target);
   return target;
+}
+
+export async function loadClassicResearchDetails(edition:ResearchEdition) {
+  const {pack,report}=await loadRawEdition(edition);
+  return {leed:pack.leed,demand:report.demand_comparison,demandNote:report.demand_comparison_note,rail:report.rail};
 }
 
 function toDataStatus(value: string | undefined, fallback: ResearchDataStatus = 'reported'): ResearchDataStatus {

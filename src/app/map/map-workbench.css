@@ -210,6 +210,12 @@ body:has(#map-container) #map-container [data-building-id][style*="width:26px"]:
 .map-workbench :is(h3,h4) { font-size: 14px; font-weight: 600; }
 .map-page-header { display: flex; align-items: center; min-width: 0; gap: 12px; min-height: 54px; padding: 4px 12px; background: var(--cd-color-surface-alt); }
 .map-page-header > a { min-height: 36px; }
+.map-page-back { border-right: 1px solid var(--cd-color-border); padding-right: 10px; flex-shrink: 0; }
+.map-mobile-search {display:none}
+@media(max-width:639px) {
+  .map-page-header > a[aria-label="统一搜索"] { display:none }
+  .map-mobile-search { display:flex }
+  .map-page-back span { display:none; } .map-page-back { justify-content:center; min-width:36px; } }
 .map-page-identity { min-width: 0; flex: 0 1 auto; }
 .map-page-header h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; letter-spacing: -.015em; }
 .map-header-navigation { display: flex; gap: 4px; align-items: center; margin-left: auto; flex-shrink: 0; }

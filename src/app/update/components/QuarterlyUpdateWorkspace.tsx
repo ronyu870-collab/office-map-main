@@ -942,12 +942,6 @@ export function QuarterlyUpdateWorkspace() {
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
 
-      {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <div className="flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-200 bg-white px-3 sm:px-5">
-        {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
-        <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
-        {!readOnly && pasteUndo?.scope === mobileScope && <Button type="button" variant="ghost" onClick={undoPaste}>撤销本次粘贴</Button>}
-        {batchStatus?.scope === mobileScope && <span className="text-sm" role="status">{batchStatus.text}</span>}
-      </div>}
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
         initial={batch} rows={filteredBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
         onClose={() => setBatch(null)} onApply={applyBatch} />}
@@ -987,11 +981,24 @@ export function QuarterlyUpdateWorkspace() {
           <span className="px-2">草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}</strong></span>
           <span className="pl-2">待检查 <strong className="tabular-nums text-amber-700">{referencePending ? '—' : exceptionCount}</strong></span>
         </div>
+      {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+        onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
+        <summary className="cursor-pointer rounded px-2 py-2 text-[13px] font-medium text-zinc-700">填写工具</summary>
+        <div onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open'); }} className="absolute right-0 top-full z-20 flex w-max max-w-[80vw] flex-col items-stretch rounded-md border border-zinc-200 bg-white p-1.5 shadow-md">
+        {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
+        <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
+        </div>
+      </details>}
         <button type="button" className="ml-auto inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-2 text-[13px] text-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] md:ml-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
           <History size={14} aria-hidden="true" />历史记录
         </button>
       </div>
 
+      {(!readOnly && pasteUndo?.scope === mobileScope || batchStatus?.scope === mobileScope) && <div className="flex shrink-0 flex-wrap items-center gap-2 bg-slate-50 px-3">
+        {!readOnly && pasteUndo?.scope === mobileScope && <Button type="button" variant="ghost" onClick={undoPaste}>撤销本次粘贴</Button>}
+        {batchStatus?.scope === mobileScope && <span className="text-sm" role="status">{batchStatus.text}</span>}
+      </div>}
       {referenceStatus !== 'ready' && <p role="status" className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px] text-zinc-600 sm:px-5">
         {referencePending ? '正在读取历史参考，暂时只读。' : '历史参考暂不可用，按已有楼宇资料显示。'}
       </p>}

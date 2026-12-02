@@ -1,6 +1,8 @@
 'use client';
 
 import * as React from 'react';
+import { Menu } from 'lucide-react';
+import { AdminMobileNavigation } from '@/src/components/admin/AdminSidebar';
 import { GRID_DRAFT_PREFIX } from '@/src/components/admin/grid/useGridRecovery';
 import { NOTICE_DRAFT_PREFIX } from '@/src/components/admin/noticeDraftStorage';
 import { AdminEditProtection, useAdminEditProtection } from '@/src/components/admin/AdminEditProtection';
@@ -10,7 +12,7 @@ import { isDemoMode } from '@/src/config/demoMode';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { canAccessAdminConsole } from '@/src/utils/adminAccess';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
-import { AppHeader, Button, LoadingState } from '@/src/components/ui';
+import { AppHeader, Button, IconButton, LoadingState } from '@/src/components/ui';
 import { AdminOperatorContext, type AdminOperator } from './adminOperatorEmail';
 
 function AdminGuardLoading() {
@@ -29,6 +31,7 @@ function ProtectedAdminLayout({ children }: { children: React.ReactNode }) {
   const { requestNavigation } = useAdminEditProtection();
   const router = useRouter();
   const { isImpersonating } = useImpersonation();
+  const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [verifiedOperator, setVerifiedOperator] = React.useState<AdminOperator | null>(null);
 
   React.useEffect(() => {
@@ -84,11 +87,18 @@ function ProtectedAdminLayout({ children }: { children: React.ReactNode }) {
         <AppHeader
           title="系统管理"
           homeHref="/"
-          actions={<Button variant="ghost" size="sm" onClick={() => { void requestNavigation(() => { void handleLogout(); }); }}>退出登录</Button>}
+          homeLabel="返回首页"
+          homePosition="start"
+          actions={<>
+            <span className="lg:hidden"><IconButton label="打开管理导航" variant="ghost" className="min-h-11 min-w-11" aria-expanded={mobileNavOpen} aria-controls={mobileNavOpen ? 'admin-mobile-sidebar' : undefined} onClick={() => setMobileNavOpen(true)}><Menu size={17} /></IconButton></span>
+            <Button variant="ghost" size="sm" onClick={() => { void requestNavigation(() => { void handleLogout(); }); }}>退出登录</Button>
+          </>}
         />
       </header>
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <AdminOperatorContext.Provider value={verifiedOperator}>{children}</AdminOperatorContext.Provider>
+        <AdminMobileNavigation.Provider value={{ open: mobileNavOpen, close: () => setMobileNavOpen(false) }}>
+          <AdminOperatorContext.Provider value={verifiedOperator}>{children}</AdminOperatorContext.Provider>
+        </AdminMobileNavigation.Provider>
       </div>
     </div>
   );

@@ -67,6 +67,12 @@ export const surveyPlots = {
   ],
 } as const;
 
+export const surveySource = '来源：中国内地企业租户独立调查现场演示资料';
+export function surveyCaption(key: keyof typeof surveyPlots) {
+  const multiple = ['location','lease','advisors'].includes(key);
+  return surveySource + (multiple ? '。多选，每项为受访者选择占比，四舍五入至一位小数。' : '。比例四舍五入至一位小数。');
+}
+
 export const sourceNotes = [
  ['调查基础与受访者概况','受访企业横跨金融、科技及专业服务等行业；发展阶段以优化、整合为主。'],
  ['企业增长优先事项正在改变','生产力、成本控制和市场整合受到关注，办公扩张并非唯一增长方式。'],

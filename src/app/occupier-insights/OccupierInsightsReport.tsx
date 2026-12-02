@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 
 
@@ -13,6 +14,7 @@ import {
   futureCriteria, costItems, visits,
   type SurveyPlot,
 } from './reportContent';
+import { surveyCaption } from './reportContent';
 import styles from './report.module.css';
 import { isEditorialVisualPreview } from '@/src/utils/visualPreview';
 
@@ -38,7 +40,7 @@ const chartScenes: ChartScene[] = [
     second:'金融、科技和专业服务企业构成了受访群体的重要部分，因此解读区位、人才与办公体验时，需要注意行业需求的差异。',
     takeaway:'理解受访企业的行业构成，才能把调查结论用于适合的业务场景。',
     chartTitle:'受访企业行业分布',chartKey:'sectors',
-    note:'中国大陆调查样本 · 分类比例按现场照片记录，四舍五入可能不严格合计为100%。',
+    note:'行业分布以受访企业归类，分类占比合计可能略有尾差。',
   },
   {
     id:'stages',chapter:'factors',number:'03',eyebrow:'发展阶段',
@@ -169,7 +171,7 @@ function DataPlot({ title, note, data, chartKey }: { title: string; note: string
         <dd className={styles.barTrack} aria-hidden="true"><span /></dd>
       </div>)}
     </dl>
-    <figcaption id={chartKey + '-note'}>{note}</figcaption>
+    <figcaption id={chartKey + '-note'}>{surveyCaption(chartKey)}{note}</figcaption>
   </figure>;
 }
 function SurveyScene({ scene }: { scene: ChartScene }) {
@@ -193,6 +195,7 @@ function SurveyScene({ scene }: { scene: ChartScene }) {
 }
 
 export function OccupierInsightsReport() {
+  const origin = useWorkspaceOrigin();
   const { status, session } = useAppSession();
   const canNavigateInternally = status === 'authenticated' && session !== null;
   const editorialPreview = useSyncExternalStore(() => () => {}, () => isEditorialVisualPreview(window.location.href), () => false);
@@ -218,8 +221,8 @@ export function OccupierInsightsReport() {
         {chapters.map(([id,label])=><a key={id} href={'#'+id} data-chapter-link={id}>{label}</a>)}
       </nav>
       {canNavigateInternally && <div style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
-        <Link href="/occupier-insights/v2" className={styles.back}><span>体验新版编辑原型 →</span></Link>
-        <Link href="/" className={styles.back} aria-label="返回首页"><ArrowLeft size={16} aria-hidden="true" /><span>返回首页</span></Link>
+        <Link href="/occupier-insights/v2" className={styles.back}><span>查看交互版 →</span></Link>
+        <Link href={origin.href} className={styles.back} aria-label={origin.label}><ArrowLeft size={16} aria-hidden="true" /><span>{origin.label}</span></Link>
       </div>}
       <div className={styles.readingTrack} aria-hidden="true"><span data-reading-progress /></div>
     </header>
@@ -330,9 +333,9 @@ export function OccupierInsightsReport() {
               <span>{'第'+['一','二','三'][index]+'轮'}</span><h3>{title}</h3><p>{body}</p>
             </li>)}
           </ol>
-          {canNavigateInternally && <Link href="/map" className={styles.mapLink}>打开北京办公楼市场地图 <ArrowRight size={18} aria-hidden="true" /></Link>}
+          {canNavigateInternally && <Link href={origin.mapHref} className={styles.mapLink}>打开北京办公楼市场地图 <ArrowRight size={18} aria-hidden="true" /></Link>}
           <footer className={styles.footer}>
-            {canNavigateInternally && <Link href="/"><ArrowLeft size={16} aria-hidden="true" />返回首页</Link>}
+            {canNavigateInternally && <Link href={origin.href}><ArrowLeft size={16} aria-hidden="true" />{origin.label}</Link>}
             <a href="#report-top">回到报告开头 <ArrowUpRight size={16} aria-hidden="true" /></a>
           </footer>
         </div>

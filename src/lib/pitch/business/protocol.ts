@@ -1,3 +1,5 @@
+import { comparisonSchema, matchesComparison } from '../comparison';
+import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { z } from 'zod';
 import { localizedTextSchema, scopeSchema, slideContentSchema } from '../contracts/content';
 import { layoutIdSchema } from '../contracts/scene';
@@ -60,12 +62,17 @@ export const dynamicParametersSchema = z.strictObject({
   direction: z.enum(['asc','desc']), chart: z.enum(['bar','column','line','table']),
   from: z.iso.date(), to: z.iso.date(), leaseSource: z.enum(['live','history','combined']),
   measure: z.enum(['count','area']),
+  researchView: researchViewSchema.optional(),
+  comparison: comparisonSchema.optional(),
   researchScope: z.literal('beijing-office-grade-a').optional(),
   aggregateMetrics: z.array(z.enum(['rent','vacancy','totalArea'])).min(1).max(3)
     .refine(metrics => new Set(metrics).size === metrics.length).optional(),
   aggregateFilter: aggregateFilterSchema.optional(),
   analysisResult: analysisResultSchema.optional(),
-}).refine(p => p.templateId === 'quarter-market-summary' || !p.aggregateMetrics && !p.aggregateFilter && !p.researchScope && !p.analysisResult)
+}).refine(p => !p.researchView || Boolean(p.researchScope))
+  .refine(p => !p.comparison || (['building-profile', 'project-comparison'].includes(p.templateId)
+  && matchesComparison(p.buildingIds, p.comparison)))
+  .refine(p => p.templateId === 'quarter-market-summary' || !p.aggregateMetrics && !p.aggregateFilter && !p.researchScope && !p.analysisResult)
   .refine(p => !p.researchScope || (p.inventory === 'tracked' && !p.buildingIds.length && !p.submarkets.length
     && !p.aggregateMetrics && !p.aggregateFilter && !p.targetBuildingId && !p.analysisResult))
   .refine(p => {

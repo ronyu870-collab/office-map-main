@@ -48,16 +48,16 @@ export async function getLeaseTransactionDraft(userId: string): Promise<LeaseTra
   return { draft, updatedAt: data.updated_at };
 }
 
-type LocalRecovery = { draft: LeaseTransactionDraftSnapshot; updatedAt: string | null; saved?: boolean };
+type LocalRecovery = { draft: LeaseTransactionDraftSnapshot; updatedAt: string | null; saved?: boolean; baseline?: Record<string, unknown>; uiBaseline?: Record<string, unknown> };
 
-function recoveryKey(userId: string) {
+function recoveryKey(userId: string, recordId?: string) {
   assertUserId(userId);
-  return 'lease-transaction:recovery:' + userId;
+  return recordId ? 'lease-transaction:edit:' + JSON.stringify([userId, recordId]) : 'lease-transaction:recovery:' + userId;
 }
 
-export function readLeaseRecovery(userId: string): LocalRecovery | null {
+export function readLeaseRecovery(userId: string, recordId?: string): LocalRecovery | null {
   try {
-    const raw = sessionStorage.getItem(recoveryKey(userId));
+    const raw = sessionStorage.getItem(recoveryKey(userId, recordId));
     if (!raw) return null;
     const value = JSON.parse(raw);
     if (value?.draft?.version !== 1 || !value.draft.values || !value.draft.ui ||
@@ -66,9 +66,9 @@ export function readLeaseRecovery(userId: string): LocalRecovery | null {
   } catch { return null; }
 }
 
-export function writeLeaseRecovery(userId: string, value: LocalRecovery | null) {
+export function writeLeaseRecovery(userId: string, value: LocalRecovery | null, recordId?: string) {
   try {
-    const key = recoveryKey(userId);
+    const key = recoveryKey(userId, recordId);
     if (value) sessionStorage.setItem(key, JSON.stringify(value));
     else sessionStorage.removeItem(key);
   } catch { /* Cloud saves remain available when browser storage is disabled. */ }

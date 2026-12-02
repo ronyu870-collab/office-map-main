@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
@@ -33,6 +34,7 @@ const AI_FILTER_OPTIONS: Array<{ key: AiFilterKey; label: string }> = [
 ];
 
 export function ResearchHubPage() {
+  const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
 
   const allowed =
@@ -127,8 +129,8 @@ export function ResearchHubPage() {
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
         <p>{status === 'loading' ? '正在确认登录状态…' : '请先登录平台账号查看研究报告中心。'}</p>
-        <Link href={status === 'unauthenticated' ? '/login' : '/'} className={styles.statusLink}>
-          {status === 'unauthenticated' ? '前往登录' : '返回首页'}
+        <Link href={status === 'unauthenticated' ? '/login' : origin.href} className={styles.statusLink}>
+          {status === 'unauthenticated' ? '前往登录' : origin.label}
         </Link>
       </main>
     );
@@ -139,8 +141,8 @@ export function ResearchHubPage() {
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
         <p role="status">{error || '正在载入最新研究刊物与专题研报…'}</p>
-        <Link href="/" className={styles.statusLink}>
-          返回首页
+        <Link href={origin.href} className={styles.statusLink}>
+          {origin.label}
         </Link>
       </main>
     );
@@ -153,12 +155,14 @@ export function ResearchHubPage() {
   });
 
   const conversationCount = payload.aiReports.filter(item => item.sourceKind === 'v2_conversation').length;
+  const originPath = origin.href.split(/[?#]/, 1)[0];
 
   return (
     <div className={styles.page}>
       <ReportTopBar
         title="高力研究报告中心"
-        homeHref="/"
+        homeHref={origin.href}
+        homeLabel={origin.label}
         scenes={HUB_SCENES}
         activeScene={activeScene}
         onJumpScene={jumpToScene}
@@ -167,9 +171,9 @@ export function ResearchHubPage() {
         actions={
           <>
             <Link href="/intelligence" className={`${styles.quietLink} ${styles.desktopOnly}`}>
-              AI 提问
+              AI 选址
             </Link>
-            <Link href="/map" className={`${styles.quietLink} ${styles.desktopOnly}`}>
+            <Link href={origin.mapHref} className={`${styles.quietLink} ${styles.desktopOnly}`}>
               楼宇地图
             </Link>
           </>
@@ -184,15 +188,18 @@ export function ResearchHubPage() {
         onClose={() => setDrawerOpen(false)}
         footerLinks={
           <>
-            <Link href="/intelligence" className={styles.quietLink} style={{ padding: 0 }}>
-              发起新的 AI 研究提问
+            <Link href={origin.href} className={styles.quietLink} style={{ padding: 0 }}>
+              {origin.label}
             </Link>
-            <Link href="/map" className={styles.quietLink} style={{ padding: 0 }}>
+            {originPath !== '/intelligence' && <Link href="/intelligence" className={styles.quietLink} style={{ padding: 0 }}>
+              进入 AI 选址
+            </Link>}
+            {originPath !== '/map' && <Link href={origin.mapHref} className={styles.quietLink} style={{ padding: 0 }}>
               打开北京楼宇地图
-            </Link>
-            <Link href="/" className={styles.quietLink} style={{ padding: 0 }}>
-              返回系统首页
-            </Link>
+            </Link>}
+            {originPath !== '/oss' && <Link href="/oss" className={styles.quietLink} style={{ padding: 0 }}>
+              打开研究资料库
+            </Link>}
           </>
         }
       />
@@ -297,7 +304,7 @@ export function ResearchHubPage() {
                   <Link href="/research/submarkets" className={styles.inlineAction}>
                     查看子市场图鉴 →
                   </Link>
-                  <Link href="/map" className={styles.quietLink}>
+                  <Link href={origin.mapHref} className={styles.quietLink}>
                     打开楼宇地图
                   </Link>
                 </div>
@@ -344,7 +351,7 @@ export function ResearchHubPage() {
               </p>
             </div>
             <Link href="/intelligence" className={styles.primaryBtn}>
-              发起新的 AI 研究提问 →
+              进入 AI 选址 →
             </Link>
           </div>
 
@@ -376,11 +383,11 @@ export function ResearchHubPage() {
               <div>
                 <strong>该分类下暂无个人研究会话</strong>
                 <p className={styles.sectionSub}>
-                  前往 AI 业务智能提出区域对比、选址或供应问题后，即可一键转为完整网页研报。
+                  在首页提问后，可以在这里重读保存的研究会话。
                 </p>
               </div>
-              <Link href="/intelligence" className={styles.inlineAction}>
-                前往 AI 业务智能 →
+              <Link href="/" className={styles.inlineAction}>
+                返回首页提问 →
               </Link>
             </div>
           ) : (

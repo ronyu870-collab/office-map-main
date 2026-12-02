@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type RentVacancyMatrixProps = {
@@ -43,7 +44,7 @@ export function RentVacancyMatrix({
   onCompareAreaChange,
   onTrackControl,
 }: RentVacancyMatrixProps) {
-  const [showTrajectory, setShowTrajectory] = useState(false);
+  const [showTrajectory, setShowTrajectory] = useReadingParam<boolean>('trajectory', false);
 
   const chartRef = useRef<SVGSVGElement>(null);
   const [width, setWidth] = useState(720);

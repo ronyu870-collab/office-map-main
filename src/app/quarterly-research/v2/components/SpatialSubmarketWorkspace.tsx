@@ -1,8 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 export type SpatialMetricKey = 'vacancy' | 'rent' | 'stock';
@@ -72,10 +73,10 @@ export function SpatialSubmarketWorkspace({
   onReset,
   onTrackControl,
 }: SpatialSubmarketWorkspaceProps) {
-  const [appendixOpen, setAppendixOpen] = useState(false);
-  const [appendixTab, setAppendixTab] = useState<AppendixTab>('gradeA');
-  const [sortKey, setSortKey] = useState<SortKey>('default');
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [appendixOpen, setAppendixOpen] = useReadingParam<boolean>('table', false);
+  const [appendixTab, setAppendixTab] = useReadingParam<AppendixTab>('tab','gradeA',['gradeA','gradeB','stock']);
+  const [sortKey, setSortKey] = useReadingParam<SortKey>('sort','default',['default','stock','rent','vacancy']);
+  const [sortDir, setSortDir] = useReadingParam<'desc' | 'asc'>('dir','desc',['desc','asc']);
 
   const coreRows = useMemo(
     () => payload.metrics.filter(row => row.isCoreSubmarket),

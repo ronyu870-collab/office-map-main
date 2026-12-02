@@ -52,7 +52,7 @@ function formatVacancy(value: number | null) {
 
 function IntelligenceLoadingShell() {
   return (
-    <WorkspaceShell header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}>
+    <WorkspaceShell header={<AppHeader title="AI 选址" homeHref="/" />}>
       <div className="flex h-full items-center justify-center px-6">
         <LoadingState rows={0} label="正在加载业务智能工作台" className="w-full max-w-sm" />
       </div>
@@ -62,7 +62,7 @@ function IntelligenceLoadingShell() {
 
 function PreviewUnavailable() {
   return (
-    <WorkspaceShell header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}>
+    <WorkspaceShell header={<AppHeader title="AI 选址" homeHref="/" />}>
       <div className="mx-auto flex min-h-[65vh] w-full max-w-[780px] items-center px-5 py-10">
         <div className="w-full rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-white p-7">
           <h1 className="text-lg font-semibold text-slate-900">选址顾问暂未开放</h1>
@@ -241,7 +241,6 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
   const [selectedIds, setSelectedIds] = React.useState(restored?.selectedIds ?? []);
   const [aiPreselectedIds, setAiPreselectedIds] = React.useState(() => new Set(restored?.aiPreselectedIds));
   const [expandedIds, setExpandedIds] = React.useState(() => new Set(restored?.expandedIds));
-  const [mapTarget, setMapTarget] = React.useState('');
   const [selectionMessage, setSelectionMessage] = React.useState<string | null>(null);
   const active = React.useRef<AbortController | null>(null);
 
@@ -304,9 +303,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
   const visible = plan?.recommendations.slice(0, showAll ? response?.meta.returnedCount ?? 5 : 5) ?? [];
   const selectedBuildings = plan?.recommendations.filter(item => selectedIds.includes(item.id)) ?? [];
   const mapHandoff = plan ? createIntelligenceMapHandoff(plan.effectiveResult, selectedBuildings.map(item => item.id)) : null;
-  const buildingLinks = mapHandoff?.buildingLinks ?? [];
-  const mapBuilding = buildingLinks.find(item => item.id === mapTarget) ?? buildingLinks[0];
-  const mapHref = mapBuilding?.href ?? (mapHandoff?.appliedCapabilities.length ? mapHandoff.href : undefined);
+  const mapHref = mapHandoff?.selectionHref ?? (mapHandoff?.appliedCapabilities.length ? mapHandoff.href : undefined);
 
   function toggleSelected(buildingId: string) {
     setSelectionMessage(null);
@@ -351,7 +348,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
       className="h-screen h-[100dvh] overflow-hidden bg-[var(--cd-color-canvas)]"
       header={
         <AppHeader
-          title="业务智能 Intelligence"
+          title="AI 选址"
           homeHref="/"
           actions={
             <Link
@@ -551,13 +548,6 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                 </p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {buildingLinks.length > 1 && <label className="flex items-center gap-2 text-sm text-slate-600">
-                  逐栋核验
-                  <select aria-label="地图核验楼宇" value={mapBuilding?.id ?? ''} disabled={stale}
-                    onChange={event => setMapTarget(event.target.value)} className="min-h-9 rounded-md border border-slate-200 bg-white px-2">
-                    {buildingLinks.map(({ id }) => <option key={id} value={id}>{selectedBuildings.find(item => item.id === id)?.name}</option>)}
-                  </select>
-                </label>}
                 <Button
                   type="button"
                   size="sm"
@@ -569,7 +559,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                     router.push(mapHref);
                   }}
                 >
-                  <MapPinned size={13} aria-hidden="true" /> 在地图核验
+                  <MapPinned size={13} aria-hidden="true" /> {selectedBuildings.length ? `在地图核验 · ${selectedBuildings.length} 栋` : '按条件查看地图'}
                 </Button>
                 <Button
                   type="button"

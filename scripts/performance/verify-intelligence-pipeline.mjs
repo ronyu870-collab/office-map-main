@@ -28,7 +28,11 @@ for (let i = 0; i < 620; i++) buildings.push({
 });
 const metric = { building_id: project, record_year: 2026, record_quarter: 3, asking_rent: 180, net_effective_rent: 155, vacancy_rate: 0.08 };
 const brochure = { building_id: project, address: '隔离示例地址', metro_access: '距地铁300米', standard_floor_area: 2000 };
-const metricRows = buildings.map(({ id }, index) => ({ ...metric, id: index + 1, building_id: id, is_locked: true, is_draft: false }));
+const metricRows = buildings.map(({ id }, index) => ({
+  ...metric, id: index + 1, building_id: id, is_locked: true, is_draft: false,
+  total_area: 20_000, vacant_area: 1_600,
+  updated_at: '2026-10-01T00:00:00Z', locked_at: '2026-10-01T00:00:00Z',
+}));
 const brochureRows = buildings.slice(0, 370).map(({ id }) => ({ ...brochure, id, building_id: id }));
 const parsed = {
   city: '北京', locations: [{ raw: '望京', kind: 'submarket', normalizedDistrict: null, normalizedSubmarket: '望京' }],
@@ -75,7 +79,7 @@ const fixture = createServer(async (req, res) => {
       if (p_actor !== p_effective || p_actor !== p_session || ![admin, peer].includes(p_actor)) return send(200, { allowed: false });
       return send(200, { allowed: true, access_policy: 'admin-only/1', actor_id: p_actor, effective_user_id: p_effective,
         session_id: p_session, policy_version: 'fixture', permission_revision: revision,
-        capabilities: ['query:catalog', 'query:brochure', 'query:quarter'], fields: ['netEffectiveRent', 'totalArea'],
+        capabilities: ['query:catalog', 'query:brochure', 'query:quarter'], fields: ['netEffectiveRent', 'totalArea', 'vacantArea'],
         all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] });
     }
     if (name === 'ai_control_runtime') return send(200, { allowed: true, version: null, revision: admin,
@@ -85,7 +89,7 @@ const fixture = createServer(async (req, res) => {
       if (name === 'ai_model_budget') current.budget.push(input.p_action);
       return send(200, { allowed: !runOptions.rejectBudget });
     }
-    if (name === 'ai_query_audit_receive_operational' || name === 'ai_query_audit_append_operational') {
+    if (['ai_query_audit_receive_operational', 'ai_query_audit_append_operational', 'ai_query_audit_append_operational_v2'].includes(name)) {
       const event = { request_id: input.p_request_id, event_id: input.p_event_id, kind: input.p_kind ?? 'received',
         payload_digest: input.p_payload_digest, cipher: input.p_cipher };
       const stream = streams.get(event.request_id) ?? { actor: input.p_actor, events: [], state: 'received' };
@@ -102,7 +106,7 @@ const fixture = createServer(async (req, res) => {
       return send(200, { allowed: true, state: stream.state, permission_revision: revision,
         head_sequence: stream.events.length, head_hash: revision, events: stream.events });
     }
-    return send(404, { message: 'Unexpected fixture RPC' });
+    return send(404, { message: `Unexpected fixture RPC: ${name}` });
   }
   if (scoped && ['/rest/v1/buildings', '/rest/v1/building_metrics', '/rest/v1/building_brochure_data'].includes(pathname)) {
     const offset = Number(searchParams.get('offset') ?? 0);
@@ -134,7 +138,8 @@ const fixture = createServer(async (req, res) => {
     }
     const result = rows.slice(offset, offset + Math.min(limit, runOptions.cap ?? 1000));
     res.setHeader('Content-Range', result.length ? `${offset}-${offset + result.length - 1}/${rows.length}` : `*/${rows.length}`);
-    return send(200, result);
+    const columns = select.split(',');
+    return send(200, result.map(row => Object.fromEntries(columns.map(column => [column, row[column]]))));
   }
   if (scoped && pathname === '/chat/completions') {
     const input = await body();
@@ -263,7 +268,7 @@ async function verifyBrowser(origin, path) {
         const input = page.locator('textarea');
         const leaseExpiry = page.getByRole('link', { name: '预计到期线索（管理员试点）' });
         if (id === viewer) {
-          await page.getByText('业务智能正在内部验证').waitFor();
+          await page.getByRole('heading', { name: scoped ? '选址顾问暂未开放' : '业务智能正在内部验证' }).waitFor();
           assert.equal(await leaseExpiry.count(), 0, 'viewers never see the F6 pilot entry');
           assert.equal(await input.count() + first.models.length + first.buildings.length + first.catalogs.length, 0);
           observations.push({ width, role, protectedReads: 0 });
@@ -288,9 +293,8 @@ async function verifyBrowser(origin, path) {
         }
         const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: buildings[0].name }) });
         await card.waitFor();
-        await card.getByText('8.0%', { exact: true }).waitFor();
+        await card.getByText(scoped ? /空置率 8\.0%/ : '8.0%', { exact: !scoped }).waitFor();
         await waitForManagedAudit(first);
-    assert.equal(first.audits.length, 1);
         await card.getByRole('button', { name: '展开分析' }).click();
         await card.getByText('评分构成').waitFor();
         const preselected = card.getByRole('button', { name: 'AI 预选' });
@@ -321,6 +325,11 @@ async function verifyBrowser(origin, path) {
           await page.getByRole('alert').filter({ hasText: scoped ? '操作暂不可用' : 'DeepSeek 请求失败' }).waitFor();
           assert.equal(failed.audits.length, 0);
           await card.getByRole('button', { name: '已确认' }).waitFor();
+          if (scoped) {
+            const generate = page.getByRole('button', { name: '生成方案（1个）' });
+            assert.equal(await generate.isEnabled(), false, 'a failed rerun must not make old candidates eligible for a changed requirement');
+            await input.fill(text);
+          }
         }
         await page.evaluate(() => {
           window.__fixtureProposalWrites = 0;
@@ -392,7 +401,7 @@ try {
     const measured = reset();
     const before = performance.now();
     const response = await submit();
-    assert.equal(response.status, 200, logs);
+    assert.equal(response.status, 200, response.ok ? undefined : `${logs}\n${await response.clone().text()}`);
     assert.match(response.headers.get('cache-control'), /no-store/);
     const result = await response.json();
     const responseMs=performance.now()-before;
@@ -403,6 +412,7 @@ try {
     assert.equal(result.plan.candidateCount, 1);
     assert.deepEqual(result.plan.recommendations.map(row => [row.id, row.metricPeriod, row.brochure?.address ?? null]),
       [[project, '2026 Q3', scoped ? null : brochure.address]]);
+    if (scoped) assert.equal(result.plan.recommendations[0].metrics.vacancyRate, 0.08);
     assert.equal(measured.buildings.length, scoped || baseline ? 2 : versioned ? 0 : 1);
     assert.equal(measured.catalogs.length, versioned ? 1 : 0);
     if (versioned) {

@@ -47,7 +47,7 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
   const handle = await loadAgentHandler(output), root = process.cwd();
   const file = path.join(output, 'agent-model-stream.cjs');
   const bundle = await rolldown({ input: path.join(root, 'src/lib/intelligence/agent/agentStreamHttp.ts'), platform: 'node',
-    resolve: { alias: { '@': root } }, external: ['next', 'next/server', 'next/headers', '@supabase/supabase-js', '@resvg/resvg-js', 'pdf-lib', '@pdf-lib/fontkit', 'pdfjs-dist', 'pdfjs-dist/legacy/build/pdf.mjs', 'docx', 'pptxgenjs', 'openai'] });
+    resolve: { alias: { '@': root, 'server-only': createRequire(import.meta.url).resolve('next/dist/compiled/server-only/empty') } }, external: ['next', 'next/server', 'next/headers', '@supabase/supabase-js', '@resvg/resvg-js', 'pdf-lib', '@pdf-lib/fontkit', 'pdfjs-dist', 'pdfjs-dist/legacy/build/pdf.mjs', 'docx', 'pptxgenjs', 'openai'] });
   try { await bundle.write({ file, format: 'cjs', codeSplitting: false }); } finally { await bundle.close(); }
   const { handleAgentStream } = createRequire(import.meta.url)(file);
   const originalFetch = globalThis.fetch, previous = new Map();

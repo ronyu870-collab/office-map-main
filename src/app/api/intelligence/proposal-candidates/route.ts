@@ -31,7 +31,8 @@ export async function POST(request: Request) {
         || archive.events.some((event, index) => event.request_id !== reference || event.sequence !== index + 1)
         || archive.events.some(event => event.kind === 'correction')) throw new Error('QUERY_DENIED');
       const { result } = decodeGeneratedArchive(archive.events.filter(event => event.kind === 'response_generated'),
-        { ...identity, requestId: reference }, new Map([[keys.keyId, keys]]));
+        { requestId: reference, actorId: identity.actorId, effectiveUserId: identity.effectiveUserId },
+        new Map([[keys.keyId, keys]]));
       const proposal = proposalSchema.safeParse(result);
       if (!proposal.success || proposal.data.sessionId !== identity.sessionId
         || proposal.data.permissionRevision !== authority.permissionRevision || proposal.data.policyVersion !== authority.policyVersion)

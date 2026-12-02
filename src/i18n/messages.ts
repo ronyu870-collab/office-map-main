@@ -4,6 +4,8 @@ export const DEFAULT_LANGUAGE: InterfaceLanguage = 'zh-CN';
 export const englishUiCopy: Readonly<Record<string, string>> = {
   "北京办公楼市场数据平台": "Beijing Office Market Data Platform",
   "北京办公楼市场地图": "Beijing Office Market Map",
+  "AI 选址": "AI Site Selection",
+  "客户提案": "Client Proposals",
   "业务智能 Intelligence": "Business Intelligence",
   "租赁成交填报": "Lease Transaction Entry",
   "季度数据填报": "Quarterly Data Submission",

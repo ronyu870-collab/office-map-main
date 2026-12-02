@@ -237,7 +237,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   }, [preferenceKey, buildingFocus, initialIntelligenceHandoff, queryContext, filterState, searchInput]);
   const keyword = searchInput.trim();
   const fullListFilterKey = React.useMemo(() => JSON.stringify([keyword, filterState, compareGroups]), [keyword, filterState, compareGroups]);
-  const futureSupplyEnabled = !queryContext && (filterState?.showFutureSupply ?? true);
+  const candidateIds = React.useMemo(() => initialIntelligenceHandoff?.candidateIds
+    ? new Set(initialIntelligenceHandoff.candidateIds) : null, [initialIntelligenceHandoff]);
+  const futureSupplyEnabled = !candidateIds && !queryContext && (filterState?.showFutureSupply ?? true);
   const researchFutureState = !futureSupplyEnabled ? 'disabled'
     : filteredFutureState?.filterKey === fullListFilterKey ? filteredFutureState.status : 'loading';
   const [settledFullListFilterKey, setSettledFullListFilterKey] = React.useState<string | null>(null);
@@ -361,7 +363,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
       // viewer/editor/admin 读取同一楼宇范围；角色差异只体现在业务写权限。索引只构建一次。
       const role = userRoleRef.current;
-      mapDataStoreRef.current.replaceBuildings(buildings);
+      mapDataStoreRef.current.replaceBuildings(candidateIds ? buildings.filter(building => candidateIds.has(building.id)) : buildings);
       const visible = mapDataStoreRef.current.getRoleVisible(role);
       recordMapStartup('stock_data_ready');
       setAllBuildings(visible);
@@ -377,7 +379,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     } finally {
       if (!isCancelled()) setMapDataLoading(false);
     }
-  }, []);
+  }, [candidateIds]);
 
   const { controllerRef, mapReady, mapStage } = useMapRuntime({
     enabled: allowed,
@@ -389,6 +391,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setEditingBuilding({ id: buildingId, name: buildingName });
     },
     onReady: async (controller, isCancelled) => {
+      controller.showCandidateMarkers = Boolean(candidateIds);
       controller.setBaseMapPointsVisible(readingStore.baseMapPointsVisible === true);
       controller.setWorkspaceDetailHandler(detail => {
         if (isCancelled()) return;
@@ -402,7 +405,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setFutureLoadState('loading');
       const [_, future] = await Promise.allSettled([
         loadMapData(controller, isCancelled),
-        queryContext ? Promise.resolve([]) : controller.fetchFutureSupplies(),
+        (queryContext || candidateIds) ? Promise.resolve([]) : controller.fetchFutureSupplies(),
       ]);
       if (isCancelled()) return;
       if (future.status === 'fulfilled') {
@@ -592,7 +595,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     // An explicit authorized identity remains visible when its grade/district is
     // unknown; the default category checkboxes must not silently drop it. Any
     // deliberate narrowing/search continues through the existing filter engine.
-    const exactQueryGroup = queryContext && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
+    const exactQueryGroup = (queryContext || candidateIds) && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
     const filtered = (exactQueryGroup ? mapDataStoreRef.current.getRoleVisible(userRoleRef.current) : selectStock(activeFilterState, ctrl))
       .filter(building => activeFilterState.submarkets.length !== 1 || activeFilterState.submarkets.includes(normalizeMapSubmarket(building.submarket)))
       .filter(building => !queryContext || queryIds.has(building.id)
@@ -600,6 +603,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     const overviewBuildings = overviewFilters ? selectStock(overviewFilters, ctrl) : undefined;
     setBenchmarkStock(benchmarkFilters ? { filterKey: fullListFilterKey, buildings: overviewBuildings ?? selectStock(benchmarkFilters, ctrl) } : undefined);
 
+    if (initialIntelligenceHandoff && stockLoaded && !intelligenceCandidatesResolved) setIntelligenceCandidatesResolved(true);
     if (!mapReady) {
       // Business data remains usable while the SDK/tiles are loading or unavailable.
       setFilteredBuildings(filtered);
@@ -659,9 +663,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       });
     };
     if (!loadFuture) setSettledFullListFilterKey(fullListFilterKey);
-    if (initialIntelligenceHandoff && !intelligenceCandidatesResolved) {
-      setIntelligenceCandidatesResolved(true);
-    }
 
     // 竞品分析模式下跳过地图标记渲染，避免覆盖竞品标记
     if (!competitorModeRef.current) {
@@ -682,7 +683,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
     if (initialIntelligenceHandoff && !intelligenceAutoFitDoneRef.current && filtered.length > 0) {
       intelligenceAutoFitDoneRef.current = true;
-      ctrl.fitToBuildings(filtered);
+      ctrl.fitToBuildings(filtered, false, false, Boolean(candidateIds));
     }
 
     // ================= 🌟 未来新增供应分支逻辑 (修复后) =================
@@ -742,7 +743,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, selectStock, renderStock]);
+  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, selectStock, renderStock, candidateIds, initialIntelligenceHandoff, intelligenceCandidatesResolved]);
 
   const handleFilterChange = React.useCallback((state: SidebarFilterState) => {
     cancelPendingBuildingNavigation();
@@ -1088,6 +1089,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
           unavailable: focusStatus?.key === focusKey && !focusStatus.found,
         } : null}
         intelligenceContext={initialIntelligenceHandoff ? {
+          selectedCount: candidateIds?.size,
+          caseProject: initialIntelligenceHandoff.caseProject,
           candidateCount: intelligenceCandidatesResolved ? filteredBuildings.length : null,
           appliedCapabilities: initialIntelligenceHandoff.appliedCapabilities,
         } : null}

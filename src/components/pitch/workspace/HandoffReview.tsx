@@ -1,5 +1,6 @@
 "use client";
 
+import { quarterlyReadingHref, researchViewSchema, sectionNames } from '@/src/lib/quarterly-research/readingView';
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { Button, Dialog } from "@/src/components/ui";
@@ -7,6 +8,8 @@ import { contentBlockSchema, type PitchScope } from "@/src/lib/pitch/contracts/c
 import { outlineQuarter, workspaceDetailSchema } from "@/src/lib/pitch/workspace/protocol";
 import { pitchStackingSourceSchema, readPitchAnalysisPeriods, type PitchHandoffNavigation, type PitchLeaseSearchSource } from "../PitchHandoffLink";
 import { WorkspaceError, type Call } from "./client";
+import { comparisonSchema } from '@/src/lib/pitch/comparison';
+import { FIELD_MAP } from '@/src/lib/comparisonFields';
 import { EvidencePages } from "./BusinessEvidence";
 import { buildingProposalPresets, proposalScenarioForBuildings, type BuildingProposalScenario } from "./ProposalPreview";
 import styles from "./workspace.module.css";
@@ -22,6 +25,7 @@ const readySchema = z.object({
   sourceCity: z.string().optional(),
   stackingSource: pitchStackingSourceSchema.optional(),
   parameters: z.object({
+    comparison: comparisonSchema.optional(), researchView: researchViewSchema.optional(),
     analysisResult: z.object({ requestId: z.uuid(), resultId: z.uuid(), plan: z.unknown() }).optional(),
     templateId: z.string().optional(), from: z.iso.date().optional(), to: z.iso.date().optional(),
     leaseSource: z.enum(["live", "history", "combined"]).optional(), direction: z.enum(["asc", "desc"]).optional(),
@@ -33,7 +37,7 @@ const readySchema = z.object({
 const reviewSchema = z.discriminatedUnion("status", [readySchema, z.object({ status: z.literal("period_required") })]);
 const receiptSchema = z.object({ state: z.enum(["queued", "processing", "completed", "failed", "cancelled"]) });
 type Ready = z.infer<typeof readySchema>;
-type AddToPitch = PitchHandoffNavigation & { projectId?: string };
+type AddToPitch = PitchHandoffNavigation & { projectId?: string; syncCaseCandidates?: true };
 
 type Target = { mode: "append"; expectedVersion: number } | ({
   mode: "create"; projectId: string; title: string; scope: PitchScope; themeId: string; themeVersion: number;
@@ -48,7 +52,9 @@ export type BuildingProposalSelection = {
 function matchesSourceScope(source: AddToPitch["source"], preview: Ready) {
   const same = (left: string[], right: string[]) => left.length === right.length &&
     new Set(right).size === right.length && right.every(item => left.includes(item));
-  if (source.kind === "buildings") return same(source.buildingIds, preview.buildingIds) && !preview.submarkets.length;
+  if (source.kind === "buildings") return same(source.buildingIds, preview.buildingIds) && !preview.submarkets.length
+    && (!source.comparison || JSON.stringify(source.comparison) === JSON.stringify(preview.parameters?.comparison)
+      && source.buildingIds.every((id, index) => preview.buildingIds[index] === id));
   if (source.kind === "submarket") return same([source.key], preview.submarkets) && !preview.buildingIds.length;
   if (source.kind === "lease-search") return same(source.buildingIds, preview.buildingIds) && same(source.submarkets, preview.submarkets);
   return true;
@@ -77,7 +83,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
   const researchPeriod = research?.edition.replace("Q", "-Q");
   const researchCity = research ? "北京" : undefined;
   const [projects, setProjects] = useState<z.infer<typeof projectsSchema>["items"]>([]);
-  const [projectId, setProjectId] = useState(destination?.id ?? "");
+  const [projectId, setProjectId] = useState(destination?.id ?? source.caseProject ?? "");
   const [scopeIndex, setScopeIndex] = useState(() => researchCity
     ? Math.max(0, grants.findIndex(scope => scope.city === researchCity)) : 0);
   const [period, setPeriod] = useState(source.period ?? "");
@@ -149,6 +155,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
     try {
       const handoff: AddToPitch = {
         source: source.source,
+        ...(!source.caseSubset && source.caseProject && source.caseProject === projectId && source.source.kind === "buildings" && source.source.comparison ? { syncCaseCandidates: true as const } : {}),
         ...(period && !carriesSourceDate ? { period } : {}),
         ...(source.language ? { language: source.language } : {}),
         ...(projectId ? { projectId } : {}),
@@ -163,7 +170,8 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         setError(carriesSourceDate ? "暂时无法核对原始来源日期。" : "请选择正式季度后重新核对。");
         return;
       }
-      if (research && (response.period !== researchPeriod || response.sourceCity !== researchCity)) {
+      if (research && (response.period !== researchPeriod || response.sourceCity !== researchCity
+          || JSON.stringify(research.view) !== JSON.stringify(response.parameters?.researchView))) {
         setError("返回的季度研究范围与所选版次不一致，请重新核对。");
         return;
       }
@@ -245,7 +253,9 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
   }
 
   const leaseLabel = lease && { transactions: "成交明细", "industry-count": "行业分布（笔数）", "industry-area": "行业分布（面积）" }[lease.view];
-  const sourceLabel = research ? "北京甲级写字楼 · 获权跟踪样本"
+  const comparison = source.source.kind === 'buildings' ? source.source.comparison : undefined;
+  const comparisonPeriods = [...new Set(comparison?.periods.filter((period): period is string => !!period))].sort();
+  const sourceLabel = research ? (research.view ? sectionNames[research.view.section] + " · 北京季度报告" : "北京甲级写字楼 · 获权跟踪样本")
     : stacking ? "历史 Stacking Plan" : lease ? [leaseLabel,
       lease.buildingIds.length && `已选 ${lease.buildingIds.length} 栋楼宇`, ...lease.submarkets].filter(Boolean).join(" · ")
     : source.source.kind === "buildings"
@@ -271,7 +281,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
     </>}>
     <div className={`${styles.studio} ${styles.form}`}>
       <div>
-        <p>{sourceLabel}</p>
+        <p>{sourceLabel} {research?.view && <a href={quarterlyReadingHref(research.edition,research.view)} target="_blank" rel="noreferrer">返回原图</a>}</p>
         {fixedPeriod && !review && <p>{fixedPeriod}</p>}
         {lease && <p>{lease.from} 至 {lease.to} · {lease.dataset === "live" ? "日常填报" : lease.dataset === "history" ? "历史导入" : "合并来源"}</p>}
       </div>
@@ -280,6 +290,8 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         <select value={projectId} disabled={!!busy || submitted}
           onChange={event => { resetReview(); setProjectId(event.target.value); }}>
           <option value="">新建 Pitch</option>
+          {source.caseProject && !projects.some(project => project.id === source.caseProject) &&
+            <option value={source.caseProject}>原客户提案</option>}
           {projects.filter(project => project.state !== "archived" && (!sourceCity || !project.city || sourceCity === project.city))
             .map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
         </select>
@@ -288,6 +300,16 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         <p>{projectListError}</p>
         <Button variant="ghost" onClick={() => { setProjectListError(""); setListAttempt(value => value + 1); }}>重试读取项目</Button>
       </div>}
+      {comparison && <div>
+        <p>{comparisonPeriods.length ? '原对比数据期 · ' + comparisonPeriods.join('、') : '原对比未标注数据期'}
+          {comparison.periods.some(period => !period) && '。缺期楼宇使用所选正式季度。'}</p>
+        <details><summary>对比关注字段 · {comparison.fields.length} 项</summary>
+          <p>{comparison.fields.map(key => FIELD_MAP.get(key)?.label).join('、') || '未展开指标'}</p>
+          <p>数值仅列入可导出的获权字段，按各栋原始数据期读取。</p>
+        </details>
+      </div>}
+      {projectId && source.caseProject === projectId && source.source.kind === 'buildings' && source.source.comparison &&
+        <p>{source.caseSubset ? '本次追加所选楼宇的对比页，保留项目完整候选名单。' : '加入后，这组楼宇将成为该客户项目的候选名单。'}</p>}
       {!projectId && grants.length > 1 && <label>
         所属区域
         <select value={scopeIndex} disabled={!!busy || submitted}
@@ -298,7 +320,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         </select>
       </label>}
       {!projectId && !canCreate && <p>当前没有可创建{sourceCity ? `${sourceCity} ` : ""}提案的授权范围。</p>}
-      {!carriesSourceDate && <label>
+      {!carriesSourceDate && !(comparison && comparison.periods.every(Boolean)) && <label>
         正式季度
         <input placeholder={projectId ? "默认沿用目标项目" : "例如 2026-Q3"} value={period} maxLength={7}
           aria-invalid={!validPeriod} disabled={!!busy || submitted}
@@ -311,7 +333,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
           项目名称
           <input value={title} maxLength={160} disabled={!!busy || submitted} onChange={event => setTitle(event.target.value)} />
         </label>}
-        <p>{[periodRange, review.data.binding.dataAsOf ?? "来源日期待确认",
+        <p>{[comparisonPeriods.length > 1 ? undefined : periodRange, review.data.binding.dataAsOf ?? "来源日期待确认",
           review.data.binding.observedOn && `观察日期 ${review.data.binding.observedOn}`,
           review.data.binding.disclosure === "restricted" ? "受限来源" : "仅供内部使用"].filter(Boolean).join(" · ")}</p>
         <EvidencePages pages={review.data.pages} />

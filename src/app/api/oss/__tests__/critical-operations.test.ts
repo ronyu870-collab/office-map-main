@@ -37,3 +37,20 @@ it('confirms object metadata before completing an upload and leaves a durable pe
  expect(f.filters).toContainEqual(['actor_id','verified']);
  f.complete.mockResolvedValueOnce({error:{code:'offline'}});expect(await (await POST(request('confirm-upload',{operation_id:id}))).json()).toMatchObject({status:'success',audit_pending:true});
 });
+
+it('binds a retryable upload to one object version, distinguishes missing objects and refuses a different receipt', async () => {
+  const result = await (await POST(request('prepare-upload', {version_evidence:1,files:[{file_name:'one.pdf',size:8}]}))).json();
+  const id = result.files[0].operation_id;
+  const policy = JSON.parse(Buffer.from(result.files[0].policy,'base64').toString());
+  expect(policy.conditions).toContainEqual(['eq','$x-oss-meta-operation-id',id]);
+  expect(policy.conditions).toContainEqual(['eq','$x-oss-forbid-overwrite','true']);
+  Object.assign(f.receipts[0], {state:'pending',created_at:new Date().toISOString()});
+  f.head.mockRejectedValueOnce(Object.assign(new Error(),{status:404}));
+  expect(await (await POST(request('confirm-upload',{operation_id:id}))).json()).toMatchObject({code:'OBJECT_ABSENT'});
+  const headers = {'content-length':'8','last-modified':new Date().toUTCString(),'x-oss-meta-operation-id':'other'};
+  f.head.mockResolvedValueOnce({res:{headers}});
+  expect(await (await POST(request('confirm-upload',{operation_id:id}))).json()).toMatchObject({code:'OTHER_VERSION'});
+  expect(f.complete).not.toHaveBeenCalled();
+  f.head.mockResolvedValueOnce({res:{headers:{...headers,'x-oss-meta-operation-id':id}}});
+  expect((await POST(request('confirm-upload',{operation_id:id}))).status).toBe(200);
+});

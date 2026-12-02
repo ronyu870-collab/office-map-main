@@ -1,10 +1,10 @@
 'use client';
 
 import * as React from 'react';
-import { Menu, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 
 import { AdminSidebar } from '@/src/components/admin/AdminSidebar';
-import { Badge, Button, Dialog, EmptyState, IconButton, Input, LoadingState, PageHeader } from '@/src/components/ui';
+import { Badge, Button, Dialog, EmptyState, Input, LoadingState, PageHeader } from '@/src/components/ui';
 import { DISPLAY_OVERRIDE_LIST_FIELDS } from '@/src/services/displayOverrideFields.mjs';
 import { supabase } from '@/src/services/supabaseClient';
 
@@ -35,7 +35,6 @@ export default function DisplayOverridesPage() {
   const [pickerStatus, setPickerStatus] = React.useState<'loading' | 'ready' | 'error'>('loading');
   const [pickerAttempt, retryPicker] = React.useReducer(attempt => attempt + 1, 0);
   const [showModal, setShowModal] = React.useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [editingOverride, setEditingOverride] = React.useState<DisplayOverride | null>(null);
 
   // 表单状态
@@ -204,11 +203,8 @@ export default function DisplayOverridesPage() {
 
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden">
-      <AdminSidebar active="display-overrides" mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} />
+      <AdminSidebar active="display-overrides" />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
-        <div className="flex h-10 shrink-0 items-center border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 lg:hidden">
-          <IconButton label="打开管理导航" variant="ghost" size="sm" onClick={() => setMobileNavOpen(true)}><Menu size={16} /></IconButton>
-        </div>
         <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6">
           <div className="mx-auto max-w-6xl">
             <PageHeader

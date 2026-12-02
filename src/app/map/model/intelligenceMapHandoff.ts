@@ -15,6 +15,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set<RequirementCapability['key']>(['location
 
 export type IntelligenceMapHandoff = {
   href: string;
+  selectionHref?: string;
   buildingLinks: { id: string; href: string }[];
   filterState: SidebarFilterState;
   appliedCapabilities: RequirementCapability['key'][];
@@ -27,6 +28,8 @@ export type IntelligenceMapHandoff = {
 
 export type IntelligenceMapRouteState = {
   source: 'intelligence';
+  candidateIds?: string[];
+  caseProject?: string;
   filterState: SidebarFilterState;
   appliedCapabilities: RequirementCapability['key'][];
 };
@@ -203,9 +206,15 @@ export function createIntelligenceMapHandoff(result: RequirementParseResult, bui
     if (filter.id === 'intelligence-rent-max') params.set('rentMaxMonthly', String(filter.value));
   }
 
+  const ids = unique(buildingIds).filter(id => BROKER_ID.test(id)).slice(0, 20);
+  const selection = new URLSearchParams({ source: 'intelligence', v: HANDOFF_VERSION });
+  ids.forEach(id => selection.append('candidate', id));
+  if (ids.length === 1) selection.set('building', ids[0]);
+
   return {
     href: `/map?${params}`,
-    buildingLinks: unique(buildingIds).filter(id => BROKER_ID.test(id)).map(id => {
+    selectionHref: ids.length ? `/map?${selection}` : undefined,
+    buildingLinks: ids.map(id => {
       const focus = new URLSearchParams(params);
       focus.set('building', id);
       return { id, href: `/map?${focus}` };
@@ -219,6 +228,8 @@ export function createIntelligenceMapHandoff(result: RequirementParseResult, bui
 export function parseIntelligenceMapHandoff(reader: SearchParamReader): IntelligenceMapRouteState | null {
   if (reader.get('source') !== 'intelligence' || reader.get('v') !== HANDOFF_VERSION) return null;
 
+  const candidateIds = unique(reader.getAll('candidate'));
+  if (candidateIds.length > 20 || candidateIds.some(id => !BROKER_ID.test(id))) return null;
   const districts = parseRepeatedValues(reader, 'district', MAP_DISTRICTS);
   const submarkets = parseRepeatedValues(reader, 'submarket', [...MAP_SUBMARKETS, ...MAP_SUBMARKETS_SECONDARY]);
   const projectTypes = parseRepeatedValues(reader, 'projectType', DEFAULT_PROJECT_TYPES);
@@ -247,10 +258,12 @@ export function parseIntelligenceMapHandoff(reader: SearchParamReader): Intellig
     .filter((key): key is RequirementCapability['key'] => ALLOWED_CAPABILITY_KEYS.has(key as RequirementCapability['key']));
 
   const hasRealFilter = districts.length > 0 || submarkets.length > 0 || projectTypes.length > 0 || rentMin !== null || rentMax !== null;
-  if (!hasRealFilter && !BROKER_ID.test(reader.get('building') ?? '')) return null;
+  if (!candidateIds.length && !hasRealFilter && !BROKER_ID.test(reader.get('building') ?? '')) return null;
 
   return {
     source: 'intelligence',
+    ...(candidateIds.length ? { candidateIds } : {}),
+    ...(candidateIds.length && BROKER_ID.test(reader.get('caseProject') ?? '') ? { caseProject: reader.get('caseProject')! } : {}),
     filterState,
     appliedCapabilities,
   };

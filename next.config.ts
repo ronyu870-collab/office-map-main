@@ -1,8 +1,23 @@
 import type { NextConfig } from "next";
 
+const reportAssets = [
+  './private/quarterly-research/*.html',
+  './private/quarterly-research/source/2026Q3/季度内容包/q3.json',
+  './private/quarterly-research/source/2026Q3/季度内容包/demo.js',
+  './private/quarterly-research/source/2026Q3/季度内容包/maps.js',
+];
+
 const nextConfig: NextConfig = {
   serverExternalPackages: ['ali-oss', '@resvg/resvg-js', 'pdfjs-dist'],
-  outputFileTracingIncludes: { '/api/intelligence/query/**': ['./private/chart-fonts/*'], '/api/intelligence/pitch': ['./private/chart-fonts/*'], '/api/intelligence/pitch/**': ['./private/chart-fonts/*'], '/api/quarterly-research': ['./private/quarterly-research/*.html'] },
+  outputFileTracingIncludes: {
+    '/api/intelligence/query/**': ['./private/chart-fonts/*'],
+    '/api/intelligence/pitch': ['./private/chart-fonts/*'],
+    '/api/intelligence/pitch/**': ['./private/chart-fonts/*'],
+    '/api/intelligence/pitch/workspace': reportAssets,
+    '/api/intelligence/pitch/business': reportAssets,
+    '/api/quarterly-research': ['./private/quarterly-research/*.html'],
+    '/api/quarterly-research/v2': reportAssets,
+  },
   poweredByHeader: false,
   typescript: {
     ignoreBuildErrors: true,

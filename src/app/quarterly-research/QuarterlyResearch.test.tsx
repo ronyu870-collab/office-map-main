@@ -60,16 +60,16 @@ describe('private research host lifecycle', () => {
   it('accepts edition changes only from its active frame and removes the old content', async () => {
     render(<PitchHandoffProvider enabled><QuarterlyResearch /></PitchHandoffProvider>);
     const frame = await screen.findByTitle('2026Q3 北京写字楼交互研究') as HTMLIFrameElement;
-    const link = () => screen.getByRole('link', { name: '将本期正式样本加入 Pitch' });
+    const link = () => screen.getByRole('link', { name: '引用当前图表到 Pitch' });
     const handoff = () => readPitchHandoff(new URL(link().getAttribute('href')!, window.location.origin).hash);
-    expect(handoff()).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q3' } });
+    expect(handoff()).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q3', view: {reader:'classic',section:'cover',filters:{}} } });
     fireEvent(window, new MessageEvent('message', { source: window, data: { type: 'research-edition', edition: '2026Q2' } }));
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(handoff()).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q3' } });
+    expect(handoff()).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q3', view: {reader:'classic',section:'cover',filters:{}} } });
     fetcher.mockResolvedValue(new Response('<h1>Previous fixture</h1>'));
     fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: 'research-edition', edition: '2026Q2' } }));
     await screen.findByTitle('2026Q2 北京写字楼交互研究');
-    expect(handoff()).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q2' } });
+    expect(handoff()).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q2', view: {reader:'classic',section:'cover',filters:{}} } });
     expect(document.querySelector('iframe')?.getAttribute('srcdoc') || '').not.toContain('Synthetic fixture');
     expect(fetcher).toHaveBeenLastCalledWith('/api/quarterly-research?edition=2026Q2', expect.any(Object));
   });
@@ -80,7 +80,7 @@ describe('private research host lifecycle', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
     fireEvent(document, new Event('visibilitychange'));
     await waitFor(() => expect(screen.queryByTitle('2026Q3 北京写字楼交互研究')).not.toBeInTheDocument());
-    expect(screen.queryByRole('link', { name: '将本期正式样本加入 Pitch' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '引用当前图表到 Pitch' })).not.toBeInTheDocument();
     expect(screen.getByText('访问状态已变化，请重新登录或重试。')).toBeInTheDocument();
     expect(document.querySelector('iframe')?.getAttribute('srcdoc') || '').not.toContain('Synthetic fixture');
   });

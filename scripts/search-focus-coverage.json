@@ -142,6 +142,16 @@
     ]
   },
   {
+    "id": "occupier-editorial-checklist-copy-focus",
+    "roots": [
+      "src/app/occupier-insights/v2/OccupierInsightsEditorial.tsx"
+    ],
+    "file": "src/app/occupier-insights/v2/OccupierInsightsEditorial.test.tsx",
+    "cases": [
+      "focuses and selects the current checklist for manual copying without losing the chosen filters"
+    ]
+  },
+  {
     "id": "research-library-search-focus",
     "roots": [
       "src/components/OSSManager.tsx"
@@ -362,6 +372,16 @@
     "file": "src/app/lease-submission/__tests__/lease-close-protection.test.tsx",
     "cases": [
       "keeps building search focus after option updates and locks the selected building"
+    ]
+  },
+  {
+    "id": "lease-paste-company-match-focus",
+    "roots": [
+      "src/app/lease-submission/components/LeasePasteEntry.tsx"
+    ],
+    "file": "src/app/lease-submission/__tests__/lease-close-protection.test.tsx",
+    "cases": [
+      "keeps the pasted message focused and preserves its selection when a corrected company match replaces a stale lookup"
     ]
   },
   {

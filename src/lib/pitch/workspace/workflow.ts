@@ -965,6 +965,8 @@ export async function runWorkspaceTask(
       ...args,
       save: await commitPayload(ctx, current, kept, settings, {
         activeSlide: pages[0]?.id,
+        ...(part.mode === 'handoff' && part.syncCaseCandidates && part.parameters.comparison
+          ? { context: { ...current.workspace.context, buildingIds: part.parameters.buildingIds } } : {}),
       }),
     });
   } catch (error) {

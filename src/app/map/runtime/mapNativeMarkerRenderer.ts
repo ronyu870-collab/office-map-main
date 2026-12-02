@@ -70,6 +70,7 @@ type AMapToolkit = {
 };
 
 export type ControllerInternals = {
+  showCandidateMarkers?: boolean;
   AMap?: AMapToolkit | null;
   map?: MapLike | null;
   markers?: MarkerLike[];
@@ -516,8 +517,8 @@ export function installNativeMarkerRenderer(
 
     for (const marker of submarketMarkers) marker.setOpacity?.(activeTier === 'submarket' ? 1 : 0);
     massMarks?.setOpacity?.(dotOpacity);
-    detailLayer?.setOpacity?.(detailOpacity);
-    nameLayer?.setOpacity?.(nameOpacity);
+    detailLayer?.setOpacity?.(controller.showCandidateMarkers ? 1 : detailOpacity);
+    nameLayer?.setOpacity?.(controller.showCandidateMarkers ? 1 : nameOpacity);
   };
 
   const clearNativeLayers = () => {
@@ -680,7 +681,7 @@ export function installNativeMarkerRenderer(
     groups?: any[],
   ): { detail: LabelsLayerLike; names: LabelsLayerLike } => {
     const detail = new LabelsLayer({
-      zooms: [MARKER_ZOOM.detailMin, 20],
+      zooms: [controller.showCandidateMarkers ? 2 : MARKER_ZOOM.detailMin, 20],
       zIndex: 112,
       collision: true,
       allowCollision: false,
@@ -689,7 +690,7 @@ export function installNativeMarkerRenderer(
       opacity: 0,
     });
     const names = new LabelsLayer({
-      zooms: [MARKER_ZOOM.nameMin, 20],
+      zooms: [controller.showCandidateMarkers ? 2 : MARKER_ZOOM.nameMin, 20],
       zIndex: 113,
       collision: true,
       allowCollision: false,
@@ -731,7 +732,7 @@ export function installNativeMarkerRenderer(
       const iconLabel = new LabelMarker({
         name: String(building.id ?? ''),
         position: [building.location_lng, building.location_lat],
-        zooms: [MARKER_ZOOM.detailMin, 20],
+        zooms: [controller.showCandidateMarkers ? 2 : MARKER_ZOOM.detailMin, 20],
         opacity: 1,
         rank,
         zIndex: rank,
@@ -754,7 +755,7 @@ export function installNativeMarkerRenderer(
       const nameLabel = new LabelMarker({
         name: `${String(building.id ?? '')}:name`,
         position: [building.location_lng, building.location_lat],
-        zooms: [MARKER_ZOOM.nameMin, 20],
+        zooms: [controller.showCandidateMarkers ? 2 : MARKER_ZOOM.nameMin, 20],
         opacity: 1,
         rank: Math.max(1, rank - 1),
         zIndex: rank,
@@ -789,19 +790,19 @@ export function installNativeMarkerRenderer(
     originalClear();
     metricCache = new WeakMap<object, any | null>();
 
-    submarketMarkers = buildSubmarkets(buildings, mode, showAreaPlaceholders, overviewBuildings);
+    submarketMarkers = controller.showCandidateMarkers ? [] : buildSubmarkets(buildings, mode, showAreaPlaceholders, overviewBuildings);
     controller.submarketMarkers = submarketMarkers;
     if (submarketMarkers.length > 0) {
       map.add?.(submarketMarkers as unknown[]);
     }
-    massMarks = buildMassMarks(buildings, mode, groups);
+    massMarks = controller.showCandidateMarkers ? null : buildMassMarks(buildings, mode, groups);
     const layers = buildLabels(buildings, mode, groups);
     detailLayer = layers.detail;
     nameLayer = layers.names;
 
     controller.markers = [];
     controller.dotMarkers = [];
-    activeTier = stableMode(map.getZoom?.() ?? 11.2, activeTier);
+    activeTier = controller.showCandidateMarkers ? 'building' : stableMode(map.getZoom?.() ?? 11.2, activeTier);
     controller.currentRenderMode = activeTier;
     container.dataset.markerTier = activeTier;
 
@@ -871,7 +872,7 @@ export function installNativeMarkerRenderer(
 
   controller.updateVisibilityByZoom = (() => {
     const zoom = map.getZoom?.() ?? 14;
-    const next = stableMode(zoom, activeTier);
+    const next = controller.showCandidateMarkers ? 'building' : stableMode(zoom, activeTier);
     if (next !== 'building' && zoom < MARKER_ZOOM.detailMin) {
       controller.infoWindow?.close?.();
     }

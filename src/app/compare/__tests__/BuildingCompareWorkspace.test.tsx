@@ -207,7 +207,8 @@ it('records the completed comparison selection after data is ready without searc
 describe('comparison regressions', () => {
   it('uses the URL shortlist for the table and hands its current selection to Pitch', async () => {
     const [target, first, second] = [1, 2, 3].map(n => `11111111-1111-4111-8111-11111111111${n}`);
-    const list = [target, first, second].map((id, i) => ({ id, name: `楼宇${i}`, grade: 'A' }));
+    const list = [target, first, second].map((id, i) => ({ id, name: `楼宇${i}`, grade: 'A',
+      building_metrics: [{ record_year: 2026, record_quarter: i === 2 ? 2 : 3 }] }));
     state.search = new URLSearchParams({ buildingId: target, competitors: second, returnTo: '/search?q=楼宇' }).toString();
     window.history.replaceState(null, '', `/compare?${state.search}`);
     state.fetch.mockImplementation(async (slice?: CompareReadSlice) => ({
@@ -221,9 +222,13 @@ describe('comparison regressions', () => {
     const main = within(screen.getByRole('main'));
     expect(main.queryByRole('columnheader', { name: /楼宇1/ })).not.toBeInTheDocument();
     const pitchIds = () => readPitchHandoff(new URL(screen.getByRole('link', { name: '加入 Pitch' }).getAttribute('href')!, window.location.href).hash)?.source;
-    expect(pitchIds()).toEqual({ kind: 'buildings', buildingIds: [target, second] });
+    await waitFor(() => expect(pitchIds()).toMatchObject({ kind: 'buildings', buildingIds: [target, second],
+      comparison: { targetId: target, periods: ['2026-Q3', '2026-Q2'], fields: expect.arrayContaining(['elevator_vip']) } }));
+    fireEvent.click(screen.getByRole('button', { name: '收起电梯与停车' }));
+    expect(pitchIds()).toMatchObject({ comparison: { fields: expect.not.arrayContaining(['elevator_vip']) } });
     fireEvent.click(screen.getByRole('button', { name: /楼宇1/ }));
-    expect(pitchIds()).toEqual({ kind: 'buildings', buildingIds: [target, first, second] });
+    await waitFor(() => expect(pitchIds()).toMatchObject({ kind: 'buildings', buildingIds: [target, first, second],
+      comparison: { targetId: target, periods: ['2026-Q3', '2026-Q3', '2026-Q2'] } }));
     expect(new URL(window.location.href).searchParams.get('competitors')).toBe(`${second},${first}`);
     view.unmount();
     state.search = window.location.search;

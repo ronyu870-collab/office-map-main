@@ -1,8 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { HistoryPoint, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { defaultHistoryMode, historyModes, reportedCityComparison, reportedVacancyChanges } from '@/src/lib/quarterly-research/readingView';
+import { useReadingParam, useReadingSearch } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type HistoryDualChartProps = {
@@ -23,42 +25,27 @@ const PAD_R = 54;
 const PAD_T = 26;
 const PAD_B = 28;
 
-function parsePercentDelta(raw: string): number | null {
-  const m = raw.match(/([+-]?\d+(?:\.\d+)?)/);
-  return m ? Number(m[1]) : null;
-}
-
 export function HistoryDualChart({
   payload,
   selectedArea,
   onSelectArea,
   onTrackControl,
 }: HistoryDualChartProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('reported');
-  const [smMetric, setSmMetric] = useState<SmallMultipleMetric>('vacancy');
-  const [unifiedScale, setUnifiedScale] = useState(true);
+  const search = useReadingSearch();
+  const defaultMode = defaultHistoryMode(new URLSearchParams(search));
+  const [viewMode, setViewMode] = useReadingParam<ViewMode>('mode', defaultMode, historyModes);
+  const [smMetric, setSmMetric] = useReadingParam<SmallMultipleMetric>('historyMetric', 'vacancy', ['vacancy','rent']);
+  const [unifiedScale, setUnifiedScale] = useReadingParam<boolean>('unified', true);
   const series = payload.history.citySeries;
-  const [activeIndex, setActiveIndex] = useState<number>(() => Math.max(0, series.length - 1));
+  const [activePeriod, setActivePeriod] = useReadingParam('point', series.at(-1)?.period ?? '');
+  const pointIndex = series.findIndex(point => point.period === activePeriod);
+  const activeIndex = pointIndex < 0 ? series.length - 1 : pointIndex;
+  const setActiveIndex = (index: number) => setActivePeriod(series[index]?.period ?? activePeriod);
 
   const safeIndex = Math.min(Math.max(activeIndex, 0), Math.max(0, series.length - 1));
   const activePoint: HistoryPoint | null = series[safeIndex] ?? null;
 
-  const currentPoint = series.find(p => p.period === payload.edition && p.status === 'reported');
-  const priorPoint = series.find(p => p.period === payload.previousId && p.status === 'reported');
-
-  const submarketQoqChanges = useMemo(() => {
-    return payload.metrics
-      .filter(row => row.isCoreSubmarket)
-      .map(row => ({
-        area: row.area,
-        vacancy: row.vacancyDisplay,
-        rent: row.rentDisplay,
-        vacDelta: parsePercentDelta(row.vacancyQoqReported),
-        vacDeltaText: formatVacancyChange(row.vacancyQoqReported, 'number'),
-        rentDeltaText: row.rentQoqReported,
-      }))
-      .sort((a, b) => (b.vacDelta ?? 0) - (a.vacDelta ?? 0));
-  }, [payload.metrics]);
+  const submarketQoqChanges = useMemo(() => reportedVacancyChanges(payload), [payload]);
 
   const maxAbsVacDelta = useMemo(() => {
     const vals = submarketQoqChanges.map(item => Math.abs(item.vacDelta ?? 0));
@@ -157,18 +144,7 @@ export function HistoryDualChart({
   const barStep = innerW / Math.max(1, series.length);
   const barW = Math.max(4, Math.min(11, barStep * 0.38));
 
-  const comparison = [
-    {
-      label: payload.previousShortTitle,
-      supply: priorPoint?.supply ?? null,
-      absorption: payload.citySummary.absorptionPrevious ?? priorPoint?.absorption ?? null,
-    },
-    {
-      label: payload.shortTitle,
-      supply: payload.citySummary.supply ?? currentPoint?.supply ?? null,
-      absorption: payload.citySummary.absorption ?? currentPoint?.absorption ?? null,
-    },
-  ];
+  const comparison = reportedCityComparison(payload);
   const comparisonValues = comparison.flatMap(group => [group.supply, group.absorption]).filter(v => v !== null);
   const high = Math.max(0, ...comparisonValues);
   const low = Math.min(0, ...comparisonValues);
@@ -176,12 +152,14 @@ export function HistoryDualChart({
   const comparisonBaseline = 142 + low * comparisonScale;
 
   return (
-    <section id="scene-history" className={`${styles.section} ${styles.sectionDivider}`}>
+    <section id="scene-history" data-history-mode={viewMode} className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '新增供应集中释放，去化速度未能同步。' : '净吸纳量回升，空置率降至 17.5%。'}</h2>
           <p className={styles.sectionLead}>
-            对照 {payload.previousShortTitle} 与 {payload.shortTitle} 的供需、租金和空置率。
+            {viewMode === 'reported'
+              ? `对照 ${payload.previousShortTitle} 与 ${payload.shortTitle} 的供需、租金和空置率。`
+              : `${payload.history.periods[0]}—${payload.history.historyEnd}。${payload.history.reportedStartPeriod} 起为正式披露，较早数据为示意。`}
           </p>
         </div>
 
@@ -229,8 +207,7 @@ export function HistoryDualChart({
 
       {viewMode === 'reported' ? (
         <div className={styles.reportedCompareGrid}>
-          {/* Left: Real Reported Q2 vs Q3 Supply, Absorption, Rent, Vacancy */}
-          <div className={styles.panel}>
+          <div className={styles.panel} data-report-chart="supply">
             <div className={styles.sectionHeadingGroup}>
               <strong>全市甲级供需与租空对照（{payload.previousShortTitle} → {payload.shortTitle}）</strong>
               <span className={styles.sectionLead}>新增供应及净吸纳量，单位为万平方米</span>
@@ -312,8 +289,7 @@ export function HistoryDualChart({
             </div>
           </div>
 
-          {/* Right: 8 Submarkets Real QoQ Vacancy Delta Diverging Bars */}
-          <div className={styles.panel}>
+          <div className={styles.panel} data-report-chart="regional">
             <div className={styles.sectionHeadingGroup}>
               <strong>8 个子市场的空置率环比变化</strong>
               <span className={styles.sectionLead}>按当季报告列示的百分点变动。向左为下降，向右为上升。</span>
@@ -329,6 +305,7 @@ export function HistoryDualChart({
                   <button
                     key={item.area}
                     type="button"
+                    aria-pressed={isSelected}
                     className={`${styles.qoqBarRow} ${isSelected ? styles.qoqBarRowActive : ''}`}
                     onClick={() => {
                       onSelectArea(item.area);
@@ -384,7 +361,7 @@ export function HistoryDualChart({
             </div>
           )}
 
-          <div>
+          <div data-report-chart="supply">
             <div className={styles.chartLegend} style={{ marginBottom: 6 }}>
               <span>全市新增供应与净吸纳量（万平方米）</span>
               <div className={styles.legendItems}>
@@ -501,7 +478,7 @@ export function HistoryDualChart({
             </svg>
           </div>
 
-          <div>
+          <div data-report-chart="rent-vacancy">
             <div className={styles.chartLegend} style={{ marginBottom: 6 }}>
               <span>全市空置率（左轴，%）与净有效租金（右轴，元/㎡/月）</span>
               <div className={styles.legendItems}>
@@ -601,7 +578,7 @@ export function HistoryDualChart({
           </div>
         </div>
       ) : (
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-chart="regional">
           <div className={styles.chartLegend}>
             <div className={styles.toolbar}>
               <div className={styles.segmented} role="group" aria-label="分区域小图指标切换">
@@ -625,7 +602,7 @@ export function HistoryDualChart({
                     onTrackControl('multiples_metric_rent');
                   }}
                 >
-                  净有效租金（元）
+                  净有效租金
                 </button>
               </div>
               <button
@@ -637,7 +614,7 @@ export function HistoryDualChart({
                 {unifiedScale ? '统一纵轴' : '独立纵轴'}
               </button>
             </div>
-            <span>点击任一片区卡片，同步联动下方格局与对比</span>
+            <span>{smMetric === 'rent' ? '租金单位为元/㎡/月。' : ''}选择片区可同步查看下方对比。</span>
           </div>
 
           <div className={styles.smallMultiplesGrid}>
@@ -681,6 +658,7 @@ export function HistoryDualChart({
                 <button
                   key={area}
                   type="button"
+                  aria-pressed={isSelected}
                   className={`${styles.smallMultipleCard} ${isSelected ? styles.smallMultipleCardActive : ''}`}
                   onClick={() => {
                     onSelectArea(area);

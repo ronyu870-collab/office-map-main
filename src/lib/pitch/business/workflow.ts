@@ -74,7 +74,7 @@ export async function prepareBusinessProject(ctx:PitchContext,command:BusinessGe
         queries.set(key, query);
       }
       const { source, index: snapshotIndex, variants } = query;
-      if (expectedBinding && (documentDataVersion(source.results) !== expectedBinding.dataVersion || source.binding.domain !== expectedBinding.domain ||
+      if (expectedBinding && ((parameters.researchView ? source.dataVersion : documentDataVersion(source.results)) !== expectedBinding.dataVersion || source.binding.domain !== expectedBinding.domain ||
         source.binding.permissionRevision !== expectedBinding.permissionRevision || source.binding.policyVersion !== expectedBinding.policyVersion))
         throw new Error('PITCH_HANDOFF_CHANGED');
       if (expectedDataFingerprint && reviewedBuildingData(source, command.language).fingerprint !== expectedDataFingerprint)

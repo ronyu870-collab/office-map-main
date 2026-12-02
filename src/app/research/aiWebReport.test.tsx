@@ -170,6 +170,12 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByRole('link', { name: /阅读企业洞察/ })).toHaveAttribute('href', '/occupier-insights/v2');
     expect(screen.getByRole('link', { name: /查看子市场图鉴/ })).toHaveAttribute('href', '/research/submarkets');
 
+    fireEvent.click(screen.getByRole('button', { name: '打开报告目录' }));
+    const drawer = screen.getByRole('dialog', { name: '报告目录' });
+    expect(within(drawer).getByRole('link', { name: '返回首页' })).toHaveAttribute('href', '/');
+    expect(within(drawer).getByRole('link', { name: '打开研究资料库' })).toHaveAttribute('href', '/oss');
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭目录' }));
+
     // All 3 AI items visible initially
     expect(screen.getByText('CBD 与望京-酒仙桥核心指标对标')).toBeInTheDocument();
     expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeInTheDocument();

@@ -86,3 +86,23 @@ it('keeps unsaved profile edits on dismiss until discard is confirmed', async ()
   expect(confirm).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+it('retains search for the same operator alone and guards an unfinished new user on Escape', async () => {
+  const { AdminOperatorContext } = await import('@/src/app/admin/adminOperatorEmail');
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ users: [] })));
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal('confirm', confirm);
+  const user = userEvent.setup();
+  const scoped = (id: string) => <AdminOperatorContext.Provider value={{userId:id,email:'admin@example.test',sessionId:null}}><UserManager key={id}/></AdminOperatorContext.Provider>;
+  const view = render(scoped('one'));
+  const search = () => screen.getByPlaceholderText('搜索姓名、邮箱、电话或角色');
+  await user.type(search(), '青岸');
+  view.rerender(scoped('other')); expect(search()).toHaveValue('');
+  view.rerender(scoped('one')); expect(search()).toHaveValue('青岸');
+  await user.click(await screen.findByRole('button',{name:'新增用户'}));
+  await user.type(within(screen.getByRole('dialog')).getByLabelText('中文名'), '李');
+  await user.keyboard('{Escape}');
+  expect(within(screen.getByRole('dialog')).getByLabelText('中文名')).toHaveValue('李');
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

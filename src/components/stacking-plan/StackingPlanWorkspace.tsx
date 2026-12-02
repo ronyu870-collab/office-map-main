@@ -443,18 +443,13 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
         <Link href={brokerReturn(backHref) ?? mapBuildingHref(buildingId)} prefetch={false} className={styles.back}>
           <ArrowLeft size={16} /> 返回项目详情
         </Link>
+        <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
+        <button type="button" onClick={refreshData} disabled={refreshing}
+          className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
       </header>
 
       <div className={styles.container} aria-busy={refreshing}>
         {refreshing && payload ? <p role="status" className={styles.refreshStatus}>正在刷新，保留上次结果…</p> : null}
-        <div className={styles.heading}>
-          <div>
-            <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
-          </div>
-          <button type="button" onClick={refreshData} disabled={refreshing}
-            className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
-        </div>
-
         {status === 'loading' ? <div className={styles.state}>正在校验管理员身份…</div>
           : unauthorized ? <div className={styles.state}>仅管理员账号可访问此功能。<a href="/map">返回地图</a></div>
           : !payload && !error ? <div className={styles.state}>正在读取楼层资料…</div>

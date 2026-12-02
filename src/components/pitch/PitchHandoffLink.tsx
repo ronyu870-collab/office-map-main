@@ -3,9 +3,12 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { FilePlus2 } from "lucide-react";
 import Link from "next/link";
+import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { z } from "zod";
 import { researchEditions } from "@/src/config/quarterlyResearch";
 import { quarterKey, quarterSchema } from "@/src/lib/intelligence/query/contracts";
+
+import { buildingHandoffSchema } from '@/src/lib/pitch/comparison';
 
 const PitchHandoffVisibility = createContext({ enabled: false, analysisReplay: false });
 export function PitchHandoffProvider({ enabled, analysisReplay = false, children }: {
@@ -58,15 +61,17 @@ export const pitchStackingSourceSchema = z.strictObject({
 });
 
 const sourceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("buildings"), buildingIds: z.array(z.uuid()).min(1).max(MAX_PITCH_BUILDINGS).refine(ids => new Set(ids).size === ids.length) }),
+  buildingHandoffSchema,
   z.object({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
-  z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions) }),
+  z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions), view: researchViewSchema.optional() }),
   z.strictObject({ kind: z.literal("analysis-result"), id: z.uuid(), resultId: z.uuid().optional() }),
   pitchLeaseSearchSourceSchema,
   pitchStackingSourceSchema,
 ]);
 const navigationSchema = z.object({
   source: sourceSchema,
+  caseProject: z.uuid().optional(),
+  caseSubset: z.literal(true).optional(),
   period: z.string().regex(/^\d{4}-Q[1-4]$/).optional(),
   language: z.enum(["zh", "en"]).optional(),
 }).refine(input => !["lease-search", "stacking-plan", "quarterly-research"].includes(input.source.kind) || !input.period);
@@ -74,28 +79,29 @@ const navigationSchema = z.object({
 export type PitchHandoffNavigation = z.infer<typeof navigationSchema>;
 
 export function readPitchHandoff(hash: string): PitchHandoffNavigation | null {
-  if (!hash.startsWith(prefix) || hash.length > 3000) return null;
+  if (!hash.startsWith(prefix) || hash.length > 8000) return null;
   try {
     const result = navigationSchema.safeParse(JSON.parse(decodeURIComponent(hash.slice(prefix.length))));
-    return result.success ? result.data : null;
+    return result.success && (hash.length <= 3000 || result.data.source.kind === 'buildings' && result.data.source.comparison)
+      ? result.data : null;
   } catch {
     return null;
   }
 }
 
-export function PitchHandoffLink({ source, period, language, className, label = "加入 Pitch", iconOnly = false }: PitchHandoffNavigation & {
+export function PitchHandoffLink({ source, period, language, caseProject, caseSubset, className, label = "加入 Pitch", iconOnly = false }: PitchHandoffNavigation & {
   className?: string;
   label?: string;
   iconOnly?: boolean;
 }) {
   const enabled = usePitchHandoffEnabled();
   if (!enabled) return null;
-  const handoff = navigationSchema.safeParse({ source, period, language });
+  const handoff = navigationSchema.safeParse({ source, period, language, caseProject, caseSubset });
   if (!handoff.success) return null;
-  return <Link href={`/intelligence/pitch${prefix}${encodeURIComponent(JSON.stringify(handoff.data))}`}
+  return <Link href={`/intelligence/pitch${caseProject ? '?project=' + caseProject : ''}${prefix}${encodeURIComponent(JSON.stringify(handoff.data))}`}
     target="_blank" rel="noopener noreferrer" prefetch={false} className={className}
     aria-label={label} title={iconOnly ? label : undefined}>
     <FilePlus2 size={16} aria-hidden="true" />
-    {!iconOnly && <span>加入 Pitch</span>}
+    {!iconOnly && <span>{source.kind === "quarterly-research" && source.view ? "引用到 Pitch" : "加入 Pitch"}</span>}
   </Link>;
 }

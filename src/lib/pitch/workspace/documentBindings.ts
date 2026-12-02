@@ -193,10 +193,10 @@ async function prepareRefresh(ctx: PitchContext, command: RefreshCommand, curren
     if (!candidate) throw new Error('PITCH_DATA_REFRESH_LAYOUT');
     return [{ page, capture, ...mergeContent(page.content, capture.content, candidate, document.workspace.page_settings[page.id]?.note) }];
   });
-  const afterVersion = documentDataVersion(fetched.results);
+  const afterVersion = parameters.researchView ? fetched.dataVersion : documentDataVersion(fetched.results);
   const changes = pages.map(({ page, capture, content }) => {
     const after = content.blocks.map(blockValue), before = page.content.blocks.map(blockValue);
-    const beforeVersion = documentDataVersion(capture.results);
+    const beforeVersion = parameters.researchView ? capture.data_version : documentDataVersion(capture.results);
     return {
       slideId: page.id, changed: beforeVersion !== afterVersion ||
         page.content.dataAsOf !== content.dataAsOf || encode(before) !== encode(after),

@@ -384,15 +384,17 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
 
     if (action === 'prepare-upload') {
-      const parsed=z.object({files:z.array(z.object({file_name:z.string().min(1).max(1024),size:z.number().int().min(1).max(104857600)})).min(1).max(100)}).safeParse(body);
+      const parsed=z.object({version_evidence:z.literal(1).optional(),files:z.array(z.object({file_name:z.string().min(1).max(1024),size:z.number().int().min(1).max(104857600)})).min(1).max(100)}).safeParse(body);
       if(!parsed.success)return NextResponse.json({status:'error',message:'上传范围无效'},{status:400});
       if(new Set(parsed.data.files.map(file=>file.file_name)).size!==parsed.data.files.length||parsed.data.files.some(file=>file.file_name.endsWith('/')))return NextResponse.json({status:'error',message:'上传文件重复或路径无效'},{status:400});
-      const receipts=parsed.data.files.map(file=>({id:crypto.randomUUID(),actor_id:verified.user.id,action_type:'OSS_UPLOAD',target_table:'oss_objects',target_id:file.file_name,module:'oss',details:{expected_bytes:file.size,evidence:'upload_authorized'}}));
+      const receipts=parsed.data.files.map(file=>({id:crypto.randomUUID(),actor_id:verified.user.id,action_type:'OSS_UPLOAD',target_table:'oss_objects',target_id:file.file_name,module:'oss',details:{expected_bytes:file.size,evidence:'upload_authorized',...(parsed.data.version_evidence ? {version_evidence:1} : {})}}));
       const {error}=await verified.admin.from('audit_operation_receipts').insert(receipts);
       if(error)return NextResponse.json({status:'error',message:'上传凭据暂时无法保存，请稍后重试'},{status:503});
       const expiration=new Date(Date.now()+10*60*1000);
       const files=parsed.data.files.map((file,index)=>{
-        const policy=Buffer.from(JSON.stringify({expiration:expiration.toISOString(),conditions:[['content-length-range',1,file.size],['eq','$key',file.file_name]]})).toString('base64');
+        const conditions: (string | number)[][] = [['content-length-range',1,file.size],['eq','$key',file.file_name]];
+        if (parsed.data.version_evidence) conditions.push(['eq','$x-oss-forbid-overwrite','true'],['eq','$x-oss-meta-operation-id',receipts[index].id]);
+        const policy=Buffer.from(JSON.stringify({expiration:expiration.toISOString(),conditions})).toString('base64');
         const signature=crypto.createHmac('sha1',process.env.NEW_OSS_SK!.trim()).update(policy).digest('base64');
         return {file_name:file.file_name,operation_id:receipts[index].id,policy,signature};
       });
@@ -405,9 +407,14 @@ export async function POST(request: Request) {
       if(error||!receipt)return NextResponse.json({status:'error',message:'上传凭据不存在'},{status:404});
       if(receipt.state==='success')return NextResponse.json({status:'success'});
       if(receipt.state!=='pending')return NextResponse.json({status:'error',message:'上传凭据已关闭'},{status:409});
-      const head=await client.head(receipt.target_id);
+      const head=await client.head(receipt.target_id).catch((error: { status?: number; code?: string }) => {
+        if (error.status === 404 || error.code === 'NoSuchKey') return null;
+        throw error;
+      });
+      if (!head) return NextResponse.json({status:'error',code:'OBJECT_ABSENT',message:'文件尚未传至云端'},{status:404});
       const headers=head.res.headers;
       const size=Number(headers['content-length']);const modified=Date.parse(String(headers['last-modified']));
+      if(receipt.details.version_evidence === 1 && headers['x-oss-meta-operation-id'] !== receipt.id) return NextResponse.json({status:'error',code:'OTHER_VERSION',message:'目录已有其他版本，请核对文件名。'},{status:409});
       if(size!==receipt.details.expected_bytes||!Number.isFinite(modified)||modified<Date.parse(receipt.created_at)-2000)return NextResponse.json({status:'error',message:'对象版本尚未确认，请刷新目录后核查'},{status:409});
       const completed=await verified.admin.rpc('audit_complete_operation',{p_id:receipt.id,p_state:'success',p_details:{verified_bytes:size,etag:String(headers.etag||'').slice(0,200),last_modified:new Date(modified).toISOString(),evidence:'server_object_verified'}});
       // The object is already confirmed. An audit outage leaves a durable pending

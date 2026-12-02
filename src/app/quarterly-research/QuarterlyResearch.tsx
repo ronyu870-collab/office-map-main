@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -9,6 +10,8 @@ import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { canReadQuarterlyResearch, isResearchEdition, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import styles from './research.module.css';
+import { cleanResearchFilters, researchView } from '@/src/lib/quarterly-research/readingView';
+import { notifyReadingChange, useReadingSearch } from './useReadingParam';
 import { instrumentResearchHtml } from './readingInstrumentation';
 
 const sectionPattern = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -24,6 +27,7 @@ function readEdition(): ResearchEdition {
 }
 
 export function QuarterlyResearch() {
+  const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
   const allowed = status === 'authenticated' && canReadQuarterlyResearch(session?.role, isImpersonating)
@@ -31,13 +35,17 @@ export function QuarterlyResearch() {
   if (!allowed || !session?.session.access_token) return <main className={styles.status}>
     <h1>季度研究</h1>
     <p>{status === 'loading' ? '正在确认登录状态…' : '此报告仅限管理员访问。'}</p>
-    <Link href={status === 'unauthenticated' ? '/login' : '/'}>{status === 'unauthenticated' ? '前往登录' : '返回首页'}</Link>
+    <Link href={status === 'unauthenticated' ? '/login' : origin.href}>{status === 'unauthenticated' ? '前往登录' : origin.label}</Link>
   </main>;
   return <ResearchReader key={session.user.id} token={session.session.access_token} />;
 }
 
 function ResearchReader({ token }: { token: string }) {
+  const origin = useWorkspaceOrigin();
   const pitchEnabled = usePitchHandoffEnabled();
+  const returnLink = useRef<HTMLAnchorElement>(null);
+  const readingSearch = useReadingSearch();
+  const citation = researchView('classic', readingSearch);
   const [edition, setEdition] = useState(readEdition);
   const [attempt, setAttempt] = useState(0);
   const [frame, setFrame] = useState<{ html: string; edition: ResearchEdition } | null>(null);
@@ -50,7 +58,7 @@ function ResearchReader({ token }: { token: string }) {
     const url = new URL(window.location.href);
     if (url.searchParams.get('edition') === edition) return;
     url.searchParams.set('edition', edition);
-    window.history.replaceState(null, '', url);
+    window.history.replaceState(window.history.state, '', url);
   }, [edition]);
   const requestKey = `${edition}:${attempt}`;
   const error = failure?.key === requestKey ? failure.message : '';
@@ -127,15 +135,19 @@ function ResearchReader({ token }: { token: string }) {
 
   const sendSection = useCallback((defaultSection?: string) => {
     const section = new URLSearchParams(window.location.search).get('section') ?? defaultSection;
-    if (isSection(section)) iframe.current?.contentWindow?.postMessage({ type: 'research-section', section }, window.location.origin);
+    const filters = cleanResearchFilters(new URLSearchParams(new URLSearchParams(window.location.search).get('view') || ''));
+    if (isSection(section)) iframe.current?.contentWindow?.postMessage({ type: 'research-section', section,
+      ...(Object.keys(filters).length ? {filters} : {}) }, window.location.origin);
   }, []);
   const selectEdition = useCallback((next: ResearchEdition) => {
     if (next === edition) return;
     const url = new URL(window.location.href);
     url.searchParams.set('edition', next);
     url.searchParams.delete('section');
-    window.history.pushState(null, '', url);
+    url.searchParams.delete('view');
+    window.history.pushState(window.history.state, '', url);
     setEdition(next);
+    notifyReadingChange();
   }, [edition]);
 
   useLayoutEffect(() => {
@@ -148,7 +160,7 @@ function ResearchReader({ token }: { token: string }) {
       if (!available || !iframe.current || event.source !== iframe.current.contentWindow) return;
       const data = event.data;
       if (data?.type === 'research-edition' && isResearchEdition(data.edition)) selectEdition(data.edition);
-      if (data?.type === 'research-home') window.location.assign('/');
+      if (data?.type === 'research-home') returnLink.current?.click();
       if (data?.type === 'research-reading' && isSection(data.section) && isSection(data.control)) {
         observeBusinessReading('VIEW_RESEARCH_SECTION', 'quarterly-research', {
           target_table: 'research_reports', target_id: edition, edition, section: data.section,
@@ -159,7 +171,14 @@ function ResearchReader({ token }: { token: string }) {
         const url = new URL(window.location.href);
         url.searchParams.set('edition', edition);
         url.searchParams.set('section', data.section);
-        if (url.href !== window.location.href) window.history.replaceState(null, '', url);
+        if (typeof data.view === 'string' && data.view.length <= 2048) {
+          const values = new URLSearchParams(cleanResearchFilters(new URLSearchParams(data.view))).toString();
+          if (values) url.searchParams.set('view', values); else url.searchParams.delete('view');
+        }
+        if (url.href !== window.location.href) {
+          window.history.replaceState(window.history.state, '', url);
+          notifyReadingChange();
+        }
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -178,21 +197,24 @@ function ResearchReader({ token }: { token: string }) {
         {researchEditions.map(value => <option key={value} value={value}>{value.replace('Q', ' Q')}</option>)}
       </select></label>
       <div className={styles.toolbarActions}>
-        <Link href="/quarterly-research/v2" className={styles.previewLink}>体验新版原生原型 →</Link>
-        {available && pitchEnabled && <PitchHandoffLink source={{ kind: 'quarterly-research', edition }}
-          className={styles.pitchLink} label="将本期正式样本加入 Pitch" />}
+        <Link ref={returnLink} href={origin.href} className={styles.previewLink}>{origin.label}</Link>
+        <Link href={`/quarterly-research/v2?edition=${edition}`} className={styles.previewLink}>数据图表</Link>
+        {available && <button type="button" className={styles.previewLink} onClick={() =>
+          iframe.current?.contentWindow?.postMessage({type:'research-print'}, window.location.origin)} aria-label="打印当前视图">打印</button>}
+        {available && pitchEnabled && <PitchHandoffLink source={{ kind: 'quarterly-research', edition, view: citation }}
+          className={styles.pitchLink} label="引用当前图表到 Pitch" />}
       </div>
     </header>
     {available && connectionFailure === requestKey && <p className={styles.connection} role="status">{disconnected}</p>}
     {available ? <iframe ref={iframe} className={styles.frame} title={`${edition} 北京写字楼交互研究`} srcDoc={frame.html}
       onLoad={() => {
-        sendSection();
+        sendSection('cover');
         observeBusinessReading('VIEW_RESEARCH_REPORT', 'quarterly-research', {
           target_table: 'research_reports', target_id: edition, edition, observation: 'report_displayed',
         }, 'quarterly_research');
-      }} sandbox="allow-scripts allow-same-origin" />
+      }} sandbox="allow-scripts allow-same-origin allow-modals" />
       : <div className={styles.status}><h1>季度研究</h1><p role="status">{error || '正在载入报告…'}</p>
-        {error && <button onClick={() => setAttempt(value => value + 1)}>重新加载</button>}<Link href="/">返回首页</Link>
+        {error && <button onClick={() => setAttempt(value => value + 1)}>重新加载</button>}<Link href={origin.href}>{origin.label}</Link>
       </div>}
   </main>;
 }
