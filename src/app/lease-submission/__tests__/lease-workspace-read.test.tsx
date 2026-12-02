@@ -40,6 +40,26 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('租赁成交工作区独立读取', () => {
+  it('renders a team monitoring link in the mobile header for admins', async () => {
+    services.session.mockResolvedValue({ user: { id: 'synthetic-user' }, displayName: '合成账号', role: 'admin' });
+    render(<LeaseSubmissionPage />);
+
+    const header = await screen.findByRole('banner');
+    const mobileLink = within(header).getAllByRole('link', { name: '团队监控' })
+      .find((link) => link.closest('[class~="sm:hidden"]'));
+    expect(mobileLink).toHaveAttribute('href', '/lease-submission/monitoring');
+    expect(mobileLink).not.toHaveClass('hidden');
+  });
+
+  it('omits the team monitoring link for a non-admin who can submit records', async () => {
+    services.session.mockResolvedValue({ user: { id: 'synthetic-user' }, displayName: '合成账号', role: 'editor' });
+    render(<LeaseSubmissionPage />);
+
+    const header = await screen.findByRole('banner');
+    expect(within(header).getByRole('button', { name: '新增成交' })).toBeInTheDocument();
+    expect(within(header).queryByRole('link', { name: '团队监控' })).not.toBeInTheDocument();
+  });
+
   it('renders personal history and read-only access while weekly progress is pending', async () => {
     const held = deferred<typeof progress>();
     services.progress.mockReturnValue(held.promise);

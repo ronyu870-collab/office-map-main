@@ -340,8 +340,9 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
       const customSubIndustry = Boolean(initialData.sub_industry && standardSubIndustries.length > 0 && !standardSubIndustries.includes(initialData.sub_industry));
       setIsCustomSubIndustry(customSubIndustry);
       setCustomSubIndustryText(customSubIndustry ? initialData.sub_industry || '' : '');
-      setFaceRentUnit(Number(initialData.face_rent) > 0 && Number(initialData.face_rent) < 30 ? 'daily' : 'monthly');
-      setEffectiveRentUnit(Number(initialData.effective_rent) > 0 && Number(initialData.effective_rent) < 30 ? 'daily' : 'monthly');
+      // Saved rent values use the monthly basis, including low monthly rents.
+      setFaceRentUnit('monthly');
+      setEffectiveRentUnit('monthly');
       setFloorInfoUnknown(initialData.floor_info === '未知');
       setFloorUnknown(initialData.floor === '未知');
       setOldAddressUnknown(initialData.old_address === '未知');
@@ -358,8 +359,8 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
         ...currentDraftUiRef.current,
         isCustomSubIndustry: customSubIndustry,
         customSubIndustryText: customSubIndustry ? initialData.sub_industry || '' : '',
-        faceRentUnit: Number(initialData.face_rent) > 0 && Number(initialData.face_rent) < 30 ? 'daily' : 'monthly',
-        effectiveRentUnit: Number(initialData.effective_rent) > 0 && Number(initialData.effective_rent) < 30 ? 'daily' : 'monthly',
+        faceRentUnit: 'monthly',
+        effectiveRentUnit: 'monthly',
         floorInfoUnknown: initialData.floor_info === '未知', floorUnknown: initialData.floor === '未知',
         oldAddressUnknown: initialData.old_address === '未知', oldSubmarketUnknown: initialData.old_sub_market === '未知',
         oldDistrictUnknown: initialData.old_district === '未知', oldGradeUnknown: initialData.old_building_grade === '未知',
@@ -663,7 +664,7 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
       rent_free_months: data.rent_free_months ?? null,
       effective_rent: monthlyRent(data.effective_rent, effectiveRentUnit),
       is_effective_rent_estimated: data.is_effective_rent_estimated === true,
-      transaction_date: null,
+      transaction_date: mode === 'edit' ? initialData?.transaction_date ?? null : null,
       transaction_year: data.transaction_year,
       transaction_quarter: data.transaction_quarter,
       remarks: data.remarks?.trim() || null,

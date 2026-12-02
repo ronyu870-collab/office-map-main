@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StackingPlanWorkspace } from '../StackingPlanWorkspace';
+import styles from '../StackingPlanWorkspace.module.css';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 
 const mocks = vi.hoisted(() => ({
@@ -38,6 +39,71 @@ beforeEach(() => {
   mocks.getSessionFast.mockResolvedValue({ session: { access_token: 'test-token' }, role: 'admin' });
   mocks.withImpersonationHeaders.mockImplementation((headers: HeadersInit) => new Headers(headers));
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => fixture })));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('Stacking Plan detail modality', () => {
+  function viewport(initialWidth: number) {
+    let width = initialWidth;
+    const changes = new EventTarget();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() {
+        const maxWidth = query.match(/max-width:\s*([\d.]+)px/)?.[1];
+        const exclusiveWidth = query.match(/width\s*<\s*([\d.]+)px/)?.[1];
+        return maxWidth !== undefined ? width <= Number(maxWidth)
+          : exclusiveWidth !== undefined && width < Number(exclusiveWidth);
+      },
+      addEventListener: changes.addEventListener.bind(changes),
+      removeEventListener: changes.removeEventListener.bind(changes),
+    }));
+    return (nextWidth: number) => act(() => {
+      width = nextWidth;
+      changes.dispatchEvent(new Event('change'));
+    });
+  }
+
+  it.each([640, 700, 1280])('keeps in-page details non-modal at %spx', async width => {
+    viewport(width);
+    const overflow = document.body.style.overflow;
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: '分层详情' }));
+    const trigger = screen.getByRole('button', { name: /奥迪/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    expect(document.body.style.overflow).toBe(overflow);
+    const details = screen.getByRole('complementary', { name: '租赁单元详情' });
+    expect(details).not.toHaveAttribute('aria-modal');
+    expect(details).not.toHaveClass(styles.drawerActive);
+    expect(screen.queryByRole('button', { name: '关闭租赁详情' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('moves the open mobile drawer in-page and restores scrolling at 640px', async () => {
+    const resize = viewport(639);
+    const overflow = document.body.style.overflow;
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: /奥迪/ }));
+
+    const details = screen.getByRole('dialog', { name: '租赁单元详情' });
+    expect(details).toHaveAttribute('aria-modal', 'true');
+    expect(details).toHaveClass(styles.drawerActive);
+    expect(screen.getByRole('button', { name: '关闭租赁详情' })).toHaveClass(styles.drawerBackdrop);
+    expect(screen.getByRole('button', { name: '关闭详情' })).toHaveFocus();
+    expect(document.body.style.overflow).toBe('hidden');
+
+    resize(639.5);
+    expect(details).toHaveAttribute('aria-modal', 'true');
+    resize(640);
+    expect(screen.getByRole('complementary', { name: '租赁单元详情' })).toBe(details);
+    expect(details).not.toHaveAttribute('aria-modal');
+    expect(details).not.toHaveClass(styles.drawerActive);
+    expect(document.body.style.overflow).toBe(overflow);
+  });
 });
 
 describe('Stacking Plan actual workspace focus continuity', () => {
