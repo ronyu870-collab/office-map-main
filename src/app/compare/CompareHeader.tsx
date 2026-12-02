@@ -24,13 +24,13 @@ export function CompareHeader({ targetName, competitorCount, returnTo, backHref,
     : path === '/intelligence' || path === '/' ? '返回 AI 选址'
       : path === '/lease-submission/history' ? '返回成交记录' : '返回地图';
   return (
-    <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-200 bg-white px-4 py-2 shadow-sm lg:px-5 lg:py-3">
-      <Link href={back} prefetch={false} className="flex min-h-11 items-center gap-1.5 text-sm text-zinc-500 hover:text-zinc-800 lg:min-h-0"><ArrowLeft size={16} />{backLabel}</Link>
-      <span className="text-zinc-300">|</span><h1 className="text-sm font-semibold text-zinc-800">楼宇对比</h1>
-      {targetName ? <span className="truncate text-xs text-zinc-400">{targetName}</span> : null}
-      {competitorCount !== undefined ? <span className="ml-auto text-xs text-zinc-400">已选 {competitorCount} / {MAX_COMPARE_COMPETITORS} 个竞品</span> : null}
+    <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 py-2 shadow-sm lg:px-5 lg:py-3">
+      <Link href={back} prefetch={false} className="flex min-h-11 items-center gap-1.5 text-sm text-[var(--cd-color-text-secondary)] hover:text-zinc-800 lg:min-h-0"><ArrowLeft size={16} />{backLabel}</Link>
+      <span className="text-[var(--cd-color-text-secondary)]">|</span><h1 className="text-sm font-semibold text-zinc-800">楼宇对比</h1>
+      {targetName ? <span className="truncate text-sm text-[var(--cd-color-text-secondary)]">{targetName}</span> : null}
+      {competitorCount !== undefined ? <span className="ml-auto text-sm text-[var(--cd-color-text-secondary)]">已选 {competitorCount} / {MAX_COMPARE_COMPETITORS} 个竞品</span> : null}
       {pitchBuildingIds?.length ? <PitchHandoffLink source={{ kind: 'buildings', buildingIds: pitchBuildingIds }}
-        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 text-sm font-medium text-[#003e7e] hover:bg-blue-50 lg:min-h-8" /> : null}
+        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--cd-color-border)] px-2.5 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] lg:min-h-8" /> : null}
     </header>
   );
 }

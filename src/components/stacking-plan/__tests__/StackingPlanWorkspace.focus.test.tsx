@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import postcss from 'postcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StackingPlanWorkspace } from '../StackingPlanWorkspace';
@@ -44,6 +47,23 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it('allows page panning from both horizontally scrollable unit tracks', () => {
+  const sheet = postcss.parse(readFileSync(resolve('src/components/stacking-plan/StackingPlanWorkspace.module.css'), 'utf8'));
+  for (const track of ['.units', '.miniUnits']) {
+    const overflow: string[] = [];
+    sheet.walkRules(rule => {
+      if (!rule.selectors.includes(track)) return;
+      rule.walkDecls('overflow-x', decl => { overflow.push(decl.value); });
+      rule.walkDecls('touch-action', decl => {
+        expect(decl.value.split(/\s+/)).toEqual(expect.arrayContaining([
+          expect.stringMatching(/^(auto|manipulation|pan-y)$/),
+        ]));
+      });
+    });
+    expect(overflow).toContain('auto');
+  }
 });
 
 describe('Stacking Plan detail modality', () => {
@@ -130,6 +150,28 @@ describe('Stacking Plan actual workspace focus continuity', () => {
     expect(screen.getByLabelText('租户 / 用途')).toBe(tenant);
     expect(document.activeElement).toBe(tenant);
     expect(tenant.value).toBe('奥迪租户中国');
+  });
+
+  it('locks every draft field until the save settles and retains the draft on failure', async () => {
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: /奥迪/ }));
+    fireEvent.click(screen.getByRole('button', { name: /编辑信息/ }));
+    const notes = screen.getByLabelText('备注 / 待核验事项');
+    fireEvent.change(notes, { target: { value: '需复核面积' } });
+    let rejectSave!: (error: Error) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject; }));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    for (const label of ['租户 / 用途', '来源标注状态', '单元面积（㎡）', '备注 / 待核验事项']) {
+      expect(screen.getByLabelText(label)).toBeDisabled();
+    }
+    await waitFor(() => expect(rejectSave).toBeTypeOf('function'));
+    await act(async () => rejectSave(new Error('保存失败')));
+    expect(notes).toBeEnabled();
+    expect(notes).toHaveValue('需复核面积');
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ space: { ...fixture.spaces[0], notes: '需复核面积', revision: 2 } })));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await screen.findByRole('button', { name: /编辑信息/ });
+    expect(screen.getByText('草稿修改已保存，空间事实仍属待核验来源。')).toBeVisible();
   });
 
   it('keeps unsaved notes editable during the filter transition and does not rewrite the source snapshot', async () => {

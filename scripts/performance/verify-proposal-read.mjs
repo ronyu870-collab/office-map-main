@@ -1,3 +1,4 @@
+import { openMapDrawingTools } from '../verification/workspace-actions.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { writeFile } from 'node:fs/promises';
@@ -194,6 +195,7 @@ try {
         if (identityBaseline && mobile) await page.goto(new URL('/intelligence/proposal', base).href);
         else {
           if (mobile) {
+            await openMapDrawingTools(page);
             const link = await openProposal.boundingBox();
             const modeSelect = page.getByRole('combobox', { name: '地图显示模式', exact: true });
             const modes = await (await modeSelect.isVisible() ? modeSelect : page.getByRole('group', { name: /^(移动端)?地图显示模式$/ })).boundingBox();

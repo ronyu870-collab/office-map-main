@@ -280,7 +280,25 @@ describe('comparison regressions', () => {
     fireEvent.change(screen.getByLabelText('筛选上限'), { target: { value: '2026-08-01' } });
     fireEvent.click(add);
     expect(screen.getByRole('alert')).toHaveTextContent('起始日期不能晚于结束日期');
-    expect(screen.getAllByRole('button', { name: '删除筛选条件' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '删除筛选条件' })).toHaveClass('min-h-11', 'min-w-11');
+  });
+
+  it('shows each selected column’s quarter and warns only when known quarters differ', async () => {
+    state.search += '&competitors=b0';
+    state.fetch.mockImplementation(async (slice?: CompareReadSlice) => ({
+      buildings: slice?.scope === 'selected' ? buildings.filter(row => slice.ids.includes(row.id)).map(row => ({
+        ...row, building_metrics: [{ record_year: 2026, record_quarter: row.id === 'target' ? 1 : 2 }],
+      })) : buildings,
+      brochures: [],
+    }));
+    render(<BuildingCompareWorkspace />);
+    const warning = await screen.findByText('跨季度对比 · 2026 Q1、2026 Q2');
+    expect(warning.closest('tr')).toHaveTextContent('市场经营数据');
+    expect(screen.getByRole('columnheader', { name: /Target/ })).toHaveTextContent('数据期 2026 Q1');
+    expect(screen.getByRole('columnheader', { name: /Candidate 0/ })).toHaveTextContent('数据期 2026 Q2');
+    fireEvent.click(screen.getByRole('button', { name: /Candidate 0/ }));
+    await screen.findByText('已知数据期 · 2026 Q1');
+    expect(screen.queryByText(/跨季度对比/)).not.toBeInTheDocument();
   });
 
   it('explains the competitor limit, keeps the target fixed and restores a table with zero visible metrics', async () => {

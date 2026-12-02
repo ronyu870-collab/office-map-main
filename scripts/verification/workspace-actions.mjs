@@ -15,3 +15,10 @@ export async function ensureWorkspacePhotoOpen(detail) {
   await detail.locator('[data-building-photo-gallery]:not([hidden])').waitFor({ state: 'visible' });
   return trigger;
 }
+
+export async function openMapDrawingTools(page) {
+  const toggle = page.getByRole('button', { name: '市场与制图', exact: true });
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') {
+    await toggle.click();
+  }
+}

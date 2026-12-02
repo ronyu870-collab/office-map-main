@@ -28,13 +28,16 @@ export async function verifyShortViewport(page, { base }) {
     const stage = await page.locator('.map-workspace-layout').boundingBox();
     assert.ok(stage.height >= viewport.height * .4, `short viewport ${viewport.width}×${viewport.height} retains at least 40% for map and reading: ${stage.height}`);
     assert.ok(await page.locator('.map-workspace-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'short tools do not overflow horizontally');
+    const tools = page.getByRole('button', { name: '市场与制图', exact: true });
+    assert.equal(await tools.getAttribute('aria-expanded'), 'false');
     const stats = page.getByRole('region', { name: '市场实时指标', exact: true });
-    assert.equal(await stats.locator('dd').count(), 4, 'all metrics stay directly visible without a disclosure');
+    assert.equal(await stats.isVisible(), false);
+    await tools.click();
+    await stats.waitFor();
+    assert.equal(await stats.locator('dd').count(), 4);
     const header = page.locator('.map-workbench-tools');
     await header.evaluate(el => { el.scrollTop = 0; });
-    const bounds = await stats.boundingBox(), headerBounds = await header.boundingBox();
-    assert.ok(bounds.y >= headerBounds.y && bounds.y + bounds.height <= headerBounds.y + headerBounds.height, 'all metric values are directly inside the initial tools viewport');
-    assert.equal(await page.getByText('市场指标', { exact: true }).count(), 0, 'no folded market summary replaces the live metrics');
+    const headerBounds = await header.boundingBox();
     for (const control of [page.getByRole('searchbox', { name: '搜索楼宇、子市场、业主或物业', exact: true }), page.getByRole('button', { name: '筛选', exact: true }), page.locator('.map-workspace-legend > summary'), page.getByRole('button', { name: '未来供应', exact: true }), page.getByRole('button', { name: '项目列表', exact: true })]) {
       await control.scrollIntoViewIfNeeded();
       const box = await control.boundingBox();
@@ -42,6 +45,7 @@ export async function verifyShortViewport(page, { base }) {
     }
     await page.setViewportSize({ width: viewport.width, height: 700 });
     assert.ok(await stats.isVisible(), 'taller windows retain the same live statistics');
+    await tools.click();
     await page.setViewportSize(viewport);
     // Search results can take over the panel; select the same project again.
     await page.getByRole('button', { name: /^CBD甲楼 CBD/ }).click();
@@ -58,7 +62,7 @@ export async function verifyShortViewport(page, { base }) {
     await dialog.getByRole('heading', { name: 'CBD甲楼', exact: true }).waitFor();
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
-    results.push({ ...viewport, stageHeight: stage.height, readingHeight: scroll.height, mapStrip, regionCameraIssued: true, allMetricsDirectlyVisible: true, materialActionReachable: true, toolsScrollReachable: true });
+    results.push({ ...viewport, stageHeight: stage.height, readingHeight: scroll.height, mapStrip, regionCameraIssued: true, marketDisclosureReachable: true, materialActionReachable: true, toolsScrollReachable: true });
   }
   return { shortViewport: results };
 }

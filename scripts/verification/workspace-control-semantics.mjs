@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clickWorkspaceAction, ensureWorkspacePhotoOpen } from './workspace-actions.mjs';
+import { clickWorkspaceAction, ensureWorkspacePhotoOpen, openMapDrawingTools } from './workspace-actions.mjs';
 export async function verifyControlSemantics(page,{width,base,role=width===1024?'admin':'viewer'}) {
   // Do not consume the combined suite's intentional first-photo 403.
   let releasePhoto, photoFailure = true;
@@ -23,6 +23,7 @@ export async function verifyControlSemantics(page,{width,base,role=width===1024?
   await page.goto(new URL('/map',base).href);
   await page.locator('#map-container [data-building-id]').first().waitFor();
   await inspect('map');
+  await openMapDrawingTools(page);
   const legend=page.locator('.map-workspace-legend > summary');
   assert.match(await legend.ariaSnapshot(),/图例/, 'the compact icon retains its accessible name');
   assert.equal(await legend.getAttribute('aria-expanded'),'false');

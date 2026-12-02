@@ -27,7 +27,7 @@ import { verifySupplyMarkers } from './workspace-supply-markers.mjs';
 import { verifyFutureConditions } from './workspace-future-filters.mjs';
 import { verifyWorkspaceFilters } from './workspace-filters.mjs';
 import { verifyTransitFilters, transitMapData } from './workspace-transit-filters.mjs';
-import { clickWorkspaceAction } from './workspace-actions.mjs';
+import { clickWorkspaceAction, openMapDrawingTools } from './workspace-actions.mjs';
 import { verifyFullListReading } from './workspace-full-list-reading.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -177,6 +177,7 @@ try {
       await page.goto(new URL('/map', base).href);
       await page.locator('#map-container [data-building-id="10000000-1111-4111-8111-111111111111"]').first().waitFor();
       assert.equal(await page.locator('.map-workspace-right').getAttribute('aria-hidden'), 'true');
+      await openMapDrawingTools(page);
       const liveStats = page.getByRole('region', { name: '市场实时指标', exact: true });
       await liveStats.getByText('地图项目', { exact: true }).waitFor();
       assert.equal(await liveStats.locator('summary').count(), 0, 'metric values are directly readable');

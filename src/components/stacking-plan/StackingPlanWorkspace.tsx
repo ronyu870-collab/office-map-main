@@ -192,7 +192,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
     if (!selected) return;
     const keyboard = (event: KeyboardEvent) => {
       if (event.key === 'Tab' && modalDrawerOpen) {
-        const controls = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea,a[href],[tabindex="0"]') ?? []).filter(el => el.getClientRects().length > 0);
+        const controls = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]') ?? []).filter(el => el.getClientRects().length > 0);
         const first = controls[0], last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -298,6 +298,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
           area_sqm: parsedArea, notes: edit.notes,
         },
       });
+      if (loadedIdentity.current !== identity) return;
       setPayload(previous => previous && ({
         ...previous, spaces: previous.spaces.map(s => s.id === selected.id ? next.space as Space : s),
       }));
@@ -442,14 +443,13 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
         <Link href={brokerReturn(backHref) ?? mapBuildingHref(buildingId)} prefetch={false} className={styles.back}>
           <ArrowLeft size={16} /> 返回项目详情
         </Link>
-        <span className={styles.brand}>Stacking Plan</span>
       </header>
 
       <div className={styles.container} aria-busy={refreshing}>
         {refreshing && payload ? <p role="status" className={styles.refreshStatus}>正在刷新，保留上次结果…</p> : null}
         <div className={styles.heading}>
           <div>
-            <h1>{payload?.building.name ?? '楼宇租赁堆叠图'} <span>Stacking Plan</span></h1>
+            <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
           </div>
           <button type="button" onClick={refreshData} disabled={refreshing}
             className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
@@ -639,10 +639,10 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                     </div>) : <p className={styles.none}>暂无租金记录</p>}
 
                   {!isEditing ? <>
-                    <button type="button" className={styles.editButton} onClick={() => setIsEditing(true)}>
+                    <button type="button" className={styles.editButton} disabled={saving} onClick={() => setIsEditing(true)}>
                       <Edit3 size={16}/> 编辑信息 <ChevronRight size={15}/>
                     </button>
-                  </> : <div className={styles.editPanel}>
+                  </> : <fieldset disabled={saving} aria-label="编辑单元信息" className={styles.editPanel}>
                     <div className={styles.editPanelHeader}><h3>编辑信息</h3><button type="button"
                       onClick={() => setIsEditing(false)}>取消编辑</button></div>
                     <div className={styles.field}><label htmlFor="sp-tenant">租户 / 用途</label>
@@ -662,7 +662,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                     <button type="button" onClick={() => void save()} disabled={saving} className={styles.save}>
                       <Check size={16}/>{saving ? '正在保存…' : '保存修改'}
                     </button>
-                  </div>}
+                  </fieldset>}
                 </>}
               </aside>
             </div>}

@@ -1,3 +1,4 @@
+import { openMapDrawingTools } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -48,6 +49,7 @@ async function checkWorkspaceLayout(page, width) {
   });
 
   await check('map modes beside a stock popup', async () => {
+    await openMapDrawingTools(page);
     const modes = page.getByRole('group', { name: '地图显示模式', exact: true });
     await page.locator(`#map-container [data-building-id="${tower.id}"]`).first().click();
     const popup = page.locator('.building-popup');
