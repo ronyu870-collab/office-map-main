@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import {
@@ -11,7 +12,12 @@ import {
   researchEditions,
   type ResearchEdition,
 } from '@/src/config/quarterlyResearch';
-import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
+import {
+  trackReportDisplayed,
+  trackReportInteraction,
+  type ReportDocumentDescriptor,
+} from '@/src/lib/research-studio/contract';
+import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import { HistoryDualChart } from './components/HistoryDualChart';
 import { SpatialSubmarketWorkspace, type SpatialMetricKey } from './components/SpatialSubmarketWorkspace';
@@ -20,12 +26,33 @@ import { DemandSupplyProjectsSection } from './components/DemandSupplyProjectsSe
 import styles from './flagship.module.css';
 
 const SCENE_ANCHORS = [
-  { id: 'scene-overview', label: '01 概览', fullLabel: '01 开篇与核心摘要' },
-  { id: 'scene-history', label: '02 历史走势', fullLabel: '02 市场历史变化（供需与租空）' },
-  { id: 'scene-spatial', label: '03 分区与底表', fullLabel: '03 8 大甲级子市场与全量表' },
-  { id: 'scene-matrix', label: '04 二维矩阵', fullLabel: '04 租金-空置率矩阵与双区对比' },
-  { id: 'scene-outlook', label: '05 需求与供应', fullLabel: '05 需求、未来供应与重点项目' },
+  { id: 'scene-overview', shortLabel: '01 概览', fullLabel: '01 开篇与核心摘要' },
+  { id: 'scene-history', shortLabel: '02 历史走势', fullLabel: '02 市场历史变化（供需与租空）' },
+  { id: 'scene-spatial', shortLabel: '03 分区与底表', fullLabel: '03 8 大甲级子市场与全量表' },
+  { id: 'scene-matrix', shortLabel: '04 二维矩阵', fullLabel: '04 租金-空置率矩阵与双区对比' },
+  { id: 'scene-outlook', shortLabel: '05 需求与供应', fullLabel: '05 需求、未来供应与重点项目' },
 ] as const;
+
+function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescriptor {
+  return {
+    id: payload.edition,
+    edition: payload.edition,
+    kind: 'quarterly-market',
+    moduleName: 'quarterly-research',
+    readingEntry: 'quarterly_research',
+    title: '北京写字楼研究',
+    shortTitle: payload.shortTitle,
+    accessScope: 'admin-only',
+    scenes: SCENE_ANCHORS,
+    provenance: {
+      status: 'reported',
+      scopeStatement: payload.scope,
+      sourceLabel: payload.sourceLabel,
+      limitations: payload.limitations,
+    },
+    evidenceDigest: payload.evidence.digest,
+  };
+}
 
 export function QuarterlyResearchFlagship() {
   const { session, status } = useAppSession();
@@ -61,6 +88,8 @@ export function QuarterlyResearchFlagship() {
   const error = failure?.key === requestKey ? failure.message : '';
   // Keep previous edition visible while smoothly transitioning to the newly requested edition
   const payload = allowed && loaded?.owner === owner ? loaded.payload : null;
+  const sceneIds = useMemo(() => SCENE_ANCHORS.map(s => s.id), []);
+  useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
   const lastLoggedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -98,18 +127,7 @@ export function QuarterlyResearchFlagship() {
         const auditKey = `${owner}:${nextPayload.edition}`;
         if (lastLoggedRef.current !== auditKey) {
           lastLoggedRef.current = auditKey;
-          observeBusinessReading(
-            'VIEW_RESEARCH_REPORT',
-            'quarterly-research',
-            {
-              target_table: 'research_reports',
-              target_id: nextPayload.edition,
-              edition: nextPayload.edition,
-              variant: 'v2_flagship',
-              observation: 'report_displayed',
-            },
-            'quarterly_research',
-          );
+          trackReportDisplayed(buildDescriptor(nextPayload), true, 'v2_flagship');
         }
       } catch (cause) {
         if (!stopped) {
@@ -170,27 +188,14 @@ export function QuarterlyResearchFlagship() {
     };
   }, [allowed, token, owner, edition, attempt, requestKey]);
 
+  const descriptor = useMemo(() => (payload ? buildDescriptor(payload) : null), [payload]);
+
   const trackControl = useCallback(
     (section: string, control: string) => {
-      if (!allowed || !payload) return;
-      const safeSection = section.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'overview';
-      const safeControl = control.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'action';
-      observeBusinessReading(
-        'VIEW_RESEARCH_SECTION',
-        'quarterly-research',
-        {
-          target_table: 'research_reports',
-          target_id: payload.edition,
-          edition: payload.edition,
-          section: safeSection,
-          control: safeControl,
-          variant: 'v2_flagship',
-          observation: 'chapter_requested',
-        },
-        'quarterly_research',
-      );
+      if (!allowed || !descriptor) return;
+      trackReportInteraction(descriptor, true, section, control, 'v2_flagship');
     },
-    [allowed, payload],
+    [allowed, descriptor],
   );
 
   const jumpToScene = (id: string) => {
@@ -254,32 +259,17 @@ export function QuarterlyResearchFlagship() {
 
   return (
     <div className={styles.page}>
-      {/* Sticky unified light navigation bar */}
-      <header className={styles.topBar}>
-        <div className={styles.topBarInner}>
-          <div className={styles.brandGroup}>
-            <Link href="/" className={styles.homeLink}>
-              ← 返回平台
-            </Link>
-            <span className={styles.topDivider} aria-hidden="true" />
-            <span className={styles.topTitle}>北京写字楼研究</span>
-            {loadingEdition && <span className={styles.updatingBadge}>切换中…</span>}
-          </div>
-
-          <nav className={styles.sceneNav} aria-label="章节快捷导航">
-            {SCENE_ANCHORS.map(item => (
-              <button
-                key={item.id}
-                type="button"
-                className={`${styles.sceneAnchor} ${activeScene === item.id ? styles.sceneAnchorActive : ''}`}
-                onClick={() => jumpToScene(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className={styles.topActions}>
+      <ReportTopBar
+        title="北京写字楼研究"
+        homeHref="/"
+        statusBadge={loadingEdition ? <span className={styles.updatingBadge}>切换中…</span> : undefined}
+        scenes={SCENE_ANCHORS}
+        activeScene={activeScene}
+        onJumpScene={jumpToScene}
+        drawerOpen={drawerOpen}
+        onOpenDrawer={() => setDrawerOpen(true)}
+        actions={
+          <>
             <div className={styles.segmented} role="group" aria-label="季度版本切换">
               {researchEditions.map(ed => (
                 <button
@@ -312,82 +302,35 @@ export function QuarterlyResearchFlagship() {
             <Link href="/quarterly-research" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
               返回旧版
             </Link>
+          </>
+        }
+      />
 
-            <button
-              type="button"
-              className={styles.drawerToggle}
-              aria-expanded={drawerOpen}
-              aria-label="打开报告目录"
-              onClick={() => setDrawerOpen(true)}
-            >
-              目录
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Auto-closing TOC drawer */}
-      {drawerOpen && (
-        <div
-          className={styles.drawerBackdrop}
-          role="dialog"
-          aria-modal="true"
-          aria-label="报告目录"
-          onClick={e => {
-            if (e.target === e.currentTarget) setDrawerOpen(false);
-          }}
-        >
-          <div className={styles.drawerPanel}>
-            <div className={styles.drawerHeader}>
-              <h2 className={styles.drawerTitle}>报告目录 · {payload.shortTitle}</h2>
-              <button
-                type="button"
-                className={styles.drawerClose}
-                aria-label="关闭目录"
-                onClick={() => setDrawerOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className={styles.drawerList}>
-              {SCENE_ANCHORS.map(item => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={styles.drawerItem}
-                  onClick={() => jumpToScene(item.id)}
-                >
-                  {item.fullLabel}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={styles.drawerItem}
-                onClick={() => jumpToScene('scene-appendix')}
-              >
-                附录：宏观经济、指标口径与证据核验
-              </button>
-            </div>
-
-            <div className={styles.drawerMeta}>
-              {pitchEnabled && (
-                <PitchHandoffLink
-                  source={{ kind: 'quarterly-research', edition: payload.edition }}
-                  className={styles.subtleLink}
-                  label="将本期正式样本加入 Pitch"
-                />
-              )}
-              <Link href="/quarterly-research" className={styles.subtleLink}>
-                返回旧版研究报告
-              </Link>
-              <Link href="/" className={styles.subtleLink}>
-                返回系统首页
-              </Link>
-            </div>
-          </div>
-        </div>
-      )}
+      <ReportTocDrawer
+        open={drawerOpen}
+        title={`报告目录 · ${payload.shortTitle}`}
+        scenes={SCENE_ANCHORS}
+        extraItems={[{ id: 'scene-appendix', label: '附录：宏观经济、指标口径与证据核验' }]}
+        onJumpScene={jumpToScene}
+        onClose={() => setDrawerOpen(false)}
+        footerLinks={
+          <>
+            {pitchEnabled && (
+              <PitchHandoffLink
+                source={{ kind: 'quarterly-research', edition: payload.edition }}
+                className={styles.subtleLink}
+                label="将本期正式样本加入 Pitch"
+              />
+            )}
+            <Link href="/quarterly-research" className={styles.subtleLink}>
+              返回旧版研究报告
+            </Link>
+            <Link href="/" className={styles.subtleLink}>
+              返回系统首页
+            </Link>
+          </>
+        }
+      />
 
       {/* Main natural document flow */}
       <main className={styles.main}>

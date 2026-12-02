@@ -1,26 +1,26 @@
 .page {
-  --qr-ground: #f4f3ef;
-  --qr-surface: #faf9f6;
-  --qr-surface-muted: #eceae3;
-  --qr-surface-hover: #f0eee7;
-  --qr-border: #dcd8ce;
-  --qr-border-strong: #c8c3b6;
-  --qr-ink: #1e252b;
-  --qr-ink-muted: #5a636b;
-  --qr-brand: #0a4a84;
-  --qr-brand-soft: #e5edf5;
-  --qr-brand-mid: #4676a3;
-  --qr-warm: #a65233;
-  --qr-warm-soft: #f5e9e4;
-  --qr-sage: #2d6a54;
-  --qr-sage-soft: #e5f0eb;
-  --qr-illustrative: #8a929a;
+  --qr-ground: var(--rs-ground);
+  --qr-surface: var(--rs-surface);
+  --qr-surface-muted: var(--rs-surface-muted);
+  --qr-surface-hover: var(--rs-surface-hover);
+  --qr-border: var(--rs-border);
+  --qr-border-strong: var(--rs-border-strong);
+  --qr-ink: var(--rs-ink);
+  --qr-ink-muted: var(--rs-ink-muted);
+  --qr-brand: var(--rs-brand);
+  --qr-brand-soft: var(--rs-brand-soft);
+  --qr-brand-mid: var(--rs-brand-mid);
+  --qr-warm: var(--rs-warm);
+  --qr-warm-soft: var(--rs-warm-soft);
+  --qr-sage: var(--rs-sage);
+  --qr-sage-soft: var(--rs-sage-soft);
+  --qr-illustrative: var(--rs-illustrative);
 
   /* Strictly 3 core type scales + 1 display hero title, 2 weights (400 / 600) */
-  --qr-fs-hero: clamp(24px, 2.5vw, 32px);
-  --qr-fs-heading: clamp(19px, 1.6vw, 22px);
-  --qr-fs-body: 15px;
-  --qr-fs-meta: 13px;
+  --qr-fs-hero: var(--rs-fs-hero);
+  --qr-fs-heading: var(--rs-fs-heading);
+  --qr-fs-body: var(--rs-fs-body);
+  --qr-fs-meta: var(--rs-fs-meta);
 
   min-height: 100svh;
   flex: 1 0 auto;
