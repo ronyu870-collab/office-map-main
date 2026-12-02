@@ -3,14 +3,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), restore: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
+const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), submit: vi.fn(), restore: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
 const buildings = [
   { id: 'test-building', name: 'Synthetic Tower', submarket: 'CBD', district: '朝阳区', grade: 'A' },
   { id: 'second-building', name: 'Remote Plaza', submarket: '金融街', district: '西城区', grade: 'A' },
 ];
 vi.mock('@/src/hooks/useBuildings', () => ({ useBuildings: () => ({ buildings, isLoading: false }) }));
 vi.mock('@/src/services/leaseTransactionDraftService', () => ({ getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: vi.fn() }));
-vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: vi.fn(), updateTransaction: (...args: unknown[]) => state.update(...args) }));
+vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => ({ select: async () => ({ data: [], error: null }) }) } }));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({
@@ -454,4 +454,27 @@ describe('新增成交的企业联想与近期成交', () => {
     expect(state.companyDeals).toHaveBeenCalledExactlyOnceWith(selected, expect.any(AbortSignal));
     expect(state.companyAssessment).not.toHaveBeenCalled();
   });
+});
+
+it('starts a clean transaction after submitting daily rents and an unknown floor', async () => {
+  const { mapLeaseRecordToFormDefaults } = await import('../leaseEntryModel');
+  state.restore.mockResolvedValueOnce({ updatedAt: '2026-10-25', draft: {
+    values: mapLeaseRecordToFormDefaults({ ...record, floor: '未知', face_rent: 5, effective_rent: 4 }),
+    ui: {
+      faceRentUnit: 'daily', effectiveRentUnit: 'daily', floorUnknown: true, floorInfoUnknown: false,
+      oldAddressUnknown: false, oldSubmarketUnknown: false, oldDistrictUnknown: false, oldGradeUnknown: false,
+      isCustomSubIndustry: false, customSubIndustryText: '', isOnBehalf: false, behalfUserId: '',
+      manualBuilding: false, manualOldBuilding: false, buildingLocked: true, oldBuildingLocked: false,
+    },
+  } });
+  state.submit.mockResolvedValueOnce({ success: true, data: record });
+  openForm(); await ready();
+  expect(document.getElementById('floor')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));
+  expect(screen.getByLabelText(/表面租金.*月/)).toHaveValue(null);
+  expect(screen.getByLabelText(/有效租金.*月/)).toHaveValue(null);
+  expect(document.getElementById('floor')).toBeEnabled();
+  expect(company()).toHaveValue('');
+  expect(state.restore).toHaveBeenCalledTimes(1);
 });

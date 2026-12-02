@@ -102,36 +102,20 @@ function RecommendationCard({
 }) {
   const visibleReasons = expanded ? building.reasons : building.reasons.slice(0, 2);
   return (
-    <article className={`rounded-[var(--cd-radius-lg)] border bg-white transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)] shadow-[0_4px_18px_rgb(15_23_42_/_0.05)]' : 'border-[var(--cd-color-border)]'}`}>
+    <article className={`rounded-[var(--cd-radius-lg)] border bg-white text-sm transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)] shadow-[0_4px_18px_rgb(15_23_42_/_0.05)]' : 'border-[var(--cd-color-border)]'}`}>
       <div className="p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${rank <= 3 ? 'bg-[var(--cd-color-brand)] text-white' : 'bg-slate-100 text-slate-600'}`}>{rank}</span>
-              <h3 className="max-w-[520px] truncate text-[15px] font-semibold text-slate-900">{building.name}</h3>
-              <Badge tone="neutral">{formatGrade(building.grade)}</Badge>
-              {rank <= 5 ? <Badge tone="brand">AI 推荐 #{rank}</Badge> : null}
-            </div>
-            <div className="mt-1.5 text-xs text-slate-500">
-              {building.district || '—'} · {building.submarket || '—'}
-              {building.brochure?.address ? ` · ${building.brochure.address}` : ''}
-            </div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="break-words text-base font-semibold text-slate-900">{building.name}</h3>
+            <p className="mt-1 text-slate-600">第 {rank} 名 · {formatGrade(building.grade)} · {building.district || '—'} · {building.submarket || '—'}</p>
+            {building.brochure?.address && <p className="text-slate-600">{building.brochure.address}</p>}
           </div>
-          <div className="flex items-start gap-3">
-            <div className="text-right">
-              <div className="text-[10px] text-slate-400">综合匹配</div>
-              {building.score === null ? (
-                <div className="mt-1 text-sm font-semibold text-slate-600">符合硬条件</div>
-              ) : (
-                <div className="mt-0.5 text-2xl font-semibold tabular-nums text-[var(--cd-color-brand)]">{building.score}<span className="text-[10px] font-normal text-slate-400"> /100</span></div>
-              )}
-              <div className="mt-0.5 text-[10px] text-slate-400">数据完整度 {building.dataCompleteness}%</div>
-            </div>
+          <div className="shrink-0">
             <button
               type="button"
               onClick={onToggleSelected}
               aria-pressed={selected}
-              className={`inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-md)] border px-2.5 text-xs font-medium transition ${selected ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]'}`}
+              className={`inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-md)] border px-2.5 transition ${selected ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]'}`}
             >
               {selected ? <Check size={13} aria-hidden="true" /> : null}
               {selected ? (aiPreselected ? 'AI 预选' : '已确认') : '加入方案'}
@@ -139,79 +123,64 @@ function RecommendationCard({
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">租金</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{building.rentDaily === null ? '—' : `¥${building.rentDaily.toFixed(1)}`}</div>
-            <div className="text-[10px] text-slate-400">元/㎡/天 · {building.rentBasisLabel || '—'}</div>
-          </div>
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">地铁</div>
-            <div className="mt-1 line-clamp-1 text-sm font-semibold text-slate-900">{building.brochure?.metroAccess || '—'}</div>
-            <div className="text-[10px] text-slate-400">楼书通达信息</div>
-          </div>
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">标准层面积</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}</div>
-            <div className="text-[10px] text-slate-400">非实时可租面积</div>
-          </div>
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">空置率</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{formatVacancy(building.metrics.vacancyRate ?? null)}</div>
-            <div className="text-[10px] text-slate-400">市场指标 · {building.metricPeriod || '—'}</div>
-          </div>
+        <div className="mt-3 space-y-1 border-y border-slate-100 py-3 text-slate-700">
+          <p>租金 · {building.rentDaily === null ? '—' : building.rentDaily.toFixed(1)} 元/㎡/天 · {building.rentBasisLabel || '—'}</p>
+          <p>数据期间 · {building.metricPeriod || '—'} · 空置率 {formatVacancy(building.metrics.vacancyRate ?? null)}</p>
+          <p>标准层面积 · {building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}（非实时可租面积）</p>
+          <p>地铁（楼书通达信息） · {building.brochure?.metroAccess || '—'}</p>
         </div>
 
         <div className="mt-4">
-          <div className="text-[11px] font-semibold text-slate-600">核心推荐理由</div>
+          <div className="font-semibold text-slate-600">核心推荐理由</div>
           <div className="mt-2 grid gap-1.5 lg:grid-cols-2">
             {visibleReasons.length > 0 ? visibleReasons.map(reason => (
-              <div key={reason} className="flex items-start gap-2 text-xs leading-5 text-slate-600">
+              <div key={reason} className="flex items-start gap-2 leading-5 text-slate-600">
                 <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
                 <span>{reason}</span>
               </div>
-            )) : <div className="text-xs text-slate-400">当前没有额外排序偏好，项目主要因满足硬条件进入候选。</div>}
+            )) : <div className="text-slate-600">当前没有额外排序偏好，项目主要因满足硬条件进入候选。</div>}
           </div>
         </div>
 
         {expanded ? (
           <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 lg:grid-cols-2">
             <div>
-              <div className="text-[11px] font-semibold text-slate-600">评分构成</div>
+              <div className="font-semibold text-slate-600">评分构成</div>
+              <p className="text-slate-600">{building.score === null ? '符合硬条件' : `综合匹配 ${building.score}/100`} · 数据完整度 {building.dataCompleteness}%</p>
               <div className="mt-2 space-y-2">
                 {building.scoreBreakdown.length > 0 ? building.scoreBreakdown.map(factor => (
                   <div key={factor.key} className="rounded-md bg-slate-50 px-3 py-2">
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <span className="font-medium text-slate-700">{factor.label}</span>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-700">{factor.label}</span>
                       <span className="tabular-nums text-slate-500">{Math.round(factor.score)} / {factor.max}</span>
                     </div>
-                    <div className="mt-1 text-[11px] leading-4 text-slate-400">{factor.detail}</div>
+                    <div className="mt-1 leading-4 text-slate-600">{factor.detail}</div>
                   </div>
-                )) : <div className="text-xs text-slate-400">没有额外排序因子；仅按硬条件筛选和数据覆盖排序。</div>}
+                )) : <div className="text-slate-600">没有额外排序因子；仅按硬条件筛选和数据覆盖排序。</div>}
               </div>
             </div>
             <div>
-              <div className="text-[11px] font-semibold text-slate-600">需业务人员确认 / 权衡</div>
+              <div className="font-semibold text-slate-600">需业务人员确认 / 权衡</div>
               <div className="mt-2 space-y-1.5">
                 {building.cautions.length > 0 ? building.cautions.map(caution => (
-                  <div key={caution} className="flex items-start gap-2 text-xs leading-5 text-slate-500">
+                  <div key={caution} className="flex items-start gap-2 leading-5 text-slate-500">
                     <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-500" aria-hidden="true" />
                     <span>{caution}</span>
                   </div>
-                )) : <div className="text-xs text-slate-400">当前没有额外待确认项。</div>}
+                )) : <div className="text-slate-600">当前没有额外待确认项。</div>}
               </div>
             </div>
           </div>
         ) : null}
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          <button type="button" onClick={onToggleExpanded} className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition hover:text-[var(--cd-color-brand)]">
+          <button type="button" aria-expanded={expanded} onClick={onToggleExpanded} className="inline-flex items-center gap-1 text-slate-500 transition hover:text-[var(--cd-color-brand)]">
             {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
             {expanded ? '收起分析' : '展开分析'}
           </button>
           <Link
             href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}&returnTo=${encodeURIComponent('/intelligence')}`}
-            className="text-xs font-medium text-[var(--cd-color-brand)] hover:underline"
+            className="text-[var(--cd-color-brand)] hover:underline"
           >
             查看详细参数 →
           </Link>
@@ -494,9 +463,9 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                     </div>
                   </div>
                   <div className="rounded-md border border-amber-200 bg-amber-50/40 p-3">
-                    <div className="text-[11px] font-semibold text-amber-700">待核验 · 不作为自动判断依据</div>
+                    <div className="text-[11px] font-semibold text-amber-700">待核验 {plan.verificationRequired.length} 项 · 不作为自动判断依据</div>
                     <div className="mt-2 space-y-1 text-[11px] leading-5 text-amber-700">
-                      {plan.verificationRequired.length ? plan.verificationRequired.slice(0, 4).map(item => <div key={item}>• {item}</div>) : <div>当前没有额外待确认项</div>}
+                      {plan.verificationRequired.length ? plan.verificationRequired.map(item => <div key={item}>• {item}</div>) : <div>当前没有额外待确认项</div>}
                     </div>
                   </div>
                 </div>

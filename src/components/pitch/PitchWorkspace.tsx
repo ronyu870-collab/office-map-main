@@ -1922,7 +1922,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                   </button>;
                 })}
               </div>
-              <div className={styles.panelTools} role="group" aria-label="画布控制">
+              <div className={styles.panelTools} data-mobile={focusedCanvas ? "preview" : mobile} role="group" aria-label="画布控制">
                 <IconButton size="sm" variant="ghost" label={left && !focusedCanvas ? "收起左栏" : "显示左栏"}
                   onClick={() => { setFocusedCanvas(false); setLeft((value) => focusedCanvas || !value); }}
                   aria-expanded={!focusedCanvas && left} className={styles.panelToggle}>

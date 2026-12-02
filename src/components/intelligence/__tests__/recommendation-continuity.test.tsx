@@ -87,3 +87,12 @@ it('can locate a selected soft-requirement candidate but blocks delivery when re
   expect(screen.getByText('当前候选对应需求：改为关注交通')).toBeVisible();
   expect(screen.getByRole('button', { name: /生成方案/ })).toBeEnabled();
 });
+
+it('shows every verification condition in engine priority order', async () => {
+  const items = ['实时面积', '交付日期', '地铁距离', '未解析需求', '尚未量化的偏好'];
+  state.recommend.mockResolvedValueOnce({ ...response, plan: { ...response.plan, verificationRequired: items } });
+  render(<IntelligenceRecommendationWorkspace />);
+  await generate();
+  const header = screen.getByText(/待核验 5 项/);
+  expect(header.parentElement?.textContent).toContain(items.map(item => '• ' + item).join(''));
+});

@@ -138,7 +138,7 @@ export function OSSManager({ userEmail }: { userEmail: string }) {
     return status === 'unauthenticated' ? <ErrorState title="登录状态已失效" /> : <LoadingState label="正在加载研究资料" />;
   }
   const userId = session.session.user.id;
-  const scope = JSON.stringify([process.env.NEXT_PUBLIC_SUPABASE_URL, userId, session.user.id, session.role, token, targetUserId, targetRole]);
+  const scope = JSON.stringify([process.env.NEXT_PUBLIC_SUPABASE_URL, userId, session.user.id, session.role, targetUserId, targetRole]);
   return <OSSWorkspace key={scope} scope={scope} userId={userId} token={token} userEmail={session.user.email || userEmail} role={session.role} targetUserId={targetUserId} />;
 }
 
@@ -167,6 +167,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     try { window.sessionStorage.setItem(filterPreference, JSON.stringify({ query: query.slice(0, 200), type: typeFilter })); }
     catch { /* Users can still filter without browser storage. */ }
   }, [currentPrefix, filterPreference, query, typeFilter]);
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [sort, setSort] = React.useState<LibrarySort>('modified-desc');
   const [notice, setNotice] = React.useState<Notice>(null);
   const [uploads, setUploads] = React.useState<UploadEntry[]>([]);
@@ -192,6 +193,16 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     () => filterAndSortLibraryItems(items, { query, type: typeFilter, sort }),
     [items, query, typeFilter, sort],
   );
+  const allVisibleSelected = visibleItems.length > 0 && visibleItems.every(item => selectedItems.has(item.name));
+  const toggleAllVisible = () => setSelectedItems(current => {
+    const next = new Set(current);
+    const remove = visibleItems.every(item => current.has(item.name));
+    for (const item of visibleItems) {
+      if (remove) next.delete(item.name);
+      else next.add(item.name);
+    }
+    return next;
+  });
   const filtersActive = Boolean(query.trim()) || typeFilter !== 'all';
   const visibleDeleteTargets = batchDeleteTargets?.filter((target) => !target.hidden) ?? [];
   const hiddenDeleteCount = (batchDeleteTargets?.length ?? 0) - visibleDeleteTargets.length;
@@ -219,14 +230,16 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     setLoadError(message);
   }, [resetPaging]);
 
+  const activeToken = React.useRef(token);
+  React.useLayoutEffect(() => { activeToken.current = token; }, [token]);
   const listAuthorization = React.useCallback(async () => {
     const { data: { session }, error } = await supabase.auth.getSession();
     const impersonationHeaders = getImpersonationRequestHeaders();
     const expiresAt = (session?.expires_at ?? 0) * 1000;
-    if (error || session?.access_token !== token || session.user.id !== userId || expiresAt <= Date.now()
+    if (error || !session || session.access_token !== activeToken.current || session.user.id !== userId || expiresAt <= Date.now()
       || (impersonationHeaders['X-Colliers-Impersonate-User'] ?? null) !== targetUserId) return null;
-    return { headers: { Authorization: `Bearer ${token}`, ...impersonationHeaders }, expiresAt };
-  }, [targetUserId, token, userId]);
+    return { headers: { Authorization: `Bearer ${session.access_token}`, ...impersonationHeaders }, expiresAt };
+  }, [targetUserId, userId]);
 
   const readPage = React.useCallback(async (request: DirectoryRequest, authorization: NonNullable<Awaited<ReturnType<typeof listAuthorization>>>, marker?: string) => {
     const params = new URLSearchParams({ action: 'get-list', prefix: request.prefix });
@@ -268,7 +281,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       if (!isCurrent(request)) return;
       if (!authorization) return denyDirectory('登录身份已变化，请重试');
       // The editing path always loads a fresh directory so upload checks never use a snapshot.
-      request.read = canManage ? null : beginResearchDirectoryRead(scope, prefix);
+      request.read = canManage ? null : beginResearchDirectoryRead(JSON.stringify([scope, authorization.headers.Authorization]), prefix);
       if (force) request.read?.discard();
       if (!force && request.read?.cached) {
         request.rows = request.read.cached.items;
@@ -309,7 +322,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
 
   React.useEffect(() => {
     mounted.current = true;
-    void loadReports('');
+    void loadReports(currentPrefixRef.current);
     const unsubscribe = subscribeResearchDirectoryChanges(() => { void loadReports(currentPrefixRef.current, true); });
     return () => {
       unsubscribe();
@@ -317,7 +330,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       listRequest.current?.controller.abort();
       listRequest.current = null;
     };
-  }, [loadReports]);
+  }, [loadReports, token]);
 
   // A completed upload/edit refreshes its original directory only if the
   // user is still there; it must never navigate them back to an old folder.
@@ -479,7 +492,12 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             formData.append('success_action_status', '200');
             formData.append('file', file);
             await uploadToOSS(signature.host, formData, (progress) => update(id, { progress }));
-            const confirmation=await fetch('/api/oss?action=confirm-upload',{method:'POST',headers:{...current.headers,'Content-Type':'application/json'},body:JSON.stringify({operation_id:permit.operation_id})});
+            const confirmAuth = await listAuthorization();
+            if (!mounted.current || !confirmAuth) throw new Error('登录身份已变化，请重新核对文件版本。');
+            const confirmation = await fetch('/api/oss?action=confirm-upload', {
+              method: 'POST', headers: { ...confirmAuth.headers, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ operation_id: permit.operation_id }),
+            });
             if(!confirmation.ok)throw new Error('文件已传输，版本确认暂未完成，请刷新目录核查。');
             succeeded++;
             update(id, { status: 'success', progress: 100 });
@@ -648,19 +666,22 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-[minmax(220px,1fr)_160px_170px_auto]">
+        <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 md:grid-cols-[minmax(220px,1fr)_160px_170px_auto]">
           <label className="relative block">
             <span className="sr-only">搜索当前目录资料</span>
             <Search aria-hidden="true" size={14} className="pointer-events-none absolute left-2.5 top-1/2 z-10 -translate-y-1/2 text-slate-400" />
             <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索当前目录资料…" className="pl-8" />
           </label>
-          <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as LibraryTypeFilter)} className="h-[var(--cd-control-height-md)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
+          <button type="button" aria-expanded={filtersOpen} aria-controls="library-filters" className="justify-self-start text-sm text-slate-600 md:hidden" onClick={() => setFiltersOpen(!filtersOpen)}>筛选与排序{typeFilter !== 'all' ? '（已筛选）' : ''}</button>
+          <div id="library-filters" className={filtersOpen ? 'col-span-2 grid grid-cols-2 gap-2 md:contents' : 'hidden md:contents'}>
+          <select aria-label="资料类型" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as LibraryTypeFilter)} className="h-[var(--cd-control-height-md)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
             <option value="all">全部类型</option><option value="folder">文件夹</option><option value="pdf">PDF 文档</option><option value="presentation">演示文稿</option><option value="document">文字文档</option><option value="spreadsheet">电子表格</option><option value="other">其他文件</option>
           </select>
-          <select value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)} className="h-[var(--cd-control-height-md)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
+          <select aria-label="排序" value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)} className="h-[var(--cd-control-height-md)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
             <option value="modified-desc">最近修改优先</option><option value="modified-asc">最早修改优先</option><option value="name-asc">按名称升序</option><option value="size-desc">按文件大小</option>
           </select>
-          <div className="flex items-center justify-between gap-3 md:justify-end">
+          </div>
+          <div className="col-span-2 flex items-center justify-between gap-3 md:col-span-1 md:justify-end">
             <span className="text-[10px] font-medium tabular-nums text-slate-500">当前显示 {visibleItems.length} / {items.length} 项</span>
             {filtersActive ? <button type="button" onClick={clearFilters} className="text-[10px] font-semibold text-[var(--cd-color-brand)] hover:underline">清除筛选</button> : null}
           </div>
@@ -690,11 +711,12 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         {loading ? <LoadingState label="正在加载研究资料" /> : loadError ? <ErrorState title="资料库加载失败" description={loadError} action={<Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)}>重试</Button>} /> : visibleItems.length === 0 ? <EmptyState title={filtersActive ? '没有匹配的资料' : '当前目录为空'} description={filtersActive ? '请调整搜索词或文件类型筛选。' : '此目录暂时没有可浏览的研究资料。'} action={filtersActive ? <Button variant="secondary" size="sm" onClick={clearFilters}>清除筛选</Button> : undefined} /> : <>
           <div className="hidden overflow-hidden rounded-md border border-slate-200 bg-white md:block">
             <table className="w-full table-fixed text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[10px] font-semibold text-slate-500"><tr>{canManage ? <th className="w-10 px-3 py-2.5"><input type="checkbox" aria-label="全选" checked={visibleItems.length > 0 && visibleItems.every((item) => selectedItems.has(item.name))} onChange={() => setSelectedItems((current) => visibleItems.every((item) => current.has(item.name)) ? new Set() : new Set(visibleItems.map((item) => item.name)))} /></th> : null}<th className="px-3 py-2.5">名称</th><th className="w-28 px-3 py-2.5">类型</th><th className="w-28 px-3 py-2.5">大小</th><th className="w-32 px-3 py-2.5">修改时间</th><th className="w-52 px-3 py-2.5 text-right">操作</th></tr></thead>
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[10px] font-semibold text-slate-500"><tr>{canManage ? <th className="w-10 px-3 py-2.5"><input type="checkbox" aria-label="全选" checked={allVisibleSelected} onChange={toggleAllVisible} /></th> : null}<th className="px-3 py-2.5">名称</th><th className="w-28 px-3 py-2.5">类型</th><th className="w-28 px-3 py-2.5">大小</th><th className="w-32 px-3 py-2.5">修改时间</th><th className="w-52 px-3 py-2.5 text-right">操作</th></tr></thead>
               <tbody className="divide-y divide-slate-100">{visibleItems.map((item) => <tr key={item.name} className="transition-colors hover:bg-slate-50/80">{canManage ? <td className="px-3 py-2.5"><input type="checkbox" aria-label={`选择 ${itemDisplayName(item)}`} checked={selectedItems.has(item.name)} onChange={() => toggleSelected(item.name)} /></td> : null}<td className="min-w-0 px-3 py-2.5"><button type="button" onClick={() => item.type === 'folder' ? void loadReports(item.name) : openLibraryFile(item, 'preview', 'name')} className="flex max-w-full items-center gap-2 font-medium text-slate-800 transition hover:text-[var(--cd-color-brand)]"><span className="shrink-0 text-slate-400">{item.type === 'folder' ? <Folder size={15} /> : <File size={15} />}</span><span className="truncate" title={itemDisplayName(item)}>{itemDisplayName(item)}</span></button></td><td className="px-3 py-2.5 text-slate-500">{typeLabel(item)}</td><td className="px-3 py-2.5 tabular-nums text-slate-500">{item.type === 'folder' ? '—' : item.size || '—'}</td><td className="px-3 py-2.5 text-slate-500">{formatDate(item.lastModified)}</td><td className="px-3 py-2.5 text-right"><div className="flex justify-end gap-1">{item.type === 'file' ? <Button variant="ghost" size="sm" onClick={() => openLibraryFile(item, 'download', 'download_button')}><Download size={13} />下载</Button> : null}{canManage && item.type === 'file' ? <Button variant="ghost" size="sm" onClick={() => openRename(item)}><Edit2 size={13} />重命名</Button> : null}{canManage ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => openDelete(item)}><Trash2 size={13} />删除</Button> : null}</div></td></tr>)}</tbody>
             </table>
           </div>
 
+          {canManage && <label className="flex min-h-11 items-center gap-2 text-sm md:hidden"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} />全选当前筛选结果</label>}
           <div className="divide-y divide-slate-100 overflow-hidden rounded-md border border-slate-200 bg-white md:hidden">{visibleItems.map((item) => <div key={item.name} className="p-3"><div className="flex items-start gap-2"><span className="mt-0.5 shrink-0 text-slate-400">{item.type === 'folder' ? <Folder size={16} /> : <File size={16} />}</span><button type="button" onClick={() => item.type === 'folder' ? void loadReports(item.name) : openLibraryFile(item, 'preview', 'name')} className="min-w-0 flex-1 text-left"><div className="break-words text-xs font-semibold text-slate-800">{itemDisplayName(item)}</div><div className="mt-1 text-[10px] text-slate-400">{typeLabel(item)} · {item.type === 'folder' ? '文件夹' : item.size || '—'} · {formatDate(item.lastModified)}</div></button>{canManage ? <input type="checkbox" aria-label={`选择 ${itemDisplayName(item)}`} checked={selectedItems.has(item.name)} onChange={() => toggleSelected(item.name)} /> : null}</div><div className="mt-2 flex flex-wrap justify-end gap-1">{item.type === 'file' ? <Button variant="secondary" size="sm" onClick={() => openLibraryFile(item, 'download', 'download_button')}><Download size={13} />下载</Button> : null}{canManage && item.type === 'file' ? <Button variant="secondary" size="sm" onClick={() => openRename(item)}><Edit2 size={13} />重命名</Button> : null}{canManage ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => openDelete(item)}><Trash2 size={13} />删除</Button> : null}</div></div>)}</div>
         </>}
       </div>

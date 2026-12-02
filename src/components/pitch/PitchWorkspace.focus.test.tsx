@@ -1228,6 +1228,16 @@ describe("Pitch workspace continuous editing", () => {
     await waitFor(() => expect(detail.slides[0].scene.elements.every(el => !el.editorGroup)).toBe(true), { timeout: 3000 });
     expect(detail.slides[0].scene.elements[1].x).toBeCloseTo(2.05);
   }, 60000);
+  it("tracks the active mobile pane for canvas-only tools", async () => {
+    const user = await enter();
+    const tabs = within(screen.getByRole("tablist", { name: "工作区面板" }));
+    const toolbar = screen.getByRole("group", { name: "画布控制" });
+    for (const [label, pane] of [["页面", "pages"], ["添加内容", "add"], ["页面编辑", "edit"], ["页面预览", "preview"]]) {
+      await user.click(tabs.getByRole("tab", { name: label }));
+      expect(toolbar).toHaveAttribute("data-mobile", pane);
+    }
+  });
+
   it("keeps delivery in one project bar and returns focus from sharing to the more trigger", async () => {
     const user = await enter();
     const project = screen.getByRole("banner");

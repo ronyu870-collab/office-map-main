@@ -46,6 +46,11 @@ const TAB_LABELS: Record<string, string> = {
   BP: '产业园',
 };
 
+const historyColumns = [
+  ['asking_rent', '报价'], ['management_fee', '物业费'], ['face_rent', '表面租金'],
+  ['rent_free_period', '免租期'], ['vacant_area', '空置面积'], ['notes', '备注'], ['created_at', '记录时间'],
+] as const;
+
 interface QuarterlyEntryColumn {
   key: string;
   label: string;
@@ -133,7 +138,7 @@ interface RowFieldProps {
 
 function RowField({ value, onChange, field, readOnly, issue, type = 'text', step, multiline, onKeyDown, appearance = 'compact', issueSeverity, describedBy, labelledBy }: RowFieldProps) {
   const mobile = appearance === 'mobile';
-  const size = mobile ? 'min-h-11 rounded-md px-3 py-2 text-base leading-6' : 'rounded-[4px] px-1.5 py-1 text-[11px] leading-5';
+  const size = mobile ? 'min-h-11 rounded-md px-3 py-2 text-base leading-6' : 'rounded-[4px] px-1.5 py-1 text-[13px] leading-5';
   const tone = mobile
     ? (issueSeverity === 'error' ? 'border-rose-300 bg-rose-50/40' : 'border-slate-300 bg-white')
     : (issue ? 'border-amber-400 bg-amber-50/60' : 'border-zinc-300 bg-white');
@@ -215,6 +220,11 @@ export function QuarterlyUpdateWorkspace() {
   const [showRecovery, setShowRecovery] = React.useState(false);
   const [batch, setBatch] = React.useState<{ scope: string; row: number; column: number; text: string; projectKeys: string[] } | null>(null);
   const [note, setNote] = React.useState<{ scope: string; project: string; field: string } | null>(null);
+  const [pasteUndo, setPasteUndo] = React.useState<{
+    scope: string;
+    cells: { kind: 'regular' | 'future'; id: string; legacyId?: string; field: string; value: string; before: QuarterlyDraftRow[string] }[];
+  } | null>(null);
+  const [validationScope, setValidationScope] = React.useState('');
   const [batchStatus, setBatchStatus] = React.useState<{ scope: string; text: string }>();
   const submissionLock = React.useRef(false);
   const tabSwitchLock = React.useRef(false);
@@ -598,6 +608,7 @@ export function QuarterlyUpdateWorkspace() {
       // Each category keeps its scoped controller and durable recovery copy.
       const canSave = periodReady && !referencePending && editingAcknowledged && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && !draftSnapshot.quarantined;
       if (canSave && (draftStore.getSnapshot().dirty || draftStore.getSnapshot().saving) && !await manualSave()) return;
+      setValidationScope('');
       setCurrentTab(nextTab);
       setCompletionNotice(null);
       setSubmitError(null);
@@ -657,7 +668,7 @@ export function QuarterlyUpdateWorkspace() {
         }
       } catch { /* Export the in-memory version even if storage is blocked. */ }
     }
-    const content = { account: draftUserId, year: submitYear, quarter: submitQuarter, category: currentTab, local: draftStore.getSnapshot(), formal: formalRows, localVersions };
+    const content = { account: draftUserId, year: submitYear, quarter: submitQuarter, category: currentTab, local: draftStore.getSnapshot(), formal: categoryFormalRows, localVersions };
     const url = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a'); link.href = url; link.download = `quarterly-recovery-${submitYear}-Q${submitQuarter}-${currentTab}.json`; link.click(); URL.revokeObjectURL(url);
   };
@@ -677,6 +688,20 @@ export function QuarterlyUpdateWorkspace() {
   const filteredBuildings = myBuildings.filter((building: any) => building._category === currentTab);
   const mobileScope = `${draftUserId}:${submitYear}:${submitQuarter}:${currentTab}`;
   const projectKey = (building: any) => building._isFutureSupply ? `future:${building._assignmentId ?? building.id}` : `building:${building.id}`;
+  const categoryProjects = new Map(filteredBuildings.map(building => [
+    `${building._isFutureSupply ? 'future' : 'regular'}:${building.id}`, building,
+  ]));
+  const formalKey = (row: Record<string, unknown>) => row.building_id ? `regular:${row.building_id}` : `future:${row.future_supply_id}`;
+  const categoryFormalRows = formalRows.filter(row => categoryProjects.has(formalKey(row)));
+  const historicalPayload: DraftPayload = { regular: {}, future: {} };
+  const historicalProjects = legacyReference ? filteredBuildings.flatMap(building => {
+    const kind = building._isFutureSupply ? 'future' : 'regular';
+    const rows = legacyReference.payload[kind];
+    const row = rows[building.id] ?? (building._isFutureSupply ? rows[building._assignmentId] : undefined);
+    if (!row) return [];
+    historicalPayload[kind][building.id] = row;
+    return [{ building, row }];
+  }) : [];
   const selectedIndex = filteredBuildings.findIndex((building) => projectKey(building) === mobileSelection[mobileScope]);
   const mobileIndex = Math.max(0, selectedIndex);
   const mobileBuilding = filteredBuildings[mobileIndex];
@@ -732,12 +757,23 @@ export function QuarterlyUpdateWorkspace() {
         .find(issue => issue.severity === 'error' && issue.field && changed.get(index)?.has(issue.field));
       if (problem) return `${projectLabel(building)}：${problem.message}`;
     }
-    draftStore.editCells(changes.map(cell => {
+    const cells = changes.map(cell => {
       const building = filteredBuildings[cell.row];
-      return { kind: building._isFutureSupply ? 'future' : 'regular', id: building.id, legacyId: building._assignmentId, field: cell.field, value: cell.value };
-    }));
+      return { kind: building._isFutureSupply ? 'future' as const : 'regular' as const, id: building.id, legacyId: building._assignmentId, field: cell.field, value: cell.value, before: rowState(building)[cell.field] };
+    });
+    draftStore.editCells(cells);
+    setPasteUndo({ scope: mobileScope, cells });
     setCompletionNotice(null);
     setBatchStatus({ scope: mobileScope, text: `已写入草稿 ${changes.length} 格` });
+  };
+  const undoPaste = () => {
+    if (readOnly || submissionLock.current || pasteUndo?.scope !== mobileScope) return;
+    const { payload } = draftStore.getSnapshot();
+    const changed = pasteUndo.cells.some(cell =>
+      !categoryProjects.has(`${cell.kind}:${cell.id}`) || payload[cell.kind][cell.id]?.[cell.field] !== cell.value);
+    if (!changed) draftStore.editCells(pasteUndo.cells.map(cell => ({ ...cell, value: cell.before })));
+    setBatchStatus({ scope: mobileScope, text: changed ? '粘贴范围已有改动，已保留当前草稿。' : '已撤销本次粘贴' });
+    setPasteUndo(null);
   };
   const handleGridPaste = (event: React.ClipboardEvent<HTMLTableElement>) => {
     if (readOnly) return;
@@ -756,8 +792,30 @@ export function QuarterlyUpdateWorkspace() {
     catch (error) { return { attempt: null, error: error instanceof Error ? error.message : '提交恢复副本读取失败' }; }
   }, [draftStore, isImpersonating, isPreview, storage]);
 
+  const validationErrors = filteredBuildings.flatMap((building, index) =>
+    rowIssuesFor(building).flatMap(issue => issue.severity === 'error' && issue.field
+      ? [{ index, field: issue.field, reason: issue.message, name: projectLabel(building) }] : []));
+  const revealErrors = () => {
+    if (attemptState.attempt?.hasPending() || !validationErrors.length) return false;
+    setValidationScope(mobileScope);
+    setSubmitError(null);
+    setCompletionNotice(null);
+    setShowIncompleteDialog(false);
+    return true;
+  };
+  const focusIssue = (index: number, field: string) => {
+    selectMobileProject(index);
+    window.requestAnimationFrame(() => {
+      const root = window.innerWidth < 768 ? mobileScrollRef.current : document.querySelector(`tr[data-batch-row="${index}"]`);
+      const input = root?.querySelector<HTMLElement>(`[data-quarterly-field="${field}"]`);
+      input?.focus();
+      input?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    });
+  };
+
   const executeSubmit = async () => {
     if (readOnly || submissionLock.current) return;
+    if (revealErrors()) return;
     submissionLock.current = true;
     setShowIncompleteDialog(false);
     setSubmitting(true);
@@ -766,7 +824,6 @@ export function QuarterlyUpdateWorkspace() {
     try {
       if (!currentUser?.id || currentUser.id !== draftUserId) throw new Error('当前登录身份已变化，请重新打开任务。');
       if (!attemptState.attempt) throw new Error(attemptState.error ?? '提交恢复不可用');
-      if (!attemptState.attempt.hasPending() && filteredBuildings.some((building) => getQuarterlyRowIssues(rowState(building), totalAreaFor(building)).some((issue) => issue.severity === 'error'))) throw new Error('存在无效数字或超出计算范围的字段，请先修正。');
       if (!await manualSave()) throw new Error('草稿尚未获云端确认，已停止提交。请先处理保存失败或冲突。');
       const regularRows: Record<string, unknown>[] = [];
       const futureRows: Record<string, unknown>[] = [];
@@ -798,15 +855,16 @@ export function QuarterlyUpdateWorkspace() {
 
   const submitData = async () => {
     if (readOnly || submissionLock.current) return;
-    if (!attemptState.attempt?.hasPending() && filteredBuildings.some((building) => getQuarterlyRowIssues(rowState(building), totalAreaFor(building)).some((issue) => issue.severity === 'error'))) { setSubmitError('存在无效数字或超出计算范围的字段，请修正后提交。未填字段仍可使用部分提交。'); return; }
+    if (revealErrors()) return;
+    setValidationScope('');
     if (incompleteBuildings.length > 0 && !attemptState.attempt?.hasPending()) { setShowIncompleteDialog(true); return; }
     await executeSubmit();
   };
 
   const restoreLegacyDraft = () => {
     const original = draftStore.getSnapshot().historical;
-    if (readOnly || !original || !window.confirm(`原草稿标记为 ${original.year} Q${original.quarter}，其来源仍待核实。载入后请逐项核对；不会自动提交，已有本地内容将另存恢复版本。继续？`)) return;
-    if (!draftStore.replaceFromFormal(original.payload)) setSubmitError('恢复版本无法保存；请先导出当前草稿。');
+    if (readOnly || !original || !historicalProjects.length || !window.confirm(`原草稿标记为 ${original.year} Q${original.quarter}，其来源仍待核实。载入后请逐项核对；不会自动提交，已有本地内容将另存恢复版本。继续？`)) return;
+    if (!draftStore.replaceFromFormal(historicalPayload)) setSubmitError('恢复版本无法保存；请先导出当前草稿。');
     else rememberReferenceChoice('restored');
   };
 
@@ -815,7 +873,7 @@ export function QuarterlyUpdateWorkspace() {
     if (!window.confirm('将本分类正式提交记录载入编辑区。已有本地内容会另存恢复版本；请核对后再保存。继续？')) return;
     const payload: DraftPayload = { regular: { ...draftData }, future: { ...futureSupplyDrafts } };
     for (const building of filteredBuildings) {
-      const row = formalRows.find((item) => building._isFutureSupply ? item.future_supply_id === building.id : item.building_id === building.id);
+      const row = categoryFormalRows.find((item) => building._isFutureSupply ? item.future_supply_id === building.id : item.building_id === building.id);
       if (!row) continue;
       const draft: QuarterlyDraftRow = {};
       Object.assign(draft, restoreQuarterlyNotes(String(row.notes ?? '')));
@@ -877,16 +935,17 @@ export function QuarterlyUpdateWorkspace() {
       <header className="shrink-0 border-b border-zinc-200 bg-white">
         <AppHeader
           title={<span className="flex items-center gap-2 max-sm:flex-wrap max-sm:gap-y-0">季度数据填报<Badge tone="brand">{submitYear} Q{submitQuarter}</Badge>{readOnly ? <Badge tone="warning">只读</Badge> : null}</span>}
-          status={<span className="text-[var(--cd-font-size-xs)] text-[var(--cd-color-text-secondary)]">{isPreview ? `管理员预览 · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
+          status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `管理员预览 · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
           homeHref="/"
           actions={<SaveStatus state={saveState} message={saveMessage} savedAt={lastSavedAt} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
-        {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[11px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
+        {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
 
       {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <div className="flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-200 bg-white px-3 sm:px-5">
         {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
         <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
+        {!readOnly && pasteUndo?.scope === mobileScope && <Button type="button" variant="ghost" onClick={undoPaste}>撤销本次粘贴</Button>}
         {batchStatus?.scope === mobileScope && <span className="text-sm" role="status">{batchStatus.text}</span>}
       </div>}
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
@@ -918,26 +977,26 @@ export function QuarterlyUpdateWorkspace() {
             type="button"
             onClick={() => { void switchTab(tab); }}
             disabled={submitting}
-            className={`rounded-[4px] border px-3 py-1.5 text-[11px] font-semibold transition ${currentTab === tab ? 'border-[#003e7e] bg-[#003e7e] text-white' : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'}`}
+            className={`rounded-[4px] border px-3 py-1.5 text-[13px] font-semibold transition ${currentTab === tab ? 'border-[#003e7e] bg-[#003e7e] text-white' : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'}`}
           >
             {TAB_LABELS[tab]}
           </button>
         ))}
-        <div className="ml-auto hidden items-center divide-x divide-zinc-200 text-[10px] text-zinc-500 md:flex">
+        <div className="ml-auto hidden items-center divide-x divide-zinc-200 text-[13px] text-zinc-500 md:flex">
           <span className="px-2">项目 <strong className="tabular-nums text-zinc-800">{filteredBuildings.length}</strong></span>
           <span className="px-2">草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}</strong></span>
           <span className="pl-2">待检查 <strong className="tabular-nums text-amber-700">{referencePending ? '—' : exceptionCount}</strong></span>
         </div>
-        <button type="button" className="ml-auto inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-2 text-[11px] text-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] md:ml-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
+        <button type="button" className="ml-auto inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-2 text-[13px] text-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] md:ml-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
           <History size={14} aria-hidden="true" />历史记录
         </button>
       </div>
 
-      {referenceStatus !== 'ready' && <p role="status" className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-600 sm:px-5">
+      {referenceStatus !== 'ready' && <p role="status" className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px] text-zinc-600 sm:px-5">
         {referencePending ? '正在读取历史参考，暂时只读。' : '历史参考暂不可用，按已有楼宇资料显示。'}
       </p>}
 
-      {!editingAcknowledged && canWriteBusinessData(userRole) && !isPreview && !isImpersonating && <section className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950 sm:px-5" aria-label="新版编辑安全确认">
+      {!editingAcknowledged && canWriteBusinessData(userRole) && !isPreview && !isImpersonating && <section className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-950 sm:px-5" aria-label="新版编辑安全确认">
         <p className="min-w-0 flex-1 basis-52 leading-relaxed">请先保存并关闭其他设备或标签页中的旧版填报页面。</p>
         <button type="button" disabled={referencePending} className="min-h-9 shrink-0 rounded border border-amber-400 bg-white px-3 py-1.5 font-semibold disabled:opacity-50" onClick={() => {
           if (!clientAckKey) return;
@@ -946,7 +1005,7 @@ export function QuarterlyUpdateWorkspace() {
         }}>开始填写</button>
       </section>}
 
-      {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || attemptState.attempt?.hasPending()) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-xs" aria-label="填报提示">
+      {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || attemptState.attempt?.hasPending()) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px]" aria-label="填报提示">
         {draftSnapshot.error && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.error}</div>}
         {draftSnapshot.localError && !isPreview && !isImpersonating && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.localError}</div>}
         {attemptState.error && <div role="alert" className="mt-1 text-rose-700">{attemptState.error}</div>}
@@ -954,34 +1013,40 @@ export function QuarterlyUpdateWorkspace() {
       </section>}
 
       <Dialog open={showRecovery} onOpenChange={setShowRecovery} title="历史记录" size="xl" footer={<><Button variant="secondary" onClick={exportRecovery}>导出备份</Button><Button onClick={() => setShowRecovery(false)}>返回填写</Button></>}>
-        <section className="text-xs" aria-label="季度记录与恢复">
+        <section className="text-[13px]" aria-label="季度记录与恢复">
         {submitError && <p role="alert" className="mb-2 text-rose-700">{submitError}</p>}
         {legacyReference && !referenceChoice && <div className="mt-2 rounded border border-zinc-200 bg-zinc-50 p-2 text-zinc-700" role="status" aria-label="原草稿参考提示">
-          <strong>历史草稿</strong> · {Object.keys(legacyReference.payload.regular).length + Object.keys(legacyReference.payload.future).length} 个项目
+          <strong>历史草稿</strong> · {historicalProjects.length} 个项目
           <p className="mt-1">载入后请核对季度和数据，再保存或提交。</p>
-          <div className="mt-1 text-[11px]">{[...Object.entries(legacyReference.payload.regular), ...Object.entries(legacyReference.payload.future)].slice(0, 3).map(([id, row]) => <div key={id}>{myBuildings.find((building) => building.id === id || building._assignmentId === id)?.name ?? id}：报价 {row.qQuote ?? '未填'}，表面租金 {row.qFace ?? '未填'}，空置面积 {row.qVacArea ?? '未填'}</div>)}</div>
-          <div className="mt-2 flex flex-wrap items-center gap-3">{!readOnly && <button type="button" className="min-h-9 rounded border border-zinc-300 bg-white px-3 py-1 font-semibold" onClick={restoreLegacyDraft}>载入草稿</button>}<button type="button" className="min-h-9 px-2 text-zinc-500" disabled={!referenceDisplayKey || submitting} onClick={() => rememberReferenceChoice('ignored')}>{canRememberReferenceChoice ? '暂不使用' : '收起提示'}</button></div>
-          <p className="mt-1 text-[11px] text-zinc-500">暂不使用会保留草稿，当前填写不变。</p>
+          <div className="mt-1 text-[13px]">{historicalProjects.slice(0, 3).map(({ building, row }) => <div key={projectKey(building)}>{projectLabel(building)}：报价 {row.qQuote ?? '未填'}，表面租金 {row.qFace ?? '未填'}，空置面积 {row.qVacArea ?? '未填'}</div>)}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-3">{!readOnly && <button type="button" className="min-h-9 rounded border border-zinc-300 bg-white px-3 py-1 font-semibold" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}<button type="button" className="min-h-9 px-2 text-zinc-500" disabled={!referenceDisplayKey || submitting} onClick={() => rememberReferenceChoice('ignored')}>{canRememberReferenceChoice ? '暂不使用' : '收起提示'}</button></div>
+          <p className="mt-1 text-[13px] text-zinc-500">暂不使用会保留草稿，当前填写不变。</p>
         </div>}
         <div className="mt-2">
           {referenceChoice && referenceDisplayKey && referenceChoiceStorageFailed[referenceDisplayKey] && <p role="status" className="mb-2 text-amber-800">仅在本页收起，浏览器未能记住选择</p>}
           <p className="mb-2">{submitYear} Q{submitQuarter} · {TAB_LABELS[currentTab]}。使用历史数据前请核对季度。</p>{provenanceError && <p role="alert" className="mb-2 text-amber-800">{provenanceError}</p>}
           {formalLoading && <p role="status" className="mb-2 text-zinc-500">正在加载记录…</p>}
           {formalError && <div role="alert" className="mb-2 text-rose-700">{formalError} <button type="button" className="underline" onClick={() => setFormalRefresh((value) => value + 1)}>重试</button></div>}
-          {!readOnly && <button type="button" className="mb-2 min-h-9 rounded border px-3 py-1" disabled={!draftSnapshot.loaded || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing) || !formalRows.length} onClick={restoreFormalRows}>载入已提交数据</button>}
-          <div className="overflow-x-auto">
-          <table className="w-full min-w-[700px] text-left text-xs">
-            <caption className="text-left font-semibold">本季度提交记录</caption>
-            <thead><tr>{['项目', '报价', '物业费', '表面租金', '免租期', '空置面积', '备注', '记录时间', '来源'].map((label) => <th key={label} className="p-1">{label}</th>)}</tr></thead>
-            <tbody>{formalRows.map((row) => <tr key={row.id ?? `${row.building_id ?? row.future_supply_id}-${row.created_at}`}>
-              <td className="p-1">{myBuildings.find((building) => building.id === (row.building_id ?? row.future_supply_id))?.name ?? row.building_id ?? row.future_supply_id}</td>
-              {['asking_rent', 'management_fee', 'face_rent', 'rent_free_period', 'vacant_area', 'notes', 'created_at'].map((field) => <td key={field} className="p-1">{row[field] ?? '未填'}</td>)}
-              <td className="p-1">{formalProvenance[`${row.building_id ? 'regular' : 'future'}:${row.id}`] === 'user_confirmed_submission' ? '新流程用户提交（非独立核验）' : '来源未确认'}</td>
-            </tr>)}</tbody>
-          </table>
+          {!readOnly && <button type="button" className="mb-2 min-h-9 rounded border px-3 py-1" disabled={!draftSnapshot.loaded || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing) || !categoryFormalRows.length} onClick={restoreFormalRows}>载入已提交数据</button>}
+          <div className="md:overflow-x-auto">
+            <table className="block w-full text-left text-[13px] md:table md:min-w-[700px]">
+              <caption className="block text-left font-semibold md:table-caption">本季度提交记录{!formalLoading && !formalError && ` · ${categoryFormalRows.length} 个项目`}</caption>
+              <thead className="hidden md:table-header-group"><tr>{['项目', ...historyColumns.map(([, label]) => label), '来源'].map(label => <th key={label} className="p-1">{label}</th>)}</tr></thead>
+              <tbody className="block md:table-row-group">{categoryFormalRows.map(row => (
+                <tr key={formalKey(row)} className="grid grid-cols-2 gap-x-3 border-b py-2 md:table-row">
+                  <td className="col-span-2 p-1 font-semibold">{projectLabel(categoryProjects.get(formalKey(row)))}</td>
+                  {historyColumns.map(([field, label]) => (
+                    <td key={field} className={`break-words p-1 ${field === 'notes' || field === 'created_at' ? 'col-span-2' : ''}`}>
+                      <span className="mr-2 text-slate-500 md:hidden">{label}</span>{row[field] ?? '未填'}
+                    </td>
+                  ))}
+                  <td className="col-span-2 p-1"><span className="mr-2 text-slate-500 md:hidden">来源</span>{formalProvenance[`${row.building_id ? 'regular' : 'future'}:${row.id}`] === 'user_confirmed_submission' ? '新流程用户提交（非独立核验）' : '来源未确认'}</td>
+                </tr>
+              ))}</tbody>
+            </table>
           </div>
-          {draftSnapshot.quarantined && <details open className="mt-3"><summary>格式异常的原始草稿（已隔离，未覆盖）</summary><pre className="whitespace-pre-wrap text-xs">{JSON.stringify(draftSnapshot.quarantined.raw, null, 2)}</pre></details>}
-          {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">原稿保存时间：{draftSnapshot.historical.updatedAt}。保存时间不代表数据所属季度。</p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不使用</button>}<pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(packDraft(draftSnapshot.historical.payload), null, 2)}</pre></details>}
+          {draftSnapshot.quarantined && <details open className="mt-3"><summary>格式异常的原始草稿（已隔离，未覆盖）</summary><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.quarantined.raw, null, 2)}</pre></details>}
+          {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">原稿保存时间：{draftSnapshot.historical.updatedAt}。保存时间不代表数据所属季度。</p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不使用</button>}<pre className="whitespace-pre-wrap break-all text-[13px]">{JSON.stringify(packDraft(historicalPayload), null, 2)}</pre></details>}
           {!isPreview && !isImpersonating && <p className="mt-3 text-zinc-500">清理本机备份前，请先保存草稿或导出备份。</p>}
           {!readOnly && <button type="button" className="mt-2 underline" disabled={draftSnapshot.dirty || draftSnapshot.saving || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)} onClick={() => {
             if (window.confirm('仅清除此分类已同步的本机当前副本；云端草稿与恢复历史不受影响。继续？')) draftStore.clearAcknowledgedLocalCopy();
@@ -1005,11 +1070,19 @@ export function QuarterlyUpdateWorkspace() {
       </Dialog>
 
       <main className="min-h-0 flex-1 overflow-hidden p-2 sm:p-3">
-        <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-zinc-200 bg-white">
+        <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-zinc-200 bg-slate-50">
+          {validationScope === mobileScope && validationErrors.length > 0 && <div role="alert" className="max-h-[25dvh] shrink-0 overflow-auto border-b border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+            <p>提交前请修正 {validationErrors.length} 处错误</p>
+            <ul>{validationErrors.map(({ index, name, field, reason }) => <li key={`${index}:${field}`}>
+              <button type="button" className="min-h-11 text-left underline" onClick={() => focusIssue(index, field)}>
+                {name} → {QUARTERLY_ENTRY_COLUMNS.find(column => column.field === field)?.label} → {reason}
+              </button>
+            </li>)}</ul>
+          </div>}
           {(completionNotice || (!showRecovery && submitError)) && (
             <div className="shrink-0 border-b border-zinc-200 p-2.5">
               {completionNotice ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-800">
                   <CheckCircle2 size={15} />
                   <strong>提交成功</strong>
                   <span>已写入 {completionNotice.total} 条（普通楼宇 {completionNotice.regular} / 未来供应 {completionNotice.future}）。云草稿已保留。</span>
@@ -1018,23 +1091,23 @@ export function QuarterlyUpdateWorkspace() {
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <ValidationMessage severity="error">{submitError}</ValidationMessage>
-                  <button onClick={() => { void executeSubmit(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-rose-700">重试提交</button>
+                  <button onClick={() => { void executeSubmit(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>
                 </div>
               )}
             </div>
           )}
 
           <div className="hidden min-h-0 flex-1 overflow-auto md:block">
-            <table onPaste={handleGridPaste} className="w-full min-w-[1760px] border-collapse text-[11px]">
+            <table onPaste={handleGridPaste} className="w-full min-w-[1760px] border-collapse text-[13px]">
               <thead className="sticky top-0 z-20 bg-white">
-                <tr className="border-b border-zinc-200 text-[10px] text-zinc-500">
+                <tr className="border-b border-zinc-200 text-[13px] text-zinc-500">
                   <th colSpan={5} className="border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 text-left">项目概况</th>
                   <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考</th>
-                  <th colSpan={10} className="bg-[#fffaf0] px-2 py-1.5 text-left text-amber-800">本季度填报</th>
+                  <th colSpan={10} className="bg-slate-100 px-2 py-1.5 text-left text-amber-800">本季度填报</th>
                 </tr>
                 <tr className="border-b border-zinc-200 bg-white text-zinc-600">
                   {['序号','项目','子市场','业主 / 物业','总面积','报价','物业费','表面租金','免租期','净有效租金','空置面积','空置率', ...QUARTERLY_ENTRY_COLUMNS.map((column) => column.label)].map((label, index) => (
-                    <th key={`${label}-${index}`} className={`whitespace-nowrap border-r border-zinc-100 px-2 py-2 font-semibold ${index === 1 ? 'sticky left-0 z-30 bg-white text-left' : index >= 12 ? 'bg-[#fffdf7]' : 'text-right'}`}>{label}</th>
+                    <th key={`${label}-${index}`} className={`whitespace-nowrap border-r border-zinc-100 px-2 py-2 font-semibold ${index === 1 ? 'sticky left-0 z-30 bg-white text-left' : index >= 12 ? 'bg-slate-50' : 'text-right'}`}>{label}</th>
                   ))}
                 </tr>
               </thead>
@@ -1057,21 +1130,21 @@ export function QuarterlyUpdateWorkspace() {
                   return (
                     <tr data-batch-row={index} key={`${isFuture ? 'future' : 'building'}-${building.id}`} className={`border-b border-zinc-100 hover:bg-zinc-50/70 ${isFuture ? 'bg-amber-50/40' : ''}`}>
                       <td className="px-2 py-1.5 text-center text-zinc-400">{index + 1}</td>
-                      <td className={`sticky left-0 z-10 min-w-44 border-r border-zinc-200 px-2 py-1.5 font-semibold ${isFuture ? 'bg-amber-50 text-amber-800' : 'bg-white text-[#003e7e]'}`}><div className="truncate" title={String(name)}>{String(name)}</div>{!isFuture && <span className="block text-[10px] font-normal text-zinc-500">{referenceLabel(building._referenceData)}</span>}{issues.length > 0 && <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium text-amber-700"><AlertTriangle size={10} /> 待检查</span>}</td>
+                      <td className={`sticky left-0 z-10 min-w-44 border-r border-zinc-200 px-2 py-1.5 font-semibold ${isFuture ? 'bg-amber-50 text-amber-800' : 'bg-white text-[#003e7e]'}`}><div className="truncate" title={String(name)}>{String(name)}</div>{!isFuture && <span className="block text-[13px] font-normal text-zinc-500">{referenceLabel(building._referenceData)}</span>}{issues.length > 0 && <span className="mt-0.5 inline-flex items-center gap-1 text-[13px] font-medium text-amber-700"><AlertTriangle size={10} /> 待检查</span>}</td>
                       <td className="px-2 py-1.5 text-zinc-600">{String(submarket)}</td>
                       <td className="min-w-40 px-1 py-1"><div className="grid grid-cols-2 gap-1"><RowField value={draft.qOwner ?? defaultOwner} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline /><RowField value={draft.qPropMan ?? defaultPm} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline /></div></td>
                       <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? Math.round(totalArea).toLocaleString() : '未知'}</td>
                       {Object.entries(presentation.historical).map(([field, value]) => <td key={field} className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-zinc-500">{value}</td>)}
-                      <td className="bg-[#fffdf7] px-1 py-1"><RowField value={draft.qQuote} onChange={(value) => change('qQuote', value)} field="qQuote" readOnly={readOnly} issue={issueFor('qQuote')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
-                      <td className="bg-[#fffdf7] px-1 py-1"><RowField value={draft.qProp} onChange={(value) => change('qProp', value)} field="qProp" readOnly={readOnly} issue={issueFor('qProp')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
-                      <td className="bg-[#fffdf7] px-1 py-1"><RowField value={draft.qFace} onChange={(value) => change('qFace', value)} field="qFace" readOnly={readOnly} issue={issueFor('qFace')} type="number" step="0.01" onKeyDown={handleGridKeyDown} /></td>
-                      <td className="bg-[#fffdf7] px-1 py-1"><RowField value={draft.qFree} onChange={(value) => change('qFree', value)} field="qFree" readOnly={readOnly} issue={issueFor('qFree')} type="number" step="0.1" onKeyDown={handleGridKeyDown} /></td>
-                      <td className="bg-[#fffaf0] px-2 py-1.5 text-right font-semibold tabular-nums text-amber-800">{presentation.current.net}</td>
-                      <td className="bg-[#fffaf0] px-2 py-1.5 text-right tabular-nums">{presentation.current.rentDelta}</td>
-                      <td className="bg-[#fffdf7] px-1 py-1"><RowField value={draft.qVacArea} onChange={(value) => change('qVacArea', value)} field="qVacArea" readOnly={readOnly} issue={issueFor('qVacArea')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
-                      <td className="bg-[#fffaf0] px-2 py-1.5 text-right tabular-nums">{presentation.current.areaDelta}</td>
-                      <td className="bg-[#fffaf0] px-2 py-1.5 text-right font-semibold tabular-nums text-[#003e7e]">{presentation.current.vacancy}</td>
-                      <td className="min-w-40 bg-[#fffdf7] px-1 py-1"><RowField value={draft.qRemark} onChange={(value) => change('qRemark', value)} field="qRemark" readOnly={readOnly} multiline /></td>
+                      <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qQuote} onChange={(value) => change('qQuote', value)} field="qQuote" readOnly={readOnly} issue={issueFor('qQuote')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
+                      <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qProp} onChange={(value) => change('qProp', value)} field="qProp" readOnly={readOnly} issue={issueFor('qProp')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
+                      <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qFace} onChange={(value) => change('qFace', value)} field="qFace" readOnly={readOnly} issue={issueFor('qFace')} type="number" step="0.01" onKeyDown={handleGridKeyDown} /></td>
+                      <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qFree} onChange={(value) => change('qFree', value)} field="qFree" readOnly={readOnly} issue={issueFor('qFree')} type="number" step="0.1" onKeyDown={handleGridKeyDown} /></td>
+                      <td className="bg-slate-100 px-2 py-1.5 text-right font-semibold tabular-nums text-amber-800">{presentation.current.net}</td>
+                      <td className="bg-slate-100 px-2 py-1.5 text-right tabular-nums">{presentation.current.rentDelta}</td>
+                      <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qVacArea} onChange={(value) => change('qVacArea', value)} field="qVacArea" readOnly={readOnly} issue={issueFor('qVacArea')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
+                      <td className="bg-slate-100 px-2 py-1.5 text-right tabular-nums">{presentation.current.areaDelta}</td>
+                      <td className="bg-slate-100 px-2 py-1.5 text-right font-semibold tabular-nums text-[#003e7e]">{presentation.current.vacancy}</td>
+                      <td className="min-w-40 bg-slate-50 px-1 py-1"><RowField value={draft.qRemark} onChange={(value) => change('qRemark', value)} field="qRemark" readOnly={readOnly} multiline /></td>
                     </tr>
                   );
                 })}
@@ -1092,9 +1165,9 @@ export function QuarterlyUpdateWorkspace() {
                 <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
               </div>
               <div className="flex items-center justify-between">
-                <button type="button" onClick={() => selectMobileProject(mobileIndex - 1)} disabled={mobileIndex === 0} className="inline-flex min-h-11 items-center gap-1 pr-3 text-xs font-medium text-[#003e7e] disabled:text-slate-300"><ChevronLeft size={14} aria-hidden="true" />上一个</button>
-                <span className="text-[11px] tabular-nums text-slate-500" aria-label="项目序号">{mobileIndex + 1} / {filteredBuildings.length}</span>
-                <button type="button" onClick={() => selectMobileProject(mobileIndex + 1)} disabled={mobileIndex === filteredBuildings.length - 1} className="inline-flex min-h-11 items-center gap-1 pl-3 text-xs font-medium text-[#003e7e] disabled:text-slate-300">下一个<ChevronRight size={14} aria-hidden="true" /></button>
+                <button type="button" onClick={() => selectMobileProject(mobileIndex - 1)} disabled={mobileIndex === 0} className="inline-flex min-h-11 items-center gap-1 pr-3 text-[13px] font-medium text-[#003e7e] disabled:text-slate-300"><ChevronLeft size={14} aria-hidden="true" />上一个</button>
+                <span className="text-[13px] tabular-nums text-slate-500" aria-label="项目序号">{mobileIndex + 1} / {filteredBuildings.length}</span>
+                <button type="button" onClick={() => selectMobileProject(mobileIndex + 1)} disabled={mobileIndex === filteredBuildings.length - 1} className="inline-flex min-h-11 items-center gap-1 pl-3 text-[13px] font-medium text-[#003e7e] disabled:text-slate-300">下一个<ChevronRight size={14} aria-hidden="true" /></button>
               </div>
             </nav>}
             <div ref={mobileScrollRef} className="min-h-0 flex-1 overflow-y-auto" aria-label="手机项目填写区">
@@ -1109,24 +1182,24 @@ export function QuarterlyUpdateWorkspace() {
               const reference = building._referenceData;
               const presentation = quarterlyPresentation(draft, totalArea, reference, building._isFutureSupply === true);
               const missing = issues.filter((issue) => issue.severity === 'warning').length;
-              const error = issues.find((issue) => issue.severity === 'error');
+              const hasError = issues.some(issue => issue.severity === 'error');
               return (
                 <section key={projectKey(building)} className="px-3 py-3" aria-label={`${String(name)}填报`}>
-                  <p className="mb-2 text-[11px] leading-4 text-slate-500">{String(building.submarket || '')}</p>
+                  <p className="mb-2 text-[13px] leading-4 text-slate-500">{String(building.submarket || '')}</p>
                   {!building._isFutureSupply && <p className="mb-2 text-sm text-slate-600">{referenceLabel(reference)}</p>}
                   <div className="grid grid-cols-2 gap-3">
-                    <label><span className="mb-1 block text-[11px] font-medium text-slate-500">业主</span><RowField value={draft.qOwner ?? (building._isFutureSupply ? '' : String(getVal(building, ['业主', 'Landlord']) || ''))} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline appearance="mobile" /></label>
-                    <label><span className="mb-1 block text-[11px] font-medium text-slate-500">物业</span><RowField value={draft.qPropMan ?? (building._isFutureSupply ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || ''))} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline appearance="mobile" /></label>
+                    <label><span className="mb-1 block text-[13px] font-medium text-slate-500">业主</span><RowField value={draft.qOwner ?? (building._isFutureSupply ? '' : String(getVal(building, ['业主', 'Landlord']) || ''))} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline appearance="mobile" /></label>
+                    <label><span className="mb-1 block text-[13px] font-medium text-slate-500">物业</span><RowField value={draft.qPropMan ?? (building._isFutureSupply ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || ''))} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline appearance="mobile" /></label>
                   </div>
-                  <div className="my-2 flex items-center justify-between text-[11px] leading-5 text-slate-500"><span>总面积</span><span className="tabular-nums">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? `${Math.round(totalArea).toLocaleString()} ㎡` : '未知'}</span></div>
-                  <table className="w-full table-fixed border-collapse text-xs" aria-label={`${String(name)}季度指标对照`}>
+                  <div className="my-2 flex items-center justify-between text-[13px] leading-5 text-slate-500"><span>总面积</span><span className="tabular-nums">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? `${Math.round(totalArea).toLocaleString()} ㎡` : '未知'}</span></div>
+                  <table className="w-full table-fixed border-collapse text-[13px]" aria-label={`${String(name)}季度指标对照`}>
                     <caption className="sr-only">指标按电脑端表格顺序排列，历史参考在左，本季填写在右。</caption>
                     <colgroup><col className="w-[30%]" /><col className="w-[27%]" /><col className="w-[43%]" /></colgroup>
                     <thead>
                       <tr className="border-y border-slate-200 text-left">
-                        <th scope="col" className="py-2 text-[11px] font-medium text-slate-500">指标</th>
-                        <th scope="col" className="bg-slate-50 px-2 py-2 text-right font-normal"><span className="block text-[10px] leading-4 text-slate-500">历史参考</span><span className="block text-[11px] leading-4 tabular-nums text-slate-600">{rowNeedsReference(building) ? '加载中' : reference ? `${reference.record_year} Q${reference.record_quarter}` : referenceStatus === 'unavailable' && !building._isFutureSupply ? '暂不可用' : '暂无历史数据'}</span></th>
-                        <th scope="col" className="pl-3 py-2 text-right"><span className="block text-[10px] font-medium leading-4 text-[#003e7e]">本季填写</span><span className="block text-[11px] font-medium leading-4 tabular-nums text-[#003e7e]">{submitYear} Q{submitQuarter}</span></th>
+                        <th scope="col" className="py-2 text-[13px] font-medium text-slate-500">指标</th>
+                        <th scope="col" className="bg-slate-50 px-2 py-2 text-right font-normal"><span className="block text-[13px] leading-4 text-slate-500">历史参考</span><span className="block text-[13px] leading-4 tabular-nums text-slate-600">{rowNeedsReference(building) ? '加载中' : reference ? `${reference.record_year} Q${reference.record_quarter}` : referenceStatus === 'unavailable' && !building._isFutureSupply ? '暂不可用' : '暂无历史数据'}</span></th>
+                        <th scope="col" className="pl-3 py-2 text-right"><span className="block text-[13px] font-medium leading-4 text-[#003e7e]">本季填写</span><span className="block text-[13px] font-medium leading-4 tabular-nums text-[#003e7e]">{submitYear} Q{submitQuarter}</span></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1138,29 +1211,32 @@ export function QuarterlyUpdateWorkspace() {
                           : '—';
                         const historicalWithUnit = historical !== '—' && column.unit ? `${historical} ${column.unit}` : historical;
                         const issue = column.field ? issueFor(column.field) : undefined;
+                        const errorId = issue?.severity === 'error' ? labelId + '-error' : undefined;
                         return (
                           <tr key={column.key} className="h-12 border-b border-slate-100" aria-label={`${column.label}对照`}>
-                            <th scope="row" id={labelId} className="pr-1 text-left text-xs font-medium leading-4 text-slate-700">{column.label}{column.field && column.key !== 'qRemark' ? <> <span className="text-slate-400">*</span></> : null}</th>
+                            <th scope="row" id={labelId} className="pr-1 text-left text-[13px] font-medium leading-4 text-slate-700">{column.label}{column.field && column.key !== 'qRemark' ? <> <span className="text-slate-400">*</span></> : null}</th>
                             {column.key === 'qRemark' ? <td colSpan={2} className="py-2 pl-2"><RowField value={draft.qRemark} onChange={(value) => change('qRemark', value)} field="qRemark" readOnly={readOnly} multiline appearance="mobile" labelledBy={labelId} /></td> : <>
-                              <td className="bg-slate-50/70 px-2 py-0.5 text-right align-middle"><p id={historyId} className="text-[12px] leading-4 tabular-nums text-slate-500" aria-label={`${column.label}历史参考：${historicalWithUnit}`}><span className="sr-only">历史</span>{historicalWithUnit}</p></td>
-                              <td className="py-0.5 pl-3 text-right align-middle">{column.field ? <RowField value={draft[column.field]} onChange={(value) => change(column.field!, value)} field={column.field} readOnly={readOnly} issue={issue?.message} issueSeverity={issue?.severity === 'error' ? 'error' : 'warning'} type="number" step={column.step} appearance="mobile" describedBy={historyId} labelledBy={labelId} /> : <output className="inline-flex min-h-11 items-center justify-end text-sm font-semibold tabular-nums text-[#003e7e]" aria-labelledby={labelId}>{presentation.current[column.key as keyof typeof presentation.current]}{column.key === 'areaDelta' && presentation.current.areaDelta !== '—' ? ' ㎡' : ''}</output>}</td>
+                              <td className="bg-slate-50/70 px-2 py-0.5 text-right align-middle"><p id={historyId} className="text-[13px] leading-4 tabular-nums text-slate-500" aria-label={`${column.label}历史参考：${historicalWithUnit}`}><span className="sr-only">历史</span>{historicalWithUnit}</p></td>
+                              <td className="py-0.5 pl-3 text-right align-middle">{column.field ? <RowField value={draft[column.field]} onChange={(value) => change(column.field!, value)} field={column.field} readOnly={readOnly} issue={issue?.message} issueSeverity={issue?.severity === 'error' ? 'error' : 'warning'} type="number" step={column.step} appearance="mobile" describedBy={errorId ? `${historyId} ${errorId}` : historyId} labelledBy={labelId} /> : <output className="inline-flex min-h-11 items-center justify-end text-sm font-semibold tabular-nums text-[#003e7e]" aria-labelledby={labelId}>{presentation.current[column.key as keyof typeof presentation.current]}{column.key === 'areaDelta' && presentation.current.areaDelta !== '—' ? ' ㎡' : ''}</output>}
+                                {errorId && <p id={errorId} role="alert" className="mt-1 text-left text-rose-700">{issue?.message}</p>}
+                              </td>
                             </>}
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
-                  {error ? <div className="mt-3"><ValidationMessage severity="error">{error.message}</ValidationMessage></div> : missing > 0 ? <p className="mt-2 text-[11px] leading-4 text-slate-500">还有 {missing} 项待填写</p> : issues.length > 0 ? <div className="mt-3"><ValidationMessage severity="info">{issues[0].message}</ValidationMessage></div> : null}
+                  {hasError ? null : missing > 0 ? <p className="mt-2 text-[13px] leading-4 text-slate-500">还有 {missing} 项待填写</p> : issues.length > 0 ? <div className="mt-3"><ValidationMessage severity="info">{issues[0].message}</ValidationMessage></div> : null}
                 </section>
               );
             })}
             </div>
           </div>
 
-          <DataEntryToolbar className="shrink-0" leading={<span className="hidden text-[10px] text-zinc-500 md:inline">草稿自动保存</span>}>
-            {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"><Save size={13} /> 保存草稿</button>}
-            {!readOnly && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[11px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
-            {readOnly && <span className="text-[11px] font-medium text-zinc-400">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : !editingAcknowledged ? '点击“开始填写”后可编辑' : '暂时无法编辑'}</span>}
+          <DataEntryToolbar className="shrink-0" leading={<span className="hidden text-[13px] text-zinc-500 md:inline">草稿自动保存</span>}>
+            {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"><Save size={13} /> 保存草稿</button>}
+            {!readOnly && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
+            {readOnly && <span className="text-[13px] font-medium text-zinc-400">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : !editingAcknowledged ? '点击“开始填写”后可编辑' : '暂时无法编辑'}</span>}
           </DataEntryToolbar>
         </div>
       </main>
@@ -1177,8 +1253,8 @@ export function QuarterlyUpdateWorkspace() {
         </>}
       >
         <div className="grid max-h-72 gap-3 overflow-auto sm:grid-cols-2">
-          <div><strong>本地修改</strong><pre className="whitespace-pre-wrap text-xs">{JSON.stringify(packDraft(draftSnapshot.payload), null, 2)}</pre></div>
-          <div><strong>云端版本 {draftSnapshot.conflict?.revision}</strong><pre className="whitespace-pre-wrap text-xs">{JSON.stringify(draftSnapshot.conflict && packDraft(draftSnapshot.conflict.payload), null, 2)}</pre></div>
+          <div><strong>本地修改</strong><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(packDraft(draftSnapshot.payload), null, 2)}</pre></div>
+          <div><strong>云端版本 {draftSnapshot.conflict?.revision}</strong><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.conflict && packDraft(draftSnapshot.conflict.payload), null, 2)}</pre></div>
         </div>
       </Dialog>
 

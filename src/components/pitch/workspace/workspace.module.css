@@ -607,6 +607,7 @@
     display: none;
   }
   .panelTools { display: flex; justify-content: center; }
+  .panelTools:not([data-mobile="preview"]),
   .editor:not([data-mobile="preview"]) .center {
     display: none;
   }
