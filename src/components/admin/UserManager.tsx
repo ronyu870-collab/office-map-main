@@ -504,8 +504,8 @@ export function UserManager() {
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <label className="relative w-[320px] max-w-[72vw]">
+        <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
+          <label className="relative min-w-0 flex-1 sm:w-80 sm:flex-none">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cd-color-text-muted)]" />
             <Input
               value={search}
@@ -514,7 +514,7 @@ export function UserManager() {
               className="pl-9"
             />
           </label>
-          {!loading && !error && <Badge>{visibleRows.length} 名用户</Badge>}
+          {!loading && !error && <Badge className="shrink-0 whitespace-nowrap">{visibleRows.length} 名用户</Badge>}
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" variant="secondary" onClick={() => void fetchUsers()} disabled={loading}>

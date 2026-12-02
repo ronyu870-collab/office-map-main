@@ -7,6 +7,7 @@ import { Button } from '@/src/components/ui/Button';
 import { resultChartEligibility, resultNumericColumns } from '@/src/lib/intelligence/query/resultEligibility';
 import { agentChartDescriptorSchema } from '@/src/lib/intelligence/query/chartProtocol';
 import { renderChartSvg, type ChartRequest, type ResultChart } from '@/src/lib/intelligence/query/charts';
+import { renderCartesianSvg } from '@/src/lib/intelligence/query/chartWorkspace';
 import { units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
 import { deliveryActionMessage } from '@/src/services/queryClientErrors';
@@ -17,7 +18,7 @@ import workspaceStyles from './HomeQueryChartWorkspace.module.css';
 type Props = { result: QueryResultView; requestId: string; scope: QueryClientScope; internalExport: boolean; visible?: boolean;
   initialRequest?: ChartRequest; onSource: (ids: readonly string[], label: string, trigger: HTMLButtonElement) => void };
 
-/** Same fixed SVG geometry as downloaded SVG/PNG. No model-supplied markup. */
+/** Chart points, selected axes and source bindings are shared with the downloadable chart. */
 export function HomeQueryChartWorkspace({ result, requestId, scope, internalExport, onSource, visible = true, initialRequest }: Props) {
   const descriptor = React.useMemo(() => agentChartDescriptorSchema.safeParse(result.parameters.agentChart).data, [result]);
   const initial = initialRequest ?? descriptor?.request;
@@ -60,8 +61,27 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
     });
     return () => { disposed = true; };
   }, [initial, draw, visible, eligible]);
-  const svg = React.useMemo(() => chart ? renderChartSvg(chart) : '', [chart]);
   const canvas = React.useRef<HTMLDivElement>(null);
+  const [previewWidth, setPreviewWidth] = React.useState<number>();
+  const horizontalPlot = chart?.request.kind === 'plot' && chart.orientation === 'horizontal';
+  React.useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node || !horizontalPlot) return;
+    const measure = () => {
+      const width = node.clientWidth;
+      setPreviewWidth(window.innerWidth < 640 && width >= 200 ? width : undefined);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(node);
+    window.addEventListener('resize', measure);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [chart, horizontalPlot]);
+  const compact = horizontalPlot && previewWidth !== undefined;
+  const svg = React.useMemo(() => {
+    if (!chart) return '';
+    return compact ? renderCartesianSvg(chart, { previewWidth }) : renderChartSvg(chart);
+  }, [chart, compact, previewWidth]);
   React.useEffect(() => {
     canvas.current?.querySelectorAll<SVGElement>('[data-entity][data-key]').forEach(node => {
       node.setAttribute('tabindex', '0'); node.setAttribute('role', 'button');
@@ -105,7 +125,7 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
       <figcaption>{chart.yLabel}（{units[chart.yUnit] ?? chart.yUnit}）</figcaption>
       <div onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') { const point = (event.target as Element).closest?.('[data-entity][data-key]'); if (point) { event.preventDefault(); (point as SVGElement).dispatchEvent(new MouseEvent('click', { bubbles: true })); } }
-      }} ref={canvas} className={workspaceStyles.canvas} tabIndex={0} aria-label="图表画布，可滚动查看完整图形；逐点数值与来源在下方"
+      }} ref={canvas} data-fit-width={compact || undefined} className={workspaceStyles.canvas} tabIndex={0} aria-label="图表画布，可滚动查看完整图形；逐点数值与来源在下方"
         onClick={event => {
           const point = (event.target as Element).closest?.('[data-entity][data-key]');
           if (!point) return;

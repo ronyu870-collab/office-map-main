@@ -107,7 +107,7 @@ export function Projects({
     }
   }
   return (
-    <section className={recentOnly ? styles.recentList : styles.content}>
+    <section className={recentOnly ? styles.recentList : `${styles.content} ${styles.projectList}`}>
       {!recentOnly && <div className={styles.filters}>
         <label>
           搜索 Pitch

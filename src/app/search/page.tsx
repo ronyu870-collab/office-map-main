@@ -112,13 +112,17 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
     window.history.replaceState(null, '', value ? `/search?${new URLSearchParams({ q: value })}` : '/search');
   };
 
+  const contentWidth = companyAccess ? 'max-w-7xl' : 'max-w-4xl';
+
   return <div className="min-h-dvh bg-[var(--cd-color-canvas)]">
-    <header className="border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"><AppHeader title="统一搜索" homeHref="/" /></header>
-    <main className="mx-auto w-full max-w-3xl px-4 py-5">
-      <label htmlFor="broker-search" className="mb-2 block text-sm font-medium">楼宇、项目或企业</label>
-      <Input id="broker-search" value={input} maxLength={200} placeholder="输入名称或曾用名" onChange={event => updateInput(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
-      {query && <>
-        <section className="mt-5" aria-label="楼宇与项目">
+    <header className="border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"><AppHeader title="统一搜索" homeHref="/" className={`mx-auto w-full ${contentWidth}`} /></header>
+    <main className={`mx-auto w-full px-4 py-5 sm:px-5 lg:py-8 ${contentWidth}`}>
+      <div className="max-w-3xl">
+        <label htmlFor="broker-search" className="mb-2 block text-sm font-medium">楼宇、项目或企业</label>
+        <Input id="broker-search" value={input} maxLength={200} placeholder="输入名称或曾用名" onChange={event => updateInput(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
+      </div>
+      {query && <div className={`mt-5 grid gap-5 lg:gap-10 ${companyAccess ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
+        <section className="min-w-0" aria-label="楼宇与项目">
           <h2 className="text-sm font-semibold">楼宇与项目</h2>
           <div className="text-sm text-[var(--cd-color-text-secondary)]">
             <CatalogStatus label="存量楼宇" catalog={stock} matched={matches.some(row => !row.future)} />
@@ -143,7 +147,7 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
           </ul>
           {matches.length > limit && <button type="button" className={action} onClick={() => setLimit(value => value + pageSize)}>查看更多（剩余 {matches.length - limit} 项）</button>}
         </section>
-        {companyAccess && <section className="mt-5" aria-label="企业">
+        {companyAccess && <section className="min-w-0" aria-label="企业">
           <h2 className="text-sm font-semibold">成交库企业</h2>
           {companies === undefined ? <p role="status" className="py-2 text-sm">正在查询企业…</p> : companies === null ? <p role="status" className="text-sm">企业查询失败。<button type="button" className={action} onClick={() => { setCompanyRead(undefined); setCompanyAttempt(value => value + 1); }}>重试企业</button></p> :
             companies.length ? <ul className="divide-y divide-[var(--cd-color-border)]">{companies.map(item => <li key={item.company}>
@@ -151,7 +155,7 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
               {item.matchedFullName && <p className="px-2 pb-2 text-sm">历史填报名称线索：{item.matchedFullName}</p>}
             </li>)}</ul> : <p className="py-2 text-sm">可查看的成交库中没有匹配企业。</p>}
         </section>}
-      </>}
+      </div>}
     </main>
   </div>;
 }

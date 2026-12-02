@@ -806,7 +806,7 @@ export function MapWorkbenchView({
                   searchContextKey={searchContextKey}
                   inputLabel="搜索楼宇、子市场、业主或物业"
                   clearLabel="清空地图搜索"
-                  placeholder="搜索楼宇、子市场、业主…"
+                  placeholder={compactTools ? "搜索楼宇" : "搜索楼宇、子市场、业主…"}
                   debounceMs={220}
                   value={keyword}
                   onChange={value => {

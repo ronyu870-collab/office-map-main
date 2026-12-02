@@ -69,7 +69,7 @@ export default function SettingsPage() {
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[var(--cd-color-canvas)] text-[var(--cd-color-text-primary)]">
       <header className="shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
-        <div className="mx-auto w-full max-w-3xl">
+        <div className="mx-auto w-full max-w-md">
           <AppHeader title={t('修改密码')} homeLabel={t('主页')} homeHref={passwordChangeRequired ? undefined : '/'} />
         </div>
       </header>

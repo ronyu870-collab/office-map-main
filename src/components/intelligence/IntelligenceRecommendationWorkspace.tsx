@@ -102,8 +102,8 @@ function RecommendationCard({
   const visibleReasons = expanded ? building.reasons : building.reasons.slice(0, 2);
   return (
     <article className={`rounded-[var(--cd-radius-lg)] border bg-white text-sm transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)] shadow-[0_4px_18px_rgb(15_23_42_/_0.05)]' : 'border-[var(--cd-color-border)]'}`}>
-      <div className="p-4 sm:p-5">
-        <div className="flex items-start justify-between gap-3">
+      <div className="p-4 sm:p-5 lg:grid lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-x-7 lg:gap-y-3">
+        <div className="flex items-start justify-between gap-3 lg:justify-start lg:flex-wrap">
           <div className="min-w-0">
             <h3 className="break-words text-base font-semibold text-slate-900">{building.name}</h3>
             <p className="mt-1 text-slate-600">第 {rank} 名 · {formatGrade(building.grade)} · {building.district || '—'} · {building.submarket || '—'}</p>
@@ -122,16 +122,16 @@ function RecommendationCard({
           </div>
         </div>
 
-        <div className="mt-3 space-y-1 border-y border-slate-100 py-3 text-slate-700">
+        <div className="mt-3 space-y-1 border-y border-slate-100 py-3 text-slate-700 lg:row-span-2 lg:mt-0 lg:border-y-0 lg:border-l lg:py-0 lg:pl-5">
           <p>租金 · {building.rentDaily === null ? '—' : building.rentDaily.toFixed(1)} 元/㎡/天 · {building.rentBasisLabel || '—'}</p>
           <p>数据期间 · {building.metricPeriod || '—'} · 空置率 {formatVacancy(building.metrics.vacancyRate ?? null)}</p>
           <p>标准层面积 · {building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}（非实时可租面积）</p>
           <p>地铁（楼书通达信息） · {building.brochure?.metroAccess || '—'}</p>
         </div>
 
-        <div className="mt-4">
+        <div className="mt-4 lg:row-span-2 lg:mt-0">
           <div className="font-semibold text-slate-600">核心推荐理由</div>
-          <div className="mt-2 grid gap-1.5 lg:grid-cols-2">
+          <div className="mt-2 grid gap-1.5">
             {visibleReasons.length > 0 ? visibleReasons.map(reason => (
               <div key={reason} className="flex items-start gap-2 leading-5 text-slate-600">
                 <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
@@ -142,7 +142,7 @@ function RecommendationCard({
         </div>
 
         {expanded ? (
-          <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 lg:grid-cols-2">
+          <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 lg:col-span-full lg:row-start-3 lg:mt-0 lg:grid-cols-2">
             <div>
               <div className="font-semibold text-slate-600">评分构成</div>
               <p className="text-slate-600">{building.score === null ? '符合硬条件' : `综合匹配 ${building.score}/100`} · 数据完整度 {building.dataCompleteness}%</p>
@@ -172,7 +172,7 @@ function RecommendationCard({
           </div>
         ) : null}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 pt-3 lg:col-start-1 lg:row-start-2 lg:mt-0 lg:border-0 lg:pt-0">
           <button type="button" aria-expanded={expanded} onClick={onToggleExpanded} className="inline-flex items-center gap-1 text-slate-500 transition hover:text-[var(--cd-color-brand)]">
             {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
             {expanded ? '收起分析' : '展开分析'}
@@ -366,7 +366,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
       }
     >
       <main className="h-full overflow-y-auto overscroll-contain pb-8">
-        <div className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 lg:px-8">
+        <div className="mx-auto w-full max-w-[1680px] px-4 py-6 sm:px-6 lg:px-8">
           <section className="mb-5">
             <div className="flex items-center gap-2">
               <Sparkles size={18} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
@@ -541,7 +541,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
         </div>
 
         {plan && plan.candidateCount > 0 ? (
-          <div className="mx-auto mt-5 w-full max-w-[1180px] px-4 pb-6 sm:px-6 lg:px-8">
+          <div className="mx-auto mt-5 w-full max-w-[1680px] px-4 pb-6 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-slate-200 bg-white px-4 py-3 sm:px-5">
               <div>
                 <div className="text-sm font-semibold text-slate-900">方案候选 {selectedIds.length} / 5</div>

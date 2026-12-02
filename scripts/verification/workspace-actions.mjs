@@ -17,8 +17,10 @@ export async function ensureWorkspacePhotoOpen(detail) {
 }
 
 export async function openMapDrawingTools(page) {
-  const toggle = page.getByRole('button', { name: '市场与制图', exact: true });
-  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') {
-    await toggle.click();
+  if (await page.evaluate(() => window.innerWidth <= 1100)) {
+    const toggle = page.getByRole('button', { name: '市场与制图', exact: true });
+    await toggle.waitFor({ state: 'visible' });
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   }
+  await page.getByRole('region', { name: '市场实时指标', exact: true }).waitFor({ state: 'visible' });
 }
