@@ -1,3 +1,4 @@
+import { caseCompareHref } from '@/src/lib/pitch/comparison';
 import * as React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -52,4 +53,18 @@ it('includes the checked stock projects and excludes the target and future suppl
   const href = new URL(router.push.mock.calls[0][0], 'https://isolated.invalid');
   expect(href.searchParams.get('competitors')).toBe('stock-b,stock-c');
   expect(href.searchParams.get('returnTo')).toBe('/map?resume=owned-reading');
+});
+
+
+it('returns a subset of a larger saved case to its original Pitch without replacing the full shortlist', () => {
+  const project = '16666666-1111-4111-8111-111111111111';
+  const ids = Array.from({ length: 7 }, (_, i) => '15555555-1111-4111-8111-11111111111' + i);
+  const map = caseCompareHref(ids, project)!;
+  expect(new URL(map, location.origin).searchParams.getAll('candidate')).toEqual(ids);
+  window.history.replaceState(null, '', map);
+  render(ui(ids[0]));
+  fireEvent.click(screen.getByRole('button', { name: '楼宇对比' }));
+  const destination = new URL(router.push.mock.calls[0][0], location.origin);
+  expect(destination.searchParams.get('caseProject')).toBe(project);
+  expect(destination.searchParams.get('caseSubset')).toBe('1');
 });

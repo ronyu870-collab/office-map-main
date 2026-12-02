@@ -524,3 +524,83 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   expect(company()).toHaveValue('');
   expect(state.restore).toHaveBeenCalledTimes(1);
 });
+
+it('shows paste differences and writes only selected values with their original rent unit', async () => {
+  openForm(); await ready();
+  fireEvent.change(company(), { target: { value: '保留原企业' } });
+  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '企业：来稿企业；楼宇：Synthetic Tower；面积：1,200㎡；有效租金：5 元/㎡/日' } });
+  fireEvent.click(screen.getByRole('button', { name: '识别字段' }));
+  const review = await screen.findByRole('group', { name: '核对后填入' });
+  expect(within(review).getByRole('checkbox', { name: /保留原企业/ })).not.toBeChecked();
+  expect(document.getElementById('company')).toHaveValue('保留原企业');
+  fireEvent.click(screen.getByRole('button', { name: '填入所选字段' }));
+  expect(document.getElementById('company')).toHaveValue('保留原企业');
+  expect(document.getElementById('area_sqm')).toHaveValue(1200);
+  expect(document.getElementById('effective_rent')).toHaveValue(5);
+  expect(document.getElementById('effective_rent')?.closest('div')?.textContent).toContain('天');
+  expect(state.submit).not.toHaveBeenCalled();
+});
+
+it('restores only locally edited fields for the same record and account; discarding clears its route', async () => {
+  const { shareDestination } = await import('@/src/app/login/shareDestination');
+  const edit = (item: LeaseTransaction, id = 'synthetic-user') => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId={id} userName="Synthetic" mode="edit" initialData={item} />;
+  const form = render(edit(record));
+  await waitFor(() => expect(company()).toHaveValue('Saved company'));
+  fireEvent.change(company(), { target: { value: '本机改名' } });
+  expect(shareDestination('/', '', 'synthetic-user')).toBe('/lease-submission');
+  expect(shareDestination('/', '', 'other')).toBe('/');
+  form.unmount();
+  const other = render(edit(record, 'other'));
+  await waitFor(() => expect(company()).toHaveValue('Saved company'));
+  other.rerender(edit({ ...record, id: 'other-record' }));
+  await waitFor(() => expect(company()).toHaveValue('Saved company'));
+  other.rerender(edit({ ...record, area_sqm: 330 }));
+  await waitFor(() => expect(company()).toHaveValue('本机改名'));
+  expect(document.getElementById('area_sqm')).toHaveValue(330);
+  fireEvent.click(backdrop());
+  fireEvent.click(await screen.findByRole('button', { name: '放弃修改并关闭' }));
+  expect(shareDestination('/', '', 'synthetic-user')).toBe('/');
+});
+
+it.each([
+  {year:2055,quarter:'Q1',id:'transaction_year'},
+  {year:2020,quarter:'unknown',id:'transaction_quarter'},
+])('focuses the actual invalid period input $id after submission', async ({year,quarter,id}) => {
+  render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={{ ...record, transaction_year:year, transaction_quarter:quarter }} />);
+  await waitFor(()=>expect(company()).toHaveValue('Saved company'));
+  fireEvent.click(screen.getByRole('button',{name:'更新记录'}));
+  const input = document.getElementById(id)!;
+  await waitFor(()=>expect(input).toHaveFocus());
+  expect(input).toHaveAttribute('aria-invalid','true');
+  expect(input).toHaveAttribute('aria-describedby',id+'-error');
+});
+
+it('recovers an unreviewed pasted message only for its operator, before any field is applied', async () => {
+  openForm(); await ready();
+  fireEvent.click(screen.getByText('粘贴成交信息'));
+  const label = '粘贴一条消息或一行成交数据，可附表头';
+  fireEvent.change(screen.getByLabelText(label), {target:{value:'企业：尚未核对'}});
+  cleanup(); openForm(); await ready();
+  expect(screen.getByLabelText(label)).toHaveValue('企业：尚未核对');
+  expect(screen.getByText('粘贴成交信息').closest('details')).toHaveAttribute('open');
+  expect(document.getElementById('company')).toHaveValue('');
+  fireEvent.click(backdrop());
+  fireEvent.click(await screen.findByRole('button',{name:'放弃修改并关闭'}));
+  cleanup(); openForm(); await ready();
+  expect(screen.getByLabelText(label)).toHaveValue('');
+});
+
+it('requires a fresh decision if a selected pasted field changed after preview', async () => {
+  openForm(); await ready();
+  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '面积：1200㎡' } });
+  fireEvent.click(screen.getByRole('button', { name: '识别字段' }));
+  const apply = await screen.findByRole('button', { name: '填入所选字段' });
+  const area = document.getElementById('area_sqm')!;
+  fireEvent.change(area, {target:{value:'1500'}});
+  fireEvent.click(apply);
+  expect(area).toHaveValue(1500);
+  expect(screen.getByText('成交面积刚在表单内修改，请重新核对。')).toBeVisible();
+  expect(apply).toBeDisabled();
+});

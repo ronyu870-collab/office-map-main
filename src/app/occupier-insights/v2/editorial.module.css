@@ -568,3 +568,5 @@
     min-height: 44px;
   }
 }
+
+.chartSource { display: block; font-size: 13px; color: var(--rs-ink-muted); line-height: 1.5; }

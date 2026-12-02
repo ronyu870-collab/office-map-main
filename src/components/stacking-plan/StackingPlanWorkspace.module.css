@@ -511,7 +511,19 @@
 .other {background:#E6EFE7;color:#456750;border-color:#CCDCCE}
 .unknown {background:#F6EDDB;color:#775A32;border-color:#E5D5B9}
 
-.unit :is(span,small),.miniUnit :is(span,small) {font-size:14px;line-height:1.4}
+.topbar {height:auto;min-height:54px;gap:12px;padding-block:4px}
+.topbar h1 {flex:1;min-width:0;margin:0;padding-left:12px;border-left:1px solid var(--sp-border);
+  font-size:16px;font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.topbar .back,.topbar .lightButton {min-height:44px;flex-shrink:0;font-size:14px}
+.unit :is(span,small),.miniUnit :is(span,small) {font-size:14px;line-height:1.4;
+  white-space:normal;overflow:visible;overflow-wrap:anywhere;text-overflow:clip}
+.units {overflow-x:auto;overscroll-behavior-x:contain}
+.unit,.miniUnit {min-width:7.25rem}
+.unit small,.miniUnit small {white-space:nowrap}
+@media(max-width:639px) {
+  .topbar {column-gap:8px;padding-inline:10px}
+  .topbar h1 {padding-left:8px}
+}
 .miniUnit.miniMuted {background:var(--cd-color-workspace);color:var(--cd-color-text-secondary);border-color:var(--sp-border)}
 /* Interface controls share one optical weight; tenant/data colors stay export-aligned. */
 .controls button svg, .lightButton svg, .exportOptions button svg, .editButton svg { width: var(--cd-icon-md); height: var(--cd-icon-md); stroke-width: var(--cd-icon-stroke); flex-shrink: 0; }

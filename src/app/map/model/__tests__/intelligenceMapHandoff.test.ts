@@ -112,6 +112,9 @@ describe('Intelligence map handoff', () => {
     const handoff = createIntelligenceMapHandoff(baseResult, [...ids, ids[0], 'invalid']);
     expect(handoff.appliedCapabilities).toEqual([]);
     expect(handoff.buildingLinks.map(link => link.id)).toEqual(ids);
+    const group = new URL(handoff.selectionHref!, 'https://example.com').searchParams;
+    expect(group.get('building')).toBeNull();
+    expect(parseIntelligenceMapHandoff(group)?.candidateIds).toEqual(ids);
     handoff.buildingLinks.forEach(({ id, href }) => {
       const params = new URL(href, 'https://example.com').searchParams;
       expect(params.get('building')).toBe(id);

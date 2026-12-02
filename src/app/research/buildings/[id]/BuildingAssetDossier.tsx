@@ -231,7 +231,7 @@ export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
         open={drawerOpen}
         title={`${building.name} · 档案目录`}
         scenes={DOSSIER_SCENES}
-        extraItems={[{ id: 'scene-appendix', label: '附录：V2 证据包与数据边界' }]}
+        extraItems={[{ id: 'scene-appendix', label: '附录：来源与数据范围' }]}
         onJumpScene={jumpToScene}
         onClose={() => setDrawerOpen(false)}
         footerLinks={
@@ -600,7 +600,7 @@ export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
           </div>
 
           <ReportProvenanceAppendix
-            title="V2 证据包与资产口径说明"
+            title="资产数据来源与口径"
             subtitle={`证据包 ${payload.evidence.packageId.slice(0, 18)}… · ${payload.evidence.verified ? '校验通过' : '未校验'}`}
             open={appendixOpen}
             openLabel="展开证据包核验信息"

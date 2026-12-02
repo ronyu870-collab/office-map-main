@@ -1,5 +1,6 @@
 "use client";
 
+import { quarterlyReadingHref } from '@/src/lib/quarterly-research/readingView';
 import { useEffect, useRef } from "react";
 import { Button } from "@/src/components/ui";
 import type { SlideContent } from "@/src/lib/pitch/contracts/content";
@@ -38,7 +39,7 @@ export function PageSources({ content, manual, evidence, audit, focus, openReque
     {!focus && <>
       <p>数据截至 {content.dataAsOf}</p>
       <p>{manual ? "含用户输入，仅供内部使用" : "内容来自已授权素材或业务数据"}</p>
-      <ul>{content.sources.map(source => <li key={source.id}>{source.label} · {source.locator} · {source.dataAsOf}</li>)}</ul>
+      <ul>{content.sources.map(source => <li key={source.id}>{source.label} · {source.locator} · {source.dataAsOf} {source.quarterly && <a href={quarterlyReadingHref(source.quarterly.edition,source.quarterly.view)} target="_blank" rel="noreferrer">返回原图</a>}</li>)}</ul>
     </>}
     {!focus && audit && (audit.manualUnverified || audit.results.length > 0) && <details>
       <summary>数据核对详情</summary>

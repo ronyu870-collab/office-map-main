@@ -61,7 +61,7 @@ export function AiWebReportPage({ reportId }: { reportId: string }) {
       provenance: {
         status: 'reported',
         scopeStatement: '基于系统在管数据库与业务工具的实时证据生成',
-        sourceLabel: 'V2 business-core 证据包',
+        sourceLabel: '经核验的业务数据',
         limitations: payload?.limitations ?? [],
       },
       evidenceDigest: payload?.evidence.digest,
@@ -147,7 +147,7 @@ export function AiWebReportPage({ reportId }: { reportId: string }) {
     return (
       <main className={styles.statusPage}>
         <h1>AI 动态网页研究报告</h1>
-        <p role="status">{error || '正在基于最新在管数据与 V2 证据包组装网页研究报告…'}</p>
+        <p role="status">{error || '正在载入最新市场报告…'}</p>
         <Link href="/research" className={styles.statusLink}>
           返回报告中心
         </Link>
@@ -217,7 +217,7 @@ export function AiWebReportPage({ reportId }: { reportId: string }) {
         open={drawerOpen}
         title="AI 研究报告 · 目录"
         scenes={AI_REPORT_SCENES}
-        extraItems={[{ id: 'scene-appendix', label: '附录：V2 证据包与原始来源台账' }]}
+        extraItems={[{ id: 'scene-appendix', label: '附录：原始数据来源' }]}
         onJumpScene={jumpToScene}
         onClose={() => setDrawerOpen(false)}
         footerLinks={
@@ -241,7 +241,7 @@ export function AiWebReportPage({ reportId }: { reportId: string }) {
           <div className={styles.badgeRow}>
             <span className={styles.compositionBadge}>动态构图：{payload.compositionLabel}</span>
             <span className={styles.verifiedBadge}>
-              {payload.evidence.verified ? 'V2 证据包已核验' : '待核验'}
+              {payload.evidence.verified ? '数据来源已核验' : '待核验'}
             </span>
             <span className={styles.kicker}>数据版本：{payload.dataVersion}</span>
           </div>
@@ -535,7 +535,7 @@ export function AiWebReportPage({ reportId }: { reportId: string }) {
           </div>
 
           <ReportProvenanceAppendix
-            title="V2 证据包与原始数据来源台账"
+            title="原始数据来源"
             subtitle={`${payload.evidence.packageId.slice(0, 18)}… · 共 ${payload.evidence.sources.length} 项数据来源`}
             open={appendixOpen}
             openLabel="展开证据来源与摘要校验"

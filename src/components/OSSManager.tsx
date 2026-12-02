@@ -41,8 +41,9 @@ import {
 } from '@/src/components/oss/libraryModel';
 import { beginResearchDirectoryRead, clearResearchDirectories, invalidateResearchDirectories, researchDirectoryParent, subscribeResearchDirectoryChanges } from '@/src/components/oss/directorySnapshot';
 
-type UploadStatus = 'queued' | 'uploading' | 'success' | 'error' | 'duplicate' | 'unsupported';
+type UploadStatus = 'queued' | 'confirming' | 'cancelled' | 'uploading' | 'success' | 'error' | 'duplicate' | 'unsupported';
 type UploadEntry = { id: string; name: string; status: UploadStatus; progress: number; message?: string };
+type UploadWork = { file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean };
 type Notice = { tone: 'success' | 'error' | 'warning'; text: string } | null;
 type BatchDeleteTarget = { item: ResearchLibraryItem; hidden: boolean };
 type DirectoryRequest = {
@@ -59,6 +60,8 @@ const MAX_SIMULTANEOUS_UPLOADS = 2;
 
 const UPLOAD_STATUS_LABELS: Record<UploadStatus, string> = {
   queued: '等待上传',
+  cancelled: '已取消',
+  confirming: '正在确认版本',
   uploading: '正在上传',
   success: '上传完成',
   error: '上传失败',
@@ -112,9 +115,13 @@ async function authHeaders(): Promise<Record<string, string>> {
   return { Authorization: `Bearer ${session.access_token}`, ...getImpersonationRequestHeaders() };
 }
 
-function uploadToOSS(host: string, formData: FormData, onProgress: (progress: number) => void): Promise<void> {
+function uploadToOSS(host: string, formData: FormData, onProgress: (progress: number) => void, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (signal.aborted) { reject(new Error('上传已取消')); return; }
+    const abort = () => xhr.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    xhr.addEventListener('loadend', () => signal.removeEventListener('abort', abort), { once: true });
     xhr.open('POST', host);
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
@@ -186,6 +193,11 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const mounted = React.useRef(true);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const uploadBatchActive = React.useRef(false);
+  const [uploadWork] = React.useState(() => new Map<string, UploadWork>());
+  React.useEffect(() => () => {
+    for (const work of uploadWork.values()) work.controller.abort();
+    uploadWork.clear();
+  }, [uploadWork]);
 
   const isImpersonating = targetUserId !== null;
   const canManage = isResearchLibraryManager(role) && !isImpersonating;
@@ -426,6 +438,115 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     }
   };
 
+  const updateUpload = (id: string, patch: Partial<UploadEntry>) => {
+    if (mounted.current) setUploads(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
+  };
+
+  const confirmTransfer = async (work: UploadWork) => {
+    const authorization = await listAuthorization();
+    if (!mounted.current || !authorization) throw new Error('登录身份已变化，请重新核对文件版本。');
+    const response = await fetch('/api/oss?action=confirm-upload', {
+      method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operation_id: work.receipt }),
+    });
+    if (response.ok) return true;
+    const error = await response.json().catch(() => ({}));
+    if (!work.transferred && error.code === 'OBJECT_ABSENT') return false;
+    throw new Error(error.message || '版本尚未确认，可重试确认。');
+  };
+
+  const runUploads = async (jobs: UploadWork[], skipped = 0) => {
+    if (uploadBatchActive.current || !jobs.length) return;
+    uploadBatchActive.current = true;
+    setUploading(true);
+    let succeeded = 0;
+    let failed = 0;
+    try {
+      // An interrupted response may follow a successful upload. Verify its
+      // original receipt before asking storage to accept any bytes again.
+      const pending: UploadWork[] = [];
+      for (const work of jobs) {
+        if (work.controller.signal.aborted) continue;
+        if (work.receipt) {
+          updateUpload(work.id, { status: 'confirming', message: undefined });
+          if (await confirmTransfer(work)) {
+            succeeded++;
+            updateUpload(work.id, { status: 'success', progress: 100 });
+            uploadWork.delete(work.id);
+            continue;
+          }
+          work.receipt = undefined;
+        }
+        pending.push(work);
+      }
+      if (pending.length) {
+        const authorization = await listAuthorization();
+        if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要上传的文件。');
+        const response = await fetch('/api/oss?action=prepare-upload', {
+          method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version_evidence: 1, files: pending.map(({ file, prefix }) => ({ file_name: prefix + file.name, size: file.size })) }), cache: 'no-store',
+        });
+        const signature = await response.json().catch(() => ({}));
+        if (!response.ok || signature.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : signature.message || '暂时无法开始上传。');
+        let next = 0;
+        const uploadNext = async () => {
+          while (next < pending.length && mounted.current) {
+            const work = pending[next++];
+            const { id, controller, file, prefix } = work;
+            if (controller.signal.aborted) continue;
+            try {
+              const current = await listAuthorization();
+              if (!current || !mounted.current) throw new Error('登录身份已变化，文件未上传。');
+              if (controller.signal.aborted) continue;
+              const key = prefix + file.name;
+              const permit = signature.files?.find((item: { file_name: string }) => item.file_name === key);
+              if (!permit) throw new Error('上传凭据缺失');
+              const formData = new FormData();
+              formData.append('key', key);
+              formData.append('policy', permit.policy);
+              formData.append('OSSAccessKeyId', signature.accessid);
+              formData.append('signature', permit.signature);
+              formData.append('x-oss-forbid-overwrite', 'true');
+              formData.append('x-oss-meta-operation-id', permit.operation_id);
+              formData.append('success_action_status', '200');
+              formData.append('file', file);
+              work.receipt = permit.operation_id;
+              updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
+              await uploadToOSS(signature.host, formData, progress => updateUpload(id, { progress }), controller.signal);
+              work.transferred = true;
+              updateUpload(id, { status: 'confirming', progress: 100 });
+              await confirmTransfer(work);
+              succeeded++;
+              updateUpload(id, { status: 'success', progress: 100 });
+              uploadWork.delete(id);
+            } catch (error) {
+              if (!controller.signal.aborted) {
+                failed++;
+                updateUpload(id, { status: 'error', message: error instanceof Error ? error.message : '上传失败' });
+              }
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(MAX_SIMULTANEOUS_UPLOADS, pending.length) }, uploadNext));
+      }
+      if (mounted.current) {
+        const cancelled = jobs.filter(work => work.controller.signal.aborted).length;
+        setNotice(jobs.length + skipped > 1 ? { tone: failed || cancelled || skipped ? 'warning' : 'success', text: `成功 ${succeeded} 个，失败 ${failed} 个，未上传 ${cancelled + skipped} 个。` } : null);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '上传失败';
+      if (mounted.current) {
+        setNotice(null);
+        for (const work of jobs) if (uploadWork.has(work.id) && !work.controller.signal.aborted)
+          updateUpload(work.id, { status: 'error', message });
+      }
+    } finally {
+      if (mounted.current) await refreshDirectory(jobs[0].prefix);
+      uploadBatchActive.current = false;
+      if (mounted.current) setUploading(false);
+    }
+  };
+
   const executeUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
@@ -433,9 +554,9 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     if (!canManage) return setNotice({ tone: 'warning', text: isImpersonating ? '用户模拟期间为只读模式。' : '只有管理员可以上传文件。' });
 
     const namesInBatch = new Set<string>();
-    const queue = files.map((file, index) => {
+    const queue = files.map((file) => {
       const nameKey = file.name.trim().toLowerCase();
-      const entry: UploadEntry = { id: String(index), name: file.name, status: 'queued', progress: 0 };
+      const entry: UploadEntry = { id: crypto.randomUUID(), name: file.name, status: 'queued', progress: 0 };
       if (!isSupportedResearchFile(file.name)) {
         entry.status = 'unsupported';
         entry.message = '不支持此文件类型';
@@ -451,81 +572,19 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       return { file, entry };
     });
     setUploads(queue.map(({ entry }) => entry));
-    const uploadable = queue.filter(({ entry }) => entry.status === 'queued');
-    if (!uploadable.length) return;
-
-    const prefix = currentPrefix;
-    const update = (id: string, patch: Partial<UploadEntry>) => {
-      if (mounted.current) setUploads(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
-    };
-    uploadBatchActive.current = true;
-    setUploading(true);
-    let succeeded = 0;
-    let failed = 0;
-    try {
-      const authorization = await listAuthorization();
-      if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要上传的文件。');
-      const signatureResponse = await fetch('/api/oss?action=prepare-upload', {method:'POST',headers:{...authorization.headers,'Content-Type':'application/json'},body:JSON.stringify({files:uploadable.map(({file})=>({file_name:`${prefix}${file.name}`,size:file.size}))}),cache:'no-store'});
-      const signature = await signatureResponse.json().catch(() => ({}));
-      if (!signatureResponse.ok || signature.status !== 'success') throw new Error(signature.message || '获取上传签名失败');
-
-      let next = 0;
-      let identityChanged = false;
-      const uploadNext = async () => {
-        while (next < uploadable.length && mounted.current && !identityChanged) {
-          const { file, entry: { id } } = uploadable[next++];
-          const current = await listAuthorization().catch(() => null);
-          if (!current || !mounted.current || identityChanged) {
-            identityChanged = true;
-            return;
-          }
-          update(id, { status: 'uploading', progress: 1 });
-          const fullKey = `${prefix}${file.name}`;
-          const permit=signature.files?.find((item:{file_name:string})=>item.file_name===fullKey);
-          if(!permit){failed++;update(id,{status:'error',message:'上传凭据缺失'});continue;}
-          try {
-            const formData = new FormData();
-            formData.append('key', fullKey);
-            formData.append('policy', permit.policy);
-            formData.append('OSSAccessKeyId', signature.accessid);
-            formData.append('signature', permit.signature);
-            formData.append('success_action_status', '200');
-            formData.append('file', file);
-            await uploadToOSS(signature.host, formData, (progress) => update(id, { progress }));
-            const confirmAuth = await listAuthorization();
-            if (!mounted.current || !confirmAuth) throw new Error('登录身份已变化，请重新核对文件版本。');
-            const confirmation = await fetch('/api/oss?action=confirm-upload', {
-              method: 'POST', headers: { ...confirmAuth.headers, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ operation_id: permit.operation_id }),
-            });
-            if(!confirmation.ok)throw new Error('文件已传输，版本确认暂未完成，请刷新目录核查。');
-            succeeded++;
-            update(id, { status: 'success', progress: 100 });
-          } catch (error) {
-            failed++;
-            update(id, { status: 'error', message: error instanceof Error ? error.message : '上传失败' });
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(MAX_SIMULTANEOUS_UPLOADS, uploadable.length) }, uploadNext));
-      if (mounted.current) {
-        const remaining = uploadable.length - succeeded - failed;
-        if (remaining) setUploads(current => current.map(item => item.status === 'queued' ? { ...item, status: 'error', message: '登录身份已变化，文件未上传' } : item));
-        const skipped = queue.length - uploadable.length;
-        setNotice({ tone: failed || remaining || skipped ? 'warning' : 'success', text: `上传队列已处理：成功 ${succeeded} 个，失败 ${failed} 个，未上传 ${remaining + skipped} 个。` });
-      }
-      // A network error can lose the response after storage received the object.
-      // Read back once before the user retries; never resubmit automatically.
-      if (succeeded || failed) await refreshDirectory(prefix);
-    } catch (error) {
-      if (mounted.current) {
-        setNotice({ tone: 'error', text: error instanceof Error ? error.message : '上传失败' });
-        setUploads(current => current.map(item => item.status === 'queued' || item.status === 'uploading' ? { ...item, status: 'error', message: '上传初始化失败' } : item));
-      }
-    } finally {
-      uploadBatchActive.current = false;
-      if (mounted.current) setUploading(false);
+    uploadWork.clear();
+    for (const { file, entry } of queue) {
+      if (entry.status === 'queued') uploadWork.set(entry.id, { file, id: entry.id, prefix: currentPrefix, controller: new AbortController() });
     }
+    await runUploads([...uploadWork.values()], queue.length - uploadWork.size);
+  };
+
+  const cancelUpload = (id: string) => {
+    const work = uploadWork.get(id);
+    if (!work || work.transferred) return;
+    work.controller.abort();
+    uploadWork.delete(id);
+    updateUpload(id, { status: 'cancelled', message: work.receipt ? '已停止传输' : undefined });
   };
 
   const openRename = (item: ResearchLibraryItem) => {
@@ -643,7 +702,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const breadcrumbParts = currentPrefix.split('/').filter(Boolean);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-col bg-[var(--cd-color-workspace)]">
       <div className="shrink-0 border-b border-slate-200/90 bg-[#f8fafc] px-3 py-3 sm:px-4">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <nav aria-label="资料库路径" className="min-w-0">
@@ -697,11 +756,13 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       </div> : null}
 
       {uploads.length ? <div className="mx-3 mt-3 shrink-0 rounded-md border border-slate-200 bg-white p-3 shadow-[0_1px_3px_rgba(23,32,51,0.03)] sm:mx-4">
-        <div className="mb-2 flex items-center justify-between"><span className="text-[11px] font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => setUploads([])} disabled={uploading} className="text-[10px] text-slate-500 transition hover:text-slate-800">清除</button></div>
-        <div className="grid max-h-40 gap-1.5 overflow-y-auto lg:grid-cols-2">
+        <div className="mb-2 flex items-center justify-between"><span className="text-[11px] font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => { setUploads([]); uploadWork.clear(); }} disabled={uploading} className="text-[10px] text-slate-500 transition hover:text-slate-800">清除</button></div>
+        <div className={`grid max-h-40 gap-1.5 overflow-y-auto ${uploads.length > 1 ? 'lg:grid-cols-2' : ''}`}>
           {uploads.map((entry) => <div key={entry.id} className="flex min-w-0 items-center gap-2 rounded-md border border-slate-100 bg-slate-50/50 px-2 py-1.5 text-[10px]">
             {entry.status === 'success' ? <CheckCircle2 size={13} className="shrink-0 text-emerald-600" /> : entry.status === 'error' || entry.status === 'unsupported' || entry.status === 'duplicate' ? <XCircle size={13} className="shrink-0 text-rose-500" /> : <Upload size={13} className="shrink-0 text-[var(--cd-color-brand)]" />}
-            <div className="min-w-0 flex-1"><div className="truncate font-medium text-slate-700">{entry.name}</div><div className="text-slate-400">{entry.status === 'uploading' ? `${entry.progress}% · 正在上传` : entry.message || UPLOAD_STATUS_LABELS[entry.status]}</div></div>
+            <div className="min-w-0 flex-1 sm:max-w-[calc(100%_-_7rem)] sm:flex-initial"><div className="truncate font-medium text-slate-700">{entry.name}</div><div className={entry.status === 'error' ? 'text-rose-700' : 'text-slate-500'}>{entry.status === 'uploading' ? `${entry.progress}% · 正在上传` : entry.message || UPLOAD_STATUS_LABELS[entry.status]}</div></div>
+            {(entry.status === 'queued' || entry.status === 'uploading') && <button type="button" aria-label={'取消上传 ' + entry.name} className="min-h-8 px-2 text-xs text-slate-600" onClick={() => cancelUpload(entry.id)}>取消</button>}
+            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading} className="min-h-8 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => { const work = uploadWork.get(entry.id); if (work) void runUploads([work]); }}>{uploadWork.get(entry.id)?.transferred ? '重试确认' : '重试'}</button>}
             {entry.status === 'uploading' ? <div className="h-1 w-16 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[var(--cd-color-brand)]" style={{ width: `${entry.progress}%` }} /></div> : null}
           </div>)}
         </div>

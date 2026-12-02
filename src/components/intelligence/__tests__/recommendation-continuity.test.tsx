@@ -70,6 +70,9 @@ it('restores the text, generated candidates, selection and expanded analysis for
 it('can locate a selected soft-requirement candidate but blocks delivery when recalculation is needed', async () => {
   render(<IntelligenceRecommendationWorkspace />);
   await generate();
+  fireEvent.click(screen.getByRole('button', { name: /在地图核验/ }));
+  expect(new URL(state.push.mock.calls[0][0], location.origin).searchParams.getAll('candidate')).toEqual(ids);
+  state.push.mockClear();
   fireEvent.click(screen.getAllByRole('button', { name: 'AI 预选' })[1]);
   fireEvent.click(screen.getByRole('button', { name: /在地图核验/ }));
   const href = state.push.mock.calls[0]?.[0];

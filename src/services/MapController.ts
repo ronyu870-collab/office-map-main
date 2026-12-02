@@ -343,6 +343,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private workspaceSelectedBuilding: WorkspaceBuilding | null = null;
   private workspaceSelectionContent: HTMLDivElement | null = null;
   private workspaceSelectionRenderer: ((building: WorkspaceBuilding) => string) | null = null;
+  showCandidateMarkers = false;
   private workspaceMarkerMode: RenderMode = 'default';
   private workspaceMarkerGroups: CompareGroup[] | undefined;
 
@@ -1509,9 +1510,9 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private workspaceCameraHandler: ((move: (immediately?: boolean) => void) => void) | null = null;
   setWorkspaceCameraHandler(handler: ((move: (immediately?: boolean) => void) => void) | null) { this.workspaceCameraHandler = handler; }
 
-  fitToBuildings(buildingsData: BuildingWithMetrics[], coordinated = false, immediately = false): boolean {
+  fitToBuildings(buildingsData: BuildingWithMetrics[], coordinated = false, immediately = false, includeNames = false): boolean {
     if (!coordinated && this.workspaceCameraHandler) {
-      this.workspaceCameraHandler(immediate => this.fitToBuildings(buildingsData, true, immediate));
+      this.workspaceCameraHandler(immediate => this.fitToBuildings(buildingsData, true, immediate, includeNames));
       return false;
     }
     if (!this.map || !this.AMap || buildingsData.length === 0) return false;
@@ -1519,7 +1520,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     const container = this.map.getContainer?.() ?? document.getElementById('map-container');
     if (!container) return false;
     const { rect, reserved } = readMapVisibleArea(container);
-    const camera = fitMapExtent(buildingsData, rect, visibleMapRect(rect, reserved));
+    const camera = fitMapExtent(buildingsData, rect, visibleMapRect(rect, reserved), includeNames);
     // Diagnose invalid coordinates without correcting production records or
     // excluding a geographically distant but valid business project.
     const invalid = buildingsData.flatMap(building => {

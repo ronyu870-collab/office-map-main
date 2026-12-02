@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const services = vi.hoisted(() => ({
-  session: vi.fn(), progress: vi.fn(), submissions: vi.fn(), team: vi.fn(), replace: vi.fn(),
+  session: vi.fn(), progress: vi.fn(), submissions: vi.fn(), team: vi.fn(), replace: vi.fn(), older: vi.fn(),
 }));
 vi.mock('next/navigation', () => {
   const router = { replace: services.replace };
@@ -15,7 +15,7 @@ vi.mock('next/dynamic', () => ({ default: () => ({ onSubmitSuccess }: { onSubmit
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: services.session }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({
   getWeeklyProgress: services.progress, getMySubmissions: services.submissions,
-  getAllSubmissions: services.team, getAllBrokers: vi.fn(),
+  getAllSubmissions: services.team, getAllBrokers: vi.fn(), readOwnLeaseForRecovery: services.older,
 }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/components/demo', () => ({ MaskedCell: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
@@ -128,4 +128,35 @@ describe('租赁成交工作区独立读取', () => {
     await act(async () => held.resolve([]));
     expect(screen.getByText('Team rows')).toBeInTheDocument();
   });
+});
+
+it('reopens the interrupted editor after authentication from the authorized record list', async () => {
+  const { setLeaseResume } = await import('../leaseResume');
+  services.session.mockResolvedValue({ user:{id:'synthetic-user'},displayName:'合成账号',role:'editor' });
+  const held = deferred<typeof record[]>();
+  services.submissions.mockReturnValue(held.promise);
+  setLeaseResume('synthetic-user','lease-1');
+  render(<LeaseSubmissionPage />);
+  await screen.findByRole('banner');
+  expect(screen.queryByRole('button',{name:'模拟成功保存'})).toBeNull();
+  await act(async()=>held.resolve([record]));
+  expect(await screen.findByRole('button',{name:'模拟成功保存'})).toBeVisible();
+  setLeaseResume('synthetic-user',null);
+});
+
+it.each([true,false])('rechecks ownership for a record beyond the recent list (still owned=%s)', async owned => {
+  const { setLeaseResume, getLeaseResume } = await import('../leaseResume');
+  services.session.mockResolvedValue({user:{id:'editor-older'},displayName:'编辑',role:'editor'});
+  services.submissions.mockResolvedValue([]);
+  services.older.mockResolvedValue(owned ? record : null);
+  setLeaseResume('editor-older', 'lease-1');
+  render(<LeaseSubmissionPage />);
+  if (owned) expect(await screen.findByRole('button',{name:'模拟成功保存'})).toBeVisible();
+  else {
+    expect(await screen.findByText('上次编辑的记录已移除或不再可编辑。')).toBeVisible();
+    expect(screen.queryByRole('button',{name:'模拟成功保存'})).toBeNull();
+    expect(getLeaseResume('editor-older')).toBeNull();
+  }
+  expect(services.older).toHaveBeenCalledWith('editor-older','lease-1',expect.any(AbortSignal));
+  setLeaseResume('editor-older', null);
 });

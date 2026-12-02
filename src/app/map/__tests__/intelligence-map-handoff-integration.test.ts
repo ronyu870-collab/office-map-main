@@ -29,7 +29,7 @@ describe('Intelligence → Map handoff contract', () => {
     expect(mapClient).toContain('intelligenceAutoFitDoneRef');
     expect(mapClient).toContain('intelligenceCandidatesResolved');
     expect(mapClient).toContain('filterState ?? createDefaultFilterState()');
-    expect(mapClient).toContain('ctrl.fitToBuildings(filtered)');
+    expect(mapClient).toContain('ctrl.fitToBuildings(filtered, false, false, Boolean(candidateIds))');
     expect(mapClient).toContain("source: 'intelligence'");
   });
 

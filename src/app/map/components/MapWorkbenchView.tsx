@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { BrokerSearchLink } from '@/src/components/BrokerSearchLink';
 import * as React from 'react';
 import dynamic from 'next/dynamic';
@@ -23,7 +24,7 @@ import { animateWorkspace, WORKSPACE_MOTION } from '../runtime/workspaceMotion';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 import { hasMapEscapeDialog } from '../workspace/escape';
 import { contentPanelWidth, type PanelWidths, type WorkspaceKind } from '../workspace/workspaceState';
-import { Maximize2, Minimize2, ChevronDown, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
+import { Maximize2, Minimize2, ChevronDown, ChevronLeft, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
 import { FullBuildingList } from './FullBuildingList';
 import { type FullListBuilding } from '../model/fullBuildingList';
 import { describeMapSearchMatch, rankMapSearchCandidates } from '../model/mapSearchCandidates';
@@ -116,6 +117,8 @@ type MapWorkbenchViewProps = {
   targetBuildingType?: 'existing' | 'future';
   brokerContext?: { back?: string; unavailable: boolean; filtered?: boolean } | null;
   intelligenceContext?: {
+    selectedCount?: number;
+    caseProject?: string;
     candidateCount: number | null;
     appliedCapabilities: string[];
   } | null;
@@ -489,6 +492,7 @@ export function MapWorkbenchView({
   restoredComparisonBuildings = [],
   comparisonIdentityKey,
 }: MapWorkbenchViewProps) {
+  const origin = useWorkspaceOrigin();
 
   const showProposalBasket = Boolean(intelligenceContext && mapReady && !mapError && !isFilterPanelOpen && !isSupplyOpen && !isListVisible);
   const reading = React.useContext(MapReadingContext);
@@ -764,6 +768,7 @@ export function MapWorkbenchView({
       <div className="map-workbench-tools">
       <header className="relative z-[500] shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
         <div className="map-page-header">
+          <Link href={origin.href} className="workspace-header-link map-page-back" aria-label={origin.href === '/' ? '主页' : origin.label}>{origin.href === '/' ? <Home size={16} aria-hidden="true" /> : <ChevronLeft size={16} aria-hidden="true" />}<span>{origin.href === '/' ? '主页' : origin.label}</span></Link>
           <BrokerSearchLink />
           <div className="map-page-identity"><MapMarketDataDetails title="北京办公楼市场地图" stats={stats} active={!isFullListVisible} /></div>
           {compactTools && <button type="button" className="map-tool-button map-tools-toggle"
@@ -772,12 +777,11 @@ export function MapWorkbenchView({
           </button>}
           <MetricStrip hidden={toolsHidden} stats={stats} busy={mapDataLoading || (!mapReady && !mapError)} />
           <div className="map-header-navigation">
-            <Link href="/" className="workspace-header-link"><Home size={16} aria-hidden="true" />主页</Link>
             <Button variant="secondary" size="sm" onClick={() => onOpenFullList?.()} aria-label="完整列表">完整列表</Button>
             {process.env.NODE_ENV === 'development' ? <Button variant="secondary" size="sm" onClick={() => { void onExportMapData(); }} disabled={isExporting || !mapReady}>{isExporting ? '导出中…' : '导出地图数据'}</Button> : null}
           </div>
           <div className="map-header-navigation-mobile"><MapDisclosure width={208} active={!isFullListVisible} label={<><MoreHorizontal size={18} aria-hidden="true" /><span className="sr-only">页面导航</span></>}>
-            <Link href="/" className="workspace-header-link"><Home size={16} aria-hidden="true" />主页</Link>
+            <Link href="/search" prefetch={false} className="workspace-header-link map-mobile-search">统一搜索</Link>
             <button type="button" className="workspace-header-link" aria-label="完整列表" onClick={() => onOpenFullList?.()}><List size={16} aria-hidden="true" />完整列表</button>
           </MapDisclosure></div>
         </div>
@@ -869,9 +873,9 @@ export function MapWorkbenchView({
                 {intelligenceContext ? (
                   <>
                     <span className="shrink-0 text-[14px] font-semibold text-[var(--cd-color-brand)]">
-                      客户需求 · {intelligenceContext?.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}
+                      {intelligenceContext.selectedCount ? '已选楼宇' : '客户需求'} · {intelligenceContext?.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}
                     </span>
-                    <Link href="/intelligence" className="shrink-0 text-[14px] text-slate-600 transition hover:text-[var(--cd-color-brand)]">返回需求</Link>
+                    <Link href={intelligenceContext.caseProject ? '/intelligence/pitch?project=' + intelligenceContext.caseProject : '/intelligence'} className="shrink-0 text-[14px] text-slate-600 transition hover:text-[var(--cd-color-brand)]">{intelligenceContext.caseProject ? '返回客户提案' : '返回需求'}</Link>
                   </>
                 ) : (
                   <span className="shrink-0 text-[14px] font-normal text-slate-600">筛选</span>

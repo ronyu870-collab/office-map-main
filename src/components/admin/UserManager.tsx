@@ -3,6 +3,8 @@
 import * as React from 'react'
 import { Plus, Search } from 'lucide-react'
 
+import { useAdminEditProtection } from './AdminEditProtection'
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders'
@@ -220,10 +222,19 @@ export function UserManager() {
   const [assignmentState, setAssignmentState] = React.useState<AssignmentState>({ status: 'loading' })
   const directoryRequest = React.useRef<AbortController | null>(null)
   const assignmentRequest = React.useRef<AbortController | null>(null)
-  const [search, setSearch] = React.useState('')
+  const operator = useAdminOperator()
+  const searchKey = operator ? 'admin:user-search:' + operator.userId : null
+  const [search, setSearch] = React.useState(() => {
+    try { return searchKey ? sessionStorage.getItem(searchKey) ?? '' : '' } catch { return '' }
+  })
+  const changeSearch = (text: string) => {
+    setSearch(text)
+    try { if (searchKey) sessionStorage.setItem(searchKey, text) } catch { /* Search remains usable. */ }
+  }
   const [showCreate, setShowCreate] = React.useState(false)
   const [createForm, setCreateForm] = React.useState<UserForm>(EMPTY_FORM)
   const [createPassword, setCreatePassword] = React.useState('')
+  const [initialCreatePassword, setInitialCreatePassword] = React.useState('')
   const [showCreatePassword, setShowCreatePassword] = React.useState(false)
   const [oneTimeCredential, setOneTimeCredential] = React.useState<OneTimeCredential | null>(null)
   const [selected, setSelected] = React.useState<UserRow | null>(null)
@@ -314,14 +325,27 @@ export function UserManager() {
 
   const openCreate = () => {
     setCreateForm(EMPTY_FORM)
-    setCreatePassword(generateTemporaryPassword())
+    const password = generateTemporaryPassword()
+    setInitialCreatePassword(password)
+    setCreatePassword(password)
     setShowCreatePassword(false)
     setShowCreate(true)
   }
 
+  const createDirty = showCreate && (JSON.stringify(createForm) !== JSON.stringify(EMPTY_FORM) || createPassword !== initialCreatePassword)
+  const profileDirty = selected !== null && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
+  const { register } = useAdminEditProtection()
+  React.useEffect(() => {
+    if (!createDirty && !profileDirty) return
+    return register(Symbol('user-profile'), async () => !busy && window.confirm('用户资料尚未保存，放弃修改并离开？'))
+  }, [createDirty, profileDirty, register, busy])
+  const closeCreate = () => {
+    if (busy || (createDirty && !window.confirm('新用户资料尚未保存，放弃填写？'))) return
+    setShowCreate(false)
+  }
   const closeManager = () => {
     if (busy) return
-    if (selected && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
+    if (profileDirty
       && !window.confirm('用户资料尚未保存，放弃修改并关闭？')) return
     setSelected(null)
     setTransferPreview(null)
@@ -509,7 +533,7 @@ export function UserManager() {
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cd-color-text-muted)]" />
             <Input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => changeSearch(event.target.value)}
               placeholder="搜索姓名、邮箱、电话或角色"
               className="pl-9"
             />
@@ -602,14 +626,14 @@ export function UserManager() {
 
       <Dialog
         open={showCreate}
-        onOpenChange={(open) => { if (!busy) setShowCreate(open) }}
+        onOpenChange={(open) => { if (!open) closeCreate() }}
         title="新增用户"
         description="设置临时密码，用户首次登录后必须修改。"
         size="lg"
         dismissible={!busy}
         footer={(
           <>
-            <Button variant="secondary" onClick={() => setShowCreate(false)} disabled={Boolean(busy)}>取消</Button>
+            <Button variant="secondary" onClick={closeCreate} disabled={Boolean(busy)}>取消</Button>
             <Button type="submit" form="create-user-form" disabled={Boolean(busy)}>{busy === 'create' ? '创建中…' : '创建用户'}</Button>
           </>
         )}

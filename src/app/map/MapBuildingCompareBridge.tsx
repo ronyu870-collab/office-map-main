@@ -5,6 +5,7 @@ import { currentMapReturnHref, MapReadingContext } from './workspace/continuity'
 import { useRouter } from 'next/navigation';
 
 import { readBuildingPopupContext } from '@/src/services/map/buildingPopup';
+import { BROKER_ID } from '@/src/lib/broker/links';
 import { MAX_COMPARE_COMPETITORS } from '@/src/lib/compareReadContract';
 
 const REQUEST_EVENT = 'map-building-compare-request';
@@ -43,6 +44,12 @@ export function MapBuildingCompareBridge() {
       if (!detail?.buildingId || navigatingRef.current) return;
 
       const params = new URLSearchParams({ buildingId: detail.buildingId, returnTo: currentMapReturnHref() });
+      const origin = new URLSearchParams(window.location.search);
+      const caseProject = origin.get('caseProject');
+      if (caseProject && BROKER_ID.test(caseProject)) {
+        params.set('caseProject', caseProject);
+        if (origin.getAll('candidate').length > MAX_COMPARE_COMPETITORS + 1) params.set('caseSubset', '1');
+      }
       if (detail.buildingName) params.set('name', detail.buildingName);
       const selection = reading?.comparisonIds;
       const checked = Array.isArray(selection) ? selection : [];

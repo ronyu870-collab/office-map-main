@@ -47,3 +47,16 @@
 
 .pitchLink:hover { text-decoration: underline; }
 .pitchLink:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
+@media (max-width: 600px) {
+  .toolbar { column-gap: 8px; row-gap: 0; padding: 0 10px; }
+  .toolbarActions { display: contents; }
+  .toolbar label, .toolbarActions > * { min-height: 40px; font-size: 13px; }
+  .toolbarActions > * { padding-inline: 2px; }
+  .toolbar label { gap: 3px; }
+}
+@media (min-width: 360px) and (max-width: 600px) {
+  .toolbar { display: grid; grid-template-columns: auto repeat(4,max-content); justify-content: space-between; gap: 2px; }
+  .toolbar label { font-size: 0; gap: 0; }
+  .toolbar select { width: 80px; font-size: 13px; }
+}

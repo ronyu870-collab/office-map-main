@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -32,6 +33,7 @@ const AI_FILTER_OPTIONS: Array<{ key: AiFilterKey; label: string }> = [
 ];
 
 export function ResearchHubPage() {
+  const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
 
   const allowed =
@@ -126,8 +128,8 @@ export function ResearchHubPage() {
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
         <p>{status === 'loading' ? '正在确认登录状态…' : '请先登录平台账号查看统一研究报告中心。'}</p>
-        <Link href={status === 'unauthenticated' ? '/login' : '/'} className={styles.statusLink}>
-          {status === 'unauthenticated' ? '前往登录' : '返回首页'}
+        <Link href={status === 'unauthenticated' ? '/login' : origin.href} className={styles.statusLink}>
+          {status === 'unauthenticated' ? '前往登录' : origin.label}
         </Link>
       </main>
     );
@@ -138,8 +140,8 @@ export function ResearchHubPage() {
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
         <p role="status">{error || '正在汇聚最新研究出版物与 AI 动态研报…'}</p>
-        <Link href="/" className={styles.statusLink}>
-          返回首页
+        <Link href={origin.href} className={styles.statusLink}>
+          {origin.label}
         </Link>
       </main>
     );
@@ -157,7 +159,8 @@ export function ResearchHubPage() {
     <div className={styles.page}>
       <ReportTopBar
         title="高力研究报告中心"
-        homeHref="/"
+        homeHref={origin.href}
+        homeLabel={origin.label}
         scenes={HUB_SCENES}
         activeScene={activeScene}
         onJumpScene={jumpToScene}
@@ -166,9 +169,9 @@ export function ResearchHubPage() {
         actions={
           <>
             <Link href="/intelligence" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-              AI 提问
+              AI 选址
             </Link>
-            <Link href="/map" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
+            <Link href={origin.mapHref} className={`${styles.subtleLink} ${styles.desktopOnly}`}>
               楼宇地图
             </Link>
           </>
@@ -184,13 +187,13 @@ export function ResearchHubPage() {
         footerLinks={
           <>
             <Link href="/intelligence" className={styles.subtleLink} style={{ padding: 0 }}>
-              前往 AI 业务智能发起新研究
+              进入 AI 选址
             </Link>
-            <Link href="/map" className={styles.subtleLink} style={{ padding: 0 }}>
+            <Link href={origin.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
               打开北京楼宇地图
             </Link>
-            <Link href="/" className={styles.subtleLink} style={{ padding: 0 }}>
-              返回系统首页
+            <Link href="/oss" className={styles.subtleLink} style={{ padding: 0 }}>
+              打开研究资料库
             </Link>
           </>
         }
@@ -200,10 +203,9 @@ export function ResearchHubPage() {
         {/* 01 Core Research Publications */}
         <section id="hub-flagships" className={styles.section}>
           <div>
-            <span className={styles.kicker}>Colliers Research Studio · 统一研究报告底座</span>
             <h1 className={styles.heroTitle}>北京商业地产研究出版与智能研报</h1>
             <p className={styles.heroLead}>
-              覆盖季度研究、企业需求专题洞察、北京 16 区市场深层图鉴与 AI 动态网页研报；共享同一套正式数据口径、V2 证据包验真与 Pitch 移交链路。
+              查看北京季度市场表现、企业办公需求和 16 区市场资料，也可重读自己的 AI 分析。
             </p>
           </div>
 
@@ -230,7 +232,7 @@ export function ResearchHubPage() {
                 {payload.canAccessQuarterly ? (
                   <>
                     <Link href="/quarterly-research/v2" className={styles.primaryLink}>
-                      进入 V2 旗舰研报 →
+                      查看季度报告 →
                     </Link>
                     <Link href="/quarterly-research" className={styles.subtleLink} style={{ padding: 0 }}>
                       旧版对照
@@ -280,7 +282,7 @@ export function ResearchHubPage() {
                 <Link href="/research/submarkets" className={styles.primaryLink}>
                   进入 16 区市场图鉴 →
                 </Link>
-                <Link href="/map" className={styles.subtleLink} style={{ padding: 0 }}>
+                <Link href={origin.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
                   楼宇地图
                 </Link>
               </div>
@@ -339,7 +341,7 @@ export function ResearchHubPage() {
                     <div className={styles.badgeRow}>
                       <span className={styles.tagBadge}>{item.compositionLabel}</span>
                       <span className={styles.sourceChip}>
-                        {item.sourceKind === 'v2_conversation' ? '我的 V2 会话' : '实时数据基准研报'}
+                        {item.sourceKind === 'v2_conversation' ? '我的分析记录' : '实时市场报告'}
                       </span>
                     </div>
                     <h3 className={styles.cardTitle}>{item.title}</h3>
@@ -379,9 +381,8 @@ export function ResearchHubPage() {
 
           <footer className={styles.footer}>
             <span>
-              <strong>Colliers Research Studio</strong> · 统一研究报告中心（角色：{payload.userRole}）
+              高力国际研究部
             </span>
-            <span>所有研报共享 V2 证据包校验、楼宇档案下钻与 Pitch 移交协议</span>
           </footer>
         </section>
       </main>

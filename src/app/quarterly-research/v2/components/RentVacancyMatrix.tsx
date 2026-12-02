@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type RentVacancyMatrixProps = {
@@ -46,7 +47,7 @@ export function RentVacancyMatrix({
   onCompareAreaChange,
   onTrackControl,
 }: RentVacancyMatrixProps) {
-  const [showTrajectory, setShowTrajectory] = useState(false);
+  const [showTrajectory, setShowTrajectory] = useReadingParam<boolean>('trajectory', false);
 
   const coreRows = useMemo(
     () => payload.metrics.filter(row => row.isCoreSubmarket && row.rent !== null && row.vacancy !== null),

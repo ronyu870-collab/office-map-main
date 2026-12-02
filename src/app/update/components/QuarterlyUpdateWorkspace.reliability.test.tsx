@@ -971,6 +971,7 @@ describe('desktop and mobile quarterly presentation parity', () => {
 it('previews pasted values, rejects an invalid range, then saves confirmed cells and an annotation to the existing draft', async () => {
   render(<QuarterlyUpdateWorkspace />);
   await ready();
+  fireEvent.click(await screen.findByText('填写工具'));
   const edit = await screen.findByRole('button', { name: '批量填写 / 复制' });
   fireEvent.click(edit);
   const paste = screen.getByLabelText('粘贴表格内容');
@@ -985,6 +986,7 @@ it('previews pasted values, rejects an invalid range, then saves confirmed cells
   expect(quoteInputs()[0]).toHaveValue(null);
   fireEvent.click(screen.getByRole('button', { name: '写入草稿' }));
   expect(quoteInputs()[0]).toHaveValue(100);
+  fireEvent.click(screen.getByText('填写工具'));
   fireEvent.click(screen.getByRole('button', { name: '单元格备注' }));
   fireEvent.change(screen.getByLabelText('备注内容'), { target: { value: '报价待核对' } });
   fireEvent.click(screen.getByRole('button', { name: '完成' }));
@@ -998,6 +1000,7 @@ it('previews pasted values, rejects an invalid range, then saves confirmed cells
 it.each([false, true])('undoes a paste atomically and protects later edits (changed=%s)', async changed => {
   render(<QuarterlyUpdateWorkspace />); await ready();
   fireEvent.change(quoteInputs()[0], { target: { value: '0' } });
+  fireEvent.click(await screen.findByText('填写工具'));
   fireEvent.click(await screen.findByRole('button', { name: '批量填写 / 复制' }));
   fireEvent.change(screen.getByLabelText('粘贴表格内容'), { target: { value: '100\t20' } });
   fireEvent.click(screen.getByRole('button', { name: '预览填写' }));

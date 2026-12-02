@@ -2,6 +2,7 @@
 import { trackGuardedNavigation } from '@/src/components/NavigationProgress';
 import * as React from "react";
 import dynamic from "next/dynamic";
+import { caseCompareHref } from '@/src/lib/pitch/comparison';
 import { useRouter } from "next/navigation";
 import { z } from "zod";
 import {
@@ -1778,6 +1779,13 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       beforeOpen={() => fromProjectMenu(() => {})}
                       canCreate={!conflict && !generationPending} />
                   </div>
+                  {draft.context.buildingIds.length > 0 && <Button variant="ghost"
+                    disabled={busy || saving || conflict || generationPending}
+                    onClick={() => fromProjectMenu(() => void run(async () => {
+                      const saved = await flush();
+                      const href = caseCompareHref(saved.workspace.context.buildingIds, saved.project.id);
+                      if (href) router.push(href);
+                    }))}>{draft.context.buildingIds.length > 6 ? '在地图复核候选' : '复核项目候选'} · {draft.context.buildingIds.length} 栋</Button>}
                   <Button variant="ghost" onClick={() => fromProjectMenu(() => void run(() => copyProjectLink(detail.project.id)))}>
                     <Link2 size={16} /> 复制项目链接
                   </Button>

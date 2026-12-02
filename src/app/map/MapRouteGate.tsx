@@ -40,5 +40,5 @@ export function MapRouteGate({
   // never mounted until the shared root session has resolved as authenticated.
   if (status !== 'authenticated') return <MapLoadingShell />;
 
-  return <MapClient key={JSON.stringify([session?.user.id, session?.role, session?.sessionId, targetUserId, queryContext])} resume={resume} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} queryContext={queryContext} />;
+  return <MapClient key={JSON.stringify([session?.user.id, session?.role, session?.sessionId, targetUserId, queryContext, initialIntelligenceHandoff])} resume={resume} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} queryContext={queryContext} />;
 }

@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
@@ -19,12 +20,17 @@ import {
 } from '@/src/lib/research-studio/contract';
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { describeResearchView, quadrantAreas, researchView, sectionNames } from '@/src/lib/quarterly-research/readingView';
+import { useReadingParam, useReadingSearch } from '../useReadingParam';
 import { HistoryDualChart } from './components/HistoryDualChart';
 import { SpatialSubmarketWorkspace, type SpatialMetricKey } from './components/SpatialSubmarketWorkspace';
 import { RentVacancyMatrix } from './components/RentVacancyMatrix';
 import { DemandSupplyProjectsSection } from './components/DemandSupplyProjectsSection';
 import styles from './flagship.module.css';
 
+const flagshipSections = Object.keys(sectionNames).filter(id => id.startsWith('scene-'));
+const acceptedCharts = ['supply','rent-vacancy','regional','industry','forecast','projects'];
+const spatialMetrics = ['vacancy','rent','stock'];
 const SCENE_ANCHORS = [
   { id: 'scene-overview', shortLabel: '01 概览', fullLabel: '01 开篇与核心摘要' },
   { id: 'scene-history', shortLabel: '02 历史走势', fullLabel: '02 市场历史变化（供需与租空）' },
@@ -55,18 +61,40 @@ function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescr
 }
 
 export function QuarterlyResearchFlagship() {
+  const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
-  const pitchEnabled = usePitchHandoffEnabled();
 
   const allowed =
     status === 'authenticated'
     && canReadQuarterlyResearch(session?.role, isImpersonating)
     && !session?.user.app_metadata?.must_change_password;
   const token = allowed ? session?.session.access_token : undefined;
-  const owner = `${session?.user.id || ''}:${token || ''}`;
+  const owner = (allowed && token ? session?.user.id : '') || '';
+  if (!allowed || !token || !owner) {
+    return (
+      <main className={styles.statusPage}>
+        <h1>北京写字楼季度研究</h1>
+        <p>{status === 'loading' ? '正在确认登录状态…' : '此报告仅限管理员访问。'}</p>
+        <div className={styles.statusActions}>
+          <Link href={status === 'unauthenticated' ? '/login' : origin.href} className={styles.statusLink}>
+            {status === 'unauthenticated' ? '前往登录' : origin.label}
+          </Link>
+        </div>
+      </main>
+    );
+  }
 
-  const [edition, setEdition] = useState<ResearchEdition>('2026Q3');
+  return <FlagshipReader key={owner} owner={owner} token={token} />;
+}
+
+function FlagshipReader({owner,token}:{owner:string;token:string}) {
+  const origin=useWorkspaceOrigin();
+  const pitchEnabled=usePitchHandoffEnabled();
+  const tokenRef = useRef(token);
+  useLayoutEffect(() => { tokenRef.current = token; }, [token]);
+
+  const [edition, setEdition] = useReadingParam<ResearchEdition>('edition','2026Q3',researchEditions);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
     owner: string;
@@ -77,27 +105,60 @@ export function QuarterlyResearchFlagship() {
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
 
   // Shared single research selection state across all 5 scenes
-  const [selectedArea, setSelectedArea] = useState<string>('CBD');
-  const [compareArea, setCompareArea] = useState<string>('全市');
-  const [activeMetric, setActiveMetric] = useState<SpatialMetricKey>('vacancy');
-  const [compareQ2, setCompareQ2] = useState(false);
-  const [activeScene, setActiveScene] = useState<string>('scene-overview');
+  const [selectedArea, setSelectedArea] = useReadingParam<string>('area','CBD',quadrantAreas);
+  const [compareArea, setCompareArea] = useReadingParam<string>('peer','全市',quadrantAreas);
+  const [activeMetric, setActiveMetric] = useReadingParam<SpatialMetricKey>('metric','vacancy',spatialMetrics);
+  const [compareQ2, setCompareQ2] = useReadingParam<boolean>('prior', false);
+  const [activeScene, setActiveScene] = useReadingParam<string>('section','scene-overview',flagshipSections);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const requestKey = `${owner}:${edition}:${attempt}`;
   const error = failure?.key === requestKey ? failure.message : '';
-  // Keep previous edition visible while smoothly transitioning to the newly requested edition
-  const payload = allowed && loaded?.owner === owner ? loaded.payload : null;
+  const payload = loaded && loaded.owner === owner && loaded.edition === edition ? loaded.payload : null;
   const sceneIds = useMemo(() => SCENE_ANCHORS.map(s => s.id), []);
+  const search = useReadingSearch();
+  const [chart, setChart] = useReadingParam<string | null>('chart',null,acceptedCharts);
+  function selectChart(target: EventTarget | null) {
+    if (!(target instanceof Element)) return;
+    const panel = target.closest<HTMLElement>('[data-report-chart]');
+    const section = target.closest('section[id]');
+    if (section) setActiveScene(section.id);
+    setChart(panel?.dataset.reportChart ?? null);
+  }
+  const citation = researchView('flagship', search);
+  useEffect(() => {
+    const beforePrint = () => {
+      const all = document.querySelectorAll<HTMLElement>('[data-report-chart]');
+      all.forEach(node => {
+        node.toggleAttribute('data-hide-print', Boolean(chart && node.closest('section')?.id === activeScene
+          && document.getElementById(activeScene)?.querySelector('[data-report-chart="'+chart+'"]')
+          && node.dataset.reportChart !== chart));
+      });
+    };
+    window.addEventListener('beforeprint',beforePrint);
+    return () => window.removeEventListener('beforeprint',beforePrint);
+  }, [activeScene,chart]);
+  const [offline, setOffline] = useState(false);
+  useLayoutEffect(() => {
+    if (!payload) return;
+    const restore = () => {
+      const id = new URLSearchParams(window.location.search).get('section');
+      if (id && flagshipSections.includes(id)) {
+        const section = document.getElementById(id);
+        const selected = researchView('flagship',window.location.search).filters.chart;
+        (selected && section?.querySelector('[data-report-chart="'+selected+'"]') || section)?.scrollIntoView?.({block:'start'});
+      }
+    };
+    restore();
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [payload]);
   useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
   const lastLoggedRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!allowed || !token) return;
-
     const controller = new AbortController();
     let stopped = false;
-    const headers = withImpersonationHeaders({ Authorization: `Bearer ${token}` });
     const endpoint = `/api/quarterly-research/v2?edition=${edition}`;
 
     const clearProtected = () => {
@@ -107,18 +168,29 @@ export function QuarterlyResearchFlagship() {
       setLoadingEdition(false);
     };
 
+    async function request(method?: 'HEAD') {
+      const usedToken = tokenRef.current;
+      const send = (accessToken?: string) => fetch(endpoint, { ...(method ? {method} : {}),
+        headers: withImpersonationHeaders({Authorization: `Bearer ${accessToken}`}), signal: controller.signal, cache: 'no-store' });
+      const response = await send(usedToken);
+      if (!stopped && [401,403].includes(response.status) && tokenRef.current !== usedToken) return send(tokenRef.current);
+      return response;
+    }
     async function load() {
       setLoadingEdition(true);
       try {
-        const response = await fetch(endpoint, { headers, signal: controller.signal, cache: 'no-store' });
+        const response = await request();
+        if (stopped) return;
         if (!response.ok) {
           throw new Error(response.status === 403 ? '此报告仅限管理员访问。' : '报告暂时无法加载，请重试。');
         }
         const data = (await response.json()) as { payload?: QuarterlyFlagshipPayload };
-        if (stopped || !data.payload) return;
+        if (stopped) return;
+        if (!data.payload || data.payload.edition !== edition) throw new Error('报告暂时无法加载，请重试。');
         const nextPayload = data.payload;
         setLoaded({ owner, edition, payload: nextPayload });
         setFailure(null);
+        setOffline(false);
         setSelectedArea(prev => (nextPayload.coreAreas.includes(prev) ? prev : nextPayload.defaultRegions[0]));
         setCompareArea(prev =>
           prev === '全市' || nextPayload.coreAreas.includes(prev) ? prev : '全市',
@@ -144,21 +216,14 @@ export function QuarterlyResearchFlagship() {
     async function revalidate() {
       if (stopped || document.visibilityState === 'hidden') return;
       try {
-        const response = await fetch(endpoint, {
-          method: 'HEAD',
-          headers,
-          signal: controller.signal,
-          cache: 'no-store',
-        });
-        if (!response.ok) {
+        const response = await request('HEAD');
+        if (stopped) return;
+        if ([401,403].includes(response.status)) {
           clearProtected();
           setFailure({ key: requestKey, message: '访问状态已变化，请重新登录或重试。' });
-        }
+        } else setOffline(!response.ok);
       } catch {
-        if (!stopped) {
-          clearProtected();
-          setFailure({ key: requestKey, message: '暂时无法验证访问权限，请重试。' });
-        }
+        if (!stopped) setOffline(true);
       }
     }
 
@@ -175,6 +240,7 @@ export function QuarterlyResearchFlagship() {
     };
 
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onVisible);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
 
@@ -183,22 +249,24 @@ export function QuarterlyResearchFlagship() {
       controller.abort();
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onVisible);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [allowed, token, owner, edition, attempt, requestKey]);
+  }, [owner, edition, attempt, requestKey, setSelectedArea, setCompareArea]);
 
   const descriptor = useMemo(() => (payload ? buildDescriptor(payload) : null), [payload]);
 
   const trackControl = useCallback(
     (section: string, control: string) => {
-      if (!allowed || !descriptor) return;
+      if (!descriptor) return;
       trackReportInteraction(descriptor, true, section, control, 'v2_flagship');
     },
-    [allowed, descriptor],
+    [descriptor],
   );
 
   const jumpToScene = (id: string) => {
+    setChart(null);
     setActiveScene(id);
     setDrawerOpen(false); // Always auto-close drawer immediately after navigation
     trackControl(id, 'anchor_jump');
@@ -215,25 +283,13 @@ export function QuarterlyResearchFlagship() {
     }
   };
 
-  if (!allowed) {
-    return (
-      <main className={styles.statusPage}>
-        <h1>季度研究（新版原型）</h1>
-        <p>{status === 'loading' ? '正在确认登录状态…' : '此报告仅限管理员访问。'}</p>
-        <div className={styles.statusActions}>
-          <Link href={status === 'unauthenticated' ? '/login' : '/'} className={styles.statusLink}>
-            {status === 'unauthenticated' ? '前往登录' : '返回首页'}
-          </Link>
-        </div>
-      </main>
-    );
-  }
-
   if (!payload) {
     return (
       <main className={styles.statusPage}>
-        <h1>季度研究（新版原型）</h1>
-        <p role="status">{error || '正在载入结构化研究数据…'}</p>
+        <h1>北京写字楼季度研究</h1>
+        <div className={styles.segmented} role="group" aria-label="季度版本切换">{researchEditions.map(value =>
+          <button key={value} className={styles.segmentBtn} aria-pressed={value === edition} onClick={() => setEdition(value)}>{value.replace('Q',' Q')}</button>)}</div>
+        <p role="status">{error || '正在载入季度报告…'}</p>
         <div className={styles.statusActions}>
           {error && (
             <button type="button" className={styles.statusButton} onClick={() => setAttempt(v => v + 1)}>
@@ -243,8 +299,8 @@ export function QuarterlyResearchFlagship() {
           <Link href="/quarterly-research" className={styles.statusLink}>
             返回旧版报告
           </Link>
-          <Link href="/" className={styles.statusLink}>
-            返回首页
+          <Link href={origin.href} className={styles.statusLink}>
+            {origin.label}
           </Link>
         </div>
       </main>
@@ -259,9 +315,11 @@ export function QuarterlyResearchFlagship() {
 
   return (
     <div className={styles.page}>
+      {offline && <p className={styles.connection} role="status">连接暂时中断，当前报告可继续阅读。</p>}
       <ReportTopBar
         title="北京写字楼研究"
-        homeHref="/"
+        homeHref={origin.href}
+        homeLabel={origin.label}
         statusBadge={loadingEdition ? <span className={styles.updatingBadge}>切换中…</span> : undefined}
         scenes={SCENE_ANCHORS}
         activeScene={activeScene}
@@ -292,19 +350,14 @@ export function QuarterlyResearchFlagship() {
             {pitchEnabled && (
               <span className={styles.desktopOnly}>
                 <PitchHandoffLink
-                  source={{ kind: 'quarterly-research', edition: payload.edition }}
+                  source={{ kind: 'quarterly-research', edition: payload.edition, view: citation }}
                   className={styles.subtleLink}
-                  label="加入 Pitch"
+                  label="引用当前图表到 Pitch"
                 />
               </span>
             )}
 
-            <Link href="/research/submarkets" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-              16区图鉴
-            </Link>
-            <Link href="/quarterly-research" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-              返回旧版
-            </Link>
+            <button type="button" className={`${styles.subtleLink} ${styles.desktopOnly}`} onClick={() => window.print()}>打印当前视图</button>
           </>
         }
       />
@@ -320,26 +373,29 @@ export function QuarterlyResearchFlagship() {
           <>
             {pitchEnabled && (
               <PitchHandoffLink
-                source={{ kind: 'quarterly-research', edition: payload.edition }}
+                source={{ kind: 'quarterly-research', edition: payload.edition, view: citation }}
                 className={styles.subtleLink}
-                label="将本期正式样本加入 Pitch"
+                label="引用当前图表到 Pitch"
               />
             )}
+            <button type="button" className={styles.subtleLink} onClick={() => {setDrawerOpen(false); window.print();}}>打印当前视图</button>
+            <Link href="/research/submarkets" className={styles.subtleLink}>16 区市场图鉴</Link>
             <Link href="/research" className={styles.subtleLink}>
               返回研究报告中心
             </Link>
             <Link href="/quarterly-research" className={styles.subtleLink}>
               返回旧版研究报告
             </Link>
-            <Link href="/" className={styles.subtleLink}>
-              返回系统首页
+            <Link href={origin.href} className={styles.subtleLink}>
+              {origin.label}
             </Link>
           </>
         }
       />
 
       {/* Main natural document flow */}
-      <main className={styles.main}>
+      <main className={styles.main} data-print-section={activeScene} onPointerDownCapture={event=>selectChart(event.target)} onFocusCapture={event=>selectChart(event.target)}>
+        <div className={styles.printHeading}>{payload.shortTitle} · {sectionNames[activeScene]}<br />来源：{payload.sourceLabel} · {payload.scope}<br />{describeResearchView(citation)}</div>
         {/* Scene 1: Minimalist Editorial Opening + Core KPI Strip */}
         <section id="scene-overview" className={styles.section}>
           <div className={styles.heroBlock}>
@@ -366,9 +422,9 @@ export function QuarterlyResearchFlagship() {
                 {pitchEnabled && (
                   <span className={styles.mobileOnly}>
                     <PitchHandoffLink
-                      source={{ kind: 'quarterly-research', edition: payload.edition }}
+                      source={{ kind: 'quarterly-research', edition: payload.edition, view: citation }}
                       className={styles.subtleLink}
-                      label="将本期正式样本加入 Pitch"
+                      label="引用当前图表到 Pitch"
                     />
                   </span>
                 )}

@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -19,7 +20,7 @@ import {
   costItems,
   futureCriteria,
   industryDrivers,
-  sourceNotes,
+  sourceNotes, surveyCaption,
   strategyPaths,
   surveyPlots,
   visits,
@@ -85,7 +86,30 @@ const CHECKLIST_ITEMS = [
   })),
 ] as const;
 
+function subscribeSelections(notify: () => void) {
+  window.addEventListener('popstate', notify);
+  window.addEventListener('occupier-selection', notify);
+  return () => {
+    window.removeEventListener('popstate', notify);
+    window.removeEventListener('occupier-selection', notify);
+  };
+}
+
+function setSelection(key: 'industry' | 'strategy' | 'check', value: string) {
+  const url = new URL(window.location.href);
+  if (value) url.searchParams.set(key, value);
+  else url.searchParams.delete(key);
+  window.history.replaceState(window.history.state, '', url);
+  window.dispatchEvent(new Event('occupier-selection'));
+}
+
+function selectionIndex(value: string | null, count: number) {
+  const index = Number(value);
+  return Number.isInteger(index) && index >= 0 && index < count ? index : 0;
+}
+
 export function OccupierInsightsEditorial() {
+  const origin = useWorkspaceOrigin();
   const { status, session } = useAppSession();
   const isAuthenticated = status === 'authenticated' && Boolean(session?.user?.id);
 
@@ -94,9 +118,11 @@ export function OccupierInsightsEditorial() {
   useActiveReportScene(sceneIds, setActiveScene, true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showAllSectors, setShowAllSectors] = useState(false);
-  const [selectedIndustryIdx, setSelectedIndustryIdx] = useState(0);
-  const [selectedStrategyIdx, setSelectedStrategyIdx] = useState(0);
-  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
+  const search = useSyncExternalStore(subscribeSelections, () => window.location.search, () => '');
+  const query = new URLSearchParams(search);
+  const selectedIndustryIdx = selectionIndex(query.get('industry'), industryDrivers.length);
+  const selectedStrategyIdx = selectionIndex(query.get('strategy'), strategyPaths.length);
+  const checkedIds = new Set(query.get('check')?.split(','));
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [appendixOpen, setAppendixOpen] = useState(false);
 
@@ -139,13 +165,11 @@ export function OccupierInsightsEditorial() {
   const primaryLocationFactors = surveyPlots.location.filter(([, pct]) => pct >= 50);
   const secondaryLocationFactors = surveyPlots.location.filter(([, pct]) => pct < 50);
 
-  const completedCount = useMemo(
-    () => CHECKLIST_ITEMS.filter(item => checkedIds[item.id]).length,
-    [checkedIds],
-  );
+  const completedCount = CHECKLIST_ITEMS.filter(item => checkedIds.has(item.id)).length;
 
   const toggleCheck = (id: string) => {
-    setCheckedIds(prev => ({ ...prev, [id]: !prev[id] }));
+    const selected = CHECKLIST_ITEMS.filter(item => item.id === id ? !checkedIds.has(id) : checkedIds.has(item.id));
+    setSelection('check', selected.map(item => item.id).join(','));
     track('oi-playbook', `check_${id}`);
   };
 
@@ -156,7 +180,7 @@ export function OccupierInsightsEditorial() {
       `- 重点核查条款：${activeStrategy.check}`,
       '',
       ...CHECKLIST_ITEMS.map(
-        item => `- [${checkedIds[item.id] ? 'x' : ' '}] **${item.title}**（${item.group}）：${item.desc}`,
+        item => `- [${checkedIds.has(item.id) ? 'x' : ' '}] **${item.title}**（${item.group}）：${item.desc}`,
       ),
       '',
       `> 口径说明：${OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}`,
@@ -177,8 +201,8 @@ export function OccupierInsightsEditorial() {
     <div className={styles.page}>
       <ReportTopBar
         title="企业办公需求洞察"
-        homeHref={isAuthenticated ? '/' : undefined}
-        homeLabel="← 返回平台"
+        homeHref={isAuthenticated ? origin.href : undefined}
+        homeLabel={origin.label}
         scenes={OCCUPIER_SCENES}
         activeScene={activeScene}
         onJumpScene={jumpToScene}
@@ -208,11 +232,11 @@ export function OccupierInsightsEditorial() {
                 <Link href="/research" className={styles.subtleLink} style={{ padding: 0 }}>
                   前往研究报告中心
                 </Link>
-                <Link href="/map" className={styles.subtleLink} style={{ padding: 0 }}>
+                <Link href={origin.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
                   打开北京办公楼市场地图
                 </Link>
-                <Link href="/" className={styles.subtleLink} style={{ padding: 0 }}>
-                  返回系统首页
+                <Link href={origin.href} className={styles.subtleLink} style={{ padding: 0 }}>
+                  {origin.label}
                 </Link>
               </>
             )}
@@ -292,6 +316,7 @@ export function OccupierInsightsEditorial() {
             {/* Business Priorities */}
             <div className={styles.panel}>
               <h3 className={styles.panelTitle}>企业当前核心经营优先事项（受访占比）</h3>
+              <small className={styles.chartSource}>{surveyCaption('priorities')}</small>
               <div className={styles.barList}>
                 {surveyPlots.priorities.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -317,6 +342,7 @@ export function OccupierInsightsEditorial() {
             <div className={styles.panel}>
               <div className={styles.checklistHeader}>
                 <h3 className={styles.panelTitle}>受访企业行业分布（共 11 类）</h3>
+              <small className={styles.chartSource}>{surveyCaption('sectors')}</small>
                 <button
                   type="button"
                   className={styles.toggleBtn}
@@ -366,6 +392,7 @@ export function OccupierInsightsEditorial() {
             {/* Bespoke Lollipop Importance Tiers */}
             <div className={styles.panel}>
               <h3 className={styles.panelTitle}>影响办公选址的因素重要程度分层（多选受访占比）</h3>
+              <small className={styles.chartSource}>{surveyCaption('location')}</small>
               <span className={styles.kickerBrand}>第一梯队 · 超过半数受访企业视为关键硬条件</span>
 
               <div className={styles.barList}>
@@ -425,7 +452,7 @@ export function OccupierInsightsEditorial() {
                     aria-selected={selectedIndustryIdx === idx}
                     className={`${styles.segmentBtn} ${selectedIndustryIdx === idx ? styles.segmentBtnActive : ''}`}
                     onClick={() => {
-                      setSelectedIndustryIdx(idx);
+                      setSelection('industry', idx ? String(idx) : '');
                       track('oi-location', `industry_${idx}`);
                     }}
                   >
@@ -461,6 +488,7 @@ export function OccupierInsightsEditorial() {
               <h3 className={styles.panelTitle}>
                 产业集群匹配度：<span style={{ color: 'var(--rs-brand)' }}>{clusterPositive}%</span> 产生优势或较高匹配
               </h3>
+              <small className={styles.chartSource}>{surveyCaption('clusters')}</small>
               <div className={styles.barList}>
                 {surveyPlots.clusters.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -483,6 +511,7 @@ export function OccupierInsightsEditorial() {
               <h3 className={styles.panelTitle}>
                 办公网络分散化：<span style={{ color: 'var(--rs-brand)' }}>{distributedPortfolio}%</span> 采用多中心或总部+卫星点
               </h3>
+              <small className={styles.chartSource}>{surveyCaption('portfolio')}</small>
               <div className={styles.barList}>
                 {surveyPlots.portfolio.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -525,6 +554,7 @@ export function OccupierInsightsEditorial() {
             {/* Top Lease Risks */}
             <div className={styles.panel}>
               <h3 className={styles.panelTitle}>租赁决策中最突出的风险担忧（多选受访占比）</h3>
+              <small className={styles.chartSource}>{surveyCaption('lease')}</small>
               <div className={styles.barList}>
                 {surveyPlots.lease.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -570,6 +600,7 @@ export function OccupierInsightsEditorial() {
             <div className={styles.panel}>
               <span className={styles.kickerBrand}>工作场所与人才 · {workplacePositive}% 认为正向助力</span>
               <h3 className={styles.panelTitle}>好空间已从加分项变成留才底线</h3>
+              <small className={styles.chartSource}>{surveyCaption('workplace')}</small>
               <div className={styles.barList}>
                 {surveyPlots.workplace.slice(0, 3).map(([label, pct]) => (
                   <div key={label} className={styles.barRowTop}>
@@ -584,6 +615,7 @@ export function OccupierInsightsEditorial() {
             <div className={styles.panel}>
               <span className={styles.kickerBrand}>可持续发展 · 55.6% 指向降本增效</span>
               <h3 className={styles.panelTitle}>绿色建筑首先是经营效率账</h3>
+              <small className={styles.chartSource}>{surveyCaption('sustainability')}</small>
               <div className={styles.barList}>
                 {surveyPlots.sustainability.slice(0, 3).map(([label, pct]) => (
                   <div key={label} className={styles.barRowTop}>
@@ -598,6 +630,7 @@ export function OccupierInsightsEditorial() {
             <div className={styles.panel}>
               <span className={styles.kickerBrand}>战略准备度 {readinessPositive}% · 顾问核心价值</span>
               <h3 className={styles.panelTitle}>决策层最看重情报、风控与谈判</h3>
+              <small className={styles.chartSource}>{surveyCaption('advisors')}</small>
               <div className={styles.barList}>
                 {surveyPlots.advisors.slice(0, 3).map(([label, pct]) => (
                   <div key={label} className={styles.barRowTop}>
@@ -630,7 +663,7 @@ export function OccupierInsightsEditorial() {
                   aria-selected={active}
                   className={`${styles.strategyCard} ${active ? styles.strategyCardActive : ''}`}
                   onClick={() => {
-                    setSelectedStrategyIdx(idx);
+                    setSelection('strategy', idx ? String(idx) : '');
                     track('oi-playbook', `strategy_${idx}`);
                   }}
                 >
@@ -668,7 +701,7 @@ export function OccupierInsightsEditorial() {
                   <button
                     type="button"
                     className={styles.toggleBtn}
-                    onClick={() => setCheckedIds({})}
+                    onClick={() => setSelection('check', '')}
                   >
                     清空勾选
                   </button>
@@ -678,7 +711,7 @@ export function OccupierInsightsEditorial() {
 
             <div className={styles.checklistGrid}>
               {CHECKLIST_ITEMS.map(item => {
-                const checked = Boolean(checkedIds[item.id]);
+                const checked = Boolean(checkedIds.has(item.id));
                 return (
                   <label
                     key={item.id}
@@ -707,11 +740,11 @@ export function OccupierInsightsEditorial() {
                 <div className={styles.kicker}>仅对已登录平台用户开放地图与楼宇对比入口</div>
               </div>
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                <Link href="/map" className={styles.primaryBtn}>
+                <Link href={origin.mapHref} className={styles.primaryBtn}>
                   打开北京办公楼市场地图 →
                 </Link>
-                <Link href="/" className={styles.toggleBtn}>
-                  返回平台首页
+                <Link href={origin.href} className={styles.toggleBtn}>
+                  {origin.label}
                 </Link>
               </div>
             </div>
@@ -738,6 +771,7 @@ export function OccupierInsightsEditorial() {
               {ALL_PLOT_LABELS.map((item, idx) => (
                 <div key={item.key} className={styles.appendixTopicCard}>
                   <strong>{item.title}</strong>
+                  <small className={styles.chartSource}>{surveyCaption(item.key)}</small>
                   <span style={{ color: 'var(--rs-ink-muted)' }}>{sourceNotes[idx]?.[1]}</span>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
                     {surveyPlots[item.key].map(([label, pct]) => (
@@ -754,7 +788,7 @@ export function OccupierInsightsEditorial() {
 
           <footer className={styles.footer}>
             <div>
-              <strong>企业办公需求洞察（V2 编辑版）</strong> · {OCCUPIER_DESCRIPTOR.provenance.sourceLabel}
+              <strong>企业办公需求洞察</strong> · {OCCUPIER_DESCRIPTOR.provenance.sourceLabel}
             </div>
             <div>{OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}</div>
           </footer>

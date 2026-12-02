@@ -24,7 +24,7 @@ const exportReasons: Record<string, string> = {
 const runningStates = ["pending", "queued", "running"];
 const historicalExportSchema = z.object({
   id: z.uuid(),
-  state: z.enum(["pending", "queued", "running"]),
+  state: z.enum(["pending", "queued", "running", "ready"]),
   audience: z.enum(["internal", "client"]),
   progress: z.number().optional(),
   filename: z.string().nullish(),
@@ -42,14 +42,17 @@ type ExportReceipt = {
 };
 
 function findHistoricalReceipt(entries: WorkspaceDetail["exports"], projectId: string): ExportReceipt | null {
+  let latestReady: ExportReceipt | null = null;
   for (const entry of entries) {
     const parsed = historicalExportSchema.safeParse(entry);
     if (parsed.success) {
       const { id, state, audience, progress, filename } = parsed.data;
-      return { id, state, audience, progress: progress ?? 0, filename: filename ?? undefined, key: null, projectId };
+      const receipt = { id, state, audience, progress: progress ?? 0, filename: filename ?? undefined, key: null, projectId };
+      if (state !== "ready") return receipt;
+      latestReady ??= receipt;
     }
   }
-  return null;
+  return latestReady;
 }
 
 function selectSlideIndexes(slides: WorkspaceDetail["slides"], range: string, active: string | null, selected: string[]) {
@@ -106,7 +109,7 @@ export function ExportPanel({
   const version = detail.project.version;
   const { exports } = detail;
   const historicalReceipt = React.useMemo(() => findHistoricalReceipt(exports, projectId), [exports, projectId]);
-  const activeReceipt = exportState?.projectId === projectId ? exportState : dialogOpen ? historicalReceipt : null;
+  const activeReceipt = exportState?.projectId === projectId ? exportState : historicalReceipt;
   const eligibilityKey = JSON.stringify([projectId, version, audience, eligibilityAttempt, openSignal]);
   const currentEligibility = eligibility?.key === eligibilityKey ? eligibility : undefined;
   const receivedReport = currentEligibility?.report;
@@ -115,6 +118,9 @@ export function ExportPanel({
   const exportKey = JSON.stringify([projectId, version, audience, format, range, indexes]);
   const running = !!activeReceipt && runningStates.includes(activeReceipt.state);
   const receipt = running || activeReceipt?.key === null || activeReceipt?.key === exportKey ? activeReceipt : null;
+  let exportLabel = outlineReady ? "导出可编辑 PPTX" : "导出";
+  if (receipt?.state === "ready") exportLabel = "上次导出可下载";
+  if (running) exportLabel = pollFailed ? "查看导出状态" : "导出中…";
   const pageIds = new Set(indexes.map(index => detail.slides[index].id));
   const blockedPages = report?.pages.filter(page => pageIds.has(page.id) && page.reasons.length) ?? [];
   const audienceBlocked = report?.audienceAllowed === false;
@@ -256,7 +262,7 @@ export function ExportPanel({
           setOpen(true);
         }}
       >
-        {outlineReady ? "导出可编辑 PPTX" : "导出"}
+        {exportLabel}
       </Button>
       <Dialog
         open={dialogOpen}

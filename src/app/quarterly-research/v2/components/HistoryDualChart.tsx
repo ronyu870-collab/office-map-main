@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { HistoryPoint, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type HistoryDualChartProps = {
@@ -28,11 +29,14 @@ export function HistoryDualChart({
   onSelectArea,
   onTrackControl,
 }: HistoryDualChartProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('city');
-  const [smMetric, setSmMetric] = useState<SmallMultipleMetric>('vacancy');
-  const [unifiedScale, setUnifiedScale] = useState(true);
+  const [viewMode, setViewMode] = useReadingParam<ViewMode>('mode', 'city', ['city','multiples']);
+  const [smMetric, setSmMetric] = useReadingParam<SmallMultipleMetric>('historyMetric', 'vacancy', ['vacancy','rent']);
+  const [unifiedScale, setUnifiedScale] = useReadingParam<boolean>('unified', true);
   const series = payload.history.citySeries;
-  const [activeIndex, setActiveIndex] = useState<number>(() => Math.max(0, series.length - 1));
+  const [activePeriod, setActivePeriod] = useReadingParam('point', series.at(-1)?.period ?? '');
+  const pointIndex = series.findIndex(point => point.period === activePeriod);
+  const activeIndex = pointIndex < 0 ? series.length - 1 : pointIndex;
+  const setActiveIndex = (index: number) => setActivePeriod(series[index]?.period ?? activePeriod);
 
   const safeIndex = Math.min(Math.max(activeIndex, 0), Math.max(0, series.length - 1));
   const activePoint: HistoryPoint | null = series[safeIndex] ?? null;
@@ -134,7 +138,7 @@ export function HistoryDualChart({
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <span className={styles.sectionKicker}>02 · 市场历史变化</span>
-          <h2 className={styles.sectionTitle}>新增供应集中释放，去化速度未能同步。</h2>
+          <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '新增供应集中释放，去化速度未能同步。' : '北京甲级写字楼供需、租金与空置率走势'}</h2>
         </div>
 
         <div className={styles.toolbar}>
@@ -218,7 +222,7 @@ export function HistoryDualChart({
           )}
 
           {/* Top Chart: Supply vs Net Absorption */}
-          <div>
+          <div data-report-chart="supply">
             <div className={styles.panelCaption}>
               <span>上图：全市新增供应与净吸纳量（万平方米）</span>
               <span>
@@ -359,7 +363,7 @@ export function HistoryDualChart({
           </div>
 
           {/* Bottom Chart: Vacancy & Rent on Aligned X-Axis */}
-          <div>
+          <div data-report-chart="rent-vacancy">
             <div className={styles.panelCaption}>
               <span>下图：全市空置率（左轴，%）与净有效租金（右轴，元/㎡/月）</span>
               <span>点击或悬停任意季度查看同步读数</span>
@@ -519,7 +523,7 @@ export function HistoryDualChart({
           </div>
         </div>
       ) : (
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-chart="regional">
           <div className={styles.smallMultiplesGrid}>
             {payload.coreAreas.map(area => {
               const pts = payload.history.submarketSeries[area] ?? [];

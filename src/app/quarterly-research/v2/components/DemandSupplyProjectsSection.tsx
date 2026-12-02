@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+
 import Link from 'next/link';
 import type { FocusProjectItem, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type DemandSupplyProjectsSectionProps = {
@@ -17,11 +18,11 @@ export function DemandSupplyProjectsSection({
   payload,
   onTrackControl,
 }: DemandSupplyProjectsSectionProps) {
-  const [forecastScope, setForecastScope] = useState<ForecastScope>('a');
-  const [activeZone, setActiveZone] = useState<FocusZone>('cbd');
-  const [selectedShareArea, setSelectedShareArea] = useState<string | null>(null);
-  const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
-  const [appendixOpen, setAppendixOpen] = useState(false);
+  const [forecastScope, setForecastScope] = useReadingParam<ForecastScope>('scope','a',['a','ab']);
+  const [activeZone, setActiveZone] = useReadingParam<FocusZone>('zone','cbd',['cbd','lize','canal']);
+  const [selectedShareArea, setSelectedShareArea] = useReadingParam<string | null>('share', null);
+  const [expandedProjectId, setExpandedProjectId] = useReadingParam<string | null>('project', null);
+  const [appendixOpen, setAppendixOpen] = useReadingParam<boolean>('appendix', false);
 
   const topThreeTotal = payload.industry.items.slice(0, 3).reduce((sum, item) => sum + item.value, 0);
   const maxIndustryVal = Math.max(...payload.industry.items.map(i => i.value), 1);
@@ -132,7 +133,7 @@ export function DemandSupplyProjectsSection({
       {/* Top Row: Industry Demand + Future Supply */}
       <div className={styles.twoColBalanced}>
         {/* Demand Structure */}
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-chart="industry">
           <div className={styles.sectionHeadingGroup}>
             <span className={styles.sectionKicker}>需求结构 · 前三行业合计占 {topThreeTotal}%</span>
             <span style={{ fontSize: 13, color: '#5a636b' }}>
@@ -163,7 +164,7 @@ export function DemandSupplyProjectsSection({
         </div>
 
         {/* Future Supply: Clean Total Bar Chart + Side-by-side Regional Share List */}
-        <div className={styles.panel}>
+        <div className={styles.panel} data-report-chart="forecast">
           <div className={styles.sectionHeader}>
             <div className={styles.sectionHeadingGroup}>
               <span className={styles.sectionKicker}>未来新增供应预测（{payload.forecast.unit}）</span>
@@ -268,7 +269,7 @@ export function DemandSupplyProjectsSection({
       </div>
 
       {/* Focus Zone Projects with Real Building Asset Links */}
-      <div className={styles.panel}>
+      <div className={styles.panel} data-report-chart="projects">
         <div className={styles.sectionHeader}>
           <div className={styles.sectionHeadingGroup}>
             <span className={styles.sectionKicker}>

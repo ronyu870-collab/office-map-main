@@ -319,6 +319,7 @@ function buildFixture(edition: '2026Q3' | '2026Q2'): QuarterlyFlagshipPayload {
 const fetcher = vi.fn();
 
 beforeEach(() => {
+  window.history.replaceState(null,'','/quarterly-research/v2');
   readingAudit.mockClear();
   ctx.status = 'authenticated';
   ctx.impersonating = false;
@@ -367,9 +368,9 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     // Scene 1 KPIs & Pitch handoff
     expect(await screen.findByText('需求持续释放，集中供应推高空置压力')).toBeInTheDocument();
     expect(screen.getByText('199.66')).toBeInTheDocument();
-    const pitchLinks = screen.getAllByRole('link', { name: /加入 Pitch/ });
+    const pitchLinks = screen.getAllByRole('link', { name: /引用当前图表到 Pitch/ });
     const handoff = readPitchHandoff(new URL(pitchLinks[0].getAttribute('href')!, window.location.origin).hash);
-    expect(handoff).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q3' } });
+    expect(handoff).toEqual({ source: { kind: 'quarterly-research', edition: '2026Q3', view: {reader:'flagship',section:'scene-overview',filters:expect.objectContaining({})} } });
 
     // Select 金融街 in Scene 3 -> synced with Scene 4 comparison
     fireEvent.change(screen.getByLabelText('选择子市场'), { target: { value: '金融街' } });
@@ -401,6 +402,24 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     expect(screen.getByRole('dialog', { name: '报告目录' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /02 市场历史变化/ }));
     expect(screen.queryByRole('dialog', { name: '报告目录' })).not.toBeInTheDocument();
+  });
+
+  it('保留续签与暂时断网时的当前期数、图表及筛选', async()=>{
+    window.history.replaceState(null,'','?edition=2026Q2&section=scene-history&mode=multiples&area=中关村&historyMetric=rent');
+    const {rerender}=render(<QuarterlyResearchFlagship/>);
+    await screen.findByRole('group',{name:'季度版本切换'});
+    await waitFor(()=>expect(document.querySelector('#scene-history')).not.toBeNull());
+    const report=document.querySelector('#scene-history');
+    const count=fetcher.mock.calls.length;
+    ctx.session.session.access_token='rotated';
+    rerender(<QuarterlyResearchFlagship/>);
+    expect(fetcher.mock.calls).toHaveLength(count);
+    fetcher.mockRejectedValueOnce(new Error('offline'));
+    await act(async()=>{fireEvent(window,new Event('online'));});
+    expect(document.querySelector('#scene-history')).toBe(report);
+    expect(screen.getByText('连接暂时中断，当前报告可继续阅读。')).toBeVisible();
+    expect(location.search).toContain('historyMetric=rent');
+    ctx.session.session.access_token='synthetic-token';
   });
 
   it('clears protected content immediately when access is revoked on visibilitychange', async () => {

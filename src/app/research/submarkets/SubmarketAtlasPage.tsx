@@ -230,7 +230,7 @@ export function SubmarketAtlasPage() {
         open={drawerOpen}
         title="北京 16 区办公市场图鉴 · 目录"
         scenes={ATLAS_SCENES}
-        extraItems={[{ id: 'scene-appendix', label: '附录：数据口径与 V2 证据校验' }]}
+        extraItems={[{ id: 'scene-appendix', label: '附录：数据口径与 来源核验' }]}
         onJumpScene={jumpToScene}
         onClose={() => setDrawerOpen(false)}
         footerLinks={
@@ -607,7 +607,7 @@ export function SubmarketAtlasPage() {
           </div>
 
           <ReportProvenanceAppendix
-            title="数据口径与 V2 证据包校验"
+            title="数据口径与 来源核验"
             subtitle={`已校验 16 个子市场证据快照 · ${payload.evidence.packageId.slice(0, 18)}…`}
             open={appendixOpen}
             openLabel="展开数据口径与证据核验"

@@ -34,7 +34,8 @@ export function installMapInteractionHardening(
 
   // V3 enforces a strict visual hierarchy at rest: one primary tier only.
   // Adjacent tiers are allowed to overlap only while a zoom gesture is active.
-  const hierarchyCleanup = installMapVisualHierarchyV3(controller, container);
+  // An explicit shortlist keeps individual building symbols at every zoom.
+  const hierarchyCleanup = controller.showCandidateMarkers ? null : installMapVisualHierarchyV3(controller, container);
   const nativeCleanup = hierarchyCleanup ? null : installNativeMarkerRenderer(internals, container);
   const fallbackCleanup = hierarchyCleanup || nativeCleanup
     ? null

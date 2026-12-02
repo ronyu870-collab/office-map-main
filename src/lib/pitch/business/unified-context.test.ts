@@ -1,3 +1,4 @@
+import { reviewHandoff } from '../workspace/handoff';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PitchContext } from '../data/store';
 import { describe, expect, it, vi } from 'vitest';
@@ -116,6 +117,22 @@ function fixture(options: Options = {}) {
 }
 
 describe('Unified Pitch Context from the real query adapters', () => {
+  it('retains target, mixed source quarters, and unexportable comparison fields in the final methodology', async () => {
+    const { ctx } = fixture({ restrictedFactual: true });
+    const ids = [id(1), id(10)];
+    const result = await reviewHandoff(ctx, { action: 'review_handoff', handoff: { source: {
+      kind: 'buildings', buildingIds: ids, comparison: { targetId: ids[0],
+        fields: ['vacancy_rate', 'net_effective_rent', 'metro_access'], periods: ['2026-Q2', '2025-Q4'] },
+    } } });
+    expect(result.status).toBe('ready');
+    if (result.status !== 'ready') throw new Error('Review is not ready');
+    const tables = result.pages.flatMap(page => page.blocks.filter(block => block.kind === 'table'));
+    expect(tables[0]).toMatchObject({ columns: ['楼宇', expect.stringContaining('空置率')],
+      rows: [[expect.stringContaining('目标楼'), expect.anything()]] });
+    expect(tables[1].rows[0][0]).toMatch(/^竞品/);
+    expect(JSON.stringify(result.pages)).toContain('须另行核验：净有效租金、地铁通达');
+    expect(result).toMatchObject({ parameters: { comparison: { periods: ['2026-Q2', '2025-Q4'] } } });
+  });
   it('reconciles authorized future rows before narrowing both selection and composition to current stock', async () => {
     const { ctx } = fixture({ future: true });
     const initial = await createProposalDirectorPorts(ctx).buildings({ city: '北京', submarkets: ['CBD'], matching: true }, ctx.signal);

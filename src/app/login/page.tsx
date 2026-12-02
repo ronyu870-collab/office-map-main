@@ -42,8 +42,8 @@ export default function LoginPage() {
   React.useEffect(() => {
     if (!destination || submitting) return;
     perfMark('登录-开始客户端跳转');
-    router.replace(shareDestination(destination, window.location.search));
-  }, [destination, router, submitting]);
+    router.replace(shareDestination(destination, window.location.search, session?.user.id));
+  }, [destination, router, submitting, session?.user.id]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();

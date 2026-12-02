@@ -1233,3 +1233,23 @@
     min-height: 44px;
   }
 }
+
+.connection { margin: 0; padding: .5rem 1rem; text-align: center; background: #f8efd3; color: #514018; }
+.printHeading { display: none; }
+@media print {
+  @page { size: landscape; margin: 12mm; }
+  .page { background: white; color: black; }
+  .page > :not(main), .main button, .main a, .main input, .main select { display: none !important; }
+  .main { display: block; margin: 0; padding: 0; max-width: none; }
+  .main > section { display: none !important; }
+  .main[data-print-section="scene-overview"] > :global(#scene-overview),
+  .main[data-print-section="scene-history"] > :global(#scene-history),
+  .main[data-print-section="scene-spatial"] > :global(#scene-spatial),
+  .main[data-print-section="scene-matrix"] > :global(#scene-matrix),
+  .main[data-print-section="scene-outlook"] > :global(#scene-outlook),
+  .main[data-print-section="scene-appendix"] > :global(#scene-outlook) { display: block !important; padding: 0; }
+  .main svg { max-width: 100%; print-color-adjust: exact; }
+  .printHeading { display: block; margin-bottom: 8mm; font-size: 11pt; }
+}
+
+@media print { .main [data-hide-print] { display: none !important; } }

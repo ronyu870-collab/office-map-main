@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
+import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 export type SpatialMetricKey = 'vacancy' | 'rent' | 'stock';
@@ -71,10 +72,10 @@ export function SpatialSubmarketWorkspace({
   onReset,
   onTrackControl,
 }: SpatialSubmarketWorkspaceProps) {
-  const [appendixOpen, setAppendixOpen] = useState(false);
-  const [appendixTab, setAppendixTab] = useState<AppendixTab>('gradeA');
-  const [sortKey, setSortKey] = useState<SortKey>('default');
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [appendixOpen, setAppendixOpen] = useReadingParam<boolean>('table', false);
+  const [appendixTab, setAppendixTab] = useReadingParam<AppendixTab>('tab','gradeA',['gradeA','gradeB','stock']);
+  const [sortKey, setSortKey] = useReadingParam<SortKey>('sort','default',['default','stock','rent','vacancy']);
+  const [sortDir, setSortDir] = useReadingParam<'desc' | 'asc'>('dir','desc',['desc','asc']);
 
   const coreRows = useMemo(
     () => payload.metrics.filter(row => row.isCoreSubmarket),
@@ -153,7 +154,7 @@ export function SpatialSubmarketWorkspace({
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <span className={styles.sectionKicker}>03 · 8 大甲级子市场空间分化与全量数据</span>
-          <h2 className={styles.sectionTitle}>东部四区空置率突破 20%，西部金融街与中关村保持韧性。</h2>
+          <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '东部四区空置率突破 20%，西部金融街与中关村保持韧性。' : '八个子市场的租金、空置率与存量'}</h2>
         </div>
 
         <div className={styles.toolbar}>

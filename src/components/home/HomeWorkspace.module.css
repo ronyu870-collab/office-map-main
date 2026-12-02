@@ -110,3 +110,13 @@
 @media (min-width: 1536px) {
   .page, .headerContent { max-width: 1360px; }
 }
+
+
+@media (min-width: 1680px) {
+  .page, .headerContent { width: 88%; max-width: 2080px; }
+  .page { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(350px, 1fr); gap: clamp(24px, 2vw, 48px); align-items: start; }
+  .primary:only-child { grid-column: 1 / -1; }
+  .activity { margin-top: 0; }
+  .activityGrid { grid-template-columns: 1fr; gap: 18px; }
+  .communication { border-left: 0; padding-left: 0; }
+}

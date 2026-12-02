@@ -63,12 +63,12 @@ const MAP_WORKSPACE: WorkspaceModule = {
 const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
   href: '/intelligence',
   module: 'intelligence',
-  title: '业务智能 Intelligence',
+  title: 'AI 选址',
   icon: ChartNoAxesCombined,
   note: '内部试用',
 };
 
-const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'Pitch Studio', icon: FileText };
+const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: '客户提案', icon: FileText };
 
 const BUSINESS_WORKSPACES: WorkspaceModule[] = [
   {
@@ -517,10 +517,10 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
                   </div>
                 </HomeIntentLink> : <div className={styles.mapSkeleton} aria-hidden="true" />}
                 <div className={styles.businessLinks}>
+                  {canSeeIntelligence && <WorkspaceCard workspace={INTELLIGENCE_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
+                  {pitchStudioVisible && activeSession && !isImpersonating && !targetUserId && <WorkspaceCard workspace={PITCH_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
                   {activeSession ? visibleBusinessWorkspaces.map((workspace) => <WorkspaceCard key={workspace.href} workspace={workspace} role={activeRole} onActivate={handleWorkspaceActivation} />)
                     : [0, 1, 2, 3].map(item => <div key={item} className={styles.linkSkeleton} aria-hidden="true" />)}
-                  {pitchStudioVisible && activeSession && !isImpersonating && !targetUserId && <WorkspaceCard workspace={PITCH_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
-                  {canSeeIntelligence && <WorkspaceCard workspace={INTELLIGENCE_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
                 </div>
               </nav>
             </div>

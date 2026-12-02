@@ -51,7 +51,7 @@ export default function SettingsPage() {
       }
       setNewPassword('');
       setConfirmPassword('');
-      router.replace(shareDestination('/', window.location.search));
+      router.replace(shareDestination('/', window.location.search, resolved.user.id));
     } catch (err: unknown) {
       if (err instanceof PasswordChangedSessionError) {
         setNewPassword('');
