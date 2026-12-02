@@ -210,7 +210,7 @@ function RecommendationCard({
             {expanded ? '收起分析' : '展开分析'}
           </button>
           <Link
-            href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}`}
+            href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}&returnTo=${encodeURIComponent('/intelligence')}`}
             className="text-xs font-medium text-[var(--cd-color-brand)] hover:underline"
           >
             查看详细参数 →
