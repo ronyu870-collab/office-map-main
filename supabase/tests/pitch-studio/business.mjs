@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import {createPitchDatabase,OWNER,OTHER,ADMIN,VIEWER,sessionFor} from './database.mjs';
 import {businessFixture,TEST_SCOPE as scope,PRIVATE_CLIENT,dynamicFixture} from './business-fixtures.mjs';
 import {installPitchDataFixture} from './business-data-fixture.mjs';
+import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial } from './inventory-fixture.mjs';
 import {grantQuery} from '../ai-query-authority/database.mjs';
 import {BUILDINGS} from '../ai-query-authority/snapshot-fixture.mjs';
 const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/business/workflow.ts'),library=require('../../../src/lib/pitch/library/workflow.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts'),{digest}=require('../../../src/lib/pitch/data/store.ts');
@@ -41,6 +42,179 @@ try {
    mixed=command([staticPart('corporate-overview',[ids.corporate]),staticPart('corporate-metrics',[ids.corporate]),staticPart('team-multiple',[ids.team,ids.team2]),staticPart('case-portfolio',[ids.case,ids.case2]),staticPart('research-page',[ids.research]),staticPart('custom-content',[ids.custom])]);
    const result=await workflow.generateBusinessProject(ordinary,mixed);assert.ok(result.pages>=8);const project=await db.rpc(OTHER,{action:'get_project',projectId:mixed.projectId});assert.ok(project.slides.some(s=>s.scene.elements.some(e=>e.kind==='chart')));assert.doesNotMatch(JSON.stringify(project),new RegExp(PRIVATE_CLIENT));
    exported={action:'export_start',projectId:mixed.projectId,exportId:randomUUID(),audience:'internal',format:'pptx'};await render.prepareRenderExport(ordinary,exported);await render.runRenderExport(ordinary,exported);const file=await render.downloadArtifact(ordinary,exported);const zip=await JSZip.loadAsync(file.bytes);assert.ok(zip.file('ppt/charts/chart1.xml'));const all=await Promise.all(Object.values(zip.files).filter(f=>!f.dir&&f.name.endsWith('.xml')).map(f=>f.async('string')));assert.doesNotMatch(all.join('\n'),new RegExp(PRIVATE_CLIENT));for(const embedded of Object.values(zip.files).filter(f=>f.name.endsWith('.xlsx'))){const workbook=await JSZip.loadAsync(await embedded.async('uint8array'));for(const xml of Object.values(workbook.files).filter(f=>!f.dir&&f.name.endsWith('.xml')))assert.doesNotMatch(await xml.async('string'),new RegExp(PRIVATE_CLIENT));}assert.match(all.join('\n'),/测试成员/);assert.ok(zip.file('ppt/slides/slide1.xml'));await mkdir('tmp/pitch-business-fixtures',{recursive:true});await writeFile('tmp/pitch-business-fixtures/隔离企业资产_混合提案.pptx',file.bytes);
+ });
+ await check('Chinese client copy delivers approved PPTX and PDF while refusing internal, unverified and revoked inputs', async () => {
+   const { generateClientProposal, readClientProposalPlan } = require('../../../src/lib/pitch/business/client-proposal.ts');
+   const { getWorkspace, saveWorkspace } = require('../../../src/lib/pitch/workspace/workflow.ts');
+   const parentId = mixed.projectId;
+   await assert.rejects(readClientProposalPlan(ordinary, { projectId: parentId }), /PITCH_DENIED/);
+   await db.setup.query('update private.pitch_grants set can_client_export=true where user_id=$1',[OTHER]);
+   try {
+     const sourceId = randomUUID();
+     const content = {
+       protocol: 'colliers-pitch/1', locale: 'zh', title: '经核验的对客服务范围',
+       dataAsOf: '2026-09-30', disclosure: 'client_approved', isTestData: false,
+       sources: [{ id: sourceId, kind: 'record', label: '隔离的审批夹具', locator: '审查记录',
+         version: 'approval-1', dataAsOf: '2026-09-30' }],
+       blocks: [{ kind: 'paragraph', text: '包含已确认的顾问服务。', sourceIds: [sourceId] }],
+     };
+     const createAsset = async value => {
+       const id = randomUUID(), sha256 = digest(Buffer.from(JSON.stringify(value)));
+       await db.rpc(OWNER, { action: 'asset_save', assetId: id, expectedVersion: 0, sha256, asset: {
+         scope, categoryId: category, tags: [], names: { zh: value.title }, content: value,
+         state: 'published', visibility: 'organization', allowInternalGeneration: true, allowClientExport: true,
+         allowExternalAi: false, validFrom: null, validUntil: null,
+       } });
+       return { id, version: 1, sha256 };
+     };
+     const approved = await createAsset(content);
+     const documentId = randomUUID(), pageId = randomUUID(), documentHash = 'c'.repeat(64);
+     await db.setup.query(`insert into pitch_source_documents(id,filename,mime,storage_path,sha256,size_bytes,language,visibility,
+       created_by,updated_by,organization_id,region,city,business_line,state,data_as_of,allow_client_export,library_managed)
+       values($1,'隔离已审阅原件.txt','text/plain',$1::uuid::text,$2,1,'zh','organization',$3,$3,$4,$5,$6,$7,'published','2026-09-30',true,true)`,
+       [documentId,documentHash,OWNER,scope.organizationId,scope.region,scope.city,scope.businessLine]);
+     await db.setup.query(`insert into pitch_source_pages(id,document_id,ordinal,locator,extracted_text,parser_version)
+       values($1,$2,1,'1','仅文本已审阅资料','fixture')`, [pageId,documentId]);
+     const textReference = { ...content.sources[0], id: randomUUID(), kind: 'document', documentId, pageId, version: '1', sha256: documentHash };
+     const textSource = await createAsset({ ...content, title: '只在来源页获权时可选的文本',
+       sources: [textReference], blocks: [{ ...content.blocks[0], sourceIds: [textReference.id] }] });
+     const wrongReceipts = [];
+     for (const mismatch of [{ version: '2' }, { sha256: 'd'.repeat(64) }]) {
+       const reference = { ...textReference, id: randomUUID(), ...mismatch };
+       wrongReceipts.push(await createAsset({ ...content, title: '原件凭据不一致',
+         sources: [reference], blocks: [{ ...content.blocks[0], sourceIds: [reference.id] }] }));
+     }
+     const originPage = randomUUID(), mediaId = randomUUID();
+     await db.setup.query(`insert into pitch_source_pages(id,document_id,ordinal,locator,extracted_text,parser_version,hidden)
+       values($1,$2,2,'2','同一图片的隐藏原始页','fixture',true)`, [originPage,documentId]);
+     await db.setup.query(`insert into pitch_media_assets(id,version,source_page_id,storage_path,mime,sha256,
+       size_bytes,alt,created_by,updated_by,organization_id,region,city,business_line,state,data_as_of)
+       values($1,1,$2,$1::uuid::text,'image/png',repeat('b',64),1,'可见页复用的图片',$3,$3,$4,$5,$6,$7,'published','2026-09-30')`,
+       [mediaId,originPage,OWNER,scope.organizationId,scope.region,scope.city,scope.businessLine]);
+     const withImage = await createAsset({ ...content, title: '可见页复用去重图片',
+       sources: [textReference], blocks: [{ kind: 'image', mediaAssetId: mediaId, mediaVersion: 1, alt: '可见页复用的图片',
+         sourceIds: [textReference.id] }] });
+     await db.setup.query('update pitch_source_pages set asset_id=$2 where id=$1', [pageId,withImage.id]);
+     await db.setup.query(`insert into pitch_media_occurrences(page_id,media_id,media_version,position,placement)
+       values($1,$3,1,0,'{}'),($2,$3,1,0,'{}')`, [originPage,pageId,mediaId]);
+     const visiblePlan = await readClientProposalPlan(ordinary, { projectId: parentId });
+     assert.ok(visiblePlan.materials.some(item => item.id === textSource.id));
+     assert.ok(visiblePlan.materials.some(item => item.id === withImage.id));
+     assert.ok(wrongReceipts.every(pin => !visiblePlan.materials.some(item => item.id === pin.id)));
+     const readFixed = ({ id, version, sha256 }) => db.rpc(OTHER, {
+       action: 'client_proposal_asset', projectId: parentId, assetId: id, version, sha256,
+     });
+     assert.equal((await readFixed(textSource)).content.sources[0].sha256, documentHash);
+     assert.equal((await readFixed(withImage)).media[0].id, mediaId);
+     const recoveryMediaVisible = async actor => (await db.setup.query(
+       'select private.pitch_recovery_media_visible($1,$2,$3,1) allowed', [actor,sessionFor(actor),mediaId])).rows[0].allowed;
+     assert.equal(await recoveryMediaVisible(OTHER), true);
+     await db.setup.query('delete from pitch_media_occurrences where page_id=$1 and media_id=$2',[pageId,mediaId]);
+     assert.equal(await recoveryMediaVisible(OWNER), false);
+     assert.ok(!(await readClientProposalPlan(ordinary, { projectId: parentId })).materials.some(item => item.id === withImage.id));
+     await assert.rejects(readFixed(withImage), error => error.code === '42501');
+     for (const pin of wrongReceipts) {
+       await assert.rejects(readFixed(pin), error => error.code === '42501');
+       await assert.rejects(db.rpc(OTHER, { action: 'business_generate_commit', clientProposal: 'client-proposal/1',
+         projectId: randomUUID(), parentProjectId: parentId, expectedParentVersion: visiblePlan.projectVersion,
+         scope, language: 'zh', bindings: [pin], snapshots: [], recipes: [], requestKey: 'e'.repeat(64) }),
+       error => error.code === '42501');
+     }
+     await db.setup.query('update pitch_source_pages set hidden=true where id=$1',[pageId]);
+     const map = await createAsset({ ...content, title: '不得进入副本的未核验图件',
+       blocks: [{ kind: 'map', mapId: 'internal-map', snapshotVersion: 'internal', buildingIds: [], sourceIds: [sourceId] }] });
+     const legacy = { projectId: parentId, exportId: randomUUID(), audience: 'client', format: 'pptx' };
+     await assert.rejects(render.prepareRenderExport(ordinary, legacy), /PITCH_DENIED/);
+     await assert.rejects(readClientProposalPlan(owner, { projectId: parentId }), /PITCH_DENIED/);
+     const plan = await readClientProposalPlan(ordinary, { projectId: parentId });
+     assert.ok(plan.materials.some(item => item.id === approved.id && item.version === approved.version));
+     assert.ok(!plan.materials.some(item => [map.id,ids.corporate].includes(item.id)));
+     assert.ok(!plan.materials.some(item => item.id === textSource.id));
+     assert.ok(plan.excluded.not_approved > 0 && plan.excluded.unverified > 0);
+     assert.doesNotMatch(JSON.stringify(plan), /不得进入副本/);
+     const command = { action: 'client_generate', projectId: parentId, childId: randomUUID(),
+       expectedVersion: plan.projectVersion, materials: [approved] };
+     await assert.rejects(generateClientProposal(ordinary, { ...command, materials: [map] }), /PITCH_DENIED/);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, materials: [textSource] }), /PITCH_DENIED/);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, materials: [{ ...approved, sha256: 'e'.repeat(64) }] }), /PITCH_CONFLICT/);
+     const child = await generateClientProposal(ordinary, command);
+     assert.equal(child.projectId, command.childId);
+     await db.setup.query('update pitch_projects set version=version+1 where id=$1',[parentId]);
+     assert.deepEqual(await generateClientProposal(ordinary, command), child);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, childId: randomUUID() }), /PITCH_CONFLICT/);
+     await assert.rejects(generateClientProposal(ordinary, { ...command, expectedVersion: command.expectedVersion + 1 }), /PITCH_CONFLICT/);
+     await assert.rejects(generateClientProposal(owner, command), /PITCH_DENIED/);
+     const parentage = (await db.setup.query('select parent_project_id from pitch_projects where id=$1',[child.projectId])).rows[0];
+     assert.equal(parentage.parent_project_id, parentId);
+     const saved = await db.rpc(OTHER, { action: 'business_generation', projectId: child.projectId });
+     assert.deepEqual(saved.snapshots, []);
+     assert.deepEqual(saved.bindings, [approved]);
+
+     const exported = [];
+     for (const format of ['pptx','pdf']) {
+       const request = { projectId: child.projectId, exportId: randomUUID(), audience: 'client', format };
+       const { projectId, exportId } = request;
+       const status = () => db.rpc(OTHER, { action: 'export_status', projectId, exportId });
+       assert.equal((await render.prepareRenderExport(ordinary, request)).state, 'pending');
+       assert.equal((await status()).stage, 'queued');
+       // Status polling can recover a queued export using only the stored IDs.
+       await render.runRenderExport(ordinary, { projectId, exportId });
+       assert.equal((await status()).state, 'ready');
+       const file = await render.downloadArtifact(ordinary, request);
+       if (format === 'pptx') {
+         const zip = await JSZip.loadAsync(file.bytes);
+         const slide = await zip.file('ppt/slides/slide1.xml').async('string');
+         assert.match(slide, /经核验的对客服务范围/);
+         assert.doesNotMatch(slide, /仅内部|不得进入副本/);
+       } else {
+         assert.equal(file.mime, 'application/pdf');
+         const { PDFDocument } = require('pdf-lib');
+         assert.equal((await PDFDocument.load(file.bytes)).getPageCount(), 1);
+       }
+       exported.push(request);
+     }
+
+     const failure = { projectId: child.projectId, exportId: randomUUID(), audience: 'client', format: 'pdf', page: 0 };
+     const queuedFailure = { ...failure, exportId: randomUUID() };
+     assert.equal((await render.prepareRenderExport(ordinary, failure)).state, 'pending');
+     assert.equal((await render.prepareRenderExport(ordinary, queuedFailure)).state, 'pending');
+     const worker = { projectId: failure.projectId, exportId: failure.exportId, workerToken: randomUUID() };
+     assert.deepEqual(await db.rpc(OTHER, { ...worker, action: 'export_claim' }), { claimed: true });
+     const markFailed = { ...worker, action: 'export_fail', errorCode: 'PITCH_DENIED' };
+     await assert.rejects(db.rpc(OWNER, markFailed), error => error.code === '42501');
+     await assert.rejects(db.rpc(OTHER, { ...markFailed, workerToken: randomUUID() }), error => error.code === '23505');
+     await assert.rejects(db.asUser(OTHER, 'select public.pitch_studio_access($1,$2,$3)', [OTHER, sessionFor(OTHER), markFailed]),
+       error => error.code === '42501');
+     await db.setup.query('update private.pitch_grants set can_client_export=false where user_id=$1',[OTHER]);
+     await assert.rejects(db.rpc(OTHER, { ...worker, action: 'export_context' }), error => error.code === '42501');
+     const queueFailure = { ...markFailed, exportId: queuedFailure.exportId, workerToken: randomUUID(), beforeClaim: true };
+     await assert.rejects(db.rpc(OTHER, queueFailure), error => error.code === '42501');
+     // A committed claim can still fail if its acknowledgement was lost.
+     assert.deepEqual(await db.rpc(OTHER, { ...markFailed, beforeClaim: true }), { state: 'failed' });
+     const receipt = async exportId => (await db.setup.query(`select e.state,j.state job_state,j.error_code
+       from pitch_exports e join pitch_jobs j on j.id=e.job_id where e.id=$1`, [exportId])).rows[0];
+     assert.deepEqual(await receipt(failure.exportId), { state: 'failed', job_state: 'failed', error_code: 'PITCH_DENIED' });
+     assert.deepEqual(await receipt(queuedFailure.exportId), { state: 'pending', job_state: 'queued', error_code: null });
+     await db.setup.query('update private.pitch_grants set can_client_export=true where user_id=$1',[OTHER]);
+     const status = await db.rpc(OTHER, { action: 'export_status', projectId: failure.projectId, exportId: failure.exportId });
+     assert.equal(status.state, 'failed');
+     assert.equal(status.error_code, 'PITCH_DENIED');
+
+     await db.setup.query('update pitch_content_assets set allow_client_export=false where id=$1',[approved.id]);
+     await assert.rejects(generateClientProposal(ordinary, command), /PITCH_DENIED/);
+     for (const request of exported) await assert.rejects(render.downloadArtifact(ordinary, request), /PITCH_DENIED/);
+     await db.setup.query('update pitch_content_assets set allow_client_export=true where id=$1',[approved.id]);
+
+     const workspace = await getWorkspace(ordinary, child.projectId);
+     await saveWorkspace(ordinary, { action: 'save', projectId: child.projectId, expectedVersion: workspace.project.version,
+       themeId: workspace.project.theme_id, themeVersion: workspace.project.theme_version, title: workspace.project.title,
+       pages: [{ id: workspace.slides[0].id, manualNote: '改写未经披露审核' }] });
+     const report = await db.rpc(OTHER, { action: 'export_eligibility', projectId: child.projectId, audience: 'client' });
+     assert.ok(report.pages[0].reasons.includes('manual_review_required'));
+     await assert.rejects(render.prepareRenderExport(ordinary, { ...exported[0], exportId: randomUUID() }), /PITCH_DENIED/);
+   } finally {
+     await db.setup.query('update private.pitch_grants set can_client_export=false where user_id=$1',[OTHER]);
+   }
  });
  await check('confirmed proposals reject parent changes at commit and replay an already saved receipt',async()=>{
    const parts=[staticPart('corporate-overview',[ids.corporate])];
@@ -81,6 +255,56 @@ try {
    const { slides } = await db.rpc(OWNER, { action: 'get_project', projectId: generation.projectId });
    assert.ok(slides.filter(page => page.scene.elements.some(element => element.kind === 'image' && element.mediaAssetId === photo.id)).length >= 2);
    assert.deepEqual(downloads, [photo.storage_path]);
+ });
+ await check('physical gallery pages keep exact photo versions and order in a signed selection', async () => {
+   const { layoutAuthorizedPhotoPage } = require('../../../src/lib/pitch/visual-data/photo-pages.ts');
+   const { STUDIO_THEME } = require('../../../src/lib/pitch/design/theme.ts');
+   const { buildProposalPageReview, selectedProposalPageIndexes } = require('../../../src/lib/pitch/ai/proposal-page-selection.ts');
+   const { createProposalPageSelection } = require('../../../src/lib/pitch/ai/proposal-page-protocol.ts');
+   const dataAsOf = '2026-11-18';
+   const photos = Array.from({ length: 4 }, (_, index) => ({
+     id: randomUUID(), kind: 'photo', buildingIds: [BUILDINGS[index]], version: index + 1,
+     versionHash: 'a'.repeat(64), contentHash: 'b'.repeat(64),
+     origin: { type: 'building-photo', buildingId: BUILDINGS[index], photoId: randomUUID() },
+   }));
+   const sources = photos.map((photo, index) => ({ id: randomUUID(), kind: 'record',
+     label: '照片' + (index + 1) + ' ' + '完整摄影授权署名'.repeat(4), locator: '隔离照片授权',
+     recordId: photo.origin.photoId, version: photo.versionHash, sha256: photo.contentHash, dataAsOf, visual: photo }));
+   const blocks = photos.map((photo, index) => ({ kind: 'image', alt: '楼宇' + (index + 1),
+     mediaAssetId: photo.id, mediaVersion: photo.version, sourceIds: [sources[index].id] }));
+   const content = { protocol: 'colliers-pitch/1', locale: 'zh', title: '候选楼宇建筑实景', subtitle: '已取得实景照片 4/4',
+     dataAsOf, disclosure: 'internal', isTestData: true, sources,
+     blocks: [...blocks, ...blocks.map(block => ({ kind: 'paragraph', text: block.alt, sourceIds: block.sourceIds }))] };
+   const layout = () => layoutAuthorizedPhotoPage(content, STUDIO_THEME, 'photo-gallery');
+   const review = pages => buildProposalPageReview('a'.repeat(64), pages.flatMap(({ content, scenes }) =>
+     scenes.map(scene => ({ id: 'gallery', pageKind: 'gallery', content, scene }))));
+   const physical = await layout();
+   assert.equal(physical.length, 2);
+   const offered = review(physical);
+   assert.deepEqual(review(await layout()), offered);
+   assert.deepEqual(offered.pages.map(page => [page.key, page.photos.map(photo => [photo.id, photo.version])]),
+     [['page-01', photos.slice(0, 2).map(photo => [photo.id, photo.version])], ['page-02', photos.slice(2).map(photo => [photo.id, photo.version])]]);
+   assert.deepEqual(offered.pages.map(page => page.photos.map(photo => photo.preview?.source.visual)),
+     [photos.slice(0, 2), photos.slice(2)]);
+   const changedPhoto = { ...photos[2], origin: { ...photos[2].origin, photoId: randomUUID() },
+     versionHash: 'c'.repeat(64), contentHash: 'd'.repeat(64) };
+   const replacedContent = { ...physical[1].content, sources: physical[1].content.sources.map(source =>
+     source.visual.id === changedPhoto.id ? { ...source, recordId: changedPhoto.origin.photoId, visual: changedPhoto,
+       sha256: changedPhoto.contentHash, version: changedPhoto.versionHash } : source) };
+   const replaced = review([physical[0], { ...physical[1], content: replacedContent }]);
+   assert.deepEqual(replaced.pages[0].photos, offered.pages[0].photos);
+   assert.deepEqual(replaced.pages[1].photos[0].preview.source.visual, changedPhoto);
+   assert.notEqual(replaced.paginationFingerprint, offered.paginationFingerprint);
+   const bound = async (content, photo) => (await db.setup.query(
+     'select private.pitch_visual_image_bound($1::jsonb,$2::uuid,$3::integer) bound',
+     [content, photo.id, photo.version])).rows[0].bound;
+   assert.equal(await bound(replacedContent, changedPhoto), true);
+   assert.equal(await bound(physical[0].content, changedPhoto), false);
+   const selection = await createProposalPageSelection(offered.paginationFingerprint, ['page-02']);
+   const retained = selectedProposalPageIndexes(offered, selection).flatMap(index => physical[index].content.sources);
+   assert.deepEqual(retained, sources.slice(2));
+   const validity = await db.setup.query('select private.pitch_proposal_page_selection_valid($1) valid', [selection]);
+   assert.equal(validity.rows[0].valid, true);
  });
  await check('unpublished assets, wrong regions, languages and private customer display are rejected',async()=>{await assert.rejects(workflow.generateBusinessProject(ordinary,{...command([staticPart('corporate-overview',[ids.corporate])]),scope:{...scope,city:'unrelated'}}),/PITCH_BUSINESS_CONTENT/);await assert.rejects(workflow.generateBusinessProject(ordinary,{...command([staticPart('corporate-overview',[ids.corporate])]),language:'en'}),/PITCH_BUSINESS_CONTENT/);const current=await library.assetContext(owner,ids.case),p=(await db.rpc(OWNER,{action:'business_profile',assetId:ids.case})).profile;p.display.title=PRIVATE_CLIENT;await assert.rejects(workflow.saveBusinessProfile(owner,{assetId:ids.case,expectedVersion:3,profile:p}),/PITCH_BUSINESS_CONTENT/);const input=library.assetInput(current.asset,current.version.content);input.state='draft';await library.saveLibraryAsset(owner,{action:'save_asset',assetId:ids.case,expectedVersion:3,asset:input,acknowledgePartial:true});await assert.rejects(render.downloadArtifact(ordinary,exported),/PITCH_DENIED/);await library.confirmAssets(owner,{action:'confirm',items:[{assetId:ids.case,expectedVersion:4}],acknowledgePartial:true});});
  await check('all fifteen recipes execute their supported contracts and confirmed brief cases remain distinct',async()=>{
@@ -203,7 +427,11 @@ try {
      const saved = await getWorkspace(admin, target.projectId);
      assert.equal(saved.workspace.context.period, review.period);
      assert.equal((await startHandoff(admin, submit)).state, 'completed');
-     const binding = (await readDocumentBindings(admin, target.projectId)).pages.flatMap(page => page.objects).find(object => object.kind === 'table');
+     const bindings = (await readDocumentBindings(admin, target.projectId)).pages;
+     const binding = bindings.flatMap(page => page.objects).find(object => object.kind === 'table');
+     assert.ok(bindings.some(page => page.audit.results.some(result =>
+       result.notes.some(note => /缺失 \d+、无效/.test(note)) && result.tables.includes('building_metrics'))));
+     assert.doesNotMatch(JSON.stringify(saved.slides.map(page => page.content.blocks)), /候选覆盖|缺失 \d+、无效/);
      assert.ok(binding, 'the saved project retains its native table binding');
      assert.equal(binding.valueOrigin, 'business');
      assert.deepEqual(binding.query.analysisResult.plan, grouped.plan);
@@ -611,7 +839,8 @@ try {
    assert.equal(review.status, 'ready');
    assert.equal(review.parameters.templateId, 'quarter-market-summary');
    assert.equal(review.pages[0].blocks[0].columns.length, 2);
-   assert.equal(review.pages[0].blocks[0].rows.length, 8);
+   assert.equal(review.pages[0].blocks[0].rows.length, 6);
+   assert.doesNotMatch(JSON.stringify(review.pages[0].blocks), /候选覆盖|缺失 \d+、无效/);
    const projectId = randomUUID(), taskId = randomUUID();
    await handoff.startHandoff(admin, { action: 'add_to_pitch', handoff: selected, fingerprint: review.fingerprint, taskId,
      target: { mode: 'create', projectId, title: '隔离季度市场交接', scope, themeId: 'colliers-default-v1', themeVersion: 2 } });
@@ -623,6 +852,12 @@ try {
    const source = (await bindings.readDocumentBindings(admin, projectId)).pages.find(page => page.id === first.id);
    assert.deepEqual(source.objects[0].query.submarkets, ['CBD']);
    assert.equal(source.objects[0].valueOrigin, 'business');
+   assert.ok(source.audit.results.some(result => result.tables.includes('building_metrics')
+     && result.notes.some(note => note.includes('未核验')) && result.verification.some(item => item.state === 'database_only')));
+   assert.doesNotMatch(JSON.stringify(first.scene), /building_metrics|未经业务数据核验|缺失 \d+、无效/);
+   const method = initial.slides.find(page => page.content.blocks.every(block => block.kind === 'paragraph'));
+   assert.match(JSON.stringify(method.scene), /有效总面积加权/);
+   assert.doesNotMatch(JSON.stringify(method.scene), /获权样本 \d+ 栋|部分数据仅关联/);
    const filtered = await runPitchDataAdapter(admin, { ...review.parameters, aggregateMetrics: ['rent'],
      aggregateFilter: { field: 'netEffectiveRent', operator: 'gt', value: '110' } }, 'zh');
    assert.equal(filtered.results[0].operation, 'aggregate');
@@ -1014,6 +1249,96 @@ try {
    assert.equal(await allowed({ ...source, permissionRevision: 'different' }), false);
    await db.setup.query('update private.ai_business_research_grants set allow_export=false where user_id=$1',[ADMIN]);
    assert.equal(await allowed(source), false);
+ });
+ await check('inventory requires independent live authority and reads only eligible dated owner rows in catalog scope', async () => {
+   await installPitchInventoryFixture(db);
+   const eligible = await insertPitchInventoryBuilding(db, scope.city);
+   const otherCity = await insertPitchInventoryBuilding(db, '上海');
+   const otherMarket = await insertPitchInventoryBuilding(db, scope.city, '燕莎');
+   const inactive = await insertPitchInventoryBuilding(db, scope.city);
+   await db.setup.query('update public.buildings set is_active=false where id=$1', [inactive]);
+   const superseded = await insertPitchInventoryMaterial(db, eligible, { ageDays: 4 });
+   const current = await insertPitchInventoryMaterial(db, eligible, { ageDays: 1 });
+   await insertPitchInventoryMaterial(db, eligible, { status: 'pending' });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'unconfirmed_date', dateConfirmed: false });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'received_only', asOf: false });
+   const { rows: [dates] } = await db.setup.query(`select today::text, (today-3)::text prior, (today+1)::text future
+     from (select (statement_timestamp() at time zone 'Asia/Shanghai')::date today) d`);
+   const datedRow = { floor_unit: '10B', area_sqm: 650, availability_status: '空置' };
+   await insertPitchInventoryMaterial(db, eligible, { series: 'undated_row', details: [
+     { ...datedRow, timing: null },
+     { ...datedRow, timing: { as_of: null, confirmed: null } },
+     { ...datedRow, timing: { as_of: { value: dates.future, evidence: '隔离未到生效日' }, confirmed: null } },
+   ] });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'stale', ageDays: 40 });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'archived', ageDays: 3 });
+   await insertPitchInventoryMaterial(db, eligible, { series: 'archived', ageDays: 1, status: 'archived' });
+   for (const building of [otherCity, otherMarket, inactive]) await insertPitchInventoryMaterial(db, building);
+   const input = { action: 'proposal_inventory_read', scope, buildingIds: [eligible, otherCity, otherMarket, inactive] };
+   await grantQuery(db, ADMIN, { capabilities: ['query:catalog', 'export:internal'], allSubmarkets: false, submarkets: ['CBD'] });
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
+   await grantPitchInventory(db, OTHER);
+   assert.deepEqual((await db.rpc(OTHER, input)).rows, []);
+   await grantPitchInventory(db);
+   await assert.rejects(db.asUser(ADMIN, 'select public.pitch_studio_access($1,$2,$3)', [ADMIN, sessionFor(ADMIN), input]),
+     error => error.code === '42501');
+   await db.setup.query('set role service_role');
+   try {
+     await assert.rejects(db.setup.query('select public.pitch_studio_access($1,$2,$3)', [ADMIN, sessionFor(OTHER), input]),
+       error => error.code === '42501');
+   } finally { await db.setup.query('reset role'); }
+   await assert.rejects(db.rpc(ADMIN, { ...input, scope: { ...scope, region: 'ungranted' } }), error => error.code === '42501');
+   const data = await db.rpc(ADMIN, input);
+   assert.match(data.permissionRevision, /^[a-f0-9]{64}$/);
+   assert.match(data.observedOn, /^\d{4}-\d{2}-\d{2}$/);
+   assert.deepEqual(data.rows.map(row => [row.buildingId, row.materialId, row.rowIndex]), [[eligible, current, 1]]);
+   assert.doesNotMatch(JSON.stringify(data), new RegExp(superseded + '|storage_path|synthetic.pdf|隔离资料收到日期'));
+   assert.equal(data.rows[0].managementFee, 0);
+   // Earlier tests intentionally rotate the quarterly grant behind this project.
+   await assert.rejects(db.rpc(ADMIN, { ...input, projectId: dynamicProject.projectId }), error => error.code === '42501');
+   const projectId = randomUUID();
+   await db.rpc(ADMIN, { action: 'workspace_create', projectId, title: '隔离销控核对', scope,
+     themeId: 'colliers-default-v1', themeVersion: 2,
+     context: { business: 'occupier', language: 'zh', client: '', buildingIds: [eligible], period: '2026-Q3', notes: '' } });
+   assert.deepEqual(await db.rpc(ADMIN, { ...input, projectId }), data);
+   await assert.rejects(db.rpc(OTHER, { ...input, projectId }), error => error.code === '42501');
+   const latestConfirmation = await insertPitchInventoryMaterial(db, eligible, { series: 'latest_confirmation', details: [
+     { ...datedRow, timing: { as_of: { value: dates.prior, evidence: '隔离较早截至日' },
+       confirmed: { value: dates.today, evidence: '隔离业主核验日期' } } },
+     { ...datedRow, timing: { as_of: { value: dates.future, evidence: '隔离未到生效日' },
+       confirmed: { value: dates.prior, evidence: '隔离较早确认日期' } } },
+   ] });
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows.filter(row => row.materialId === latestConfirmation)
+     .map(row => row.dataAsOf), [dates.today, dates.prior]);
+   const leasingArrangements = await insertPitchInventoryMaterial(db, eligible, { series: 'leasing_arrangements', details: [
+     { ...datedRow, inventory_relation: { kind: 'component', group_key: 'A-10' } },
+     { ...datedRow, floor_unit: '10层组合', delivery_condition: '精装修交付',
+       inventory_relation: { kind: 'combined_option', group_key: 'A-10' } },
+     { ...datedRow, inventory_relation: { kind: 'component', group_key: ' ' } },
+     datedRow,
+   ] });
+   const annotated = await db.rpc(ADMIN, input);
+   const rows = annotated.rows.filter(row => row.materialId === leasingArrangements);
+   assert.deepEqual(rows.map(row => [row.inventoryRelation, row.deliveryCondition]), [
+     [{ kind: 'component', groupKey: 'A-10' }, null],
+     [{ kind: 'combined_option', groupKey: 'A-10' }, '精装修交付'],
+     [{ kind: 'unverified' }, null],
+     [null, null],
+   ]);
+   const { rows: [{ legacy }] } = await db.setup.query(`select private.pitch_inventory_read_before_relations($1,$2,$3) legacy`,
+     [ADMIN, sessionFor(ADMIN), input]);
+   assert.equal(annotated.permissionRevision, legacy.permissionRevision);
+   assert.deepEqual(annotated.rows.map(row => Object.fromEntries(Object.entries(row)
+     .filter(([key]) => key !== 'inventoryRelation' && key !== 'deliveryCondition'))), legacy.rows);
+   for (const role of ['anon', 'authenticated', 'service_role']) {
+     const { rows } = await db.setup.query(`select has_function_privilege($1::name, entry, 'EXECUTE') allowed from unnest($2::text[]) entry`,
+       [role, ['private.pitch_inventory_read(uuid,uuid,jsonb)', 'private.pitch_inventory_read_before_relations(uuid,uuid,jsonb)']]);
+     assert.ok(rows.every(row => !row.allowed));
+   }
+   await db.setup.query('update private.ai_query_grants set building_ids=$2,all_buildings=false where user_id=$1', [ADMIN, [otherCity]]);
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
+   await db.setup.query('update private.pitch_proposal_inventory_grants set enabled=false where user_id in ($1,$2)', [ADMIN, OTHER]);
+   assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
  });
  console.log(`PASS ${count} business asset/template/real quarterly PostgreSQL closure groups; isolated synthetic data only`);
 }finally{await db.close();}

@@ -7,6 +7,7 @@ import { Manager } from "./workspace/Manager";
 import type { Catalog, Call } from "./workspace/client";
 import type { AuthSessionResult } from "@/src/services/Auth";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -161,6 +162,8 @@ let detail: ReturnType<typeof initial>,
   failCompletedRead = false,
   completedTask = false,
   rejectSave = false,
+  beforeSave: (() => Promise<void>) | undefined,
+  loseSaveReceipt = false,
   expandedCatalog = false,
   workspaceBuildingLookup = false,
   templateCapabilities: string[] = [],
@@ -168,9 +171,15 @@ let detail: ReturnType<typeof initial>,
   sitePlanBuildingIds: string[] | undefined,
   readyProposal = false,
   dropProposalCreateResponse = false,
+  clientWildcard = false,
+  clientWildcardOnly = false,
+  proposalRetry = false,
+  revokedPage = false,
   bindingResponse: (() => unknown) | undefined,
   proposalSource: { id: string; detail: unknown } | undefined;
 const proposalId = "66666666-6666-4666-8666-666666666666";
+const defaultBuilding = { id: assetId, name: "工作台核对楼宇" };
+let workspaceBuildings: (typeof defaultBuilding)[];
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 function fixtureLayout(scene: SlideScene, layoutId?: string, variant?: string) {
   return slideSceneSchema.parse({ ...scene, layoutId: layoutId ?? scene.layoutId,
@@ -180,8 +189,11 @@ beforeEach(() => {
   state.role = "editor";
   state.other = false;
   rejectSave = false;
+  beforeSave = undefined;
+  loseSaveReceipt = false;
   expandedCatalog = false;
   workspaceBuildingLookup = false;
+  workspaceBuildings = [defaultBuilding];
   templateCapabilities = [];
   promotionPlanBuilding = undefined;
   sitePlanBuildingIds = undefined;
@@ -191,6 +203,10 @@ beforeEach(() => {
   completedTask = false;
   readyProposal = false;
   dropProposalCreateResponse = false;
+  clientWildcard = false;
+  clientWildcardOnly = false;
+  proposalRetry = false;
+  revokedPage = false;
   bindingResponse = undefined;
   proposalSource = undefined;
   detail = clone(initial());
@@ -213,12 +229,20 @@ beforeEach(() => {
           recipes: expandedCatalog ? BUSINESS_RECIPES.map(r => ({...r, revision: 1, categoryId: sourceId, enabled: true})) : [],
           dynamic: ["competition-map", "stacking-plan", "lease-representatives", "lease-industry-distribution", "building-profile", "project-comparison"]
             .map(id => ({ id, name: id, status: "available", reason: "" })),
-        } : catalog;
+        } : clientWildcard ? { ...catalog, scopes: [
+          ...(clientWildcardOnly ? [] : catalog.scopes),
+          { ...catalog.scopes[0], city: null, businessLine: null, canClientExport: true },
+        ] } : catalog;
       else if (c.action === "capabilities")
         body = { allowedDynamic: templateCapabilities, buildingSearch: workspaceBuildingLookup };
       else if (c.action === "buildings")
-        body = { items: [{ id: assetId, name: "工作台核对楼宇" }], next: null };
+        body = { items: workspaceBuildings.filter(building => building.name.includes(c.q ?? "")), next: null };
+      else if (path === "library" && c.action === "search")
+        body = { items: [{ id: sourceId, version: 2, alt: "替代外观图" }] };
+      else if (c.action === "shares") body = [];
       else if (c.action === "preferences") body = { favorites: [], recent: [] };
+      else if (c.action === "client_plan") body = { projectVersion: 1, materials: [], excluded: { not_approved: 2 }, next: null };
+      else if (path === "ai" && c.action === "prepare") body = { status: "edit", operation: "export", message: "可以导出" };
       else if (c.action === "document_bindings") {
         if (bindingResponse) body = bindingResponse();
         else { status = 400; body = { error: "不支持此命令" }; }
@@ -231,16 +255,27 @@ beforeEach(() => {
               page_count: detail.slides.length,
               updated_at: "2026-11-26T01:00:00Z",
               deleted_at: null,
+              recovery_required: revokedPage,
             },
           ],
           next: null,
         };
       else if (c.action === "get") {
+        if (init?.method !== "POST") return { ok: false, status: 405, json: async () => ({ error: "仅支持 POST" }) };
         if (failCompletedRead && writes.some((c) => c.action === "status"))
           throw new Error("新页面暂时读取失败");
-        body = proposalSource && c.projectId === proposalSource.id ? proposalSource.detail
+        if (revokedPage) { status = 403; body = { error: "当前无权读取项目" }; }
+        else body = proposalSource && c.projectId === proposalSource.id ? proposalSource.detail
           : c.projectId === proposalId ? { ...detail, project: { ...detail.project, id: proposalId, title: "CBD 选址方案" } }
             : detail;
+      } else if (c.action === "recovery") {
+        body = { projectId, title: detail.project.title, version: 1, status: "repair", replacementAllowed: true,
+          pages: [{ id: sourceId, position: 1, available: false }, { id: pageId, position: 2, available: true }] };
+      } else if (c.action === "recovery_preview") {
+        body = { svg: "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>" };
+      } else if (c.action === "recovery_repair") {
+        revokedPage = false;
+        body = { projectId, title: detail.project.title, version: 2, status: "resolved", replacementAllowed: true, pages: [] };
       } else if (c.action === "create") {
         const created = {...detail, project: {...detail.project, id: c.projectId, title: c.title, theme_id: c.themeId, theme_version: c.themeVersion, organization_id: c.scope.organizationId, region: c.scope.region, city: c.scope.city, business_line: c.scope.businessLine}, workspace: {...detail.workspace, context: c.context, active_slide: null}, slides: [], tasks: []};
         body = created;
@@ -286,9 +321,11 @@ beforeEach(() => {
         };
       } else if (c.action === "add_to_pitch") {
         body = { state: "queued" };
+      } else if (c.action === "retry" && proposalRetry) {
+        body = { id: c.taskId, state: "queued", attempts: 1, workflow: "proposal" };
       } else if (c.action === "status") {
         if (failTaskPoll) throw new Error("生成进度网络中断");
-        body = {
+        body = proposalRetry ? { id: c.taskId, state: "completed", attempts: 2, workflow: "proposal", source_project_id: proposalId } : {
           id: c.taskId,
           state: completedTask ? "completed" : "failed",
           attempts: 1,
@@ -319,7 +356,12 @@ beforeEach(() => {
         }
       }
       else if (c.action === "save") {
-        if (rejectSave) {
+        await beforeSave?.();
+        if (revokedPage) {
+          status = 403;
+          body = { error: "原稿已失去素材授权" };
+        } else if (rejectSave || c.expectedVersion !== detail.project.version || c.pages.some((page: { id: string; duplicateOf?: string }) =>
+          page.duplicateOf && detail.slides.some(slide => slide.id === page.id))) {
           status = 409;
           body = { error: "其他窗口已更新，编辑保留。" };
         } else {
@@ -374,6 +416,7 @@ beforeEach(() => {
               },
             ),
           };
+          if (loseSaveReceipt) throw new TypeError("connection interrupted");
           body = detail;
         }
       } else body = { items: [], next: null };
@@ -385,6 +428,11 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+async function menuAction(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole("button", { name: "更多项目操作" }));
+  await user.click(within(screen.getByRole("group", { name: "项目操作" })).getByRole("button", { name }));
+}
+
 async function enter() {
   const user = userEvent.setup();
   render(<PitchWorkspace />);
@@ -419,11 +467,16 @@ describe("Pitch workspace continuous editing", () => {
       { index: 1, kind: "paragraph", sourceIds: [manualId], valueOrigin: "manual" },
     ] }] });
     const user = await enter();
-    const protectedField = await screen.findByLabelText("正文 1 · 只读");
-    expect(protectedField).toHaveAttribute("readonly");
+    const formal = await screen.findByRole("region", { name: "正式正文" });
+    expect(within(formal).queryByRole("textbox")).not.toBeInTheDocument();
+    const summary = within(formal).getByText("查看正式正文（1 段）");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    await user.click(summary);
+    expect(summary.closest("details")).toHaveAttribute("open");
     expect(screen.getByLabelText("正文 2")).not.toHaveAttribute("readonly");
     await user.click(screen.getByRole("button", { name: "查看数据与来源" }));
     expect(await screen.findByText("正式查询依据")).toBeInTheDocument();
+    expect(screen.getByText("数据与来源", { selector: "summary" })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "属性" }));
     await user.click(screen.getByRole("button", { name: "调整画布对象" }));
     await user.click(await screen.findByRole("button", { name: `对象 2：${official}` }));
@@ -436,7 +489,7 @@ describe("Pitch workspace continuous editing", () => {
     const notes = screen.getByLabelText("正文 2");
     await user.clear(notes);
     await user.type(notes, "已核对联络安排");
-    await user.click(screen.getByRole("button", { name: "保存" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(writes.find(entry => entry.action === "save")).toMatchObject({
       pages: [{ id: pageId, paragraphs: [official, "已核对联络安排"] }],
     }));
@@ -493,7 +546,7 @@ describe("Pitch workspace continuous editing", () => {
       pages: [{ id: pageId, objects: [{ index: 0, kind: "paragraph", sourceIds: [sourceId], valueOrigin: "asset" }] }] });
     const user = await enter();
     expect(await screen.findByText("项目版本已变化，请重新打开项目检查数据绑定。")).toBeInTheDocument();
-    expect(screen.getByLabelText("正文 1")).toHaveAttribute("readonly");
+    expect(screen.queryByLabelText("正文 1")).not.toBeInTheDocument();
     expect(screen.getByLabelText("页面标题")).not.toHaveAttribute("readonly");
     fresh = true;
     await user.click(screen.getByRole("button", { name: "重试读取绑定" }));
@@ -544,6 +597,7 @@ describe("Pitch workspace continuous editing", () => {
     dropProposalCreateResponse = true;
     const user = userEvent.setup();
     render(<PitchWorkspace />);
+    await user.click(await screen.findByText("按业务场景创建", { selector: "summary" }));
     await user.click(await screen.findByRole("button", { name: "办公选址对比" }));
     await screen.findByText("楼宇参数对比");
     expect(writes.filter(entry => entry.action === "create" || entry.action === "proposal_generate")).toHaveLength(0);
@@ -571,7 +625,7 @@ describe("Pitch workspace continuous editing", () => {
     await user.click(screen.getByText("查找楼宇数据", { selector: "summary" }));
     await user.type(await screen.findByLabelText("搜索楼宇"), "工作台核对");
     await user.click(await screen.findByRole("button", { name: "工作台核对楼宇" }));
-    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(within(screen.getByRole("banner")).getByRole("status")).toHaveTextContent("已保存");
     await user.click(screen.getByRole("button", { name: "核对季度数据" }));
     await screen.findByText("追加到 隔离测试 Pitch");
     expect(screen.queryByLabelText("目标项目")).not.toBeInTheDocument();
@@ -596,7 +650,7 @@ describe("Pitch workspace continuous editing", () => {
     const settings = await screen.findByRole("group", { name: "关联项目" });
     await user.type(within(settings).getByLabelText("搜索楼宇"), "工作台核对");
     await user.click(await within(settings).findByRole("button", { name: "工作台核对楼宇" }));
-    await user.click(screen.getByRole("button", { name: "保存" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.workspace.context.buildingIds).toEqual([assetId]));
   });
   it("opens a photo-backed promotion with the exact picked building and confirms a separate project", async () => {
@@ -815,7 +869,7 @@ describe("Pitch workspace continuous editing", () => {
     await user.click(screen.getByRole("button", { name: "数据" }));
     await user.click(screen.getByText("项目设置", { selector: "summary" }));
     fireEvent.change(screen.getByLabelText("默认季度"), {target: {value: "2026-Q4"}});
-    await user.click(screen.getByRole("button", {name: "示例与套装"}));
+    await menuAction(user, "示例与套装");
     await user.click(await screen.findByRole("tab", {name: "提案套装"}));
     await user.click(screen.getByRole("button", {name: "创建演示 Pitch"}));
     await waitFor(() => expect(writes.some(c => c.action === "create")).toBe(true));
@@ -844,7 +898,7 @@ describe("Pitch workspace continuous editing", () => {
     const user = await enter();
     const search = screen.getByRole("searchbox", { name: "搜索页面" });
     await user.type(search, "隔离");
-    await user.click(screen.getByRole("button", { name: "提案助手" }));
+    await menuAction(user, "提案助手");
     const question = await screen.findByLabelText("需要制作什么页面？");
     await user.type(question, "保留我的提案需求");
     await user.click(screen.getByRole("button", { name: "设计" }));
@@ -854,7 +908,7 @@ describe("Pitch workspace continuous editing", () => {
     expect(screen.getByRole("region", { name: "页面预览" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "退出专注画布" }));
     expect(search).toHaveValue("隔离");
-    await user.click(screen.getByRole("button", { name: "提案助手" }));
+    await menuAction(user, "提案助手");
     expect(question).toHaveValue("保留我的提案需求");
     expect(writes.some((entry) => entry.action === "save")).toBe(false);
   });
@@ -916,7 +970,7 @@ describe("Pitch workspace continuous editing", () => {
     fireEvent.keyDown(layer, { key: "ArrowRight" });
     expect(screen.getByText("横向 1.05 英寸 · 纵向 1.00 英寸")).toBeInTheDocument();
     expect(writes.some(entry => entry.action === "save")).toBe(false);
-    await user.click(screen.getByRole("button", { name: "应用位置" }));
+    expect(screen.getByText("待保存")).toBeInTheDocument();
     await waitFor(() => expect(detail.slides[0].scene.elements[0].x).toBe(1.05), { timeout: 3000 });
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectMoves: [{ id: "object-1", x: 1.05, y: 1 }] },
@@ -949,8 +1003,7 @@ describe("Pitch workspace continuous editing", () => {
     fireEvent.pointerUp(layer, { pointerId: 1, clientX: 103, clientY: 400 });
     expect(board.querySelector('[data-axis="x"]')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "应用位置" }));
-    await waitFor(() => expect(detail.slides[0].scene.elements.slice(1).map(element => element.x)).toEqual([1, 3]));
+    await waitFor(() => expect(detail.slides[0].scene.elements.slice(1).map(element => element.x)).toEqual([1, 3]), { timeout: 3000 });
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectMoves: [{ id: "object-2", x: 1, y: 4 }, { id: "object-3", x: 3, y: 5 }] },
     ]);
@@ -975,7 +1028,7 @@ describe("Pitch workspace continuous editing", () => {
     expect(screen.getByText("横向 2.00 英寸 · 纵向 4.00 英寸")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重做画布操作" }));
     expect(writes.some(entry => entry.action === "save")).toBe(false);
-    await user.click(screen.getByRole("button", { name: "应用位置" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.slides[0].scene.elements[1].x).toBe(1));
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectMoves: [{ id: "object-2", x: 1, y: 4 }] },
@@ -996,7 +1049,7 @@ describe("Pitch workspace continuous editing", () => {
     await user.click(screen.getByRole("button", { name: "重做画布操作" }));
     expect(screen.getByRole("button", { name: "对象 1：画布新标题" })).toBeInTheDocument();
     expect(writes.some(entry => entry.action === "save")).toBe(false);
-    await user.click(screen.getByRole("button", { name: "应用到页面" }));
+    expect(screen.getByLabelText("页面标题")).toHaveValue("画布新标题");
     await waitFor(() => expect(detail.slides[0].content.title).toBe("画布新标题"), { timeout: 3000 });
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectTexts: [{ id: "object-1", text: "画布新标题" }] },
@@ -1020,7 +1073,7 @@ describe("Pitch workspace continuous editing", () => {
     fireEvent.change(angle, { target: { value: "25" } });
     fireEvent.blur(angle);
     expect(screen.getByLabelText("所选对象角度")).toHaveTextContent("25°");
-    await user.click(screen.getByRole("button", { name: "应用位置" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.slides[0].scene.elements[1].w).toBeCloseTo(2.4), { timeout: 3000 });
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectMoves: [{ id: "object-2", x: 2, y: 4, scale: .8, rotation: 25 }] },
@@ -1042,7 +1095,7 @@ describe("Pitch workspace continuous editing", () => {
     await user.click(await screen.findByRole("button", { name: "对象 2：形状" }));
     await user.click(screen.getByText("图层（从上到下）"));
     await user.click(screen.getByRole("button", { name: "下移一层" }));
-    await user.click(screen.getByRole("button", { name: "应用到页面" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.slides[0].scene.elements.map(el => el.editorId)).toEqual(["object-2", "object-1"]), { timeout: 3000 });
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectOrder: ["object-2", "object-1"] },
@@ -1063,7 +1116,7 @@ describe("Pitch workspace continuous editing", () => {
     await user.click(screen.getByText("图层（从上到下）"));
     for (const item of screen.getAllByRole("checkbox", { name: "多选对象：形状" })) await user.click(item);
     await user.click(screen.getByRole("button", { name: "水平等距分布" }));
-    await user.click(screen.getByRole("button", { name: "应用位置" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.slides[0].scene.elements[2].x).toBe(5.5), { timeout: 3000 });
     expect(writes.find(entry => entry.action === "save")?.pages).toEqual([
       { id: pageId, objectMoves: [{ id: "object-3", x: 5.5, y: 4 }] },
@@ -1082,20 +1135,235 @@ describe("Pitch workspace continuous editing", () => {
     await user.click(screen.getByRole("checkbox", { name: "多选对象：隔离页面" }));
     await user.click(screen.getByRole("button", { name: "组合所选对象" }));
     fireEvent.keyDown(screen.getByRole("button", { name: "对象 2：形状" }), { key: "ArrowRight" });
-    await user.click(screen.getByRole("button", { name: "应用到页面" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.slides[0].scene.elements[1].x).toBeCloseTo(2.05), { timeout: 3000 });
     const saved = detail.slides[0].scene.elements;
     expect(saved[0].x).toBeCloseTo(1.05);
     expect(saved[0].editorGroup).toBeDefined();
     expect(saved[0].editorGroup).toBe(saved[1].editorGroup);
-    await user.click(screen.getByRole("button", { name: "调整画布对象" }));
     await user.click(await screen.findByRole("button", { name: "对象 2：形状" }, { timeout: 15000 }));
-    await user.click(screen.getByText("图层（从上到下）"));
+    const layers = screen.getByText("图层（从上到下）");
+    if (!layers.closest("details")?.open) await user.click(layers);
     await user.click(screen.getByRole("button", { name: "取消所选组合" }));
-    await user.click(screen.getByRole("button", { name: "应用到页面" }));
+    await menuAction(user, "保存");
     await waitFor(() => expect(detail.slides[0].scene.elements.every(el => !el.editorGroup)).toBe(true), { timeout: 3000 });
     expect(detail.slides[0].scene.elements[1].x).toBeCloseTo(2.05);
   }, 60000);
+  it("keeps delivery in one project bar and returns focus from sharing to the more trigger", async () => {
+    const user = await enter();
+    const project = screen.getByRole("banner");
+    const more = within(project).getByRole("button", { name: "更多项目操作" });
+    expect(within(project).queryByRole("group", { name: "项目操作" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Pitch Studio 板块" })).not.toBeInTheDocument();
+    expect(within(project).getByRole("status")).toHaveTextContent("已保存");
+    expect(within(project).getByRole("button", { name: "演示" })).toBeInTheDocument();
+    expect(within(project).getByRole("button", { name: "导出" })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "画布控制" }))
+      .getByRole("button", { name: "调整画布对象" })).toBeInTheDocument();
+    await user.click(more);
+    const menu = within(project).getByRole("group", { name: "项目操作" });
+    await user.click(within(menu).getByRole("button", { name: "共享" }));
+    const sharing = await screen.findByRole("dialog", { name: "共享演示" });
+    await user.click(within(sharing).getByRole("button", { name: "关闭" }));
+    expect(more).toHaveFocus();
+  });
+
+  it("offers replacement only for the selected library image and saves it before geometry edits", async () => {
+    const page = detail.slides[0];
+    page.content = { ...page.content,
+      sources: [{ ...page.content.sources[0], kind: "document", documentId: assetId, pageId } ],
+      blocks: [{ kind: "image", mediaAssetId: assetId, mediaVersion: 1, alt: "现有外观图", sourceIds: [sourceId] }],
+    } as unknown as typeof page.content;
+    page.scene.elements.push({ kind: "image", x: 1, y: 2, w: 4, h: 3,
+      mediaAssetId: assetId, mediaVersion: 1, fit: "contain", alt: "现有外观图" });
+    const user = await enter();
+    expect(screen.queryByText("更换图片", { selector: "summary" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "调整画布对象" }));
+    await user.click(await screen.findByRole("button", { name: "对象 2：现有外观图" }));
+    const property = screen.getByRole("region", { name: "所选对象属性" });
+    expect(within(property).getByText("现有外观图")).toBeVisible();
+    const replacement = screen.getByText("更换图片", { selector: "summary" });
+    expect(replacement.closest("details")).not.toHaveAttribute("open");
+    await user.click(replacement);
+    const picker = await screen.findByRole("combobox", { name: "所选图片 · 现有外观图" });
+    await screen.findByRole("option", { name: "替代外观图" });
+    await user.selectOptions(picker, `${sourceId}:2`);
+    expect(screen.queryByRole("region", { name: "画布对象编辑" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "调整画布对象" })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "调整画布对象" })).toBeEnabled(), { timeout: 3000 });
+    expect(detail.project.version).toBe(2);
+    await user.click(screen.getByRole("button", { name: "调整画布对象" }));
+    fireEvent.keyDown(await screen.findByRole("button", { name: "对象 1：隔离页面" }), { key: "ArrowRight" });
+    await waitFor(() => expect(detail.project.version).toBe(3), { timeout: 3000 });
+    const saves = writes.filter(entry => entry.action === "save").map(entry => (entry.pages as object[])[0]);
+    expect(saves).toEqual([
+      { id: pageId, images: [{ id: sourceId, version: 2, alt: "替代外观图" }] },
+      { id: pageId, objectMoves: [{ id: "object-1", x: 1.05, y: 1 }] },
+    ]);
+  });
+
+  it("switches between one primary creation or revision action without losing the input", async () => {
+    const user = await enter();
+    await menuAction(user, "提案助手");
+    const input = await screen.findByLabelText("需要制作什么页面？");
+    await user.type(input, "调整标题与正文");
+    expect(screen.getByRole("button", { name: "规划正式提案" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "预览修改" })).not.toBeInTheDocument();
+    expect(screen.getByText("推荐提纲", { selector: "summary" }).closest("details")).not.toHaveAttribute("open");
+    await user.click(screen.getByRole("button", { name: /^修改$/ }));
+    expect(screen.getByLabelText("想怎样修改当前提案？")).toBe(input);
+    expect(input).toHaveValue("调整标题与正文");
+    expect(screen.getByRole("button", { name: "预览修改" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "规划正式提案" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    expect(screen.getByLabelText("需要制作什么页面？")).toBe(input);
+  });
+
+  it("switches slides without saving or changing the project version", async () => {
+    detail.slides.push({ ...clone(detail.slides[0]), id: sourceId });
+    const user = await enter();
+    await user.click(screen.getByRole("button", { name: /打开第 2 页/ }));
+    expect(screen.getByRole("button", { name: /打开第 2 页/ })).toHaveAttribute("aria-current", "page");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1000)); });
+    expect(writes.filter(entry => entry.action === "save")).toHaveLength(0);
+    expect(detail.project.version).toBe(1);
+  });
+
+  it.each(["封面先改", "附页先改"])("saves both titles through navigation and autosave (%s)", async order => {
+    const appendix = clone(detail.slides[0]);
+    appendix.id = sourceId;
+    appendix.content.title = "历史楼层附页";
+    appendix.content.disclosure = "restricted";
+    detail.slides.push(appendix);
+    const user = await enter();
+    const cover = screen.getByRole("button", { name: /^打开第 1 页：/ });
+    const openAppendix = () => user.click(screen.getByRole("button", { name: "打开第 2 页：历史楼层附页" }));
+    const editTitle = (value: string) => fireEvent.change(screen.getByLabelText("页面标题"), { target: { value } });
+
+    let acknowledge!: () => void;
+    beforeSave = () => new Promise<void>(resolve => { acknowledge = resolve; });
+    if (order === "封面先改") editTitle("验收封面");
+    await openAppendix();
+    expect(screen.getByLabelText("页面标题")).toHaveValue("历史楼层附页");
+    editTitle("历史楼层附页 · 待补");
+    await user.click(cover);
+    if (order === "附页先改") editTitle("验收封面");
+    await waitFor(() => expect(acknowledge).toBeTypeOf("function"));
+    expect(writes.filter(entry => entry.action === "save")).toEqual([
+      expect.objectContaining({ expectedVersion: 1, activeSlide: order === "封面先改" ? sourceId : pageId }),
+    ]);
+    beforeSave = undefined;
+    await act(async () => acknowledge());
+    const bar = within(screen.getByRole("banner"));
+    await waitFor(() => expect(bar.getByRole("status")).toHaveTextContent(/^已保存$/));
+    expect(detail.project.version).toBe(3);
+    expect(detail.workspace.active_slide).toBe(pageId);
+    expect(detail.slides.map(slide => slide.content.title)).toEqual(["验收封面", "历史楼层附页 · 待补"]);
+    expect(detail.slides[1].content).toMatchObject({
+      disclosure: "restricted", dataAsOf: appendix.content.dataAsOf, blocks: appendix.content.blocks,
+    });
+    await user.click(bar.getByRole("button", { name: "更多项目操作" }));
+    expect(bar.getByRole("button", { name: "保存" })).toBeDisabled();
+  });
+
+  it("autosaves the exact replacement after a removal-only request is already in flight", async () => {
+    workspaceBuildingLookup = true;
+    const replacement = { id: proposalId, name: "备选办公楼" };
+    workspaceBuildings.push(replacement);
+    detail.workspace.context.buildingIds = [sourceId, defaultBuilding.id, pageId];
+    const user = await enter();
+    await user.click(screen.getByRole("button", { name: "数据" }));
+    await user.click(screen.getByText("项目设置", { selector: "summary" }));
+    const buildings = within(await screen.findByRole("group", { name: "关联项目" }));
+    const search = buildings.getByLabelText("搜索楼宇");
+    fireEvent.change(search, { target: { value: defaultBuilding.name } });
+
+    let acknowledge!: () => void;
+    beforeSave = () => new Promise<void>(resolve => { acknowledge = resolve; });
+    await user.click(await buildings.findByRole("button", { name: "移除" + defaultBuilding.name }));
+    await waitFor(() => expect(acknowledge).toBeTypeOf("function"), { timeout: 3000 });
+    expect(writes.filter(entry => entry.action === "save")).toEqual([
+      expect.objectContaining({ expectedVersion: 1, context: expect.objectContaining({ buildingIds: [sourceId, pageId] }) }),
+    ]);
+    fireEvent.change(search, { target: { value: replacement.name } });
+    await user.click(await buildings.findByRole("button", { name: replacement.name }));
+    beforeSave = undefined;
+    await act(async () => acknowledge());
+
+    const expected = [sourceId, pageId, replacement.id];
+    await waitFor(() => expect(detail.workspace.context.buildingIds).toEqual(expected), { timeout: 3000 });
+    expect(revisions.get(2)?.workspace.context.buildingIds).toEqual([sourceId, pageId]);
+    expect(writes.filter(entry => entry.action === "save").slice(1)).toEqual([
+      expect.objectContaining({ expectedVersion: 2, context: expect.objectContaining({ buildingIds: expected }) }),
+    ]);
+    expect(screen.getByLabelText("搜索楼宇")).toBe(search);
+  });
+
+  it("rebases edits made during a save without replaying an acknowledged page duplication", async () => {
+    const user = await enter();
+    let acknowledge!: () => void;
+    beforeSave = () => new Promise<void>(resolve => { acknowledge = resolve; });
+    await user.click(screen.getByLabelText("选择第 1 页"));
+    await user.click(screen.getByRole("button", { name: "复制选中" }));
+    await menuAction(user, "保存");
+    await waitFor(() => expect(acknowledge).toBeTypeOf("function"));
+    expect(within(screen.getByRole("banner")).getByRole("status")).toHaveTextContent("正在保存");
+    fireEvent.change(screen.getByLabelText("页面标题"), { target: { value: "保存期间继续改稿" } });
+    beforeSave = undefined;
+    acknowledge();
+    await waitFor(() => expect(detail.slides[0].content.title).toBe("保存期间继续改稿"), { timeout: 3000 });
+    const saves = writes.filter(entry => entry.action === "save");
+    expect(saves).toHaveLength(2);
+    expect(saves[1]).toMatchObject({ expectedVersion: 2, pages: [
+      { id: pageId, title: "保存期间继续改稿" }, { id: detail.slides[1].id },
+    ] });
+    expect((saves[1].pages as object[])[1]).not.toHaveProperty("duplicateOf");
+  });
+
+  it("retains an uncertain save as a conflict after checking an advanced server version", async () => {
+    const user = await enter();
+    loseSaveReceipt = true;
+    const from = writes.length;
+    fireEvent.change(screen.getByLabelText("页面标题"), { target: { value: "回执丢失的修改" } });
+    await menuAction(user, "保存");
+    expect(await screen.findByText("版本冲突")).toBeInTheDocument();
+    expect(screen.getByLabelText("页面标题")).toHaveValue("回执丢失的修改");
+    expect(writes.filter(entry => entry.action === "save")).toHaveLength(1);
+    expect(detail.project.version).toBe(2);
+    expect(writes.slice(from).map(entry => entry.action)).toEqual(["save", "get"]);
+  });
+
+  it("checks the saved version with POST before retrying an interrupted request that did not commit", async () => {
+    const user = await enter();
+    const from = writes.length;
+    beforeSave = async () => { beforeSave = undefined; throw new TypeError("connection interrupted"); };
+    fireEvent.change(screen.getByLabelText("页面标题"), { target: { value: "重试后保存" } });
+    await menuAction(user, "保存");
+    expect(await screen.findByText("保存失败")).toBeInTheDocument();
+    expect(detail.project.version).toBe(1);
+    await menuAction(user, "重试保存");
+    await waitFor(() => expect(detail.slides[0].content.title).toBe("重试后保存"));
+    expect(writes.slice(from).map(entry => entry.action)).toEqual(["save", "get", "get", "save"]);
+  });
+
+  it("commits canvas text on composition end after blur, and saves before returning to preview", async () => {
+    const user = await enter();
+    await user.click(screen.getByRole("button", { name: "调整画布对象" }));
+    fireEvent.doubleClick(await screen.findByRole("button", { name: "对象 1：隔离页面" }));
+    const input = screen.getByRole("textbox", { name: "画布文字" });
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: "zhong" } });
+    fireEvent.blur(input);
+    expect(screen.getByLabelText("页面标题")).toHaveValue("隔离页面");
+    expect(writes.filter(entry => entry.action === "save")).toHaveLength(0);
+    fireEvent.change(input, { target: { value: "中文标题" } });
+    fireEvent.compositionEnd(input);
+    expect(screen.getByLabelText("页面标题")).toHaveValue("中文标题");
+    await user.click(screen.getByRole("button", { name: "返回预览" }));
+    await screen.findByRole("region", { name: "页面预览" });
+    expect(detail.slides[0].content.title).toBe("中文标题");
+  });
+
   it("keeps project name focused through continuous typing and cursor edits", async () => {
     const user = await enter(),
       input = screen.getByLabelText("项目名称") as HTMLInputElement;
@@ -1209,6 +1477,148 @@ describe("Pitch workspace continuous editing", () => {
     expect(screen.getByLabelText("搜索 Pitch")).toBe(field);
     expect(field).toHaveFocus();
   });
+});
+
+it("opens client planning for the selected creation scope covered by a separate wildcard grant", async () => {
+  clientWildcard = true;
+  const user = userEvent.setup();
+  render(<PitchWorkspace />);
+  await user.type(await screen.findByLabelText("你想制作什么？"), "楼宇推介");
+  await user.click(screen.getByRole("checkbox", { name: "对客使用" }));
+  await user.click(screen.getByRole("button", { name: "进入提案助手" }));
+  expect(screen.getByLabelText("提案用途")).toHaveValue("client");
+  await user.click(screen.getByRole("button", { name: "创建" }));
+  expect(await screen.findByRole("dialog", { name: "核对对客提案" })).toBeVisible();
+  expect(await screen.findByText("未发布、仅内部使用或含测试数据 · 2 份")).toBeVisible();
+  expect(writes.find(action => action.action === "create")).toMatchObject({
+    title: "楼宇推介",
+    scope: { organizationId: "test", region: "test", city: "test", businessLine: "test" },
+  });
+  expect(writes.some(action => action.action === "proposal_plan")).toBe(false);
+});
+
+it("offers existing projects client planning and export with a regional wildcard grant", async () => {
+  clientWildcard = true;
+  clientWildcardOnly = true;
+  const user = await enter();
+  await menuAction(user, "提案助手");
+  await user.type(await screen.findByLabelText("需要制作什么页面？"), "对客推介");
+  await user.click(screen.getByRole("checkbox", { name: "对客使用" }));
+  expect(await screen.findByRole("button", { name: "规划对客提案" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "规划正式提案" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "导出" }));
+  expect(within(await screen.findByRole("dialog", { name: "导出 Pitch" }))
+    .getByRole("option", { name: "对客使用" })).toBeInTheDocument();
+});
+
+it("carries the picked building scope and brief into client planning under a wildcard grant", async () => {
+  clientWildcard = true;
+  clientWildcardOnly = true;
+  workspaceBuildingLookup = true;
+  templateCapabilities = ["building-profile"];
+  promotionPlanBuilding = assetId;
+  detail.workspace.context.period = "2026-Q3";
+  const user = await enter();
+  await menuAction(user, "工作台");
+  await user.type(await screen.findByLabelText("你想制作什么？"), "旧的首页策划");
+  await user.click(screen.getByRole("button", { name: "我的 Pitch" }));
+  await user.click(await screen.findByRole("button", { name: /隔离测试 Pitch/ }));
+  await user.click(screen.getByRole("button", { name: "数据" }));
+  await user.click(screen.getByText("查找楼宇数据", { selector: "summary" }));
+  await user.type(await screen.findByLabelText("搜索楼宇"), "工作台核对");
+  await user.click(await screen.findByRole("button", { name: "工作台核对楼宇" }));
+  await user.click(screen.getByText("楼宇资料页", { selector: "summary" }));
+  await user.click(screen.getByRole("button", { name: "新建楼宇推介" }));
+  const building = await screen.findByRole("dialog", { name: "新建楼宇推介" });
+  await within(building).findByText("写字楼项目介绍");
+  await user.click(within(building).getByRole("button", { name: "规划对客提案" }));
+  const creation = await screen.findByRole("dialog", { name: "新建 Pitch" });
+  expect(within(creation).getByLabelText("提案用途")).toHaveValue("client");
+  await user.click(within(creation).getByRole("button", { name: "创建" }));
+  const review = await screen.findByRole("dialog", { name: "核对对客提案" });
+  await user.click(within(review).getByText("查看策划要求（供选页参考）"));
+  expect(within(review).getByText("为所选楼宇制作项目推介")).toBeVisible();
+  expect(within(review).queryByText("旧的首页策划")).not.toBeInTheDocument();
+  expect(writes.find(action => action.action === "create")).toMatchObject({
+    title: "为所选楼宇制作项目推介",
+    scope: { organizationId: "test", region: "test", city: "test", businessLine: "test" },
+    context: { buildingIds: [assetId], period: "2026-Q3" },
+  });
+});
+
+it("keeps an unsaved draft on cancel and opens recovery only after confirmation when saving returns 403", async () => {
+  const user = await enter();
+  await user.type(screen.getByLabelText("页面标题"), "未保存编辑");
+  revokedPage = true;
+  await user.click(screen.getByRole("button", { name: "返回我的 Pitch" }));
+  const reopen = async () => {
+    await user.click(await screen.findByRole("button", { name: /隔离测试 Pitch/ }));
+    return screen.findByRole("dialog", { name: "放弃未保存编辑并打开修复？" });
+  };
+  const confirmation = await reopen();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(confirmation).not.toBeInTheDocument());
+  expect(screen.queryByText(sourceId)).not.toBeInTheDocument();
+  const next = await reopen();
+  expect(writes.filter(action => action.action === "save").at(-1)?.pages).toEqual(
+    expect.arrayContaining([expect.objectContaining({ title: expect.stringContaining("未保存编辑") })]),
+  );
+  await user.click(within(next).getByRole("button", { name: "继续" }));
+  expect(await screen.findByText(sourceId)).toBeVisible();
+  expect(screen.queryByText("原稿已失去素材授权")).not.toBeInTheDocument();
+});
+
+it("does not carry an export popup requested by the assistant into the generated child", async () => {
+  Object.assign(detail, { tasks: [{ id: sourceId, workflow: "proposal", state: "completed", source_project_id: proposalId }] });
+  const user = await enter();
+  await menuAction(user, "提案助手");
+  await user.type(screen.getByLabelText("需要制作什么页面？"), "导出");
+  await user.click(screen.getByText("更多页面与素材工具", { selector: "summary" }));
+  await user.click(screen.getByRole("button", { name: "识别页面需求" }));
+  await user.click(await screen.findByRole("button", { name: "打开导出" }));
+  const dialog = await screen.findByRole("dialog", { name: "导出 Pitch" });
+  expect(dialog).toBeVisible();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  await user.click(screen.getByRole("button", { name: "打开生成的提案" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("CBD 选址方案"));
+  expect(screen.queryByRole("dialog", { name: "导出 Pitch" })).not.toBeInTheDocument();
+});
+
+it("opens the author's recovery view from a direct link and previews only the permitted page", async () => {
+  const original = window.location.href;
+  window.history.replaceState(null, "", `?project=${projectId}`);
+  revokedPage = true;
+  const user = userEvent.setup();
+  try {
+    render(<PitchWorkspace />);
+    expect(await screen.findByText(sourceId)).toBeVisible();
+    expect(screen.queryByText("原始正文")).not.toBeInTheDocument();
+    expect(writes.some(action => action.action === "recovery_preview")).toBe(false);
+    const picker = screen.getByLabelText("选择页面");
+    await user.selectOptions(picker, pageId);
+    await waitFor(() => expect(writes).toContainEqual({ action: "recovery_preview", projectId, expectedVersion: 1, slideId: pageId }));
+    await user.selectOptions(picker, sourceId);
+    await user.click(screen.getByRole("button", { name: "删除该页" }));
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    expect(await screen.findByRole("textbox", { name: "项目名称" })).toHaveValue("隔离测试 Pitch");
+    expect(writes).toContainEqual({ action: "recovery_repair", mode: "remove", projectId, expectedVersion: 1, slideId: sourceId });
+  } finally {
+    window.history.replaceState(null, "", original);
+  }
+});
+
+it("retries a reopened proposal with its original ID and opens the completed child explicitly", async () => {
+  const taskId = "99999999-9999-4999-8999-999999999999";
+  proposalRetry = true;
+  Object.assign(detail, { tasks: [{ id: taskId, workflow: "proposal", state: "failed", attempts: 1, error_code: "PITCH_WORKER_TIMEOUT" }] });
+  const user = await enter();
+  await user.click(screen.getByRole("button", { name: "重试生成" }));
+  const completed = await screen.findByRole("button", { name: "打开生成的提案" });
+  expect(writes.filter(action => action.action === "retry")).toEqual([{ action: "retry", projectId, taskId }]);
+  expect(writes.some(action => action.action === "get" && action.projectId === proposalId)).toBe(false);
+  await user.click(completed);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("CBD 选址方案"));
 });
 
 it("recovers progress after a network failure without duplicating generation or losing the old page", async () => {

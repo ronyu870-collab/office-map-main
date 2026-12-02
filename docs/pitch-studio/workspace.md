@@ -41,6 +41,8 @@
 - 业务生成产物使用独立私人来源项目；新页面与 completed 状态在一个事务提交。取消与最终提交串行，取消后不会替换旧页面。
 - 浏览器关闭不等于取消；明确取消会写持久状态。单页生成失败不删除旧页面，也不阻断其余页面。进度请求或完成后的页面读取中断时可重查，保留旧预览；新页面实际读入后才恢复导出。
 
+整套提案的失败任务在重新打开原项目后仍可重试。工作台使用原任务 ID，按保存的策划确认记录重核项目版本、签名与来源，成功后提供打开子稿的入口。缺少确认记录或复核未通过时，返回规划重新核对。
+
 重型布局、字体、PPTX、解析器和渲染能力只在服务端及所需路由加载。素材管理和模板维护界面按需加载。预览以两个并发请求加载，缓存当前账号内最近 100 个场景；模板示例的进程缓存只含合成内容。列表与素材搜索使用服务端分页，不调用 AI。
 
 ## 导出与安全
@@ -49,7 +51,9 @@
 
 源资产和生成资产仍绑定原版本，动态来源仍由原权限与快照复核。新工作台项目不能通过复制或编辑绕开原资产的发布、有效期、业务授权或对客披露。
 
-选页范围属于不可变导出参数；同一导出 ID 不能重放不同的页面集合。生成开始时冻结页面版本，项目随后变化会令未完成的导出失败，避免文件混合两个版本。已经生成的文件记录独立 `authorization_snapshot`，前序文件首次进入工作台时，仅在页面版本完全匹配时冻结实际来源；无法复核的旧文件拒绝下载或重放，不能用新页面来源替代。历史下载仍检查当时的资产版本与媒体权限；当前项目编辑不改变旧文件。权限撤销后，原预览、复制、恢复和文件下载都会拒绝。
+选页范围属于不可变导出参数；同一导出 ID 不能重放不同的页面集合。生成开始时冻结页面版本，项目随后变化会令未完成的导出失败，避免文件混合两个版本。已经生成的文件记录独立 `authorization_snapshot`，前序文件首次进入工作台时，仅在页面版本完全匹配时冻结实际来源；无法复核的旧文件拒绝下载或重放，不能用新页面来源替代。历史下载仍检查当时的资产版本与媒体权限；当前项目编辑不改变旧文件。
+
+素材撤权后，作者可从列表或直链打开修复视图。失效页仅显示页 ID 和页序，合法页经独立核验后可预览。删除或替换失效页会校验项目版本，重排并记录审计。返回正常工作台后按最新页重新核验导出资格，历史文件仍按原授权清单检查。整稿依赖撤权或无法安全定位影响时，视图引导重新生成，正文和导出保持受限。
 
 导出沿用持久任务、进度、有限期限、私有存储和受控下载；无函数临时目录长期文件，也无正文、备注或截图向外部模型发送。
 
@@ -91,6 +95,34 @@ node scripts/verification/verify-pitch-studio-http.mjs
 - 修正数据库字典浏览器回归的旧固定总数断言，改为从维护的源字段核对；桌面、手机及非管理员拒绝检查通过。
 
 上述均为明确标识的隔离资料与合成正式季度测试源；未向生产素材库写入企业事实或客户案例。实际业务员工上线前仍需按既有管理入口配置真实授权与发布正式资产，不以测试资料代替。
+
+### 桌面工作台渲染验收
+
+复用 Verify 工作流的隔离 GoTrue／PostgREST／Storage 和 PG17 环境，沿用工作流中的本地凭据及 Playwright 模块配置，以 `PITCH_WORKSPACE_BROWSER=true` 运行 `node scripts/verification/verify-pitch-studio-http.mjs`。脚本从真实登录后的生产构建生成 `tmp/pitch-workspace-browser/workspace-1440x900.png` 和 `workspace-1280x800.png`，同时覆盖 390 和 320 宽度。桌面图按视口裁切，可检查项目栏和画布控件各占一行、中央画布上沿、右栏分组和对齐。
+
+无 Docker 时，可使用真实页面和场景渲染器配合合成数据做视觉验收。以下命令输出到 `/tmp/pitch-step2-visuals/`。浏览器脚本拦截认证和 Pitch API，适用于版面检查。
+
+```sh
+node scripts/verification/preview-pitch-step2.mjs
+
+NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_fixture npm run build
+npm run start -- --hostname 127.0.0.1 --port 3291
+```
+
+在另一个终端运行以下命令。已有 `playwright-core` 时，可将 `PERF_PLAYWRIGHT_MODULE` 指向现有安装。脚本优先使用系统 Chrome。
+
+```sh
+npm install --prefix /tmp/pitch-step2-visuals/node --no-save playwright-core
+PERF_PLAYWRIGHT_MODULE=/tmp/pitch-step2-visuals/node/node_modules/playwright-core \
+  node scripts/verification/preview-pitch-step2.mjs http://127.0.0.1:3291
+```
+
+如果还要查看 PPTX 经 Office 兼容软件排版后的结果，在装有 LibreOffice 和 Poppler 的机器上运行以下命令。
+
+```sh
+soffice --headless --convert-to pdf --outdir /tmp/pitch-step2-visuals /tmp/pitch-step2-visuals/step2-fixtures.pptx
+pdftoppm -r 144 -png /tmp/pitch-step2-visuals/step2-fixtures.pdf /tmp/pitch-step2-visuals/office
+```
 
 ## 阶段 06 联动
 

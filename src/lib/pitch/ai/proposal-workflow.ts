@@ -8,10 +8,17 @@ import { directProposal, type ProposalDirectorPorts, type ProposalPlanningResult
 import { readProposalEdit, type ProposalEditIntent, type ProposalRevisionRequest } from "./proposal-edit-intent";
 import type { ProposalModel } from "./proposal-interpretation";
 import { openProposalInterpretation } from "./proposal-interpretation-receipt";
+import { assertProposalPageSelectionFingerprint } from "./proposal-page-selection";
 
 
 export type ReviewedProposal = Extract<ProposalPlanningResult, { status: "ready" }>;
-export type ProposalGenerationReceipt = { taskId: string; projectId?: string; state: "queued" | "running" | "completed" | "failed" | "cancelled" };
+export type ProposalGenerationReceipt = {
+  taskId: string;
+  projectId?: string;
+  state: "queued" | "running" | "completed" | "failed" | "cancelled";
+  attempts?: number;
+  errorCode?: string;
+};
 type ProposalModelProvider = ProposalModel | (() => Promise<ProposalModel | undefined>);
 
 export type ProposalGenerationPort = {
@@ -32,6 +39,7 @@ export type ProposalExecution = { director: ProposalDirectorPorts } & (
 export function assertProposalConfirmation(input: ConfirmedProposal, signal: AbortSignal) {
   signal.throwIfAborted();
   if (stableId("pitch-proposal/1:" + input.contextFingerprint) !== input.planId) throw new Error("PITCH_PROPOSAL_REVIEW_REQUIRED");
+  if (input.pageSelection) assertProposalPageSelectionFingerprint(input.pageSelection);
 }
 
 export async function reviewConfirmedProposal(input: ConfirmedProposal, director: ProposalDirectorPorts,
@@ -54,6 +62,7 @@ export async function submitConfirmedProposal(
   signal: AbortSignal, model?: ProposalModelProvider, identity?: PitchContext["identity"],
 ) {
   assertProposalConfirmation(input, signal);
+  if (input.pageSelection) throw new Error("PITCH_PROPOSAL_GENERATION_UNAVAILABLE");
   const existing = await workflow.find(input, signal);
   signal.throwIfAborted();
   if (existing) return existing;

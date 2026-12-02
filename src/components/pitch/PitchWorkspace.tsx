@@ -12,15 +12,10 @@ import {
   Minimize,
   Undo2,
   Redo2,
-  Sparkles,
-  Star,
   Ellipsis,
   ArrowLeft,
   ArrowRight,
-  BookOpen,
   FilePlus2,
-  Images,
-  Layers,
   Link2,
 } from "lucide-react";
 import { useAppSession } from "@/src/components/SessionProvider";
@@ -39,6 +34,7 @@ import {
   type WorkspacePart,
   type OutlinePart,
   type WorkspaceCommand,
+  type ProjectContext,
 } from "@/src/lib/pitch/workspace/protocol";
 import type { PitchScope } from "@/src/lib/pitch/contracts/content";
 import {
@@ -55,6 +51,7 @@ import {
   type Draft,
   type Catalog,
   type Call,
+  type Grant,
 } from "./workspace/client";
 import { TemplatePicker, type Template } from "./workspace/TemplatePicker";
 import { TemplateParameters, BuildingPicker, defaultDynamicParameters } from "./workspace/Parameters";
@@ -79,7 +76,12 @@ import { Presentation } from "./workspace/Presentation";
 import { buildingProposalPresets, ProposalPreview, proposalScenarioForBuildings,
   type BuildingProposalScenario, type ProposalProjectInput } from "./workspace/ProposalPreview";
 import { SharePanel } from "./workspace/SharePanel";
-import { canMoveObject, objectId } from "@/src/lib/pitch/workspace/object-layout";
+import { ClientProposal } from "./workspace/ClientProposal";
+import { WorkspaceRecovery } from "./workspace/WorkspaceRecovery";
+import type { Recovery } from "@/src/lib/pitch/workspace/recovery";
+import { proposalAttemptLimit, proposalRequiresReview } from "@/src/lib/pitch/workspace/proposal-retry";
+import { canMoveObject, objectId, textAnchors } from "@/src/lib/pitch/workspace/object-layout";
+import { replayDraft, updateCanvasDraft, updateDraftPage, type DraftEdit } from "./workspace/draftEdits";
 const ObjectCanvas = dynamic(() => import("./workspace/ObjectCanvas").then(module => module.ObjectCanvas), {
   loading: () => <p role="status">正在打开对象编辑…</p>,
 });
@@ -94,7 +96,7 @@ const Manager = dynamic(
   () => import("./workspace/Manager").then((m) => m.Manager),
   { loading: () => <p>正在打开管理中心…</p> },
 );
-type Panel = "home" | "examples" | "quick" | "templates" | "assets" | "projects" | "admin";
+type Panel = "home" | "examples" | "quick" | "templates" | "assets" | "projects" | "admin" | "recovery";
 const mobilePanes = [
   ["pages", "页面"],
   ["add", "添加内容"],
@@ -111,7 +113,10 @@ const inspectorTabs: { id: Inspector; label: string }[] = [
   { id: "assist", label: "AI" },
 ];
 type OutlineStart = Extract<WorkspaceCommand, { action: "start" }> & { part: OutlinePart };
-type TaskReceipt = { id: string; state: string; attempts?: number; error_code?: string; stage?: string };
+type TaskReceipt = {
+  id: string; state: string; attempts?: number; error_code?: string; stage?: string;
+  workflow?: "workspace" | "proposal"; source_project_id?: string | null;
+};
 type WorkspaceTask = TaskReceipt & { outline?: boolean; unconfirmed?: OutlineStart; revisionBase?: number };
 const taskFailureMessages = new Map([
   ["PITCH_CONFLICT", "项目已更新，请按最新参数重新生成。"],
@@ -141,6 +146,12 @@ const proposalStarts = [
   { title: "季度市场报告", question: "用最新正式季度制作北京写字楼市场报告。" },
   { title: "单楼项目推介", question: "为五矿广场制作项目推介。" },
 ];
+function scopeCovers(grant: Grant | PitchScope, scope: PitchScope) {
+  return grant.organizationId === scope.organizationId &&
+    (grant.region === null || grant.region === scope.region) &&
+    (grant.city === null || grant.city === scope.city) &&
+    (grant.businessLine === null || grant.businessLine === scope.businessLine);
+}
 const businessCatalog = z.object({
   recipes: z.array(recipeSchema),
   dynamic: z.array(
@@ -153,13 +164,16 @@ const businessCatalog = z.object({
   ),
 });
 export function PitchWorkspace() {
+  const leave = React.useRef<(() => void) | null>(null);
   const { session, status } = useAppSession(),
     router = useRouter();
   React.useEffect(() => {
     if (status === "unauthenticated") router.replace("/login");
   }, [status, router]);
   return (
-    <WorkspaceShell header={<AppHeader title="Pitch Studio" homeHref="/" />}>
+    <WorkspaceShell header={<AppHeader title="Pitch Studio" homeHref="/" onHomeNavigate={event => {
+      if (leave.current) { event.preventDefault(); leave.current(); }
+    }} />}>
       {status !== "authenticated" || !session ? (
         <p className={styles.content}>正在读取登录状态…</p>
       ) : (
@@ -170,7 +184,7 @@ export function PitchWorkspace() {
             session.role,
             getSessionIdFromAccessToken(session.session.access_token),
           ])}
-          session={session}
+          session={session} leave={leave}
         />
       )}
     </WorkspaceShell>
@@ -181,7 +195,8 @@ const buildingProposalCapabilities = [
   ["project-comparison", "site-selection"],
 ] as const;
 
-function Studio({ session }: { session: AuthSessionResult }) {
+function Studio({ session, leave }: { session: AuthSessionResult; leave: React.RefObject<(() => void) | null> }) {
+  const router = useRouter();
   const paragraphLabelPrefix = React.useId();
   const [panel, setPanel] = React.useState<Panel>("home"),
     [catalog, setCatalog] = React.useState<Catalog | null>(null),
@@ -193,25 +208,40 @@ function Studio({ session }: { session: AuthSessionResult }) {
       recent: [] as string[],
     });
   const [detail, setDetail] = React.useState<WorkspaceDetail | null>(null),
+    [recovery, setRecovery] = React.useState<Recovery>(),
     [draft, setDraft] = React.useState<Draft | null>(null),
     [dirty, setDirty] = React.useState(false),
+    [saveFailed, setSaveFailed] = React.useState(false),
     [saving, setSaving] = React.useState(false),
     [conflict, setConflict] = React.useState(false),
     [message, setMessage] = React.useState(""),
     [busy, setBusy] = React.useState(false),
     [addingAssets, setAddingAssets] = React.useState(false);
+  const [relayoutPage, setRelayoutPage] = React.useState<string>();
+  const [viewSlide, setViewSlide] = React.useState<{ projectId: string; id: string }>();
+  const view = React.useRef<typeof viewSlide>(undefined);
+  const edits = React.useRef<DraftEdit[]>([]);
+  const uncertain = React.useRef(false);
+  const canvasBuffer = React.useRef<{ commit: () => boolean; hasPending: () => boolean } | null>(null);
+  const composingProperty = React.useRef(false);
+  const [propertyComposing, setPropertyComposing] = React.useState(false);
   const assetSubmit = React.useRef(false);
   const [exportTrigger, setExportTrigger] = React.useState(0);
   const [createOpen, setCreateOpen] = React.useState(false),
+    [createAudience, setCreateAudience] = React.useState<"internal" | "client">("internal"),
+    [clientProposal, setClientProposal] = React.useState<{ projectId: string; question?: string }>(),
     [name, setName] = React.useState(""),
     [context, setContext] = React.useState(projectContextSchema.parse({})),
     [scopeIndex, setScopeIndex] = React.useState(0),
     [brief, setBrief] = React.useState(""),
+    [homeClient, setHomeClient] = React.useState(false),
     [homeProposal, setHomeProposal] = React.useState(""),
     [proposalGenerating, setProposalGenerating] = React.useState(false),
     [assistSeed, setAssistSeed] = React.useState(""),
-    [createFromBrief, setCreateFromBrief] = React.useState(false),
+    [creationBrief, setCreationBrief] = React.useState(""),
+    [creationEntryScope, setCreationEntryScope] = React.useState<PitchScope>(),
     [buildingSearch, setBuildingSearch] = React.useState(false);
+  const createFromBrief = !!creationBrief;
   const [dataBuildingsOpen, setDataBuildingsOpen] = React.useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = React.useState(false);
   const [buildingDataSelection, setBuildingDataSelection] = React.useState<{ projectId: string; ids: string[] }>();
@@ -254,7 +284,9 @@ function Studio({ session }: { session: AuthSessionResult }) {
     [objectPage, setObjectPage] = React.useState<string | null>(null),
     [objectSelection, setObjectSelection] = React.useState<{ ids: string[]; dirty: boolean }>({ ids: [], dirty: false }),
     [materialTarget, setMaterialTarget] = React.useState<{ projectId: string; pageId: string; key: string }>(),
-    [imageTarget, setImageTarget] = React.useState<{ slideId: string; index: number; openId: number }>(),
+    [imageTarget, setImageTarget] = React.useState<{ slideId: string; index?: number; openId: number }>(),
+    [objectInspector, setObjectInspector] = React.useState<HTMLDivElement | null>(null),
+    [sourceRequest, setSourceRequest] = React.useState(0),
     [photoTarget, setPhotoTarget] = React.useState<{ projectId: string; version: number; pageId: string; objectId: string }>(),
     [reviewUndo, setReviewUndo] = React.useState<{ version: number; revision: number; projectId: string }>(),
     [savedCanvasHistory, setSavedCanvasHistory] = React.useState<SavedCanvasHistory | null>(null);
@@ -264,9 +296,26 @@ function Studio({ session }: { session: AuthSessionResult }) {
     draftSequence = React.useRef(0);
   const shortcutMenu = React.useRef<HTMLDivElement>(null);
   const shortcutTrigger = React.useRef<HTMLButtonElement>(null);
+  const [fallbackMenuOpen, setFallbackMenuOpen] = React.useState(false);
+  const nativeMenu = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
   React.useEffect(() => {
-    current.current = { detail, draft, dirty };
-  }, [detail, draft, dirty]);
+    if (!fallbackMenuOpen) return;
+    const closeOnOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !shortcutMenu.current?.contains(event.target)
+        && !shortcutTrigger.current?.contains(event.target)) setFallbackMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setFallbackMenuOpen(false);
+      shortcutTrigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [fallbackMenuOpen]);
   const call = React.useCallback<Call>(
     async <T,>(
       input: Record<string, unknown>,
@@ -307,6 +356,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
         throw new WorkspaceError(
           body.error ?? "操作未完成，请重试。",
           response.status,
+          typeof body.code === "string" ? body.code : undefined,
         );
       }
       return (
@@ -375,9 +425,16 @@ function Studio({ session }: { session: AuthSessionResult }) {
     };
   }, [call]);
   const accept = React.useCallback((value: WorkspaceDetail) => {
-    if (current.current.detail?.project.id !== value.project.id) setBuildingDataSelection(undefined);
+    setRecovery(undefined);
+    if (current.current.detail?.project.id !== value.project.id) {
+      setBuildingDataSelection(undefined);
+      setExportTrigger(0);
+    }
     setTaskPollFailed(false);
     setReadingResult(false);
+    edits.current = [];
+    uncertain.current = false;
+    setSaveFailed(false);
     setDetail(value);
     setDraft(draftOf(value));
     setDirty(false);
@@ -390,11 +447,38 @@ function Studio({ session }: { session: AuthSessionResult }) {
         id: String(work.id), state: String(work.state), attempts: Number(work.attempts),
         error_code: typeof work.error_code === "string" ? work.error_code : undefined,
         stage: typeof work.stage === "string" ? work.stage : undefined,
+        workflow: work.workflow === "proposal" ? "proposal" as const : undefined,
+        source_project_id: typeof work.source_project_id === "string" ? work.source_project_id : undefined,
         outline: previous?.id === work.id && previous?.outline,
       };
       if (previous?.unconfirmed?.projectId === value.project.id && receipt?.id !== previous.id) return previous;
-      return receipt && (receipt.state !== "completed" || receipt.outline) ? receipt : null;
+      return receipt && (receipt.state !== "completed" || receipt.outline || receipt.workflow === "proposal") ? receipt : null;
     });
+  }, []);
+  const loadProject = React.useCallback(async (id: string, signal?: AbortSignal) => {
+    try {
+      const raw = await call({ action: "get", projectId: id }, true, "workspace", signal);
+      return { detail: workspaceDetailSchema.parse(raw) };
+    } catch (error) {
+      if (!(error instanceof WorkspaceError) || error.status !== 403 || signal?.aborted) throw error;
+      const recovery = await call<Recovery>({ action: "recovery", projectId: id }, true, "workspace", signal);
+      return { recovery };
+    }
+  }, [call]);
+  const showRecovery = React.useCallback((value: Recovery) => {
+    edits.current = [];
+    uncertain.current = false;
+    setSaveFailed(false);
+    current.current = { detail: null, draft: null, dirty: false };
+    setDetail(null);
+    setDraft(null);
+    setDirty(false);
+    setConflict(false);
+    setTask(null);
+    setSelected([]);
+    setExportTrigger(0);
+    setRecovery(value);
+    setPanel("recovery");
   }, []);
   React.useEffect(() => {
     const incoming = readPitchHandoff(window.location.hash);
@@ -412,53 +496,90 @@ function Studio({ session }: { session: AuthSessionResult }) {
     if (!id || !z.uuid().safeParse(id).success) return;
     linkedProjectRead.current = true;
     const c = new AbortController();
-    void call({ action: "get", projectId: id }, true, "workspace", c.signal)
-      .then((raw) => {
+    void loadProject(id, c.signal)
+      .then((value) => {
         if (!c.signal.aborted) {
-          accept(workspaceDetailSchema.parse(raw));
-          setPanel("quick");
+          if (value.recovery) showRecovery(value.recovery);
+          else {
+            accept(value.detail);
+            setPanel("quick");
+          }
         }
       })
       .catch((e) => {
         if (!c.signal.aborted) setMessage(e.message);
       });
     return () => c.abort();
-  }, [catalog, call, accept]);
+  }, [catalog, loadProject, accept, showRecovery]);
 
-  const edit = React.useCallback((update: (d: Draft) => Draft) => {
+  const edit = React.useCallback((update: DraftEdit) => {
+    const value = current.current;
+    if (!value.draft || !value.detail) return;
+    const next = update(value.draft, value.detail);
+    if (JSON.stringify(next) === JSON.stringify(value.draft)) return;
+    edits.current.push(update);
     draftSequence.current++;
-    setDraft((value) => {
-      if (!value) return value;
-      const next = update(value);
-      current.current = { ...current.current, draft: next, dirty: true };
-      return next;
-    });
-    setDirty(true);
-    setMessage("");
+    const changed = !!pending.current || JSON.stringify(next) !== JSON.stringify(draftOf(value.detail));
+    if (!changed) {
+      edits.current = [];
+      setSaveFailed(false);
+    }
+    current.current = { ...value, draft: next, dirty: changed };
+    setDraft(next);
+    setDirty(changed);
   }, []);
   const flush = React.useCallback(
-    async function saveLatest(): Promise<WorkspaceDetail> {
+    async function saveLatest(commitBuffer = true): Promise<WorkspaceDetail> {
+      if (commitBuffer && (composingProperty.current || canvasBuffer.current?.commit() === false)) {
+        setMessage("请先完成当前编辑。");
+        throw new Error("请先完成当前编辑。");
+      }
       if (pending.current) {
         await pending.current;
-        return saveLatest();
+        return saveLatest(commitBuffer);
       }
       const value = current.current;
       if (!value.detail || !value.draft) throw new Error("请先选择 Pitch。");
       if (!value.dirty) return value.detail;
-      const sequence = draftSequence.current;
+      const projectId = value.detail.project.id;
+      const version = value.detail.project.version;
+      const count = edits.current.length;
+      const activeSlide = view.current?.projectId === projectId ? view.current.id : value.draft.activeSlide;
+      const command = { ...value.draft, action: "save", projectId, expectedVersion: version,
+        activeSlide: value.draft.pages.some(page => page.id === activeSlide) ? activeSlide : value.draft.activeSlide };
       setSaving(true);
-      const work = call(
-        {
-          action: "save",
-          projectId: value.detail.project.id,
-          expectedVersion: value.detail.project.version,
-          ...value.draft,
-        },
-        true,
-      ).then(workspaceDetailSchema.parse);
+      const verifyVersion = async () => {
+        const observed = workspaceDetailSchema.parse(await call({ action: "get", projectId }, true));
+        if (observed.project.id !== projectId || observed.project.version !== version)
+          throw new WorkspaceError("保存结果与当前项目版本不一致，草稿已保留。", 409);
+      };
+      const work = (async () => {
+        if (uncertain.current) {
+          await verifyVersion();
+          uncertain.current = false;
+        }
+        try {
+          const saved = workspaceDetailSchema.parse(await call(command, true));
+          if (saved.project.id !== projectId || saved.project.version !== version + 1)
+            throw new WorkspaceError("项目已更新，当前草稿仍保留。", 409);
+          return saved;
+        } catch (error) {
+          if (!(error instanceof WorkspaceError) || error.status >= 500 || error.status === 408) {
+            uncertain.current = true;
+            try { await verifyVersion(); }
+            catch (check) {
+              if (check instanceof WorkspaceError && check.status === 409) throw check;
+              throw new Error("暂时无法确认保存结果，草稿已保留。");
+            }
+          }
+          throw error;
+        }
+      })();
       pending.current = work;
+      let saved: WorkspaceDetail;
       try {
-        const saved = await work;
+        saved = await work;
+        if (current.current.detail?.project.id !== projectId) return saved;
         const edited = value.draft.pages.filter(page => !!(page.objectMoves || page.objectTexts || page.objectOrder || page.objectGroups));
         if (edited.length === 1 && !edited[0].duplicateOf) {
           const slideId = edited[0].id, from = value.detail.project.version;
@@ -484,31 +605,42 @@ function Studio({ session }: { session: AuthSessionResult }) {
           });
         }
 
-        if (sequence === draftSequence.current) accept(saved);
+        edits.current.splice(0, count);
+        if (!edits.current.length) accept(saved);
         else {
+          const next = replayDraft(saved, edits.current);
+          const remaining = JSON.stringify(next) !== JSON.stringify(draftOf(saved));
+          if (!remaining) edits.current = [];
+          current.current = { detail: saved, draft: next, dirty: remaining };
           setDetail(saved);
-          current.current = { ...current.current, detail: saved };
+          setDraft(next);
+          setDirty(remaining);
+          setSaveFailed(false);
         }
-        return saved;
+        setMessage("");
       } catch (e) {
         if (e instanceof WorkspaceError && e.status === 409) setConflict(true);
+        else setSaveFailed(true);
         setMessage(e instanceof Error ? e.message : "保存未完成。");
         throw e;
       } finally {
         pending.current = null;
         setSaving(false);
       }
+      return commitBuffer && current.current.dirty ? saveLatest(commitBuffer) : saved;
     },
     [call, accept],
   );
   React.useEffect(() => {
-    if (!dirty || conflict || busy) return;
-    const timer = setTimeout(() => void flush().catch(() => {}), 900);
+    if (!dirty || conflict || saveFailed || busy || confirmation || saving || propertyComposing || objectSelection.dirty) return;
+    const timer = setTimeout(() => {
+      if (!composingProperty.current && !canvasBuffer.current?.hasPending()) void flush(false).catch(() => {});
+    }, 900);
     return () => clearTimeout(timer);
-  }, [draft, dirty, conflict, busy, flush]);
+  }, [draft, dirty, conflict, saveFailed, busy, confirmation, saving, propertyComposing, objectSelection.dirty, flush]);
   React.useEffect(() => {
     const before = (event: BeforeUnloadEvent) => {
-      if (current.current.dirty) {
+      if (current.current.dirty || composingProperty.current || canvasBuffer.current?.hasPending()) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -540,14 +672,12 @@ function Studio({ session }: { session: AuthSessionResult }) {
         destination: { id: saved.project.id, title: saved.project.title } });
     });
   }
-  const open = async (id: string) => {
-    if (current.current.dirty) await flush();
-    accept(
-      workspaceDetailSchema.parse(
-        await call({ action: "get", projectId: id }, true),
-      ),
-    );
-    setPanel("quick");
+  function displayProject(value: Awaited<ReturnType<typeof loadProject>>) {
+    if (value.recovery) showRecovery(value.recovery);
+    else {
+      accept(value.detail);
+      setPanel("quick");
+    }
     setChosen(null);
     setRegeneratePageId(undefined);
     setMobile("preview");
@@ -557,9 +687,29 @@ function Studio({ session }: { session: AuthSessionResult }) {
     setInspector("properties");
     setFocusedCanvas(false);
     setObjectPage(null);
+    setObjectSelection({ ids: [], dirty: false });
+    setRelayoutPage(undefined);
     setImageTarget(undefined);
     setPhotoTarget(undefined);
     setMaterialTarget(undefined);
+  }
+  const open = async (id: string) => {
+    if (current.current.detail) {
+      try {
+        await flush();
+      } catch (error) {
+        if (!(error instanceof WorkspaceError) || error.status !== 403) throw error;
+        const value = await loadProject(id);
+        if (!value.recovery) throw error;
+        setConfirmation({
+          title: "放弃未保存编辑并打开修复？",
+          body: "原稿的部分资料已失效，当前编辑无法保存。继续会放弃未保存的编辑，已保存的稿件可进入修复视图。",
+          run: async () => displayProject(await loadProject(id)),
+        });
+        return;
+      }
+    }
+    displayProject(await loadProject(id));
   };
   async function copyProjectLink(id: string) {
     const url = new URL("/intelligence/pitch", window.location.origin);
@@ -644,13 +794,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
       projectId = detail.project.id,
       c = new AbortController(),
       timer = setTimeout(() => {
-        void call<{
-          id: string;
-          state: string;
-          attempts: number;
-          error_code?: string;
-          stage?: string;
-        }>(
+        void call<TaskReceipt>(
           { action: "status", projectId, taskId: id },
           true,
           "workspace",
@@ -658,8 +802,14 @@ function Studio({ session }: { session: AuthSessionResult }) {
         )
           .then(async (receipt) => {
             if (c.signal.aborted) return;
-            const result: WorkspaceTask = { ...receipt, outline: task.outline, revisionBase: task.revisionBase };
+            const result: WorkspaceTask = { ...receipt, workflow: receipt.workflow ?? task.workflow,
+              outline: task.outline, revisionBase: task.revisionBase };
             setTaskPollFailed(false);
+            if (result.state === "completed" && result.workflow === "proposal") {
+              setReadingResult(false);
+              setTask(result);
+              return;
+            }
             if (result.state === "completed") {
               setReadingResult(true);
               const saved = workspaceDetailSchema.parse(
@@ -671,7 +821,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 ),
               );
               if (c.signal.aborted) return;
-              if (current.current.dirty) {
+              if (current.current.dirty || canvasBuffer.current?.hasPending()) {
                 setReadingResult(false);
                 setTask(result);
                 setConflict(true);
@@ -712,8 +862,9 @@ function Studio({ session }: { session: AuthSessionResult }) {
       c.abort();
     };
   }, [task, detail, call, accept]);
-  const active = draft?.activeSlide ?? null,
-    pageEdit = draft?.pages.find((p) => p.id === active),
+  const active = viewSlide && viewSlide.projectId === detail?.project.id && draft?.pages.some(page => page.id === viewSlide.id)
+    ? viewSlide.id : draft?.activeSlide ?? null;
+  const pageEdit = draft?.pages.find((p) => p.id === active),
     page = detail?.slides.find(
       (p) => p.id === (pageEdit?.duplicateOf ?? active),
     ),
@@ -780,17 +931,21 @@ function Studio({ session }: { session: AuthSessionResult }) {
       });
     });
   }
-  const grants =
-    catalog?.scopes.filter(
-      (s) => s.canGenerate && s.region && s.city && s.businessLine,
-    ) ?? [];
+  const grants = catalog?.scopes.filter(
+    (s): s is Grant & PitchScope => s.canGenerate && !!s.region && !!s.city && !!s.businessLine,
+  ) ?? [];
+  const canPlanClient = (scope: PitchScope) => !!catalog?.scopes.some(grant =>
+    grant.canGenerate && grant.canClientExport && scopeCovers(grant, scope));
   const homeGrant = grants.length === 1 ? grants[0] : undefined;
-  const cityGrants = grants.filter(grant => grant.city?.normalize("NFKC") === detail?.project.city.normalize("NFKC"));
-  const cityProposalGrant = cityGrants.length === 1 ? cityGrants[0] : undefined;
-  const buildingProposalScope = detail && cityProposalGrant?.organizationId === detail.project.organization_id &&
-    cityProposalGrant.region === detail.project.region && cityProposalGrant.businessLine === detail.project.business_line
-    ? { organizationId: detail.project.organization_id, region: detail.project.region,
-      city: detail.project.city, businessLine: detail.project.business_line } : undefined;
+  const creationScopes = creationEntryScope && !grants.some(grant => scopeCovers(grant, creationEntryScope))
+    ? [...grants, creationEntryScope] : grants;
+  const creationScope = creationScopes[scopeIndex] ?? creationScopes[0];
+  const canCreateClient = !!creationScope && context.language === "zh" && canPlanClient(creationScope);
+  const projectScope = detail ? { organizationId: detail.project.organization_id, region: detail.project.region,
+    city: detail.project.city, businessLine: detail.project.business_line } : undefined;
+  const projectCanExportClient = !!projectScope && canPlanClient(projectScope);
+  const buildingProposalScope = projectScope && catalog?.scopes.some(grant => grant.canGenerate && scopeCovers(grant, projectScope))
+    ? projectScope : undefined;
   const availableBuildingProposals: BuildingProposalScenario[] = buildingProposalCapabilities
     .filter(([templateId]) => templates.some(template => template.kind === "dynamic" && template.id === templateId))
     .map(([, scenario]) => scenario);
@@ -802,7 +957,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
     const source = detail?.slides.find((slide) => slide.id === sourceId);
     return {
       id: p.id,
-      title: p.title ?? source?.content.title ?? "新页面",
+      title: p.title ?? p.objectTexts?.find(item => source && textAnchors(source.scene, source.content).get(item.id)?.kind === "title")?.text ?? source?.content.title ?? "新页面",
       image: previews.images[sourceId],
       error: previews.errors[sourceId],
       section: (p.layoutId ?? source?.scene.layoutId) === "section-divider",
@@ -816,11 +971,18 @@ function Studio({ session }: { session: AuthSessionResult }) {
     if (homeGrant) setHomeProposal(request);
     else openBriefProjectSettings(request);
   }
-  function openBriefProjectSettings(request: string) {
+  function openBriefProjectSettings(request: string, audience: "internal" | "client" = "internal", scope?: PitchScope,
+    entryContext?: Pick<ProjectContext, "buildingIds" | "period" | "language">) {
     setHomeProposal("");
-    setCreateFromBrief(true);
+    setCreationBrief(request);
+    setCreationEntryScope(scope);
+    if (scope) {
+      const index = grants.findIndex(grant => scopeCovers(grant, scope));
+      setScopeIndex(index < 0 ? grants.length : index);
+    }
+    setCreateAudience(audience);
     setName(request.replace(/[。！？!?]+$/u, "").slice(0, 160));
-    setContext(projectContextSchema.parse({}));
+    setContext(projectContextSchema.parse(entryContext ?? {}));
     setCreateOpen(true);
   }
   async function createHomeProposalProject(input: ProposalProjectInput) {
@@ -830,7 +992,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
       city: homeGrant.city, businessLine: homeGrant.businessLine });
   }
   async function createScopedProposalProject(input: ProposalProjectInput, scope: PitchScope) {
-    if (current.current.dirty) await flush();
+    if (current.current.detail) await flush();
     const theme = input.theme ?? { id: "colliers-default-v1", version: 2 };
     const context = projectContextSchema.parse({ language: input.language, buildingIds: input.buildingIds, period: input.period });
     let source: WorkspaceDetail;
@@ -884,17 +1046,18 @@ function Studio({ session }: { session: AuthSessionResult }) {
     if (tab === "assist") setAssistOpened(true);
   }
   function acceptReviewedChange(result: WorkspaceDetail, expectedVersion: number, feedback: string) {
-    if (current.current.detail?.project.id !== result.project.id) return;
-    if (current.current.dirty || current.current.detail.project.version !== expectedVersion) {
+    if (current.current.detail?.project.id !== result.project.id) return false;
+    if (current.current.dirty || composingProperty.current || canvasBuffer.current?.hasPending() || current.current.detail.project.version !== expectedVersion) {
       setConflict(true);
       setMessage("修改已保存。当前编辑仍保留，可重新读取项目或另存副本。");
-      return;
+      return false;
     }
     accept(result);
     if (result.project.version !== expectedVersion) {
       setReviewUndo({ version: result.project.version, revision: expectedVersion, projectId: result.project.id });
     }
     setMessage(feedback);
+    return true;
   }
   function changeMobilePane(id: MobilePane) {
     setFocusedCanvas(false);
@@ -916,19 +1079,116 @@ function Studio({ session }: { session: AuthSessionResult }) {
   }
   function fromProjectMenu(action: () => void) {
     shortcutMenu.current?.hidePopover?.();
+    setFallbackMenuOpen(false);
     shortcutTrigger.current?.focus();
     action();
   }
+  function openClientCopy(question?: string) {
+    void run(async () => {
+      const saved = await flush();
+      setClientProposal({ projectId: saved.project.id, question });
+    });
+  }
   const rendering = !!task && ["queued", "processing"].includes(task.state);
+  const proposalNeedsNewPlan = task?.workflow === "proposal" &&
+    ((task.attempts ?? 0) >= proposalAttemptLimit || proposalRequiresReview(task.error_code));
+  async function retryTask(projectId: string, previous: WorkspaceTask) {
+    try {
+      const receipt = await call<TaskReceipt>({ action: "retry", projectId, taskId: previous.id }, true);
+      setTask({ ...receipt, workflow: receipt.workflow ?? previous.workflow, outline: previous.outline, revisionBase: previous.revisionBase });
+    } catch (error) {
+      if (previous.workflow === "proposal" && error instanceof WorkspaceError && proposalRequiresReview(error.code)) {
+        setTask({ ...previous, error_code: error.code });
+      }
+      throw error;
+    }
+  }
   const generationPending = rendering || !!task?.unconfirmed;
   const dataReviewDisabled = !canGenerate || busy || saving || generationPending || conflict || (objectPage === active && objectSelection.dirty);
   const editPage = (change: Partial<WorkspaceSave["pages"][number]>) => {
-    if (active)
-      edit((d) => ({
-        ...d,
-        pages: d.pages.map((p) => (p.id === active ? { ...p, ...change } : p)),
-      }));
+    if (active) edit(updateDraftPage(active, change));
   };
+  function leaveEditor(next: () => void, keepDraftOnRevocation = false) {
+    void run(async () => {
+      try {
+        if (current.current.detail) await flush();
+      } catch (error) {
+        // The project list is the entry to recovery. Keep the draft until
+        // the user explicitly confirms opening the revoked project's repair view.
+        if (!(keepDraftOnRevocation && error instanceof WorkspaceError && error.status === 403)) throw error;
+      }
+      next();
+    });
+  }
+  React.useLayoutEffect(() => {
+    leave.current = () => leaveEditor(() => router.push("/"));
+    return () => { leave.current = null; };
+  });
+  function selectSlide(id: string) {
+    if (!detail || id === active) return;
+    if (canvasBuffer.current?.commit() === false || composingProperty.current) {
+      setMessage("请先完成当前编辑。");
+      return;
+    }
+    const selection = { projectId: detail.project.id, id };
+    view.current = selection;
+    setViewSlide(selection);
+    setObjectPage(null);
+    setRelayoutPage(undefined);
+    setObjectSelection({ ids: [], dirty: false });
+    if (current.current.dirty && !saveFailed && !conflict) void flush().catch(() => {});
+  }
+  const propertyAnchors = page ? [...textAnchors(page.scene, page.content, paragraphAccess.allowCanvasParagraphs)] : [];
+  const propertyUsesCanvas = !!page && ((!!active && objectPage === active) || page.scene.elements.some(element => element.editorId)
+    || !!(pageEdit?.objectMoves || pageEdit?.objectTexts || pageEdit?.objectOrder || pageEdit?.objectGroups));
+  const anchorFor = (block?: number) => propertyAnchors.find(([, anchor]) => block === undefined
+    ? anchor.kind === "title" : anchor.kind === "paragraph" && anchor.block === block)?.[0];
+  const propertyText = (id?: string) => pageEdit?.objectTexts?.find(text => text.id === id)?.text;
+  const needsRelayout = (block?: number) => propertyUsesCanvas && !anchorFor(block) && relayoutPage !== active;
+  const compositionProps = {
+    onCompositionStart: () => { composingProperty.current = true; setPropertyComposing(true); },
+    onCompositionEnd: () => { composingProperty.current = false; setPropertyComposing(false); },
+  };
+  function allowRelayout() {
+    setConfirmation({
+      title: "恢复自动布局后编辑文字？",
+      body: "这段文字无法直接对应画布对象。继续将重新排版，原位置可从项目历史恢复。",
+      run: async () => {
+        await flush();
+        setObjectPage(null);
+        setObjectSelection({ ids: [], dirty: false });
+        setRelayoutPage(active ?? undefined);
+      },
+    });
+  }
+  function replacePageImages(images: WorkspaceSave["pages"][number]["images"]) {
+    if (!active) return;
+    const pendingPage = current.current.draft?.pages.find(item => item.id === active);
+    if (pendingPage?.objectMoves || pendingPage?.objectTexts || pendingPage?.objectOrder || pendingPage?.objectGroups
+      || canvasBuffer.current?.hasPending()) {
+      setMessage("请先保存当前画布调整，再更换图片。");
+      return;
+    }
+    editPage({ images });
+    if (!images || !canvasEditing) return;
+    setImageTarget(previous => ({ slideId: active, index: selectedImageIndex, openId: (previous?.openId ?? 0) + 1 }));
+    setObjectPage(null);
+    setObjectSelection({ ids: [], dirty: false });
+  }
+  function editPropertyText(text: string, block?: number) {
+    if (!active) return;
+    const anchor = propertyUsesCanvas && relayoutPage !== active ? anchorFor(block) : undefined;
+    if (anchor && page) {
+      const before = pageEdit?.objectTexts ?? [];
+      edit(updateCanvasDraft(active, page, { moves: [], texts: before },
+        { moves: [], texts: [...before.filter(item => item.id !== anchor), { id: anchor, text }] }));
+    } else if (!needsRelayout(block)) {
+      const reset = relayoutPage === active ? { resetObjectLayout: true as const } : {};
+      if (block === undefined) editPage({ ...reset, title: text });
+      else editPage({ ...reset, paragraphs: paragraphs.map((paragraph, i) => paragraph.index === block ? text
+        : paragraphAccess.locked.has(paragraph.index) ? paragraph.block.text : pageEdit?.paragraphs?.[i] ?? paragraph.block.text) });
+    }
+  }
   async function addAssets(ids: string[], layout: LayoutId) {
     if (assetSubmit.current || busy || generationPending || conflict) throw new Error("请先完成当前项目操作。");
     assetSubmit.current = true;
@@ -966,7 +1226,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
       sourceProjectId,
     }, true));
     if (current.current.detail?.project.id !== saved.project.id) return;
-    if (current.current.dirty) {
+    if (current.current.dirty || canvasBuffer.current?.hasPending()) {
       setConflict(true);
       setMessage("素材已加入。当前编辑仍保留，可重新读取项目或另存副本。");
       return;
@@ -1090,7 +1350,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
     } else await perform();
   }
   async function copyProject(id: string, title: string) {
-    if (current.current.dirty) await flush();
+    if (current.current.detail) await flush();
     const value = workspaceDetailSchema.parse(
       await call(
         {
@@ -1106,6 +1366,8 @@ function Studio({ session }: { session: AuthSessionResult }) {
     setPanel("quick");
   }
   async function conflictCopy() {
+    if (composingProperty.current || canvasBuffer.current?.commit() === false) throw new Error("请先完成当前编辑。");
+    const sequence = draftSequence.current;
     const value = current.current;
     if (!value.detail || !value.draft) return;
     const copied = workspaceDetailSchema.parse(
@@ -1145,26 +1407,79 @@ function Studio({ session }: { session: AuthSessionResult }) {
         true,
       ),
     );
+    if (sequence !== draftSequence.current || current.current.detail?.project.id !== value.detail.project.id) {
+      setMessage("已保存较早的编辑副本；后续编辑仍留在当前草稿。");
+      return;
+    }
     accept(saved);
   }
+  function openSection(id: Panel) {
+    if (id === "templates") setTemplateCategory("all");
+    if (panel === "quick") leaveEditor(() => setPanel(id), id === "projects");
+    else setPanel(id);
+  }
+  function returnToPreview() {
+    leaveEditor(() => {
+      setObjectPage(null);
+      setObjectSelection({ ids: [], dirty: false });
+    });
+  }
+  const canvasEditing = !!active && objectPage === active;
+  const objectEdits = !!(pageEdit?.objectMoves || pageEdit?.objectTexts || pageEdit?.objectOrder || pageEdit?.objectGroups);
+  const hasManualLayout = page?.scene.elements.some(element => element.editorId);
+  const canEditCanvas = canGenerate && page?.scene.rendererVersion === "pitch-scene/2" && page.scene.elements.some(canMoveObject);
+  const selectedImageIndex = canvasEditing && objectSelection.ids.length === 1
+    ? imageIndexForObject(objectSelection.ids[0]) : undefined;
+  function imageIndexForObject(id: string) {
+    const layer = page?.scene.elements.find((element, index) => objectId(element, index) === id);
+    if (layer?.kind !== "image" || !libraryImages) return undefined;
+    const matches = libraryImages.flatMap((image, index) =>
+      image.id === layer.mediaAssetId && image.version === layer.mediaVersion ? [index] : []);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  function recommendPage(id: string) {
+    void run(async () => {
+      const saved = await flush();
+      await call({ action: "submit_candidate", projectId: saved.project.id, slideId: id,
+        expectedVersion: saved.project.version, candidateId: crypto.randomUUID() }, true, "ai");
+      setMessage("已主动提交给素材管理员；原 Pitch 仍为私人项目。");
+    });
+  }
+  const currentPageRevision = page && canvasRevisionTarget && catalog?.scopes.some(scope =>
+    scope.canAdmin && scope.organizationId === detail?.project.organization_id &&
+    (scope.region === null || scope.region === detail.project.region) &&
+    (scope.city === null || scope.city === detail.project.city) &&
+    (scope.businessLine === null || scope.businessLine === detail.project.business_line))
+    ? <CurrentPageRevision key={page.id} call={call} target={{ projectId: canvasRevisionTarget.projectId,
+      slideId: canvasRevisionTarget.slideId, expectedVersion: canvasRevisionTarget.expectedVersion }}
+      batchId={pageRevisionBatches[page.id]}
+      rememberBatch={id => setPageRevisionBatches(previous => {
+        const next = { ...previous };
+        if (id) next[page.id] = id;
+        else delete next[page.id];
+        return next;
+      })}
+      onCanvasSaved={result => {
+        acceptReviewedChange(workspaceDetailSchema.parse(result), canvasRevisionTarget.expectedVersion,
+          "所选文字已应用到当前页，原稿可从历史版本恢复。");
+      }}
+      disabled={busy || rendering || conflict} /> : undefined;
+  const availableTabs = tabs.filter(tab => tab.id !== "admin" || canManage);
+  const saveLabel = conflict ? "版本冲突" : saving ? "正在保存…" : saveFailed ? "保存失败"
+    : dirty || objectSelection.dirty ? "待保存" : "已保存";
   return (
     <div className={styles.studio}>
-      <nav className={styles.nav} aria-label="Pitch Studio 板块">
-        {tabs
-          .filter((t) => t.id !== "admin" || canManage)
-          .map((t) => (
+      {panel !== "quick" && <nav className={styles.nav} aria-label="Pitch Studio 板块">
+        {availableTabs.map((t) => (
             <button
               key={t.id}
               aria-current={panel === t.id ? "page" : undefined}
-              onClick={() => {
-                if (t.id === "templates") setTemplateCategory("all");
-                setPanel(t.id);
-              }}
+              onClick={() => openSection(t.id)}
             >
               {t.label}
             </button>
           ))}
-      </nav>
+      </nav>}
       {message && (
         <p role={conflict ? "alert" : "status"} className={styles.notice}>
           {message}
@@ -1249,6 +1564,10 @@ function Studio({ session }: { session: AuthSessionResult }) {
           {panel === "projects" && (
             <Projects call={call} onOpen={open} onCopy={copyProject} />
           )}
+          {panel === "recovery" && recovery && (
+            <WorkspaceRecovery key={recovery.projectId} recovery={recovery} call={call} onResolved={open}
+              onBack={() => { setRecovery(undefined); setPanel("projects"); }} />
+          )}
           {panel === "admin" && canManage && (
             <Manager
               call={call}
@@ -1263,7 +1582,8 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 <h2 id="pitch-create-heading">创建演示文稿</h2>
                 <form className={styles.composer} onSubmit={(e) => {
                   e.preventDefault();
-                  createBrief(brief);
+                  if (homeClient && grants.some(canPlanClient)) openBriefProjectSettings(brief.trim(), "client");
+                  else createBrief(brief);
                 }}>
                   <label htmlFor="pitch-brief">你想制作什么？</label>
                   <textarea
@@ -1275,6 +1595,10 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     placeholder="为霄云路33号制作招商代理提案"
                   />
                   <div className={styles.composerActions}>
+                    {grants.some(canPlanClient) && <label className={styles.check}>
+                      <input type="checkbox" checked={homeClient} onChange={event => setHomeClient(event.target.checked)} />
+                      对客使用
+                    </label>}
                     <Button type="submit" disabled={!canGenerate || !brief.trim()}>
                       进入提案助手 <ArrowRight size={16} />
                     </Button>
@@ -1283,35 +1607,19 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 <div className={styles.homeActions}>
                   <Button variant="ghost" disabled={!canGenerate} onClick={() => {
                     setChosen(null);
-                    setCreateFromBrief(false);
+                    setCreationBrief("");
+                    setCreationEntryScope(undefined);
+                    setCreateAudience("internal");
                     setName("");
                     setContext(projectContextSchema.parse({}));
                     setCreateOpen(true);
                   }}>
                     <FilePlus2 size={16} /> 新建空白演示文稿
                   </Button>
-                  <Button variant="ghost" onClick={() => {
-                    setTemplateCategory("all");
-                    setPanel("templates");
-                  }}>
-                    <BookOpen size={16} /> 专业模板
-                  </Button>
-                  <Button variant="ghost" onClick={() => {
-                    setTemplateCategory("favorites");
-                    setPanel("templates");
-                  }}>
-                    <Star size={16} /> 收藏模板
-                  </Button>
-                  <Button variant="ghost" onClick={() => setPanel("assets")}>
-                    <Images size={16} /> 浏览企业素材
-                  </Button>
-                  <Button variant="ghost" onClick={() => setPanel("examples")}>
-                    <Layers size={16} /> 查看提案套装
-                  </Button>
                 </div>
               </section>
-              <section aria-labelledby="pitch-scenarios-heading">
-                <h2 id="pitch-scenarios-heading">按业务场景创建</h2>
+              <details>
+                <summary>按业务场景创建</summary>
                 <ul className={styles.proposalStarts}>
                   {proposalStarts.map(({ title, question }) => <li key={title}>
                     <Button variant="ghost" disabled={!canGenerate} onClick={() => createBrief(question)}>
@@ -1319,7 +1627,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     </Button>
                   </li>)}
                 </ul>
-              </section>
+              </details>
               <section className={styles.homeRecent} aria-labelledby="pitch-recent-heading">
                 <div className={styles.sectionTitle}>
                   <h2 id="pitch-recent-heading">最近编辑</h2>
@@ -1335,7 +1643,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 <IconButton
                   label="返回我的 Pitch"
                   variant="ghost"
-                  onClick={() => setPanel("projects")}
+                  onClick={() => leaveEditor(() => setPanel("projects"), true)}
                 >
                   <ArrowLeft size={18} />
                 </IconButton>
@@ -1344,71 +1652,89 @@ function Studio({ session }: { session: AuthSessionResult }) {
                   <input
                     value={draft.title}
                     maxLength={160}
+                    {...compositionProps}
                     onChange={(e) =>
                       edit((d) => ({ ...d, title: e.target.value }))
                     }
                   />
                 </label>
-                <span role="status" className={styles.saveStatus}>
-                  {conflict
-                    ? "版本冲突"
-                    : saving
-                      ? "正在保存…"
-                      : dirty
-                        ? "待保存"
-                        : "已保存"}
+                <span role="status" className={styles.saveStatus} data-attention={conflict || saveFailed || undefined}>
+                  {saveLabel}
                 </span>
-                <Button
-                  variant="ghost"
-                  disabled={busy || saving || conflict || !dirty}
-                  onClick={() => void flush().catch(() => {})}
-                >
-                  保存
-                </Button>
-                <div className={styles.projectTools} role="group" aria-label="画布操作">
-                  <IconButton variant="ghost" label="撤销已保存的调整"
-                    disabled={busy || dirty || saving || conflict || rendering || !savedCanvas?.undo.length}
-                    onClick={() => void restoreCanvas("undo")}>
-                    <Undo2 size={16} />
-                  </IconButton>
-                  <IconButton variant="ghost" label="重做已保存的调整"
-                    disabled={busy || dirty || saving || conflict || rendering || !savedCanvas?.redo.length}
-                    onClick={() => void restoreCanvas("redo")}>
-                    <Redo2 size={16} />
-                  </IconButton>
-                </div>
-                <Button variant="ghost" disabled={!canGenerate} onClick={() => openInspector("assist")}>
-                  <Sparkles size={16} /> 提案助手
-                </Button>
-                <Presentation slides={slidesForDisplay} active={active} onRetry={previews.retry} disabled={dirty || saving || conflict} />
-                <SharePanel key={detail.project.id} projectId={detail.project.id} version={detail.project.version}
-                  pageIds={detail.slides.map(slide => slide.id)} active={active} selected={selected} call={call}
-                  canCreate={!dirty && !saving && !conflict && !generationPending} />
+                <div className={styles.projectDelivery}>
+                <Presentation slides={slidesForDisplay} active={active} onRetry={previews.retry} beforeOpen={() => flush()} disabled={busy || conflict} />
                 <ExportPanel
+                  key={`export:${detail.project.id}`}
                   openSignal={exportTrigger}
                   call={call}
                   detail={detail}
                   active={active}
                   selected={selected}
                   flush={flush}
-                  canClient={catalog.scopes.some((s) => s.canClientExport)}
+                  canClient={projectCanExportClient}
                   disabled={busy || conflict || generationPending}
                   outlineReady={task?.outline && task.state === "completed"}
                 />
-                <IconButton ref={shortcutTrigger} variant="ghost" label="项目操作"
-                  popoverTarget="pitch-project-actions">
+                </div>
+                <IconButton ref={shortcutTrigger} variant="ghost" label="更多项目操作"
+                  popoverTarget={nativeMenu ? "pitch-project-actions" : undefined}
+                  aria-controls="pitch-project-actions" aria-expanded={nativeMenu ? undefined : fallbackMenuOpen}
+                  onClick={nativeMenu ? undefined : () => setFallbackMenuOpen(open => !open)}>
                   <Ellipsis size={16} />
                 </IconButton>
-                <div ref={shortcutMenu} id="pitch-project-actions" popover="auto" className={styles.projectMenu}
+                <div ref={shortcutMenu} id="pitch-project-actions" popover={nativeMenu ? "auto" : undefined}
+                  hidden={!nativeMenu && !fallbackMenuOpen} data-fallback-open={fallbackMenuOpen || undefined}
+                  className={styles.projectMenu}
                   role="group" aria-label="项目操作">
+                  <div className={styles.menuGroup}>
+                    <Button variant="ghost" disabled={busy || saving || conflict || (!dirty && !objectSelection.dirty)}
+                      onClick={() => fromProjectMenu(() => void run(async () => { await flush(); }))}>
+                      {saveFailed ? "重试保存" : "保存"}
+                    </Button>
+                    {saveFailed && !conflict && <Button variant="ghost" disabled={busy || saving}
+                      onClick={() => fromProjectMenu(() => void run(conflictCopy))}>另存编辑副本</Button>}
+                    <SharePanel key={detail.project.id} projectId={detail.project.id} version={detail.project.version}
+                      pageIds={detail.slides.map(slide => slide.id)} active={active} selected={selected} call={call} flush={flush}
+                      beforeOpen={() => fromProjectMenu(() => {})}
+                      canCreate={!conflict && !generationPending} />
+                  </div>
                   <Button variant="ghost" onClick={() => fromProjectMenu(() => void run(() => copyProjectLink(detail.project.id)))}>
                     <Link2 size={16} /> 复制项目链接
                   </Button>
                   <Button variant="ghost" onClick={() => fromProjectMenu(() => setHistoryOpen(true))}>历史版本</Button>
+                  {projectCanExportClient && draft.context.language === "zh" && (
+                    <Button variant="ghost" disabled={busy || conflict || generationPending || (objectPage === active && objectSelection.dirty)}
+                      onClick={() => fromProjectMenu(openClientCopy)}>
+                      生成对客副本
+                    </Button>
+                  )}
                   <Button variant="ghost" onClick={() => fromProjectMenu(() => openInspector("design"))}>项目设计</Button>
+                  {canGenerate && <Button variant="ghost" onClick={() => fromProjectMenu(() => openInspector("assist"))}>提案助手</Button>}
+                  {page && canEditCanvas && (objectEdits || hasManualLayout) && <div className={styles.menuGroup}>
+                    {objectEdits && <Button variant="ghost" disabled={saving}
+                      onClick={() => fromProjectMenu(() => editPage({ objectMoves: undefined, objectTexts: undefined, objectOrder: undefined, objectGroups: undefined }))}>
+                      丢弃未保存的对象修改
+                    </Button>}
+                    {hasManualLayout && <Button variant="ghost" disabled={busy || saving || conflict || rendering || objectEdits}
+                      onClick={() => fromProjectMenu(() => setConfirmation({
+                        title: "恢复自动布局？",
+                        body: "此页手动摆放的位置将被替换。旧版可从项目历史恢复。",
+                        run: async () => editPage({ resetObjectLayout: true }),
+                      }))}>
+                      恢复自动布局
+                    </Button>}
+                  </div>}
+                  {page && libraryImages && canGenerate && <Button variant="ghost" onClick={() => fromProjectMenu(() => {
+                    setImageTarget(previous => ({ slideId: active!, openId: (previous?.openId ?? 0) + 1 }));
+                    openInspector("properties");
+                  })}>更换本页图片</Button>}
+                  <div className={styles.menuGroup} role="group" aria-label="前往 Pitch 板块">
+                    {availableTabs.filter(tab => tab.id !== "projects").map(({ id, label }) =>
+                      <Button key={id} variant="ghost" onClick={() => fromProjectMenu(() => openSection(id))}>{label}</Button>)}
+                  </div>
                 </div>
               </header>
-              {task && (rendering || task.unconfirmed || task.state !== "completed" || task.outline) && (
+              {task && (rendering || task.unconfirmed || task.state !== "completed" || task.outline || task.workflow === "proposal") && (
                 <div role="status" className={styles.task}>
                   {task.unconfirmed ? (
                     <>
@@ -1473,32 +1799,30 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     <>
                       <span>
                         生成未完成，原页面已保留。
-                        {task.error_code && taskFailureMessages.get(task.error_code)}
+                        {proposalNeedsNewPlan
+                          ? "原规划无法重用，请重新规划并确认。"
+                          : task.error_code && taskFailureMessages.get(task.error_code)}
                       </span>
-                      <Button
+                      {proposalNeedsNewPlan ? (
+                        <Button variant="secondary" onClick={() => openInspector("assist")}>返回提案助手</Button>
+                      ) : <Button
                         variant="secondary"
-                        disabled={(task.attempts ?? 0) >= 3 || task.error_code === "PITCH_OUTLINE_SOURCE_CHANGED" || task.error_code === "PITCH_OUTLINE_DATA_CHANGED"}
-                        onClick={() =>
-                          void run(async () => {
-                            const r = await call<typeof task>(
-                              {
-                                action: "retry",
-                                projectId: detail.project.id,
-                                taskId: task.id,
-                              },
-                              true,
-                            );
-                              setTask(r && { ...r, outline: task.outline, revisionBase: task.revisionBase });
-                          })
-                        }
+                        disabled={busy || (task.attempts ?? 0) >= 3 || task.error_code === "PITCH_OUTLINE_SOURCE_CHANGED" || task.error_code === "PITCH_OUTLINE_DATA_CHANGED"}
+                        onClick={() => void run(() => retryTask(detail.project.id, task))}
                       >
                         重试生成
-                      </Button>
+                      </Button>}
                     </>
                   ) : task.state === "not_accepted" ? (
                     <span>生成请求未被接受。请核对当前项目和提纲后重新提交。</span>
                   ) : task.state === "cancelled" ? (
                     <span>生成已取消，原页面保留。</span>
+                  ) : task.workflow === "proposal" && task.state === "completed" ? (
+                    <>
+                      <span>提案已生成并保存。</span>
+                      {task.source_project_id && <Button variant="secondary" disabled={busy || conflict || (objectPage === active && objectSelection.dirty)}
+                        onClick={() => void run(() => open(task.source_project_id!))}>打开生成的提案</Button>}
+                    </>
                   ) : task.outline && task.state === "completed" ? (
                     <span>提案已生成并保存。确认页面后即可导出可编辑 PPTX。</span>
                   ) : null}
@@ -1524,17 +1848,30 @@ function Studio({ session }: { session: AuthSessionResult }) {
                   </button>;
                 })}
               </div>
-              <div className={styles.panelTools} role="group" aria-label="工作区布局">
-                <IconButton variant="ghost" label={left && !focusedCanvas ? "收起左栏" : "显示左栏"}
+              <div className={styles.panelTools} role="group" aria-label="画布控制">
+                <IconButton size="sm" variant="ghost" label={left && !focusedCanvas ? "收起左栏" : "显示左栏"}
                   onClick={() => { setFocusedCanvas(false); setLeft((value) => focusedCanvas || !value); }}
                   aria-expanded={!focusedCanvas && left} className={styles.panelToggle}>
                   {left && !focusedCanvas ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
                 </IconButton>
-                <IconButton variant="ghost" label={focusedCanvas ? "退出专注画布" : "专注画布"}
+                <div className={styles.canvasActions}>
+                  {canEditCanvas && <Button size="sm" variant="ghost"
+                    disabled={busy || conflict || rendering || (!canvasEditing && (saving || !!pageEdit?.images || (dirty && !objectEdits)))}
+                    onClick={canvasEditing ? returnToPreview : () => { setImageTarget(undefined); setObjectPage(active); setMobile("preview"); }}>
+                    {canvasEditing ? "返回预览" : "调整画布对象"}
+                  </Button>}
+                  <IconButton size="sm" variant="ghost" label="撤销已保存的调整"
+                    disabled={busy || dirty || saving || conflict || rendering || !savedCanvas?.undo.length}
+                    onClick={() => void restoreCanvas("undo")}><Undo2 size={16} /></IconButton>
+                  <IconButton size="sm" variant="ghost" label="重做已保存的调整"
+                    disabled={busy || dirty || saving || conflict || rendering || !savedCanvas?.redo.length}
+                    onClick={() => void restoreCanvas("redo")}><Redo2 size={16} /></IconButton>
+                <IconButton size="sm" variant="ghost" label={focusedCanvas ? "退出专注画布" : "专注画布"}
                   onClick={openCanvas} aria-pressed={focusedCanvas}>
                   {focusedCanvas ? <Minimize size={16} /> : <Maximize size={16} />}
                 </IconButton>
-                <IconButton variant="ghost" label={right && !focusedCanvas ? "收起编辑" : "编辑页面"}
+                </div>
+                <IconButton size="sm" variant="ghost" label={right && !focusedCanvas ? "收起编辑" : "编辑页面"}
                   onClick={() => { setFocusedCanvas(false); setRight((value) => focusedCanvas || !value); }}
                   aria-expanded={!focusedCanvas && right} className={styles.panelToggle}>
                   {right && !focusedCanvas ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
@@ -1585,7 +1922,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                       selected={selected}
                       disabled={busy || rendering || conflict}
                       onOpen={(id) => {
-                        if (id !== active) edit((value) => ({ ...value, activeSlide: id }));
+                        selectSlide(id);
                         setMobile("preview");
                       }}
                       onSelect={setSelected}
@@ -1602,6 +1939,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                         setSelected([]);
                       }}
                       onRemove={(ids) => void remove(ids)}
+                      onRecommend={canGenerate ? recommendPage : undefined}
                       onUndoSave={!dirty && !saving && detail.history[0] ? () => void run(async () => {
                         accept(workspaceDetailSchema.parse(await call({
                           action: "restore",
@@ -1640,7 +1978,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                   }}>
                   {page && active && objectPage === active ? (
                     <ObjectCanvas
-                      key={`${detail.project.id}:${page.id}:${detail.project.version}`}
+                      key={`${detail.project.id}:${page.id}`}
                       call={call}
                       projectId={detail.project.id}
                       slideId={page.id}
@@ -1653,18 +1991,13 @@ function Studio({ session }: { session: AuthSessionResult }) {
                       pendingOrder={pageEdit?.objectOrder}
                       pendingGroups={pageEdit?.objectGroups}
                       onSelectionChange={setObjectSelection}
+                      bufferRef={canvasBuffer}
+                      saving={saving}
                       imageReplacement={libraryImages && canGenerate ? {
-                        identify: id => {
-                          const layer = page.scene.elements.find((element, index) => objectId(element, index) === id);
-                          if (layer?.kind !== "image") return undefined;
-                          const matches = libraryImages.flatMap((image, index) =>
-                            image.id === layer.mediaAssetId && image.version === layer.mediaVersion ? [index] : []);
-                          return matches.length === 1 ? matches[0] : undefined;
-                        },
+                        identify: imageIndexForObject,
                         open: index => {
                           setImageTarget(previous => ({ slideId: active, index, openId: (previous?.openId ?? 0) + 1 }));
-                          setObjectPage(null);
-                          openInspector("properties");
+                          leaveEditor(() => { setObjectPage(null); openInspector("properties"); });
                         },
                       } : undefined}
                       photoReplacement={canGenerate && !busy && !saving && !generationPending && !conflict && !dirty &&
@@ -1681,43 +2014,20 @@ function Studio({ session }: { session: AuthSessionResult }) {
                             key: materialMediaKey({ id: element.mediaAssetId, version: element.mediaVersion }) });
                         },
                       } : undefined}
-                      onClose={() => setObjectPage(null)}
-                      onApply={({ moves, texts, order, groups }) => {
-                        editPage({ objectMoves: moves.length ? moves : undefined, objectTexts: texts.length ? texts : undefined, objectOrder: order, objectGroups: groups });
-                        setObjectPage(null);
+                      inspectorHost={right && !focusedCanvas && inspector === "properties" && !chosen ? objectInspector : null}
+                      onChange={(before, after) => {
+                        if (current.current.draft?.pages.find(item => item.id === active)?.images) return;
+                        edit(updateCanvasDraft(active, page, before, after));
                       }}
                     />
                   ) : page ? (
                     <>
-                      {canGenerate && page.scene.rendererVersion === "pitch-scene/2" &&
-                        page.scene.elements.some(canMoveObject) && (
-                        <div className={styles.objectTools}>
-                          <Button variant="ghost" disabled={busy || saving || conflict || rendering || (dirty && !pageEdit?.objectMoves && !pageEdit?.objectTexts && !pageEdit?.objectOrder && !pageEdit?.objectGroups)}
-                            onClick={() => setObjectPage(active)}>
-                            调整画布对象
-                          </Button>
-                          {(pageEdit?.objectMoves || pageEdit?.objectTexts || pageEdit?.objectOrder || pageEdit?.objectGroups) && (
-                            <Button variant="ghost" disabled={saving} onClick={() => editPage({ objectMoves: undefined, objectTexts: undefined, objectOrder: undefined, objectGroups: undefined })}>
-                              丢弃未保存的对象修改
-                            </Button>
-                          )}
-                          {page.scene.elements.some(element => element.editorId) && (
-                            <Button variant="ghost" disabled={busy || saving || conflict || rendering || !!pageEdit?.objectMoves || !!pageEdit?.objectTexts || !!pageEdit?.objectOrder || !!pageEdit?.objectGroups}
-                              onClick={() => setConfirmation({
-                                title: "恢复自动布局？",
-                                body: "此页手动摆放的位置将被替换。已保存的旧版仍可从项目历史恢复。",
-                                run: async () => editPage({ resetObjectLayout: true }),
-                              })}>
-                              恢复自动布局
-                            </Button>
-                          )}
-                        </div>
-                      )}
                       <PagePreview
                         src={previews.images[page.id]}
                         error={previews.errors[page.id]}
                         title={pageEdit?.title ?? page.content.title}
-                        pending={dirty || saving}
+                        pending={dirty || saving || saveFailed}
+                        beforeFullscreen={() => flush()}
                         onRetry={previews.retry}
                       />
                     </>
@@ -1751,18 +2061,19 @@ function Studio({ session }: { session: AuthSessionResult }) {
                   {assistOpened && <div hidden={!!chosen || inspector !== "assist"}>
                     <AiAssist
                       key={detail.project.id}
+                      currentPageRevision={currentPageRevision}
                       initialQuestion={assistSeed}
                       autoPlan={!!assistSeed}
                       city={detail.project.city}
                       projectVersion={detail.project.version}
                       onProposalGenerated={open}
+                      onPlanClient={projectCanExportClient && !(objectPage === active && objectSelection.dirty) ? openClientCopy : undefined}
                       revision={{
                         detail, active: active ?? undefined, selected,
                         objectIds: objectPage && objectPage === active ? objectSelection.ids : [],
                         disabled: busy || saving || dirty || generationPending || conflict || (!!objectPage && objectSelection.dirty),
                         onApplied: (value, previous) => {
-                          acceptReviewedChange(value, previous, "AI 修改已应用。");
-                          setObjectPage(null);
+                          if (acceptReviewedChange(value, previous, "AI 修改已应用。")) setObjectPage(null);
                         },
                         onOpenData: (period) => {
                           setRefreshSuggestion(period ? { projectId: detail.project.id, period } : undefined);
@@ -1778,6 +2089,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                       call={call}
                       projectId={detail.project.id}
                       buildingIds={draft.context.buildingIds}
+                      projectBuildingIds={detail.workspace.context.buildingIds}
                       period={draft.context.period}
                       language={draft.context.language}
                       admin={catalog.scopes.some((s) => s.canAdmin)}
@@ -1793,7 +2105,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
                               city: detail.project.city, businessLine: detail.project.business_line },
                           } : undefined}
                       canvasTarget={canvasRevisionTarget}
-                      onCanvasSaved={result => accept(workspaceDetailSchema.parse(result))}
+                      onCanvasSaved={result => { acceptReviewedChange(workspaceDetailSchema.parse(result), detail.project.version, "所选文字已保存。"); }}
                       onGenerateOutline={startOutline}
                       onExport={() => setExportTrigger((v) => v + 1)}
                     />
@@ -1831,65 +2143,21 @@ function Studio({ session }: { session: AuthSessionResult }) {
                     <AssetPicker key={detail.project.id} call={call} onAdd={addAssets} categories={catalog.categories} projectId={detail.project.id}
                       busy={busy || addingAssets || generationPending || conflict || !canGenerate} />
                   ) : inspector === "properties" ? (
-                    <div className={styles.form}>
+                    <div className={styles.properties}>
                       {page ? (
                         <>
-                          <h2>当前页面</h2>
-                          {canvasRevisionTarget && catalog.scopes.some(s =>
-                            s.canAdmin && s.organizationId === detail.project.organization_id &&
-                            (s.region === null || s.region === detail.project.region) &&
-                            (s.city === null || s.city === detail.project.city) &&
-                            (s.businessLine === null || s.businessLine === detail.project.business_line)) &&
-                            <CurrentPageRevision key={page.id} call={call}
-                              target={{ projectId: canvasRevisionTarget.projectId, slideId: canvasRevisionTarget.slideId,
-                                expectedVersion: canvasRevisionTarget.expectedVersion }}
-                              batchId={pageRevisionBatches[page.id]}
-                              rememberBatch={id => setPageRevisionBatches(previous => {
-                                const next = { ...previous };
-                                if (id) next[page.id] = id;
-                                else delete next[page.id];
-                                return next;
-                              })}
-                              onCanvasSaved={result => {
-                                accept(workspaceDetailSchema.parse(result));
-                                setMessage("所选文字已应用到当前页，原稿可从历史版本恢复。");
-                              }}
-                              disabled={busy || rendering || conflict} />}
-                          <Button
-                            variant="ghost"
-                            disabled={busy || rendering || conflict}
-                            onClick={() =>
-                              void run(async () => {
-                                const saved = await flush();
-                                await call(
-                                  {
-                                    action: "submit_candidate",
-                                    projectId: saved.project.id,
-                                    slideId: page.id,
-                                    expectedVersion: saved.project.version,
-                                    candidateId: crypto.randomUUID(),
-                                  },
-                                  true,
-                                  "ai",
-                                );
-                                setMessage(
-                                  "已主动提交给素材管理员；原 Pitch 仍为私人项目。",
-                                );
-                              })
-                            }
-                          >
-                            推荐为企业素材
-                          </Button>
                           <label>
                             页面标题
                             <input
-                              value={pageEdit?.title ?? page.content.title}
+                              value={propertyText(anchorFor()) ?? pageEdit?.title ?? page.content.title}
                               maxLength={160}
-                              onChange={(e) =>
-                                editPage({ title: e.target.value })
-                              }
+                              readOnly={needsRelayout()}
+                              {...compositionProps}
+                              onChange={event => editPropertyText(event.target.value)}
                             />
                           </label>
+                          {(needsRelayout() || paragraphs.some(({ index }) => !paragraphAccess.locked.has(index) && needsRelayout(index))) &&
+                            <Button variant="ghost" onClick={allowRelayout}>恢复自动布局后编辑文字</Button>}
                           {paragraphs.length > 0 && ((page.scene.pagination?.count ?? 1) > 1 ? (
                             <p>此内容已分页。请在素材库修改后重新生成整组。</p>
                           ) : <>
@@ -1898,32 +2166,50 @@ function Studio({ session }: { session: AuthSessionResult }) {
                               <p role="alert">{bindings.status === "error" ? bindings.message : "正文与数据绑定未能核对。"}</p>
                               <Button variant="ghost" onClick={bindings.retry}>重试读取绑定</Button>
                             </div>}
-                            {paragraphAccess.current && paragraphAccess.locked.size > 0 && (
-                              <Button variant="ghost" onClick={() => openInspector("data")}>查看数据与来源</Button>
-                            )}
-                            {paragraphs.map(({ block, index }, i) => {
-                              const locked = paragraphAccess.locked.has(index);
-                              const labelId = `${paragraphLabelPrefix}-${index}`;
-                              return <label key={index}>
-                                <span id={labelId}>正文 {i + 1}{locked && paragraphAccess.current && " · 只读"}</span>
-                                <textarea aria-labelledby={labelId} rows={5} maxLength={4000} readOnly={locked}
-                                  value={locked ? block.text : pageEdit?.paragraphs?.[i] ?? block.text}
-                                  onChange={locked ? undefined : event => {
-                                    const text = event.target.value;
-                                    editPage({ paragraphs: paragraphs.map((paragraph, n) =>
-                                      n === i ? text : paragraphAccess.locked.has(paragraph.index)
-                                        ? paragraph.block.text : pageEdit?.paragraphs?.[n] ?? paragraph.block.text) });
-                                  }} />
+                            {paragraphAccess.current && paragraphAccess.locked.size > 0 && (() => {
+                              const locked = paragraphs.filter(({ index }) => paragraphAccess.locked.has(index));
+                              return <section className={styles.protectedCopy} aria-label="正式正文">
+                                <p>{locked[0]?.block.text}</p>
+                                <details>
+                                  <summary>查看正式正文（{locked.length} 段）</summary>
+                                  {locked.map(({ block, index }) => <p key={index}>{block.text}</p>)}
+                                </details>
+                                <Button variant="ghost" size="sm" onClick={() => { openInspector("data"); setSourceRequest(value => value + 1); }}>
+                                  查看数据与来源
+                                </Button>
+                              </section>;
+                            })()}
+                            {(() => {
+                              const editable = paragraphs.map((paragraph, i) => ({ ...paragraph, i }))
+                                .filter(({ index }) => !paragraphAccess.locked.has(index) || paragraphAccess.retainedEditable.has(index));
+                              const selectedParagraph = editable.find(({ index }) => objectSelection.ids.includes(anchorFor(index) ?? ""));
+                              const current = selectedParagraph ?? editable[0];
+                              const field = ({ block, index, i }: typeof editable[number]) => <label key={index}>
+                                <span id={`${paragraphLabelPrefix}-${index}`}>正文 {i + 1}</span>
+                                <textarea aria-labelledby={`${paragraphLabelPrefix}-${index}`} rows={2}
+                                  maxLength={4000} readOnly={paragraphAccess.locked.has(index) || needsRelayout(index)}
+                                  value={propertyText(anchorFor(index)) ?? pageEdit?.paragraphs?.[i] ?? block.text}
+                                  {...compositionProps} onChange={paragraphAccess.locked.has(index) ? undefined : event => editPropertyText(event.target.value, index)} />
                               </label>;
-                            })}
+                              const others = editable.filter(item => item !== current);
+                              return <>
+                                {current && field(current)}
+                                {!!others.length && <details>
+                                  <summary>更多可编辑正文（{others.length} 段）</summary>
+                                  <div className={styles.propertyFields}>{others.map(field)}</div>
+                                </details>}
+                              </>;
+                            })()}
                           </>)}
-                          {libraryImages && <ImageReplacement
-                            key={`${active}:${pictureTarget?.openId ?? 0}`}
-                            call={call} originals={libraryImages} pending={pageEdit?.images} selectedIndex={pictureTarget?.index}
+                          {canvasEditing && <div ref={setObjectInspector} />}
+                          {libraryImages && (pictureTarget || selectedImageIndex !== undefined) && <ImageReplacement
+                            key={`${active}:${pictureTarget?.openId ?? 0}:${selectedImageIndex ?? ""}`}
+                            call={call} originals={libraryImages} pending={pageEdit?.images} selectedIndex={pictureTarget?.index ?? selectedImageIndex}
+                            autoOpen={!!pictureTarget}
                             disabled={!canGenerate || busy || saving || generationPending || conflict ||
                               (objectPage === active && objectSelection.dirty) ||
                               !!(pageEdit?.objectMoves || pageEdit?.objectTexts || pageEdit?.objectOrder || pageEdit?.objectGroups)}
-                            onChange={images => editPage({ images })} />}
+                            onChange={replacePageImages} />}
                         </>
                       ) : <p>选择页面以编辑属性。</p>}
                     </div>
@@ -1964,7 +2250,8 @@ function Studio({ session }: { session: AuthSessionResult }) {
                             </Button>
                           )}
                           <PageSources content={page.content} manual={!!detail.workspace.page_settings[page.id]?.manual}
-                            evidence={materialEvidence} focus={materialFocus} onClear={() => setMaterialTarget(undefined)} />
+                            evidence={materialEvidence} openRequest={sourceRequest} audit={bindings.status === "ready" && bindings.data.projectVersion === detail.project.version
+                              ? bindings.data.pages.find(item => item.id === page.id)?.audit : undefined} focus={materialFocus} onClear={() => setMaterialTarget(undefined)} />
                         </>
                       ) : <p>选择页面以查看数据和来源。</p>}
                       {buildingSearch && <details open={dataBuildingsOpen}
@@ -2086,8 +2373,7 @@ function Studio({ session }: { session: AuthSessionResult }) {
         photoTarget.pageId === active && <PhotoReplacementPicker key={`${photoTarget.pageId}:${photoTarget.objectId}:${photoTarget.version}`}
           call={call} detail={detail} pageId={photoTarget.pageId} objectId={photoTarget.objectId} onClose={() => setPhotoTarget(undefined)}
           onApplied={(result, expectedVersion) => {
-            setObjectPage(null);
-            acceptReviewedChange(result, expectedVersion, "楼宇照片已更换。");
+            if (acceptReviewedChange(result, expectedVersion, "楼宇照片已更换。")) setObjectPage(null);
           }} />}
       {buildingProposal && buildingPreset && <Dialog open dismissible={!proposalGenerating} title={buildingPreset.label} size="md"
         onOpenChange={value => { if (!value) setBuildingProposal(undefined); }}>
@@ -2097,6 +2383,12 @@ function Studio({ session }: { session: AuthSessionResult }) {
             buildingIds={buildingProposal.buildingIds} initialQuestion={buildingPreset[buildingProposal.language]} disabled={busy}
             buildingScenario={buildingProposal.scenario}
             onBuildingPeriodChange={period => setBuildingProposal({ ...buildingProposal, period })}
+            onPlanClient={canPlanClient(buildingProposal.scope) ? question => {
+              const { scope, buildingIds, period, language } = buildingProposal;
+              openBriefProjectSettings(question, "client", scope, { buildingIds, period, language });
+              setBuildingProposal(undefined);
+              setHandoff(null);
+            } : undefined}
             createProject={input => createScopedProposalProject(input, buildingProposal.scope)}
             onGenerating={setProposalGenerating} onGenerated={async id => {
               await open(id);
@@ -2107,14 +2399,17 @@ function Studio({ session }: { session: AuthSessionResult }) {
       </Dialog>}
       {homeProposal && homeGrant && <Dialog open dismissible={!proposalGenerating} title="核对提案" size="md"
         onOpenChange={(value) => { if (!value) setHomeProposal(""); }}
-        footer={<Button variant="ghost" disabled={proposalGenerating} onClick={() => openBriefProjectSettings(homeProposal)}>
-          打开项目设置
-        </Button>}>
+        footer={<div className={styles.actions}>
+          <Button variant="ghost" disabled={proposalGenerating} onClick={() => openBriefProjectSettings(homeProposal)}>
+            打开项目设置
+          </Button>
+        </div>}>
         <div className={`${styles.studio} ${styles.form}`}>
           <p>{homeProposal}</p>
           <ProposalPreview call={call} city={homeGrant.city ?? undefined}
             question={homeProposal} language="zh" period="" buildingIds={[]}
             initialQuestion={homeProposal} disabled={busy} createProject={createHomeProposalProject}
+            onPlanClient={canPlanClient(homeGrant) ? question => openBriefProjectSettings(question, "client", homeGrant) : undefined}
             onGenerating={setProposalGenerating} onGenerated={async (id) => {
               await open(id);
               setHomeProposal("");
@@ -2122,32 +2417,43 @@ function Studio({ session }: { session: AuthSessionResult }) {
             }} />
         </div>
       </Dialog>}
+      {clientProposal && <Dialog open title="核对对客提案" size="lg" dismissible={!proposalGenerating}
+        onOpenChange={value => { if (!value) setClientProposal(undefined); }}>
+        <div className={`${styles.studio} ${styles.form}`}>
+          <ClientProposal key={clientProposal.projectId} projectId={clientProposal.projectId} question={clientProposal.question}
+            call={call} onGenerating={setProposalGenerating} onGenerated={async id => {
+              await open(id);
+              setClientProposal(undefined);
+            }} />
+        </div>
+      </Dialog>}
       <Dialog
         open={createOpen}
         onOpenChange={(value) => {
           setCreateOpen(value);
-          if (!value) setCreateFromBrief(false);
+          if (!value) { setCreationBrief(""); setCreationEntryScope(undefined); setCreateAudience("internal"); }
         }}
         title="新建 Pitch"
         size="md"
         footer={
           <Button
-            disabled={busy || !name.trim() || !grants.length}
+            disabled={busy || !name.trim() || !creationScope || (createAudience === "client" && !canCreateClient)}
             onClick={() =>
               void run(async () => {
-                if (current.current.dirty) await flush();
-                const g = grants[scopeIndex] ?? grants[0],
-                  value = workspaceDetailSchema.parse(
+                if (current.current.detail) await flush();
+                if (!creationScope || (createAudience === "client" && !canCreateClient))
+                  throw new Error("请核对提案用途及业务范围授权。");
+                const value = workspaceDetailSchema.parse(
                     await call(
                       {
                         action: "create",
                         projectId: crypto.randomUUID(),
                         title: name.trim(),
                         scope: {
-                          organizationId: g.organizationId,
-                          region: g.region,
-                          city: g.city,
-                          businessLine: g.businessLine,
+                          organizationId: creationScope.organizationId,
+                          region: creationScope.region,
+                          city: creationScope.city,
+                          businessLine: creationScope.businessLine,
                         },
                         themeId: "colliers-default-v1",
                         themeVersion: 2,
@@ -2166,9 +2472,15 @@ function Studio({ session }: { session: AuthSessionResult }) {
                 setInspector(createFromBrief ? "assist" : "properties");
                 setAssistOpened(createFromBrief);
                 setMobile(chosen || createFromBrief ? "edit" : "add");
-                setAssistSeed(createFromBrief ? brief.trim() : "");
-                if (createFromBrief) setBrief("");
-                setCreateFromBrief(false);
+                setAssistSeed(creationBrief);
+                if (createAudience === "client") {
+                  setAssistOpened(false);
+                  setClientProposal({ projectId: value.project.id, question: creationBrief || undefined });
+                }
+                if (createFromBrief) setBrief(value => value.trim() === creationBrief ? "" : value);
+                setCreationBrief("");
+                setCreationEntryScope(undefined);
+                setCreateAudience("internal");
                 setName("");
               })
             }
@@ -2190,16 +2502,26 @@ function Studio({ session }: { session: AuthSessionResult }) {
           <label>
             所属区域
             <select
-              value={scopeIndex}
+              value={creationScopes[scopeIndex] ? scopeIndex : 0}
               onChange={(e) => setScopeIndex(+e.target.value)}
             >
-              {grants.map((g, i) => (
+              {creationScopes.map((g, i) => (
                 <option key={i} value={i}>
                   {g.region} · {g.city} · {g.businessLine}
                 </option>
               ))}
             </select>
           </label>
+          {(canCreateClient || createAudience === "client") && (
+            <label>
+              提案用途
+              <select value={createAudience} onChange={e => setCreateAudience(e.target.value === "client" ? "client" : "internal")}>
+                <option value="internal">内部使用</option>
+                <option value="client" disabled={!canCreateClient}>对客使用</option>
+              </select>
+            </label>
+          )}
+          {createAudience === "client" && !canCreateClient && <p role="status">请选有对客授权的业务范围和中文。</p>}
           <label>
             语言
             <select

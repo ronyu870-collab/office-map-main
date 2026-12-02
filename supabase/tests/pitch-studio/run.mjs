@@ -34,6 +34,17 @@ try {
   assert.equal(rows.length,25);assert.ok(rows.every(r=>r.relrowsecurity));
   for(const r of rows)assert.equal((await db.setup.query("select has_table_privilege('authenticated',$1,'INSERT') allowed",[r.relname])).rows[0].allowed,false);
  });
+ await check('only the server role can enter the current Pitch RPC through its invoker wrapper',async()=>{
+  const signatures=['public.pitch_studio_access(uuid,uuid,jsonb)','private.pitch_studio_access(uuid,uuid,jsonb)',
+   'private.pitch_studio_access_before_document_audit(uuid,uuid,jsonb)'];
+  for (const role of ['service_role','authenticated','anon']) {
+   const {rows}=await db.setup.query('select signature, has_function_privilege($1::name, signature, \'EXECUTE\') allowed from unnest($2::text[]) as f(signature)',[role,signatures]);
+   assert.deepEqual(rows.map(row=>row.allowed),role==='service_role'?[true,true,false]:[false,false,false]);
+  }
+  await db.setup.query('set role anon');
+  try {await assert.rejects(db.setup.query('select public.pitch_studio_access($1,$2,$3)',[OWNER,sessionFor(OWNER),{action:'catalog'}]),e=>e.code==='42501');}
+  finally {await db.setup.query('reset role');}
+ });
  await check('disabled pilot and ungranted accounts fail closed',async()=>{
   await assert.rejects(db.rpc(OWNER,{action:'catalog'}),e=>e.code==='42501');
   await db.setup.query('update private.pitch_control set enabled=true');
@@ -82,6 +93,10 @@ try {
   await createProject(owner,input);await createProject(owner,input);
   const reopened=await db.rpc(OWNER,{action:'get_project',projectId});assert.equal(reopened.slides.length,1);
   assert.equal(reopened.slides[0].theme_version,1);assert.equal(reopened.slides[0].source_snapshot[0].kind,'synthetic');
+  const pinned=(await db.setup.query("select state,visibility from pitch_asset_versions where asset_id=$1 and version=1",[assetId])).rows[0];
+  assert.deepEqual(pinned,{state:'draft',visibility:'private'});
+  assert.match((await previewPage(owner,{action:'preview',projectId,page:0})).svg,/<svg/);
+  await assert.rejects(previewPage(ctx(OTHER),{action:'preview',projectId,page:0}),/PITCH_DENIED/);
   assert.equal((await db.rpc(OWNER,{action:'list_projects'})).length,1);
   assert.equal((await db.asUser(OTHER,'select * from pitch_projects')).rowCount,0);
   await assert.rejects(db.rpc(OTHER,{action:'get_project',projectId}),e=>e.code==='42501');
@@ -156,7 +171,13 @@ try {
   assert.equal((await db.asUser(OTHER,'select * from pitch_content_assets')).rowCount,1);
   assert.deepEqual((await db.asUser(OTHER,'select version from pitch_asset_versions')).rows.map(x=>x.version),[2]);
   const historical=await db.rpc(OWNER,{action:'get_project',projectId});assert.equal(historical.slides[0].asset_version,1);
+  assert.deepEqual(historical.slides[0].content,before.version.content);
+  assert.match((await previewPage(owner,{action:'preview',projectId,page:0})).svg,/<svg/);
+  await assert.rejects(db.rpc(OTHER,{action:'get_project',projectId}),e=>e.code==='42501');
+  assert.ok((await downloadExport(owner,artifact)).byteLength>0);
   await db.setup.query("update pitch_content_assets set state='archived' where id=$1",[assetId]);
+  await assert.rejects(db.rpc(OWNER,{action:'get_project',projectId}),e=>e.code==='42501');
+  await assert.rejects(previewPage(owner,{action:'preview',projectId,page:0}),/PITCH_DENIED/);
   await assert.rejects(downloadExport(owner,artifact),/PITCH_DENIED/);
   await db.setup.query("update pitch_content_assets set state='published' where id=$1",[assetId]);
   // Reading and internal generation never imply external-model approval.
@@ -226,9 +247,20 @@ try {
   await db.setup.query('update private.pitch_grants set enabled=false where user_id=$1',[OWNER]);
   await runRenderExport(owner,command);await assert.rejects(previewPage(owner,{action:'preview',projectId:studioProject,page:0}),/PITCH_DENIED/);await assert.rejects(downloadArtifact(owner,latest),/PITCH_DENIED/);
   await assert.rejects(db.rpc(OWNER,{action:'export_status',projectId:studioProject,exportId:command.exportId}),e=>e.code==='42501');
+  const queued=(await db.setup.query(`select e.state,j.state job_state,j.error_code
+    from pitch_exports e join pitch_jobs j on j.id=e.job_id where e.id=$1`,[command.exportId])).rows[0];
+  assert.deepEqual(queued,{state:'pending',job_state:'queued',error_code:null});
   await db.setup.query('update private.pitch_grants set enabled=true where user_id=$1',[OWNER]);
   await db.setup.query("update pitch_jobs set lease_until=now()-interval '1 second' where id=$1",[command.exportId]);
   const state=await db.rpc(OWNER,{action:'export_status',projectId:studioProject,exportId:command.exportId});assert.equal(state.state,'failed');assert.equal(state.error_code,'PITCH_WORKER_TIMEOUT');
+ });
+ await check('a live export worker can persist a failure before its claim',async()=>{
+  const projectId=studioProject,exportId=randomUUID();
+  assert.equal((await prepareRenderExport(owner,{action:'export_start',projectId,exportId,audience:'internal',format:'pdf'})).state,'pending');
+  assert.deepEqual(await db.rpc(OWNER,{action:'export_fail',projectId,exportId,workerToken:randomUUID(),
+    beforeClaim:true,errorCode:'PITCH_UNAVAILABLE'}),{state:'failed'});
+  const status=await db.rpc(OWNER,{action:'export_status',projectId,exportId});
+  assert.equal(status.state,'failed');assert.equal(status.error_code,'PITCH_UNAVAILABLE');
  });
  await check('revoked team photo source prevents preview and all export formats',async()=>{
   const row=await db.rpc(OWNER,{action:'get_asset',assetId:studioParts[5].assetId}),mid=row.media[0].id;

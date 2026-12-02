@@ -322,7 +322,7 @@ export function ProposalRevision({ call, detail, question, active, selected, obj
     ? { input: current.regeneration, data: current.refreshPlan, edition: current.editionReview } : undefined;
   const suggestedPeriod = current?.status === "refresh-review" ? current.refreshPlan.brief.period ?? undefined : undefined;
   return <>
-    <Button variant="ghost" disabled={disabled || !question.trim()}
+    <Button disabled={disabled || !question.trim()}
       loading={working === "preview"} loadingLabel="正在准备修改…" onClick={() => void run("preview")}>
       预览修改
     </Button>

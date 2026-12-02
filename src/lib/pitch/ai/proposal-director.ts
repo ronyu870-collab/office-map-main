@@ -8,6 +8,10 @@ import type {
 import type { UnifiedProposalContext } from "../proposals/unified-projection";
 import type { ClientRequirement, ProposalInterpretation, ProposalPriority, ProposalRequest } from "./proposal-brief";
 import { interpretProposal, type ProposalModel } from "./proposal-interpretation";
+import { rankProposalCandidates, type ProposalCandidateReview } from "./proposal-matching";
+import type { ProposalRequirements } from "./proposal-requirements";
+import type { ProposalInventoryProof, ProposalMatchingRead, ProposalMatchingReadInput } from "./proposal-inventory";
+import { composeProposalMatchingPage } from "./proposal-matching-page";
 import {
   resolveProposalBuildings, resolveProposalPeriod, type FormalProposalPeriod, type ProposalBuildingCandidate,
 } from "./proposal-scope";
@@ -39,6 +43,7 @@ export type ProposalComposerInput = {
   priorities: Awaited<ReturnType<typeof interpretProposal>>["brief"]["priorities"];
   requestedPriorities?: readonly ProposalPriority[];
   clientRequirements?: readonly ClientRequirement[];
+  selectionReview?: ProposalSelectionEvidence;
   requestedStyle?: ProposalBrief["style"];
   assetIds: readonly string[];
   analysisResultId?: string;
@@ -49,8 +54,9 @@ export type ProposalDirectorPorts = {
     scope: PitchScope;
     defaults?: { buildingIds?: string[]; targetClient?: string; language?: "zh" | "en" };
   }>;
-  buildings(input: Pick<ProposalComposerInput["brief"], "city" | "submarkets">, signal: AbortSignal): Promise<ProposalBuildingCandidate[]>;
+  buildings(input: Pick<ProposalComposerInput["brief"], "city" | "submarkets"> & { matching?: boolean }, signal: AbortSignal): Promise<ProposalBuildingCandidate[]>;
   periods(input: Pick<ProposalComposerInput["brief"], "city" | "submarkets" | "buildingIds" | "scenario">, signal: AbortSignal): Promise<FormalProposalPeriod[]>;
+  inventory?(input: ProposalMatchingReadInput, signal: AbortSignal): Promise<ProposalMatchingRead>;
   compose(input: ProposalComposerInput, signal: AbortSignal): Promise<{
     pages: ComposedProposalPage[];
     gaps: ProposalPlan["gaps"];
@@ -80,6 +86,12 @@ export type DirectedProposalPlan = Omit<ProposalPlan, "slides"> & {
 };
 
 type ModelRoute = Pick<Awaited<ReturnType<typeof interpretProposal>>, "modelCalls" | "modelStatus">;
+type MatchingReview = { candidateReviews?: ProposalCandidateReview[]; requirementAmbiguities?: string[]; selectionShortfall?: number };
+export type ProposalSelectionEvidence = {
+  requirements: ProposalRequirements;
+  candidates: ProposalCandidateReview[];
+  proofs: ProposalInventoryProof[];
+};
 type PlanState = { status: "clarification" | "unavailable"; code: string; message: string; candidates?: ProposalBuildingCandidate[] }
   | {
     status: "ready";
@@ -92,8 +104,9 @@ type PlanState = { status: "clarification" | "unavailable"; code: string; messag
     queryReceipts?: readonly QueryReceipt[];
     verifySources?: () => Promise<void>;
     acceptedSlots?: ProposalInterpretation;
+    selectionReview?: ProposalSelectionEvidence;
   };
-export type ProposalPlanningResult = PlanState & ModelRoute;
+export type ProposalPlanningResult = PlanState & ModelRoute & MatchingReview;
 
 const titles = {
   "leasing-agency": ["招商代理提案", "Leasing Agency Proposal"],
@@ -112,6 +125,7 @@ const failureMessages = {
   "multiple-targets": ["请明确一个目标项目。", "Select one target property."],
   "comparison-scope": ["请说明子市场，或明确选择要比较的楼宇。", "Specify a submarket or select the properties to compare."],
   "insufficient-buildings": ["当前范围符合条件的楼宇不足，请调整范围或数量。", "Adjust the scope or count to fit the available properties."],
+  "requirements-clarification": ["请确认面积和预算的适用口径，再进行选楼。", "Confirm the area or budget basis before selecting buildings."],
   "analysis-result": ["请选择现有的分析结果。", "Select an existing analysis result."],
   "project-scope": ["请在对应业务范围内打开项目后继续。", "Open a project in the relevant business scope."],
   "city-scope": ["此项目和所需城市的范围不同，请切换到对应项目。", "Switch to a project in the requested city."],
@@ -121,6 +135,13 @@ const failureMessages = {
   "authorization-denied": ["当前范围或来源未获授权。", "The requested scope or sources are unavailable under your current permissions."],
   "no-evidence": ["当前范围与用途缺少可生成页面的获权来源。", "There is no usable evidence for this proposal in the current scope."],
 } as const;
+
+const ambiguityMessages: Record<string, readonly [string, string]> = {
+  "area-conflict": ["请给出一组明确的面积条件。", "Provide one clear area range."],
+  "budget-conflict": ["请给出一组口径一致的预算条件。", "Provide one budget range with a consistent basis."],
+  "budget-period": ["请明确预算按天、月还是年计算。", "Specify whether the budget is daily, monthly or annual."],
+  "budget-basis": ["请明确预算指报价租金、净有效租金还是综合费用。", "Specify asking rent, net effective rent or total occupancy cost."],
+};
 
 function describeBlock(block: SlideContent["blocks"][number], locale: "zh" | "en") {
   switch (block.kind) {
@@ -184,8 +205,20 @@ function buildPlan(
   scope: PitchScope,
   composition: Awaited<ReturnType<ProposalDirectorPorts["compose"]>>,
   priorities: readonly ProposalPriority[],
+  selectionReview?: ProposalSelectionEvidence,
 ) {
   const chosen = chooseProposalPages(composition.pages, brief.pages, priorities);
+  if (selectionReview && composition.queryReceipts?.length) {
+    const eligible = new Map(composition.queryReceipts.filter(({ binding }) => binding.disclosure === "internal")
+      .map(receipt => [receipt.result.resultId, receipt]));
+    const hasQuerySource = ({ content }: ComposedProposalPage) => content.sources.some(source => {
+      const receipt = eligible.get(source.id);
+      return receipt && source.kind === "record" && source.recordId === source.id
+        && source.locator === `${receipt.id} · ${source.id}` && source.version === receipt.binding.dataVersion;
+    });
+    const evidence = composition.pages.find(hasQuerySource);
+    if (evidence && ![...chosen].some(hasQuerySource)) chosen.add(evidence);
+  }
   const omitted: ProposalPlan["gaps"] = [];
   const usedPages = composition.pages.filter(page => {
     if (chosen.has(page)) return true;
@@ -251,7 +284,8 @@ function buildPlan(
     };
   });
   const analysisPriorities = priorities.length ? priorities : undefined;
-  const fingerprint = digest({ scope, brief, recipe: composition.recipeVersion, theme: composition.theme, analysisPriorities, data, visuals, narrative, gaps });
+  const fingerprint = digest({ scope, brief, recipe: composition.recipeVersion, theme: composition.theme, analysisPriorities, data, visuals, narrative, gaps,
+    ...(selectionReview ? { selectionReview } : {}) });
   const snapshot: PitchContextSnapshot = { scope, brief, data, visuals, fingerprint, isTestData };
   const ids = validated.map((page, index) => stableId(`pitch-proposal-page/1:${fingerprint}:${page.pageKind}:${index}`));
   const slides: DirectedSlide[] = validated.map((page, index) => {
@@ -279,11 +313,48 @@ function buildPlan(
   });
   const plan: DirectedProposalPlan = { id: stableId("pitch-proposal/1:" + fingerprint), version: 1, title: brief.title, contextFingerprint: fingerprint,
     slides, gaps, ...(analysisPriorities ? { analysisPriorities } : {}), ...(composition.theme ? { theme: composition.theme } : {}) };
-  const generation = validated.every(page => !!page.generation)
-    ? [...new Map(validated.map(page => [digest(page.generation!.part), page.generation!])).values()] : null;
+  const generatedPages = validated.filter(page => page.pageKind !== "selection-matching");
+  const generation = generatedPages.length && generatedPages.every(page => !!page.generation)
+    ? [...new Map(generatedPages.map(page => [digest(page.generation!.part), page.generation!])).values()] : null;
   return { plan, snapshot, generation, verifySources: composition.verifySources,
     ...(citedReceipts.size ? { queryReceipts: [...citedReceipts] } : {}),
     pages: validated.map((page, index) => ({ id: ids[index], content: page.content, layoutId: page.layoutId })) };
+}
+
+function applyCandidateReview(buildings: readonly ProposalBuildingCandidate[], explicit: readonly ProposalBuildingCandidate[], wanted: number,
+  requirements: ProposalRequirements, read: ProposalMatchingRead, language: ProposalBrief["language"]) {
+  const candidatesById = new Map(buildings.map(building => [building.id, building]));
+  const explicitIds = new Set(explicit.map(building => building.id));
+  const evidenceById = new Map(read.candidates.map(candidate => [candidate.id, candidate]));
+  const ranked = rankProposalCandidates(requirements, buildings.map(({ id, name }) => ({ ...evidenceById.get(id),
+    id, name, explicit: explicitIds.has(id) })), read.observedOn, language);
+  const byId = new Map(ranked.map(review => [review.id, review]));
+  const kept = explicit.flatMap(({ id }) => {
+    const review = byId.get(id);
+    return review ? [{ ...review, explicit: true }] : [];
+  });
+  const eligible = ranked.filter(review => !explicitIds.has(review.id) && (review.status === "exact" || review.status === "relaxed"));
+  const selected = [...kept, ...eligible.slice(0, wanted - kept.length)];
+  const selectedIds = new Set(selected.map(review => review.id));
+  const shortfall = wanted - selected.length;
+  const references = shortfall > 0 ? ranked.filter(review => !selectedIds.has(review.id)).slice(0, 10) : [];
+  const proofsBySource = new Map<string, ProposalInventoryProof>();
+  for (const review of [...selected, ...references]) {
+    if (!review.unit) continue;
+    const { sourceRow, sourceVersion } = review.unit;
+    const matched = read.proofs.filter(proof => proof.snapshot.entityId === review.id && proof.source.locator === sourceRow
+      && proof.source.version === sourceVersion);
+    if (matched.length !== 1) throw new Error("PITCH_PROPOSAL_RECIPE_BINDING_MISSING");
+    proofsBySource.set(sourceRow, matched[0]);
+  }
+  const proofs = selected.flatMap(review => {
+    if (!review.unit) return [];
+    return [proofsBySource.get(review.unit.sourceRow)!];
+  });
+  return { buildings: selected.map(review => candidatesById.get(review.id)!),
+    selection: selected.some(review => !review.explicit) ? "scoped-sample" as const : "explicit" as const,
+    matching: { candidateReviews: [...selected, ...references], ...(shortfall > 0 ? { selectionShortfall: shortfall } : {}) },
+    selectionReview: { requirements, candidates: selected, proofs } satisfies ProposalSelectionEvidence };
 }
 
 export async function directProposal(
@@ -295,10 +366,12 @@ export async function directProposal(
 ): Promise<ProposalPlanningResult> {
   signal.throwIfAborted();
   const { brief: understood, acceptedSlots, ...route } = await interpretProposal(input, signal, model, reviewed);
+  let matching: MatchingReview = {};
   const fail = (code: keyof typeof failureMessages, unavailable = false, candidates?: ProposalBuildingCandidate[]): ProposalPlanningResult => ({
     status: unavailable ? "unavailable" : "clarification", code,
     message: failureMessages[code][understood.language === "en" ? 1 : 0],
     ...(candidates ? { candidates } : {}),
+    ...matching,
     ...route,
   });
   const scenario = understood.scenario;
@@ -312,28 +385,49 @@ export async function directProposal(
     if (city.normalize("NFKC") !== scope.city.normalize("NFKC")) return fail("city-scope");
     const submarkets = understood.submarkets;
     const needsBuildings = scenario !== "market-report" && scenario !== "analysis-briefing";
+    const requirements = understood.selectionRequirements;
+    const constrained = input.audience === "internal" && (scenario === "site-selection" || scenario === "office-comparison")
+      && !!(requirements.area || requirements.budget || requirements.ambiguities.length);
+    if (constrained && requirements.ambiguities.length) {
+      matching = { requirementAmbiguities: requirements.ambiguities.map(code =>
+        (ambiguityMessages[code] ?? failureMessages["requirements-clarification"])[understood.language === "en" ? 1 : 0]) };
+      return fail("requirements-clarification");
+    }
+    const inheritsBuildings = !understood.buildingIds.length && !understood.buildingQueries.length && !submarkets.length;
+    const projectBuildings = inheritsBuildings ? defaults?.buildingIds ?? [] : [];
     const target = resolveProposalBuildings({
-      ...understood, city,
-      buildingIds: understood.buildingIds.length || understood.buildingQueries.length || submarkets.length
-        ? understood.buildingIds : defaults?.buildingIds ?? [],
-    }, needsBuildings ? await ports.buildings({ city, submarkets }, signal) : []);
+      ...understood, city, buildingIds: projectBuildings.length ? projectBuildings : understood.buildingIds,
+    }, needsBuildings ? await ports.buildings({ city, submarkets, ...(constrained ? { matching: true } : {}) }, signal) : [],
+    { deferMatching: constrained, fixedSelection: constrained && projectBuildings.length > 0 });
     signal.throwIfAborted();
     if (target.status !== "resolved") {
       return fail(target.code, false, target.code === "ambiguous-building" ? target.candidates : undefined);
     }
-    const buildingIds = target.buildings.map(item => item.id);
+    let buildings = target.buildings;
+    let selection = target.selection;
+    let selectionReview: ProposalSelectionEvidence | undefined;
     const formalNeeded = scenario === "market-report" || scenario === "site-selection" || scenario === "office-comparison" || !!understood.period;
     let period: string | null = null;
     let start: string | null = null;
     if (formalNeeded || needsBuildings) {
+      const buildingIds = target.matching && target.matching.candidates.length > buildings.length ? [] : buildings.map(item => item.id);
       const formal = resolveProposalPeriod(understood, await ports.periods({ city, submarkets, buildingIds, scenario }, signal));
       if (formal.status === "incomplete") return fail("period-incomplete");
       if (formal.status === "conflict") return fail("period-conflict");
       if (formal.status === "unavailable" && formalNeeded) return fail("period-unavailable", true);
       if (formal.status === "resolved") ({ period, start } = formal);
     }
+    if (target.matching && period) {
+      if (!ports.inventory) return fail("no-evidence", true);
+      const { candidates, wanted } = target.matching;
+      const read = await ports.inventory({ buildings: candidates, scope, period, submarkets,
+        language: understood.language, projectId: input.projectId }, signal);
+      ({ buildings, selection, matching, selectionReview } = applyCandidateReview(candidates, buildings, wanted, requirements, read, understood.language));
+      if (buildings.length < 2) return fail("insufficient-buildings");
+    }
+    const buildingIds = buildings.map(item => item.id);
     const client = understood.targetClient ?? defaults?.targetClient ?? null;
-    const subject = target.buildings.length === 1 ? target.buildings[0].name
+    const subject = buildings.length === 1 ? buildings[0].name
       : scenario === "market-report" ? [city, period].filter(Boolean).join(" ")
         : scenario === "site-selection" ? client : null;
     const title = [subject, titles[scenario][understood.language === "en" ? 1 : 0]].filter(Boolean).join(" · ").slice(0, 160);
@@ -341,14 +435,20 @@ export async function directProposal(
       style: understood.style, audience: input.audience, title, targetClient: client, period, start, pages: understood.pages };
     signal.throwIfAborted();
     const modelStyle = (acceptedSlots ?? reviewed)?.style;
-    const composed = await ports.compose({ brief, scope, projectId: input.projectId, buildings: target.buildings, priorities: understood.priorities,
-      requestedPriorities: understood.requestedPriorities, clientRequirements: understood.clientRequirements,
+    const composed = await ports.compose({ brief, scope, projectId: input.projectId, buildings, priorities: understood.priorities,
+      requestedPriorities: understood.requestedPriorities, clientRequirements: understood.clientRequirements, selectionReview,
       requestedStyle: understood.explicitStyle ?? (modelStyle === understood.style ? modelStyle : undefined),
       assetIds: input.assetIds, analysisResultId: input.analysisResultId }, signal);
     signal.throwIfAborted();
-    const ready = buildPlan(brief, scope, composed, understood.requestedPriorities);
+    const recommendation = composeProposalMatchingPage(selectionReview, brief.language, brief.period);
+    if (recommendation && composed.pages.length) {
+      const requirementsPage = composed.pages.findIndex(page => page.pageKind === "requirements");
+      composed.pages.splice(requirementsPage < 0 ? composed.pages.length : requirementsPage + 1, 0, recommendation);
+    }
+    const ready = buildPlan(brief, scope, composed, understood.requestedPriorities, selectionReview);
     if (!ready) return fail("no-evidence", true);
-    return { status: "ready", selection: target.selection, ...ready, ...route, ...(acceptedSlots ? { acceptedSlots } : {}) };
+    return { status: "ready", selection, ...ready, ...route, ...matching,
+      ...(selectionReview ? { selectionReview } : {}), ...(acceptedSlots ? { acceptedSlots } : {}) };
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof Error && ["PITCH_DENIED", "QUERY_DENIED"].includes(error.message)) {

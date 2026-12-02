@@ -9,6 +9,7 @@ import { businessReadSchema, businessCommandSchema } from './protocol';
 import { DYNAMIC_CAPABILITIES } from './recipes';
 import { searchPitchBuildings } from './adapter';
 import { generateBusinessProject, saveBusinessProfile, restoreBusinessProject, compareBusinessSnapshots } from './workflow';
+import { generateClientProposal, readClientProposalPlan } from './client-proposal';
 const headers={'Cache-Control':'private, no-store',Vary:'Authorization, x-colliers-impersonate-user','X-Content-Type-Options':'nosniff'};
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers});
 export async function handleBusinessRequest(request:Request,deps:PitchDependencies) {
@@ -16,6 +17,7 @@ export async function handleBusinessRequest(request:Request,deps:PitchDependenci
     const ctx=await authorizePitch(request,deps);if(!isQuerySameOrigin(request))return reply({error:'请求来源不受信任。'},403);
     if(request.method==='GET') {
       const c=businessReadSchema.parse(Object.fromEntries(new URL(request.url).searchParams));
+      if(c.action==='client_plan')return reply(await readClientProposalPlan(ctx,c));
       if(c.action==='buildings')return reply(await searchPitchBuildings(ctx,c.q,c.offset));
       if(c.action==='compare') {
         const before=await pitchRpc(ctx,{action:'business_generation',projectId:c.projectId}),after=await pitchRpc(ctx,{action:'business_generation',projectId:c.otherProjectId});
@@ -31,6 +33,7 @@ export async function handleBusinessRequest(request:Request,deps:PitchDependenci
     const read=await readQueryBody(request,randomBytes(32));if(read.rejection)return reply({error:'请求过大、编码无效或未完整接收。'},read.rejection==='body_too_large'?413:400);
     let raw:unknown;try{raw=JSON.parse(read.text??'');}catch{return reply({error:'JSON 格式不合法。'},400);}
     const c=businessCommandSchema.parse(raw);
+    if(c.action==='client_generate')return reply(await generateClientProposal(ctx,c));
     if(c.action==='generate')return reply(await generateBusinessProject(ctx,c));
     if(c.action==='profile_save')return reply(await saveBusinessProfile(ctx,c));
     if(c.action==='restore')return reply(await restoreBusinessProject(ctx,c));

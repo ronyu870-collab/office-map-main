@@ -18,7 +18,7 @@ import {
 } from "./workflow";
 import { recommendAssets, preparePitch, suggestOutline } from "./routing";
 import type { PreviewProposalQuarter, ProposalRevisionServices } from "./proposal-revision-runtime";
-import type { ProposalExecution } from "./proposal-workflow";
+import type { ProposalExecution, ReviewedProposal } from "./proposal-workflow";
 const headers = {
   "Cache-Control": "private, no-store",
   Vary: "Authorization, x-colliers-impersonate-user",
@@ -79,7 +79,12 @@ export async function handleAiRequest(
     if (c.action === "proposal_plan") {
       const { prepareProposal } = await import("./proposal-runtime");
       const { authorizedProposalModel } = await import("./proposal-model");
-      return reply(await prepareProposal(ctx, c.input, await authorizedProposalModel(ctx, c.input), proposalExecution?.(ctx).director));
+      const actor = ctx;
+      const inspect = proposalExecution ? undefined : async (reviewed: ReviewedProposal) => {
+        const { previewProposalGeneration } = await import("./proposal-generation-runtime");
+        return previewProposalGeneration(actor, reviewed, c.input.projectId);
+      };
+      return reply(await prepareProposal(ctx, c.input, await authorizedProposalModel(ctx, c.input), proposalExecution?.(ctx).director, inspect));
     }
     if (c.action === "proposal_generate") {
       if (proposalExecution) {

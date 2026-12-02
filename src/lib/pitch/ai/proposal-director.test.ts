@@ -90,6 +90,51 @@ function recipePorts(scenario: "leasing-agency" | "office-comparison" | "market-
 }
 
 describe("Proposal Director review and generation", () => {
+  it("uses saved candidate order for a new site selection and resamples for an explicit submarket", async () => {
+    const director = ports();
+    const candidates = [...competitors, { ...target, submarket: "CBD" }];
+    director.buildings = async () => candidates;
+    const sampleQuestion = request("制作CBD五个甲级写字楼的选址对比。");
+    const sampled = await directProposal(sampleQuestion, director, newSignal());
+    expect(sampled.status).toBe("ready");
+    if (sampled.status !== "ready") throw new Error("Expected regional sample");
+    const initial = sampled.snapshot.brief.buildingIds;
+    const replacement = candidates.find(candidate => !initial.includes(candidate.id))!;
+    const expected = [...initial.slice(1), replacement.id];
+    director.scope = async () => ({ scope, defaults: { buildingIds: expected } });
+
+    const resampled = await directProposal(sampleQuestion, director, newSignal());
+    expect(resampled).toMatchObject({ status: "ready", selection: "scoped-sample", snapshot: { brief: { buildingIds: initial } } });
+    const reviewed = await directProposal(request("用已关联的五栋甲级写字楼制作办公选址方案。"), director, newSignal());
+    expect(reviewed).toMatchObject({ status: "ready", selection: "explicit", snapshot: { brief: { buildingIds: expected } } });
+  });
+
+  it("keeps the pinned project scope for a numeric requirement and cannot fill a one-building scope", async () => {
+    const director = ports();
+    let pinned = competitors.slice(0, 2).map(building => building.id);
+    director.scope = async () => ({ scope, defaults: { buildingIds: pinned } });
+    const inventory = vi.fn<NonNullable<ProposalDirectorPorts["inventory"]>>().mockResolvedValue({
+      candidates: [], proofs: [], observedOn: "2026-07-01",
+    });
+    director.inventory = inventory;
+    const inspectPeriods = vi.spyOn(director, "periods");
+    const userRequest = request("制作办公选址方案，建筑面积500至520平方米");
+    const reviewed = await directProposal(userRequest, director, newSignal());
+    expect(reviewed).toMatchObject({ status: "ready", selection: "explicit", snapshot: { brief: { buildingIds: pinned } } });
+    expect(inventory.mock.calls[0][0].buildings.map(building => building.id)).toEqual(pinned);
+    expect(inspectPeriods.mock.calls[0][0].buildingIds).toEqual(pinned);
+
+    pinned = [pinned[0]];
+    const lone = await directProposal(userRequest, director, newSignal());
+    expect(lone).toMatchObject({ status: "clarification", code: "insufficient-buildings", selectionShortfall: 1,
+      candidateReviews: [{ id: pinned[0], explicit: true }] });
+    expect(inventory.mock.calls[1][0].buildings.map(building => building.id)).toEqual(pinned);
+    expect(inspectPeriods.mock.calls[1][0].buildingIds).toEqual(pinned);
+
+    await directProposal({ ...userRequest, question: userRequest.question + "，比较CBD两栋写字楼" }, director, newSignal());
+    expect(inventory.mock.calls[2][0].buildings.map(building => building.id)).toEqual(competitors.map(building => building.id));
+  });
+
   it.each([projectId, undefined])("replays a reviewed brief in the leased worker and rechecks formal evidence (initial project %s)", async initialProject => {
     const director = recipePorts("market-report");
     const periods = vi.spyOn(director, "periods");

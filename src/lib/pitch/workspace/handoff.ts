@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { quarterKey, quarterSchema } from '@/src/lib/intelligence/query/contracts';
-import { runPitchDataAdapter } from '../business/adapter';
+import { resultContent, runPitchDataAdapter } from '../business/adapter';
 import { analysisEndPeriod, readAnalysisPlan } from '../business/analysis-source';
 import { documentDataVersion } from '../business/document-version';
 import { dynamicParametersSchema } from '../business/protocol';
@@ -70,7 +70,12 @@ async function prepareHandoff(ctx: PitchContext, input: Handoff, stackingPort?: 
   const fingerprint = digest(Buffer.from(JSON.stringify({ source, projectId: input.projectId, parameters, language, version, authority: snapshot.binding })));
   return { status: 'ready' as const, buildingIds, submarkets, period: periodKey ?? '', language, binding, version, parameters, fingerprint,
     ...(research ? { sourceCity: '北京' } : {}),
-    pages: snapshot.content.map(content => ({ title: content.title, blocks: content.blocks, sources: content.sources })),
+    pages: snapshot.content.map((content, index) => {
+      // Review the complete authorized table, including diagnostics that belong in data sources after generation.
+      const page = analysis && index === 0
+        ? resultContent(snapshot.results[0], parameters, language, snapshot.dataAsOf, 0, 'review') : content;
+      return { title: page.title, blocks: page.blocks, sources: page.sources };
+    }),
   };
 }
 export async function reviewHandoff(ctx: PitchContext, command: Extract<HandoffCommand, { action: 'review_handoff' }>, stackingPort?: StackingHandoffPort) {

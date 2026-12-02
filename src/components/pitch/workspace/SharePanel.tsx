@@ -3,6 +3,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Button, Dialog, Input } from "@/src/components/ui";
 import { pitchSharePath } from "@/src/lib/pitch/workspace/shareLink";
+import type { WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
 import { WorkspaceError, type Call } from "./client";
 
 type ShareReceipt = {
@@ -21,11 +22,13 @@ type Props = {
   pageIds: string[];
   canCreate: boolean;
   call: Call;
+  flush?: () => Promise<WorkspaceDetail>;
+  beforeOpen?: () => void;
 };
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });
 
-export function SharePanel({ projectId, version, active, selected, pageIds, canCreate, call }: Props) {
+export function SharePanel({ projectId, version, active, selected, pageIds, canCreate, call, flush, beforeOpen }: Props) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [range, setRange] = useState("all");
@@ -56,16 +59,22 @@ export function SharePanel({ projectId, version, active, selected, pageIds, canC
     event.preventDefault();
     if (!canCreate || pending || !pages.length) return;
     const recipientEmail = email.trim().toLowerCase();
-    const shareKey = JSON.stringify([version, recipientEmail, pages]);
-    if (retry.current?.key !== shareKey) retry.current = { key: shareKey, id: crypto.randomUUID() };
     setPending(true);
     setError("");
     setNotice("");
     setVisibleUrl("");
     try {
+      const saved = await flush?.();
+      if (saved && saved.project.id !== projectId) throw new WorkspaceError("项目已切换。", 409);
+      const expectedVersion = saved?.project.version ?? version;
+      const slideIds = saved ? saved.slides.filter(({ id }) => range === "all" ||
+        (range === "current" ? id === active : selected.includes(id))).map(({ id }) => id) : pages;
+      if (!slideIds.length) throw new WorkspaceError("请重新选择页面。", 409);
+      const shareKey = JSON.stringify([expectedVersion, recipientEmail, slideIds]);
+      if (retry.current?.key !== shareKey) retry.current = { key: shareKey, id: crypto.randomUUID() };
       const receipt = await call<ShareReceipt>({
-        action: "share_create", projectId, expectedVersion: version, recipientEmail,
-        shareId: retry.current.id, slideIds: pages,
+        action: "share_create", projectId, expectedVersion, recipientEmail,
+        shareId: retry.current.id, slideIds,
       }, true);
       retry.current = null;
       setLinks(previous => [receipt, ...(previous ?? []).filter(item => item.id !== receipt.id)]);
@@ -114,7 +123,7 @@ export function SharePanel({ projectId, version, active, selected, pageIds, canC
   }
 
   return <>
-    <Button variant="ghost" onClick={() => void load()}>共享</Button>
+    <Button variant="ghost" onClick={() => { beforeOpen?.(); void load(); }}>共享</Button>
     <Dialog open={open} onOpenChange={setOpen} dismissible={!pending} title="共享演示"
       description="指定已获授权的账号查阅选定页面。链接固定在当前保存版本。">
       <div className="grid gap-4">

@@ -16,6 +16,8 @@ import {
 } from "./database.mjs";
 import { businessFixture, dynamicFixture, TEST_SCOPE as scope } from "./business-fixtures.mjs";
 import { installPitchDataFixture } from "./business-data-fixture.mjs";
+import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial,
+  pitchInventoryPin, pitchInventorySource } from "./inventory-fixture.mjs";
 import { grantQuery } from "../ai-query-authority/database.mjs";
 import { BUILDINGS } from "../ai-query-authority/snapshot-fixture.mjs";
 const require = createRequire(import.meta.url),
@@ -49,7 +51,7 @@ const rpcOrder = {
     "p_building_ids",
   ],
 };
-function ctx(uid) {
+function ctx(uid, connection = db.setup) {
   return {
     identity: {
       actorId: uid,
@@ -64,11 +66,11 @@ function ctx(uid) {
           async abortSignal() {
             try {
               if (name === "pitch_studio_access")
-                return { data: await db.rpc(uid, args.p_input), error: null };
+                return { data: await db.rpc(uid, args.p_input, connection), error: null };
               const keys = rpcOrder[name];
               assert.ok(keys);
               const query = `select public.${name}(${keys.map((_, i) => "$" + (i + 1)).join(",")}) result`;
-              const result = await db.setup.query(
+              const result = await connection.query(
                 query,
                 keys.map((k) =>
                   k === "p_periods" ? JSON.stringify(args[k]) : args[k],
@@ -410,6 +412,12 @@ try {
       const page = deck.slides.at(-1);
       assert.equal(deck.workspace.page_settings[page.id].origin, "user");
       assert.equal(page.content.sources[0].kind, "record");
+      assert.match(page.content.sources[0].label, /未经业务数据核验/);
+      assert.match(JSON.stringify(page.scene), /含人工补充，仅供内部参考/);
+      assert.doesNotMatch(JSON.stringify(page.scene), /未经业务数据核验/);
+      const { readDocumentBindings } = require("../../../src/lib/pitch/workspace/documentBindings.ts");
+      const binding = (await readDocumentBindings(ordinary, deck.project.id)).pages.find(item => item.id === page.id);
+      assert.equal(binding.audit.manualUnverified, true);
       deck = await workspace.saveWorkspace(
         ordinary,
         save(deck, {
@@ -641,7 +649,13 @@ try {
         [media.id],
       );
       const revokedBindings = (await readDocumentBindings(bindingReader, own.project.id)).pages;
-      assert.ok(revokedBindings.every(bound => bound.materials.media.length === 0));
+      assert.equal(revokedBindings.length, own.slides.length);
+      assert.ok(revokedBindings.every(bound => bound.materials.media.length === 0 &&
+        bound.sources.length === 0 && bound.objects.length === 0 && bound.audit === undefined));
+      await assert.rejects(readDocumentBindings(ctx(VIEWER), own.project.id), /PITCH_DENIED/);
+      await assert.rejects(workspace.getWorkspace(owner, own.project.id), /PITCH_DENIED/);
+      assert.equal((await db.asUser(OWNER, "select id from pitch_project_slides where project_id=$1", [own.project.id])).rowCount, 0);
+      await assert.rejects(db.rpc(OWNER, { action: "get_project", projectId: own.project.id }), error => error.code === "42501");
       await assert.rejects(renderSharedSlide(ctx(VIEWER), presentation), /PITCH_DENIED/);
       await assert.rejects(render.downloadArtifact(owner, selection), /PITCH_DENIED/);
       await assert.rejects(
@@ -1256,11 +1270,29 @@ try {
       } finally {
         await db.setup.query("drop trigger reject_test_proposal_audit on private.pitch_events");
       }
-      await db.rpc(OTHER, { action: "workspace_task_retry", projectId, taskId: retry.taskId });
-      await runProposalTask(ordinary, projectId, retry.taskId, prepare);
+      const peer = new pg.Client({ ...db.config, database: db.database, statement_timeout: 5000 });
+      await peer.connect();
+      try {
+        const retryCommand = { action: "workspace_task_retry", projectId, taskId: retry.taskId };
+        const receipts = await Promise.all([db.rpc(OTHER, retryCommand), db.rpc(OTHER, retryCommand, peer)]);
+        assert.ok(receipts.every(receipt => receipt.id === retry.taskId && receipt.state === "queued"));
+        let preparations = 0;
+        const onClaim = async (...args) => {
+          assert.deepEqual(args[1], retry);
+          preparations++;
+          return prepare(...args);
+        };
+        await Promise.all([runProposalTask(ordinary, projectId, retry.taskId, onClaim),
+          runProposalTask(ctx(OTHER, peer), projectId, retry.taskId, onClaim)]);
+        assert.equal(preparations, 1);
+      } finally {
+        await peer.end();
+      }
       assert.equal((await status(retry.taskId)).attempts, 2);
       assert.equal((await status(retry.taskId)).source_project_id, retryId);
       assert.equal(await exists(retryId), true);
+      const children = await db.setup.query("select id from pitch_projects where parent_project_id=$1 order by id", [projectId]);
+      assert.deepEqual(new Set(children.rows.map(row => row.id)), new Set([sourceId, retryId]));
 
       const interrupted = { ...confirmation, taskId: randomUUID() }, interruptedId = randomUUID();
       const interrupt = new AbortController();
@@ -1285,11 +1317,116 @@ try {
     },
   );
   await check(
+    "physical page selection stays ordered and unchanged in a failed proposal retry",
+    async () => {
+      const { lookupProposalTask, startProposalTask, runProposalTask } = require("../../../src/lib/pitch/workspace/proposal-tasks.ts");
+      const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+      const parent = await create(ordinary, "隔离逐页确认父项目");
+      const projectId = parent.project.id;
+      const pageSelection = pageKeys => {
+        const paginationFingerprint = "b".repeat(64);
+        return { pageKeys, paginationFingerprint, selectionFingerprint: digest(Buffer.from(
+          JSON.stringify(["pitch-proposal-pages/1", paginationFingerprint, pageKeys]),
+        )) };
+      };
+      const selection = pageSelection(["page-01", "page-03"]);
+      const confirmation = { taskId: randomUUID(), projectId, expectedVersion: parent.project.version,
+        planId: randomUUID(), contextFingerprint: "a".repeat(64), request: { projectId, question: "使用勾选后的页面" }, pageSelection: selection };
+      const sourceId = randomUUID();
+      const confirm = { action: "workspace_proposal_start", projectId, taskId: confirmation.taskId, sourceProjectId: sourceId };
+      const status = taskId => db.rpc(OTHER, { action: "workspace_task_status", projectId, taskId });
+      for (const malformed of [pageSelection(["page-03", "page-01"]), pageSelection(["page-01", "page-01"]),
+        { ...selection, selectionFingerprint: "c".repeat(64) }]) {
+        await assert.rejects(db.rpc(OTHER, { ...confirm, confirmation: { ...confirmation, pageSelection: malformed } }),
+          error => error.code === "22023");
+      }
+      await startProposalTask(ordinary, confirmation, sourceId);
+      const changed = { ...confirmation, pageSelection: pageSelection(["page-01", "page-02"]) };
+      await assert.rejects(startProposalTask(ordinary, changed, sourceId), /PITCH_CONFLICT/);
+      await assert.rejects(lookupProposalTask(ordinary, changed, sourceId), /PITCH_CONFLICT/);
+      await assert.rejects(startProposalTask(ordinary, { ...confirmation, pageSelection: undefined }, sourceId), /PITCH_CONFLICT/);
+
+      const prepare = async (context, stored, resultProject, assemble) => {
+        assert.deepEqual(stored.pageSelection, selection);
+        await assemble();
+        const titles = ["隔离保留首页", "隔离保留第三页"];
+        const groups = titles.map(title => {
+          const source = { id: randomUUID(), kind: "synthetic", label: "隔离来源", locator: "合成页面",
+            version: "test/1", dataAsOf: "2026-09-30" };
+          return { layoutId: "two-columns", variant: "standard", content: { protocol: "colliers-pitch/1", locale: "zh", title,
+            dataAsOf: source.dataAsOf, disclosure: "internal", isTestData: true, sources: [source],
+            blocks: [{ kind: "paragraph", text: title, sourceIds: [source.id] }] } };
+        });
+        const { generated, slides, changes } = await workflow.prepareBusinessPages(context, groups, STUDIO_THEME, []);
+        return { action: "business_generate_commit", projectId: resultProject, parentProjectId: projectId,
+          expectedParentVersion: stored.expectedVersion, title: "隔离勾选顺序", scope, language: "zh", themeId: STUDIO_THEME.id,
+          themeVersion: STUDIO_THEME.version, reviewedPlanId: stored.planId, requestKey: selection.selectionFingerprint,
+          reviewedPageSelection: selection, reviewedPageKeys: selection.pageKeys,
+          reviewedSelectedSlides: Object.fromEntries(slides.map((slide, index) => [slide.slideId, selection.pageKeys[index]])),
+          bindings: [], snapshots: [], recipes: [], generated, slides, changes };
+      };
+      await runProposalTask(ordinary, projectId, confirmation.taskId, async (...args) => {
+        const value = await prepare(...args);
+        return { ...value, slides: [...value.slides].reverse() };
+      });
+      assert.equal((await status(confirmation.taskId)).error_code, "PITCH_CONFLICT");
+      assert.equal((await db.setup.query("select id from pitch_projects where id=$1", [sourceId])).rowCount, 0);
+
+      const retry = { ...confirmation, taskId: randomUUID() }, retryId = randomUUID();
+      await startProposalTask(ordinary, retry, retryId);
+      await runProposalTask(ordinary, projectId, retry.taskId, async (_ctx, stored) => {
+        assert.deepEqual(stored.pageSelection, selection);
+        throw new Error("PITCH_GENERATION_FAILED");
+      });
+      assert.equal((await status(retry.taskId)).state, "failed");
+      await assert.rejects(startProposalTask(ordinary, { ...changed, taskId: retry.taskId }, retryId), /PITCH_CONFLICT/);
+      await db.rpc(OTHER, { action: "workspace_task_retry", projectId, taskId: retry.taskId });
+      await runProposalTask(ordinary, projectId, retry.taskId, prepare);
+      assert.equal((await status(retry.taskId)).attempts, 2);
+      assert.equal((await status(retry.taskId)).state, "completed");
+      const storedProject = await workspace.getWorkspace(ordinary, retryId);
+      assert.deepEqual(storedProject.slides.map(slide => slide.content.title), ["隔离保留首页", "隔离保留第三页"]);
+      const generation = await db.rpc(OTHER, { action: "business_generation", projectId: retryId });
+      assert.deepEqual(generation.parameters.reviewedPageSelection, selection);
+      assert.deepEqual(storedProject.slides.map(slide => generation.parameters.reviewedSelectedSlides[slide.id]), selection.pageKeys);
+    },
+  );
+  await check(
+    "an isolated physical continuation can change both its title and theme after saving",
+    async () => {
+      const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+      const projectId = randomUUID();
+      const sources = ["租金", "面积"].map(label => ({
+        id: randomUUID(), kind: "synthetic", label, locator: "隔离表格", version: "test/1", dataAsOf: "2026-09-30",
+      }));
+      const content = { protocol: "colliers-pitch/1", locale: "zh", title: "隔离季度结果", dataAsOf: "2026-09-30",
+        disclosure: "internal", isTestData: true, sources, blocks: sources.map((source, index) => ({
+          kind: "table", columns: ["项目", source.label], rows: [[index ? "乙座" : "甲座", 200]], sourceIds: [source.id],
+        })) };
+      const prepared = await workflow.prepareBusinessPages(ordinary, [{ content, layoutId: "data-table", variant: "standard" }],
+        STUDIO_THEME, [], true);
+      assert.equal(prepared.slides.length, 2);
+      const selected = prepared.slides[1];
+      await db.rpc(OTHER, { action: "business_generate_commit", projectId, title: "隔离选页", scope,
+        themeId: STUDIO_THEME.id, themeVersion: STUDIO_THEME.version, requestKey: "a".repeat(64), bindings: [],
+        snapshots: [], recipes: [], changes: [], slides: [selected],
+        generated: prepared.generated.filter(asset => asset.id === selected.assetId) });
+      const reopened = await workspace.getWorkspace(ordinary, projectId);
+      assert.deepEqual(reopened.slides[0].scene.pagination, { index: 0, count: 1 });
+      const edited = await workspace.saveWorkspace(ordinary, save(reopened, { themeId: "colliers-render-verification",
+        themeVersion: 1, pages: [{ id: selected.slideId, title: "只改保留页标题" }] }));
+      assert.equal(edited.slides.length, 1);
+      assert.equal(edited.slides[0].content.title, "只改保留页标题");
+      assert.equal(edited.slides[0].scene.themeId, "colliers-render-verification");
+      assert.deepEqual(edited.slides[0].scene.elements.find(element => element.kind === "table").rows, [["乙座", 200]]);
+    },
+  );
+  await check(
     "published quarter editions atomically keep reviewed source assets and the operator's existing edits",
     async () => {
       const { startProposalTask, runProposalTask } = require("../../../src/lib/pitch/workspace/proposal-tasks.ts");
       const { prepareProposalEdition, readEditionBaseline } = require("../../../src/lib/pitch/workspace/proposal-edition.ts");
-      const { layoutSlides } = require("../../../src/lib/pitch/layout/engine.ts");
+      const { layoutMarketEditionPage } = require("../../../src/lib/pitch/ai/proposal-generation-runtime.ts");
       const { studioRegistry } = require("../../../src/lib/pitch/data/renderWorkflow.ts");
       const { randomUUID } = require("node:crypto");
       await installPitchDataFixture(db);
@@ -1298,30 +1435,44 @@ try {
         fields: ["totalArea", "vacantArea", "netEffectiveRent"] });
       const author = ctx(ADMIN);
       const sourceId = randomUUID();
+      // The target label exceeds the horizontal bar chart's label budget in this theme.
+      // A column chart keeps this fixture on the native chart layout in both quarters.
       const parts = quarter => [staticPart("corporate-overview", [ids.corporate]), {
         mode: "dynamic", parameters: { ...dynamicFixture, templateId: "vacancy-comparison",
-          buildingIds: BUILDINGS, targetBuildingId: BUILDINGS[0], chart: "bar", period: { year: 2026, quarter } },
+          buildingIds: BUILDINGS, targetBuildingId: BUILDINGS[0], chart: "column", period: { year: 2026, quarter } },
       }];
       const inputs = {
         action: "generate", projectId: sourceId, title: "旧季度草稿", scope, language: "zh", themeId: "colliers-default-v1", themeVersion: 2,
         parts: parts(3),
       };
-      const { input } = await workflow.prepareBusinessProject(author, inputs);
+      const { input, capturedAssets } = await workflow.prepareBusinessProject(author, inputs);
       const byPosition = slides => Object.fromEntries(slides.map((slide, index) => [slide.slideId, "overview:" + index]));
-      await db.rpc(ADMIN, { ...input, reviewedPlanId: randomUUID(), reviewedSlideKeys: byPosition(input.slides) });
+      const priorKeys = byPosition(input.slides);
+      await db.rpc(ADMIN, { ...input, reviewedPlanId: randomUUID(), reviewedSlideKeys: priorKeys });
       const project = await workspace.getWorkspace(author, sourceId);
       const slideId = project.slides[0].id;
+      const chartCapture = capturedAssets.find(({ snapshotIndex, contentIndex }) => snapshotIndex === 0 && contentIndex === 0);
+      assert.ok(chartCapture);
+      const chart = project.slides.find(page => page.asset_id === chartCapture.assetId);
+      assert.equal(chart?.scene.layoutId, "chart-insight");
+      assert.equal(chart.scene.variant, "standard");
+      assert.equal(chart.scene.elements.find(element => element.kind === "chart")?.chartType, "column");
+      const chartKey = priorKeys[chart.id];
+      assert.ok(chartKey);
       const withNote = await workspace.saveWorkspace(author, save(project, {
         context: { ...project.workspace.context, period: "2026-Q3" },
-        pages: [{ id: slideId, title: "自定义标题", manualNote: "注释跨季度保留" }, ...project.slides.slice(1).map(page => ({ id: page.id }))],
+        pages: [{ id: slideId, title: "自定义标题", manualNote: "注释跨季度保留" }, ...project.slides.slice(1).map(page => (
+          page.id === chart.id ? { id: page.id, variant: "alternate" } : { id: page.id }
+        ))],
       }));
+      assert.equal(withNote.slides.find(page => page.id === chart.id)?.scene.variant, "alternate");
       const before = await workspace.customWorkspace(author, {
         action: "custom", projectId: sourceId, expectedVersion: withNote.project.version,
         title: "独立人工页", body: "由项目组维护的说明。",
       });
       await assert.rejects(readEditionBaseline(owner, before), /PITCH_DENIED/);
       await assert.rejects(readEditionBaseline(author, project), /PITCH_CONFLICT/);
-      let preparationError;
+      let preparationError, nextChartId;
       const prepare = failure => async (actor, stored, destination, assemble) => {
         await assemble();
         const { input: payload } = await workflow.prepareBusinessProject(actor, { ...inputs, projectId: destination, parentProjectId: sourceId,
@@ -1331,13 +1482,19 @@ try {
           id: page.slideId, asset_id: page.assetId, asset_version: page.assetVersion, template_id: "business-content",
           template_version: 1, content: page.content, scene: page.scene,
         }));
+        const proposedChart = fresh.find(page => recipeKeys[page.id] === chartKey);
         const overlay = await prepareProposalEdition({ current: before, baseline: await readEditionBaseline(actor, before),
           nextPeriod: "2026-Q2", fresh, recipeKeys,
-          render: async (content, previous) => {
+          render: async (content, previous, proposed, original) => {
+            if (!failure && proposedChart?.scene === proposed) {
+              assert.equal(proposed.layoutId, "chart-insight");
+              assert.equal(proposed.variant, "standard");
+              assert.equal(previous.variant, "alternate");
+              assert.equal(JSON.stringify(content), JSON.stringify(original));
+              nextChartId = proposedChart.id;
+            }
             const { theme } = await studioRegistry(actor, previous.themeId, previous.themeVersion);
-            const rendered = await layoutSlides(content, theme.definition, previous.layoutId, previous.variant);
-            assert.equal(rendered.length, 1);
-            return rendered[0];
+            return layoutMarketEditionPage(content, previous, proposed, original, theme.definition, true);
           } }).catch(error => {
           if (!failure) preparationError = error;
           throw error;
@@ -1371,6 +1528,11 @@ try {
       assert.equal(renewed.slides[0].content.title, "自定义标题");
       assert.equal(renewed.workspace.page_settings[renewed.slides[0].id].note.text, oldNote.text);
       assert.ok(renewed.slides.some(page => page.content.title === "独立人工页"));
+      assert.ok(nextChartId);
+      const renewedChart = renewed.slides.find(page => page.id === nextChartId);
+      assert.equal(renewedChart?.scene.layoutId, "chart-insight");
+      assert.equal(renewedChart.scene.variant, "alternate");
+      assert.equal(renewedChart.content.dataAsOf, "2026-06-30");
       assert.equal(renewed.workspace.context.period, "2026-Q2");
       const evidence = await db.rpc(ADMIN, { action: "business_generation", projectId: targetId });
       assert.equal(evidence.snapshots[0].parameters.period.quarter, 2);
@@ -1635,6 +1797,277 @@ try {
       );
     },
   );
+  await check(
+    "authors recover a completed proposal with a withdrawn pin without exposing the page or stale export",
+    async () => {
+      const { handleRecoveryCommand } = require("../../../src/lib/pitch/workspace/recovery.ts");
+      async function approvedMaterial(title) {
+        const id = randomUUID(), sourceId = randomUUID();
+        const content = {
+          protocol: "colliers-pitch/1", locale: "zh", title,
+          dataAsOf: "2026-09-30", disclosure: "client_approved", isTestData: false,
+          sources: [{ id: sourceId, kind: "record", label: title, locator: "隔离合成测试",
+            version: "test-1", dataAsOf: "2026-09-30" }],
+          blocks: [{ kind: "paragraph", text: title + "正文。", sourceIds: [sourceId] }],
+        };
+        await db.rpc(OWNER, { action: "asset_save", assetId: id, expectedVersion: 0,
+          sha256: digest(new TextEncoder().encode(JSON.stringify(content))), asset: {
+            scope, categoryId: category, tags: [], names: { zh: title }, content,
+            state: "published", visibility: "organization", allowInternalGeneration: true,
+            allowClientExport: true, allowExternalAi: false, validFrom: null, validUntil: null,
+          } });
+        return id;
+      }
+      const withdrawn = await approvedMaterial("撤回材料不得返回"), approved = await approvedMaterial("保留的批准素材");
+      const makeDraft = async () => {
+        const projectId = randomUUID();
+        await render.composeProject(ordinary, { action: "project_compose", projectId, title: "恢复交付的隔离提案",
+          themeId: "colliers-default-v1", themeVersion: 2,
+          parts: [withdrawn, approved].map(assetId => ({ assetId, layoutId: "two-columns", variant: "standard" })) });
+        return workspace.getWorkspace(ordinary, projectId);
+      };
+      const [removeDraft, replaceDraft, blockedDraft] = [await makeDraft(), await makeDraft(), await makeDraft()];
+      const projectId = removeDraft.project.id, [lost, retained] = removeDraft.slides;
+      // Legacy composed drafts created their editor state only when first opened.
+      await db.setup.query("delete from public.pitch_workspace_states where project_id=$1", [replaceDraft.project.id]);
+      const parent = await create();
+      await db.setup.query(`
+        insert into private.pitch_workspace_tasks (id,project_id,actor_id,source_project_id,command,expected_version,workflow,state)
+        values ($1,$2,$3,$4,'{}',1,'proposal','completed')
+      `, [randomUUID(), parent.project.id, OTHER, projectId]);
+      const prior = { action: "export_start", projectId, exportId: randomUUID(), audience: "client", format: "pptx" };
+      await render.prepareRenderExport(ordinary, prior);
+      await render.runRenderExport(ordinary, prior);
+      assert.ok((await render.downloadArtifact(ordinary, prior)).bytes.length > 0);
+      const independent = { ...prior, projectId: blockedDraft.project.id, exportId: randomUUID(), page: 1 };
+      await render.prepareRenderExport(ordinary, independent);
+      await render.runRenderExport(ordinary, independent);
+      const independentBytes = (await render.downloadArtifact(ordinary, independent)).bytes;
+      await db.setup.query("update pitch_asset_versions set state='draft' where asset_id=$1", [withdrawn]);
+
+      const list = { action: "workspace_list", filter: "active", q: removeDraft.project.title };
+      const oldList = (await db.setup.query("select private.pitch_studio_access_before_page_recovery($1,$2,$3) result",
+        [OTHER, sessionFor(OTHER), list])).rows[0].result;
+      assert.ok(!oldList.some(entry => entry.id === projectId));
+      assert.equal((await db.rpc(OTHER, list)).find(entry => entry.id === projectId)?.recovery_required, true);
+      await assert.rejects(workspace.getWorkspace(ordinary, projectId), /PITCH_DENIED/);
+      assert.equal((await db.asUser(OTHER, "select id from pitch_project_slides where project_id=$1", [projectId])).rowCount, 0);
+      assert.equal((await db.asUser(OTHER, "select id from pitch_project_slides where project_id=$1", [replaceDraft.project.id])).rowCount, 0);
+      await assert.rejects(render.downloadArtifact(ordinary, prior), /PITCH_DENIED/);
+      const direct = await db.rpc(OTHER, { action: "export_prepare", pipeline: "delivery/1", projectId, exportId: randomUUID(),
+        audience: "internal", format: "pdf", page: 0 });
+      assert.ok(direct.blocked.pages[0].reasons.includes("source_permission"));
+
+      const open = { action: "recovery", projectId };
+      const recovery = await handleRecoveryCommand(ordinary, open);
+      assert.equal(recovery.status, "repair");
+      assert.deepEqual(recovery.pages, [{ id: lost.id, position: 1, available: false }, { id: retained.id, position: 2, available: true }]);
+      assert.ok(!JSON.stringify(recovery).includes("撤回材料不得返回"));
+      await assert.rejects(handleRecoveryCommand(owner, open), /PITCH_DENIED/);
+      const preview = { action: "recovery_preview", projectId, expectedVersion: recovery.version, slideId: lost.id };
+      await assert.rejects(handleRecoveryCommand(ordinary, preview), /PITCH_DENIED/);
+      assert.match((await handleRecoveryCommand(ordinary, { ...preview, slideId: retained.id })).svg, /<svg\b/);
+      const options = await handleRecoveryCommand(ordinary, { ...preview, action: "recovery_assets", q: "批准素材" });
+      assert.deepEqual(options.filter(item => item.id === approved), [{ id: approved, version: 1, name: "保留的批准素材" }]);
+      assert.ok(!options.some(item => item.id === withdrawn));
+
+      const remove = { ...preview, action: "recovery_repair", mode: "remove" };
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...remove, slideId: retained.id }), /PITCH_CONFLICT/);
+      assert.equal((await handleRecoveryCommand(ordinary, remove)).status, "resolved");
+      await assert.rejects(handleRecoveryCommand(ordinary, remove), /PITCH_CONFLICT/);
+      const fixed = await workspace.getWorkspace(ordinary, projectId);
+      assert.equal(fixed.project.version, recovery.version + 1);
+      assert.deepEqual(fixed.slides.map(page => page.id), [retained.id]);
+      assert.equal((await db.setup.query("select position from pitch_project_slides where id=$1", [retained.id])).rows[0].position, 1);
+      assert.match(fixed.slides[0].scene.elements.find(element => element.purpose === "footer").text, /1$/);
+      const restored = { ...prior, exportId: randomUUID(), format: "pdf", expectedVersion: fixed.project.version };
+      await render.prepareRenderExport(ordinary, restored);
+      await render.runRenderExport(ordinary, restored);
+      assert.equal((await PDFDocument.load((await render.downloadArtifact(ordinary, restored)).bytes)).getPageCount(), 1);
+      await assert.rejects(render.downloadArtifact(ordinary, prior), /PITCH_DENIED/);
+
+      const replace = { action: "recovery_repair", mode: "replace", projectId: replaceDraft.project.id,
+        expectedVersion: replaceDraft.project.version, slideId: replaceDraft.slides[0].id, assetId: approved, assetVersion: 1 };
+      const privateDraft = await foundation.createSample(ordinary, randomUUID(), scope, "two-columns");
+      const draftPin = { ...replace, assetId: privateDraft.assetId };
+      await assert.rejects(db.rpc(OTHER, { ...draftPin, action: "workspace_recovery_asset" }), error => error.code === "42501");
+      await assert.rejects(db.rpc(OTHER, { ...draftPin, action: "workspace_recovery_repair", scene: retained.scene }),
+        error => error.code === "42501");
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...replace, assetId: withdrawn }), /PITCH_DENIED/);
+      assert.equal((await handleRecoveryCommand(ordinary, replace)).status, "resolved");
+      const afterReplace = await workspace.getWorkspace(ordinary, replace.projectId);
+      assert.deepEqual(afterReplace.slides.map(page => page.asset_id), [approved, approved]);
+      assert.equal(afterReplace.slides[0].id, replace.slideId);
+      const report = await db.rpc(OTHER, { action: "export_eligibility", projectId: replace.projectId, audience: "client" });
+      assert.ok(report.pages.every(page => page.reasons.length === 0));
+      assert.deepEqual((await db.setup.query(`
+        select action from private.pitch_events where target_id=any($1) and action like 'workspace_recovery_%' order by action
+      `, [[projectId, replace.projectId]])).rows.map(event => event.action), ["workspace_recovery_remove", "workspace_recovery_replace"]);
+
+      await db.setup.query(`
+        insert into public.pitch_business_generations(project_id,request_key,parameters,bindings,snapshots,recipes,changes,created_by)
+        values($1,repeat('a',64),'{"clientProposal":"client-proposal/1"}','[]','[]','[]','[]',$2)
+      `, [blockedDraft.project.id, OTHER]);
+      const tagGuard = await handleRecoveryCommand(ordinary, { ...open, projectId: blockedDraft.project.id });
+      assert.equal(tagGuard.status, "repair");
+      assert.equal(tagGuard.replacementAllowed, false);
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...replace, projectId: blockedDraft.project.id,
+        slideId: blockedDraft.slides[0].id, expectedVersion: tagGuard.version }), /PITCH_DENIED/);
+      await db.setup.query("update public.pitch_business_generations set bindings=$2 where project_id=$1",
+        [blockedDraft.project.id, JSON.stringify([{ id: withdrawn, version: 1 }])]);
+      const blocked = await handleRecoveryCommand(ordinary, { ...open, projectId: blockedDraft.project.id });
+      assert.equal(blocked.status, "blocked");
+      assert.deepEqual(blocked.pages, []);
+      await assert.rejects(handleRecoveryCommand(ordinary, { ...preview, projectId: blocked.projectId,
+        slideId: blockedDraft.slides[1].id, expectedVersion: blocked.version }), /PITCH_DENIED/);
+      await assert.rejects(db.rpc(OTHER, { action: "export_prepare", pipeline: "delivery/1", projectId: blocked.projectId,
+        exportId: randomUUID(), audience: "internal", format: "pdf", page: 1 }), error => error.code === "42501");
+      assert.deepEqual((await render.downloadArtifact(ordinary, independent)).bytes, independentBytes);
+      await db.setup.query("update pitch_content_assets set state='archived' where id=$1", [approved]);
+      await assert.rejects(render.downloadArtifact(ordinary, independent), /PITCH_DENIED/);
+    },
+  );
+  await check(
+    "a hidden primary source page without images also triggers masked recovery and denies raw delivery",
+    async () => {
+      const sample = await foundation.createSample(owner, randomUUID(), scope, "two-columns");
+      const { rows: [source] } = await db.setup.query(`
+        select document_id,page_id from pitch_source_references where asset_id=$1
+      `, [sample.assetId]);
+      await db.setup.query("update pitch_content_assets set state='published' where id=$1", [sample.assetId]);
+      await db.setup.query("update pitch_asset_versions set state='published' where asset_id=$1", [sample.assetId]);
+      await db.setup.query("update pitch_source_documents set state='published' where id=$1", [source.document_id]);
+      const projectId = randomUUID();
+      await render.composeProject(owner, { action: "project_compose", projectId, title: "仅文本来源权限",
+        themeId: "colliers-default-v1", themeVersion: 2,
+        parts: [{ assetId: sample.assetId, layoutId: "two-columns", variant: "standard" }] });
+      const draft = await workspace.getWorkspace(owner, projectId);
+      assert.ok(draft.slides.every(slide => slide.content.blocks.every(block => block.kind !== "image")));
+      await db.setup.query("update pitch_source_pages set hidden=true where id=$1", [source.page_id]);
+      const masked = await db.rpc(OWNER, { action: "workspace_recovery", projectId });
+      assert.deepEqual(masked.pages, [{ id: draft.slides[0].id, position: 1, available: false }]);
+      assert.equal((await db.asUser(OWNER, "select id from pitch_project_slides where project_id=$1", [projectId])).rowCount, 0);
+      await assert.rejects(workspace.getWorkspace(owner, projectId), /PITCH_DENIED/);
+      const report = await db.rpc(OWNER, { action: "export_eligibility", projectId, audience: "internal" });
+      assert.ok(report.pages[0].reasons.includes("source_permission"));
+      const { handleRecoveryCommand } = require("../../../src/lib/pitch/workspace/recovery.ts");
+      const removed = await handleRecoveryCommand(owner, { action: "recovery_repair", mode: "remove", projectId,
+        expectedVersion: draft.project.version, slideId: draft.slides[0].id });
+      assert.equal(removed.status, "resolved");
+      await assert.rejects(workspace.restoreWorkspace(owner, { action: "restore", projectId,
+        expectedVersion: removed.version, revision: draft.project.version }), /PITCH_DENIED/);
+      const unchanged = await workspace.getWorkspace(owner, projectId);
+      assert.equal(unchanged.project.version, removed.version);
+      assert.deepEqual(unchanged.slides, []);
+    },
+  );
+  await check("the preview describes actual rows on each physical table page and after saving a continuation", async () => {
+    const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+    const { buildProposalPageReview, selectedProposalPageIndexes } = require("../../../src/lib/pitch/ai/proposal-page-selection.ts");
+    const { createProposalPageSelection } = require("../../../src/lib/pitch/ai/proposal-page-protocol.ts");
+    const source = { id: randomUUID(), kind: "synthetic", label: "隔离季度样本", locator: "隔离表格", version: "test/1", dataAsOf: "2026-09-30" };
+    const content = { protocol: "colliers-pitch/1", locale: "zh", title: "隔离楼宇租金", dataAsOf: source.dataAsOf,
+      disclosure: "internal", isTestData: true, sources: [source], blocks: [{ kind: "table", columns: ["楼宇", "租金"],
+        rows: Array.from({ length: 24 }, (_, index) => [`样本楼宇 ${String(index + 1).padStart(2, "0")}`, 170 + index]), sourceIds: [source.id] }] };
+    const prepared = await workflow.prepareBusinessPages(ordinary, [{ content, layoutId: "data-table", variant: "standard" }],
+      STUDIO_THEME, [], true);
+    assert.ok(prepared.slides.length > 1);
+    const review = buildProposalPageReview("isolated-table", prepared.slides.map(slide => ({ ...slide, id: slide.slideId, pageKind: "comparison" })));
+    assert.equal(new Set(review.pages.map(page => page.summary)).size, prepared.slides.length);
+    for (const [index, slide] of prepared.slides.entries()) {
+      const { rows } = slide.scene.elements.find(element => element.kind === "table");
+      const first = rows[0][0], last = rows.at(-1)[0];
+      assert.equal(review.pages[index].summary, `${first === last ? first : `${first}至${last}`} · 楼宇 / 租金`);
+    }
+    const page = review.pages.at(-1);
+    const selection = await createProposalPageSelection(review.paginationFingerprint, [page.key]);
+    const [index] = selectedProposalPageIndexes(review, selection);
+    const selected = prepared.slides[index];
+    const projectId = randomUUID();
+    await db.rpc(OTHER, { action: "business_generate_commit", projectId, title: "隔离表格续页", scope,
+      themeId: STUDIO_THEME.id, themeVersion: STUDIO_THEME.version, requestKey: "b".repeat(64), bindings: [],
+      snapshots: [], recipes: [], changes: [], slides: [selected], generated: prepared.generated.filter(asset => asset.id === selected.assetId) });
+    const reopened = await workspace.getWorkspace(ordinary, projectId);
+    assert.equal(reopened.slides.length, 1);
+    assert.equal(buildProposalPageReview("saved-table", reopened.slides.map(slide => ({ ...slide, pageKind: "comparison" }))).pages[0].summary, page.summary);
+  });
+  await check("inventory pins protect proposal save, reopen and ready internal delivery", async () => {
+    await installPitchInventoryFixture(db);
+    await grantQuery(db, ADMIN, { capabilities: ["query:catalog", "export:internal"] });
+    await grantPitchInventory(db);
+    const admin = ctx(ADMIN);
+    const buildingId = await insertPitchInventoryBuilding(db, scope.city);
+    const materialId = await insertPitchInventoryMaterial(db, buildingId);
+    const deselectedBuildingId = await insertPitchInventoryBuilding(db, scope.city);
+    const deselectedMaterialId = await insertPitchInventoryMaterial(db, deselectedBuildingId);
+    const parent = await create(admin);
+    const input = { action: "proposal_inventory_read", scope, projectId: parent.project.id,
+      buildingIds: [buildingId, deselectedBuildingId] };
+    const coverage = await db.rpc(ADMIN, input);
+    const row = coverage.rows.find(row => row.buildingId === buildingId);
+    const omitted = coverage.rows.find(row => row.buildingId === deselectedBuildingId);
+    assert.equal(row.materialId, materialId);
+    assert.equal(omitted.materialId, deselectedMaterialId);
+    const source = pitchInventorySource(row);
+    const content = { protocol: "colliers-pitch/1", locale: "zh", title: "隔离现行销控",
+      disclosure: "internal", isTestData: true, dataAsOf: row.dataAsOf, sources: [source],
+      blocks: [{ kind: "paragraph", text: "隔离单元核对：650 平方米", sourceIds: [source.id] }] };
+    const { layoutSlides } = require("../../../src/lib/pitch/layout/engine.ts");
+    const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
+    const { proposalInventorySnapshots } = require("../../../src/lib/pitch/ai/proposal-matching-page.ts");
+    const [scene] = await layoutSlides(content, STUDIO_THEME, "two-columns");
+    const projectId = randomUUID(), assetId = randomUUID(), slideId = randomUUID();
+    const snapshots = proposalInventorySnapshots({ proofs: [
+      { source, snapshot: pitchInventoryPin(coverage, row, scope) },
+      { source: pitchInventorySource(omitted), snapshot: pitchInventoryPin(coverage, omitted, scope) },
+    ] }, [{ content }]);
+    assert.deepEqual(snapshots.map(snapshot => snapshot.inventory.materialId), [materialId]);
+    const commit = { action: "business_generate_commit", projectId, parentProjectId: parent.project.id,
+      expectedParentVersion: parent.project.version, title: "隔离销控证据", scope, themeId: STUDIO_THEME.id,
+      themeVersion: STUDIO_THEME.version, requestKey: "a".repeat(64), reviewedPlanId: randomUUID(),
+      proposalContext: parent.workspace.context, generated: [{ id: assetId, content, sha256: digest(Buffer.from(JSON.stringify(content))) }],
+      slides: [{ slideId, assetId, assetVersion: 1, content, scene }],
+      snapshots, bindings: [], recipes: [], changes: [] };
+    await assert.rejects(db.rpc(ADMIN, { ...commit, snapshots: [] }), error => error.code === "42501");
+    const forged = structuredClone(commit);
+    forged.snapshots[0].binding.dataVersion = forged.snapshots[0].inventory.version = "f".repeat(64);
+    for (const page of [...forged.generated, ...forged.slides]) {
+      page.content.sources[0].version = page.content.sources[0].sha256 = "f".repeat(64);
+    }
+    await assert.rejects(db.rpc(ADMIN, forged), error => error.code === "42501");
+    assert.equal((await db.rpc(ADMIN, commit)).projectId, projectId);
+    let reopened = await workspace.getWorkspace(admin, projectId);
+    assert.deepEqual(reopened.slides[0].content.sources, [source]);
+    reopened = await workspace.saveWorkspace(admin, save(reopened, { title: "已核对销控证据" }));
+    assert.deepEqual(reopened.slides[0].content.sources, [source]);
+
+    const request = { projectId, exportId: randomUUID(), audience: "internal", format: "pdf" };
+    await render.prepareRenderExport(admin, request);
+    await render.runRenderExport(admin, request);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    await db.setup.query("update public.building_sales_materials set status='archived',archived_at=now() where id=$1", [deselectedMaterialId]);
+    const persisted = await db.rpc(ADMIN, { action: "business_generation", projectId });
+    assert.deepEqual(persisted.snapshots.map(snapshot => snapshot.inventory.materialId), [materialId]);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    const client = await db.rpc(ADMIN, { action: "export_eligibility", projectId, audience: "client" });
+    assert.ok(client.pages[0].reasons.includes("source_permission"));
+
+    await db.setup.query("update private.pitch_proposal_inventory_grants set enabled=false where user_id=$1", [ADMIN]);
+    await assert.rejects(workspace.getWorkspace(admin, projectId), /PITCH_DENIED/);
+    await assert.rejects(workspace.saveWorkspace(admin, save(reopened)), /PITCH_DENIED/);
+    await assert.rejects(render.downloadArtifact(admin, request), /PITCH_DENIED/);
+    assert.equal((await db.asUser(ADMIN, "select id from pitch_project_slides where project_id=$1", [projectId])).rowCount, 0);
+    await db.setup.query("update private.pitch_proposal_inventory_grants set enabled=true where user_id=$1", [ADMIN]);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    await db.setup.query("update public.building_sales_materials set details=jsonb_set(details,'{0,area_sqm}','651') where id=$1", [materialId]);
+    await assert.rejects(render.downloadArtifact(admin, request), /PITCH_DENIED/);
+    await db.setup.query("update public.building_sales_materials set details=jsonb_set(details,'{0,area_sqm}','650') where id=$1", [materialId]);
+    assert.ok((await render.downloadArtifact(admin, request)).bytes.byteLength > 0);
+    await db.setup.query("update public.building_sales_materials set status='archived',archived_at=now() where id=$1", [materialId]);
+    assert.deepEqual((await db.rpc(ADMIN, input)).rows, []);
+    await assert.rejects(workspace.getWorkspace(admin, projectId), /PITCH_DENIED/);
+    await assert.rejects(render.downloadArtifact(admin, request), /PITCH_DENIED/);
+  });
   console.log(`Pitch workspace integration: ${count} groups passed`);
 } finally {
   await db.close();

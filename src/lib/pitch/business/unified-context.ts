@@ -202,7 +202,8 @@ async function capture(ctx: PitchContext, input: UnifiedPitchRequest): Promise<U
     { operation: 'list', fields: [], scope: catalogScope, period: null }, ctx.signal);
   const metadata = await readPitchCatalogMetadata(ctx, catalog.rows);
   const cityRows = catalog.rows.filter(row => {
-    const city = metadata.get(row.id)!.city;
+    const { city, project_type } = metadata.get(row.id)!;
+    if (project_type === 'future') return false;
     return city ? canonicalCity(city) === canonicalCity(input.city) : explicitIds.includes(row.id);
   });
   const catalogById = new Map(cityRows.map(row => [row.id, row]));

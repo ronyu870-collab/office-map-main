@@ -17,6 +17,7 @@ type ResolvedBuildings = {
   status: "resolved";
   buildings: ProposalBuildingCandidate[];
   selection: "explicit" | "scoped-sample" | "none";
+  matching?: { candidates: ProposalBuildingCandidate[]; wanted: number };
 };
 
 const matchKey = (text: string) => text.normalize("NFKC").toLocaleLowerCase("en").replace(/[\s·・]/g, "");
@@ -34,6 +35,7 @@ export function findNamedProposalBuildings(phrase: string, candidates: readonly 
 export function resolveProposalBuildings(
   brief: ProposalBrief,
   authorizedCandidates: readonly ProposalBuildingCandidate[],
+  { deferMatching = false, fixedSelection = false }: { deferMatching?: boolean; fixedSelection?: boolean } = {},
 ): Clarification | ResolvedBuildings {
   if (brief.scenario === "market-report" || brief.scenario === "analysis-briefing") {
     return { status: "resolved", buildings: [], selection: "none" };
@@ -66,10 +68,12 @@ export function resolveProposalBuildings(
     }
     return { status: "resolved", buildings: resolved, selection: "explicit" };
   }
-  const wanted = brief.comparisonCount ?? (resolved.length >= 2 ? resolved.length : 5);
+  const wanted = brief.comparisonCount ?? (fixedSelection ? Math.max(2, resolved.length) : resolved.length >= 2 ? resolved.length : 5);
   if (wanted < 2 || wanted > 10 || resolved.length > wanted) {
     return { status: "needs-selection", code: "comparison-scope" };
   }
+  if (deferMatching) return { status: "resolved", buildings: resolved, selection: "explicit",
+    matching: { candidates: fixedSelection || resolved.length === wanted ? resolved : inScope, wanted } };
   if (resolved.length === wanted) return { status: "resolved", buildings: resolved, selection: "explicit" };
   if (!brief.submarkets.length) return { status: "needs-selection", code: "comparison-scope" };
   const additions = inScope.filter(candidate => !resolved.some(building => building.id === candidate.id))

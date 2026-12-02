@@ -5,10 +5,11 @@ import { buildResultChart } from '../charts';
 import { executeQueryPlan } from '../executePlan';
 import { buildCsvPackage, buildXlsx } from '../exports';
 import { parseQueryPlan, planPeriods, type QueryPlan } from '../plan';
-import { resultSummary, resultViewSchema } from '../presentation';
+import { resultAuditSummary, resultSummary, resultViewSchema } from '../presentation';
 import { researchAnalysisSchema } from '../researchAnalysisView';
 import { describePlanRead } from '../snapshotReader';
 import { assertMultiMetricResultSize, combineMetricResults, MULTI_METRIC_LIMITS } from '../multiMetric';
+import { selectResultMetric } from '../multiMetricView';
 import { resolveNumericFact } from '../facts';
 import { fixture, nameSource, source } from './fixtures';
 
@@ -144,6 +145,16 @@ describe('bounded multi-metric same-snapshot queries', () => {
     expect(book.Sheets['交叉指标']).toBeDefined();
     expect(book.Sheets['空置率交叉指标']).toBeDefined();
     expect(book.Sheets['季度总面积交叉分母']).toBeDefined();
+  });
+
+  it('projects and summarizes canonical fields after JSONB reorders metric mapping keys', () => {
+    const result = resultViewSchema.parse(run());
+    const mappings = result.parameters.metricColumns as Record<string, Record<string, string>>;
+    const reordered = Object.fromEntries(Object.entries(mappings).reverse().map(([metric, columns]) =>
+      [metric, Object.fromEntries(Object.entries(columns).reverse())]));
+    const readBack = { ...result, parameters: { ...result.parameters, metricColumns: reordered } };
+    expect(selectResultMetric(readBack, 'vacancy').table).toEqual(selectResultMetric(result, 'vacancy').table);
+    expect(resultAuditSummary(readBack)).toEqual(resultAuditSummary(result));
   });
 
   it('rejects forged metric-to-column mappings and bounds the complete archived result', () => {

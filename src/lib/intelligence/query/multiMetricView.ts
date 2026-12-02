@@ -7,8 +7,6 @@ export const metricLabels: Readonly<Record<ResultMetric, string>> = { rent: '净
 const metricsSchema = z.array(metricSchema).min(2).max(3);
 const supported = new Set(['aggregate', 'compare', 'trend', 'group_aggregate', 'group_trend', 'cross_aggregate', 'cross_trend']);
 export const metricDimensionKeys: ReadonlySet<string> = new Set(['name', 'grade', 'period']);
-const valueKeys = new Set(['value', 'usedCount', 'availableCount', 'denominator', 'coverage', 'base', 'current', 'difference', 'change',
-  'baseUsedCount', 'currentUsedCount', 'baseDenominator', 'currentDenominator']);
 const operationKeys: Readonly<Record<string, readonly string[]>> = {
   aggregate: ['value', 'usedCount', 'denominator', 'coverage'],
   compare: ['base', 'current', 'difference', 'change', 'baseUsedCount', 'currentUsedCount', 'baseDenominator', 'currentDenominator'],
@@ -37,16 +35,17 @@ export function resultMetricColumns(result: QueryResultView, metric: ResultMetri
   if (index < 0) throw new Error('RESULT_METRIC_NOT_AVAILABLE');
   if (metrics.length === 1) return Object.fromEntries(result.table.columns.map(column => [column.key, column.key]));
   const all = z.partialRecord(metricSchema, z.record(z.string().max(80), z.string().max(80))).parse(result.parameters.metricColumns);
-  const columns = all[metric];
-  if (!columns || JSON.stringify(Object.keys(all).sort()) !== JSON.stringify([...metrics].sort())
-    || JSON.stringify(Object.keys(columns)) !== JSON.stringify(operationKeys[result.operation])) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
-  for (const [key, mapped] of Object.entries(columns)) {
+  const columns = all[metric], keys = operationKeys[result.operation];
+  if (!columns || !keys || Object.keys(all).length !== metrics.length || metrics.some(item => !Object.hasOwn(all, item))
+    || Object.keys(columns).length !== keys.length) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
+  const tableKeys = new Set(result.table.columns.map(column => column.key));
+  return Object.fromEntries(keys.map(key => {
+    const mapped = columns[key];
     const expected = metricDimensionKeys.has(key) || index === 0 ? key : `${metric}_${key}`;
-    if ((!metricDimensionKeys.has(key) && !valueKeys.has(key)) || mapped !== expected
-      || !result.table.columns.some(column => column.key === mapped)
+    if (!Object.hasOwn(columns, key) || mapped !== expected || !tableKeys.has(mapped)
       || result.table.rows.some(row => !Object.hasOwn(row.cells, mapped))) throw new Error('MULTI_METRIC_COLUMNS_INVALID');
-  }
-  return columns;
+    return [key, mapped];
+  }));
 }
 
 export function resultMetricAnalysis(result: QueryResultView, metric: ResultMetric): unknown {

@@ -86,14 +86,23 @@ export const generationSchema = z.strictObject({ action: z.literal('generate'), 
   parts: z.array(generationPartSchema).min(1).max(20), parentProjectId: id.optional(),
 });
 export type Generation = z.infer<typeof generationSchema>;
+export const clientMaterialPinSchema = z.strictObject({
+  id, version: z.number().int().positive(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export const clientGenerationSchema = z.strictObject({
+  action: z.literal('client_generate'), projectId: id, childId: id, expectedVersion: z.number().int().positive(),
+  materials: z.array(clientMaterialPinSchema).min(1).max(20)
+    .refine(materials => new Set(materials.map(material => material.id)).size === materials.length),
+});
 export const businessCommandSchema = z.discriminatedUnion('action', [
-  generationSchema,
+  generationSchema, clientGenerationSchema,
   z.strictObject({ action: z.literal('profile_save'), assetId: id, expectedVersion: z.number().int().positive(), profile: businessProfileSchema }),
   z.strictObject({ action: z.literal('recipe_save'), recipe: recipeSchema }),
   z.strictObject({ action: z.literal('restore'), projectId: id, sourceProjectId: id, title: label }),
 ]);
 export const businessReadSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('catalog') }),
+  z.strictObject({ action: z.literal('client_plan'), projectId: id, before: id.optional() }),
   z.strictObject({ action: z.literal('buildings'), q: z.string().trim().max(120).default(''), offset: z.coerce.number().int().min(0).max(10000).default(0) }),
   z.strictObject({ action: z.literal('profile'), assetId: id, version: z.coerce.number().int().positive().optional() }),
   z.strictObject({ action: z.literal('search'), kind: z.enum(['corporate','team','case','research','custom']).optional(), q: z.string().trim().max(120).optional(),

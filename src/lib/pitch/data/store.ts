@@ -22,6 +22,9 @@ export async function authorizePitch(request: Request, dependencies: PitchDepend
 export async function pitchRpc(ctx: PitchContext, input: Record<string, unknown>): Promise<unknown> {
   ctx.signal.throwIfAborted();
   if (ctx.identity.expiresAt <= Date.now()) throw new Error('PITCH_DENIED');
+  return callPitchRpc(ctx, input);
+}
+async function callPitchRpc(ctx: PitchContext, input: Record<string, unknown>): Promise<unknown> {
   const { data, error } = await ctx.client.rpc('pitch_studio_access', { p_actor: ctx.identity.actorId, p_session: ctx.identity.sessionId, p_input: input }).abortSignal(ctx.signal);
   if (error) {
     if (error.code === '42501') throw new Error('PITCH_DENIED');
@@ -30,6 +33,15 @@ export async function pitchRpc(ctx: PitchContext, input: Record<string, unknown>
     throw new Error('PITCH_UNAVAILABLE');
   }
   return data;
+}
+export async function persistRenderExportFailure(ctx: PitchContext, input: {
+  projectId: string; exportId: string; audience?: 'internal' | 'client';
+  workerToken: string; beforeClaim: boolean; errorCode: string;
+}) {
+  // A live identity is required to settle a queued receipt. An already
+  // committed claim can be settled using its token after identity expiry.
+  const beforeClaim = input.beforeClaim && ctx.identity.expiresAt > Date.now();
+  await callPitchRpc({ ...ctx, signal: AbortSignal.timeout(5000) }, { ...input, beforeClaim, action: 'export_fail' });
 }
 export const digest = bytesDigest;
 export function makeFile(path: string, mime: string, bytes: Uint8Array): FileReference {
