@@ -53,6 +53,33 @@ describe('competitor-map first-batch regression', () => {
     }
   });
 
+  it('rebuilds the radius, distances, matching list and editable exit toolbar on return', () => {
+    const host = document.createElement('div');
+    const circles: number[] = [], labels: string[] = [];
+    class Marker { constructor(options: { content: string }) { labels.push(options.content); } on() {} }
+    class Circle { constructor(options: { radius: number }) { circles.push(options.radius); } }
+    const controller = new MapController();
+    const target = sample('target', 0);
+    const candidate = { ...sample('nearby', 0.08), grade: 'A', leed_certification: 'Gold' };
+    Object.assign(controller, { map: { add: vi.fn(), remove: vi.fn(), getContainer: () => host },
+      AMap: { Marker, Circle, Pixel: class {} }, calculateDistance: () => 250,
+      _allBuildingsCache: [target, candidate, { ...candidate, id: 'other', grade: 'B' }] });
+    const found = vi.fn();
+    window.addEventListener('competitors-found', found, { once: true });
+    const settings = { target: target.id, radius: 500, grades: ['甲级'], leeds: ['Gold'],
+      conditions: [{ field: 'vacancy_rate', op: '<=', value: 10 }] };
+    controller.restoreNearbyComparison({ id: target.id, name: target.name, location_lng: target.location_lng, location_lat: target.location_lat }, settings);
+    expect(circles).toEqual([500]);
+    expect(found.mock.calls[0][0].detail.buildings).toEqual([target, candidate]);
+    expect(labels.join(' ')).toContain('0.3km');
+    expect(host.querySelector('[data-grade-cb="甲级"]')).toBeChecked();
+    expect(host.querySelector('[data-leed-cb="Gold"]')).toBeChecked();
+    expect(host.querySelector('.comp-cf-val')).toHaveValue(10);
+    expect(controller.getNearbyComparison()).toEqual(settings);
+    host.querySelector<HTMLElement>('.comp-exit-btn')!.click();
+    expect(controller.getNearbyComparison()).toBeUndefined();
+    expect(host.querySelector('.comp-exit-btn')).toBeNull();
+  });
   it('uses fractional 0-1 vacancy for UI percentage filters, excluding unknown values', () => {
     vi.useFakeTimers();
     try {

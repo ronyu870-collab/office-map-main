@@ -3,13 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), submit: vi.fn(), restore: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
+const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), submit: vi.fn(), restore: vi.fn(), remove: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
 const buildings = [
   { id: 'test-building', name: 'Synthetic Tower', submarket: 'CBD', district: '朝阳区', grade: 'A' },
   { id: 'second-building', name: 'Remote Plaza', submarket: '金融街', district: '西城区', grade: 'A' },
 ];
 vi.mock('@/src/hooks/useBuildings', () => ({ useBuildings: () => ({ buildings, isLoading: false }) }));
-vi.mock('@/src/services/leaseTransactionDraftService', () => ({ getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: vi.fn() }));
+vi.mock('@/src/services/leaseTransactionDraftService', async importOriginal => ({ ...await importOriginal<typeof import('@/src/services/leaseTransactionDraftService')>(), getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: state.remove }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => ({ select: async () => ({ data: [], error: null }) }) } }));
@@ -36,10 +36,53 @@ beforeEach(() => {
   state.companyDeals.mockReset().mockResolvedValue({ records: [] });
   state.companyAssessment.mockReset().mockResolvedValue(undefined);
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 afterEach(cleanup);
 
 describe('lease close protection', () => {
+  it('restores unsaved fields and form controls only for the same user, and forgets an explicit discard', async () => {
+    const form = (userId: string) => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId={userId} userName="Test" />;
+    const first = render(form('owner'));
+    await ready();
+    fireEvent.change(company(), { target: { value: '仅本人可恢复' } });
+    fireEvent.click(screen.getByLabelText('代他人填报', { exact: false }));
+    first.unmount();
+    const second = render(form('another'));
+    await ready();
+    expect(company()).toHaveValue('');
+    expect(screen.getByLabelText(/代他人填报/)).not.toBeChecked();
+    second.rerender(form('owner'));
+    await ready();
+    expect(company()).toHaveValue('仅本人可恢复');
+    expect(screen.getByLabelText(/代他人填报/)).toBeChecked();
+    fireEvent.click(backdrop());
+    fireEvent.click(await screen.findByRole('button', { name: '放弃修改并关闭' }));
+    second.unmount();
+    render(form('owner'));
+    await ready();
+    expect(company()).toHaveValue('');
+    expect(screen.getByLabelText(/代他人填报/)).not.toBeChecked();
+  });
+
+  it('keeps a clean local copy for offline recovery but prefers a newer cloud draft', async () => {
+    openForm(); await ready();
+    fireEvent.change(company(), { target: { value: '已保存的版本' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByText('草稿已保存到云端');
+    cleanup();
+    state.restore.mockRejectedValueOnce(new Error('offline'));
+    openForm(); await ready();
+    expect(company()).toHaveValue('已保存的版本');
+    cleanup();
+    const saved = state.save.mock.calls[0][2];
+    state.restore.mockResolvedValueOnce({ updatedAt: '2026-12-02', draft: {
+      ...saved, values: { ...saved.values, company: '另一窗的新版本' },
+    } });
+    openForm(); await ready();
+    expect(company()).toHaveValue('另一窗的新版本');
+  });
+
   it('prevents all draft fields from accepting input before a delayed cloud restore', async () => {
     let finish!: (value: null) => void;
     state.restore.mockReturnValueOnce(new Promise<null>(resolve => { finish = resolve; }));
@@ -470,8 +513,11 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   state.submit.mockResolvedValueOnce({ success: true, data: record });
   openForm(); await ready();
   expect(document.getElementById('floor')).toBeDisabled();
+  fireEvent.change(company(), { target: { value: '提交后清理' } });
   fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
   fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));
+  expect(state.remove).toHaveBeenCalledWith('synthetic-user', '2026-10-25');
+  expect(window.sessionStorage.getItem('lease-transaction:recovery:synthetic-user')).toBeNull();
   expect(screen.getByLabelText(/表面租金.*月/)).toHaveValue(null);
   expect(screen.getByLabelText(/有效租金.*月/)).toHaveValue(null);
   expect(document.getElementById('floor')).toBeEnabled();

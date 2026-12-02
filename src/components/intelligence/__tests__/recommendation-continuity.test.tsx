@@ -96,3 +96,9 @@ it('shows every verification condition in engine priority order', async () => {
   const header = screen.getByText(/待核验 5 项/);
   expect(header.parentElement?.textContent).toContain(items.map(item => '• ' + item).join(''));
 });
+
+it('shows the client requirement without pilot or model badges', () => {
+  render(<IntelligenceRecommendationWorkspace />);
+  expect(input()).toBeVisible();
+  expect(screen.queryByText(/Pilot Preview|DeepSeek/i)).not.toBeInTheDocument();
+});

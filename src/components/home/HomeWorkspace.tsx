@@ -67,7 +67,7 @@ const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
   note: '内部试用',
 };
 
-const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'Pitch Studio', note: '内部试点', icon: FileText };
+const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'Pitch Studio', icon: FileText };
 
 const BUSINESS_WORKSPACES: WorkspaceModule[] = [
   {

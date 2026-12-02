@@ -19,6 +19,8 @@ import {
   deleteLeaseTransactionDraft,
   getLeaseTransactionDraft,
   saveLeaseTransactionDraft,
+  readLeaseRecovery,
+  writeLeaseRecovery,
   type LeaseTransactionDraftSnapshot,
 } from '@/src/services/leaseTransactionDraftService';
 import { useBodyScrollLock } from '@/src/hooks/useBodyScrollLock';
@@ -131,7 +133,11 @@ function monthlyRent(value: number | undefined, unit: 'monthly' | 'daily') {
   return unit === 'daily' ? amount * 365 / 12 : amount;
 }
 
-export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId, userName, mode = 'create', initialData }: LeaseTransactionFormProps) {
+export function LeaseTransactionForm(props: LeaseTransactionFormProps) {
+  return <LeaseTransactionWorkspace key={JSON.stringify([props.userId, props.mode])} {...props} />;
+}
+
+function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, userName, mode = 'create', initialData }: LeaseTransactionFormProps) {
   const { buildings, isLoading: buildingsLoading } = useBuildings({ revalidateOnMount: true, scope: userId });
   const [industryMap, setIndustryMap] = React.useState<Record<string, string[]>>({});
   const [isCustomSubIndustry, setIsCustomSubIndustry] = React.useState(false);
@@ -169,6 +175,7 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
   const [draftHydrated, setDraftHydrated] = React.useState(mode !== 'create');
   const [draftReadFailed, setDraftReadFailed] = React.useState(false);
   const [draftUiBaseline, setDraftUiBaseline] = React.useState('');
+  const restoredLocal = React.useRef(false);
   const createInitializedRef = React.useRef(false);
   const editInitializedRef = React.useRef<string | null>(null);
   const draftLoadTokenRef = React.useRef(0);
@@ -255,7 +262,7 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
     if (mode === 'create' && savedDraftSignatureRef.current) {
       return JSON.stringify({ version: 1, values: getValues(), ui: currentDraftUiRef.current }) !== savedDraftSignatureRef.current;
     }
-    return dirtyCount > 0 || Boolean(draftUiBaseline && JSON.stringify(currentDraftUiRef.current) !== draftUiBaseline);
+    return restoredLocal.current || dirtyCount > 0 || Boolean(draftUiBaseline && JSON.stringify(currentDraftUiRef.current) !== draftUiBaseline);
   }, [dirtyCount, draftUiBaseline, getValues, mode, submittedRecord]);
   const requestClose = React.useCallback(() => {
     if (busy || operationRef.current || showLeaveConfirmation || showDuplicate || pendingEdit) return;
@@ -311,6 +318,7 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
 
   const initialUiSignature = React.useRef(currentDraftUiSignature);
   const initializeCreate = React.useCallback((readDraft: boolean) => {
+    restoredLocal.current = false;
     savedDraftSignatureRef.current = null;
     setShowLeaveConfirmation(false);
     setSubmittedRecord(null);
@@ -420,7 +428,13 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
 
     void (async () => {
       try {
-        const record = await getLeaseTransactionDraft(userId);
+        const local = readLeaseRecovery(userId);
+        // Unsaved edits retain the cloud revision they were based on. A clean
+        // copy yields to later saves and deletions from other windows.
+        const record = local && !local.saved ? local : await getLeaseTransactionDraft(userId).catch(error => {
+          if (!local) throw error;
+          return local;
+        });
         if (token !== draftLoadTokenRef.current) return;
 
         if (record) {
@@ -444,9 +458,13 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
           setOldGradeUnknown(ui.oldGradeUnknown);
           setDraftSavedAt(record.updatedAt);
           setDraftUiBaseline(JSON.stringify(ui));
-          setSubmitState('saved');
-          setSubmitMessage('已恢复上次云端草稿');
+          restoredLocal.current = Boolean(local && !local.saved);
+          setSubmitState(restoredLocal.current ? 'unsaved' : 'saved');
+          if (restoredLocal.current) setSubmitMessage('已恢复本机未保存的修改');
+          else if (record === local) setSubmitMessage('已恢复上次保存的本机副本');
+          else setSubmitMessage('已恢复上次云端草稿');
         } else {
+          if (local) writeLeaseRecovery(userId, null);
           setSubmitState('idle');
           setSubmitMessage('带 * 的字段为必填项');
           setDraftUiBaseline(JSON.stringify(currentDraftUiRef.current));
@@ -466,22 +484,34 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
     return () => { draftLoadTokenRef.current += 1; };
   }, [isOpen, mode, userId, draftHydrated, reset]);
 
+  const persistRecovery = React.useCallback((updatedAt: string | null, saved = false) => {
+    const draft: LeaseTransactionDraftSnapshot = { version: 1, values: getValues(), ui: currentDraftUiRef.current };
+    writeLeaseRecovery(userId, { draft, updatedAt, saved });
+  }, [userId, getValues]);
+
   React.useEffect(() => {
-    if (!isOpen || mode !== 'create' || !draftHydrated) return;
+    if (!isOpen || mode !== 'create' || !draftHydrated || submittedRecord) return;
     const subscription = watch((_values, info) => {
       if (!info.name) return;
+      persistRecovery(draftSavedAt);
       setSubmitState((state) => state === 'saving' || state === 'submitting' || state === 'submitted' ? state : 'unsaved');
       setSubmitMessage('有未保存的草稿修改');
     });
     return () => subscription.unsubscribe();
-  }, [isOpen, mode, draftHydrated, watch]);
+  }, [isOpen, mode, draftHydrated, watch, draftSavedAt, persistRecovery, submittedRecord]);
 
+  const previousUi = React.useRef(currentDraftUiSignature);
   React.useEffect(() => {
-    if (!isOpen || mode !== 'create' || !draftHydrated || !draftUiBaseline) return;
+    const changed = previousUi.current !== currentDraftUiSignature;
+    previousUi.current = currentDraftUiSignature;
+    if (!isOpen || mode !== 'create' || !draftHydrated || !draftUiBaseline || submittedRecord || !changed) return;
+    if (hasUnsavedChanges()) persistRecovery(draftSavedAt);
+    else if (draftSavedAt) persistRecovery(draftSavedAt, true);
+    else writeLeaseRecovery(userId, null);
     if (currentDraftUiSignature === draftUiBaseline) return;
     setSubmitState((state) => state === 'saving' || state === 'submitting' || state === 'submitted' ? state : 'unsaved');
     setSubmitMessage('有未保存的草稿修改');
-  }, [isOpen, mode, draftHydrated, draftUiBaseline, currentDraftUiSignature]);
+  }, [isOpen, mode, draftHydrated, draftUiBaseline, currentDraftUiSignature, hasUnsavedChanges, persistRecovery, draftSavedAt, userId, submittedRecord]);
 
   React.useEffect(() => {
     if (!selectedYear || availableQuarters.length === 0) return;
@@ -508,12 +538,14 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
     setSubmitState('saving');
     setSubmitMessage('正在保存云端草稿');
     try {
-      const savedAt = await saveLeaseTransactionDraft(userId, userName, snapshot);
+      const savedAt = await saveLeaseTransactionDraft(userId, userName, snapshot, draftSavedAt);
       setDraftSavedAt(savedAt);
       setDraftReadFailed(false);
       setDraftUiBaseline(JSON.stringify(snapshot.ui));
       savedDraftSignatureRef.current = JSON.stringify(snapshot);
       const savedCurrentInput = JSON.stringify({ version: 1, values: getValues(), ui: currentDraftUiRef.current }) === savedDraftSignatureRef.current;
+      restoredLocal.current = false;
+      persistRecovery(savedAt, savedCurrentInput);
       setSubmitState(savedCurrentInput ? 'saved' : 'unsaved');
       setSubmitMessage(savedCurrentInput ? '草稿已保存到云端' : '草稿已保存，仍有新的未保存修改');
       return savedCurrentInput;
@@ -522,12 +554,12 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
       const message = error instanceof Error ? error.message : '草稿保存失败';
       setSubmitState('error');
       setSubmitMessage(message);
-      setSubmitErrorMessage('草稿保存失败，请检查网络后重试。当前表单内容仍保留在本页。');
+      setSubmitErrorMessage(`草稿保存失败。${message}`);
       return false;
     } finally {
       operationRef.current = null;
     }
-  }, [mode, draftHydrated, userId, userName, getValues, currentDraftUi]);
+  }, [mode, draftHydrated, userId, userName, getValues, currentDraftUi, draftSavedAt, persistRecovery]);
 
   const selectBuilding = (id: string, old = false) => {
     const building = (buildings ?? []).find(item => item.id === id);
@@ -701,7 +733,8 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
 
       if (mode === 'create') {
         try {
-          await deleteLeaseTransactionDraft(userId);
+          writeLeaseRecovery(userId, null);
+          await deleteLeaseTransactionDraft(userId, draftSavedAt);
           setDraftSavedAt(null);
           setDraftUiBaseline('');
         } catch (draftError) {
@@ -927,7 +960,10 @@ export function LeaseTransactionForm({ isOpen, onClose, onSubmitSuccess, userId,
         dismissible={!busy}
         footer={<>
           <Button className="min-h-11" variant="secondary" disabled={busy} onClick={() => setShowLeaveConfirmation(false)}>继续编辑</Button>
-          <Button className="min-h-11" variant="danger" disabled={busy} onClick={() => { if (operationRef.current) return; setShowLeaveConfirmation(false); onClose(); }}>放弃修改并关闭</Button>
+          <Button className="min-h-11" variant="danger" disabled={busy} onClick={() => { if (operationRef.current) return;
+            if (mode === 'create') writeLeaseRecovery(userId, null);
+            setShowLeaveConfirmation(false);
+            onClose(); }}>放弃修改并关闭</Button>
           {mode === 'create' && <Button className="min-h-11" disabled={busy || !draftHydrated} onClick={async () => { if (await saveDraft()) { setShowLeaveConfirmation(false); onClose(); } }}>保存草稿并关闭</Button>}
         </>}
       >

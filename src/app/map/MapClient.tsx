@@ -635,7 +635,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
          });
       }
       if (activeFilterState.subwayStation && activeFilterState.subwayDistance) {
-         ctrl.drawSubwayRadius(activeFilterState.subwayStation, activeFilterState.subwayDistance);
+         if (!competitorModeRef.current) ctrl.drawSubwayRadius(activeFilterState.subwayStation, activeFilterState.subwayDistance);
       } else {
          if (ctrl.radiusCircle) { ctrl.map.remove(ctrl.radiusCircle); ctrl.radiusCircle = null; }
          if (ctrl.stationMarker) { ctrl.map.remove(ctrl.stationMarker); ctrl.stationMarker = null; }
@@ -746,6 +746,10 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   const handleFilterChange = React.useCallback((state: SidebarFilterState) => {
     cancelPendingBuildingNavigation();
+    if (competitorModeRef.current && state.subwayStation && (state.subwayStation.name !== filterState?.subwayStation?.name
+      || state.subwayDistance !== filterState?.subwayDistance || state.subwayLine !== filterState?.subwayLine)) {
+      controllerRef.current?.clearCompetitorElements?.();
+    }
     const researchSubmarket = workspaceRef.current.research?.submarket;
     if (researchSubmarket && (state.submarkets.length !== 1 || state.submarkets[0] !== researchSubmarket)) {
       dispatchWorkspace({ type: 'end-research' });
@@ -759,7 +763,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
     if (isDefault && !hasOtherWorkspaceState) setIsListVisible(false);
     queueSettledFilterAudit(state);
-  }, [activeCompareGroups.length, keyword, queueSettledFilterAudit, cancelPendingBuildingNavigation]);
+  }, [activeCompareGroups.length, keyword, queueSettledFilterAudit, cancelPendingBuildingNavigation, controllerRef, filterState]);
 
   const handleCompareGroupsChange = React.useCallback((groups: CompareGroup[]) => {
     cancelPendingBuildingNavigation();
@@ -823,6 +827,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     if (returnState.right?.future && !futureLoaded) return;
     restoredReturn.current = true;
     const state = restoreWorkspace(returnState, allBuildings, futureSupplies);
+    const targetId = returnState.nearby?.target ?? (returnState.competitors ? returnState.target : null);
+    const target = targetId && allBuildings.find(building => building.id === targetId);
+    if (target) controllerRef.current.restoreNearbyComparison(target, returnState.nearby);
     if (state.right?.kind === 'building') {
       const ctrl = controllerRef.current;
       if (state.right.building._dataType === 'future') ctrl.openFutureSupplyInfoWindow(state.right.building,'map_return');
@@ -833,10 +840,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     if (state.right?.kind !== 'building' && returnState.camera) {
       canvasCoordinator.current?.focus({ center: returnState.camera.center, camera: returnState.camera, exact: true });
       restoreCamera.current = null;
-    }
-    if (returnState.competitors) {
-      setCompetitorBuildings(allBuildings.filter(building => returnState.competitors!.includes(building.id)));
-      setTargetBuildingId(returnState.target);
     }
     window.dispatchEvent(new CustomEvent('map-workspace-selection', { detail: state.right?.kind === 'building' ? state.right.building : null }));
   }, [returnState, mapReady, mapDataLoading, stockLoaded, allBuildings, futureSupplies, futureLoaded, controllerRef]);
@@ -946,7 +949,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   const saveReturnRef = React.useRef(() => {});
   saveReturnRef.current = () => {
-    if (!allowed || queryContext || initialIntelligenceHandoff || (buildingFocus && focusStatus?.key !== focusKey)) return;
+    if (!allowed || (returnState && !restoredReturn.current) || queryContext || initialIntelligenceHandoff || (buildingFocus && focusStatus?.key !== focusKey)) return;
     const map = controllerRef.current?.map;
     const center = map?.getCenter?.();
     const point: [number, number] | null = center ? [center.getLng?.() ?? center.lng ?? center[0], center.getLat?.() ?? center.lat ?? center[1]] : null;
@@ -958,7 +961,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       filters: serializableMapFilters(filterState),
       right: compactView(workspace.right), history: workspace.history.map(compactView).filter((item): item is NonNullable<typeof item> => Boolean(item)),
       leftOpen: workspace.leftOpen, widths: workspace.widths, reading: readingStore,
-      comparison: [], competitors: competitorBuildings?.map(building => building.id) ?? null, target: targetBuildingId,
+      comparison: [], nearby: controllerRef.current?.getNearbyComparison?.(),
       groups: compareGroups,
       research: workspace.research ? { ...workspace.research, filters: serializableMapFilters(workspace.research.filters) ?? createDefaultFilterState() } : null,
     };
@@ -968,7 +971,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   React.useEffect(() => {
     if (!mapReady || !stockLoaded) return;
     saveReturnRef.current();
-  }, [workspace.right, workspace.focus, mapReady, stockLoaded, focusKey, focusStatus?.key]);
+  }, [workspace.right, workspace.focus, competitorBuildings, mapReady, stockLoaded, focusKey, focusStatus?.key]);
   React.useEffect(() => {
     const save = () => saveReturnRef.current();
     // Capture before client navigation, middle-click or a new-tab context menu.

@@ -75,3 +75,20 @@ it('does not report a saved file or dispatch when a download is revoked and perm
   fireEvent.click(screen.getByText('下载图表'));
   expect(screen.getByRole('button', { name: '下载 PNG 与来源' })).toBeEnabled();
 });
+
+it('enables delivery only after drawing succeeds and retries the failed chart from its error', async () => {
+  const pending = Promise.withResolvers<never>();
+  client.chart.mockReturnValueOnce(pending.promise);
+  render(<HomeQueryChartWorkspace result={formal()} requestId={requestId} scope={scope} internalExport onSource={vi.fn()} />);
+  await screen.findByText(/正在核对权限并绘制/);
+  expect(screen.queryByText(/与来源包已就绪/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('下载图表'));
+  expect(screen.getByRole('button', { name: '下载 SVG 与来源' })).toBeDisabled();
+  pending.reject(new Error('图表服务暂时不可用'));
+  const retry = await screen.findByRole('button', { name: '重新绘制' });
+  expect(retry.parentElement).toHaveTextContent('图表服务暂时不可用');
+  expect(screen.queryByText(/与来源包已就绪/)).not.toBeInTheDocument();
+  fireEvent.click(retry);
+  expect(await screen.findByText('PNG 与来源包已就绪')).toBeVisible();
+  expect(client.chart.mock.calls[1][3]).toEqual(client.chart.mock.calls[0][3]);
+});

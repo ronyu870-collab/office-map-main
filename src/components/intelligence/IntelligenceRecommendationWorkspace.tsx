@@ -20,7 +20,7 @@ import {
 import { createIntelligenceMapHandoff } from '@/src/app/map/model/intelligenceMapHandoff';
 import { WorkspaceShell } from '@/src/components/layout';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { AppHeader, Badge, Button, LoadingState } from '@/src/components/ui';
+import { AppHeader, Button, LoadingState } from '@/src/components/ui';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
 import type {
@@ -65,9 +65,8 @@ function PreviewUnavailable() {
     <WorkspaceShell header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}>
       <div className="mx-auto flex min-h-[65vh] w-full max-w-[780px] items-center px-5 py-10">
         <div className="w-full rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-white p-7">
-          <Badge tone="brand">Pilot Preview</Badge>
-          <h1 className="mt-4 text-lg font-semibold text-slate-900">业务智能正在内部验证</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-500">当前账号暂未开放该预览；现有地图与数据填报工作流不受影响。</p>
+          <h1 className="text-lg font-semibold text-slate-900">选址顾问暂未开放</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-500">当前账号仍可从首页进入已开放的工作区。</p>
         </div>
       </div>
     </WorkspaceShell>
@@ -350,7 +349,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
   return (
     <WorkspaceShell
       className="h-screen h-[100dvh] overflow-hidden bg-[var(--cd-color-canvas)]"
-      header={<AppHeader title="业务智能 Intelligence" homeHref="/" status={<Badge tone="brand">Pilot Preview</Badge>} />}
+      header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}
     >
       <main className="h-full overflow-y-auto overscroll-contain pb-8">
         <div className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 lg:px-8">
@@ -360,7 +359,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
               <h1 className="text-xl font-semibold text-slate-900">AI 选址顾问</h1>
             </div>
             <p className="mt-1.5 max-w-3xl text-sm leading-6 text-slate-500">
-              输入客户需求后，系统直接从内部真实数据中生成候选项目。AI 负责理解需求，内部数据负责事实，确定性规则负责筛选与排序，最终由业务人员判断。
+              输入客户对区域、面积和租金的要求，再从匹配的楼宇中挑选方案候选。
             </p>
           </section>
 
@@ -370,7 +369,6 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                 <Search size={16} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
                 <h2 className="text-[15px] font-semibold text-slate-900">客户需求</h2>
               </div>
-              <Badge tone="brand">DeepSeek</Badge>
             </div>
             <textarea
               aria-label="客户需求"

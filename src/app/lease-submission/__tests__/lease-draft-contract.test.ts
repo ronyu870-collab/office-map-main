@@ -32,8 +32,8 @@ describe('租赁成交云端草稿闭环', () => {
       'utf8',
     );
 
-    expect(form).toContain('await deleteLeaseTransactionDraft(userId)');
-    expect(form.indexOf('await deleteLeaseTransactionDraft(userId)')).toBeGreaterThan(
+    expect(form).toContain('await deleteLeaseTransactionDraft(userId, draftSavedAt)');
+    expect(form.indexOf('await deleteLeaseTransactionDraft(userId, draftSavedAt)')).toBeGreaterThan(
       form.indexOf('if (!result.success || !result.data)'),
     );
     expect(form).toContain("setSubmittedRecord(result.data)");

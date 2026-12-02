@@ -1,4 +1,5 @@
 "use client";
+import { trackGuardedNavigation } from '@/src/components/NavigationProgress';
 import * as React from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -168,7 +169,7 @@ const auxiliaryActions = ["business", "preferences", "capabilities"] as const;
 type AuxiliaryAction = typeof auxiliaryActions[number];
 
 export function PitchWorkspace() {
-  const leave = React.useRef<(() => void) | null>(null);
+  const leave = React.useRef<(() => Promise<boolean>) | null>(null);
   const { session, status } = useAppSession(),
     router = useRouter();
   React.useEffect(() => {
@@ -176,7 +177,10 @@ export function PitchWorkspace() {
   }, [status, router]);
   return (
     <WorkspaceShell header={<AppHeader title="Pitch Studio" homeHref="/" onHomeNavigate={event => {
-      if (leave.current) { event.preventDefault(); leave.current(); }
+      if (leave.current) {
+        event.preventDefault();
+        trackGuardedNavigation(leave.current());
+      }
     }} />}>
       {status !== "authenticated" || !session ? (
         <p className={styles.content}>正在读取登录状态…</p>
@@ -199,7 +203,7 @@ const buildingProposalCapabilities = [
   ["project-comparison", "site-selection"],
 ] as const;
 
-function Studio({ session, leave }: { session: AuthSessionResult; leave: React.RefObject<(() => void) | null> }) {
+function Studio({ session, leave }: { session: AuthSessionResult; leave: React.RefObject<(() => Promise<boolean>) | null> }) {
   const router = useRouter();
   const paragraphLabelPrefix = React.useId();
   const [panel, setPanel] = React.useState<Panel>("home"),
@@ -699,14 +703,16 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     return () => window.removeEventListener("beforeunload", before);
   }, []);
   async function run(work: () => Promise<void>) {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     setMessage("");
     try {
       await work();
+      return true;
     } catch (e) {
       if (!life.current.signal.aborted)
         setMessage(e instanceof Error ? e.message : "操作未完成。");
+      return false;
     } finally {
       if (!life.current.signal.aborted) setBusy(false);
     }
@@ -1173,7 +1179,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     if (active) edit(updateDraftPage(active, change));
   };
   function leaveEditor(next: () => void, keepDraftOnRevocation = false) {
-    void run(async () => {
+    return run(async () => {
       try {
         if (current.current.detail) await flush();
       } catch (error) {

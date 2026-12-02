@@ -48,8 +48,10 @@ vi.mock("@/src/services/supabaseClient", () => ({
   },
 }));
 vi.mock("@/src/components/layout", () => ({
-  WorkspaceShell: ({ children }: { children: React.ReactNode }) => (
-    <>{children}</>
+  WorkspaceShell: ({ children, header }: { children: React.ReactNode; header?: React.ReactElement<{
+    onHomeNavigate?: (event: { preventDefault(): void }) => void;
+  }> }) => (
+    <><button type="button" onClick={header?.props.onHomeNavigate}>主页</button>{children}</>
   ),
 }));
 import { PitchWorkspace } from "./PitchWorkspace";
@@ -1420,6 +1422,23 @@ describe("Pitch workspace continuous editing", () => {
     expect(writes.filter(entry => entry.action === "save")).toHaveLength(1);
     expect(detail.project.version).toBe(2);
     expect(writes.slice(from).map(entry => entry.action)).toEqual(["save", "get"]);
+  });
+
+  it("cancels the pending home navigation when the dirty project cannot be saved", async () => {
+    await enter();
+    beforeSave = async () => { throw new TypeError("connection interrupted"); };
+    const guard = vi.fn();
+    window.addEventListener("navigation-progress-guard", guard, { once: true });
+    try {
+      fireEvent.change(screen.getByLabelText("页面标题"), { target: { value: "留在本页" } });
+      expect(fireEvent.click(screen.getByRole("button", { name: "主页" }))).toBe(false);
+      await screen.findByText("保存失败");
+      expect(screen.getByLabelText("页面标题")).toHaveValue("留在本页");
+      expect(guard).toHaveBeenCalledOnce();
+      await expect(guard.mock.calls[0][0].detail).resolves.toBe(false);
+    } finally {
+      window.removeEventListener("navigation-progress-guard", guard);
+    }
   });
 
   it("checks the saved version with POST before retrying an interrupted request that did not commit", async () => {
