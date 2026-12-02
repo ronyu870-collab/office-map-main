@@ -2,11 +2,26 @@
 
 .pitchActions {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
   padding-inline: clamp(12px, 3vw, 32px);
   border-bottom: 1px solid var(--cd-color-border);
   background: var(--cd-color-surface);
 }
+
+.previewLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 8px;
+  font-size: 13px;
+  color: var(--cd-color-text-secondary, #4b5563);
+  text-decoration: none;
+}
+
+.previewLink:hover { color: var(--cd-color-brand); text-decoration: underline; }
+.previewLink:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
 .pitchLink {
   display: inline-flex;
