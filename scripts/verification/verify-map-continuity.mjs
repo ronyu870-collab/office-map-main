@@ -1,5 +1,5 @@
 import { waitForVisibleProject } from './workspace-visible-map.mjs';
-import { clickWorkspaceAction } from './workspace-actions.mjs';
+import { clickWorkspaceAction, openMapDrawingTools } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { installSyntheticMap } from '../performance/fixtures/map-adapter.mjs';
@@ -90,6 +90,7 @@ try {
   await groupPanel.getByRole('checkbox', { name: 'CBD', exact: true }).check();
   await page.getByText('项目对比组 1', { exact: true }).waitFor();
   await filters.getByRole('button', { name: '关闭筛选', exact: true }).click();
+  await openMapDrawingTools(page);
   const rentMode = page.getByRole('button',{name:'租金',exact:true});
   const modeSelect = page.getByRole('combobox',{name:'地图显示模式',exact:true});
   if (await modeSelect.isVisible()) await modeSelect.selectOption('rent');

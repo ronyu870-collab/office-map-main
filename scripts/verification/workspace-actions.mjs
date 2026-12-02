@@ -15,3 +15,12 @@ export async function ensureWorkspacePhotoOpen(detail) {
   await detail.locator('[data-building-photo-gallery]:not([hidden])').waitFor({ state: 'visible' });
   return trigger;
 }
+
+export async function openMapDrawingTools(page) {
+  if (await page.evaluate(() => window.innerWidth <= 1100)) {
+    const toggle = page.getByRole('button', { name: '市场与制图', exact: true });
+    await toggle.waitFor({ state: 'visible' });
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  }
+  await page.getByRole('region', { name: '市场实时指标', exact: true }).waitFor({ state: 'visible' });
+}

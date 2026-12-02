@@ -44,6 +44,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  window.history.replaceState(null, '', '/');
   await client?.auth.stopAutoRefresh();
   // Close the real SDK's browser event channel so one case cannot affect another.
   (client?.auth as unknown as { broadcastChannel?: BroadcastChannel }).broadcastChannel?.close();
@@ -158,4 +159,17 @@ describe('password change through actual page, route, SDK, storage and session p
     expect(navigation.replace).not.toHaveBeenCalledWith('/');
     expect((await client.auth.getSession()).data.session).toBeNull();
   });
+});
+
+it('focuses invalid confirmation and returns to the original shared pitch after changing the password', async () => {
+  const share = '11111111-1111-4111-8111-111111111111';
+  window.history.replaceState(null, '', '/settings?required=1&pitchShare=' + share);
+  await seed(false);
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText('新密码'), { target: { value: fixture.newPassword } });
+  fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
+  expect(screen.getByLabelText('确认新密码')).toHaveFocus();
+  expect(screen.getByLabelText('确认新密码')).toHaveAttribute('aria-invalid', 'true');
+  await submit();
+  await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/intelligence/pitch/shared/' + share));
 });

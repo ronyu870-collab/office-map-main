@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { NavigationProgress } from '../NavigationProgress';
+import { NavigationProgress, trackGuardedNavigation } from '../NavigationProgress';
 
 const state = vi.hoisted(() => ({
   pathname: '/', start: vi.fn(), done: vi.fn(), configure: vi.fn(),
@@ -73,4 +73,31 @@ it('drops superseded timers and stops if a navigation never commits', () => {
   expect(state.start).toHaveBeenCalledTimes(1);
   vi.advanceTimersByTime(10_000);
   expect(state.done).toHaveBeenCalledTimes(1);
+});
+
+it.each([20, 150])('stops pending or visible feedback immediately when a guard cancels at %i ms', async delay => {
+  render(<Fixture />);
+  fireEvent.click(link('楼宇对比'));
+  const guard = Promise.withResolvers<boolean>();
+  trackGuardedNavigation(guard.promise);
+  vi.advanceTimersByTime(delay);
+  guard.resolve(false);
+  await guard.promise;
+  expect(state.done).toHaveBeenCalledTimes(delay >= 80 ? 1 : 0);
+  vi.advanceTimersByTime(10_000);
+  expect(state.start).toHaveBeenCalledTimes(delay >= 80 ? 1 : 0);
+  expect(state.done).toHaveBeenCalledTimes(delay >= 80 ? 1 : 0);
+});
+
+it('keeps feedback for a newer route when an earlier guard fails', async () => {
+  render(<Fixture />);
+  fireEvent.click(link('楼宇对比'));
+  const guard = Promise.withResolvers<boolean>();
+  trackGuardedNavigation(guard.promise);
+  fireEvent.click(link('资料库'));
+  vi.advanceTimersByTime(100);
+  guard.resolve(false);
+  await guard.promise;
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.done).not.toHaveBeenCalled();
 });

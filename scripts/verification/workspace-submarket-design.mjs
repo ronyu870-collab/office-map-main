@@ -1,3 +1,4 @@
+import { openMapDrawingTools } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { installSyntheticMap } from '../performance/fixtures/map-adapter.mjs';
@@ -202,6 +203,7 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     });
     await page.goto(new URL('/map', base).href);
     await page.locator('#map-container[data-marker-tier="submarket"] [data-submarket="通惠河传媒走廊"]').waitFor();
+    await openMapDrawingTools(page);
     const modes = ['default', 'rent', 'vacancy', 'leed'];
     const setMode = async mode => {
       const select = page.getByRole('combobox', { name: '地图显示模式', exact: true });

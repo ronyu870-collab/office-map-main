@@ -152,11 +152,11 @@ function PortfolioSketch() {
     <g className={styles.networkNodes} fill="currentColor"><circle cx="65" cy="54" r="14"/><circle cx="250" cy="54" r="18"/><circle cx="420" cy="22" r="10"/><circle cx="420" cy="86" r="10"/></g>
   </svg>;
 }
-function DataPlot({ title, data, chartKey }: { title: string; data: SurveyPlot; chartKey: ChartKey }) {
+function DataPlot({ title, note, data, chartKey }: { title: string; note: string; data: SurveyPlot; chartKey: ChartKey }) {
   const mode = plotModes[chartKey];
   const total = data.reduce((sum, [,value])=>sum+value,0);
-  return <figure className={styles.dataPlot} data-study data-reveal data-plot={mode}>
-    <figcaption>{title}</figcaption>
+  return <figure className={styles.dataPlot} aria-labelledby={chartKey + '-plot-title'} aria-describedby={chartKey + '-note'} data-study data-reveal data-plot={mode}>
+    <h3 id={chartKey + '-plot-title'}>{title}</h3>
     {mode === 'portfolio' && <PortfolioSketch />}
     {mode === 'composition' && <div className={styles.composition} aria-hidden="true">
       {data.map(([label,value],index)=><span key={label} style={{flex: value / total, '--series': index} as CSSProperties} />)}
@@ -169,6 +169,7 @@ function DataPlot({ title, data, chartKey }: { title: string; data: SurveyPlot; 
         <dd className={styles.barTrack} aria-hidden="true"><span /></dd>
       </div>)}
     </dl>
+    <figcaption id={chartKey + '-note'}>{note}</figcaption>
   </figure>;
 }
 function SurveyScene({ scene }: { scene: ChartScene }) {
@@ -185,7 +186,7 @@ function SurveyScene({ scene }: { scene: ChartScene }) {
       </div>
       <div className={styles.visual}>
         {image && <div className={styles.scenePhoto} data-reveal><Background src={'/occupier-insights/'+image+'.webp'} /></div>}
-        <DataPlot title={scene.chartTitle} data={surveyPlots[scene.chartKey]} chartKey={scene.chartKey} />
+        <DataPlot note={scene.note} title={scene.chartTitle} data={surveyPlots[scene.chartKey]} chartKey={scene.chartKey} />
       </div>
     </div>
   </section>;

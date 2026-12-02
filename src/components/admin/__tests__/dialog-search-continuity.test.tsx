@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import DisplayOverridesPage from '@/src/app/admin/display-overrides/page';
@@ -69,4 +69,20 @@ describe('admin pages using the shared dialog', () => {
     render(<UserManager />);
     await exerciseSearch('搜索姓名、邮箱、电话或角色');
   });
+});
+
+it('keeps unsaved profile edits on dismiss until discard is confirmed', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ users: [{ user_id: '1', full_name: 'Birch', role: 'user' }] })));
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal('confirm', confirm);
+  const user = userEvent.setup();
+  render(<UserManager />);
+  await user.click(await screen.findByRole('button', { name: '管理' }));
+  const dialog = within(screen.getByRole('dialog'));
+  await user.type(dialog.getByLabelText('英文名'), ' West');
+  await user.keyboard('{Escape}');
+  expect(dialog.getByLabelText('英文名')).toHaveValue('Birch West');
+  await user.click(dialog.getByRole('button', { name: '关闭' }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

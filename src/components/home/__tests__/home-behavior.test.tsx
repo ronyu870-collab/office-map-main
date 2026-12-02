@@ -90,6 +90,7 @@ describe('Home workspace behavior', () => {
     expect(screen.queryByRole('link', { name: /Pitch Studio/ })).not.toBeInTheDocument();
     rerender(<HomeWorkspace pitchStudioVisible />);
     expect(screen.getByRole('link', { name: /Pitch Studio/ })).toHaveAttribute('href', '/intelligence/pitch');
+    expect(screen.queryByText('内部试点')).not.toBeInTheDocument();
     state.impersonating = true;
     rerender(<HomeWorkspace pitchStudioVisible />);
     expect(screen.queryByRole('link', { name: /Pitch Studio/ })).not.toBeInTheDocument();

@@ -64,10 +64,13 @@ describe('occupier insights extended public research', () => {
     expect(count).toBe(62);
   });
 
-  it('removes the closing appendix and editorial footnotes while preserving survey values', () => {
+  it('keeps the survey definitions beside their charts', () => {
     const { container } = render(<OccupierInsightsReport />);
+    expect(container.querySelector('#sample figure')).toHaveTextContent('四舍五入');
+    expect(screen.getByText(/不代表风险实际发生概率/).closest('figure')).toBeTruthy();
+    expect(container.querySelectorAll('figure > dl + figcaption')).toHaveLength(11);
     expect(container.querySelector('#sources')).toBeNull();
-    expect(container.textContent).not.toMatch(/数据范围与应用边界|十一张现场资料|不代表北京|不等于|自行调查|AI\s*生成/);
+    expect(container.textContent).not.toMatch(/数据范围与应用边界|十一张现场资料|自行调查|AI\s*生成/);
     expect(screen.queryByRole('link', { name: /阅读公开调研/ })).not.toBeInTheDocument();
     const values = Array.from(container.querySelectorAll('[data-survey-value]')).map(row => row.textContent);
     for (const data of Object.values(surveyPlots)) {

@@ -23,7 +23,7 @@ import { animateWorkspace, WORKSPACE_MOTION } from '../runtime/workspaceMotion';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 import { hasMapEscapeDialog } from '../workspace/escape';
 import { contentPanelWidth, type PanelWidths, type WorkspaceKind } from '../workspace/workspaceState';
-import { Maximize2, Minimize2, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
+import { Maximize2, Minimize2, ChevronDown, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
 import { FullBuildingList } from './FullBuildingList';
 import { type FullListBuilding } from '../model/fullBuildingList';
 import { describeMapSearchMatch, rankMapSearchCandidates } from '../model/mapSearchCandidates';
@@ -313,7 +313,7 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
   );
 }
 
-function MetricStrip({ stats, busy }: { stats: MapStatsState; busy: boolean }) {
+function MetricStrip({ stats, busy, hidden }: { stats: MapStatsState; busy: boolean; hidden: boolean }) {
   const area = compactMarketArea(stats);
   const metrics = [
     { label: '净有效租金', value: stats.avgRent, unit: '元/㎡/月', singleSample: stats.rentSample?.count === 1 },
@@ -326,7 +326,7 @@ function MetricStrip({ stats, busy }: { stats: MapStatsState; busy: boolean }) {
   const description = metrics.map(metric => `${metric.label} ${metric.value} ${metric.unit}${metric.singleSample ? '，单项目样本' : ''}`).join('，');
   React.useEffect(() => { if (busy) return; const timer = window.setTimeout(() => setAnnouncement(description), 400); return () => window.clearTimeout(timer); }, [busy, description]);
   return (
-    <section className="map-live-stats" aria-label="市场实时指标" aria-busy={busy} aria-describedby="map-market-context">
+    <section id="map-market-metrics" hidden={hidden} className="map-live-stats" aria-label="市场实时指标" aria-busy={busy} aria-describedby="map-market-context">
       <dl className="map-workspace-kpis" aria-live="off">{metrics.map(metric => <MetricValue key={metric.label} metric={metric} updating={busy && Boolean(metric.showsUpdating)} />)}</dl><span className="sr-only" role="status" aria-live="polite">{announcement}</span>
     </section>
   );
@@ -561,10 +561,14 @@ export function MapWorkbenchView({
     }
   }, [activeFilterChips, keyword, compareGroups]);
 
+  const [compactTools, setCompactTools] = React.useState(false);
+  const [toolsOpen, setToolsOpen] = useMapReadingState('drawingToolsOpen', false);
+  const toolsHidden = compactTools && !toolsOpen;
   const viewportRef = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const viewport = window.visualViewport;
     const update = () => {
+      setCompactTools(window.innerWidth <= 1100);
       const height = viewport?.height ?? window.innerHeight;
       viewportRef.current?.style.setProperty('--map-viewport-height', `${height}px`);
       viewportRef.current?.toggleAttribute('data-short-viewport', height < 520);
@@ -762,7 +766,11 @@ export function MapWorkbenchView({
         <div className="map-page-header">
           <BrokerSearchLink />
           <div className="map-page-identity"><MapMarketDataDetails title="北京办公楼市场地图" stats={stats} active={!isFullListVisible} /></div>
-          <MetricStrip stats={stats} busy={mapDataLoading || (!mapReady && !mapError)} />
+          {compactTools && <button type="button" className="map-tool-button map-tools-toggle"
+            aria-controls="map-market-metrics map-drawing-tools" aria-expanded={toolsOpen} onClick={() => setToolsOpen(open => !open)}>
+            市场与制图<ChevronDown size={14} aria-hidden="true" />
+          </button>}
+          <MetricStrip hidden={toolsHidden} stats={stats} busy={mapDataLoading || (!mapReady && !mapError)} />
           <div className="map-header-navigation">
             <Link href="/" className="workspace-header-link"><Home size={16} aria-hidden="true" />主页</Link>
             <Button variant="secondary" size="sm" onClick={() => onOpenFullList?.()} aria-label="完整列表">完整列表</Button>
@@ -781,7 +789,7 @@ export function MapWorkbenchView({
         {queryPanel}
       </header>
 
-        <div data-map-focus-top className="map-workspace-toolbar">
+        <div data-map-focus-top data-tools-collapsed={toolsHidden || undefined} className="map-workspace-toolbar">
           <div className="map-toolbar-primary">
             <IconButton label={focusMode ? '恢复工作区' : '地图专注'} active={focusMode} onClick={() => onFocusModeChange?.()}>
               {focusMode ? <Minimize2 size={16} strokeWidth={1.75} aria-hidden="true" /> : <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />}
@@ -798,7 +806,7 @@ export function MapWorkbenchView({
                   searchContextKey={searchContextKey}
                   inputLabel="搜索楼宇、子市场、业主或物业"
                   clearLabel="清空地图搜索"
-                  placeholder="搜索楼宇、子市场、业主…"
+                  placeholder={compactTools ? "搜索楼宇" : "搜索楼宇、子市场、业主…"}
                   debounceMs={220}
                   value={keyword}
                   onChange={value => {
@@ -824,7 +832,7 @@ export function MapWorkbenchView({
 
           </div>
 
-          <div className="map-toolbar-mode-group"><div className="map-workspace-modes" role="group" aria-label="地图显示模式">
+          <div id="map-drawing-tools" hidden={toolsHidden} className="map-toolbar-mode-group"><div className="map-workspace-modes" role="group" aria-label="地图显示模式">
             {MODE_OPTIONS.map(({ mode, label }) => (
               <button
                 key={mode}
@@ -839,7 +847,7 @@ export function MapWorkbenchView({
           </div>
 
             <select className="map-mode-select" aria-label="地图显示模式" value={renderMode} onChange={event => onRenderModeChange(event.currentTarget.value as RenderMode)}>{MODE_OPTIONS.map(option => <option key={option.mode} value={option.mode}>{option.label}</option>)}</select>
-            <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible} futureVisible={futureMarkersEnabled ?? filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} mapReady={mapReady} />
+            <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible && !toolsHidden} futureVisible={futureMarkersEnabled ?? filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} mapReady={mapReady} />
           </div>
           <div className="map-toolbar-actions">
             <IconButton label="未来供应" text="供应" active={isSupplyOpen} onClick={toggleSupplyPanel}>

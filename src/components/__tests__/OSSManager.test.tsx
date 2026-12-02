@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OSSManager } from '../OSSManager';
 import type { ResearchLibraryItem } from '../oss/libraryModel';
@@ -238,4 +238,60 @@ describe('research library directory request ordering', () => {
     expect(signal.aborted).toBe(true);
     await act(async () => { pending.resolve(response()); });
   });
+});
+
+it('keeps the folder through token renewal and selects the current search results on mobile', async () => {
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button', { name: '甲目录' });
+  const listing = [file('甲目录/A.pdf'), file('甲目录/B.pdf')];
+  fetchMock.mockResolvedValue(response(listing));
+  await enterFolder();
+  const filter = screen.getByRole('button', { name: '筛选与排序' });
+  expect(filter).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(filter);
+  expect(filter).toHaveAttribute('aria-expanded', 'true');
+  auth.token = 'renewed';
+  await act(async () => view.rerender(<OSSManager userEmail="admin@example.test" />));
+  expect(within(screen.getByRole('navigation', { name: '资料库路径' })).getByText('甲目录')).toBeVisible();
+  expect(fetchMock.mock.lastCall?.[1].headers.Authorization).toBe('Bearer renewed');
+  const input = screen.getByRole('textbox', { name: '搜索当前目录资料' });
+  fireEvent.change(input, { target: { value: 'A.pdf' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: '全选当前筛选结果' }));
+  fireEvent.change(input, { target: { value: '' } });
+  expect(screen.getAllByLabelText('选择 A.pdf')[0]).toBeChecked();
+  expect(screen.getAllByLabelText('选择 B.pdf')[0]).not.toBeChecked();
+});
+
+it('finishes a queued upload with the renewed credentials in its original directory', async () => {
+  const prepare = deferred<Response>();
+  let finishUpload!: () => void;
+  vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+    status = 200;
+    upload = new EventTarget();
+    open() {}
+    send() { finishUpload = () => this.dispatchEvent(new Event('load')); }
+  });
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.includes('prepare-upload')) return prepare.promise;
+    if (url.includes('confirm-upload')) return Response.json({ status: 'success' });
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button', { name: '甲目录' });
+  await enterFolder();
+  const fileName = '报告.pdf';
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {
+    target: { files: [new File(['test'], fileName, { type: 'application/pdf' })] },
+  });
+  expect(await screen.findByText('等待上传')).toBeVisible();
+  auth.token = 'renewed';
+  await act(async () => view.rerender(<OSSManager userEmail="admin@example.test" />));
+  await act(async () => prepare.resolve(Response.json({ status: 'success', host: 'https://example.invalid',
+    files: [{ file_name: folder.name + fileName, operation_id: 'fixture' }] })));
+  await waitFor(() => expect(finishUpload).toBeTypeOf('function'));
+  await act(async () => finishUpload());
+  expect(await screen.findByText('上传完成')).toBeVisible();
+  const confirmation = fetchMock.mock.calls.find(([url]) => url.includes('confirm-upload'));
+  expect(confirmation?.[1].headers.Authorization).toBe('Bearer renewed');
+  expect(within(screen.getByRole('navigation', { name: '资料库路径' })).getByText('甲目录')).toBeVisible();
 });

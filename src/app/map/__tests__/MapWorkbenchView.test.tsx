@@ -269,6 +269,23 @@ it('restores reducer-owned search results after returning from building details'
 });
 
 
+it('starts narrow maps with search and reveals the current metrics and drawing controls together', () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+  const callbacks = renderWorkbench();
+  const search = screen.getByRole('textbox', { name: '地图搜索' });
+  const toggle = screen.getByRole('button', { name: '市场与制图' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('region', { name: '市场实时指标' })).toBeNull();
+  expect(screen.queryByRole('group', { name: '地图显示模式' })).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByRole('region', { name: '市场实时指标' })).toHaveTextContent('188.0');
+  fireEvent.click(within(screen.getByRole('group', { name: '地图显示模式' })).getByRole('button', { name: '租金' }));
+  expect(callbacks.onRenderModeChange).toHaveBeenCalledWith('rent');
+  fireEvent.click(toggle);
+  expect(screen.getByRole('textbox', { name: '地图搜索' })).toBe(search);
+  expect(document.getElementById('map-container')).toBeInTheDocument();
+});
+
 it('keeps all four metrics visible and updates their values without opening a disclosure', () => {
   const view = renderWorkbench();
   const metrics = screen.getByRole('region', { name: '市场实时指标' });

@@ -36,13 +36,37 @@ const sizeClass: Record<DialogSize, string> = {
 };
 
 const focusableSelector = [
-  "a[href]",
+  "a[href]", "summary", "iframe", "audio[controls]", "video[controls]",
+  '[contenteditable]:not([contenteditable="false"])',
   "button:not([disabled])",
   "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
+
+function tabStops(panel: HTMLElement) {
+  const candidates = Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector)).filter(element => {
+    if (element.matches(':disabled, input[type="hidden"]') || element.closest('[hidden], [inert]')) return false;
+    if (element.hasAttribute('tabindex') && element.tabIndex < 0) return false;
+    if (element.matches('summary') && !element.matches('details > summary:first-of-type') && !element.hasAttribute('tabindex')) return false;
+    const visibility = getComputedStyle(element).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return false;
+    for (let node: HTMLElement | null = element; node && node !== panel; node = node.parentElement) {
+      if (getComputedStyle(node).display === 'none') return false;
+      if (node.parentElement?.matches('details:not([open])') && !node.matches('summary:first-of-type')) return false;
+    }
+    return true;
+  });
+  const stops = candidates.filter(element => {
+    if (!(element instanceof HTMLInputElement) || element.type !== 'radio' || !element.name) return true;
+    const group = candidates.filter((other): other is HTMLInputElement => other instanceof HTMLInputElement
+      && other.type === 'radio' && other.name === element.name && other.form === element.form);
+    return element === (group.find(radio => radio.checked) ?? group[0]);
+  });
+  const order = (element: HTMLElement) => element.tabIndex > 0 ? element.tabIndex : Infinity;
+  return stops.sort((a, b) => order(a) - order(b));
+}
 
 export function Dialog({
   open,
@@ -87,7 +111,7 @@ export function Dialog({
 
     // The visible modal must own the keyboard before its first paint. Deferring
     // to a frame leaves Escape on the underlying trigger during fast actions.
-    const firstFocusable = panelRef.current?.querySelector<HTMLElement>(focusableSelector);
+    const firstFocusable = panelRef.current && tabStops(panelRef.current)[0];
     (firstFocusable ?? panelRef.current)?.focus({ preventScroll: true });
 
     return () => {
@@ -118,7 +142,7 @@ export function Dialog({
         data-presentation={presentation}
         className={`${styles.panel} flex w-full flex-col overflow-hidden shadow-[var(--cd-shadow-overlay)] outline-none ${drawer ? 'max-w-xl bg-[color-mix(in_srgb,var(--cd-color-surface)_65%,var(--cd-color-workspace))]' : `border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] ${presentation === 'fullscreen' ? 'h-full max-h-full rounded-none' : `max-h-[min(88dvh,760px)] rounded-[var(--cd-radius-lg)] ${sizeClass[size]}`}`}`}
         onKeyDown={(event) => {
-          if (event.defaultPrevented || inactive) return;
+          if (event.defaultPrevented || inactive || !event.currentTarget.contains(event.target as Node)) return;
           if (event.key === "Escape" && dismissible) {
             event.preventDefault();
             onOpenChange(false);
@@ -126,9 +150,7 @@ export function Dialog({
           }
           if (event.key !== "Tab") return;
 
-          const focusable = Array.from(
-            panelRef.current?.querySelectorAll<HTMLElement>(focusableSelector) ?? [],
-          ).filter((element) => !element.hasAttribute("disabled") && (!drawer || !element.closest("[hidden]")));
+          const focusable = tabStops(event.currentTarget);
           if (focusable.length === 0) {
             event.preventDefault();
             panelRef.current?.focus();
@@ -137,10 +159,11 @@ export function Dialog({
 
           const first = focusable[0];
           const last = focusable[focusable.length - 1];
-          if (event.shiftKey && document.activeElement === first) {
+          const outsideStops = !focusable.includes(document.activeElement as HTMLElement);
+          if (event.shiftKey && (outsideStops || document.activeElement === first)) {
             event.preventDefault();
             last.focus();
-          } else if (!event.shiftKey && document.activeElement === last) {
+          } else if (!event.shiftKey && (outsideStops || document.activeElement === last)) {
             event.preventDefault();
             first.focus();
           }

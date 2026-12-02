@@ -66,3 +66,19 @@ describe("LoginPage focus and share redirect", () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith(`/intelligence/pitch/shared/${shareId}`));
   });
 });
+
+it('focuses the first invalid credential and keeps a valid share through forced password change', async () => {
+  const user = userEvent.setup();
+  const { rerender } = render(<LoginPage />);
+  await user.click(screen.getByRole('button', { name: '登录' }));
+  expect(screen.getByLabelText('企业邮箱')).toHaveFocus();
+  await user.type(screen.getByLabelText('企业邮箱'), 'broker@example.org');
+  await user.click(screen.getByRole('button', { name: '登录' }));
+  expect(screen.getByLabelText('手机号')).toHaveFocus();
+  expect(screen.getByLabelText('手机号')).toHaveAttribute('aria-invalid', 'true');
+  const share = '11111111-1111-4111-8111-111111111111';
+  window.history.replaceState({}, '', '/login?pitchShare=' + share);
+  sessionState = { session: { user: { app_metadata: { must_change_password: true } } } };
+  rerender(<LoginPage />);
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('/settings?required=1&pitchShare=' + share));
+});

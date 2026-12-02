@@ -40,9 +40,13 @@ it('retains stock business bridge identities, admin editing and the dedicated St
   fireEvent.click(screen.getByRole('tab', { name: '行情' }));
   fireEvent.click(screen.getByRole('button', { name: '编辑指标' }));
   expect(callbacks.onAction).toHaveBeenCalledWith('edit');
+  expect(screen.getByRole('tabpanel').querySelectorAll('.workspace-primary-action')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '季度趋势' })).toHaveClass('workspace-primary-action');
   expect(screen.getByRole('button', { name: '楼宇对比' })).toHaveAttribute('data-map-action', 'building-compare');
   fireEvent.click(screen.getByRole('tab', { name: '成交与资料' }));
   expect(screen.getByRole('button', { name: '关联成交' })).toHaveAttribute('data-map-action', 'related-leases');
+  expect(screen.getByRole('tabpanel').querySelectorAll('.workspace-primary-action')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '销控与佣金' })).toHaveClass('workspace-primary-action');
   expect(screen.getByRole('button', { name: '销控与佣金' })).toHaveAttribute('data-building-id', id);
   expect(screen.getByRole('link', { name: 'Stacking Plan' })).toHaveAttribute('href', `/stacking-plan/${id}`);
   unmount();
