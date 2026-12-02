@@ -325,6 +325,9 @@ export function QuarterlyResearchFlagship() {
                 label="将本期正式样本加入 Pitch"
               />
             )}
+            <Link href="/research" className={styles.subtleLink}>
+              返回研究报告中心
+            </Link>
             <Link href="/quarterly-research" className={styles.subtleLink}>
               返回旧版研究报告
             </Link>

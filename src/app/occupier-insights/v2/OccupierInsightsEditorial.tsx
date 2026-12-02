@@ -205,6 +205,9 @@ export function OccupierInsightsEditorial() {
             </Link>
             {isAuthenticated && (
               <>
+                <Link href="/research" className={styles.subtleLink} style={{ padding: 0 }}>
+                  前往研究报告中心
+                </Link>
                 <Link href="/map" className={styles.subtleLink} style={{ padding: 0 }}>
                   打开北京办公楼市场地图
                 </Link>

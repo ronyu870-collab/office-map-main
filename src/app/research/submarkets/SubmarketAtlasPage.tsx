@@ -207,7 +207,8 @@ export function SubmarketAtlasPage() {
     <div className={styles.page}>
       <ReportTopBar
         title="北京 16 区市场图鉴"
-        homeHref="/"
+        homeHref="/research"
+        homeLabel="← 报告中心"
         scenes={ATLAS_SCENES}
         activeScene={activeScene}
         onJumpScene={jumpToScene}
@@ -234,6 +235,9 @@ export function SubmarketAtlasPage() {
         onClose={() => setDrawerOpen(false)}
         footerLinks={
           <>
+            <Link href="/research" className={styles.subtleLink} style={{ padding: 0 }}>
+              返回研究报告中心
+            </Link>
             <Link href="/map" className={styles.subtleLink} style={{ padding: 0 }}>
               返回北京楼宇地图
             </Link>

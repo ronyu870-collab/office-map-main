@@ -31,7 +31,7 @@ export type ReportDocumentDescriptor = Readonly<{
   id: string;
   edition: string;
   kind: ReportKind;
-  moduleName: 'quarterly-research' | 'occupier-insights' | 'map';
+  moduleName: 'quarterly-research' | 'occupier-insights' | 'map' | 'intelligence';
   readingEntry: ReadingEntry;
   title: string;
   shortTitle: string;
