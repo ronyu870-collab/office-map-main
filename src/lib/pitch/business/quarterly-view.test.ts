@@ -73,6 +73,25 @@ describe('季度图表移交与正式数据口径', () => {
     expect(assetInputSchema.safeParse({ ...asset, allowExternalAi: true }).success).toBe(false);
     expect(assetInputSchema.safeParse({ ...asset, allowClientExport: true }).success).toBe(false);
   });
+  it('本期披露分别引用正式供需和分区环比，并保留旧版走势链接', async () => {
+    const selected = researchView('flagship', '?section=scene-history&mode=reported&chart=regional&area=金融街&point=2020Q2');
+    expect(selected.filters).toEqual({ mode: 'reported', chart: 'regional', area: '金融街' });
+    const regional = await render(selected);
+    const chart = regional.slides[0].blocks.find(block => block.kind === 'chart')!;
+    expect(chart.series[0].unit).toBe('个百分点');
+    expect(chart.series[0].values[chart.categories.indexOf('CBD')]).toBe(7.8);
+    expect(chart.emphasis).toMatchObject({ kind: 'target', category: chart.categories.indexOf('金融街') });
+    expect(regional.slides[0].sources[0].label).toContain('P09');
+    expect(regional.slides).toHaveLength(2);
+    const supply = researchView('flagship', '?section=scene-history&mode=reported&chart=supply');
+    const priorQuarter = await quarterlyViewSlides(context, { year: 2026, quarter: 2 }, supply, '2026-06-30', 'zh');
+    const city = priorQuarter.slides[0].blocks.find(block => block.kind === 'chart')!;
+    expect(city.categories).toEqual(['2026Q1', '2026Q2']);
+    expect(city.series.map(series => series.values)).toEqual([[null, 0], [5.7, 14.6]]);
+    expect(priorQuarter.slides[1].blocks[0].kind).toBe('table');
+    expect(researchView('flagship', '?section=scene-history').filters.mode).toBe('reported');
+    expect(researchView('flagship', '?section=scene-history&chart=supply').filters.mode).toBe('city');
+  });
   it.each([2, 3])('旧版第 %s 季的专题图表和八列乙级底表可以排成正式提案页', async (quarter) => {
     for (const section of ['demand', 'leed', 'gradeb', 'transit', 'stock']) {
       const view = researchView('classic', '?section=' + section);

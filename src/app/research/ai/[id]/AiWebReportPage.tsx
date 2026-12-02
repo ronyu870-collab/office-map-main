@@ -1,565 +1,295 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { HomeQueryMarkdown } from '@/src/components/home/HomeQueryMarkdown';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
-import {
-  ReportProvenanceAppendix,
-  ReportTocDrawer,
-  ReportTopBar,
-} from '@/src/components/research-studio/ReportChrome';
+import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import {
-  trackReportDisplayed,
-  trackReportInteraction,
-  type ReportDocumentDescriptor,
-} from '@/src/lib/research-studio/contract';
+import { trackReportDisplayed, trackReportInteraction, type ReportDocumentDescriptor } from '@/src/lib/research-studio/contract';
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { AiWebReportPayload } from '@/src/lib/research-studio/aiReportTypes';
+import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
+import { ResearchDataTable, ResearchFigure } from './ResearchFigure';
 import styles from './aiReport.module.css';
 
-const AI_REPORT_SCENES = [
-  { id: 'ai-summary', shortLabel: '01 核心结论', fullLabel: '01 研究问题与核心结论' },
-  { id: 'ai-visual', shortLabel: '02 数据视图', fullLabel: '02 动态交互图表与明细表' },
-  { id: 'ai-entities', shortLabel: '03 研判与资产', fullLabel: '03 证据研判与关联楼宇档案' },
-  { id: 'ai-actions', shortLabel: '04 移交与溯源', fullLabel: '04 Pitch 移交、导出与证据台账' },
+const SCENES = [
+  { id: 'ai-summary', shortLabel: '研究结论', fullLabel: '研究问题与结论' },
+  { id: 'ai-visual', shortLabel: '数据明细', fullLabel: '图表与数据明细' },
+  { id: 'ai-entities', shortLabel: '研究分析', fullLabel: '研究分析与相关楼宇' },
+  { id: 'ai-actions', shortLabel: '来源与导出', fullLabel: '数据来源与导出' },
 ] as const;
+const topicLabels = {
+  submarket_comparison: '区域比较', supply_outlook: '未来供应', site_selection: '企业选址', asset_comparison: '资产比较',
+};
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Shanghai' });
+
+function readyDescriptor(payload: AiWebReportPayload): ReportDocumentDescriptor {
+  return {
+    id: payload.id, edition: payload.dataVersion, kind: 'ai-research', moduleName: 'intelligence',
+    readingEntry: 'ai_query', title: payload.headline, shortTitle: topicLabels[payload.composition],
+    accessScope: 'authenticated', scenes: SCENES, evidenceDigest: payload.evidence.digest,
+    provenance: { status: 'reported', scopeStatement: '当前账号可查看的研究资料', sourceLabel: '数据来源', limitations: payload.limitations },
+  };
+}
 
 export function AiWebReportPage({ reportId }: { reportId: string }) {
   const { session, status } = useAppSession();
-  const pitchEnabled = usePitchHandoffEnabled();
+  const { targetUserId, targetRole } = useImpersonation();
+  if (status !== 'authenticated' || !session?.session.access_token || session.user.app_metadata?.must_change_password) {
+    return (
+      <main className={styles.statusPage}>
+        <h1>专题研究报告</h1>
+        <p>{status === 'loading' ? '正在确认登录状态…' : '请登录后查看研究报告。'}</p>
+        <Link href={status === 'unauthenticated' ? '/login' : '/'}>{status === 'unauthenticated' ? '前往登录' : '返回首页'}</Link>
+      </main>
+    );
+  }
+  return <ReportLoader key={[reportId, session.user.id, session.role, session.sessionId, targetUserId, targetRole].join('|')}
+    id={reportId} token={session.session.access_token} />;
+}
 
-  const allowed =
-    status === 'authenticated'
-    && Boolean(session?.session.access_token)
-    && !session?.user.app_metadata?.must_change_password;
-  const token = allowed ? session?.session.access_token : undefined;
-
-  const [payload, setPayload] = useState<AiWebReportPayload | null>(null);
+function ReportLoader({ id, token }: { id: string; token: string }) {
+  const [report, setReport] = useState<AiWebReportPayload | null>(null);
   const [error, setError] = useState('');
-  const [viewMode, setViewMode] = useState<'both' | 'table'>('both');
-  const [activeScene, setActiveScene] = useState<string>('ai-summary');
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [appendixOpen, setAppendixOpen] = useState(false);
-  const [copiedBrief, setCopiedBrief] = useState(false);
-
-  const sceneIds = useMemo(() => AI_REPORT_SCENES.map(s => s.id), []);
-  useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
-
-  const descriptor: ReportDocumentDescriptor = useMemo(
-    () => ({
-      id: reportId,
-      edition: payload?.dataVersion || 'live',
-      kind: 'ai-research',
-      moduleName: 'intelligence',
-      readingEntry: 'ai_query',
-      title: 'AI 动态网页研究报告',
-      shortTitle: payload?.compositionLabel || 'AI 研究报告',
-      accessScope: 'authenticated',
-      scenes: AI_REPORT_SCENES,
-      provenance: {
-        status: 'reported',
-        scopeStatement: '基于系统在管数据库与业务工具的实时证据生成',
-        sourceLabel: '经核验的业务数据',
-        limitations: payload?.limitations ?? [],
-      },
-      evidenceDigest: payload?.evidence.digest,
-    }),
-    [reportId, payload],
-  );
-
-  const loggedRef = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const logged = useRef(false);
   useEffect(() => {
-    if (!allowed || !token) return;
-    const controller = new AbortController();
-    let stopped = false;
-
+    const abort = new AbortController();
     async function load() {
       try {
-        const res = await fetch(`/api/research/ai/${encodeURIComponent(reportId)}`, {
+        const res = await fetch(`/api/research/ai/${encodeURIComponent(id)}`, {
           headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
-          signal: controller.signal,
-          cache: 'no-store',
+          signal: abort.signal, cache: 'no-store',
         });
-        if (!res.ok) {
-          throw new Error(
-            res.status === 404
-              ? '未找到该 AI 研究报告或无权访问。'
-              : res.status === 403
-                ? '当前账号无权查看 AI 研究报告。'
-                : 'AI 研究报告暂时无法生成，请重试。',
-          );
-        }
-        const data = (await res.json()) as { payload?: AiWebReportPayload };
-        if (stopped || !data.payload) return;
-        setPayload(data.payload);
+        if (res.status === 404 || res.status === 403) throw new Error('报告不存在，或当前账号没有查看权限。');
+        if (!res.ok) throw new Error('暂时无法读取报告。');
+        const { payload } = await res.json() as { payload?: AiWebReportPayload };
+        if (!payload) throw new Error('暂时无法读取报告。');
+        if (abort.signal.aborted) return;
+        setReport(payload);
         setError('');
-        if (!loggedRef.current) {
-          loggedRef.current = true;
-          trackReportDisplayed(
-            {
-              ...descriptor,
-              edition: data.payload.dataVersion,
-              shortTitle: data.payload.compositionLabel,
-              evidenceDigest: data.payload.evidence.digest,
-            },
-            true,
-            'v2_ai_web',
-          );
+        if (!logged.current) {
+          logged.current = true;
+          trackReportDisplayed(readyDescriptor(payload), true, 'v2_ai_web');
         }
       } catch (err) {
-        if (!stopped) setError(err instanceof Error ? err.message : '加载失败，请重试。');
+        if (abort.signal.aborted) return;
+        setReport(null);
+        setError(err instanceof Error ? err.message : '暂时无法读取报告。');
       }
     }
-
     void load();
-    return () => {
-      stopped = true;
-      controller.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, token, reportId]);
+    return () => abort.abort();
+  }, [id, token, attempt]);
 
-  const jumpToScene = (id: string) => {
+  if (report) return <ReportReader report={report} />;
+  return (
+    <main className={styles.statusPage}>
+      <h1>专题研究报告</h1><p role="status">{error || '正在读取报告…'}</p>
+      {error && <button type="button" onClick={() => { setError(''); setAttempt(value => value + 1); }}>重新读取</button>}
+      <Link href="/research">返回报告中心</Link>
+    </main>
+  );
+}
+
+function ReportReader({ report }: { report: AiWebReportPayload }) {
+  const pitchEnabled = usePitchHandoffEnabled();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [showTable, setShowTable] = useState(false);
+  const [allBuildings, setAllBuildings] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'done' | 'error'>('idle');
+  const [activeScene, setActiveScene] = useState<string>('ai-summary');
+  const saved = report.sourceKind === 'v2_conversation';
+  const lastSection = saved ? report.sections.at(-1) : undefined;
+  const latestAnswer = lastSection?.body === report.executiveSummary ? lastSection : undefined;
+  const sections = latestAnswer ? report.sections.slice(0, -1) : report.sections;
+  const hasVisualSection = !saved || report.evidence.sources.length > 0;
+  const hasChart = report.chart.items.some(item => item.primaryValue != null || item.secondaryValue != null);
+  const hasTable = report.table.rows.length > 0 && report.table.columns.length > 0;
+  const tableActive = (showTable || !hasChart) && hasTable;
+  const hasAnalysis = sections.length > 0 || report.citedBuildings.length > 0;
+  const scenes = SCENES.filter(scene => (hasAnalysis || scene.id !== 'ai-entities') && (hasVisualSection || scene.id !== 'ai-visual'));
+  useActiveReportScene(scenes.map(scene => scene.id), setActiveScene);
+
+  const track = (scene: string, control: string) => trackReportInteraction(readyDescriptor(report), true, scene, control, 'v2_ai_web');
+  const jump = (id: string) => {
     setActiveScene(id);
     setDrawerOpen(false);
-    trackReportInteraction(descriptor, allowed && Boolean(payload), id, 'anchor_jump', 'v2_ai_web');
-    const el = document.getElementById(id);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    track(id, 'anchor_jump');
+    document.getElementById(id)?.scrollIntoView?.({ block: 'start' });
+  };
+  const openSource = (id: string) => {
+    setSourcesOpen(true);
+    requestAnimationFrame(() => {
+      document.getElementById(`source-${id}`)?.focus();
+    });
   };
 
-  if (!allowed) {
-    return (
-      <main className={styles.statusPage}>
-        <h1>AI 动态网页研究报告</h1>
-        <p>{status === 'loading' ? '正在确认登录状态…' : '请先登录平台账号查看 AI 研究报告。'}</p>
-        <Link href={status === 'unauthenticated' ? '/login' : '/'} className={styles.statusLink}>
-          {status === 'unauthenticated' ? '前往登录' : '返回首页'}
-        </Link>
-      </main>
-    );
-  }
+  const sourceLinks = (refs: string[]) => refs.length > 0 && (
+    <div className={styles.references}>
+      <span>来源</span>{refs.map(id => {
+        const index = report.evidence.sources.findIndex(source => source.id === id);
+        return index < 0 ? <span key={id}>{id}</span> : (
+          <button type="button" key={id} aria-label={`查看来源 ${index + 1}：${report.evidence.sources[index].label}`} onClick={() => openSource(id)}>{index + 1}</button>
+        );
+      })}
+    </div>
+  );
 
-  if (!payload) {
-    return (
-      <main className={styles.statusPage}>
-        <h1>AI 动态网页研究报告</h1>
-        <p role="status">{error || '正在载入最新市场报告…'}</p>
-        <Link href="/research" className={styles.statusLink}>
-          返回报告中心
-        </Link>
-      </main>
-    );
-  }
-
-  const maxPrimary = Math.max(1, ...payload.chart.items.map(i => i.primaryValue ?? 0));
-  const maxSecondary = Math.max(1, ...payload.chart.items.map(i => i.secondaryValue ?? 0));
-
-  const copyMarkdownBrief = async () => {
+  const copyBrief = async () => {
     const lines = [
-      `# ${payload.headline}`,
-      `> 研究问题：${payload.question}`,
-      `> 动态构图：${payload.compositionLabel} · 证据包：${payload.evidence.packageId}`,
-      '',
-      payload.executiveSummary,
-      '',
-      '## 核心指标',
-      ...payload.keyMetrics.map(m => `- **${m.label}**：${m.value}（${m.subtext}）`),
-      '',
-      '## 数据边界与局限',
-      ...payload.limitations.map(l => `- ${l}`),
+      `# ${saved ? report.question : report.headline}`,
+      ...(!saved ? [`研究问题：${report.question}`] : []),
+      '', report.executiveSummary,
+      ...(latestAnswer?.evidenceRefs.length ? [`来源：${latestAnswer.evidenceRefs.join('、')}`] : []), '',
+      ...report.keyMetrics.map(metric => `- ${metric.label}：${metric.value}（${metric.subtext}）`),
+      ...sections.flatMap(section => [
+        '', `## ${section.title}`, ...(section.question ? [section.question] : []),
+        section.body, ...(section.evidenceRefs.length ? [`来源：${section.evidenceRefs.join('、')}`] : []),
+      ]),
+      '', '## 样本与来源', ...report.limitations.map(line => `- ${line}`),
+      ...report.evidence.sources.map(source => `- [${source.id}] ${source.label}${source.period ? ` · ${source.period}` : ''}`),
+      `来源记录：${report.evidence.packageId}`, `SHA-256：${report.evidence.digest}`,
     ];
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(lines.join('\n'));
-      }
-      setCopiedBrief(true);
-      trackReportInteraction(descriptor, true, 'ai-actions', 'copy_markdown_brief', 'v2_ai_web');
-      window.setTimeout(() => setCopiedBrief(false), 2400);
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopyState('done');
+      track('ai-actions', 'copy_markdown_brief');
     } catch {
-      setCopiedBrief(false);
+      setCopyState('error');
     }
   };
 
+  const title = saved ? report.question : report.headline;
+  const headlineParts = title.split(/(望京-酒仙桥|[+-]?[\d,.]+ ?(?:元\/㎡\/月|个百分点|万㎡|%))/u);
+  const chartOrTableTitle = tableActive ? report.table.title : report.chart.title;
+  const validDate = new Date(report.generatedAt);
+  const displayDate = Number.isNaN(validDate.getTime()) ? '' : dateFormat.format(validDate);
   return (
     <div className={styles.page}>
-      <ReportTopBar
-        title={`AI 研报 · ${payload.compositionLabel}`}
-        homeHref="/research"
-        homeLabel="← 报告中心"
-        scenes={AI_REPORT_SCENES}
-        activeScene={activeScene}
-        onJumpScene={jumpToScene}
-        drawerOpen={drawerOpen}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        actions={
-          <>
-            {pitchEnabled && payload.pitchTarget && (
-              <span className={styles.desktopOnly}>
-                <PitchHandoffLink
-                  source={payload.pitchTarget}
-                  className={styles.subtleLink}
-                  label="加入 Pitch"
-                />
-              </span>
-            )}
-            <Link href="/intelligence" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-              继续追问
-            </Link>
-          </>
-        }
-      />
-
-      <ReportTocDrawer
-        open={drawerOpen}
-        title="AI 研究报告 · 目录"
-        scenes={AI_REPORT_SCENES}
-        extraItems={[{ id: 'scene-appendix', label: '附录：原始数据来源' }]}
-        onJumpScene={jumpToScene}
+      <ReportTopBar title={saved ? '我的研究' : '专题研究'} homeHref="/research" homeLabel="报告中心"
+        scenes={scenes} activeScene={activeScene} onJumpScene={jump}
+        drawerOpen={drawerOpen} onOpenDrawer={() => setDrawerOpen(true)}
+        actions={<Link href="/intelligence" className={styles.desktopOnly}>打开业务智能</Link>} />
+      <ReportTocDrawer open={drawerOpen} title="报告目录" scenes={scenes} onJumpScene={jump}
         onClose={() => setDrawerOpen(false)}
-        footerLinks={
-          <>
-            <Link href="/research" className={styles.subtleLink} style={{ padding: 0 }}>
-              返回报告中心
-            </Link>
-            <Link href="/intelligence" className={styles.subtleLink} style={{ padding: 0 }}>
-              打开 AI 业务智能继续追问
-            </Link>
-            <Link href="/research/submarkets" className={styles.subtleLink} style={{ padding: 0 }}>
-              查看北京 16 区市场图鉴
-            </Link>
-          </>
-        }
-      />
+        footerLinks={<><Link href="/intelligence">打开业务智能</Link><Link href="/research/submarkets">子市场图鉴</Link></>} />
 
       <main className={styles.main}>
-        {/* 01 Executive Conclusion & KPI Strip */}
-        <section id="ai-summary" className={styles.section}>
-          <div className={styles.badgeRow}>
-            <span className={styles.compositionBadge}>动态构图：{payload.compositionLabel}</span>
-            <span className={styles.verifiedBadge}>
-              {payload.evidence.verified ? '数据来源已核验' : '待核验'}
-            </span>
-            <span className={styles.kicker}>数据版本：{payload.dataVersion}</span>
-          </div>
-
-          <h1 className={styles.heroTitle}>{payload.headline}</h1>
-
-          <div className={styles.questionQuote}>
-            <strong>研究问题：</strong>
-            {payload.question}
-          </div>
-
-          <p style={{ margin: 0, color: 'var(--rs-ink-muted)', maxWidth: '75ch' }}>
-            {payload.executiveSummary}
-          </p>
-
-          <div className={styles.kpiStrip}>
-            {payload.keyMetrics.map(metric => (
-              <div key={metric.label} className={styles.kpiCell}>
-                <span className={styles.kicker}>{metric.label}</span>
-                <span
-                  className={`${styles.kpiValue} ${
-                    metric.tone === 'warm'
-                      ? styles.kpiWarm
-                      : metric.tone === 'sage'
-                        ? styles.kpiSage
-                        : metric.tone === 'brand'
-                          ? styles.kpiBrand
-                          : ''
-                  }`}
-                >
-                  {metric.value}
-                </span>
-                <span className={styles.kicker}>{metric.subtext}</span>
-              </div>
-            ))}
-          </div>
-
-          {payload.limitations.length > 0 && (
-            <div className={styles.limitationBox}>
-              <strong>口径边界与样本提示：</strong>
-              {payload.limitations.map((item, idx) => (
-                <span key={idx}>• {item}</span>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* 02 Adaptive Data Visualization + Evidence Table */}
-        <section id="ai-visual" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <span className={styles.kicker}>02 · 按问题动态匹配的数据视图</span>
-              <h2 className={styles.sectionTitle}>{payload.chart.title}</h2>
-            </div>
-
-            <div className={`${styles.segmented} ${styles.noPrint}`} role="group" aria-label="视图切换">
-              <button
-                type="button"
-                className={`${styles.segmentBtn} ${viewMode === 'both' ? styles.segmentBtnActive : ''}`}
-                onClick={() => setViewMode('both')}
-              >
-                图表 + 明细
-              </button>
-              <button
-                type="button"
-                className={`${styles.segmentBtn} ${viewMode === 'table' ? styles.segmentBtnActive : ''}`}
-                onClick={() => setViewMode('table')}
-              >
-                仅看全量表
-              </button>
-            </div>
-          </div>
-
-          {viewMode === 'both' && payload.chart.items.length > 0 && (
-            <div className={styles.panel}>
-              {payload.chart.kind === 'supply_bars' ? (
-                <svg
-                  viewBox="0 0 720 230"
-                  className={styles.chartSvg}
-                  role="img"
-                  aria-label={payload.chart.title}
-                >
-                  {[0, Math.round(maxPrimary / 2), Math.ceil(maxPrimary)].map(tick => {
-                    const y = 185 - (tick / (maxPrimary * 1.15)) * 145;
-                    return (
-                      <g key={tick}>
-                        <line x1="46" y1={y} x2="695" y2={y} stroke="#e7e4dc" />
-                        <text x="40" y={y + 4} textAnchor="end" fontSize="11" fill="#5a636b">
-                          {tick}
-                        </text>
-                      </g>
-                    );
-                  })}
-                  {payload.chart.items.map((item, idx) => {
-                    const step = 640 / Math.max(1, payload.chart.items.length);
-                    const barW = Math.min(48, step * 0.56);
-                    const x = 56 + idx * step + (step - barW) / 2;
-                    const h = ((item.primaryValue ?? 0) / (maxPrimary * 1.15)) * 145;
-                    const y = 185 - h;
-                    return (
-                      <g key={item.label}>
-                        <rect x={x} y={y} width={barW} height={Math.max(2, h)} fill="#0a4a84" />
-                        <text x={x + barW / 2} y={y - 7} textAnchor="middle" fontSize="12" fontWeight="600" fill="#1e252b">
-                          {item.primaryValue ?? '—'}
-                          {payload.chart.primaryUnit}
-                        </text>
-                        <text x={x + barW / 2} y="205" textAnchor="middle" fontSize="12" fill="#1e252b">
-                          {item.label}
-                        </text>
-                        {item.badge && (
-                          <text x={x + barW / 2} y="220" textAnchor="middle" fontSize="11" fill="#5a636b">
-                            {item.badge}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </svg>
-              ) : (
-                <div className={styles.barGroupList}>
-                  {payload.chart.items.map(item => (
-                    <div key={item.label} className={styles.barGroupItem}>
-                      <div className={styles.barGroupTop}>
-                        <span>
-                          <strong>{item.label}</strong>
-                          {item.badge && <span className={styles.kicker}> · {item.badge}</span>}
-                        </span>
-                        <span>
-                          <strong style={{ color: 'var(--rs-brand)' }}>
-                            {payload.chart.primaryLabel} {item.primaryValue ?? '—'} {payload.chart.primaryUnit}
-                          </strong>
-                          {payload.chart.secondaryLabel && item.secondaryValue !== undefined && (
-                            <span style={{ marginLeft: 12, color: 'var(--rs-warm)' }}>
-                              {payload.chart.secondaryLabel} {item.secondaryValue ?? '—'}
-                              {payload.chart.secondaryUnit}
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                      <div className={styles.barDualTracks}>
-                        <div className={styles.barTrack}>
-                          <div
-                            className={styles.barFillBrand}
-                            style={{ width: `${Math.min(100, ((item.primaryValue ?? 0) / maxPrimary) * 100)}%` }}
-                          />
-                        </div>
-                        {payload.chart.secondaryLabel && item.secondaryValue !== undefined && (
-                          <div className={styles.barTrack}>
-                            <div
-                              className={styles.barFillWarm}
-                              style={{ width: `${Math.min(100, ((item.secondaryValue ?? 0) / maxSecondary) * 100)}%` }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Full Evidence Data Table */}
-          <div className={styles.tableWrap}>
-            <table className={styles.dataTable}>
-              <thead>
-                <tr>
-                  {payload.table.columns.map(col => (
-                    <th key={col.key}>{col.label}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {payload.table.rows.map(row => (
-                  <tr key={row.id}>
-                    {payload.table.columns.map((col, colIdx) => {
-                      const val = row.cells[col.key];
-                      const display = val !== null && val !== undefined && String(val).trim() !== '' ? String(val) : '—';
-                      if (colIdx === 0 && row.buildingId) {
-                        return (
-                          <td key={col.key}>
-                            <Link
-                              href={`/research/buildings/${row.buildingId}`}
-                              className={styles.subtleLink}
-                              style={{ padding: 0, fontWeight: 600 }}
-                            >
-                              {display} →
-                            </Link>
-                          </td>
-                        );
-                      }
-                      return <td key={col.key}>{colIdx === 0 ? <strong>{display}</strong> : display}</td>;
-                    })}
-                  </tr>
+        <div className={`${styles.opening} ${saved ? styles.savedOpening : ''}`}>
+          <section id="ai-summary" className={styles.summary}>
+            <p className={styles.meta}>{saved ? '我的研究会话' : topicLabels[report.composition]}{displayDate && ` · ${displayDate}`}</p>
+            <h1>{saved ? title : headlineParts.map((part, index) => index % 2
+              ? <span className={styles.titleUnit} key={index}>{part}</span> : part)}</h1>
+            {!saved && <p className={styles.lead}>{report.executiveSummary}</p>}
+            {!saved && report.question !== report.headline && (
+              <details className={styles.question}><summary>查看研究问题</summary><p>{report.question}</p></details>
+            )}
+            {report.keyMetrics.length > 0 && (
+              <dl className={styles.metrics}>
+                {report.keyMetrics.map(metric => (
+                  <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.value}</dd><dd className={styles.metricNote}>{metric.subtext}</dd></div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+              </dl>
+            )}
+            {report.limitations.length > 0 && (
+              <aside className={styles.limitations} aria-label="样本与口径">
+                <strong>样本与口径</strong>
+                {report.limitations.map(text => <p key={text}>{text}</p>)}
+              </aside>
+            )}
+          </section>
 
-        {/* 03 Evidence-Backed Sections & Linked Building Dossiers */}
-        <section id="ai-entities" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div>
-            <span className={styles.kicker}>03 · 证据研判与关联实体</span>
-            <h2 className={styles.sectionTitle}>研究分析与可下钻楼宇档案</h2>
-          </div>
+          {saved && <article className={styles.latestAnswer}>
+            <h2>最新答复</h2>
+            <HomeQueryMarkdown text={report.executiveSummary} navigation={false} />
+            {latestAnswer && sourceLinks(latestAnswer.evidenceRefs)}
+          </article>}
 
-          <div className={styles.twoCol}>
-            {payload.sections.map(sec => (
-              <article key={sec.id} className={styles.insightCard}>
-                <strong>{sec.title}</strong>
-                <p style={{ margin: 0, color: 'var(--rs-ink-muted)', fontSize: 14 }}>{sec.body}</p>
-                {sec.evidenceRefs.length > 0 && (
-                  <div className={styles.evidenceChips}>
-                    {sec.evidenceRefs.map(ref => (
-                      <span key={ref} className={styles.evidenceChip}>
-                        证据引用：{ref}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))}
-          </div>
-
-          {payload.citedBuildings.length > 0 && (
-            <div className={styles.buildingGrid}>
-              {payload.citedBuildings.map(b => (
-                <div key={b.id} className={styles.buildingCard}>
-                  <div className={styles.buildingCardTop}>
-                    <strong>{b.name}</strong>
-                    <span className={styles.kicker}>
-                      {b.submarket} · {b.grade || '办公'}
-                    </span>
-                  </div>
-                  <div className={styles.kicker}>
-                    租金 {b.rent != null ? `${b.rent} 元` : '—'} · 空置率 {b.vacancyRate != null ? `${b.vacancyRate}%` : '—'} · 体量{' '}
-                    {b.totalAreaSqm ? `${Math.round(b.totalAreaSqm).toLocaleString('zh-CN')} ㎡` : '—'}
-                  </div>
-                  <div className={styles.actionGroup}>
-                    <Link
-                      href={`/research/buildings/${b.id}`}
-                      className={styles.subtleLink}
-                      style={{ padding: 0 }}
-                    >
-                      打开资产研究档案 →
-                    </Link>
-                    <Link
-                      href={`/map?building=${b.id}`}
-                      className={styles.subtleLink}
-                      style={{ padding: 0 }}
-                    >
-                      地图定位
-                    </Link>
-                  </div>
+          {hasVisualSection && <section id="ai-visual" className={styles.visual}>
+            <div className={styles.visualHeader}>
+              <h2>{chartOrTableTitle}</h2>
+              {hasChart && hasTable && (
+                <div className={styles.tabs} role="group" aria-label="数据视图">
+                  <button type="button" aria-pressed={!tableActive} onClick={() => setShowTable(false)}>图表</button>
+                  <button type="button" aria-pressed={tableActive} onClick={() => setShowTable(true)}>明细表</button>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* 04 Cross-Media Handoff & V2 Evidence Provenance */}
-        <section id="ai-actions" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div className={`${styles.actionBar} ${styles.noPrint}`}>
-            <div>
-              <strong>将本研究成果移交下一步工作流</strong>
-              <div className={styles.kicker}>严格传递真实楼宇/子市场或分析证据 ID，不混入未核验文本</div>
-            </div>
-            <div className={styles.actionGroup}>
-              {pitchEnabled && payload.pitchTarget && (
-                <PitchHandoffLink
-                  source={payload.pitchTarget}
-                  className={styles.primaryBtn}
-                  label="移交至 Pitch Studio"
-                />
               )}
-              <button type="button" className={styles.secondaryBtn} onClick={copyMarkdownBrief}>
-                {copiedBrief ? '已复制证据简报 ✓' : '复制 Markdown 简报'}
-              </button>
-              <button
-                type="button"
-                className={styles.secondaryBtn}
-                onClick={() => {
-                  trackReportInteraction(descriptor, true, 'ai-actions', 'print_pdf', 'v2_ai_web');
-                  window.print();
-                }}
-              >
-                打印 / 导出 PDF
-              </button>
             </div>
+            {!hasChart && tableActive && <p className={styles.empty}>当前样本未披露可绘图的数值，已列出可查明细。</p>}
+            <div hidden={tableActive} className={tableActive ? styles.printOnly : undefined}><ResearchFigure chart={report.chart} saved={saved} /></div>
+            {hasTable && <div hidden={!tableActive} className={tableActive ? undefined : styles.printOnly}><ResearchDataTable table={report.table} /></div>}
+          </section>}
+        </div>
+
+        {hasAnalysis && (
+          <section id="ai-entities" className={styles.analysis}>
+            <h2>{saved ? '历次问答' : '研究分析'}</h2>
+            <div className={styles.analysisColumns}>
+              {sections.length > 0 && <div className={styles.notes}>
+                {sections.map(section => (
+                  <article key={section.id}>
+                    <h3>{section.title}</h3>
+                    {section.question && <p className={styles.turnQuestion}>{section.question}</p>}
+                    {saved ? <HomeQueryMarkdown text={section.body} navigation={false} /> : <p>{section.body}</p>}
+                    {sourceLinks(section.evidenceRefs)}
+                  </article>
+                ))}
+              </div>}
+              {report.citedBuildings.length > 0 && (
+                <aside className={styles.buildings} aria-label="相关楼宇">
+                  <h3>相关楼宇</h3>
+                  <ul>{report.citedBuildings.map((b, index) => (
+                    <li key={b.id} hidden={!allBuildings && index >= 4}>
+                      <div>
+                        <Link href={`/research/buildings/${encodeURIComponent(b.id)}`}>{b.name}</Link>
+                        <p>{[b.submarket, formatResearchGrade(b.grade), b.latestPeriod].filter(Boolean).join(' · ')}</p>
+                        <p>{[b.rent != null && `租金 ${b.rent} 元/㎡/月`, b.vacancyRate != null && `空置率 ${b.vacancyRate}%`,
+                          b.totalAreaSqm != null && `建筑面积 ${Math.round(b.totalAreaSqm).toLocaleString('zh-CN')} ㎡`].filter(Boolean).join(' · ')}</p>
+                      </div>
+                      <Link href={`/map?building=${encodeURIComponent(b.id)}`} aria-label={`在地图查看${b.name}`}>地图</Link>
+                    </li>
+                  ))}</ul>
+                  {report.citedBuildings.length > 4 && <button type="button" aria-expanded={allBuildings}
+                    className={styles.moreBuildings} onClick={() => setAllBuildings(open => !open)}>
+                    {allBuildings ? '收起楼宇名单' : `查看全部 ${report.citedBuildings.length} 栋楼宇`}
+                  </button>}
+                </aside>
+              )}
+            </div>
+          </section>
+        )}
+
+        <section id="ai-actions" className={styles.sources}>
+          <div className={styles.sourceHeader}>
+            <h2>数据来源</h2>
+            <button type="button" aria-expanded={sourcesOpen} aria-controls="report-sources" onClick={() => setSourcesOpen(open => !open)}>
+              {sourcesOpen ? '收起来源' : `查看来源（${report.evidence.sources.length}）`}
+            </button>
           </div>
-
-          <ReportProvenanceAppendix
-            title="原始数据来源"
-            subtitle={`${payload.evidence.packageId.slice(0, 18)}… · 共 ${payload.evidence.sources.length} 项数据来源`}
-            open={appendixOpen}
-            openLabel="展开证据来源与摘要校验"
-            closeLabel="收起证据来源与摘要校验"
-            onToggle={() => setAppendixOpen(v => !v)}
-          >
-            <div style={{ fontSize: 13, color: 'var(--rs-ink-muted)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div>
-                <strong>证据包摘要：</strong>
-                {payload.evidence.version} · {payload.evidence.verified ? 'SHA-256 验真通过' : '未验证'} ·{' '}
-                {payload.evidence.digest.slice(0, 28)}…
-              </div>
-              {payload.evidence.sources.map(src => (
-                <div key={src.id}>
-                  • [{src.id}] <strong>{src.table}</strong> — {src.label}
-                  {src.period ? `（期间：${src.period}）` : ''}
-                </div>
-              ))}
-            </div>
-          </ReportProvenanceAppendix>
-
-          <footer className={styles.footer}>
-            <strong>Colliers Research Studio · AI 动态网页研究报告</strong> · 生成时间 {payload.generatedAt.slice(0, 10)}
-          </footer>
+          <div id="report-sources" hidden={!sourcesOpen} className={sourcesOpen ? styles.sourceBody : styles.printOnly}>
+            {report.evidence.sources.length ? <ol className={styles.sourceList}>{report.evidence.sources.map(src => (
+              <li key={src.id} id={`source-${src.id}`} tabIndex={-1}>
+                <strong>{src.label}</strong>{src.period && ` · ${src.period}`}
+              </li>
+            ))}</ol> : <p>这份报告没有随附来源条目。</p>}
+            <details className={styles.digest}>
+              <summary>来源记录 · {report.evidence.verified ? '完整性校验通过' : '尚未校验'}</summary>
+              <p>{report.evidence.packageId} · {report.evidence.version}<br />SHA-256 {report.evidence.digest}</p>
+              {report.evidence.sources.map(src => <p key={src.id}>{src.label} · {src.table} / {src.id}</p>)}
+            </details>
+          </div>
+          <div className={styles.actions}>
+            {pitchEnabled && report.pitchTarget && <PitchHandoffLink source={report.pitchTarget} className={styles.primaryButton} label="加入 Pitch 提案" />}
+            <button type="button" onClick={copyBrief}>{copyState === 'done' ? '已复制简报' : '复制研究简报'}</button>
+            <button type="button" onClick={() => { track('ai-actions', 'print_pdf'); window.print(); }}>打印 / 导出 PDF</button>
+            <Link href="/intelligence">打开业务智能</Link>
+          </div>
+          {copyState === 'error' && <p role="status">无法访问剪贴板，请在浏览器中允许复制后重试。</p>}
         </section>
       </main>
     </div>

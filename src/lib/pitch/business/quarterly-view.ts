@@ -6,6 +6,8 @@ import {
 } from '@/src/lib/quarterly-research/flagshipAdapter';
 import {
   describeResearchView,
+  reportedCityComparison,
+  reportedVacancyChanges,
   sectionNames,
   type ResearchView,
 } from '@/src/lib/quarterly-research/readingView';
@@ -28,6 +30,24 @@ function chartTable(payload: QuarterlyFlagshipPayload, view: ResearchView): Tabl
   const history =
     is('scene-history', 'time', 'history', 't-demand', 't-rent', 't-vacancy', 't-regions', 'compare-time') ||
     f.dataset === 'history';
+  if (view.reader === 'flagship' && is('scene-history') && f.mode === 'reported') {
+    if (f.chart === 'regional') {
+      const changes = reportedVacancyChanges(payload);
+      return {
+        columns: ['子市场', '空置率环比（个百分点）'],
+        rows: changes.map(row => [row.area, row.vacDelta]),
+        source: [...new Set(changes.map(row => row.source).filter(Boolean))].join('、') || payload.sourceLabel,
+      };
+    }
+    return {
+      columns: ['观察期', '新增供应（万㎡）', '净吸纳量（万㎡）', '净有效租金（元/㎡/月）', '空置率（%）'],
+      rows: reportedCityComparison(payload).map(row => [row.period, row.supply, row.absorption, row.rent, row.vacancy]),
+      source: [...new Set([
+        payload.citySummary.source,
+        ...(!f.chart ? reportedVacancyChanges(payload).map(row => row.source) : []),
+      ].filter(Boolean))].join('、') || payload.sourceLabel,
+    };
+  }
   if (history) {
     const regional =
       f.mode === 'multiples' || is('t-regions', 'compare-time', 'space', 'ranking', 'scatter', 'compare');
@@ -199,6 +219,37 @@ function chartFigures(p: QuarterlyFlagshipPayload, view: ResearchView): Figure[]
   const names = { rent: '净有效租金', vacancy: '空置率', stock: '存量' };
   const units = { rent: '元/㎡/月', vacancy: '%', stock: '万㎡' };
   const area = f.area || f.a || 'CBD';
+  if (view.reader === 'flagship' && section === 'scene-history' && f.mode === 'reported') {
+    const figures: Figure[] = [];
+    if (f.chart !== 'regional') {
+      const rows = reportedCityComparison(p);
+      figures.push({
+        title: '全市甲级新增供应与净吸纳量',
+        chart: {
+          chartType: 'column',
+          categories: rows.map(row => row.period),
+          series: [
+            { name: '新增供应', unit: '万㎡', values: rows.map(row => row.supply) },
+            { name: '净吸纳量', unit: '万㎡', values: rows.map(row => row.absorption) },
+          ],
+        },
+      });
+    }
+    if (f.chart !== 'supply') {
+      const changes = reportedVacancyChanges(p);
+      const selected = changes.findIndex(row => row.area === area);
+      if (changes.some(row => row.vacDelta !== null)) figures.push({
+        title: '子市场空置率环比变化',
+        chart: {
+          chartType: 'column',
+          categories: changes.map(row => row.area),
+          series: [{ name: '空置率环比变化', unit: '个百分点', values: changes.map(row => row.vacDelta) }],
+          ...(selected >= 0 ? { emphasis: { kind: 'target', category: selected } as const } : {}),
+        },
+      });
+    }
+    return figures;
+  }
   if (history) {
     const periods = p.history.citySeries.filter((row) => row.status === 'reported').map((row) => row.period);
     if (!periods.length) return [];
@@ -563,7 +614,8 @@ export async function quarterlyViewSlides(
   });
   if (
     table.rows.length &&
-    (!slides.length || ['scene-matrix', 'scatter', 'compare'].includes(view.section))
+    (!slides.length || ['scene-matrix', 'scatter', 'compare'].includes(view.section) ||
+      (view.section === 'scene-history' && view.filters.mode === 'reported' && view.filters.chart !== 'regional'))
   ) {
     if (table.columns.length <= 6) {
       slides.push(page(section, [{ kind: 'table', columns: table.columns, rows: table.rows, sourceIds }]));

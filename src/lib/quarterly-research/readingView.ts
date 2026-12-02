@@ -1,4 +1,37 @@
 import { z } from 'zod';
+import type { QuarterlyFlagshipPayload } from './flagshipTypes';
+import { formatVacancyChange } from './formatVacancyChange';
+
+export const historyModes = ['reported', 'city', 'multiples'] as const;
+export function defaultHistoryMode(params: URLSearchParams): (typeof historyModes)[number] {
+  // Previously published chart links used the city timeline without an explicit mode.
+  const chart = params.get('chart');
+  if (chart === 'regional') return 'multiples';
+  if (chart === 'supply' || chart === 'rent-vacancy' || params.has('point')) return 'city';
+  return 'reported';
+}
+
+export function reportedCityComparison(payload: QuarterlyFlagshipPayload) {
+  const reported = payload.history.citySeries.filter(point => point.status === 'reported');
+  const prior = reported.find(point => point.period === payload.previousId);
+  const current = reported.find(point => point.period === payload.edition);
+  const city = payload.citySummary;
+  return [
+    { period: payload.previousId, label: payload.previousShortTitle, supply: prior?.supply ?? null,
+      absorption: city.absorptionPrevious ?? prior?.absorption ?? null, rent: city.priorRent, vacancy: city.priorVacancy },
+    { period: payload.edition, label: payload.shortTitle, supply: city.supply ?? current?.supply ?? null,
+      absorption: city.absorption ?? current?.absorption ?? null, rent: city.rent, vacancy: city.vacancy },
+  ];
+}
+
+export function reportedVacancyChanges(payload: QuarterlyFlagshipPayload) {
+  return payload.metrics.filter(row => row.isCoreSubmarket).map(row => {
+    const vacDeltaText = formatVacancyChange(row.vacancyQoqReported, 'number');
+    const numeric = /^[+-]?\d+(?:\.\d+)?$/.test(vacDeltaText) ? Number(vacDeltaText) : null;
+    return { area: row.area, vacDelta: numeric, vacDeltaText, source: row.source };
+  }).sort((a, b) => (b.vacDelta ?? -Infinity) - (a.vacDelta ?? -Infinity));
+}
+
 
 export const quadrantAreas = [
   '全市',
@@ -59,7 +92,7 @@ const validators: Record<string, (value: string) => boolean> = {
   peer: area,
   metric,
   prior: flag,
-  mode: choice('city', 'multiples'),
+  mode: choice(...historyModes),
   historyMetric: metric,
   unified: flag,
   point: quarter,
@@ -145,6 +178,15 @@ export function researchView(reader: ResearchView['reader'], search: string): Re
         ? ['supply', 'rent-vacancy', 'regional']
         : ['industry', 'forecast', 'projects'];
     if (!charts.includes(filters.chart)) delete filters.chart;
+    if (active === 'scene-history') {
+      filters.mode ??= defaultHistoryMode(params);
+      if (filters.mode === 'reported') {
+        delete filters.point;
+        delete filters.historyMetric;
+        delete filters.unified;
+        if (filters.chart === 'rent-vacancy') delete filters.chart;
+      }
+    }
   }
   return { reader, section: active, filters };
 }
@@ -182,6 +224,7 @@ const valueLabels: Record<string, string> = {
   rent: '净有效租金',
   vacancy: '空置率',
   stock: '存量',
+  reported: '本期披露',
   city: '全市',
   multiples: '分区',
   a: '甲级',
@@ -209,11 +252,16 @@ export function describeResearchView(view: ResearchView) {
         view.reader === 'flagship' &&
         view.section === 'scene-history' &&
         key === 'area' &&
-        view.filters.mode !== 'multiples'
+        view.filters.mode !== 'multiples' &&
+        !(view.filters.mode === 'reported' && view.filters.chart === 'regional')
       )
         return [];
       const value = view.filters[key];
-      return value && value !== 'none' ? [label + '：' + (valueLabels[value] ?? value)] : [];
+      let description = valueLabels[value] ?? value;
+      if (view.filters.mode === 'reported' && key === 'chart') {
+        description = value === 'regional' ? '子市场空置率环比' : '全市供需与租空对照';
+      }
+      return value && value !== 'none' ? [label + '：' + description] : [];
     })
     .join(' · ');
 }

@@ -72,9 +72,10 @@ export type LinkedBuildingAsset = {
   address: string | null;
   totalAreaSqm: number | null;
   matchReason: 'exact' | 'id';
+  dossierAvailable: boolean;
   photos: LinkedBuildingPhoto[];
   materials: LinkedBuildingMaterial[];
-  mapHref: string;
+  mapHref: string | null;
 };
 
 export type FocusProjectItem = {

@@ -20,7 +20,7 @@ import {
   costItems,
   futureCriteria,
   industryDrivers,
-  sourceNotes, surveyCaption,
+  surveyCaption,
   strategyPaths,
   surveyPlots,
   visits,
@@ -48,7 +48,7 @@ export const OCCUPIER_DESCRIPTOR: ReportDocumentDescriptor = {
   provenance: {
     status: 'survey_sample',
     scopeStatement: '受访企业租户调研样本与北京看楼实务应用',
-    sampleBoundary: '原始比例来自 11 组独立中国内地企业租户调研资料，仅反映受访企业样本分布，不代表北京全部企业，且不含个体层面的行业交叉统计。',
+    sampleBoundary: '原始比例来自一份中国内地企业租户调查的 11 项议题，仅反映受访企业样本分布，不代表北京全部企业，且不含个体层面的行业交叉统计。',
     sourceLabel: '独立中国内地企业租户调研（11 项议题 · 62 项统计观察）',
     limitations: [
       '全部调查比例保留原件转录精度，不与高力国际自有成交数据库混算。',
@@ -123,8 +123,12 @@ export function OccupierInsightsEditorial() {
   const selectedIndustryIdx = selectionIndex(query.get('industry'), industryDrivers.length);
   const selectedStrategyIdx = selectionIndex(query.get('strategy'), strategyPaths.length);
   const checkedIds = new Set(query.get('check')?.split(','));
-  const [copiedNotice, setCopiedNotice] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
   const [appendixOpen, setAppendixOpen] = useState(false);
+  const manualCopyRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (copyState === 'manual') manualCopyRef.current?.focus();
+  }, [copyState]);
 
   const loggedAuthRef = useRef<string | null>(null);
   useEffect(() => {
@@ -151,7 +155,6 @@ export function OccupierInsightsEditorial() {
   const optimizeStage = surveyPlots.stages.find(([label]) => label === '优化阶段')?.[1] ?? 45.7;
   const consolidateStage = surveyPlots.stages.find(([label]) => label === '整合阶段')?.[1] ?? 25.9;
   const coreTwoStages = Number((optimizeStage + consolidateStage).toFixed(1));
-  const otherStages = Number((100 - coreTwoStages).toFixed(1));
 
   const clusterPositive = Number((surveyPlots.clusters[0][1] + surveyPlots.clusters[1][1]).toFixed(1));
   const distributedPortfolio = Number((surveyPlots.portfolio[0][1] + surveyPlots.portfolio[1][1]).toFixed(1));
@@ -168,32 +171,35 @@ export function OccupierInsightsEditorial() {
   const completedCount = CHECKLIST_ITEMS.filter(item => checkedIds.has(item.id)).length;
 
   const toggleCheck = (id: string) => {
+    setCopyState('idle');
     const selected = CHECKLIST_ITEMS.filter(item => item.id === id ? !checkedIds.has(id) : checkedIds.has(item.id));
     setSelection('check', selected.map(item => item.id).join(','));
     track('oi-playbook', `check_${id}`);
   };
 
+  const checklistText = [
+    `# 北京企业选址与看楼核验清单（策略路径：${activeStrategy.name}）`,
+    `- 适用情景：${activeStrategy.suitable}`,
+    `- 重点核查条款：${activeStrategy.check}`,
+    '',
+    ...CHECKLIST_ITEMS.map(
+      item => `- [${checkedIds.has(item.id) ? 'x' : ' '}] **${item.title}**（${item.group}）：${item.desc}`,
+    ),
+    '',
+    `> 口径说明：${OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}`,
+  ].join('\n');
+
   const copyChecklist = async () => {
-    const lines = [
-      `# 北京企业选址与看楼核验清单（策略路径：${activeStrategy.name}）`,
-      `- 适用情景：${activeStrategy.suitable}`,
-      `- 重点核查条款：${activeStrategy.check}`,
-      '',
-      ...CHECKLIST_ITEMS.map(
-        item => `- [${checkedIds.has(item.id) ? 'x' : ' '}] **${item.title}**（${item.group}）：${item.desc}`,
-      ),
-      '',
-      `> 口径说明：${OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}`,
-    ];
+    if (!navigator.clipboard?.writeText) {
+      setCopyState('manual');
+      return;
+    }
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(lines.join('\n'));
-      }
-      setCopiedNotice(true);
+      await navigator.clipboard.writeText(checklistText);
+      setCopyState('copied');
       track('oi-playbook', 'copy_checklist');
-      window.setTimeout(() => setCopiedNotice(false), 2400);
     } catch {
-      setCopiedNotice(false);
+      setCopyState('manual');
     }
   };
 
@@ -249,58 +255,20 @@ export function OccupierInsightsEditorial() {
         <section id="oi-opening" className={styles.section}>
           <div className={styles.masthead}>
             <div className={styles.mastheadCopy}>
-              <div className={styles.metaRow}>
-                <span className={styles.kickerBrand}>企业办公需求洞察 · 编辑研究版</span>
-                <span>2026-11</span>
-                <span>受访企业样本与北京选址实务</span>
+              <p className={styles.coverDate}>企业租户调查 · 2026 年 11 月</p>
+              <h1 className={styles.heroTitle} aria-label="优化与整合，比单纯扩张更常见。">
+                <span>优化与整合，</span><span>比单纯扩张更常见。</span>
+              </h1>
+              <div className={styles.coverFinding}>
+                <strong>{coreTwoStages}%</strong>
+                <p>受访企业处于优化或整合阶段。<br />其中优化占 {optimizeStage}%，整合占 {consolidateStage}%。</p>
               </div>
-
-              <h1 className={styles.heroTitle}>优化与整合，比单纯扩张更常见。</h1>
-              <p className={styles.leadCopy}>
-                企业房地产策略正从“按人头买面积”转向同时衡量总占用成本、租约弹性、团队协作效率与产业生态连接。
-              </p>
-
-              {/* Bespoke 71.6% Editorial Breakdown */}
-              <div className={styles.heroStatBlock} aria-label="受访企业发展阶段核心构成">
-                <div className={styles.heroStatTop}>
-                  <span className={styles.heroStatFigure}>{coreTwoStages}%</span>
-                  <span>受访企业处于“优化”或“整合”阶段（远高于单纯扩张的 11.1%）</span>
-                </div>
-
-                <div className={styles.stackedTrack} aria-hidden="true">
-                  <div className={styles.segPrimary} style={{ width: `${optimizeStage}%` }} />
-                  <div className={styles.segMid} style={{ width: `${consolidateStage}%` }} />
-                  <div className={styles.segNeutral} style={{ width: `${otherStages}%` }} />
-                </div>
-
-                <div className={styles.legendInline}>
-                  <span>
-                    <strong style={{ color: 'var(--rs-brand)' }}>优化阶段 {optimizeStage}%</strong>
-                  </span>
-                  <span>
-                    <strong style={{ color: 'var(--rs-brand-mid)' }}>整合阶段 {consolidateStage}%</strong>
-                  </span>
-                  <span>初期增长 13.6% · 扩张 11.1% · 转型/重组 3.7%</span>
-                </div>
-
-                <div className={styles.sampleNotice}>
-                  样本口径：受访企业发展阶段的独立中国内地调研样本结果，<strong>不代表北京全部企业</strong>。
-                </div>
-              </div>
+              <p className={styles.coverNote}>中国内地企业租户调查，不代表北京全部企业。</p>
+              <a className={styles.coverLink} href="#oi-playbook">查看北京看楼清单 <span aria-hidden="true">↓</span></a>
             </div>
-
             <figure className={styles.photoFrame}>
-              <Image
-                src="/occupier-insights/office-workplace.webp"
-                alt="现代协作型企业办公空间实景"
-                width={1200}
-                height={800}
-                unoptimized
-                className={styles.photoImg}
-              />
-              <figcaption className={styles.photoCaption}>
-                工作场所正从固定工位容器转为支持协作、专注与成本效率的经营载体。
-              </figcaption>
+              <Image src="/occupier-insights/office-workplace.webp" alt="开放式办公区与临窗协作空间"
+                width={1200} height={800} loading="eager" unoptimized className={styles.photoImg} />
             </figure>
           </div>
         </section>
@@ -308,14 +276,14 @@ export function OccupierInsightsEditorial() {
         {/* 02 Research Question 1: Demand Priorities & Respondent Structure */}
         <section id="oi-demand" className={`${styles.section} ${styles.sectionDivider}`}>
           <div>
-            <span className={styles.kicker}>02 · 企业需求重心演变</span>
-            <h2 className={styles.sectionTitle}>效率提升与成本控制排在最前，单纯扩编已退居次位。</h2>
+            <span className={styles.kicker}>经营重心</span>
+            <h2 className={styles.sectionTitle}>效率与成本，是企业最常提到的经营重点。</h2>
           </div>
 
           <div className={styles.twoCol}>
             {/* Business Priorities */}
             <div className={styles.panel}>
-              <h3 className={styles.panelTitle}>企业当前核心经营优先事项（受访占比）</h3>
+              <h3 className={styles.panelTitle}>企业的首要经营目标（受访占比）</h3>
               <small className={styles.chartSource}>{surveyCaption('priorities')}</small>
               <div className={styles.barList}>
                 {surveyPlots.priorities.map(([label, pct], idx) => (
@@ -342,7 +310,6 @@ export function OccupierInsightsEditorial() {
             <div className={styles.panel}>
               <div className={styles.checklistHeader}>
                 <h3 className={styles.panelTitle}>受访企业行业分布（共 11 类）</h3>
-              <small className={styles.chartSource}>{surveyCaption('sectors')}</small>
                 <button
                   type="button"
                   className={styles.toggleBtn}
@@ -357,6 +324,7 @@ export function OccupierInsightsEditorial() {
                 </button>
               </div>
 
+              <small className={styles.chartSource}>{surveyCaption('sectors')}</small>
               <div className={styles.barList}>
                 {visibleSectors.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -384,16 +352,16 @@ export function OccupierInsightsEditorial() {
         {/* 03 Research Question 2: Location Drivers, Ecosystem & Network */}
         <section id="oi-location" className={`${styles.section} ${styles.sectionDivider}`}>
           <div>
-            <span className={styles.kicker}>03 · 选址因子、产业生态与空间布局</span>
-            <h2 className={styles.sectionTitle}>成本是底线，但客户可达性、人才获取与产业生态共同决定落点。</h2>
+            <span className={styles.kicker}>北京选址</span>
+            <h2 className={styles.sectionTitle}>租金之外，企业也看重离客户和人才有多近。</h2>
           </div>
 
           <div className={styles.asymmetricCol}>
             {/* Bespoke Lollipop Importance Tiers */}
             <div className={styles.panel}>
-              <h3 className={styles.panelTitle}>影响办公选址的因素重要程度分层（多选受访占比）</h3>
+              <h3 className={styles.panelTitle}>哪些因素影响办公选址？（多选）</h3>
               <small className={styles.chartSource}>{surveyCaption('location')}</small>
-              <span className={styles.kickerBrand}>第一梯队 · 超过半数受访企业视为关键硬条件</span>
+              <span className={styles.kickerBrand}>超过半数受访企业选择的因素</span>
 
               <div className={styles.barList}>
                 {primaryLocationFactors.map(([label, pct], idx) => (
@@ -421,7 +389,7 @@ export function OccupierInsightsEditorial() {
                 ))}
               </div>
 
-              <div className={styles.tierDivider}>第二梯队 · 历史惯性与次要考量</div>
+              <div className={styles.tierDivider}>其他选址因素</div>
               <div className={styles.barList}>
                 {secondaryLocationFactors.map(([label, pct]) => (
                   <div key={label} className={styles.lollipopRow}>
@@ -440,7 +408,7 @@ export function OccupierInsightsEditorial() {
             {/* Interactive 3-Industry Beijing Verification Lens */}
             <div className={styles.panel}>
               <div className={styles.checklistHeader}>
-                <h3 className={styles.panelTitle}>北京看楼实务视角（按行业诉求切换）</h3>
+                <h3 className={styles.panelTitle}>不同行业看楼时关注什么？</h3>
               </div>
 
               <div className={styles.segmented} role="tablist" aria-label="行业选址视角">
@@ -472,12 +440,12 @@ export function OccupierInsightsEditorial() {
               </div>
 
               <div className={styles.calloutBox}>
-                <strong>北京实测核验动作：</strong>
+                <strong>到现场可核对：</strong>
                 {activeIndustry.validate}
               </div>
 
               <span className={styles.sampleNotice}>
-                说明：本栏为基于调研要点的北京现场看楼方法，非个体级行业交叉统计。
+                北京看楼建议基于上述调查，原调查没有披露分行业的交叉统计。
               </span>
             </div>
           </div>
@@ -546,14 +514,14 @@ export function OccupierInsightsEditorial() {
         {/* 04 Research Question 3: Cost, Lease Flexibility, Workplace & Sustainability */}
         <section id="oi-risk" className={`${styles.section} ${styles.sectionDivider}`}>
           <div>
-            <span className={styles.kicker}>04 · 成本、灵活性与工作场所价值</span>
-            <h2 className={styles.sectionTitle}>企业最忌讳“付高价且被长租约锁死”，成本评估必须看全租期。</h2>
+            <span className={styles.kicker}>租赁风险</span>
+            <h2 className={styles.sectionTitle}>九成受访企业担心租金高于市场水平。</h2>
           </div>
 
           <div className={styles.twoCol}>
             {/* Top Lease Risks */}
             <div className={styles.panel}>
-              <h3 className={styles.panelTitle}>租赁决策中最突出的风险担忧（多选受访占比）</h3>
+              <h3 className={styles.panelTitle}>企业担心哪些租赁风险？（多选）</h3>
               <small className={styles.chartSource}>{surveyCaption('lease')}</small>
               <div className={styles.barList}>
                 {surveyPlots.lease.map(([label, pct], idx) => (
@@ -574,15 +542,15 @@ export function OccupierInsightsEditorial() {
                 ))}
               </div>
               <p className={styles.sampleNotice}>
-                超七成受访企业同时担忧溢价（90.1%）、过早锁死长约（74.1%）及业务变化时缺乏弹性（72.8%）。
+                同一受访者可选择多项风险。这些比例不能相加，也无法据此判断有多少企业同时担心三项风险。
               </p>
             </div>
 
             {/* Total Occupancy Cost 4-Dimension Framework */}
             <div className={styles.panel}>
-              <h3 className={styles.panelTitle}>全租期总占用成本（TCO）四维核算框架</h3>
+              <h3 className={styles.panelTitle}>整个租期，要算清哪些成本？</h3>
               <p className={styles.leadCopy}>
-                面价只是起点；真正影响现金流与灵活性的，是持续支出、一次性资本开支、合同退出弹性与搬迁摩擦的综合结果。
+                比较报价时，把持续支出、一次性投入、退出条款和搬迁成本放到同一个租期内。
               </p>
               <div className={styles.costGrid}>
                 {costItems.map(([title, desc]) => (
@@ -647,8 +615,8 @@ export function OccupierInsightsEditorial() {
         {/* 05 Research Question 4: Strategy Paths & Actionable Beijing Checklist */}
         <section id="oi-playbook" className={`${styles.section} ${styles.sectionDivider}`}>
           <div>
-            <span className={styles.kicker}>05 · 选址策略路径与可执行核验清单</span>
-            <h2 className={styles.sectionTitle}>先定策略路径，再按书面证据逐项核验。</h2>
+            <span className={styles.kicker}>看楼清单</span>
+            <h2 className={styles.sectionTitle}>下一次看楼，需要核对哪些事？</h2>
           </div>
 
           {/* 3 Strategy Path Selector */}
@@ -664,10 +632,10 @@ export function OccupierInsightsEditorial() {
                   className={`${styles.strategyCard} ${active ? styles.strategyCardActive : ''}`}
                   onClick={() => {
                     setSelection('strategy', idx ? String(idx) : '');
+                    setCopyState('idle');
                     track('oi-playbook', `strategy_${idx}`);
                   }}
                 >
-                  <span className={styles.kickerBrand}>路径 0{idx + 1}</span>
                   <strong>{path.name}</strong>
                   <span style={{ fontSize: 13, color: 'var(--rs-ink-muted)' }}>{path.lead}</span>
                 </button>
@@ -695,13 +663,13 @@ export function OccupierInsightsEditorial() {
               </div>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <button type="button" className={styles.toggleBtn} onClick={copyChecklist}>
-                  {copiedNotice ? '已复制 Markdown 清单 ✓' : '复制核验清单'}
+                  {copyState === 'copied' ? '已复制清单' : '复制核验清单'}
                 </button>
                 {completedCount > 0 && (
                   <button
                     type="button"
                     className={styles.toggleBtn}
-                    onClick={() => setSelection('check', '')}
+                    onClick={() => { setSelection('check', ''); setCopyState('idle'); }}
                   >
                     清空勾选
                   </button>
@@ -709,6 +677,13 @@ export function OccupierInsightsEditorial() {
               </div>
             </div>
 
+            {copyState === 'manual' && (
+              <label className={styles.manualCopy}>
+                <span role="status">浏览器未允许自动复制。选中下面的清单即可手动复制。</span>
+                <textarea ref={manualCopyRef} aria-label="可手动复制的核验清单" readOnly value={checklistText}
+                  onFocus={event => event.currentTarget.select()} rows={5} />
+              </label>
+            )}
             <div className={styles.checklistGrid}>
               {CHECKLIST_ITEMS.map(item => {
                 const checked = Boolean(checkedIds.has(item.id));
@@ -768,11 +743,10 @@ export function OccupierInsightsEditorial() {
             </div>
 
             <div className={styles.appendixGrid}>
-              {ALL_PLOT_LABELS.map((item, idx) => (
+              {ALL_PLOT_LABELS.map(item => (
                 <div key={item.key} className={styles.appendixTopicCard}>
                   <strong>{item.title}</strong>
                   <small className={styles.chartSource}>{surveyCaption(item.key)}</small>
-                  <span style={{ color: 'var(--rs-ink-muted)' }}>{sourceNotes[idx]?.[1]}</span>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
                     {surveyPlots[item.key].map(([label, pct]) => (
                       <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>

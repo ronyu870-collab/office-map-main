@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { normalizeMapSubmarket, officeGrade } from '@/src/app/map/model/marketIdentity';
-import { latestFormalMetric } from '@/src/app/map/model/quarterlyFacts';
+import { quarterLabel } from '@/src/app/map/model/quarterlyFacts';
+import { formalAssetMetric } from '@/src/app/map/model/marketAssetAnalytics';
+import { ColliersError } from '@/src/features/colliers-ai/server/errors';
+import { formatResearchGrade } from './researchGrade';
+import { coreOfficeMarkets, marketRepresentative, latestReportQuarter, readReportBuildings, readReportSupply, reportMetric, reportQuarterStats, reportSupplyByMarket, roundMetric } from './researchMarketData';
 import {
   createEvidence,
   createEvidencePackage,
@@ -14,7 +18,6 @@ import {
 } from '@/src/lib/business-core/evidence';
 import { privateConversationStore } from '@/src/features/colliers-ai/server/conversations';
 import type {
-  AiReportCitedBuilding,
   AiReportComposition,
   AiReportListItem,
   AiReportSourceRecord,
@@ -60,7 +63,7 @@ export const BENCHMARK_SCENARIOS: ReadonlyArray<{
     id: 'benchmark-site-selection',
     composition: 'site_selection',
     title: '核心片区企业办公选址候选研究报告',
-    question: '为具有明确面积、预算及区位需求的企业筛选北京核心片区高性价比候选楼宇并形成选址研究。',
+    question: '北京核心片区哪些写字楼同时披露租金和可租空间？',
     tag: '选址研究',
   },
   {
@@ -89,99 +92,6 @@ export function selectAiReportComposition(question: string, buildingCount = 0): 
     return 'asset_comparison';
   }
   return 'submarket_comparison';
-}
-
-type RawMetric = {
-  record_year: number;
-  record_quarter: number;
-  total_area?: number | null;
-  net_effective_rent?: number | null;
-  vacant_area?: number | null;
-  vacancy_rate?: number | null;
-  is_locked?: boolean | null;
-  is_draft?: boolean | null;
-};
-
-type RawBuilding = {
-  id: string;
-  name: string;
-  submarket?: string | null;
-  district?: string | null;
-  grade?: string | null;
-  total_area?: number | null;
-  building_metrics?: RawMetric[] | null;
-};
-
-function num(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim()) {
-    const parsed = Number(v);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
-function round(v: number, digits = 1): number {
-  const f = 10 ** digits;
-  return Math.round(v * f) / f;
-}
-
-function vacPct(raw: number | null, vacantArea: number | null, totalArea: number | null): number | null {
-  if (raw !== null) return round(raw > 0 && raw <= 1 ? raw * 100 : raw, 1);
-  if (vacantArea !== null && totalArea !== null && totalArea > 0) return round((vacantArea / totalArea) * 100, 1);
-  return null;
-}
-
-function toCited(raw: RawBuilding): AiReportCitedBuilding {
-  const latest = latestFormalMetric(raw.building_metrics ?? []);
-  const area = num(latest?.total_area) ?? num(raw.total_area);
-  const rent = num(latest?.net_effective_rent);
-  return {
-    id: raw.id,
-    name: raw.name,
-    submarket: normalizeMapSubmarket(raw.submarket) || '其他',
-    grade: raw.grade ?? null,
-    rent: rent !== null ? round(rent, 1) : null,
-    vacancyRate: vacPct(num(latest?.vacancy_rate), num(latest?.vacant_area), area),
-    totalAreaSqm: area,
-    latestPeriod: latest ? `${latest.record_year}Q${latest.record_quarter}` : null,
-  };
-}
-
-function weightedStats(items: AiReportCitedBuilding[]) {
-  let rSum = 0;
-  let rW = 0;
-  let rSimple = 0;
-  let rCnt = 0;
-  let vSum = 0;
-  let vW = 0;
-  let vSimple = 0;
-  let vCnt = 0;
-  for (const item of items) {
-    const w = item.totalAreaSqm && item.totalAreaSqm > 0 ? item.totalAreaSqm : 0;
-    if (item.rent !== null && item.rent > 0) {
-      rCnt += 1;
-      rSimple += item.rent;
-      if (w > 0) {
-        rSum += item.rent * w;
-        rW += w;
-      }
-    }
-    if (item.vacancyRate !== null && item.vacancyRate >= 0) {
-      vCnt += 1;
-      vSimple += item.vacancyRate;
-      if (w > 0) {
-        vSum += item.vacancyRate * w;
-        vW += w;
-      }
-    }
-  }
-  return {
-    avgRent: rCnt ? round(rW > 0 ? rSum / rW : rSimple / rCnt, 1) : null,
-    avgVacancy: vCnt ? round(vW > 0 ? vSum / vW : vSimple / vCnt, 1) : null,
-    rentSamples: rCnt,
-    vacancySamples: vCnt,
-  };
 }
 
 function safeEvidenceValue(value: unknown): EvidenceValue {
@@ -219,9 +129,9 @@ function sealAiReportEvidence(
       sourceType: 'ai-web-publication',
       sourceVersion: 'research-studio-ai/1',
       observedAt: new Date().toISOString().slice(0, 10),
-      period: 'latest-locked',
+      period: safeEvidenceValue(sources.map(source => source.period)),
       metric: 'ai_web_report_snapshot',
-      value: safeEvidenceValue(payloadSummary),
+      value: safeEvidenceValue({ sources, payloadSummary }),
       unit: 'mixed',
       scope: safeEvidenceValue({ reportId, role: actor.role }),
       quality: safeEvidenceValue({ sourceCount: sources.length }),
@@ -274,7 +184,7 @@ export async function listAiWebReports(
           composition: 'submarket_comparison',
           compositionLabel: '已保存 AI 研究会话',
           title: `AI 研究会话（${conv.createdAt.slice(0, 10)}）`,
-          question: '基于当前账号已保存的 V2 AI 对话与证据包生成动态网页报告。',
+          question: '查看这次对话的提问、回答和引用来源。',
           updatedAt: conv.createdAt,
           tag: '我的会话',
         });
@@ -308,381 +218,131 @@ async function buildBenchmarkReport(
 ): Promise<AiWebReportPayload | null> {
   const scenario = BENCHMARK_SCENARIOS.find(s => s.id === benchmarkId);
   if (!scenario) return null;
-
-  const [buildingsRes, futureRes] = await Promise.all([
-    client
-      .from('buildings')
-      .select(
-        'id,name,submarket,district,grade,total_area,building_metrics(record_year,record_quarter,total_area,net_effective_rent,vacant_area,vacancy_rate,is_locked,is_draft)',
-      )
-      .eq('is_active', true)
-      .eq('tracking_scope', 'tracked')
-      .or('project_type.neq.future,project_type.is.null')
-      .limit(1000),
-    client
-      .from('future_supplies')
-      .select('id,name,submarket,office_area,total_area,expected_delivery_year,grade,status')
-      .limit(500),
-  ]);
-
-  if (buildingsRes.error) throw new Error('AI_REPORT_BUILDINGS_UNAVAILABLE');
-
-  const allBuildings = ((buildingsRes.data ?? []) as RawBuilding[]).map(toCited);
   const generatedAt = new Date().toISOString();
-  const dataVersion = `live-db-${generatedAt.slice(0, 10)}`;
-
-  // 1. CBD vs Wangjing-Jiuxianqiao Submarket Comparison
-  if (benchmarkId === 'benchmark-cbd-vs-wangjing') {
-    const cbd = allBuildings.filter(b => b.submarket === 'CBD');
-    const wj = allBuildings.filter(b => b.submarket === '望京-酒仙桥');
-    const cbdStats = weightedStats(cbd);
-    const wjStats = weightedStats(wj);
-    const rentGap =
-      cbdStats.avgRent !== null && wjStats.avgRent !== null ? round(cbdStats.avgRent - wjStats.avgRent, 1) : null;
-    const vacGap =
-      cbdStats.avgVacancy !== null && wjStats.avgVacancy !== null
-        ? round(cbdStats.avgVacancy - wjStats.avgVacancy, 1)
-        : null;
-
-    const cited = [...cbd.slice(0, 5), ...wj.slice(0, 5)];
-    const sources: AiReportSourceRecord[] = [
-      { id: 'src-buildings', table: 'buildings', label: 'CBD 与望京-酒仙桥在管楼宇目录', period: null },
-      { id: 'src-metrics', table: 'building_metrics', label: '已锁定非草稿正式季度经营指标', period: cited[0]?.latestPeriod ?? null },
-    ];
-    const limitations = [
-      '本报告所有数据均按当前账号可见的已锁定正式季度记录实时汇总，不混入草稿或未经核验的估算值。',
-      ...(cbd.length < 3 || wj.length < 3 ? ['当前样本量偏小，均价与空置率均值仅代表已入库可见楼宇。'] : []),
-    ];
-
-    const summary = {
-      cbd: cbdStats,
-      wangjing: wjStats,
-      rentGap,
-      vacGap,
-      buildingIds: cited.map(c => c.id),
-    };
-
-    return {
-      id: benchmarkId,
-      sourceKind: 'live_benchmark',
-      composition: 'submarket_comparison',
-      compositionLabel: COMPOSITION_LABELS.submarket_comparison,
-      question: scenario.question,
-      headline:
-        rentGap !== null
-          ? `CBD 加权租金高于望京-酒仙桥 ${rentGap} 元/㎡/月，两区呈典型“核心高端 vs 成本去化”分化。`
-          : 'CBD 与望京-酒仙桥实时在管样本对比研究。',
-      executiveSummary:
-        'CBD 依托总部经济与超甲级资产维持显著租金溢价，而望京-酒仙桥兼具写字楼与产业园双重供给，租金更具弹性但承压更高。',
-      generatedAt,
-      dataVersion,
-      keyMetrics: [
-        {
-          label: 'CBD 加权租金',
-          value: cbdStats.avgRent != null ? `${cbdStats.avgRent} 元` : '暂缺',
-          subtext: `空置率 ${cbdStats.avgVacancy != null ? `${cbdStats.avgVacancy}%` : '—'} · ${cbd.length} 栋样本`,
-          tone: 'brand',
-        },
-        {
-          label: '望京-酒仙桥加权租金',
-          value: wjStats.avgRent != null ? `${wjStats.avgRent} 元` : '暂缺',
-          subtext: `空置率 ${wjStats.avgVacancy != null ? `${wjStats.avgVacancy}%` : '—'} · ${wj.length} 栋样本`,
-          tone: 'warm',
-        },
-        {
-          label: '两区租金差值',
-          value: rentGap != null ? `${rentGap > 0 ? '+' : ''}${rentGap} 元` : '—',
-          subtext: 'CBD 相对望京-酒仙桥',
-          tone: 'neutral',
-        },
-        {
-          label: '两区空置率差值',
-          value: vacGap != null ? `${vacGap > 0 ? '+' : ''}${vacGap} pct` : '—',
-          subtext: '负值表示 CBD 空置率更低',
-          tone: vacGap !== null && vacGap < 0 ? 'sage' : 'warm',
-        },
-      ],
-      chart: {
-        kind: 'comparison_bars',
-        title: '两片区加权净有效租金（元/㎡/月）与空置率（%）对照',
-        primaryLabel: '净有效租金',
-        primaryUnit: '元/㎡/月',
-        secondaryLabel: '空置率',
-        secondaryUnit: '%',
-        items: [
-          { label: 'CBD', primaryValue: cbdStats.avgRent, secondaryValue: cbdStats.avgVacancy, badge: `${cbd.length}栋` },
-          { label: '望京-酒仙桥', primaryValue: wjStats.avgRent, secondaryValue: wjStats.avgVacancy, badge: `${wj.length}栋` },
-        ],
-      },
-      sections: [
-        {
-          id: 'diff-rent',
-          title: '租金梯队与产品结构差异',
-          body: 'CBD 在管样本以超甲级与核心甲级为主，租金定价锚定总部形象与核心商务通达度；望京-酒仙桥同时包含甲级写字楼与电子城等产业园载体，价格带明显更宽。',
-          evidenceRefs: ['src-buildings', 'src-metrics'],
-        },
-        {
-          id: 'diff-vacancy',
-          title: '去化节奏与选址建议',
-          body: '对成本敏感、需要大面积研发与办公一体的科技或汽车类企业，望京-酒仙桥提供显著的租金议价空间；对核心商务接待与金融客户触达要求极高的企业，CBD 仍具备不可替代性。',
-          evidenceRefs: ['src-metrics'],
-        },
-      ],
-      table: {
-        title: 'CBD 与望京-酒仙桥代表在管楼宇明细',
-        columns: [
-          { key: 'name', label: '楼宇名称' },
-          { key: 'submarket', label: '子市场' },
-          { key: 'grade', label: '等级' },
-          { key: 'rent', label: '净有效租金（元）' },
-          { key: 'vacancy', label: '空置率（%）' },
-          { key: 'area', label: '体量（㎡）' },
-        ],
-        rows: cited.map(b => ({
-          id: b.id,
-          buildingId: b.id,
-          cells: {
-            name: b.name,
-            submarket: b.submarket,
-            grade: b.grade || '—',
-            rent: b.rent,
-            vacancy: b.vacancyRate,
-            area: b.totalAreaSqm ? Math.round(b.totalAreaSqm).toLocaleString('zh-CN') : '—',
-          },
-        })),
-      },
-      citedBuildings: cited,
-      pitchTarget: cited.length > 0 ? { kind: 'buildings', buildingIds: cited.slice(0, 10).map(c => c.id) } : { kind: 'submarket', key: 'CBD' },
-      limitations,
-      evidence: sealAiReportEvidence(benchmarkId, actor, sources, summary, cited.map(c => c.id)),
-    };
+  const base = { id: benchmarkId, sourceKind: 'live_benchmark' as const, composition: scenario.composition,
+    compositionLabel: COMPOSITION_LABELS[scenario.composition], question: scenario.question,
+    generatedAt, dataVersion: generatedAt.slice(0, 10) };
+  function publish(content: Omit<AiWebReportPayload, keyof typeof base | 'evidence'>,
+    sources: AiReportSourceRecord[], entityIds: string[]): AiWebReportPayload {
+    return { ...base, ...content, evidence: sealAiReportEvidence(benchmarkId, actor, sources, content, entityIds) };
   }
-
-  // 2. Future Supply Outlook
   if (benchmarkId === 'benchmark-future-supply') {
-    const rawSupplies = ((!futureRes.error && Array.isArray(futureRes.data) ? futureRes.data : []) as Array<Record<string, unknown>>)
-      .filter(row => !['entered', 'cancelled'].includes(String(row.status ?? '').toLowerCase()));
-
-    const bySubmarket = new Map<string, { count: number; areaSqm: number }>();
-    const byYear = new Map<string, { count: number; areaSqm: number }>();
-    let totalSqm = 0;
-
-    for (const row of rawSupplies) {
-      const sm = normalizeMapSubmarket(row.submarket) || '其他';
-      const yr = row.expected_delivery_year ? String(row.expected_delivery_year) : '待定';
-      const sqm = num(row.office_area) ?? num(row.total_area) ?? 0;
-      totalSqm += sqm;
-
-      const s = bySubmarket.get(sm) ?? { count: 0, areaSqm: 0 };
-      s.count += 1;
-      s.areaSqm += sqm;
-      bySubmarket.set(sm, s);
-
-      const y = byYear.get(yr) ?? { count: 0, areaSqm: 0 };
-      y.count += 1;
-      y.areaSqm += sqm;
-      byYear.set(yr, y);
-    }
-
-    const rankedSubmarkets = [...bySubmarket.entries()].sort((a, b) => b[1].areaSqm - a[1].areaSqm);
-    const topSm = rankedSubmarkets[0]?.[0] || '暂无';
-    const sources: AiReportSourceRecord[] = [
-      { id: 'src-future', table: 'future_supplies', label: '北京待入市未来办公供应台账', period: '2026+' },
-    ];
-
-    return {
-      id: benchmarkId,
-      sourceKind: 'live_benchmark',
-      composition: 'supply_outlook',
-      compositionLabel: COMPOSITION_LABELS.supply_outlook,
-      question: scenario.question,
-      headline:
-        rawSupplies.length > 0
-          ? `待入市未来供应共 ${rawSupplies.length} 个项目（约 ${round(totalSqm / 10000, 1)} 万㎡），供应重心集中在 ${topSm}。`
-          : '当前权限范围内暂无待入市未来供应记录。',
-      executiveSummary:
-        '未来办公供应在空间上高度向新兴商务区和城市副中心集中，建议租户在续租与搬迁谈判中结合交付窗口期争取免租与装修支持。',
-      generatedAt,
-      dataVersion,
+    const records = await readReportSupply(client);
+    const gradeById = new Map(records.map(row => [row.id, typeof row.grade === 'string' ? formatResearchGrade(row.grade) : null]));
+    const marketNames = [...new Set(records.map(row => normalizeMapSubmarket(row.submarket)))];
+    const markets = marketNames.map(name => ({ name: name || '片区未披露', ...reportSupplyByMarket(records, name) }))
+      .filter(market => market.count > 0).sort((a, b) => (b.area ?? -1) - (a.area ?? -1) || a.name.localeCompare(b.name, 'zh-CN'));
+    const projects = markets.flatMap(m => m.projects.map(project => ({ ...project, submarket: m.name })))
+      .sort((a, b) => (a.year ?? Infinity) - (b.year ?? Infinity) || a.period.localeCompare(b.period) || a.name.localeCompare(b.name, 'zh-CN'));
+    const known = projects.filter(p => p.area !== null);
+    const total = known.length ? known.reduce((sum, p) => sum + p.area!, 0) : null;
+    const years = [...new Set(projects.flatMap(p => p.year === null ? [] : [p.year]))];
+    const top = markets.filter(m => m.area !== null && m.area === markets[0]?.area);
+    const areaLabel = (sqm: number | null) => sqm === null ? '未披露' : roundMetric(sqm / 10000) + ' 万㎡';
+    return publish({
+      headline: projects.length ? '北京有 ' + projects.length + ' 个待入市办公及园区项目' : '名录中尚无已确认的待入市办公及园区项目',
+      executiveSummary: '已披露面积的项目有 ' + known.length + ' 个' + (total === null ? '。' : '，合计 ' + areaLabel(total) + '。')
+        + (top.length ? top.map(m => m.name).join('、') + '的已披露面积最高，为 ' + areaLabel(top[0].area) + '。' : ''),
       keyMetrics: [
-        { label: '待入市项目总数', value: `${rawSupplies.length} 个`, subtext: '剔除已入市与取消项', tone: 'brand' },
-        { label: '披露办公总建面', value: `${round(totalSqm / 10000, 1)} 万㎡`, subtext: '按入库面积汇总', tone: 'warm' },
-        { label: '供应最集中片区', value: topSm, subtext: rankedSubmarkets[0] ? `${round(rankedSubmarkets[0][1].areaSqm / 10000, 1)} 万㎡` : '—', tone: 'neutral' },
-        { label: '覆盖年份窗口', value: `${byYear.size} 个`, subtext: [...byYear.keys()].slice(0, 3).join(' / ') || '—', tone: 'sage' },
+        { label: '待入市项目', value: projects.length + ' 个', subtext: '写字楼及产业园', tone: 'brand' },
+        { label: '已披露项目面积', value: areaLabel(total), subtext: known.length + ' 个项目披露面积', tone: 'warm' },
+        { label: '涉及片区', value: markets.filter(m => m.name !== '片区未披露').length + ' 个', subtext: '按项目所在位置', tone: 'neutral' },
+        { label: '预计入市年份', value: years.length ? (years.length === 1 ? String(years[0]) : years[0] + '–' + years.at(-1)) : '待定',
+          subtext: projects.filter(p => p.year === null).length + ' 个项目年份待定', tone: 'sage' },
       ],
-      chart: {
-        kind: 'supply_bars',
-        title: '各子市场待入市未来供应体量（万平方米）',
-        primaryLabel: '待入市体量',
-        primaryUnit: '万㎡',
-        items: rankedSubmarkets.slice(0, 8).map(([sm, data]) => ({
-          label: sm,
-          primaryValue: round(data.areaSqm / 10000, 1),
-          badge: `${data.count}个项目`,
-        })),
-      },
-      sections: [
-        {
-          id: 'supply-geo',
-          title: '空间集中度研判',
-          body: rankedSubmarkets.length
-            ? `排名前三的供应集中片区为 ${rankedSubmarkets.slice(0, 3).map(([k, v]) => `${k}（${round(v.areaSqm / 10000, 1)}万㎡）`).join('、')}，存量竞争格局将持续向高性价比次新楼宇倾斜。`
-            : '当前未来供应台账为空，建议待数据补齐后再评估供给压力。',
-          evidenceRefs: ['src-future'],
-        },
-      ],
-      table: {
-        title: '待入市未来供应项目明细',
-        columns: [
-          { key: 'name', label: '项目名称' },
-          { key: 'submarket', label: '子市场' },
-          { key: 'grade', label: '等级' },
-          { key: 'year', label: '预计入市' },
-          { key: 'area', label: '办公建面（㎡）' },
-        ],
-        rows: rawSupplies.slice(0, 20).map((row, idx) => ({
-          id: String(row.id ?? idx),
-          cells: {
-            name: String(row.name || `未命名项目 ${idx + 1}`),
-            submarket: normalizeMapSubmarket(row.submarket) || '其他',
-            grade: String(row.grade || '—'),
-            year: row.expected_delivery_year ? String(row.expected_delivery_year) : '待定',
-            area: (num(row.office_area) ?? num(row.total_area)) != null
-              ? Math.round((num(row.office_area) ?? num(row.total_area))!).toLocaleString('zh-CN')
-              : '—',
-          },
-        })),
-      },
-      citedBuildings: [],
-      pitchTarget: topSm !== '暂无' ? { kind: 'submarket', key: topSm } : null,
-      limitations: [
-        '未来供应交付年份受施工、审批与预租进度影响，实际入市时间以项目最新官方披露为准。',
-      ],
-      evidence: sealAiReportEvidence(
-        benchmarkId,
-        actor,
-        sources,
-        { count: rawSupplies.length, totalSqm, topSm },
-        rankedSubmarkets.map(([sm]) => `submarket:${sm}`),
-      ),
-    };
+      chart: { kind: 'supply_bars', title: '各片区已披露的待入市面积', primaryLabel: '已披露项目面积', primaryUnit: '万㎡',
+        items: markets.map(m => ({ label: m.name, primaryValue: m.area === null ? null : roundMetric(m.area / 10000), badge: m.count + ' 个项目' })) },
+      sections: [{ id: 'supply-time', title: '项目预计何时入市', body: years.length
+        ? years.map(year => year + ' 年预计 ' + projects.filter(p => p.year === year).length + ' 个').join('，') + '。'
+        : '现有记录尚未披露可辨认的预计入市年份。', evidenceRefs: ['src-future'] }],
+      table: { title: '待入市项目明细', columns: [{ key: 'name', label: '项目' }, { key: 'submarket', label: '片区' },
+        { key: 'grade', label: '产品' }, { key: 'year', label: '预计入市' }, { key: 'area', label: '项目面积（㎡）' }],
+        rows: projects.map(p => ({ id: p.id, cells: { name: p.name, submarket: p.submarket, grade: gradeById.get(p.id) ?? p.product, year: p.period, area: p.area } })) },
+      citedBuildings: [], pitchTarget: top.length === 1 && top[0].name !== '片区未披露' ? { kind: 'submarket', key: top[0].name } : null,
+      limitations: ['按台账中已确认、尚未入市的写字楼及产业园统计。面积为项目登记面积，预计入市时间可随施工和交付进度调整。'],
+    }, [{ id: 'src-future', table: 'future_supplies', label: '北京未来供应项目台账', period: null }], projects.map(p => p.id));
   }
 
-  // 3. Site Selection / 4. Park Comparison / 5. Asset Comparison
-  const isPark = benchmarkId === 'benchmark-park-comparison';
-  const isSiteSelection = benchmarkId === 'benchmark-site-selection';
-
-  const scoped = isPark
-    ? allBuildings.filter(b => officeGrade(b.grade) === 'park')
-    : isSiteSelection
-      ? allBuildings
-          .filter(b => b.rent !== null && b.vacancyRate !== null)
-          .sort((a, b) => (a.rent ?? 999) - (b.rent ?? 999))
-      : [...allBuildings].sort((a, b) => (b.totalAreaSqm ?? 0) - (a.totalAreaSqm ?? 0));
-
-  const cited = scoped.slice(0, 8);
-  const stats = weightedStats(cited);
-  const sources: AiReportSourceRecord[] = [
-    { id: 'src-buildings', table: 'buildings', label: isPark ? '北京在管产业园区目录' : '北京在管写字楼目录', period: null },
-    { id: 'src-metrics', table: 'building_metrics', label: '已锁定正式季度指标', period: cited[0]?.latestPeriod ?? null },
+  const all = await readReportBuildings(client);
+  const compare = benchmarkId === 'benchmark-cbd-vs-wangjing';
+  const park = benchmarkId === 'benchmark-park-comparison';
+  const site = benchmarkId === 'benchmark-site-selection';
+  const markets = ['CBD', '望京-酒仙桥'];
+  const cohort = all.filter(b => {
+    const grade = officeGrade(b.grade);
+    const name = normalizeMapSubmarket(b.submarket);
+    if (park) return grade === 'park';
+    if (grade !== 'a' && grade !== 'b') return false;
+    return compare ? markets.includes(name) : !site || coreOfficeMarkets.has(name);
+  });
+  const period = latestReportQuarter(cohort);
+  const label = period === null ? null : quarterLabel(period);
+  const observed = cohort.flatMap(b => {
+    const metric = period === null ? null : formalAssetMetric(b.building_metrics, period);
+    if (!metric) return [];
+    const { rent, vacancyRate, totalAreaSqm, vacantAreaSqm } = reportMetric(metric);
+    if (site && (rent === null || vacantAreaSqm === null || vacantAreaSqm <= 0)) return [];
+    return [{ id: b.id, name: b.name, submarket: normalizeMapSubmarket(b.submarket) || '其他',
+      grade: b.grade, rent, vacancyRate, totalAreaSqm, latestPeriod: label }];
+  }).sort((a, b) => (site ? a.rent! - b.rent! : (b.totalAreaSqm ?? -1) - (a.totalAreaSqm ?? -1)) || a.id.localeCompare(b.id));
+  const cited = compare ? markets.flatMap(name => observed.filter(b => b.submarket === name).slice(0, 5)) : observed.slice(0, 8);
+  const sampleIds = new Set((compare || park ? observed : cited).map(b => b.id));
+  const sample = cohort.filter(b => sampleIds.has(b.id));
+  const marketGroups = compare ? markets : [...new Set(sample.map(b => normalizeMapSubmarket(b.submarket) || '其他'))].sort();
+  const stats = reportQuarterStats(sample, period);
+  const groups = marketGroups.map(name => {
+    const group = sample.filter(b => (normalizeMapSubmarket(b.submarket) || '其他') === name);
+    const summary = reportQuarterStats(group, period);
+    return { name, count: group.length, ...summary, ...marketRepresentative(summary) };
+  });
+  const display = (n: number | null, unit: string) => n === null ? '未披露' : roundMetric(n) + unit;
+  const delta = (left: number | null, right: number | null) => left === null || right === null ? null : roundMetric(left - right);
+  const describeGap = (metric: string, gap: number | null, unit: string) => gap === null ? '两区的同期' + metric + '数据不足以比较'
+    : gap === 0 ? 'CBD 与望京-酒仙桥的' + metric + '持平' : 'CBD ' + metric + '比望京-酒仙桥' + (gap > 0 ? '高 ' : '低 ') + Math.abs(gap) + ' ' + unit;
+  const rentGap = compare ? delta(groups[0].rent, groups[1].rent) : null;
+  const vacancyGap = compare ? delta(groups[0].vacancyPct, groups[1].vacancyPct) : null;
+  const sampleNote = label ? label + ' 已锁定记录' : '尚无已锁定季度';
+  const rentUnit = ' 元/㎡/月';
+  const sources = [
+    { id: 'src-buildings', table: 'buildings', label: park ? '在管产业园名录' : '在管甲乙级写字楼名录', period: null },
+    { id: 'src-metrics', table: 'building_metrics', label: '正式季度经营记录', period: label },
   ];
-
-  const chartItems = isPark
-    ? [...new Map(
-        cited.reduce<Array<[string, AiReportCitedBuilding[]]>>((acc, item) => {
-          const entry = acc.find(([k]) => k === item.submarket);
-          if (entry) entry[1].push(item);
-          else acc.push([item.submarket, [item]]);
-          return acc;
-        }, []),
-      ).entries()].map(([sm, rows]) => {
-        const s = weightedStats(rows);
-        return { label: sm, primaryValue: s.avgRent, secondaryValue: s.avgVacancy, badge: `${rows.length}栋` };
-      })
-    : cited.map(b => ({
-        label: b.name,
-        primaryValue: b.rent,
-        secondaryValue: b.vacancyRate,
-        badge: b.submarket,
-        buildingId: b.id,
-      }));
-
-  return {
-    id: benchmarkId,
-    sourceKind: 'live_benchmark',
-    composition: scenario.composition,
-    compositionLabel: COMPOSITION_LABELS[scenario.composition],
-    question: scenario.question,
-    headline: isPark
-      ? `重点产业园样本加权租金 ${stats.avgRent ?? '—'} 元/㎡/月、空置率 ${stats.avgVacancy ?? '—'}%，性价比优势显著。`
-      : isSiteSelection
-        ? `已从在管库筛选 ${cited.length} 个租金与可租空间兼具的候选项目，支持直连资产档案核验。`
-        : `已完成 ${cited.length} 个北京重点办公资产的租金、空置率与体量横向对比。`,
-    executiveSummary: isPark
-      ? '上地、亦庄、北清路与望京-酒仙桥产业园在单方租金上较核心甲级低 40%–60%，适合研发集聚与规模化办公团队。'
-      : isSiteSelection
-        ? '候选清单兼顾单方租金控制与有效可租面积，建议按“总占用成本 + 员工通勤实测 + 扩缩租条款”做二轮现场核验。'
-        : '通过同口径已锁定季度指标并列呈现头部资产表现，帮助顾问在客户比选阶段快速识别定位与价差。',
-    generatedAt,
-    dataVersion,
-    keyMetrics: [
-      { label: '纳入研究样本', value: `${cited.length} 栋`, subtext: isPark ? '产业园区口径' : '跟踪楼宇口径', tone: 'brand' },
-      { label: '样本加权租金', value: stats.avgRent != null ? `${stats.avgRent} 元` : '暂缺', subtext: '元/㎡/月（净有效）', tone: 'neutral' },
-      { label: '样本加权空置率', value: stats.avgVacancy != null ? `${stats.avgVacancy}%` : '暂缺', subtext: '按在管建筑面积加权', tone: 'warm' },
-      { label: '覆盖子市场', value: `${new Set(cited.map(c => c.submarket)).size} 个`, subtext: [...new Set(cited.map(c => c.submarket))].slice(0, 3).join(' · ') || '—', tone: 'sage' },
+  return publish({
+    headline: compare ? describeGap('加权租金', rentGap, '元/㎡/月')
+      : park ? (observed.length ? observed.length + ' 个产业园有同期记录' : '暂无可比较的产业园季度记录')
+      : site ? (observed.length ? '核心片区有 ' + observed.length + ' 栋写字楼同时披露租金和可租空间' : '暂无同时披露租金和可租空间的核心片区写字楼')
+      : (cited.length ? cited.length + ' 栋办公资产的租金与空置表现' : '暂无可供比较的办公资产季度记录'),
+    executiveSummary: compare ? describeGap('空置率', vacancyGap, '个百分点') + '。两区均只纳入甲乙级写字楼。'
+      : park ? '同期样本覆盖 ' + groups.length + ' 个片区。' + (stats.rent === null ? '尚无可计算的加权租金。' : '按已披露面积加权，租金为 ' + display(stats.rent, rentUnit) + '。')
+      : site ? '按净有效租金由低到高列出最多八栋楼宇。空置面积为季度末记录，当前可租楼层、最小可分割面积和交付日期需要单独核实。'
+      : '按同期披露面积从大到小列出最多八栋写字楼，可逐项比较净有效租金、空置率与建筑面积。',
+    keyMetrics: compare ? [
+      ...groups.map(g => ({ label: g.name + ' 加权租金', value: display(g.rent, rentUnit), subtext: g.rentSampleCount + ' 栋披露租金' })),
+      { label: '租金差额', value: display(rentGap, rentUnit), subtext: 'CBD 减望京-酒仙桥' },
+      { label: '空置率差额', value: display(vacancyGap, ' 个百分点'), subtext: 'CBD 减望京-酒仙桥' },
+    ] : [
+      { label: '纳入比较', value: sample.length + ' 栋', subtext: sampleNote, tone: 'brand' },
+      { label: '样本加权租金', value: display(stats.rent, rentUnit), subtext: stats.rentSampleCount + ' 栋披露租金' },
+      { label: '样本空置率', value: display(stats.vacancyPct, '%'), subtext: stats.vacancySampleCount + ' 栋披露空置面积' },
     ],
-    chart: {
-      kind: isPark ? 'comparison_bars' : 'asset_rank',
-      title: isPark ? '重点产业园片区加权租金与空置率对照' : '候选/对比楼宇净有效租金（元/㎡/月）与空置率（%）',
-      primaryLabel: '净有效租金',
-      primaryUnit: '元/㎡/月',
-      secondaryLabel: '空置率',
-      secondaryUnit: '%',
-      items: chartItems,
-    },
-    sections: [
-      {
-        id: 'sec-main',
-        title: isPark ? '产业园片区定位与租金梯队' : isSiteSelection ? '选址筛选逻辑与成本边界' : '多项目核心差异观察',
-        body: isPark
-          ? '海淀北部（上地、北清路）依托软件与 AI 研发集群租金相对坚挺；亦庄与东南部园区体量充裕、单价友好，适合先进制造与生命科学企业。'
-          : isSiteSelection
-            ? '列表按最新锁定净有效租金由低到高呈现兼具可租空间的楼宇；实际谈判仍需结合免租期、装补及现状交付条件核算全租期总占用成本。'
-            : '单栋楼宇的租金与空置表现高度受片区供给周期和楼宇硬件代际影响，可点击下方任意楼宇进入资产档案核对楼书技术参数与历史趋势。',
-        evidenceRefs: ['src-buildings', 'src-metrics'],
-      },
-    ],
-    table: {
-      title: isPark ? '重点产业园代表项目明细' : '研究样本楼宇明细（点击楼宇名查看完整资产档案）',
-      columns: [
-        { key: 'name', label: '楼宇名称' },
-        { key: 'submarket', label: '子市场' },
-        { key: 'grade', label: '等级' },
-        { key: 'rent', label: '净有效租金（元）' },
-        { key: 'vacancy', label: '空置率（%）' },
-        { key: 'area', label: '体量（㎡）' },
-      ],
-      rows: cited.map(b => ({
-        id: b.id,
-        buildingId: b.id,
-        cells: {
-          name: b.name,
-          submarket: b.submarket,
-          grade: b.grade || '—',
-          rent: b.rent,
-          vacancy: b.vacancyRate,
-          area: b.totalAreaSqm ? Math.round(b.totalAreaSqm).toLocaleString('zh-CN') : '—',
-        },
-      })),
-    },
+    chart: { kind: compare || park ? 'comparison_bars' : 'asset_rank',
+      title: compare || park ? '片区租金与空置率' : '项目租金与空置率', primaryLabel: '净有效租金', primaryUnit: '元/㎡/月',
+      secondaryLabel: '空置率', secondaryUnit: '%',
+      items: compare || park ? groups.map(g => ({ label: g.name, primaryValue: g.rent === null ? null : roundMetric(g.rent),
+        secondaryValue: g.vacancyPct === null ? null : roundMetric(g.vacancyPct, compare ? 3 : 1), badge: g.count + ' 栋' }))
+        : cited.map(b => ({ label: b.name, primaryValue: b.rent, secondaryValue: b.vacancyRate, badge: b.submarket, buildingId: b.id })) },
+    sections: [{ id: 'coverage', title: '哪些项目进入了比较', body: (label ? label + '，' : '')
+      + (compare ? groups.map(g => g.name + '有 ' + g.rentSampleCount + ' 栋披露租金、' + g.vacancySampleCount + ' 栋披露空置面积').join('；') + '。'
+        : park ? '各片区的指标涵盖全部同期在管园区。项目明细按已披露面积选取最多八个园区。'
+        : site ? '同时具有有效租金、正建筑面积和大于零的实报空置面积的核心片区写字楼进入候选。筛选尚未加入企业的面积、预算和通勤要求。'
+        : '资产明细仅包含本季度有记录的甲乙级写字楼。单项数值缺失时保留空白。'), evidenceRefs: ['src-buildings', 'src-metrics'] }],
+    table: { title: site ? '选址候选楼宇' : '代表项目明细', columns: [{ key: 'name', label: '项目' }, { key: 'submarket', label: '片区' },
+      { key: 'grade', label: '等级' }, { key: 'rent', label: '净有效租金（元/㎡/月）' }, { key: 'vacancy', label: '空置率（%）' }, { key: 'area', label: '建筑面积（㎡）' }],
+      rows: cited.map(b => ({ id: b.id, buildingId: b.id, cells: { name: b.name, submarket: b.submarket, grade: formatResearchGrade(b.grade), rent: b.rent, vacancy: b.vacancyRate, area: b.totalAreaSqm } })) },
     citedBuildings: cited,
-    pitchTarget: cited.length > 0 ? { kind: 'buildings', buildingIds: cited.map(c => c.id) } : null,
-    limitations: [
-      '全部数值来自数据库已锁定非草稿季度记录，如某楼宇缺少最新季度填报则如实留空。',
-      '本网页研究报告可直接作为 Pitch Studio 的真实楼宇输入，绝不混入未经核验的模型推算值。',
-    ],
-    evidence: sealAiReportEvidence(benchmarkId, actor, sources, { count: cited.length, stats }, cited.map(c => c.id)),
-  };
+    pitchTarget: cited.length ? { kind: 'buildings', buildingIds: cited.map(b => b.id) } : null,
+    limitations: [sampleNote + '。租金按建筑面积加权，空置率按实报空置面积占相应建筑面积计算。片区均值至少需要两栋披露对应指标。'],
+  }, sources, sample.map(b => b.id));
 }
 
 export async function loadAiWebReport(
@@ -720,14 +380,14 @@ export async function loadAiWebReport(
         .trim();
 
     const question = extractText(lastTurn?.user as { parts?: Array<{ type: string; text?: string }> }) || '已保存的 AI 研究会话';
-    const answerText = extractText(lastTurn?.assistant as { parts?: Array<{ type: string; text?: string }> }) || '本会话暂无文本总结，详见下方证据包。';
+    const answerText = extractText(lastTurn?.assistant as { parts?: Array<{ type: string; text?: string }> }) || '本轮尚无文字回答。';
     const evidenceCount = history.turns.reduce((sum, t) => sum + (t.evidence?.length ?? 0), 0);
     const composition = selectAiReportComposition(question);
     const sources: AiReportSourceRecord[] = history.turns.flatMap((turn, tIdx) =>
       (turn.evidence ?? []).map((ev, eIdx) => ({
         id: `turn-${tIdx + 1}-ev-${eIdx + 1}`,
         table: ev.name || 'v2_business_tool',
-        label: `第 ${tIdx + 1} 轮工具证据（${ev.name || '查询'} · ${ev.evidence.length} 条）`,
+        label: `第 ${tIdx + 1} 轮引用（${ev.name || '查询'} · ${ev.evidence.length} 条）`,
         period: history.conversation.createdAt.slice(0, 10),
       })),
     );
@@ -743,13 +403,13 @@ export async function loadAiWebReport(
       generatedAt: history.conversation.createdAt,
       dataVersion: history.conversation.permissionRevision.slice(0, 12),
       keyMetrics: [
-        { label: '对话轮次', value: `${history.turns.length} 轮`, subtext: 'V2 加密会话存档', tone: 'brand' },
-        { label: '关联证据条目', value: `${evidenceCount} 组`, subtext: '全部由业务工具实时生成', tone: 'sage' },
+        { label: '对话轮次', value: `${history.turns.length} 轮`, subtext: '已保存的问答', tone: 'brand' },
+        { label: '引用来源', value: `${evidenceCount} 组`, subtext: '问答引用的查询结果', tone: 'sage' },
       ],
       chart: {
         kind: 'asset_rank',
-        title: '会话证据覆盖概览',
-        primaryLabel: '证据条数',
+        title: '各轮问答的引用来源',
+        primaryLabel: '引用来源',
         primaryUnit: '组',
         items: history.turns.map((turn, idx) => ({
           label: `第 ${idx + 1} 轮`,
@@ -758,25 +418,27 @@ export async function loadAiWebReport(
       },
       sections: history.turns.map((turn, idx) => ({
         id: `turn-${idx + 1}`,
-        title: `第 ${idx + 1} 轮研究结论`,
-        body: extractText(turn.assistant as { parts?: Array<{ type: string; text?: string }> }) || '（无正文输出）',
+        title: `第 ${idx + 1} 轮回答`,
+        question: extractText(turn.user),
+        body: extractText(turn.assistant as { parts?: Array<{ type: string; text?: string }> }) || '本轮尚无文字回答。',
         evidenceRefs: (turn.evidence ?? []).map((_, eIdx) => `turn-${idx + 1}-ev-${eIdx + 1}`),
       })),
       table: {
-        title: '会话证据回执台账',
+        title: '问答引用来源',
         columns: [
           { key: 'id', label: '证据编号' },
-          { key: 'table', label: '业务工具' },
+          { key: 'table', label: '来源' },
           { key: 'label', label: '说明' },
         ],
         rows: sources.map(s => ({ id: s.id, cells: { id: s.id, table: s.table, label: s.label } })),
       },
       citedBuildings: [],
       pitchTarget: { kind: 'analysis-result', id: history.conversation.id },
-      limitations: ['本页面由当前账号已保存的 V2 AI 会话实时解码渲染，仅限原授权身份访问。'],
+      limitations: ['保留提问和回答的原文。引用资料反映该次对话使用的版本。'],
       evidence: sealAiReportEvidence(history.conversation.id, actor, sources, { turns: history.turns.length, evidenceCount }, []),
     };
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof ColliersError && error.code === 'NOT_FOUND') return null;
+    throw error;
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 
 vi.mock('server-only', () => ({}));
 
@@ -83,6 +83,11 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
     expect(payload.edition).toBe('2026Q2');
     expect(payload.citySummary.rent).toBe(208.2);
     expect(payload.citySummary.vacancy).toBe(17.5);
+    expect(payload.citySummary.priorVacancyDisplay).toBe('18.5%');
+    expect(payload.citySummary.priorRentDisplay).toBe('212.6');
+    expect(payload.citySummary.supply).toBe(0);
+    expect(payload.citySummary.absorptionPrevious).toBe(5.7);
+    expect(payload.conclusions.threePoints[1].text).toContain('-1.0 个百分点');
     expect(payload.history.historyEnd).toBe('2026Q2');
     expect(payload.history.citySeries.at(-1)?.period).toBe('2026Q2');
     expect(payload.evidence.verified).toBe(true);
@@ -93,100 +98,59 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
     const buildingUuid = '22222222-2222-4222-8222-222222222222';
     const otherUuid = '33333333-3333-4333-8333-333333333333';
 
-    const fakeClient = {
-      from: (table: string) => {
-        if (table === 'buildings') {
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  limit: async () => ({
-                    data: [
-                      {
-                        id: buildingUuid,
-                        name: '丽泽SOHO',
-                        submarket: '丽泽',
-                        district: '丰台区',
-                        grade: '甲级',
-                        address: '北京市丰台区丽泽路',
-                        total_area: 172800,
-                        former_names: ['丽泽 SOHO'],
-                      },
-                      {
-                        id: otherUuid,
-                        name: '北京国际财富中心',
-                        submarket: '通州',
-                        district: '通州区',
-                        grade: '甲级',
-                        address: '通州运河核心区',
-                        total_area: 90000,
-                        former_names: [],
-                      },
-                    ],
-                    error: null,
-                  }),
-                }),
-              }),
-            }),
-          };
-        }
-        if (table === 'lease_building_name_map') {
-          return {
-            select: () => ({
-              eq: () => ({
-                in: () => ({
-                  limit: async () => ({ data: [], error: null }),
-                }),
-              }),
-            }),
-          };
-        }
-        if (table === 'building_photos') {
-          return {
-            select: () => ({
-              in: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: async () => ({
-                      data: [{ id: photoUuid, building_id: buildingUuid, caption: '外立面实景' }],
-                      error: null,
-                    }),
-                  }),
-                }),
-              }),
-            }),
-          };
-        }
-        if (table === 'building_sales_materials') {
-          return {
-            select: () => ({
-              in: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: async () => ({
-                      data: [
-                        {
-                          id: 'mat-1',
-                          building_id: buildingUuid,
-                          title: '丽泽SOHO 2026招租楼书',
-                          original_name: 'lize-soho.pdf',
-                          created_at: '2026-09-01T00:00:00Z',
-                        },
-                      ],
-                      error: null,
-                    }),
-                  }),
-                }),
-              }),
-            }),
-          };
-        }
-        throw new Error(`Unexpected table ${table}`);
+    const cbdRows = [
+      { id: 'z5', name: 'DFC大家未来中心（CBD核心区Z5地块）（大家保险）', former_names: ['大家保险'] },
+      { id: 'z8', name: 'CBD核心区Z8地块（创想大厦）', project_type: 'future' },
+      { id: 'z14-high', name: '三星大厦（高区 CBD管委会）' },
+      { id: 'z14-mid', name: '三星大厦 （中区+低区）' },
+      { id: 'z14-1', name: 'CBD核心区Z14-1地块' },
+      { id: 'z2a-tower', name: 'CBD核心区Z2a地块A座' },
+    ].map(row => ({ ...row, submarket: 'CBD' }));
+    const tables: Record<string, object[]> = {
+      buildings: [
+        ...cbdRows,
+        { id: buildingUuid, name: '丽泽SOHO', project_type: 'stock', submarket: '丽泽', district: '丰台区', grade: '甲级', former_names: ['丽泽 SOHO'] },
+        { id: otherUuid, name: '北京国际财富中心', submarket: '通州', district: '通州区', grade: '甲级', former_names: [] },
+      ],
+      lease_building_name_map: [
+        ...Array.from({ length: 1030 }, (_, i) => ({ building_id: otherUuid, alias_name: '归档别名' + i })),
+        { building_id: buildingUuid, alias_name: '丽泽历史项目名' },
+      ],
+      future_supplies: [{ id: 'future-supply-z8', building_id: 'z8' }],
+      building_brochure_data: [{ building_id: buildingUuid, address: '北京市丰台区丽泽路', gfa_total: 172800 }],
+      building_photos: [{ id: photoUuid, building_id: buildingUuid, caption: '外立面实景' }],
+      building_sales_materials: [{ id: 'mat-1', building_id: buildingUuid, title: '丽泽SOHO 2026招租楼书', original_name: 'lize-soho.pdf', created_at: '2026-09-01T00:00:00Z' }],
+    };
+    const fakeClient = createClient('http://localhost.invalid', 'synthetic', {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: {
+        fetch: async input => {
+          const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+          const table = url.pathname.split('/').at(-1) ?? '';
+          if (table === 'buildings') {
+            const masterColumns = ['id', 'name', 'submarket', 'district', 'grade', 'former_names', 'project_type'];
+            if (url.searchParams.get('select')?.split(',').some(column => !masterColumns.includes(column))) {
+              return Response.json({ message: 'unknown buildings column' }, { status: 400 });
+            }
+          }
+          if (!(table in tables)) throw new Error('Unexpected table ' + table);
+          const offset = Number(url.searchParams.get('offset') || 0);
+          const limit = Number(url.searchParams.get('limit') || tables[table].length);
+          return Response.json(tables[table].slice(offset, offset + limit));
+        },
       },
-    } as unknown as SupabaseClient;
+    });
 
     const result = await matchFocusProjectsToBuildings(
       [
+        { id: 'paged-alias', zone: 'lize', code: '0', name: '丽泽历史项目名', deliveryYear: null, linkedBuilding: null },
+        { id: 'wrong-zone', zone: 'canal', code: '1', name: '丽泽 SOHO', deliveryYear: null, linkedBuilding: null },
+        { id: 'partial', zone: 'canal', code: '2', name: '国际财富', deliveryYear: null, linkedBuilding: null },
+        { id: 'wrong-plot', zone: 'cbd', code: 'Z-7', name: '大家保险', deliveryYear: null, linkedBuilding: null },
+        { id: 'exact-plot', zone: 'cbd', code: 'Z-8', name: '创想大厦', deliveryYear: null, linkedBuilding: null },
+        { id: 'z14', zone: 'cbd', code: 'Z-14', name: '三星大厦', deliveryYear: null, linkedBuilding: null },
+        { id: 'z2a', zone: 'cbd', code: 'Z-2a', name: '阳光保险', deliveryYear: null, linkedBuilding: null },
+        { id: 'z14-1', zone: 'cbd', code: 'Z-14-1', name: '未出售', deliveryYear: null, linkedBuilding: null },
         { id: 'lize:1:丽泽SOHO', zone: 'lize', code: '1', name: '丽泽 SOHO', deliveryYear: '2019', linkedBuilding: null },
         { id: 'canal:1:财富', zone: 'canal', code: '1', name: '财富', deliveryYear: '2026', linkedBuilding: null },
       ],
@@ -194,8 +158,17 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
     );
 
     expect(result.status).toBe('linked');
+    expect(result.matched.get('paged-alias')?.buildingId).toBe(buildingUuid);
     const matched = result.matched.get('lize:1:丽泽SOHO');
     expect(matched?.buildingId).toBe(buildingUuid);
+    expect([...result.matched.keys()].sort()).toEqual(['exact-plot', 'lize:1:丽泽SOHO', 'paged-alias']);
+    expect(result.matched.get('exact-plot')?.buildingId).toBe('z8');
+    expect(result.matched.get('exact-plot')?.dossierAvailable).toBe(false);
+    expect(result.matched.get('exact-plot')?.mapHref).toBe('/map?future=future-supply-z8');
+    expect(matched?.mapHref).toBe('/map?building=' + buildingUuid);
+    expect(matched?.dossierAvailable).toBe(true);
+    expect(matched?.address).toBe('北京市丰台区丽泽路');
+    expect(matched?.totalAreaSqm).toBe(172800);
     expect(matched?.photos).toHaveLength(1);
     expect(matched?.photos[0].accessUrl).toContain(`/api/map/building-photos?building_id=${buildingUuid}&photo_id=${photoUuid}`);
     expect(matched?.materials[0].title).toBe('丽泽SOHO 2026招租楼书');

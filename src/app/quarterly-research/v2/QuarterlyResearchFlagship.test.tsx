@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { HistoryDualChart } from './components/HistoryDualChart';
 import { QuarterlyResearchFlagship } from './QuarterlyResearchFlagship';
 
 const ctx = {
@@ -250,6 +251,7 @@ function buildFixture(edition: '2026Q3' | '2026Q2'): QuarterlyFlagshipPayload {
               address: '北京市丰台区丽泽路',
               totalAreaSqm: 172800,
               matchReason: 'exact',
+              dossierAvailable: true,
               photos: [
                 {
                   id: '11111111-1111-4111-8111-111111111111',
@@ -358,6 +360,23 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it('distinguishes unpublished supply, zero supply and negative absorption in the official comparison', () => {
+    const payload = buildFixture('2026Q2');
+    payload.citySummary.absorptionPrevious = -5.7;
+    render(<HistoryDualChart payload={payload} selectedArea="CBD" onSelectArea={vi.fn()} onTrackControl={vi.fn()} />);
+    const chart = screen.getByRole('img', { name: '当期与上期全市供需正式对照柱图' });
+    const items = within(chart);
+    const baseline = Number(chart.querySelector('line')!.getAttribute('y1'));
+    expect(items.getByText('未披露').parentElement!.querySelector('rect')).toBeNull();
+    expect(items.getByText('0').parentElement!.querySelector('rect')).toBeNull();
+    const negativeBar = items.getByText('-5.7').parentElement!.querySelector('rect')!;
+    expect(Number(negativeBar.getAttribute('y'))).toBe(baseline);
+    expect(Number(negativeBar.getAttribute('height'))).toBeGreaterThan(0);
+    expect(items.queryByText('12')).not.toBeInTheDocument();
+    expect(screen.getByText('环比 -1.0 个百分点')).toBeInTheDocument();
+    expect(screen.getByText('环比 -2.1%')).toBeInTheDocument();
+  });
+
   it('renders all 5 scenes, preserves submarket selection across Q2/Q3 switch, expands full tables, dossier & macro appendix, and auto-closes TOC drawer', async () => {
     render(
       <PitchHandoffProvider enabled>
@@ -366,7 +385,7 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     );
 
     // Scene 1 KPIs & Pitch handoff
-    expect(await screen.findByText('需求持续释放，集中供应推高空置压力')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '需求持续释放，集中供应推高空置压力', level: 1 })).toBeInTheDocument();
     expect(screen.getByText('199.66')).toBeInTheDocument();
     const pitchLinks = screen.getAllByRole('link', { name: /引用当前图表到 Pitch/ });
     const handoff = readPitchHandoff(new URL(pitchLinks[0].getAttribute('href')!, window.location.origin).hash);
@@ -378,7 +397,7 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
 
     // Switch edition to 2026Q2 without losing selected submarket
     fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
-    expect(await screen.findByText('去化加快，区域表现仍有差异')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '去化加快，区域表现仍有差异', level: 1 })).toBeInTheDocument();
     expect((screen.getByLabelText('对比主选区域') as HTMLSelectElement).value).toBe('金融街');
 
     // Expand full metrics table (Grade A / Grade B / Stock)
@@ -422,9 +441,30 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     ctx.session.session.access_token='synthetic-token';
   });
 
+  it('exposes a future map point only when the project has a verified supply link', async () => {
+    const payload = buildFixture('2026Q3');
+    const project = payload.projects.lize.items.find(item => item.linkedBuilding);
+    if (!project?.linkedBuilding) throw new Error('Fixture requires one matched building');
+    project.linkedBuilding.dossierAvailable = false;
+    project.linkedBuilding.mapHref = null;
+    const second = {
+      ...project,
+      id: 'future-with-map',
+      name: '可定位的未来项目',
+      linkedBuilding: { ...project.linkedBuilding, mapHref: '/map?future=verified-point' },
+    };
+    payload.projects.lize.items.push(second);
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ payload })));
+    render(<QuarterlyResearchFlagship />);
+    fireEvent.click(await screen.findByRole('tab', { name: /丽泽/ }));
+    expect(screen.getAllByRole('link', { name: '在地图查看' })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: '在地图查看' })).toHaveAttribute('href', '/map?future=verified-point');
+    expect(screen.queryByRole('button', { name: '查看楼宇档案' })).not.toBeInTheDocument();
+  });
+
   it('clears protected content immediately when access is revoked on visibilitychange', async () => {
     render(<QuarterlyResearchFlagship />);
-    expect(await screen.findByText('需求持续释放，集中供应推高空置压力')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '需求持续释放，集中供应推高空置压力', level: 1 })).toBeInTheDocument();
 
     fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -433,7 +473,7 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByText('需求持续释放，集中供应推高空置压力')).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: '需求持续释放，集中供应推高空置压力', level: 1 })).not.toBeInTheDocument();
     });
   });
 });

@@ -1,8 +1,9 @@
 'use client';
 
-import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
+import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
@@ -16,15 +17,15 @@ import type { AiReportComposition, ResearchHubPayload } from '@/src/lib/research
 import styles from './hub.module.css';
 
 const HUB_SCENES = [
-  { id: 'hub-flagships', shortLabel: '01 核心研究', fullLabel: '01 核心研究出版物矩阵' },
-  { id: 'hub-ai', shortLabel: '02 AI 研报', fullLabel: '02 AI 动态网页研究报告' },
-  { id: 'hub-submarkets', shortLabel: '03 子市场直达', fullLabel: '03 北京重点子市场速达' },
+  { id: 'hub-flagships', shortLabel: '研究刊物', fullLabel: '核心研究刊物' },
+  { id: 'hub-ai', shortLabel: '专题研报', fullLabel: '专题智能研报' },
+  { id: 'hub-submarkets', shortLabel: '重点商圈', fullLabel: '重点商圈速达' },
 ] as const;
 
 type AiFilterKey = 'all' | AiReportComposition | 'v2_conversation';
 
 const AI_FILTER_OPTIONS: Array<{ key: AiFilterKey; label: string }> = [
-  { key: 'all', label: '全部研报' },
+  { key: 'all', label: '全部' },
   { key: 'submarket_comparison', label: '区域对比' },
   { key: 'supply_outlook', label: '供应预测' },
   { key: 'site_selection', label: '选址研究' },
@@ -64,8 +65,8 @@ export function ResearchHubPage() {
       scenes: HUB_SCENES,
       provenance: {
         status: 'reported',
-        scopeStatement: '统一接入季度研究、专题洞察、16 区图鉴与 AI 动态网页研报',
-        sourceLabel: 'Colliers Research Studio',
+        scopeStatement: '北京商业地产研究刊物与专题智能研报汇总入口',
+        sourceLabel: '高力国际研究部',
         limitations: [],
       },
     }),
@@ -127,7 +128,7 @@ export function ResearchHubPage() {
     return (
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
-        <p>{status === 'loading' ? '正在确认登录状态…' : '请先登录平台账号查看统一研究报告中心。'}</p>
+        <p>{status === 'loading' ? '正在确认登录状态…' : '请先登录平台账号查看研究报告中心。'}</p>
         <Link href={status === 'unauthenticated' ? '/login' : origin.href} className={styles.statusLink}>
           {status === 'unauthenticated' ? '前往登录' : origin.label}
         </Link>
@@ -139,7 +140,7 @@ export function ResearchHubPage() {
     return (
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
-        <p role="status">{error || '正在汇聚最新研究出版物与 AI 动态研报…'}</p>
+        <p role="status">{error || '正在载入最新研究刊物与专题研报…'}</p>
         <Link href={origin.href} className={styles.statusLink}>
           {origin.label}
         </Link>
@@ -154,6 +155,7 @@ export function ResearchHubPage() {
   });
 
   const conversationCount = payload.aiReports.filter(item => item.sourceKind === 'v2_conversation').length;
+  const originPath = origin.href.split(/[?#]/, 1)[0];
 
   return (
     <div className={styles.page}>
@@ -168,10 +170,10 @@ export function ResearchHubPage() {
         onOpenDrawer={() => setDrawerOpen(true)}
         actions={
           <>
-            <Link href="/intelligence" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
+            <Link href="/intelligence" className={`${styles.quietLink} ${styles.desktopOnly}`}>
               AI 选址
             </Link>
-            <Link href={origin.mapHref} className={`${styles.subtleLink} ${styles.desktopOnly}`}>
+            <Link href={origin.mapHref} className={`${styles.quietLink} ${styles.desktopOnly}`}>
               楼宇地图
             </Link>
           </>
@@ -180,178 +182,232 @@ export function ResearchHubPage() {
 
       <ReportTocDrawer
         open={drawerOpen}
-        title="研究报告中心 · 目录"
+        title="研究报告中心"
         scenes={HUB_SCENES}
         onJumpScene={jumpToScene}
         onClose={() => setDrawerOpen(false)}
         footerLinks={
           <>
-            <Link href="/intelligence" className={styles.subtleLink} style={{ padding: 0 }}>
+            <Link href={origin.href} className={styles.quietLink} style={{ padding: 0 }}>
+              {origin.label}
+            </Link>
+            {originPath !== '/intelligence' && <Link href="/intelligence" className={styles.quietLink} style={{ padding: 0 }}>
               进入 AI 选址
-            </Link>
-            <Link href={origin.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
+            </Link>}
+            {originPath !== '/map' && <Link href={origin.mapHref} className={styles.quietLink} style={{ padding: 0 }}>
               打开北京楼宇地图
-            </Link>
-            <Link href="/oss" className={styles.subtleLink} style={{ padding: 0 }}>
+            </Link>}
+            {originPath !== '/oss' && <Link href="/oss" className={styles.quietLink} style={{ padding: 0 }}>
               打开研究资料库
-            </Link>
+            </Link>}
           </>
         }
       />
 
       <main className={styles.main}>
-        {/* 01 Core Research Publications */}
+        {/* Editorial Publications Cover & Companions */}
         <section id="hub-flagships" className={styles.section}>
-          <div>
-            <h1 className={styles.heroTitle}>北京商业地产研究出版与智能研报</h1>
-            <p className={styles.heroLead}>
-              查看北京季度市场表现、企业办公需求和 16 区市场资料，也可重读自己的 AI 分析。
-            </p>
-          </div>
-
-          <div className={styles.flagshipGrid}>
-            {/* Card 1: Quarterly Research */}
-            <article
-              className={`${styles.flagshipCard} ${!payload.canAccessQuarterly ? styles.flagshipCardMuted : ''}`}
-            >
-              <div>
-                <div className={styles.badgeRow}>
-                  <span className={styles.tagBadge}>季度研究</span>
-                  {payload.canAccessQuarterly ? (
-                    <span className={styles.scopeBadge}>2026 Q3 / Q2 · 已授权</span>
-                  ) : (
-                    <span className={styles.lockedBadge}>仅限管理员访问</span>
-                  )}
-                </div>
-                <h2 className={styles.cardTitle}>北京写字楼市场季度研究</h2>
-                <p className={styles.cardDesc}>
-                  全市甲级、乙级与产业园核心口径，8 大子市场交互分布与 Q2/Q3 轨迹对比，支持重点新增项目下钻至楼宇档案并移交 Pitch。
-                </p>
+          <article className={styles.leadCover}>
+            <div className={styles.leadBody}>
+              <p className={styles.leadMeta}>
+                {payload.canAccessQuarterly ? '2026 年第三季度' : '2026 年企业需求专题'}
+              </p>
+              <h1 className={styles.leadTitle} aria-label={payload.canAccessQuarterly ? '北京写字楼市场季度研究' : '中国企业办公需求洞察'}>
+                <span>{payload.canAccessQuarterly ? '北京写字楼' : '中国企业'}</span>
+                <span>{payload.canAccessQuarterly ? '市场季度研究' : '办公需求洞察'}</span>
+              </h1>
+              <p className={styles.leadSummary}>
+                {payload.canAccessQuarterly
+                  ? '新增供应 56.9 万㎡，净吸纳量 15.1 万㎡。集中交付推动全市甲级写字楼空置率升至 19.8%。'
+                  : '中国大陆受访企业中，45.7% 处于优化阶段，25.9% 处于整合阶段。三类行业的选址清单帮助团队把调查结果用于北京看房。'}
+              </p>
+              <div className={styles.leadActions}>
+                <Link
+                  href={payload.canAccessQuarterly ? '/quarterly-research/v2' : '/occupier-insights/v2'}
+                  className={styles.primaryBtn}
+                >
+                  {payload.canAccessQuarterly ? '阅读本期季报 →' : '阅读企业洞察 →'}
+                </Link>
+                <Link
+                  href={payload.canAccessQuarterly ? '/quarterly-research' : '/occupier-insights'}
+                  className={styles.quietLink}
+                >
+                  对照旧版
+                </Link>
               </div>
-              <div className={styles.cardFooter}>
-                {payload.canAccessQuarterly ? (
-                  <>
-                    <Link href="/quarterly-research/v2" className={styles.primaryLink}>
-                      查看季度报告 →
+            </div>
+            <div className={styles.leadPhotoWrap}>
+              <Image
+                src={payload.canAccessQuarterly ? '/occupier-insights/office-district.webp' : '/occupier-insights/office-workplace-panorama.webp'}
+                alt=""
+                loading="eager"
+                width={1200}
+                height={800}
+                unoptimized
+                className={styles.leadPhoto}
+              />
+            </div>
+          </article>
+
+          {/* Balanced 2-Column Editorial Companions */}
+          <div className={styles.companionGrid}>
+            {payload.canAccessQuarterly && (
+              <article className={styles.companionCard}>
+                <div className={styles.companionPhotoWrap}>
+                  <Image
+                    src="/occupier-insights/office-workplace-panorama.webp"
+                    alt="企业办公空间场景"
+                    width={600}
+                    height={400}
+                    unoptimized
+                    className={styles.companionPhoto}
+                  />
+                </div>
+                <div className={styles.companionBody}>
+                  <div>
+                    <h3 className={styles.companionTitle}>中国企业办公需求洞察报告</h3>
+                    <p className={styles.companionDesc}>
+                      71.6% 的中国大陆受访企业处于优化或整合阶段。按行业查看北京选址时优先核验的条件。
+                    </p>
+                  </div>
+                  <div className={styles.companionFooter}>
+                    <Link href="/occupier-insights/v2" className={styles.inlineAction}>
+                      阅读企业洞察 →
                     </Link>
-                    <Link href="/quarterly-research" className={styles.subtleLink} style={{ padding: 0 }}>
+                    <Link href="/occupier-insights" className={styles.quietLink}>
                       旧版对照
                     </Link>
-                  </>
-                ) : (
-                  <span className={styles.kicker}>当前账号角色暂不开放，请联系管理员开通季度研究权限。</span>
-                )}
+                  </div>
+                </div>
+              </article>
+            )}
+
+            <article className={styles.companionCard}>
+              <div className={styles.companionPhotoWrap}>
+                <Image
+                  src="/occupier-insights/office-cover.webp"
+                  alt="北京核心商务区建筑外立面"
+                  width={600}
+                  height={400}
+                  unoptimized
+                  className={styles.companionPhoto}
+                />
+              </div>
+              <div className={styles.companionBody}>
+                <div>
+                  <h3 className={styles.companionTitle}>北京 16 个子市场图鉴</h3>
+                  <p className={styles.companionDesc}>
+                    查看各商务区和产业园的租金、空置率、存量与楼宇档案。
+                  </p>
+                </div>
+                <div className={styles.companionFooter}>
+                  <Link href="/research/submarkets" className={styles.inlineAction}>
+                    查看子市场图鉴 →
+                  </Link>
+                  <Link href={origin.mapHref} className={styles.quietLink}>
+                    打开楼宇地图
+                  </Link>
+                </div>
               </div>
             </article>
 
-            {/* Card 2: Occupier Insights */}
-            <article className={styles.flagshipCard}>
-              <div>
-                <div className={styles.badgeRow}>
-                  <span className={styles.tagBadge}>专题洞察</span>
-                  <span className={styles.scopeBadge}>2026 企业需求调研 · 全员可阅</span>
+            {!payload.canAccessQuarterly && (
+              <article className={styles.companionCard}>
+                <div className={styles.companionPhotoWrap}>
+                  <Image
+                    src="/occupier-insights/office-district.webp"
+                    alt="北京商务区写字楼建筑群"
+                    width={600}
+                    height={400}
+                    unoptimized
+                    className={styles.companionPhoto}
+                  />
                 </div>
-                <h2 className={styles.cardTitle}>中国企业办公需求洞察报告</h2>
-                <p className={styles.cardDesc}>
-                  205 家受访企业实证发现：71.6% 仍将办公场所视为核心战略支点，按 3 大行业切换北京看房优先级，并附交互式决策清单。
-                </p>
-              </div>
-              <div className={styles.cardFooter}>
-                <Link href="/occupier-insights/v2" className={styles.primaryLink}>
-                  阅读新版数字杂志 →
-                </Link>
-                <Link href="/occupier-insights" className={styles.subtleLink} style={{ padding: 0 }}>
-                  旧版对照
-                </Link>
-              </div>
-            </article>
-
-            {/* Card 3: 16-Submarket Market Atlas */}
-            <article className={styles.flagshipCard}>
-              <div>
-                <div className={styles.badgeRow}>
-                  <span className={styles.tagBadge}>区域资产图鉴</span>
-                  <span className={styles.scopeBadge}>16 个子市场 · 实时在管数据</span>
+                <div className={styles.companionBody}>
+                  <div>
+                    <h3 className={styles.companionTitle}>北京写字楼市场季度研究</h3>
+                    <p className={styles.companionDesc}>
+                      涵盖甲级、乙级与产业园季度核心口径与 8 大片区走势。该刊物当前仅限管理员访问，如需开通请联系管理员授权。
+                    </p>
+                  </div>
+                  <div className={styles.companionFooter}>
+                    <span className={styles.quietLink} style={{ padding: 0 }}>
+                      仅限管理员访问
+                    </span>
+                  </div>
                 </div>
-                <h2 className={styles.cardTitle}>北京 16 区办公市场深层图鉴</h2>
-                <p className={styles.cardDesc}>
-                  横向比较北京 16 个核心商务区与产业园的租金、空置率与存量基准，一键下钻至单栋楼宇的资产研究档案与未来供应压力分析。
-                </p>
-              </div>
-              <div className={styles.cardFooter}>
-                <Link href="/research/submarkets" className={styles.primaryLink}>
-                  进入 16 区市场图鉴 →
-                </Link>
-                <Link href={origin.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
-                  楼宇地图
-                </Link>
-              </div>
-            </article>
+              </article>
+            )}
           </div>
         </section>
 
-        {/* 02 AI Dynamic Web Reports */}
-        <section id="hub-ai" className={`${styles.section} ${styles.sectionDivider}`}>
+        {/* AI Special Research Reports — Clean Editorial Index */}
+        <section id="hub-ai" className={styles.section}>
           <div className={styles.sectionHeader}>
             <div>
-              <span className={styles.kicker}>02 · 按研究问题自适应构图</span>
-              <h2 className={styles.sectionTitle}>AI 动态网页研究报告</h2>
+              <h2 className={styles.sectionTitle}>专题智能研报</h2>
+              <p className={styles.sectionSub}>
+                比较商圈表现，查看未来供应，或寻找符合条件的楼宇。
+              </p>
             </div>
-            <Link href="/intelligence" className={styles.ctaBtn}>
-              发起新的 AI 研究提问 →
+            <Link href="/intelligence" className={styles.primaryBtn}>
+              进入 AI 选址 →
             </Link>
           </div>
 
-          <div className={styles.filterRow} role="group" aria-label="按研报类型筛选">
-            {AI_FILTER_OPTIONS.map(opt => {
-              const label =
-                opt.key === 'v2_conversation' ? `${opt.label}（${conversationCount}）` : opt.label;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  aria-pressed={aiFilter === opt.key}
-                  className={`${styles.filterBtn} ${aiFilter === opt.key ? styles.filterBtnActive : ''}`}
-                  onClick={() => {
-                    setAiFilter(opt.key);
-                    trackReportInteraction(descriptor, true, 'hub-ai', `filter_${opt.key}`, 'v2_research_hub');
-                  }}
-                >
-                  {label}
-                </button>
-              );
-            })}
+          <div className={styles.controlsBar}>
+            <div className={styles.filterRow} role="group" aria-label="按研报类型筛选">
+              {AI_FILTER_OPTIONS.map(opt => {
+                const label =
+                  opt.key === 'v2_conversation' ? `${opt.label}（${conversationCount}）` : opt.label;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    aria-pressed={aiFilter === opt.key}
+                    className={`${styles.filterBtn} ${aiFilter === opt.key ? styles.filterBtnActive : ''}`}
+                    onClick={() => {
+                      setAiFilter(opt.key);
+                      trackReportInteraction(descriptor, true, 'hub-ai', `filter_${opt.key}`, 'v2_research_hub');
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {filteredAiReports.length === 0 ? (
             <div className={styles.emptyPanel}>
               <div>
-                <strong>暂无该分类下的 AI 研报记录</strong>
-                <div className={styles.kicker}>在 AI 业务智能发起办公市场分析后，系统会自动按问题结构生成可追溯的网页研报。</div>
+                <strong>该分类下暂无个人研究会话</strong>
+                <p className={styles.sectionSub}>
+                  在首页提问后，可以在这里重读保存的研究会话。
+                </p>
               </div>
-              <Link href="/intelligence" className={styles.primaryLink}>
-                前往 AI 业务智能 →
+              <Link href="/" className={styles.inlineAction}>
+                返回首页提问 →
               </Link>
             </div>
           ) : (
-            <div className={styles.aiGrid}>
+            <div className={styles.indexSheet}>
               {filteredAiReports.map(item => (
-                <Link key={item.id} href={`/research/ai/${encodeURIComponent(item.id)}`} className={styles.aiCard}>
-                  <div>
-                    <div className={styles.badgeRow}>
-                      <span className={styles.tagBadge}>{item.compositionLabel}</span>
-                      <span className={styles.sourceChip}>
-                        {item.sourceKind === 'v2_conversation' ? '我的分析记录' : '实时市场报告'}
-                      </span>
-                    </div>
-                    <h3 className={styles.cardTitle}>{item.title}</h3>
-                    <p className={styles.aiQuestion}>{item.question}</p>
+                <Link
+                  key={item.id}
+                  href={`/research/ai/${encodeURIComponent(item.id)}`}
+                  className={styles.indexRow}
+                >
+                  <span className={styles.indexCategory}>
+                    {item.sourceKind === 'v2_conversation' ? '我的会话' : item.tag}
+                  </span>
+                  <div className={styles.indexMain}>
+                    <h3 className={styles.indexTitle}>{item.title}</h3>
+                    <p className={styles.indexSummary}>{item.question}</p>
                   </div>
-                  <div className={styles.cardFooter}>
-                    <span className={styles.kicker}>
-                      {item.tag} · 更新于 {item.updatedAt.slice(0, 10)}
-                    </span>
-                    <span className={styles.primaryLink}>阅读动态网页研报 →</span>
+                  <div className={styles.indexTrail}>
+                    <span className={styles.indexDate}>{item.updatedAt.slice(0, 10)}</span>
+                    <span className={styles.indexArrow}>阅读研报 →</span>
                   </div>
                 </Link>
               ))}
@@ -359,30 +415,29 @@ export function ResearchHubPage() {
           )}
         </section>
 
-        {/* 03 Quick Submarket Links */}
-        <section id="hub-submarkets" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div>
-            <span className={styles.kicker}>03 · 重点子市场速达</span>
-            <h2 className={styles.sectionTitle}>按核心商圈直达深层市场图鉴</h2>
-          </div>
-
-          <div className={styles.submarketStrip}>
-            {payload.quickSubmarkets.map(sub => (
-              <Link
-                key={sub}
-                href={`/research/submarkets?submarket=${encodeURIComponent(sub)}`}
-                className={styles.submarketPill}
-              >
-                {sub}
-                <span className={styles.kicker}>→</span>
-              </Link>
-            ))}
+        {/* Submarket Quick Directory */}
+        <section id="hub-submarkets" className={styles.section}>
+          <div className={styles.submarketBand}>
+            <div>
+              <h2 className={styles.sectionTitle}>重点商圈市场图鉴直达</h2>
+              <p className={styles.sectionSub}>按北京核心办公商圈快速进入对应片区深研与在管楼宇名录</p>
+            </div>
+            <div className={styles.submarketStrip}>
+              {payload.quickSubmarkets.map(sub => (
+                <Link
+                  key={sub}
+                  href={`/research/submarkets?submarket=${encodeURIComponent(sub)}`}
+                  className={styles.submarketPill}
+                >
+                  {sub} →
+                </Link>
+              ))}
+            </div>
           </div>
 
           <footer className={styles.footer}>
-            <span>
-              高力国际研究部
-            </span>
+            <span>高力国际北京研究部 · 商业地产研究出版</span>
+            <span>数据口径与原始出处随每篇研报附录同步保留</span>
           </footer>
         </section>
       </main>

@@ -525,6 +525,53 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   expect(state.restore).toHaveBeenCalledTimes(1);
 });
 
+it('keeps the pasted message focused and preserves its selection when a corrected company match replaces a stale lookup', async () => {
+  const user = userEvent.setup();
+  let resolveOld!: (result: LeaseCompanyLookupResult) => void;
+  let resolveNew!: (result: LeaseCompanyLookupResult) => void;
+  state.companySearch
+    .mockImplementationOnce(() => new Promise<LeaseCompanyLookupResult>(resolve => { resolveOld = resolve; }))
+    .mockImplementationOnce(() => new Promise<LeaseCompanyLookupResult>(resolve => { resolveNew = resolve; }));
+
+  openForm(); await ready();
+  await user.click(screen.getByText('粘贴成交信息'));
+  const message = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '粘贴一条消息或一行成交数据，可附表头' });
+  await user.click(message);
+  await user.paste('企业：青岸科技；面积：1200㎡');
+  const recognize = () => screen.getByRole('button', { name: '识别字段' });
+  await user.click(recognize());
+  expect(state.companySearch).toHaveBeenLastCalledWith('青岸科技', expect.any(AbortSignal));
+  const firstSignal = state.companySearch.mock.lastCall![1] as AbortSignal;
+
+  await user.click(message);
+  message.setSelectionRange(4, 4);
+  await user.keyboard('云');
+  expect(message).toHaveFocus();
+  expect(message.selectionStart).toBe(5);
+  expect(firstSignal.aborted).toBe(true);
+  await user.keyboard('海');
+  expect(message).toHaveValue('企业：青云海岸科技；面积：1200㎡');
+  expect(message.selectionStart).toBe(6);
+
+  await user.click(recognize());
+  expect(state.companySearch).toHaveBeenLastCalledWith('青云海岸科技', expect.any(AbortSignal));
+  await user.click(message);
+  message.setSelectionRange(4, 6);
+  await act(async () => resolveNew({ suggestions: [{ company: '青云海岸科技有限公司', matchedFullName: '青云海岸科技' }], hasRecentDeals: false }));
+  const review = screen.getByRole('group', { name: '核对后填入' });
+  expect(within(review).getByRole('checkbox', { name: /青云海岸科技有限公司/ })).toBeChecked();
+  await act(async () => resolveOld({ suggestions: [{ company: '旧匹配企业', matchedFullName: '青岸科技' }], hasRecentDeals: false }));
+  expect(screen.getByRole('textbox', { name: '粘贴一条消息或一行成交数据，可附表头' })).toBe(message);
+  expect(message).toHaveFocus();
+  expect([message.selectionStart, message.selectionEnd]).toEqual([4, 6]);
+  expect(screen.queryByText('旧匹配企业')).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '填入所选字段' }));
+  expect(company()).toHaveValue('青云海岸科技有限公司');
+  expect(document.getElementById('area_sqm')).toHaveValue(1200);
+  expect(state.submit).not.toHaveBeenCalled();
+});
+
 it('shows paste differences and writes only selected values with their original rent unit', async () => {
   openForm(); await ready();
   fireEvent.change(company(), { target: { value: '保留原企业' } });
