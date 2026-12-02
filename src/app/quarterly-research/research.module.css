@@ -1,13 +1,21 @@
 .host{position:fixed;inset:0;background:#f6f7f3;z-index:20;display:flex;flex-direction:column}.frame{width:100%;min-height:0;flex:1;border:0;display:block}.status{min-height:100svh;background:#f6f7f3;color:#193343;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:20px;padding:clamp(24px,7vw,96px);font-size:16px}.status h1{font-size:32px;font-weight:500}.status a,.status button{color:#28698f;min-height:44px;display:inline-flex;align-items:center}.status a:focus-visible,.status button:focus-visible{outline:2px solid #28698f;outline-offset:4px}
 
-.pitchActions {
+.toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding-inline: clamp(12px, 3vw, 32px);
   border-bottom: 1px solid var(--cd-color-border);
   background: var(--cd-color-surface);
+}
+
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
 .previewLink {
@@ -22,6 +30,11 @@
 
 .previewLink:hover { color: var(--cd-color-brand); text-decoration: underline; }
 .previewLink:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
+.toolbar label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.toolbar select { font: inherit; min-height: 36px; max-width: 100%; }
+.connection { margin: 0; padding: 8px clamp(12px, 3vw, 32px); color: var(--cd-color-text-secondary); }
+.host .status { flex: 1; min-height: 0; overflow: auto; }
 
 .pitchLink {
   display: inline-flex;

@@ -107,6 +107,19 @@ describe('Intelligence map handoff', () => {
     expect(handoff.filterState.numericFilters).toEqual([]);
   });
 
+  it('keeps selected building focus links usable with no map filters', () => {
+    const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+    const handoff = createIntelligenceMapHandoff(baseResult, [...ids, ids[0], 'invalid']);
+    expect(handoff.appliedCapabilities).toEqual([]);
+    expect(handoff.buildingLinks.map(link => link.id)).toEqual(ids);
+    handoff.buildingLinks.forEach(({ id, href }) => {
+      const params = new URL(href, 'https://example.com').searchParams;
+      expect(params.get('building')).toBe(id);
+      expect(parseIntelligenceMapHandoff(params)?.appliedCapabilities).toEqual([]);
+    });
+    expect(parseIntelligenceMapHandoff(new URLSearchParams('source=intelligence&v=1&building=invalid'))).toBeNull();
+  });
+
   it('rejects malformed, contradictory, or partially tampered map query values instead of trusting URL input', () => {
     expect(parseIntelligenceMapHandoff(new URLSearchParams('source=intelligence&v=1&district=朝阳区&submarket=CBD'))).toBeNull();
     expect(parseIntelligenceMapHandoff(new URLSearchParams('source=intelligence&v=1&rentMinMonthly=300&rentMaxMonthly=200'))).toBeNull();

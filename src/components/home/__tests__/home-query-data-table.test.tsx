@@ -7,6 +7,7 @@ import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { fixture } from '@/src/lib/intelligence/query/__tests__/fixtures';
 const client = vi.hoisted(() => ({ download: vi.fn(), reportDelivery: vi.fn() }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client }));
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import { HomeQueryDataTable } from '../HomeQueryDataTable';
 const scope = { actorId: 'owner', effectiveId: 'owner', sessionId: 'session', targetId: null };
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -88,7 +89,7 @@ it('sends exact selected snapshot indexes for export, without model or new query
   client.download.mockResolvedValue({ blob: new Blob(['xlsx bytes']), filename: '选中.xlsx' });
   render(<HomeQueryDataTable result={value} requestId={requestId} scope={scope} internalExport onSource={vi.fn()} />);
   fireEvent.click(screen.getByRole('checkbox', { name: '选择B座' })); fireEvent.click(screen.getByText('导出表格'));
-  expect(screen.getByRole('combobox', { name: '导出范围' })).toHaveValue('selected');
+  expect(screen.getByText('导出范围：已选项目 · 1 条')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Excel' }));
   await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledOnce());
   expect(client.download).toHaveBeenCalledWith(scope, { requestId, resultId: value.resultId, action: 'export', format: 'xlsx', selection: { kind: 'selected', rowIndexes: [1] } }, expect.any(AbortSignal));
@@ -117,4 +118,46 @@ it('combines returned categories, explains outside selections, restores original
   expect(screen.getByRole('table').querySelectorAll('tbody tr')).toHaveLength(3);
   expect(screen.getByRole('checkbox', { name: '选择B座' })).toBeChecked();
   expect(JSON.stringify(value)).toBe(original);
+});
+
+it('shares the submarket filter and then the exact checked row across export, map and Pitch', async () => {
+  const value = classified();
+  const ids = value.table.rows.map(row => {
+    const id = crypto.randomUUID();
+    const source = value.sources.find(source => source.id === row.cells.name.sourceIds[0])!;
+    row.entityId = id; source.entityId = id; source.recordId = id;
+    return id;
+  });
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(() => 'blob:fixture'); static revokeObjectURL = vi.fn(); });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  client.download.mockResolvedValue({ blob: new Blob(['xlsx bytes']), filename: '楼宇.xlsx' });
+  render(<PitchHandoffProvider enabled>
+    <HomeQueryDataTable result={value} requestId={requestId} scope={scope} internalExport onSource={vi.fn()} />
+  </PitchHandoffProvider>);
+  const linkUrl = (name: string) => new URL(screen.getByRole('link', { name }).getAttribute('href')!, 'https://example.invalid');
+  fireEvent.click(screen.getByText('筛选'));
+  fireEvent.change(screen.getByRole('combobox', { name: '筛选子市场' }), { target: { value: '望京' } });
+  expect(linkUrl('在地图中查看（1 栋）').searchParams.get('aiBuilding')).toBe(ids[3]);
+  expect(readPitchHandoff(linkUrl('加入 Pitch（1 栋）').hash)?.source).toEqual({ kind: 'buildings', buildingIds: [ids[3]] });
+  fireEvent.click(screen.getByText('导出表格'));
+  fireEvent.click(screen.getByRole('button', { name: 'Excel' }));
+  await waitFor(() => expect(client.download).toHaveBeenLastCalledWith(scope,
+    expect.objectContaining({ selection: { kind: 'filtered', rowIndexes: [3] } }), expect.any(AbortSignal)));
+  fireEvent.click(screen.getByRole('checkbox', { name: '选择D座' }));
+  fireEvent.click(screen.getByRole('button', { name: '移除筛选：望京' }));
+  expect(linkUrl('在地图中查看（1 栋）').searchParams.get('aiBuilding')).toBe(ids[3]);
+  expect(readPitchHandoff(linkUrl('加入 Pitch（1 栋）').hash)?.source).toEqual({ kind: 'buildings', buildingIds: [ids[3]] });
+  const exportMenu = screen.getByRole('button', { name: '导出表格' });
+  if (exportMenu.getAttribute('aria-expanded') !== 'true') fireEvent.click(exportMenu);
+  fireEvent.click(screen.getByRole('button', { name: 'Excel' }));
+  await waitFor(() => expect(client.download).toHaveBeenLastCalledWith(scope,
+    expect.objectContaining({ selection: { kind: 'selected', rowIndexes: [3] } }), expect.any(AbortSignal)));
+
+  fireEvent.click(screen.getByRole('checkbox', { name: '选择B座' }));
+  fireEvent.click(screen.getByRole('button', { name: '在地图中查看（2 栋）' }));
+  const locate = screen.getByText('选择一栋楼宇定位').parentElement!;
+  const buildingIds = within(locate).getAllByRole('link').map(link => new URL(link.getAttribute('href')!, location.origin).searchParams.get('aiBuilding'));
+  expect(buildingIds).toEqual([ids[1], ids[3]]);
+  expect(readPitchHandoff(linkUrl('加入 Pitch（2 栋）').hash)?.source)
+    .toEqual({ kind: 'buildings', buildingIds: [ids[1], ids[3]] });
 });

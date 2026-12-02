@@ -7,7 +7,7 @@ vi.mock('@/src/components/SessionProvider',()=>({useAppSession:()=>({session:aut
 vi.mock('@/src/contexts/ImpersonationContext',()=>({useImpersonation:()=>({targetUserId:auth.targetUserId})}));
 vi.mock('@/src/services/Auth',()=>({getSessionFast:async()=>auth.session}));
 vi.mock('@/src/services/impersonationHeaders',()=>({withImpersonationHeaders:(headers:HeadersInit)=>new Headers(headers)}));
-vi.mock('../workspace/continuity',()=>({currentMapReturnHref:()=>'/map?resume=isolated'}));
+vi.mock('../workspace/continuity',async importOriginal=>({...await importOriginal<typeof import('../workspace/continuity')>(),currentMapReturnHref:()=>'/map?resume=isolated'}));
 let sequence=0;
 beforeEach(()=>{
   auth.session={user:{id:'reader'},role:'admin',sessionId:'session-one',session:{access_token:'isolated-token'}};auth.targetUserId=null;

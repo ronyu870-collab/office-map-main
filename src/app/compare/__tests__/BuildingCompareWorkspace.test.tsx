@@ -3,12 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompareReadSlice } from '@/src/lib/compareReadContract';
 
-const state = vi.hoisted(() => ({ audit:vi.fn(),push: vi.fn(), fetch: vi.fn(), search: '', token: '', onLayout: null as null | (() => void) }));
+const state = vi.hoisted(() => ({ userId: 'viewer', audit:vi.fn(),push: vi.fn(), fetch: vi.fn(), search: '', token: '', onLayout: null as null | (() => void) }));
 vi.mock('@/src/utils/audit',()=>({logAction:state.audit}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: state.push }), useSearchParams: () => new URLSearchParams(state.search) }));
 vi.mock('@/src/services/mapDataClient', () => ({ fetchComparePayload: (_identity: unknown, slice?: CompareReadSlice) => state.fetch(slice) }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => state.token
-  ? { status: 'authenticated', session: { user: { id: 'viewer' }, role: 'viewer', session: { access_token: state.token } } }
+  ? { status: 'authenticated', session: { user: { id: state.userId }, role: 'viewer', session: { access_token: state.token } } }
   : { status: 'unauthenticated', session: null } }));
 vi.mock('@/src/components/ErrorBoundary/PageErrorBoundary', () => ({ PageErrorBoundary: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.mock('../CompareHeader', async (importOriginal) => {
@@ -19,6 +19,7 @@ vi.mock('../CompareHeader', async (importOriginal) => {
   } };
 });
 import { invalidateCompareSnapshot } from '@/src/services/compareSnapshot';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import BuildingCompareWorkspace from '../BuildingCompareWorkspace';
 
 const buildings = [{ id: 'target', name: 'Target', grade: 'A', submarket: 'CBD' }, ...Array.from({ length: 7 }, (_, i) => ({ id: `b${i}`, name: `Candidate ${i}`, grade: 'A', submarket: 'CBD' }))];
@@ -26,6 +27,9 @@ const catalogCalls = () => state.fetch.mock.calls.filter(([slice]) => slice?.sco
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/compare');
+  state.userId = 'viewer';
   state.search = 'buildingId=target&name=Target';
   state.token = 'synthetic-viewer-token';
   state.onLayout = null;
@@ -86,7 +90,7 @@ describe('building comparison mobile selection', () => {
     expect(screen.getByText('已选 5 / 5 个竞品')).toBeInTheDocument();
     const results = within(screen.getByRole('main'));
     expect(results.getAllByRole('columnheader')).toHaveLength(7);
-    fireEvent.click(screen.getByRole('button', { name: /Target.*当前/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Target.*固定/ }));
     expect(results.getByRole('columnheader', { name: /Target/ })).toBeInTheDocument();
     const collapse = results.getByRole('button', { name: '收起项目定位' });
     fireEvent.click(collapse);
@@ -162,6 +166,7 @@ describe('building comparison mobile selection', () => {
     expect(screen.getByText('当前显示上次结果，联网时自动更新')).toHaveAttribute('role', 'status');
     state.fetch.mockResolvedValueOnce({ buildings: [{ id: 'target', name: 'Other account result' }], brochures: [] });
     state.token = 'another-synthetic-viewer-token';
+    state.userId = 'other-viewer';
     rerender(<BuildingCompareWorkspace />);
     expect(screen.queryByRole('columnheader', { name: /^Target/ })).not.toBeInTheDocument();
     await screen.findByRole('columnheader', { name: /Other account result/ });
@@ -197,4 +202,106 @@ it('records the completed comparison selection after data is ready without searc
  state.audit.mockClear();fireEvent.click(screen.getByRole('button',{name:/选择项目与筛选/}));
  fireEvent.change(screen.getByRole('textbox',{name:'搜索对比项目'}),{target:{value:'未选择项目'}});
  await new Promise(resolve=>setTimeout(resolve,350));expect(state.audit).not.toHaveBeenCalled();
+});
+
+describe('comparison regressions', () => {
+  it('uses the URL shortlist for the table and hands its current selection to Pitch', async () => {
+    const [target, first, second] = [1, 2, 3].map(n => `11111111-1111-4111-8111-11111111111${n}`);
+    const list = [target, first, second].map((id, i) => ({ id, name: `楼宇${i}`, grade: 'A' }));
+    state.search = new URLSearchParams({ buildingId: target, competitors: second, returnTo: '/search?q=楼宇' }).toString();
+    window.history.replaceState(null, '', `/compare?${state.search}`);
+    state.fetch.mockImplementation(async (slice?: CompareReadSlice) => ({
+      buildings: slice?.scope === 'selected' ? list.filter(row => slice.ids.includes(row.id)) : list,
+      brochures: [],
+    }));
+    const compare = () => <PitchHandoffProvider enabled><BuildingCompareWorkspace /></PitchHandoffProvider>;
+    const view = render(compare());
+    expect(await screen.findByText('已选 1 / 5 个竞品')).toBeVisible();
+    expect(screen.getByRole('link', { name: '返回搜索' })).toHaveAttribute('href', '/search?q=楼宇');
+    const main = within(screen.getByRole('main'));
+    expect(main.queryByRole('columnheader', { name: /楼宇1/ })).not.toBeInTheDocument();
+    const pitchIds = () => readPitchHandoff(new URL(screen.getByRole('link', { name: '加入 Pitch' }).getAttribute('href')!, window.location.href).hash)?.source;
+    expect(pitchIds()).toEqual({ kind: 'buildings', buildingIds: [target, second] });
+    fireEvent.click(screen.getByRole('button', { name: /楼宇1/ }));
+    expect(pitchIds()).toEqual({ kind: 'buildings', buildingIds: [target, first, second] });
+    expect(new URL(window.location.href).searchParams.get('competitors')).toBe(`${second},${first}`);
+    view.unmount();
+    state.search = window.location.search;
+    const refreshed = render(compare());
+    expect(await screen.findByText('已选 2 / 5 个竞品')).toBeVisible();
+    state.search = `buildingId=${target}&competitors=`;
+    refreshed.rerender(compare());
+    expect(screen.getByText('已选 0 / 5 个竞品')).toBeVisible();
+  });
+
+  it('restores competitors, filters and display toggles after renewal and refresh within the same scope', async () => {
+    const view = render(<BuildingCompareWorkspace />);
+    const main = within(screen.getByRole('main'));
+    await main.findByRole('columnheader', { name: /Candidate 0/ });
+    fireEvent.click(screen.getByRole('button', { name: /Candidate 0/ }));
+    fireEvent.click(main.getByRole('checkbox', { name: '仅看差异' }));
+    fireEvent.click(main.getByRole('checkbox', { name: '隐藏空指标' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加条件' }));
+    await screen.findByRole('button', { name: /Candidate 6/ });
+    state.token = 'renewed-token';
+    view.rerender(<BuildingCompareWorkspace />);
+    expect(within(screen.getByRole('main')).getByRole('checkbox', { name: '仅看差异' })).toBeChecked();
+    view.unmount();
+    const refreshed = render(<BuildingCompareWorkspace />);
+    await screen.findByRole('columnheader', { name: /Target/ });
+    expect(screen.queryByRole('columnheader', { name: /Candidate 0/ })).not.toBeInTheDocument();
+    expect(screen.getByText('VIP 梯 大于等于 1 台')).toBeVisible();
+    expect(screen.getByRole('checkbox', { name: '仅看差异' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: '隐藏空指标' })).toBeChecked();
+    state.userId = 'another-user';
+    refreshed.rerender(<BuildingCompareWorkspace />);
+    expect(await screen.findByRole('columnheader', { name: /Candidate 0/ })).toBeVisible();
+    expect(screen.queryByText('VIP 梯 大于等于 1 台')).not.toBeInTheDocument();
+  });
+
+  it('validates reversed numeric and date ranges and labels an accepted range with its unit', async () => {
+    render(<BuildingCompareWorkspace />);
+    await screen.findByRole('button', { name: /Candidate 6/ });
+    const add = screen.getByRole('button', { name: '添加条件' });
+    const operator = screen.getByLabelText('筛选关系');
+    const lower = screen.getByLabelText('筛选数值或关键词');
+    fireEvent.change(operator, { target: { value: 'between' } });
+    fireEvent.change(lower, { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('筛选上限'), { target: { value: '2' } });
+    fireEvent.click(add);
+    expect(screen.getByRole('alert')).toHaveTextContent('下限不能大于上限');
+    expect(state.fetch.mock.calls.filter(([slice]) => !slice)).toHaveLength(0);
+    fireEvent.change(lower, { target: { value: '1' } });
+    fireEvent.click(add);
+    expect(screen.getByText('VIP 梯 区间 1–2 台')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('筛选指标'), { target: { value: 'completion_date' } });
+    fireEvent.change(operator, { target: { value: 'between' } });
+    fireEvent.change(screen.getByLabelText('筛选数值或关键词'), { target: { value: '2026-09-01' } });
+    fireEvent.change(screen.getByLabelText('筛选上限'), { target: { value: '2026-08-01' } });
+    fireEvent.click(add);
+    expect(screen.getByRole('alert')).toHaveTextContent('起始日期不能晚于结束日期');
+    expect(screen.getAllByRole('button', { name: '删除筛选条件' })).toHaveLength(1);
+  });
+
+  it('explains the competitor limit, keeps the target fixed and restores a table with zero visible metrics', async () => {
+    state.search += '&competitors=';
+    render(<BuildingCompareWorkspace />);
+    await screen.findByRole('columnheader', { name: /Target/ });
+    const diff = screen.getByRole('checkbox', { name: '仅看差异' });
+    expect(diff).toBeDisabled();
+    expect(diff).toHaveAccessibleDescription('至少选择两栋楼才可比较差异');
+    expect(screen.getByRole('button', { name: /Target.*固定/ })).toBeDisabled();
+    for (let i = 0; i < 6; i++) fireEvent.click(screen.getByRole('button', { name: new RegExp(`Candidate ${i}`) }));
+    expect(screen.getByRole('status', { name: '竞品选择提示' })).toHaveTextContent('最多选择 5 个竞品');
+    for (let i = 1; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: new RegExp(`Candidate ${i}`) }));
+    await waitFor(() => expect(screen.queryByText('正在读取所选楼宇详情…')).not.toBeInTheDocument());
+    fireEvent.click(diff);
+    fireEvent.click(screen.getByRole('checkbox', { name: '隐藏空指标' }));
+    // Names differ by definition, so collapse the remaining category to leave zero visible indicators.
+    fireEvent.click(screen.getByRole('button', { name: '收起项目定位' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复全部指标' }));
+    expect(diff).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: '隐藏空指标' })).not.toBeChecked();
+    expect(screen.getByText('净有效租金')).toBeVisible();
+  });
 });

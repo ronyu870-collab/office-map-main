@@ -9,7 +9,7 @@ function CompareLoading() {
   const params = useSearchParams();
   return (
     <div className="flex h-dvh min-h-0 flex-col bg-zinc-50">
-      <CompareHeader backHref={params.get('back')} />
+      <CompareHeader returnTo={params.get('returnTo')} backHref={params.get('back')} />
       <p role="status" className="sr-only">正在加载楼宇对比</p>
     </div>
   );

@@ -17,3 +17,14 @@ it('rejects an external return address while comparison code is loading', () => 
   render(<ComparePage />);
   expect(screen.getByRole('link', { name: '返回地图' })).toHaveAttribute('href', '/map');
 });
+
+it.each([
+  ['/intelligence?proposal=client-a', '返回 AI 选址'],
+  ['/search?q=华贸', '返回搜索'],
+  ['//external.invalid/search', '返回地图'],
+  ['/intelligence/../search', '返回地图'],
+])('validates the returnTo destination %s during loading', (returnTo, label) => {
+  state.search = new URLSearchParams({ returnTo }).toString();
+  render(<ComparePage />);
+  expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', label === '返回地图' ? '/map' : returnTo);
+});

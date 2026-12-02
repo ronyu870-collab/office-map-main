@@ -4,15 +4,33 @@ import * as React from 'react';
 import Link from 'next/link';
 import { BookOpen, Check, Copy, FileText, MoreHorizontal } from 'lucide-react';
 import { HomeQueryMenu, queryActionFocus } from './HomeQueryMenu';
-import { PitchHandoffLink, readPitchAnalysisPeriods, usePitchAnalysisReplay } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink, readPitchAnalysisPeriods, usePitchAnalysisReplay, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import { Button } from '@/src/components/ui/Button';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
 import { renderResultCopy, type ResultCopyFormat } from '@/src/lib/intelligence/query/resultOutput';
 import { planSchema } from '@/src/lib/intelligence/query/plan';
+import { resultMapEligible } from '@/src/lib/intelligence/query/resultEligibility';
+import { resultAvailability } from '@/src/lib/intelligence/query/resultAvailability';
 import type { QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import styles from './HomeQueryResultActions.module.css';
 
 type Props = { result: QueryResultView; requestId: string; scope: QueryClientScope; internalExport: boolean; children?: React.ReactNode; responseActions?: React.ReactNode };
+
+export function usesTablePitchScope(result: QueryResultView) {
+  return resultMapEligible(result) && !resultAvailability(result)
+    && !result.parameters.agentReport && !result.parameters.researchTask
+    && !result.parameters.dataDomain && !result.parameters.exportPlans;
+}
+
+export function HomeQueryTablePitchAction({ result, buildingIds }: { result: QueryResultView; buildingIds: string[] }) {
+  const enabled = usePitchHandoffEnabled();
+  if (!enabled || !buildingIds.length) return null;
+  if (buildingIds.length > 20) return <span>加入 Pitch 每次最多 20 栋，请缩小范围。</span>;
+  return <PitchHandoffLink source={{ kind: 'buildings', buildingIds }}
+    className={styles.handoffAction}
+    period={readPitchAnalysisPeriods(result.parameters).end}
+    label={`加入 Pitch（${buildingIds.length} 栋）`} />;
+}
 
 export function HomeQueryResultActions(props: Props) {
   // A new identity/result always disposes clipboard requests and old fallback text.
@@ -28,7 +46,7 @@ function ResultActions({ result, requestId, scope, internalExport, children, res
   const replayable = analysisReplay && !replayUnsupported && (!!replayedPlan ||
     result.parameters.executedPlan === undefined && (result.operation === 'list' || result.operation === 'aggregate'));
   const pitchPeriod = replayable ? readPitchAnalysisPeriods(replayedPlan ?? result.parameters).end : legacyPeriod;
-  const canHandoff = internalExport && !replayUnsupported && (replayable || !analysisReplay &&
+  const canHandoff = internalExport && !usesTablePitchScope(result) && !replayUnsupported && (replayable || !analysisReplay &&
     (result.operation === 'list' || (result.operation === 'aggregate' || result.operation === 'compare') && !!pitchPeriod));
   const copyId = React.useId();
   const [summary, setSummary] = React.useState<string | null>(null);

@@ -1,18 +1,23 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { currentMapReturnHref } from './workspace/continuity';
+import { useContext, useEffect, useRef } from 'react';
+import { currentMapReturnHref, MapReadingContext } from './workspace/continuity';
 import { useRouter } from 'next/navigation';
 
 import { readBuildingPopupContext } from '@/src/services/map/buildingPopup';
+import { MAX_COMPARE_COMPETITORS } from '@/src/lib/compareReadContract';
 
-const BUILDING_COMPARE_ID = 'building-compare';
 const REQUEST_EVENT = 'map-building-compare-request';
 
-type CompareRequestDetail = { buildingId: string; buildingName?: string };
+type CompareRequestDetail = { buildingId: string; buildingName?: string; competitorIds?: string[] };
+
+export function requestMapBuildingComparison(detail: CompareRequestDetail) {
+  window.dispatchEvent(new CustomEvent<CompareRequestDetail>(REQUEST_EVENT, { detail }));
+}
 
 export function MapBuildingCompareBridge() {
   const router = useRouter();
+  const reading = useContext(MapReadingContext);
   const navigatingRef = useRef(false);
 
   useEffect(() => {
@@ -30,17 +35,23 @@ export function MapBuildingCompareBridge() {
       event.stopPropagation();
       const { buildingId, buildingName } = context;
 
-      window.dispatchEvent(new CustomEvent<CompareRequestDetail>(REQUEST_EVENT, {
-        detail: { buildingId, buildingName: buildingName || undefined },
-      }));
+      requestMapBuildingComparison({ buildingId, buildingName: buildingName || undefined });
     };
 
     const handleRequest = (event: Event) => {
       const detail = (event as CustomEvent<CompareRequestDetail>).detail;
       if (!detail?.buildingId || navigatingRef.current) return;
 
-      const params = new URLSearchParams({ buildingId: detail.buildingId, back: currentMapReturnHref(detail.buildingId) });
+      const params = new URLSearchParams({ buildingId: detail.buildingId, returnTo: currentMapReturnHref() });
       if (detail.buildingName) params.set('name', detail.buildingName);
+      const selection = reading?.comparisonIds;
+      const checked = Array.isArray(selection) ? selection : [];
+      if (detail.competitorIds || checked.length) {
+        const ids = detail.competitorIds ?? checked.flatMap(key =>
+          typeof key === 'string' && key.startsWith('existing:') ? [key.slice('existing:'.length)] : []);
+        const competitors = [...new Set(ids)].filter(id => id && id !== detail.buildingId).slice(0, MAX_COMPARE_COMPETITORS);
+        params.set('competitors', competitors.join(','));
+      }
       navigatingRef.current = true;
       router.push(`/compare?${params.toString()}`);
       navigationTimer = window.setTimeout(() => { navigatingRef.current = false; navigationTimer = undefined; }, 1000);
@@ -55,7 +66,7 @@ export function MapBuildingCompareBridge() {
       document.removeEventListener('click', handleDelegatedClick, true);
       window.removeEventListener(REQUEST_EVENT, handleRequest);
     };
-  }, [router]);
+  }, [reading, router]);
 
   return null;
 }

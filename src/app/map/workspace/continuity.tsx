@@ -14,7 +14,7 @@ const sort = z.enum(['default', 'name', 'area', 'rent', 'rent-desc', 'vacancy', 
 const readingSchema = z.object({
   baseMapPointsVisible: z.boolean().optional(),
   listQuery: z.string().max(200).optional(), listSort: sort.optional(), fullSort: sort.optional(),
-  listCount: z.number().int().min(1).max(100000).optional(), listViewMode: z.enum(['cards', 'compact']).optional(),
+  listCount: z.number().int().min(1).max(100000).optional(), listViewMode: z.enum(['cards', 'compact']).optional(), listSelectionMode: z.boolean().optional(),
   listScroll: scrollPosition.optional(), fullScroll: scrollPosition.optional(),
   fullPaging: z.object({ queryKey: z.string().max(10000), page: z.number().int().min(1).max(10000) }).optional(),
   sheetModes: z.record(z.string().max(30), z.enum(['compact', 'reading', 'full'])).optional(),
@@ -84,13 +84,36 @@ export function rememberMapEntry(token: string, selection?: { id: string; future
   const url = new URL(window.location.href);
   url.searchParams.set('resume', token);
   if (selection !== undefined) {
-    url.searchParams.delete('building'); url.searchParams.delete('future'); url.searchParams.delete('section');
+    if (!selection || selection.future || url.searchParams.get('building') !== selection.id || url.searchParams.has('future')) {
+      url.searchParams.delete('section');
+    }
+    url.searchParams.delete('building'); url.searchParams.delete('future');
     if (selection) url.searchParams.set(selection.future ? 'future' : 'building', selection.id);
   }
   window.history.replaceState({ ...window.history.state, mapWorkspaceReturn: token }, '', url);
 }
-export function currentMapReturnHref(id: string, section?: 'deals') {
+export type MapBuildingSection = 'brochure' | 'availability' | 'commission' | 'deals';
+
+export function rememberMapBuildingSection(id: string, section: MapBuildingSection) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== '/map' || url.searchParams.has('future') || url.searchParams.get('building') !== id) return;
+  url.searchParams.set('section', section);
+  window.history.replaceState(window.history.state, '', url);
+}
+
+export function clearMapBuildingSection(id: string, sections: readonly MapBuildingSection[]) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== '/map' || url.searchParams.get('building') !== id || !sections.some(section => section === url.searchParams.get('section'))) return;
+  url.searchParams.delete('section');
+  window.history.replaceState(window.history.state, '', url);
+}
+
+export function currentMapReturnHref(id?: string, section?: 'deals') {
   window.dispatchEvent(new Event('map-workspace-save-return'));
+  if (!id) {
+    const url = new URL(window.location.href);
+    return url.pathname === '/map' ? url.pathname + url.search + url.hash : '/map';
+  }
   const href = mapBuildingHref(id, { section });
   return `${href}&resume=${encodeURIComponent(mapReturnToken())}`;
 }

@@ -49,8 +49,8 @@ function SharedTiming({entry, availability, onViewOriginal}:{entry:Entry;availab
   </div>) : <SalesMaterialTiming material={entry.material} provenance={entry.access.provenance} onViewOriginal={onViewOriginal}/>}</>;
 }
 
-export default function SalesMaterialsPanel({ buildingId, buildingName, initialCategory, onClose, reader = salesMaterialReader }: {
-  buildingId:string;buildingName:string;initialCategory?:MaterialCategory;onClose:()=>void;reader?:SalesMaterialReader;
+export default function SalesMaterialsPanel({ buildingId, buildingName, initialCategory, onClose, onCategoryChange, reader = salesMaterialReader }: {
+  buildingId:string;buildingName:string;initialCategory?:MaterialCategory;onClose:()=>void;onCategoryChange?:(category:MaterialCategory)=>void;reader?:SalesMaterialReader;
 }) {
   const context=useMemo(()=>buildingReadingContext(buildingId),[buildingId]);
   const [reload,setReload]=useState(0);
@@ -142,7 +142,7 @@ export default function SalesMaterialsPanel({ buildingId, buildingName, initialC
         {first && (original || first.access.preview_url) ? <button type="button" className={styles.originalButton} onClick={()=>original?setOriginal(null):showOriginal(first.material,originalPage)}>{original?<ArrowLeft size={14}/>:<FileImage size={14}/>} {original?backLabel:'查看原件'}</button> : null}
       </div>
       {timingOpen && !original ? <div id={timingId} className={styles.sharedTiming} aria-label="资料时间依据">{entries.map(entry=><SharedTiming key={entry.material.id} entry={entry} availability={category==='availability'} onViewOriginal={entry.access.preview_url ? ()=>showOriginal(entry.material) : undefined}/>)}</div> : null}
-      {manyTypes && !original ? <nav className={styles.tabs} aria-label="楼宇资料类型">{tabs.filter(tab=>tab.key===category||tab.key!=='brochure'||records.some(record=>materialCategories(record).includes('brochure'))).map(tab=><button key={tab.key} type="button" aria-pressed={category===tab.key} onClick={()=>{setRequested(tab.key);setHistoryId('');setTimingOpen(false);}}>{tab.label}</button>)}</nav> : null}
+      {manyTypes && !original ? <nav className={styles.tabs} aria-label="楼宇资料类型">{tabs.filter(tab=>tab.key===category||tab.key!=='brochure'||records.some(record=>materialCategories(record).includes('brochure'))).map(tab=><button key={tab.key} type="button" aria-pressed={category===tab.key} onClick={()=>{setRequested(tab.key);setHistoryId('');setTimingOpen(false);onCategoryChange?.(tab.key);}}>{tab.label}</button>)}</nav> : null}
       {(original?records:categoryRecords).length>1 ? <div className={styles.versionRow}>
         <select aria-label="资料版本" value={original?.id || historyId} onChange={event=>{if(original)setOriginal({id:event.target.value});else setHistoryId(event.target.value);}}>
           {!original ? <option value="">最新与历史资料</option> : null}

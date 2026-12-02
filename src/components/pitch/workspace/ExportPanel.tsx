@@ -21,6 +21,37 @@ const exportReasons: Record<string, string> = {
   media_permission: "部分媒体授权已失效或不含此用途",
 };
 
+const runningStates = ["pending", "queued", "running"];
+const historicalExportSchema = z.object({
+  id: z.uuid(),
+  state: z.enum(["pending", "queued", "running"]),
+  audience: z.enum(["internal", "client"]),
+  progress: z.number().optional(),
+  filename: z.string().nullish(),
+});
+type ExportReceipt = {
+  id: string;
+  key: string | null;
+  state: string;
+  progress: number;
+  filename?: string;
+  error?: string;
+  audience: string;
+  projectId: string;
+  stage?: string;
+};
+
+function findHistoricalReceipt(entries: WorkspaceDetail["exports"], projectId: string): ExportReceipt | null {
+  for (const entry of entries) {
+    const parsed = historicalExportSchema.safeParse(entry);
+    if (parsed.success) {
+      const { id, state, audience, progress, filename } = parsed.data;
+      return { id, state, audience, progress: progress ?? 0, filename: filename ?? undefined, key: null, projectId };
+    }
+  }
+  return null;
+}
+
 function selectSlideIndexes(slides: WorkspaceDetail["slides"], range: string, active: string | null, selected: string[]) {
   return slides.flatMap((slide, index) =>
     range === "all" || (range === "current" ? slide.id === active : selected.includes(slide.id)) ? [index] : []);
@@ -64,35 +95,26 @@ export function ExportPanel({
     [format, setFormat] = React.useState("pptx"),
     [audience, setAudience] = React.useState("internal"),
     [range, setRange] = React.useState("all"),
-    [exportState, setReceipt] = React.useState<{
-      id: string;
-      key: string;
-      state: string;
-      progress: number;
-      filename?: string;
-      error?: string;
-      audience: string;
-      projectId: string;
-      stage?: string;
-    } | null>(null),
+    [exportState, setReceipt] = React.useState<ExportReceipt | null>(null),
     [error, setError] = React.useState(""),
     [pollFailed, setPollFailed] = React.useState(false),
-    [pollAttempt, setPollAttempt] = React.useState(0),
     [busy, setBusy] = React.useState(false),
     [eligibility, setEligibility] = React.useState<{ key: string; report: Eligibility | null; failure?: string }>(),
     [eligibilityAttempt, setEligibilityAttempt] = React.useState(0);
   const dialogOpen = open || openSignal > dismissedSignal;
   const projectId = detail.project.id;
   const version = detail.project.version;
-  const activeReceipt = exportState?.projectId === projectId ? exportState : null;
+  const { exports } = detail;
+  const historicalReceipt = React.useMemo(() => findHistoricalReceipt(exports, projectId), [exports, projectId]);
+  const activeReceipt = exportState?.projectId === projectId ? exportState : dialogOpen ? historicalReceipt : null;
   const eligibilityKey = JSON.stringify([projectId, version, audience, eligibilityAttempt, openSignal]);
   const currentEligibility = eligibility?.key === eligibilityKey ? eligibility : undefined;
   const receivedReport = currentEligibility?.report;
   const report = receivedReport && receivedReport.projectVersion === version ? receivedReport : null;
   const indexes = selectSlideIndexes(detail.slides, range, active, selected);
   const exportKey = JSON.stringify([projectId, version, audience, format, range, indexes]);
-  const running = !!activeReceipt && ["pending", "queued", "running"].includes(activeReceipt.state);
-  const receipt = running || activeReceipt?.key === exportKey ? activeReceipt : null;
+  const running = !!activeReceipt && runningStates.includes(activeReceipt.state);
+  const receipt = running || activeReceipt?.key === null || activeReceipt?.key === exportKey ? activeReceipt : null;
   const pageIds = new Set(indexes.map(index => detail.slides[index].id));
   const blockedPages = report?.pages.filter(page => pageIds.has(page.id) && page.reasons.length) ?? [];
   const audienceBlocked = report?.audienceAllowed === false;
@@ -113,52 +135,35 @@ export function ExportPanel({
   }, [audience, call, dialogOpen, eligibilityKey, projectId]);
   const life = React.useRef(new AbortController());
   React.useEffect(() => {
-    const c = life.current;
-    return () => c.abort();
+    if (life.current.signal.aborted) life.current = new AbortController();
+    const controller = life.current;
+    return () => controller.abort();
   }, []);
   React.useEffect(() => {
-    if (!running || !receipt) return;
-    const id = receipt.id,
-      timer = setTimeout(() => {
-        void call<{
-          state: string;
-          progress: number;
-          filename?: string;
-          error_code?: string;
-          stage?: string;
-        }>(
-          {
-            action: "export_status",
-            projectId: detail.project.id,
-            exportId: id,
-          },
-          false,
-          "",
-          life.current.signal,
-        )
-          .then((r) => {
-            setPollFailed(false);
-            setError("");
-            setReceipt({
-              id,
-              key: receipt.key,
-              state: r.state,
-              progress: r.progress,
-              filename: r.filename,
-              error: r.error_code,
-              audience: receipt.audience,
-              projectId: receipt.projectId,
-              stage: r.stage,
-            });
-          })
-          .catch((e) => {
-            if (life.current.signal.aborted) return;
-            setError(e.message);
-            setPollFailed(true);
-          });
-      }, 900);
-    return () => clearTimeout(timer);
-  }, [receipt, running, call, detail.project.id, pollAttempt]);
+    if (!running || !receipt || pollFailed) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void call<{
+        state: string;
+        progress: number;
+        filename?: string;
+        error_code?: string;
+        stage?: string;
+      }>({ action: "export_status", projectId, exportId: receipt.id }, false, "", controller.signal)
+        .then(result => {
+          if (controller.signal.aborted) return;
+          setError("");
+          setReceipt({ ...receipt, state: result.state, progress: result.progress, filename: result.filename ?? receipt.filename,
+            error: result.error_code, stage: result.stage });
+        })
+        .catch((cause: unknown) => {
+          if (controller.signal.aborted) return;
+          setError(cause instanceof Error ? cause.message : "暂时无法查询生成进度。");
+          setPollFailed(true);
+        });
+    }, 900);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [receipt, running, call, projectId, pollFailed]);
   async function start() {
     setBusy(true);
     setError("");
@@ -333,16 +338,14 @@ export function ExportPanel({
           {pollFailed && running && (
             <Button
               variant="secondary"
-              onClick={() => {
-                setPollFailed(false);
-                setPollAttempt((v) => v + 1);
-              }}
+              onClick={() => setPollFailed(false)}
             >
               重新查询进度
             </Button>
           )}
           {receipt && (
             <div role="status">
+              {receipt.key === null && <p>上次导出 · {receipt.audience === "client" ? "对客使用" : "内部使用"}</p>}
               {running ? (
                 <>
                   <label>
@@ -376,13 +379,15 @@ export function ExportPanel({
             loading={busy}
             onClick={() => void start()}
           >
-            {receipt && receipt.state !== "ready" ? "重新导出" : "生成文件"}
+            {receipt && !running && receipt.state !== "ready" ? "重新导出" : "生成文件"}
           </Button>
           <details>
             <summary>历史导出</summary>
             <ul className={styles.rows}>
-              {detail.exports.slice(0, 30).map((e) => (
-                <li key={String(e.id)}>
+              {exports.slice(0, 30).map(entry => {
+                const e = activeReceipt && activeReceipt.id === entry.id
+                  ? { ...entry, state: activeReceipt.state, filename: activeReceipt.filename ?? entry.filename } : entry;
+                return <li key={String(e.id)}>
                   <span>
                     {String(e.filename ?? "Pitch")} ·{" "}
                     {e.state === "ready"
@@ -404,8 +409,8 @@ export function ExportPanel({
                   >
                     下载
                   </Button>
-                </li>
-              ))}
+                </li>;
+              })}
             </ul>
           </details>
         </div>

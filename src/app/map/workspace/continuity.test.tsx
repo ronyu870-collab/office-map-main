@@ -207,3 +207,17 @@ it.each(['resize-first', 'scroll-first'])('preserves user reading across a fulls
     expect(store.materialScroll).toBe(220);
   } finally { view.unmount(); vi.unstubAllGlobals(); }
 });
+
+it('retains a deep-linked section while saving the same building and clears it when selecting another', () => {
+  const oldHref = window.location.href;
+  try {
+    window.history.replaceState(null, '', '/map?building=a&section=brochure&back=%2Fsearch');
+    rememberMapEntry(token, { id: 'a' });
+    expect(new URL(window.location.href).searchParams.get('section')).toBe('brochure');
+    expect(new URL(window.location.href).searchParams.get('resume')).toBe(token);
+    rememberMapEntry(token, { id: 'b' });
+    expect(new URL(window.location.href).searchParams.get('section')).toBeNull();
+  } finally {
+    window.history.replaceState(null, '', oldHref);
+  }
+});

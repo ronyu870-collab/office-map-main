@@ -79,7 +79,7 @@ describe('AI experience regression fixes', () => {
     fireEvent.click(screen.getByRole('button', { name: '能力与范围' }));
     expect(screen.getByText(/我是 Colliers AI，高力国际北京办公楼市场的智能研究助手/)).toBeVisible();
   });
-  it('opens a chronological conversation once, preserves the unsent draft, and prepends older answers without changing its parent', async () => {
+  it('opens a chronological conversation once, isolates per-conversation drafts, and prepends older answers without changing its parent', async () => {
     const { input } = await open();
     fireEvent.change(input, { target: { value: '尚未发送的问题' } });
     fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
@@ -88,13 +88,14 @@ describe('AI experience regression fixes', () => {
     const selected = screen.getByText('历史重点2');
     expect(earlier.compareDocumentPosition(selected) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByText('历史重点2')).toHaveLength(1);
-    expect(input).toHaveValue('尚未发送的问题');
+    expect(input).toHaveValue('');
+    fireEvent.change(input, { target: { value: '市场研究未发送追问' } });
     historyClient.open.mockResolvedValue({ ...opened(), timeline: [snapshot(2)], hasMore: false, nextCursor: undefined,
       conversation: { id: conversationId, parentRequestId: ids[2], resumeToken: 'older-resume-token' } });
     fireEvent.click(screen.getByRole('button', { name: '加载更早问答' }));
     await screen.findByText('历史重点3');
     expect(screen.getByText('历史重点1')).toBeInTheDocument();
-    expect(input).toHaveValue('尚未发送的问题');
+    expect(input).toHaveValue('市场研究未发送追问');
     client.submitAgent.mockImplementation(async (_scope, body) => ({ requestId: ids[2], status: 'assistant', message: '继续当前会话', conversation: body.conversation }));
     send(input, '沿用最新上下文'); await screen.findByText('继续当前会话');
     expect(client.submitAgent.mock.calls[0][1].conversation).toEqual({ id: conversationId, parentRequestId: ids[1], resumeToken: 'original-resume-token' });

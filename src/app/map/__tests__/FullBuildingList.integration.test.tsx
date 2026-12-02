@@ -17,7 +17,10 @@ const controller = vi.hoisted(() => ({
 }));
 const controllerRef = vi.hoisted(() => ({ current: controller }));
 vi.mock('next/link', () => ({ default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a href={href} {...props}>{children}</a> }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('next/navigation', () => {
+  const router = { push: vi.fn(), prefetch: vi.fn() };
+  return { useRouter: () => router };
+});
 vi.mock('next/dynamic', () => ({ default: () => function DeferredUnrelatedComponent(props: { isOpen?: boolean; onSave?: () => Promise<void> }) { return props.isOpen && props.onSave ? <button onClick={() => void props.onSave?.()}>已保存，刷新地图</button> : null; } }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: 'authenticated', session: { role: runtime.role, user: { id: 'synthetic-user', email: 'test@example.com' } } }) }));
 vi.mock('@/src/services/Auth', () => ({ getSession: vi.fn(), getSessionFast: vi.fn() }));
