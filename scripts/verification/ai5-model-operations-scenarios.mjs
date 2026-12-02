@@ -288,12 +288,16 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
       assert.equal(restored.status, 200);
       assert.equal(restored.body.message, completed.message);
       const truncated = await submit(who, { stream: true, truncated: true, input: { ...explanation, idempotencyKey: randomUUID() } }); assert.match(truncated.body, /event: run_failed/); assert.doesNotMatch(truncated.body, /event: run_completed|event: message_delta/);
+      const failure = truncated.streamEvents.at(-1).event;
+      assert.equal(failure.status, 503);
+      assert.equal(failure.failureCode, 'stream_interrupted');
     });
     await check('AI5模型运营 / token与估算费用上限在付费前拒绝，取消和撤权不回退', async () => {
       const who = await actor('limits'); env({ AI_AGENT_MAX_TOKENS: '1000' }); const tokens = await submit(who); assert.equal(tokens.status, 503); assert.equal(tokens.calls.length, 0);
       env({ AI_AGENT_MAX_TOKENS: '60000', AI_AGENT_MAX_ESTIMATED_USD: '.000001' }); const money = await submit(who); assert.equal(money.status, 503); assert.equal(money.calls.length, 0);
       env({ AI_AGENT_MAX_ESTIMATED_USD: '.25', AI_PROVIDER_QUICK: 'deepseek', AI_MODEL_FALLBACK_ENABLED: 'true' });
-      const cancelled = await submit(who, { cancel: true }); assert.ok([409, 503].includes(cancelled.status)); assert.deepEqual(cancelled.calls.map(c => c.provider), ['deepseek']);
+      const cancelled = await submit(who, { cancel: true }); assert.equal(cancelled.status, 409, JSON.stringify(cancelled.body));
+      assert.equal(cancelled.body.failureCode, 'cancelled'); assert.deepEqual(cancelled.calls.map(c => c.provider), ['deepseek']);
       const revoked = await submit(who, { revoke: who.id }); assert.equal(revoked.status, 403); assert.deepEqual(revoked.calls.map(c => c.provider), ['deepseek']);
       assert.equal(revoked.body.result, undefined); assert.equal((await recover(who, cancelled.body.requestId)).status, 403);
     });

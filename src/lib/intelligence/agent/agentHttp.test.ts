@@ -302,6 +302,39 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(body.message).toContain('部分研究数据源受独立资格限制');
   });
 
+  it('returns 409 with the original failure code when a supplier error leaves a saved research checkpoint', async () => {
+    const call = (name: string, args: object) => ({ model: 'deepseek-v4-pro', inputTokens: 50, outputTokens: 30,
+      message: { role: 'assistant', content: null, tool_calls: [{ id: randomUUID(), type: 'function',
+        function: { name, arguments: JSON.stringify(args) } }] } });
+    const trend = formalTrend();
+    state.authority.mockResolvedValue({ ...authority, grants: ['query:catalog', 'query:quarter'],
+      fields: ['netEffectiveRent', 'totalArea'], allSubmarkets: true });
+    state.structured.mockResolvedValue({ result: trend, content: '{"status":"ready"}' });
+    state.provider.mockResolvedValueOnce(call('plan_research_task', { submarkets: ['CBD'],
+      start: { year: 2026, quarter: 1 }, end: { year: 2026, quarter: 4 }, metrics: ['rent'] }))
+      .mockImplementationOnce(async messages => {
+        const { taskId, afterStep } = JSON.parse(messages.filter((item: { role: string }) => item.role === 'tool').at(-1)!.content);
+        return call('advance_research_task', { taskId, afterStep });
+      }).mockRejectedValueOnce(new Error('private supplier failure'));
+    const { request } = fakeRequest('研究 CBD 2026Q1 到 2026Q4 净有效租金，生成内部 Word。');
+    const response = await handleAgentSubmission(request, deps());
+    const body = await response.json();
+    expect(body).toMatchObject({ status: 'cancelled', failureCode: 'query_unavailable' });
+    expect(response.status).toBe(409);
+    expect(body.error).toContain('已保存的正式结果可恢复');
+    expect(body.error).not.toContain('private supplier failure');
+    expect(body.result).toBeUndefined();
+    expect(state.structured).toHaveBeenCalledOnce();
+    expect(state.append).toHaveBeenCalledWith(body.requestId, 'response_generated', expect.objectContaining({ result: expect.objectContaining({
+      parameters: expect.objectContaining({ researchTask: expect.objectContaining({ state: 'interrupted' }),
+        researchSections: [expect.objectContaining({ result: expect.objectContaining({ resultId: trend.resultId }) })] }),
+    }) }));
+    expect(state.append).toHaveBeenCalledWith(body.requestId, 'succeeded', expect.objectContaining({ executionStatus: 'partial', researchInterrupted: true }));
+    const failed = state.append.mock.calls.map(([, , payload]) => payload).filter(payload => payload.protocol === 'agent-model-attempt/1' && payload.state === 'failed');
+    expect(failed).toEqual([expect.objectContaining({ errorCode: 'provider_unavailable', usageStatus: 'unknown_reserved' })]);
+    expect(failed[0].chargedTokens).toBeGreaterThan(0);
+  });
+
   it.each(['allowed', 'missing_fields', 'denied_scope', 'changed_primary_scope'])('uses the exact named tower to obtain independently authorized dossier fields (%s)', async access => {
     const buildingId = randomUUID();
     const period = { year: 2026, quarter: 2 };

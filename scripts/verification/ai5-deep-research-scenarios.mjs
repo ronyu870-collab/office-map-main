@@ -134,11 +134,18 @@ export async function verifyAi5DeepResearch({ db, app, service, keys, output, ch
       const who = await actor('provider-resume'), conversationId = randomUUID();
       const stopped = await submit(who, { failAfterAdvance: true, conversation: { id: conversationId } });
       assert.equal(stopped.status, 409, JSON.stringify(stopped.body));
+      assert.equal(stopped.body.status, 'cancelled');
+      assert.equal(stopped.body.failureCode, 'query_unavailable');
+      assert.match(stopped.body.error, /已保存的正式结果可恢复/);
+      assert.doesNotMatch(stopped.body.error, /Synthetic supplier interruption/);
       const restored = await recover(who, stopped.body.requestId); assert.equal(restored.status, 200);
+      assert.equal(restored.body.result.parameters.researchTask.state, 'interrupted');
       const previous = restored.body.result.parameters.researchSections; assert.equal(previous.length, 2);
       const failures = (await events(stopped.body.requestId)).filter(e => e.kind === 'accounting').map(decrypt)
         .map(e => e.content).filter(c => c.protocol === 'agent-model-attempt/1' && c.state === 'failed');
-      assert.equal(failures.length, 1); assert.equal(failures[0].usageStatus, 'unknown_reserved'); assert.ok(failures[0].chargedTokens > 0);
+      assert.equal(failures.length, 1); assert.equal(failures[0].errorCode, 'provider_unavailable');
+      assert.equal(failures[0].usageStatus, 'unknown_reserved'); assert.ok(failures[0].chargedTokens > 0);
+      assert.equal(failures[0].billing.actualUsd, null);
       const resumed = await submit(who, { queryOnly: true, conversation: { id: conversationId, parentRequestId: stopped.body.requestId } });
       assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
       assert.equal(resumed.body.result.parameters.researchTask.state, 'reviewed');

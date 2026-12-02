@@ -123,7 +123,7 @@ function agentFailure(error: unknown, deadline?: AbortSignal): AgentFailureCode 
 }
 
 const failureStatuses: Partial<Record<AgentFailureCode, number>> = {
-  parameter_rejected: 422, rate_limited: 429, tool_limit: 409, cancelled: 409,
+  parameter_rejected: 422, rate_limited: 429, tool_limit: 409,
   provider_timeout: 504, run_timeout: 504, access_denied: 403,
 };
 
@@ -1270,8 +1270,10 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
         });
       } catch { /* Audit persistence unavailable: never deliver a successful result. */ }
     }
-    return json({ requestId, status: denied ? 'denied' : checkpointPreserved || request.signal.aborted ? 'cancelled' : 'unavailable',
+    const status = denied ? 'denied' : checkpointPreserved || request.signal.aborted ? 'cancelled' : 'unavailable';
+    // A recoverable interruption has the same HTTP contract regardless of its cause.
+    return json({ requestId, status,
       failureCode, error: agentFailureMessages[failureCode] + (checkpointPreserved ? ' 已保存的正式结果可恢复。' : '') },
-      failureStatuses[failureCode] ?? 503);
+      status === 'cancelled' ? 409 : failureStatuses[failureCode] ?? 503);
   }
 }
