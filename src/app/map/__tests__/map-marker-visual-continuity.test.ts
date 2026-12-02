@@ -6,15 +6,18 @@ const root = process.cwd();
 const read = (file: string) => readFileSync(resolve(root, file), 'utf8');
 
 describe('map marker visual continuity', () => {
-  it('uses content-sized overview plates and circular markers at closer zooms', () => {
+  it('uses 108px overview circles and circular markers at closer zooms', () => {
     const renderer = read('src/app/map/runtime/mapNativeMarkerRenderer.ts');
     const css = read('src/app/map/map-native-overlays.css');
     const activeRenderer = read('src/app/map/runtime/mapVisualHierarchyV3.ts');
 
-    const plate = css.match(/\.map-submarket-bubble \{([^}]+)\}/)?.[1];
-    expect(plate).toContain('width: max-content');
-    expect(plate).toContain('border-radius: 12px');
-    expect(plate).not.toMatch(/108px|overflow: hidden/);
+    const bubble = css.match(/\.map-submarket-bubble \{([^}]+)\}/)?.[1];
+    expect(bubble).toContain('--sm-size: 108px');
+    expect(bubble).toContain('width: var(--sm-size)');
+    expect(bubble).toContain('height: var(--sm-size)');
+    expect(bubble).toContain('border-radius: 50%');
+    expect(bubble).toContain('background: var(--sm-accent)');
+    expect(css).toContain('.map-submarket-bubble[hidden]');
 
     expect(renderer).toContain('function dotImage');
     expect(renderer).toContain('size: new Size(12, 12)');
