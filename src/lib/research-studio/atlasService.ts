@@ -5,7 +5,9 @@ import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY } from '@/src/app/map/model/ma
 import { normalizeMapSubmarket, officeGrade, submarketDatabaseNames } from '@/src/app/map/model/marketIdentity';
 import { classifyResearchMarket } from '@/src/app/map/model/submarketProductResearch';
 import { readSubmarketProfileRow } from '@/src/app/map/model/submarketProfile';
-import { latestFormalMetric } from '@/src/app/map/model/quarterlyFacts';
+import { coreOfficeMarkets, marketRepresentative, latestReportQuarter, readReportBuildings, readReportSupply, reportSupplyByMarket, reportQuarterStats, reportMetric, roundMetric } from './researchMarketData';
+import { readPagedRows } from '@/src/utils/readPagedRows';
+import { isFormalQuarterlyFact, latestFormalMetric, quarterKey, quarterLabel } from '@/src/app/map/model/quarterlyFacts';
 import { BUILDING_PHOTO_TABLE, photoSummaries } from '@/src/lib/building-photos/model';
 import {
   createEvidence,
@@ -29,28 +31,6 @@ export const SIXTEEN_SUBMARKETS: readonly string[] = [
   ...MAP_SUBMARKETS.filter(name => name !== '其他'),
   ...MAP_SUBMARKETS_SECONDARY,
 ];
-
-const CORE_SUBMARKET_SET = new Set(MAP_SUBMARKETS.filter(name => name !== '其他'));
-
-// Authentic positioning defaults strictly describing each submarket's structural role (no fabricated numbers)
-const SUBMARKET_POSITIONING_DEFAULTS: Record<string, string> = {
-  CBD: '高端写字楼核心区，总部经济、跨国企业与超甲级资产集聚',
-  金融街: '金融机构核心集聚区，供给稀缺且租金与空置韧性突出',
-  中关村: '科技研发与高校创新策源地，头部互联网与硬科技企业集中',
-  东城商务区: '核心区商务枢纽，央国企与专业服务办公底盘稳固',
-  燕莎: '涉外使馆区与机场走廊节点，兼顾跨国总部与中高端办公',
-  亚奥: '北中轴大型综合商务片区，体量充裕且承接科技与体育文创需求',
-  '望京-酒仙桥': '写字楼与产业园商办混合走廊，互联网、汽车科技与跨国研发并存',
-  丽泽: '西南新兴金融商务区，次新甲级集中入市并以高性价比承接外溢',
-  通州: '城市副中心运河商务区，后续新增供应体量集中，处于培育去化期',
-  上地: '海淀北部成熟软件与互联网研发产业园区集群',
-  亦庄: '北京经济技术开发区，先进制造、生物医药与智能网联研发基地',
-  北清路: '海淀北部科创产业带，硬科技、人工智能与生命科学园区集中',
-  通惠河传媒走廊: '朝阳东部文化传媒与创意产业园区带',
-  丰台科技园: '西南成熟科技与轨道交通、航天军工产业园片区',
-  玉渊潭: '西三环政商与科教混合办公片区',
-  四季青: '西四环低密生态与研发办公园区片区',
-};
 
 export type AtlasActor = Readonly<{
   actorId: string;
@@ -79,9 +59,7 @@ type RawBuildingRow = {
   submarket?: string | null;
   district?: string | null;
   grade?: string | null;
-  address?: string | null;
   completion_year?: string | number | null;
-  total_area?: number | null;
   leasable_area?: number | null;
   leed_certification?: string | null;
   property_management?: string | null;
@@ -104,17 +82,6 @@ function formatMetricPeriod(row: Pick<RawMetricRow, 'record_year' | 'record_quar
 function round(value: number, digits = 2): number {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
-}
-
-function normalizeVacancyPct(rawRate: number | null, vacantArea: number | null, totalArea: number | null): number | null {
-  if (rawRate !== null) {
-    // Store rates consistently as 0–100 percentage points
-    return round(rawRate > 0 && rawRate <= 1 ? rawRate * 100 : rawRate, 1);
-  }
-  if (vacantArea !== null && totalArea !== null && totalArea > 0) {
-    return round((vacantArea / totalArea) * 100, 1);
-  }
-  return null;
 }
 
 function evidenceSafe(value: unknown): EvidenceValue {
@@ -180,137 +147,40 @@ function buildEvidenceSummary(
   };
 }
 
-function computeWeightedStats(rows: AtlasBuildingRow[]) {
-  let rentWeightedSum = 0;
-  let rentWeightTotal = 0;
-  let rentCount = 0;
-  let simpleRentSum = 0;
-
-  let vacWeightedSum = 0;
-  let vacWeightTotal = 0;
-  let vacCount = 0;
-  let simpleVacSum = 0;
-
-  let latestYear = 0;
-  let latestQuarter = 0;
-
-  for (const row of rows) {
-    const weight = row.totalAreaSqm && row.totalAreaSqm > 0 ? row.totalAreaSqm : 0;
-    if (row.rent !== null && row.rent > 0) {
-      rentCount += 1;
-      simpleRentSum += row.rent;
-      if (weight > 0) {
-        rentWeightedSum += row.rent * weight;
-        rentWeightTotal += weight;
-      }
-    }
-    if (row.vacancyRate !== null && row.vacancyRate >= 0) {
-      vacCount += 1;
-      simpleVacSum += row.vacancyRate;
-      if (weight > 0) {
-        vacWeightedSum += row.vacancyRate * weight;
-        vacWeightTotal += weight;
-      }
-    }
-    if (row.latestPeriod) {
-      const m = row.latestPeriod.match(/^(\d{4})Q([1-4])$/);
-      if (m) {
-        const y = Number(m[1]);
-        const q = Number(m[2]);
-        if (y > latestYear || (y === latestYear && q > latestQuarter)) {
-          latestYear = y;
-          latestQuarter = q;
-        }
-      }
-    }
-  }
-
-  const avgRent =
-    rentCount === 0
-      ? null
-      : round(rentWeightTotal > 0 ? rentWeightedSum / rentWeightTotal : simpleRentSum / rentCount, 1);
-  const avgVacancyRate =
-    vacCount === 0
-      ? null
-      : round(vacWeightTotal > 0 ? vacWeightedSum / vacWeightTotal : simpleVacSum / vacCount, 1);
-  const latestPeriod = latestYear > 0 ? `${latestYear}Q${latestQuarter}` : null;
-
-  return { avgRent, rentCount, avgVacancyRate, vacCount, latestPeriod };
-}
-
 export async function loadBeijingSubmarketAtlas(
   client: SupabaseClient,
   actor: AtlasActor,
 ): Promise<BeijingSubmarketAtlasPayload> {
-  const [buildingsRes, profilesRes, futureRes, photosRes] = await Promise.all([
-    client
-      .from('buildings')
-      .select(
-        'id,name,submarket,district,grade,address,completion_year,total_area,leed_certification,building_metrics(record_year,record_quarter,total_area,net_effective_rent,vacant_area,vacancy_rate,is_locked,is_draft)',
-      )
-      .eq('is_active', true)
-      .eq('tracking_scope', 'tracked')
-      .or('project_type.neq.future,project_type.is.null')
-      .limit(1200),
-    client.from('map_submarket_profiles').select('*').limit(100),
-    client.from('future_supplies').select('id,submarket,office_area,total_area,status').limit(500),
-    client.from(BUILDING_PHOTO_TABLE).select('id,building_id').eq('status', 'ready').limit(2000),
+  const [catalog, profiles, supplies, photos] = await Promise.all([
+    readReportBuildings(client),
+    readPagedRows((from, to) => client.from('map_submarket_profiles')
+      .select('submarket,headline,overview,industries,transport,policies,insights,research,is_published')
+      .eq('is_published', true).order('submarket').range(from, to)),
+    readReportSupply(client),
+    readPagedRows((from, to) => client.from(BUILDING_PHOTO_TABLE)
+      .select('id,building_id').eq('status', 'ready').order('id').range(from, to)),
   ]);
-
-  if (buildingsRes.error) {
-    throw new Error('ATLAS_BUILDINGS_READ_FAILED');
-  }
-
+  const buildings = catalog.filter(b => SIXTEEN_SUBMARKETS.includes(normalizeMapSubmarket(b.submarket)));
+  const currentPeriod = latestReportQuarter(buildings);
   const photoCountByBuilding = new Map<string, number>();
-  if (!photosRes.error && Array.isArray(photosRes.data)) {
-    for (const row of photosRes.data as Array<{ building_id: string }>) {
-      photoCountByBuilding.set(row.building_id, (photoCountByBuilding.get(row.building_id) ?? 0) + 1);
-    }
+  for (const row of photos as Array<{ building_id: string }>) {
+    photoCountByBuilding.set(row.building_id, (photoCountByBuilding.get(row.building_id) ?? 0) + 1);
   }
-
-  const profileBySubmarket = new Map<string, { published: boolean; raw: Record<string, unknown> }>();
-  if (!profilesRes.error && Array.isArray(profilesRes.data)) {
-    for (const row of profilesRes.data as Array<Record<string, unknown>>) {
-      const normalized = normalizeMapSubmarket(row.submarket);
-      if (normalized) {
-        profileBySubmarket.set(normalized, { published: row.is_published === true, raw: row });
-      }
-    }
-  }
-
-  const futureBySubmarket = new Map<string, { count: number; area: number }>();
-  if (!futureRes.error && Array.isArray(futureRes.data)) {
-    for (const row of futureRes.data as Array<Record<string, unknown>>) {
-      const status = String(row.status ?? '').toLowerCase();
-      if (status === 'entered' || status === 'cancelled') continue;
-      const sm = normalizeMapSubmarket(row.submarket);
-      if (!sm) continue;
-      const cur = futureBySubmarket.get(sm) ?? { count: 0, area: 0 };
-      const sqm = finiteNum(row.office_area) ?? finiteNum(row.total_area) ?? 0;
-      cur.count += 1;
-      cur.area += sqm;
-      futureBySubmarket.set(sm, cur);
-    }
-  }
+  const profileBySubmarket = new Map((profiles as Array<Record<string, unknown>>)
+    .filter(row => row.is_published === true).map(row => [normalizeMapSubmarket(row.submarket), row]));
 
   const grouped = new Map<string, AtlasBuildingRow[]>();
   for (const name of SIXTEEN_SUBMARKETS) grouped.set(name, []);
 
   const allRows: AtlasBuildingRow[] = [];
-  for (const raw of (buildingsRes.data ?? []) as RawBuildingRow[]) {
+  for (const raw of buildings) {
     const submarket = normalizeMapSubmarket(raw.submarket);
     if (!grouped.has(submarket)) continue;
 
     const formal = latestFormalMetric(raw.building_metrics ?? []);
     const gradeKind = officeGrade(raw.grade);
     const productType = gradeKind === 'park' ? 'park' : gradeKind === 'a' || gradeKind === 'b' ? 'office' : 'other';
-    const totalAreaSqm = finiteNum(formal?.total_area) ?? finiteNum(raw.total_area);
-    const rent = finiteNum(formal?.net_effective_rent);
-    const vacancyRate = normalizeVacancyPct(
-      finiteNum(formal?.vacancy_rate),
-      finiteNum(formal?.vacant_area),
-      totalAreaSqm,
-    );
+    const { totalAreaSqm, rent, vacancyRate } = reportMetric(formal);
 
     const row: AtlasBuildingRow = {
       id: raw.id,
@@ -319,11 +189,11 @@ export async function loadBeijingSubmarketAtlas(
       district: raw.district ?? null,
       grade: raw.grade ?? null,
       productType,
-      address: raw.address ?? null,
+      address: null,
       completionYear: raw.completion_year != null ? String(raw.completion_year) : null,
       totalAreaSqm,
-      latestPeriod: formal ? formatMetricPeriod(formal) : null,
-      rent: rent !== null ? round(rent, 1) : null,
+      latestPeriod: formal ? quarterLabel(quarterKey(formal)!) : null,
+      rent,
       vacancyRate,
       leed: raw.leed_certification ?? null,
       photoCount: photoCountByBuilding.get(raw.id) ?? 0,
@@ -333,10 +203,10 @@ export async function loadBeijingSubmarketAtlas(
     allRows.push(row);
   }
 
-  const officeRows = allRows.filter(r => r.productType === 'office');
-  const parkRows = allRows.filter(r => r.productType === 'park');
-  const officeBench = computeWeightedStats(officeRows);
-  const parkBench = computeWeightedStats(parkRows);
+  const officeRows = buildings.filter(b => ['a', 'b'].includes(officeGrade(b.grade)));
+  const parkRows = buildings.filter(b => officeGrade(b.grade) === 'park');
+  const officeBench = reportQuarterStats(officeRows, currentPeriod);
+  const parkBench = reportQuarterStats(parkRows, currentPeriod);
 
   const submarkets: SubmarketAtlasEntry[] = SIXTEEN_SUBMARKETS.map(name => {
     const items = (grouped.get(name) ?? []).sort((a, b) => (b.totalAreaSqm ?? 0) - (a.totalAreaSqm ?? 0));
@@ -344,42 +214,33 @@ export async function loadBeijingSubmarketAtlas(
       name,
       items.map(i => ({ id: i.id, grade: i.grade })),
     );
-    const stats = computeWeightedStats(items);
-    const totalStockSqm = items.reduce((sum, item) => sum + (item.totalAreaSqm ?? 0), 0);
-    const sampleStatus: SubmarketAtlasEntry['sampleStatus'] =
-      items.length === 0
-        ? 'empty'
-        : stats.rentCount >= 2 || stats.vacCount >= 2
-          ? 'sufficient'
-          : 'sparse';
-
-    const rawProfileRecord = profileBySubmarket.get(name);
-    const published = rawProfileRecord?.published === true;
-    const parsedProfile = published ? readSubmarketProfileRow(rawProfileRecord.raw, name) : null;
-    const future = futureBySubmarket.get(name) ?? { count: 0, area: 0 };
+    const cohort = buildings.filter(b => normalizeMapSubmarket(b.submarket) === name && officeGrade(b.grade) !== 'other');
+    const stats = reportQuarterStats(cohort, currentPeriod);
+    const representative = marketRepresentative(stats);
+    const sampleStatus: SubmarketAtlasEntry['sampleStatus'] = items.length === 0
+      ? 'empty' : stats.rentSampleCount >= 2 || stats.vacancySampleCount >= 2 ? 'sufficient' : 'sparse';
+    const profile = profileBySubmarket.get(name);
+    const parsedProfile = profile ? readSubmarketProfileRow(profile, name) : null;
+    const future = reportSupplyByMarket(supplies, name);
 
     return {
       submarket: name,
       marketType: classification.type,
-      tier: CORE_SUBMARKET_SET.has(name) ? 'core' : 'emerging_park',
+      tier: coreOfficeMarkets.has(name) ? 'core' : 'emerging_park',
       buildingCount: items.length,
       officeCount: classification.officeCount,
       parkCount: classification.parkCount,
-      totalStockSqm: Math.round(totalStockSqm),
-      latestPeriod: stats.latestPeriod,
-      avgRent: stats.avgRent,
-      rentSampleCount: stats.rentCount,
-      avgVacancyRate: stats.avgVacancyRate,
-      vacancySampleCount: stats.vacCount,
+      totalStockSqm: stats.areaSamples ? Math.round(stats.stockArea) : null,
+      latestPeriod: currentPeriod === null ? null : quarterLabel(currentPeriod),
+      avgRent: representative.rent === null ? null : roundMetric(representative.rent),
+      rentSampleCount: stats.rentSampleCount,
+      avgVacancyRate: representative.vacancyPct === null ? null : roundMetric(representative.vacancyPct),
+      vacancySampleCount: stats.vacancySampleCount,
       sampleStatus,
       futureSupplyCount: future.count,
-      futureSupplySqm: Math.round(future.area),
-      profilePublished: published,
-      positioning:
-        parsedProfile?.research?.positioning
-        || parsedProfile?.headline
-        || SUBMARKET_POSITIONING_DEFAULTS[name]
-        || '北京重点办公片区',
+      futureSupplySqm: future.area === null ? (future.count === 0 ? 0 : null) : Math.round(future.area),
+      profilePublished: Boolean(profile),
+      positioning: parsedProfile?.research?.positioning || parsedProfile?.headline || '',
       headline: parsedProfile?.headline || '',
       overview: parsedProfile?.overview || '',
       industries: parsedProfile?.industries || '',
@@ -431,14 +292,14 @@ export async function loadBeijingSubmarketAtlas(
     totalSubmarkets: submarkets.length,
     totalBuildings: allRows.length,
     officeBenchmark: {
-      avgRent: officeBench.avgRent,
-      avgVacancyRate: officeBench.avgVacancyRate,
-      sampleBuildings: officeRows.length,
+      avgRent: officeBench.rentSampleCount < 2 || officeBench.rent === null ? null : roundMetric(officeBench.rent),
+      avgVacancyRate: officeBench.vacancySampleCount < 2 || officeBench.vacancyPct === null ? null : roundMetric(officeBench.vacancyPct),
+      sampleBuildings: currentPeriod === null ? 0 : officeBench.periods[quarterLabel(currentPeriod)] ?? 0,
     },
     parkBenchmark: {
-      avgRent: parkBench.avgRent,
-      avgVacancyRate: parkBench.avgVacancyRate,
-      sampleBuildings: parkRows.length,
+      avgRent: parkBench.rentSampleCount < 2 || parkBench.rent === null ? null : roundMetric(parkBench.rent),
+      avgVacancyRate: parkBench.vacancySampleCount < 2 || parkBench.vacancyPct === null ? null : roundMetric(parkBench.vacancyPct),
+      sampleBuildings: currentPeriod === null ? 0 : parkBench.periods[quarterLabel(currentPeriod)] ?? 0,
     },
     submarkets,
     evidence,
@@ -503,73 +364,27 @@ export async function loadBuildingAssetDossier(
       .eq('status', 'ready')
       .order('created_at', { ascending: false })
       .limit(20),
-    client
-      .from('buildings')
-      .select(
-        'id,name,submarket,grade,building_metrics(record_year,record_quarter,total_area,net_effective_rent,vacant_area,vacancy_rate,is_locked,is_draft)',
-      )
-      .eq('is_active', true)
-      .eq('tracking_scope', 'tracked')
-      .or('project_type.neq.future,project_type.is.null')
-      .in('submarket', submarketDatabaseNames(submarket))
-      .limit(300),
+    readPagedRows((from, to) => client.from('buildings')
+      .select('id,name,submarket,grade,building_metrics(id,record_year,record_quarter,total_area,net_effective_rent,vacant_area,is_locked,is_draft)')
+      .eq('is_active', true).eq('tracking_scope', 'tracked').or('project_type.neq.future,project_type.is.null')
+      .in('submarket', submarketDatabaseNames(submarket)).neq('id', canonicalId).order('id').range(from, to)),
   ]);
 
   if (metricsRes.error) throw new Error('DOSSIER_METRICS_READ_FAILED');
 
-  const history: BuildingMetricHistoryPoint[] = ((metricsRes.data ?? []) as RawMetricRow[]).map(row => {
-    const area = finiteNum(row.total_area);
-    const rent = finiteNum(row.net_effective_rent);
-    const vacantAreaSqm = finiteNum(row.vacant_area);
-    return {
-      period: formatMetricPeriod(row),
-      recordYear: row.record_year,
-      recordQuarter: row.record_quarter,
-      rent: rent !== null ? round(rent, 1) : null,
-      vacancyRate: normalizeVacancyPct(finiteNum(row.vacancy_rate), vacantAreaSqm, area),
-      vacantAreaSqm,
-      totalAreaSqm: area,
-      dataSource: row.data_source ?? null,
-    };
-  });
-
-  const latest = history[history.length - 1] ?? null;
-
-  // Compute same-submarket peer benchmark (matching product type: office vs park)
-  const peerRows: AtlasBuildingRow[] = [];
-  if (!peersRes.error && Array.isArray(peersRes.data)) {
-    for (const peer of peersRes.data as RawBuildingRow[]) {
-      const peerGrade = officeGrade(peer.grade);
-      const peerProduct = peerGrade === 'park' ? 'park' : peerGrade === 'a' || peerGrade === 'b' ? 'office' : 'other';
-      if (productType !== 'other' && peerProduct !== productType) continue;
-      const peerLatest = latestFormalMetric(peer.building_metrics ?? []);
-      const peerArea = finiteNum(peerLatest?.total_area);
-      const peerRent = finiteNum(peerLatest?.net_effective_rent);
-      const peerVac = normalizeVacancyPct(
-        finiteNum(peerLatest?.vacancy_rate),
-        finiteNum(peerLatest?.vacant_area),
-        peerArea,
-      );
-      peerRows.push({
-        id: peer.id,
-        name: peer.name,
-        submarket,
-        district: null,
-        grade: peer.grade ?? null,
-        productType: peerProduct,
-        address: null,
-        completionYear: null,
-        totalAreaSqm: peerArea,
-        latestPeriod: peerLatest ? formatMetricPeriod(peerLatest) : null,
-        rent: peerRent !== null ? round(peerRent, 1) : null,
-        vacancyRate: peerVac,
-        leed: null,
-        photoCount: 0,
-      });
-    }
-  }
-  const peerStats = computeWeightedStats(peerRows);
-
+  if (brochureRes.error || photosRes.error || materialsRes.error) throw new Error('DOSSIER_MATERIALS_READ_FAILED');
+  const history: BuildingMetricHistoryPoint[] = ((metricsRes.data ?? []) as RawMetricRow[])
+    .filter(isFormalQuarterlyFact).map(row => ({
+      period: formatMetricPeriod(row), recordYear: row.record_year, recordQuarter: row.record_quarter,
+      ...reportMetric(row), dataSource: row.data_source ?? null,
+    }));
+  const latest = history.at(-1) ?? null;
+  const period = latest ? quarterKey({ record_year: latest.recordYear, record_quarter: latest.recordQuarter }) : null;
+  const peers = (peersRes as Parameters<typeof reportQuarterStats>[0])
+    .filter(peer => peer.id !== canonicalId && productType !== 'other'
+      && (productType === 'park' ? officeGrade(peer.grade) === 'park' : ['a', 'b'].includes(officeGrade(peer.grade))));
+  const peerStats = marketRepresentative(reportQuarterStats(peers, period));
+  const peerCount = peers.filter(peer => peer.building_metrics?.some(m => isFormalQuarterlyFact(m) && quarterKey(m) === period)).length;
   const brochure = (!brochureRes.error && brochureRes.data ? brochureRes.data : null) as Record<string, unknown> | null;
   const photos = photoSummaries(photosRes.error ? [] : photosRes.data).map(photo => ({
     id: photo.id,
@@ -624,11 +439,11 @@ export async function loadBuildingAssetDossier(
       entityIds: [`submarket:${submarket}`],
       sourceType: 'building_metrics',
       metric: 'submarket_peer_benchmark',
-      period: peerStats.latestPeriod,
+      period: latest?.period ?? null,
       value: {
-        peerCount: peerRows.length,
-        avgRent: peerStats.avgRent,
-        avgVacancyRate: peerStats.avgVacancyRate,
+        peerCount: peerCount,
+        avgRent: peerStats.rent,
+        avgVacancyRate: peerStats.vacancyPct,
       },
       unit: 'CNY/sqm/month | %',
       quality: { productType },
@@ -661,17 +476,17 @@ export async function loadBuildingAssetDossier(
     },
     peerComparison: {
       submarket,
-      productLabel: productType === 'park' ? '同区产业园' : '同区写字楼',
-      peerCount: peerRows.length,
-      submarketAvgRent: peerStats.avgRent,
-      submarketAvgVacancyRate: peerStats.avgVacancyRate,
+      productLabel: productType === 'park' ? '同区产业园' : productType === 'office' ? '同区写字楼' : '同区同类楼宇',
+      peerCount: peerCount,
+      submarketAvgRent: peerStats.rent === null ? null : roundMetric(peerStats.rent),
+      submarketAvgVacancyRate: peerStats.vacancyPct === null ? null : roundMetric(peerStats.vacancyPct),
       rentDiffVsSubmarket:
-        latest?.rent !== null && latest?.rent !== undefined && peerStats.avgRent !== null
-          ? round(latest.rent - peerStats.avgRent, 1)
+        latest?.rent !== null && latest?.rent !== undefined && peerStats.rent !== null
+          ? round(latest.rent - peerStats.rent, 1)
           : null,
       vacancyDiffVsSubmarketPct:
-        latest?.vacancyRate !== null && latest?.vacancyRate !== undefined && peerStats.avgVacancyRate !== null
-          ? round(latest.vacancyRate - peerStats.avgVacancyRate, 1)
+        latest?.vacancyRate !== null && latest?.vacancyRate !== undefined && peerStats.vacancyPct !== null
+          ? round(latest.vacancyRate - peerStats.vacancyPct, 1)
           : null,
     },
     history,

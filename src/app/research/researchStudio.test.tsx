@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import type {
@@ -8,6 +8,10 @@ import type {
 import { SubmarketAtlasPage } from './submarkets/SubmarketAtlasPage';
 import { BuildingAssetDossier } from './buildings/[id]/BuildingAssetDossier';
 
+const photoClient = vi.hoisted(() => vi.fn());
+vi.mock('@/src/services/buildingPhotosClient', () => ({ loadStoredBuildingPhoto: photoClient }));
+
+let queryString = '';
 const ctx = {
   status: 'authenticated' as 'authenticated' | 'unauthenticated' | 'loading',
   session: {
@@ -18,7 +22,7 @@ const ctx = {
 };
 
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(queryString),
 }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ctx }));
 vi.mock('@/src/services/impersonationHeaders', () => ({
@@ -176,7 +180,10 @@ const dossierFixture: BuildingAssetDossierPayload = {
   photos: [
     { id: 'p1', caption: '建筑立面实景', accessUrl: '/api/map/building-photos?building_id=x&photo_id=p1&preview=1' },
   ],
-  materials: [{ id: 'm1', title: '中国尊2026招租楼书', kind: 'PDF', createdAt: '2026-09-01' }],
+  materials: [
+    { id: 'm1', title: '中国尊2026招租楼书', kind: 'PDF', createdAt: '2026-09-01' },
+    { id: 'm2', title: '中国尊2026招租楼书', kind: 'PDF', createdAt: '2026-10-01' },
+  ],
   evidence: {
     version: 'evidence-package/1',
     packageId: 'ep1-dossier123456789',
@@ -191,6 +198,11 @@ const fetcher = vi.fn();
 
 beforeEach(() => {
   ctx.status = 'authenticated';
+  queryString = '';
+  photoClient.mockReset().mockImplementation(async (_building, _id, _signal, mode) => ({
+    url: mode === 'original' ? '/original-example.webp' : '/preview-example.webp',
+    is_preview: mode !== 'original', source_url: '/licensed-source', source_name: '照片来源',
+  }));
   fetcher.mockReset().mockImplementation(async (input: string) => {
     const payload = input.includes('/api/research/buildings/') ? dossierFixture : atlasFixture;
     return new Response(JSON.stringify({ payload }), {
@@ -214,7 +226,11 @@ describe('Stage 3: 16-Submarket Market Atlas & Building Asset Dossier', () => {
       </PitchHandoffProvider>,
     );
 
-    expect(await screen.findByText('CBD：高端写字楼核心区')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'CBD' })).toBeInTheDocument();
+    expect(screen.getByText('高端写字楼核心区')).toBeInTheDocument();
+    const benchmarks = screen.getByRole('region', { name: '图鉴内同类市场参考' });
+    expect(within(benchmarks).getByText('2026Q3')).toBeInTheDocument();
+    expect(screen.getByText(/较图鉴内同类高 95 元/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /查看资产档案/ })).toHaveAttribute(
       'href',
       `/research/buildings/${BUILDING_ID}`,
@@ -224,9 +240,46 @@ describe('Stage 3: 16-Submarket Market Atlas & Building Asset Dossier', () => {
     const handoff = readPitchHandoff(new URL(pitchLink.getAttribute('href')!, window.location.origin).hash);
     expect(handoff).toEqual({ source: { kind: 'submarket', key: 'CBD' } });
 
-    // Switch to 亦庄 (unpublished profile -> shows honest notice)
-    fireEvent.click(screen.getByRole('button', { name: /亦庄/ }));
-    expect(screen.getByText(/暂未发布人工编辑的深度片区简报/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '产业园' }));
+    expect(screen.getByRole('heading', { name: '亦庄' })).toBeInTheDocument();
+    expect(screen.getByText('该片区研究简报尚未发布。')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '将 CBD 加入 Pitch' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '商办混合' }));
+    expect(screen.getByText('暂无该类型的跟踪片区。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '阅读CBD片区研究' }));
+    expect(screen.getByRole('heading', { name: 'CBD' })).toBeInTheDocument();
+  });
+
+  it('resolves incoming submarket links, displays the selected metric and distinguishes missing area from zero', async () => {
+    queryString = 'submarket=亦庄';
+    const fixture = structuredClone(atlasFixture);
+    fixture.submarkets[0].totalStockSqm = null;
+    fixture.submarkets[1].totalStockSqm = 0;
+    fixture.submarkets[1].profilePublished = true;
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ payload: fixture })));
+    const { rerender } = render(<SubmarketAtlasPage />);
+    expect(await screen.findByRole('heading', { name: '亦庄' })).toBeInTheDocument();
+    expect(screen.getByText('暂无可展示的片区简报正文。')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '比较指标' }), { target: { value: 'stock' } });
+    expect(screen.getByRole('button', { name: '亦庄，披露面积 0 万㎡' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'CBD，披露面积 未披露' })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '选择片区' }), { target: { value: 'CBD' } });
+    expect(screen.getByRole('heading', { name: 'CBD' })).toBeInTheDocument();
+    queryString = '';
+    rerender(<SubmarketAtlasPage />);
+    queryString = 'submarket=亦庄';
+    rerender(<SubmarketAtlasPage />);
+    expect(screen.getByRole('heading', { name: '亦庄' })).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the previous asset when a different building fails to load', async () => {
+    const { rerender } = render(<BuildingAssetDossier buildingId={BUILDING_ID} />);
+    expect(await screen.findByRole('heading', { name: '中国尊' })).toBeInTheDocument();
+    fetcher.mockResolvedValueOnce(new Response('{}', { status: 404 }));
+    rerender(<BuildingAssetDossier buildingId="missing" />);
+    expect(screen.queryByRole('heading', { name: '中国尊' })).not.toBeInTheDocument();
+    expect(await screen.findByText(/未找到该楼宇/)).toBeInTheDocument();
   });
 
   it('renders BuildingAssetDossier with dual-source specs, peer benchmark, photos/materials, and Pitch handoff', async () => {
@@ -238,9 +291,17 @@ describe('Stage 3: 16-Submarket Market Atlas & Building Asset Dossier', () => {
 
     expect(await screen.findByRole('heading', { name: '中国尊' })).toBeInTheDocument();
     expect(screen.getByText('CITIC Tower')).toBeInTheDocument();
-    expect(screen.getByText('310 元/㎡/月')).toBeInTheDocument();
+    expect(screen.getByText('310', { selector: 'b' })).toBeInTheDocument();
+    expect(screen.getByText('-5.5 个百分点')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '空置率' }));
+    expect(within(screen.getByRole('list', { name: '季度空置率' })).getByText('12.5')).toBeInTheDocument();
+    expect((await screen.findByRole('img', { name: '建筑立面实景' })).getAttribute('src')).toContain('preview-example.webp');
+    fireEvent.click(screen.getByRole('button', { name: '查看原图' }));
+    expect(await screen.findByRole('link', { name: /打开原图/ })).toHaveAttribute('href', '/original-example.webp');
+    expect(screen.getByRole('link', { name: /在楼宇资料库中查看/ })).toHaveAttribute('href', `/map?building=${BUILDING_ID}&section=brochure`);
     expect(screen.getByText(/地铁10号线金台夕照站/)).toBeInTheDocument();
     expect(screen.getByText('中国尊2026招租楼书')).toBeInTheDocument();
+    expect(screen.getByText('PDF · 2 份同名资料')).toBeInTheDocument();
 
     const pitchLinks = screen.getAllByRole('link', { name: /加入 Pitch/ });
     const handoff = readPitchHandoff(new URL(pitchLinks[0].getAttribute('href')!, window.location.origin).hash);

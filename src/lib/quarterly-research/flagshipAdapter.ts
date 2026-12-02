@@ -1,4 +1,5 @@
 import 'server-only';
+import { readPagedRows } from '@/src/utils/readPagedRows';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -489,24 +490,14 @@ export async function matchFocusProjectsToBuildings(
   if (!client || projects.length === 0) return { matched, status: 'unavailable' };
 
   try {
-    const [{ data: buildings, error: buildingError }, { data: nameAliases, error: aliasError }] = await Promise.all([
-      client
-        .from('buildings')
+    const [buildings, nameAliases] = await Promise.all([
+      readPagedRows((from, to) => client.from('buildings')
         .select('id,name,submarket,district,grade,former_names,project_type')
-        .eq('is_active', true)
-        .eq('tracking_scope', 'tracked')
-        .limit(1000),
-      client
-        .from('lease_building_name_map')
-        .select('building_id,alias_name')
-        .eq('market_code', 'BJ')
-        .in('verification_status', ['AUTO_VERIFIED', 'MANUAL_VERIFIED'])
-        .limit(1000),
+        .eq('is_active', true).eq('tracking_scope', 'tracked').order('id').range(from, to)),
+      readPagedRows((from, to) => client.from('lease_building_name_map')
+        .select('building_id,alias_name').eq('market_code', 'BJ')
+        .in('verification_status', ['AUTO_VERIFIED', 'MANUAL_VERIFIED']).order('alias_name').range(from, to)),
     ]);
-
-    if (buildingError || !Array.isArray(buildings)) {
-      return { matched, status: 'unavailable' };
-    }
 
     type BuildingRow = {
       id: string;
@@ -520,7 +511,7 @@ export async function matchFocusProjectsToBuildings(
 
     const rows = buildings as BuildingRow[];
     const aliasesByBuilding = new Map<string, string[]>();
-    if (!aliasError && Array.isArray(nameAliases)) {
+    if (nameAliases.length) {
       for (const row of nameAliases as Array<{ building_id: string; alias_name: string }>) {
         if (!row.building_id || !row.alias_name) continue;
         const list = aliasesByBuilding.get(row.building_id) ?? [];

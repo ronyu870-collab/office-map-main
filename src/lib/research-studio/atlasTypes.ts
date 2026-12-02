@@ -33,7 +33,7 @@ export type SubmarketAtlasEntry = {
   buildingCount: number;
   officeCount: number;
   parkCount: number;
-  totalStockSqm: number;
+  totalStockSqm: number | null;
   latestPeriod: string | null;
   avgRent: number | null;
   rentSampleCount: number;
@@ -41,7 +41,7 @@ export type SubmarketAtlasEntry = {
   vacancySampleCount: number;
   sampleStatus: 'sufficient' | 'sparse' | 'empty';
   futureSupplyCount: number;
-  futureSupplySqm: number;
+  futureSupplySqm: number | null;
   profilePublished: boolean;
   positioning: string;
   headline: string;

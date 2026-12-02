@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/src/services/buildingIdentity', () => ({
@@ -26,104 +26,27 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
     const wjParkId = '33333333-3333-4333-8333-333333333333';
     const yzParkId = '44444444-4444-4444-8444-444444444444';
 
-    const fakeClient = {
-      from: (table: string) => {
-        if (table === 'buildings') {
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  or: () => ({
-                    limit: async () => ({
-                      data: [
-                        {
-                          id: cbdId,
-                          name: '中国尊',
-                          submarket: 'CBD',
-                          district: '朝阳区',
-                          grade: '超甲级',
-                          total_area: 350000,
-                          building_metrics: [
-                            { record_year: 2026, record_quarter: 3, total_area: 350000, net_effective_rent: 310, vacancy_rate: 14.5, is_locked: true, is_draft: false },
-                          ],
-                        },
-                        {
-                          id: wjOfficeId,
-                          name: '望京SOHO',
-                          submarket: '望京-酒仙桥',
-                          district: '朝阳区',
-                          grade: '甲级',
-                          total_area: 180000,
-                          building_metrics: [
-                            { record_year: 2026, record_quarter: 3, total_area: 180000, net_effective_rent: 145, vacancy_rate: 28.0, is_locked: true, is_draft: false },
-                          ],
-                        },
-                        {
-                          id: wjParkId,
-                          name: '电子城IT产业园',
-                          submarket: '望京-酒仙桥',
-                          district: '朝阳区',
-                          grade: '产业园',
-                          total_area: 120000,
-                          building_metrics: [
-                            { record_year: 2026, record_quarter: 3, total_area: 120000, net_effective_rent: 112, vacancy_rate: 22.0, is_locked: true, is_draft: false },
-                          ],
-                        },
-                        {
-                          id: yzParkId,
-                          name: '亦庄生物医药园',
-                          submarket: '亦庄',
-                          district: '大兴区',
-                          grade: '产业园',
-                          total_area: 90000,
-                          building_metrics: [
-                            { record_year: 2026, record_quarter: 3, total_area: 90000, net_effective_rent: 95, vacancy_rate: 16.0, is_locked: true, is_draft: false },
-                          ],
-                        },
-                      ],
-                      error: null,
-                    }),
-                  }),
-                }),
-              }),
-            }),
-          };
-        }
-        if (table === 'map_submarket_profiles') {
-          return {
-            select: () => ({
-              limit: async () => ({
-                data: [{ submarket: 'CBD', is_published: true, headline: '总部核心资产带', overview: '实测概述' }],
-                error: null,
-              }),
-            }),
-          };
-        }
-        if (table === 'future_supplies') {
-          return {
-            select: () => ({
-              limit: async () => ({
-                data: [{ id: 'fs1', submarket: 'CBD', office_area: 80000, status: 'pending' }],
-                error: null,
-              }),
-            }),
-          };
-        }
-        if (table === 'building_photos') {
-          return {
-            select: () => ({
-              eq: () => ({
-                limit: async () => ({
-                  data: [{ id: 'p1', building_id: cbdId }],
-                  error: null,
-                }),
-              }),
-            }),
-          };
-        }
-        throw new Error(`Unexpected table ${table}`);
-      },
-    } as unknown as SupabaseClient;
+    const item = (id: string, name: string, submarket: string, grade: string, quarter: number, area: number | null, rent: number, vacant: number | null) => ({
+      id, name, submarket, grade, building_metrics: [{ record_year: 2026, record_quarter: quarter, total_area: area,
+        net_effective_rent: rent, vacant_area: vacant, vacancy_rate: 0.9, is_locked: true, is_draft: false }],
+    });
+    const tables: Record<string, object[]> = {
+      buildings: [item(cbdId, '项目一', 'CBD', 'P', 3, 100, 200, 0),
+        item(wjOfficeId, '项目二', '望京酒仙桥', 'A', 2, 50, 999, 20),
+        item(wjParkId, '园区一', '望京-酒仙桥', 'BP', 3, 100, 100, null),
+        item(yzParkId, '园区二', '亦庄', 'BP', 3, null, 500, null)],
+      map_submarket_profiles: [{ submarket: 'CBD', is_published: true, headline: '总部核心资产带' },
+        { submarket: '亦庄', is_published: false, headline: '未发布稿' }],
+      future_supplies: [{ id: 'fs1', submarket: 'CBD', grade: 'A', total_area: null, status: 'future' }],
+      building_photos: [{ id: 'p1', building_id: cbdId }],
+    };
+    const fakeClient = createClient('http://localhost.invalid', 'test', { auth: { persistSession: false }, global: { fetch: async input => {
+      const url = new URL(String(input));
+      const data = tables[url.pathname.split('/').at(-1)!];
+      if (!data) return Response.json({ message: 'query failed' }, { status: 503 });
+      const offset = Number(url.searchParams.get('offset'));
+      return Response.json(data.slice(offset, offset + Number(url.searchParams.get('limit') || data.length)));
+    } } });
 
     const atlas = await loadBeijingSubmarketAtlas(fakeClient, actor);
     expect(SIXTEEN_SUBMARKETS).toHaveLength(16);
@@ -139,12 +62,25 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
     expect(cbd.marketType).toBe('office');
     expect(cbd.profilePublished).toBe(true);
     expect(cbd.futureSupplyCount).toBe(1);
+    expect(cbd.futureSupplySqm).toBeNull();
+    expect(cbd.avgVacancyRate).toBeNull();
+    expect(cbd.buildings[0].vacancyRate).toBe(0);
+    expect(wj.buildings.find(b => b.id === wjOfficeId)?.latestPeriod).toBe('2026Q2');
+    expect(wj.avgRent).toBeNull();
+    expect(wj.rentSampleCount).toBe(1);
+    expect(wj.avgVacancyRate).toBeNull();
+    expect(yz.avgRent).toBeNull();
+    expect(yz.positioning).toBe('');
+    expect(yz.totalStockSqm).toBeNull();
+    expect(bql.futureSupplySqm).toBe(0);
     expect(wj.marketType).toBe('mixed');
     expect(yz.marketType).toBe('park');
     // Unpopulated submarket stays honestly empty without fabricated metrics
     expect(bql.sampleStatus).toBe('empty');
     expect(bql.avgRent).toBeNull();
     expect(bql.avgVacancyRate).toBeNull();
+    delete tables.future_supplies;
+    await expect(loadBeijingSubmarketAtlas(fakeClient, actor)).rejects.toBeTruthy();
   });
 
   it('builds a complete building asset dossier with history, brochure specs, and peer benchmark', async () => {
@@ -164,9 +100,9 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
                   eq: () => ({
                     eq: () => ({
                       or: () => ({
-                        in: () => ({
-                          limit: async () => ({
-                            data: [
+                        in: () => ({ neq: () => ({ order: () => ({
+                          range: async (offset: number) => ({
+                            data: offset ? [] : [
                               {
                                 id,
                                 name: '中国尊',
@@ -174,8 +110,15 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
                                 grade: '超甲级',
                                 total_area: 350000,
                                 building_metrics: [
-                                  { record_year: 2026, record_quarter: 3, total_area: 350000, net_effective_rent: 310, vacancy_rate: 14.0, is_locked: true, is_draft: false },
+                                  { record_year: 2026, record_quarter: 3, total_area: 350000, net_effective_rent: 310, vacant_area: 49000, is_locked: true, is_draft: false },
                                 ],
+                              },
+                              {
+                                id: 'zen-peer',
+                                name: '同区参照楼宇',
+                                submarket: 'CBD',
+                                grade: 'A',
+                                building_metrics: [{ record_year: 2026, record_quarter: 3, total_area: 100, net_effective_rent: 260, vacant_area: 18, is_locked: true }],
                               },
                               {
                                 id: '99999999-9999-4999-8999-999999999999',
@@ -184,13 +127,13 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
                                 grade: '超甲级',
                                 total_area: 150000,
                                 building_metrics: [
-                                  { record_year: 2026, record_quarter: 3, total_area: 150000, net_effective_rent: 260, vacancy_rate: 18.0, is_locked: true, is_draft: false },
+                                  { record_year: 2026, record_quarter: 3, total_area: 150000, net_effective_rent: 260, vacant_area: 27000, is_locked: true, is_draft: false },
                                 ],
                               },
                             ],
                             error: null,
                           }),
-                        }),
+                        }) }) }),
                       }),
                     }),
                   }),
@@ -234,8 +177,8 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
                     order: () => ({
                       order: async () => ({
                         data: [
-                          { record_year: 2026, record_quarter: 2, total_area: 350000, net_effective_rent: 320, vacancy_rate: 12.5, is_locked: true, is_draft: false },
-                          { record_year: 2026, record_quarter: 3, total_area: 350000, net_effective_rent: 310, vacancy_rate: 14.0, is_locked: true, is_draft: false },
+                          { record_year: 2026, record_quarter: 2, total_area: 350000, net_effective_rent: 320, vacant_area: 43750, is_locked: true, is_draft: false },
+                          { record_year: 2026, record_quarter: 3, total_area: 350000, net_effective_rent: 310, vacant_area: 49000, is_locked: true, is_draft: false },
                         ],
                         error: null,
                       }),
@@ -300,8 +243,10 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
     expect(dossier!.building.nameEn).toBe('CITIC Tower');
     expect(dossier!.history).toHaveLength(2);
     expect(dossier!.latestOperating.rent).toBe(310);
-    expect(dossier!.peerComparison.submarketAvgRent).toBe(295);
-    expect(dossier!.peerComparison.rentDiffVsSubmarket).toBe(15);
+    expect(dossier!.latestOperating.vacancyRate).toBe(14);
+    expect(dossier!.peerComparison.peerCount).toBe(2);
+    expect(dossier!.peerComparison.submarketAvgRent).toBe(260);
+    expect(dossier!.peerComparison.rentDiffVsSubmarket).toBe(50);
     expect(dossier!.building.address).toBeNull();
     expect(dossier!.brochureSpecs.address).toBe('北京市朝阳区光华路10号院');
     expect(dossier!.brochureSpecs.heightMeters).toBe(528);

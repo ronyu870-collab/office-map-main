@@ -112,7 +112,10 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
         { id: buildingUuid, name: '丽泽SOHO', project_type: 'stock', submarket: '丽泽', district: '丰台区', grade: '甲级', former_names: ['丽泽 SOHO'] },
         { id: otherUuid, name: '北京国际财富中心', submarket: '通州', district: '通州区', grade: '甲级', former_names: [] },
       ],
-      lease_building_name_map: [],
+      lease_building_name_map: [
+        ...Array.from({ length: 1030 }, (_, i) => ({ building_id: otherUuid, alias_name: '归档别名' + i })),
+        { building_id: buildingUuid, alias_name: '丽泽历史项目名' },
+      ],
       future_supplies: [{ id: 'future-supply-z8', building_id: 'z8' }],
       building_brochure_data: [{ building_id: buildingUuid, address: '北京市丰台区丽泽路', gfa_total: 172800 }],
       building_photos: [{ id: photoUuid, building_id: buildingUuid, caption: '外立面实景' }],
@@ -131,13 +134,16 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
             }
           }
           if (!(table in tables)) throw new Error('Unexpected table ' + table);
-          return Response.json(tables[table]);
+          const offset = Number(url.searchParams.get('offset') || 0);
+          const limit = Number(url.searchParams.get('limit') || tables[table].length);
+          return Response.json(tables[table].slice(offset, offset + limit));
         },
       },
     });
 
     const result = await matchFocusProjectsToBuildings(
       [
+        { id: 'paged-alias', zone: 'lize', code: '0', name: '丽泽历史项目名', deliveryYear: null, linkedBuilding: null },
         { id: 'wrong-zone', zone: 'canal', code: '1', name: '丽泽 SOHO', deliveryYear: null, linkedBuilding: null },
         { id: 'partial', zone: 'canal', code: '2', name: '国际财富', deliveryYear: null, linkedBuilding: null },
         { id: 'wrong-plot', zone: 'cbd', code: 'Z-7', name: '大家保险', deliveryYear: null, linkedBuilding: null },
@@ -152,9 +158,10 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
     );
 
     expect(result.status).toBe('linked');
+    expect(result.matched.get('paged-alias')?.buildingId).toBe(buildingUuid);
     const matched = result.matched.get('lize:1:丽泽SOHO');
     expect(matched?.buildingId).toBe(buildingUuid);
-    expect([...result.matched.keys()].sort()).toEqual(['exact-plot', 'lize:1:丽泽SOHO']);
+    expect([...result.matched.keys()].sort()).toEqual(['exact-plot', 'lize:1:丽泽SOHO', 'paged-alias']);
     expect(result.matched.get('exact-plot')?.buildingId).toBe('z8');
     expect(result.matched.get('exact-plot')?.dossierAvailable).toBe(false);
     expect(result.matched.get('exact-plot')?.mapHref).toBe('/map?future=future-supply-z8');

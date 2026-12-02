@@ -1,5 +1,6 @@
 'use client';
 
+import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
 import { useState } from 'react';
 import Link from 'next/link';
 import type { FocusProjectItem, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
@@ -44,7 +45,7 @@ export function DemandSupplyProjectsSection({
     const isExpanded = linked.dossierAvailable === true && expandedProjectId === item.id;
     const attributes = [
       linked.buildingName !== item.name && linked.buildingName,
-      linked.grade,
+      formatResearchGrade(linked.grade),
       item.deliveryYear,
       linked.photos.length > 0 && `${linked.photos.length} 张照片`,
       linked.materials.length > 0 && `${linked.materials.length} 份资料`,

@@ -25,6 +25,7 @@ export type AiReportSection = {
   id: string;
   title: string;
   body: string;
+  question?: string;
   evidenceRefs: string[];
 };
 

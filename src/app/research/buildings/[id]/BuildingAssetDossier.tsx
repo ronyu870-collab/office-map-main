@@ -2,6 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { loadStoredBuildingPhoto } from '@/src/services/buildingPhotosClient';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import {
@@ -17,21 +20,66 @@ import {
 } from '@/src/lib/research-studio/contract';
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { BuildingAssetDossierPayload } from '@/src/lib/research-studio/atlasTypes';
+import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
 import styles from './dossier.module.css';
 
 const DOSSIER_SCENES = [
-  { id: 'asset-overview', shortLabel: '01 资产快照', fullLabel: '01 资产识别与最新经营快照' },
-  { id: 'asset-trend', shortLabel: '02 租空走势', fullLabel: '02 历史租金空置走势与同区位置' },
-  { id: 'asset-specs', shortLabel: '03 建筑参数', fullLabel: '03 目录主档与楼书硬件参数' },
-  { id: 'asset-media', shortLabel: '04 资料与图库', fullLabel: '04 已授权照片与招租资料目录' },
+  { id: 'asset-overview', shortLabel: '楼宇概况', fullLabel: '楼宇概况与本季经营' },
+  { id: 'asset-trend', shortLabel: '经营走势', fullLabel: '季度经营与同区比较' },
+  { id: 'asset-specs', shortLabel: '建筑资料', fullLabel: '楼宇目录与楼书参数' },
+  { id: 'asset-media', shortLabel: '照片与楼书', fullLabel: '实景照片与业主资料' },
 ] as const;
 
-function formatNum(value: number | null, suffix = ''): string {
-  if (value === null || value === undefined) return '—';
-  return `${Math.round(value).toLocaleString('zh-CN')}${suffix}`;
+function format(value: number | null, suffix = '') {
+  return value === null ? null : value.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + suffix;
+}
+
+type Fact = readonly [string, string | null];
+function Facts({ rows }: { rows: Fact[] }) {
+  const visible = rows.filter(([, value]) => value !== null && value !== '');
+  return visible.length ? <dl className={styles.facts}>{visible.map(([label, value]) =>
+    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : <p className={styles.note}>暂无已披露资料。</p>;
+}
+
+type Photo = BuildingAssetDossierPayload['photos'][number];
+
+function PhotoReader({ buildingId, photo }: { buildingId: string; photo: Photo }) {
+  const [attempt, setAttempt] = useState(0);
+  const [mode, setMode] = useState<'preview' | 'original'>('preview');
+  const [picture, setPicture] = useState<{ url: string; preview: boolean; credit: string | null; source: string | null; license: string | null } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl = '';
+    loadStoredBuildingPhoto(buildingId, photo.id, controller.signal, mode).then(access => {
+      if (controller.signal.aborted) return;
+      if (access.previewBlob) objectUrl = URL.createObjectURL(access.previewBlob);
+      const url = objectUrl || access.url;
+      if (!url) throw new Error('照片暂不可读');
+      setPicture({ url, preview: access.is_preview, credit: access.attribution_text || access.source_name, source: access.source_url, license: access.license_url ?? null });
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [buildingId, photo.id, mode, attempt]);
+  return <figure className={styles.photo}>
+    {failed ? <p role="status">照片暂时无法显示。 <button type="button" onClick={() => { setFailed(false); setPicture(null); setAttempt(n => n + 1); }}>重试</button></p>
+      : picture ? <Image src={picture.url} alt={photo.caption} width={900} height={560} unoptimized onError={() => setFailed(true)} />
+      : <p role="status">正在载入照片…</p>}
+    <figcaption>{photo.caption}{picture?.credit && <small>{picture.source ? <a href={picture.source} target="_blank" rel="noreferrer">{picture.credit}</a> : picture.credit}</small>}
+      {picture?.license && <a href={picture.license} target="_blank" rel="noreferrer">许可说明</a>}
+      {picture && !failed && (picture.preview
+        ? <button type="button" onClick={() => { setPicture(null); setMode('original'); }}>查看原图</button>
+        : <a href={picture.url} target="_blank" rel="noreferrer">打开原图 ↗</a>)}</figcaption>
+  </figure>;
 }
 
 export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
+  const { session, status } = useAppSession();
+  const { targetUserId, targetRole } = useImpersonation();
+  const reader = [buildingId, status, session?.user.id, session?.role, session?.session.access_token, targetUserId, targetRole].join('|');
+  return <DossierReader key={reader} buildingId={buildingId} />;
+}
+
+function DossierReader({ buildingId }: { buildingId: string }) {
   const { session, status } = useAppSession();
   const pitchEnabled = usePitchHandoffEnabled();
 
@@ -47,6 +95,8 @@ export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [appendixOpen, setAppendixOpen] = useState(false);
 
+  const [trendMetric, setTrendMetric] = useState<'rent' | 'vacancyRate'>('rent');
+  const [photoIndex, setPhotoIndex] = useState(0);
   const sceneIds = useMemo(() => DOSSIER_SCENES.map(s => s.id), []);
   useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
 
@@ -64,8 +114,8 @@ export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
       provenance: {
         status: 'reported',
         scopeStatement: '单栋跟踪楼宇正式季度指标与楼书档案',
-        sourceLabel: 'buildings / building_metrics / building_brochure_data',
-        limitations: ['目录字段与楼书字段分源列示，缺失项以“—”如实保留。'],
+        sourceLabel: '楼宇目录、正式季度记录与业主楼书',
+        limitations: ['楼宇目录与业主楼书分列，建筑参数仅展示有记录的项目。'],
       },
       evidenceDigest: payload?.evidence.digest,
     }),
@@ -95,7 +145,8 @@ export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
           );
         }
         const data = (await res.json()) as { payload?: BuildingAssetDossierPayload };
-        if (stopped || !data.payload) return;
+        if (stopped) return;
+        if (!data.payload) throw new Error('资产档案暂时无法加载，请重试。');
         setPayload(data.payload);
         setError('');
         if (!loggedRef.current) {
@@ -159,465 +210,132 @@ export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
     );
   }
 
-  const { building, latestOperating, peerComparison, history, brochureSpecs, photos, materials } = payload;
+  const { building, latestOperating: latest, peerComparison: peers, history, brochureSpecs: brochure, photos, materials } = payload;
+  const atlasHref = `/research/submarkets?submarket=${encodeURIComponent(building.submarket)}`;
+  const mapHref = `/map?building=${encodeURIComponent(building.id)}`;
+  const pitch = pitchEnabled && <PitchHandoffLink source={{ kind: 'buildings', buildingIds: [building.id] }} label="加入 Pitch" />;
+  const unit = trendMetric === 'rent' ? '元/㎡/月' : '%';
+  const metricName = trendMetric === 'rent' ? '净有效租金' : '空置率';
+  const series = history.slice(-8);
+  const peak = Math.max(1, ...series.map(p => p[trendMetric] ?? 0));
+  const peerRent = peers.submarketAvgRent;
+  const peerVacancy = peers.submarketAvgVacancyRate;
+  const diff = (value: number | null, suffix: string) => value === null ? '未披露' : `${value > 0 ? '+' : ''}${format(value, suffix)}`;
+  const grade = formatResearchGrade(building.grade);
+  const location = [building.district, building.submarket].filter(Boolean).join(' · ');
+  const assetDetails = [grade, building.completionYear && `${building.completionYear} 年建成`].filter(Boolean).join(' · ');
+  const address = building.address || brochure.address;
+  const photo = photos[photoIndex];
+  const materialGroups = new Map<string, typeof materials>();
+  for (const material of materials) {
+    const group = materialGroups.get(material.title);
+    if (group) group.push(material);
+    else materialGroups.set(material.title, [material]);
+  }
 
-  // Dual-series SVG chart geometry for building history
-  const chartW = 580;
-  const chartH = 220;
-  const padL = 46;
-  const padR = 46;
-  const padT = 24;
-  const padB = 28;
-  const rents = history.map(p => p.rent).filter((v): v is number => v !== null);
-  const vacs = history.map(p => p.vacancyRate).filter((v): v is number => v !== null);
-  const minRent = rents.length ? Math.floor((Math.min(...rents) - 15) / 10) * 10 : 100;
-  const maxRent = rents.length ? Math.ceil((Math.max(...rents) + 15) / 10) * 10 : 350;
-  const minVac = vacs.length ? Math.max(0, Math.floor((Math.min(...vacs) - 3) / 5) * 5) : 0;
-  const maxVac = vacs.length ? Math.ceil((Math.max(...vacs) + 3) / 5) * 5 : 35;
-
-  const xAt = (idx: number) =>
-    history.length <= 1
-      ? padL + (chartW - padL - padR) / 2
-      : padL + (idx / (history.length - 1)) * (chartW - padL - padR);
-  const yRent = (val: number) =>
-    padT + ((maxRent - val) / (maxRent - minRent || 1)) * (chartH - padT - padB);
-  const yVac = (val: number) =>
-    padT + ((maxVac - val) / (maxVac - minVac || 1)) * (chartH - padT - padB);
-
-  const rentPath = history
-    .map((p, idx) => (p.rent !== null ? `${idx === 0 ? 'M' : 'L'}${xAt(idx).toFixed(1)} ${yRent(p.rent).toFixed(1)}` : ''))
-    .filter(Boolean)
-    .join(' ');
-  const vacPath = history
-    .map((p, idx) =>
-      p.vacancyRate !== null ? `${idx === 0 ? 'M' : 'L'}${xAt(idx).toFixed(1)} ${yVac(p.vacancyRate).toFixed(1)}` : '',
-    )
-    .filter(Boolean)
-    .join(' ');
-
-  const maxPeerRent = Math.max(latestOperating.rent ?? 0, peerComparison.submarketAvgRent ?? 0, 1) * 1.15;
-  const maxPeerVac = Math.max(latestOperating.vacancyRate ?? 0, peerComparison.submarketAvgVacancyRate ?? 0, 1) * 1.15;
-
-  return (
-    <div className={styles.page}>
-      <ReportTopBar
-        title={`${building.name} · 资产档案`}
-        homeHref={`/research/submarkets?submarket=${encodeURIComponent(building.submarket)}`}
-        homeLabel={`← ${building.submarket}图鉴`}
-        scenes={DOSSIER_SCENES}
-        activeScene={activeScene}
-        onJumpScene={jumpToScene}
-        drawerOpen={drawerOpen}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        actions={
-          <>
-            {pitchEnabled && (
-              <span className={styles.desktopOnly}>
-                <PitchHandoffLink
-                  source={{ kind: 'buildings', buildingIds: [building.id] }}
-                  className={styles.subtleLink}
-                  label="加入 Pitch"
-                />
-              </span>
-            )}
-            <Link href={`/map?building=${building.id}`} className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-              地图定位
-            </Link>
-          </>
-        }
-      />
-
-      <ReportTocDrawer
-        open={drawerOpen}
-        title={`${building.name} · 档案目录`}
-        scenes={DOSSIER_SCENES}
-        extraItems={[{ id: 'scene-appendix', label: '附录：V2 证据包与数据边界' }]}
-        onJumpScene={jumpToScene}
-        onClose={() => setDrawerOpen(false)}
-        footerLinks={
-          <>
-            <Link
-              href={`/research/submarkets?submarket=${encodeURIComponent(building.submarket)}`}
-              className={styles.subtleLink}
-              style={{ padding: 0 }}
-            >
-              返回 {building.submarket} 子市场深研
-            </Link>
-            <Link href={`/map?building=${building.id}`} className={styles.subtleLink} style={{ padding: 0 }}>
-              在地图中打开楼宇
-            </Link>
-            <Link href={`/stacking-plan/${building.id}`} className={styles.subtleLink} style={{ padding: 0 }}>
-              打开 Stacking Plan
-            </Link>
-          </>
-        }
-      />
-
-      <main className={styles.main}>
-        {/* 01 Asset Identification & Snapshot */}
-        <section id="asset-overview" className={styles.section}>
-          <div className={styles.breadcrumb}>
-            <Link href="/research/submarkets" className={styles.subtleLink} style={{ padding: 0 }}>
-              北京 16 区图鉴
-            </Link>
-            <span>/</span>
-            <Link
-              href={`/research/submarkets?submarket=${encodeURIComponent(building.submarket)}`}
-              className={styles.subtleLink}
-              style={{ padding: 0 }}
-            >
-              {building.submarket}
-            </Link>
-            <span>/</span>
-            <span>{building.name}</span>
+  return <div className={styles.page}>
+    <ReportTopBar title="楼宇资产档案" homeHref={atlasHref} homeLabel={`${building.submarket}图鉴`} scenes={DOSSIER_SCENES} activeScene={activeScene}
+      onJumpScene={jumpToScene} drawerOpen={drawerOpen} onOpenDrawer={() => setDrawerOpen(true)}
+      actions={<span className={styles.topLinks}><Link href="/research">报告中心</Link><Link href={mapHref}>楼宇地图</Link></span>} />
+    <ReportTocDrawer open={drawerOpen} title={`${building.name} · 档案目录`} scenes={DOSSIER_SCENES}
+      extraItems={[{ id: 'scene-appendix', label: '资料来源与统计口径' }]} onJumpScene={jumpToScene} onClose={() => setDrawerOpen(false)}
+      footerLinks={<div className={styles.actions}><Link href={atlasHref}>片区研究</Link><Link href={mapHref}>楼宇地图</Link><Link href="/research">报告中心</Link></div>} />
+    <main className={styles.main}>
+      <section id="asset-overview" className={styles.masthead}>
+        <div className={styles.identity}>
+          <p className={styles.eyebrow}>{location || '楼宇资产档案'}</p>
+          <div><h1>{building.name}</h1>{building.nameEn && <p className={styles.english}>{building.nameEn}</p>}</div>
+          {(assetDetails || address) && <div className={styles.address}>{assetDetails && <strong>{assetDetails}</strong>}{address && <p>{address}</p>}</div>}
+          <div className={styles.actions}>
+            <Link href={mapHref}>在地图中查看 ↗</Link>
+            <Link href={`/stacking-plan/${building.id}`}>楼层分布</Link>{pitch}
           </div>
-
-          <div className={styles.heroHeader}>
-            <div className={styles.titleGroup}>
-              <span className={styles.kickerBrand}>办公资产研究档案 · 锁定正式指标</span>
-              <h1 className={styles.heroTitle}>{building.name}</h1>
-              {building.nameEn && <span className={styles.kicker}>{building.nameEn}</span>}
-              <div className={styles.tagRow}>
-                <span className={styles.tagBrand}>{building.submarket}</span>
-                {building.district && <span className={styles.tag}>{building.district}</span>}
-                {building.grade && <span className={styles.tag}>{building.grade}</span>}
-                {(building.leed || brochureSpecs.leed) && (
-                  <span className={styles.tag}>{building.leed || brochureSpecs.leed}</span>
-                )}
-                {building.completionYear && <span className={styles.tag}>{building.completionYear} 年建成</span>}
+        </div>
+        <div className={styles.snapshot}>
+          <div className={styles.snapshotTitle}><h2>本楼经营</h2>{latest.period && <span>{latest.period}</span>}</div>
+          {latest.rent === null && latest.vacancyRate === null && latest.totalAreaSqm === null && latest.vacantAreaSqm === null
+            ? <p>暂无正式季度经营记录。</p>
+            : <>
+              <div className={styles.bigMetrics}>
+                {latest.rent !== null && <div><h3>净有效租金</h3><p><b>{format(latest.rent)}</b><span>元/㎡/月</span></p></div>}
+                {latest.vacancyRate !== null && <div><h3>空置率</h3><p><b>{format(latest.vacancyRate)}</b><span>%</span></p></div>}
               </div>
-            </div>
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-              {pitchEnabled && (
-                <PitchHandoffLink
-                  source={{ kind: 'buildings', buildingIds: [building.id] }}
-                  className={styles.subtleLink}
-                  label="将该楼宇加入 Pitch"
-                />
-              )}
-              <Link href={`/stacking-plan/${building.id}`} className={styles.subtleLink}>
-                Stacking Plan →
-              </Link>
-              <Link href={`/map?building=${building.id}`} className={styles.subtleLink}>
-                在地图中定位 →
-              </Link>
-            </div>
+              {(latest.totalAreaSqm !== null || latest.vacantAreaSqm !== null) && <div className={styles.areaLine}>
+                {latest.totalAreaSqm !== null && <span>在管面积 <strong>{format(latest.totalAreaSqm, ' ㎡')}</strong></span>}
+                {latest.vacantAreaSqm !== null && <span>空置面积 <strong>{format(latest.vacantAreaSqm, ' ㎡')}</strong></span>}
+              </div>}
+            </>}
+        </div>
+      </section>
+      <section id="asset-trend" className={styles.section}>
+        <div className={styles.sectionHead}><h2>经营走势</h2>{history.length > 0 && <small>{history.length === 1 ? history[0].period : `${history[0].period} 至 ${history[history.length - 1].period}`}</small>}</div>
+        <div className={styles.analysis}>
+          <div className={styles.history}>
+            <div className={styles.figureHead}><h3>季度记录</h3><div className={styles.switches} role="group" aria-label="经营走势指标">
+              <button type="button" aria-pressed={trendMetric === 'rent'} onClick={() => setTrendMetric('rent')}>租金</button>
+              <button type="button" aria-pressed={trendMetric === 'vacancyRate'} onClick={() => setTrendMetric('vacancyRate')}>空置率</button>
+            </div></div>
+            {series.length ? <>
+              <p className={styles.note}>{metricName}（{unit}）{history.length > series.length && ' · 最近 8 期'}</p>
+              <ol className={styles.historyRows} aria-label={`季度${metricName}`}>{series.map(p => <li key={p.period}>
+                <span>{p.period}</span><i aria-hidden="true">{p[trendMetric] !== null && <i style={{ width: `${Math.max(0, p[trendMetric]) / peak * 100}%` }} />}</i>
+                <strong>{format(p[trendMetric]) ?? '未披露'}</strong>
+              </li>)}</ol>
+              <details className={styles.details}><summary>查看完整季度记录（{history.length} 期）</summary>
+                <div className={styles.tableScroll}><table><thead><tr><th>季度</th><th>租金（元/㎡/月）</th><th>空置率</th><th>空置面积（㎡）</th></tr></thead>
+                <tbody>{history.map(p => <tr key={p.period}><th scope="row">{p.period}</th><td>{format(p.rent) ?? '未披露'}</td><td>{format(p.vacancyRate, '%') ?? '未披露'}</td><td>{format(p.vacantAreaSqm) ?? '未披露'}</td></tr>)}</tbody></table></div>
+              </details>
+            </> : <p className={styles.note}>暂无已披露的季度记录。</p>}
           </div>
-
-          <div className={styles.kpiStrip}>
-            <div className={styles.kpiCell}>
-              <span className={styles.kicker}>最新净有效租金</span>
-              <span className={styles.kpiValue}>
-                {latestOperating.rent != null ? `${latestOperating.rent} 元/㎡/月` : '—'}
-              </span>
-              <span className={styles.kicker}>
-                {peerComparison.rentDiffVsSubmarket !== null
-                  ? `较${peerComparison.productLabel}均值 ${peerComparison.rentDiffVsSubmarket > 0 ? '+' : ''}${peerComparison.rentDiffVsSubmarket} 元`
-                  : '暂无同区对比差值'}
-              </span>
-            </div>
-
-            <div className={styles.kpiCell}>
-              <span className={styles.kicker}>最新空置率</span>
-              <span className={styles.kpiValue}>
-                {latestOperating.vacancyRate != null ? `${latestOperating.vacancyRate}%` : '—'}
-              </span>
-              <span className={styles.kicker}>
-                {peerComparison.vacancyDiffVsSubmarketPct !== null
-                  ? `较${peerComparison.productLabel}均值 ${peerComparison.vacancyDiffVsSubmarketPct > 0 ? '+' : ''}${peerComparison.vacancyDiffVsSubmarketPct}pct`
-                  : '暂无同区对比差值'}
-              </span>
-            </div>
-
-            <div className={styles.kpiCell}>
-              <span className={styles.kicker}>在管总面积</span>
-              <span className={styles.kpiValue}>{formatNum(latestOperating.totalAreaSqm, ' ㎡')}</span>
-              <span className={styles.kicker}>
-                {latestOperating.vacantAreaSqm != null
-                  ? `空置面积约 ${formatNum(latestOperating.vacantAreaSqm, ' ㎡')}`
-                  : '可租面积按目录口径'}
-              </span>
-            </div>
-
-            <div className={styles.kpiCell}>
-              <span className={styles.kicker}>最新正式锁定期间</span>
-              <span className={styles.kpiValue}>{latestOperating.period || '—'}</span>
-              <span className={styles.kicker}>历史正式季度共 {history.length} 期</span>
-            </div>
+          <div className={styles.peers}>
+            <h3>同片区比较</h3>
+            {peerRent === null && peerVacancy === null ? <p className={styles.note}>暂无同季度、同类型楼宇可供比较。</p>
+            : <><p className={styles.note}>{peers.submarket} · {peers.productLabel} · {peers.peerCount} 栋可比楼宇</p>
+              <div className={styles.tableScroll}><table><thead><tr><th>指标</th><th>同类均值</th><th>本楼与均值之差</th></tr></thead><tbody>
+                {peerRent !== null && <tr><th scope="row">净有效租金</th><td>{format(peerRent, ' 元/㎡/月')}</td><td>{diff(peers.rentDiffVsSubmarket, ' 元/㎡/月')}</td></tr>}
+                {peerVacancy !== null && <tr><th scope="row">空置率</th><td>{format(peerVacancy, '%')}</td><td>{diff(peers.vacancyDiffVsSubmarketPct, ' 个百分点')}</td></tr>}
+              </tbody></table></div></>}
           </div>
-        </section>
-
-        {/* 02 Historical Trend + Submarket Peer Benchmark */}
-        <section id="asset-trend" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div>
-            <span className={styles.kicker}>02 · 经营演变与市场相对位置</span>
-            <h2 className={styles.sectionTitle}>锁定季度租金与空置率演进及同片区基准对照</h2>
-          </div>
-
-          <div className={styles.twoCol}>
-            <div className={styles.panel}>
-              <span className={styles.kicker}>历史正式季度走势（左轴：净有效租金 元/㎡/月 · 右轴：空置率 %）</span>
-              {history.length >= 2 ? (
-                <svg
-                  viewBox={`0 0 ${chartW} ${chartH}`}
-                  className={styles.chartSvg}
-                  role="img"
-                  aria-label={`${building.name} 历史租金与空置率走势图`}
-                >
-                  {[minRent, Math.round((minRent + maxRent) / 2), maxRent].map(t => (
-                    <g key={`r-${t}`}>
-                      <line x1={padL} y1={yRent(t)} x2={chartW - padR} y2={yRent(t)} stroke="#e7e4dc" />
-                      <text x={padL - 8} y={yRent(t) + 4} textAnchor="end" fontSize="11" fill="#0a4a84">
-                        {t}
-                      </text>
-                    </g>
-                  ))}
-                  {[minVac, Math.round((minVac + maxVac) / 2), maxVac].map(t => (
-                    <text
-                      key={`v-${t}`}
-                      x={chartW - padR + 8}
-                      y={yVac(t) + 4}
-                      textAnchor="start"
-                      fontSize="11"
-                      fill="#a65233"
-                    >
-                      {t}%
-                    </text>
-                  ))}
-
-                  {rentPath && <path d={rentPath} fill="none" stroke="#0a4a84" strokeWidth="2.4" />}
-                  {vacPath && <path d={vacPath} fill="none" stroke="#a65233" strokeWidth="2.2" strokeDasharray="4 3" />}
-
-                  {history.map((pt, idx) => (
-                    <g key={pt.period}>
-                      {pt.rent !== null && (
-                        <circle cx={xAt(idx)} cy={yRent(pt.rent)} r="3.5" fill="#0a4a84" />
-                      )}
-                      {pt.vacancyRate !== null && (
-                        <circle cx={xAt(idx)} cy={yVac(pt.vacancyRate)} r="3.5" fill="#a65233" />
-                      )}
-                      <text x={xAt(idx)} y={chartH - 6} textAnchor="middle" fontSize="11" fill="#5a636b">
-                        {pt.period}
-                      </text>
-                    </g>
-                  ))}
-                </svg>
-              ) : (
-                <div className={styles.emptyNote}>
-                  当前仅录入 {history.length} 期已锁定正式季度记录，暂不绘制多期折线。
-                </div>
-              )}
-            </div>
-
-            <div className={styles.panel}>
-              <span className={styles.kickerBrand}>
-                同片区相对位置 · {peerComparison.submarket}（{peerComparison.peerCount} 栋{peerComparison.productLabel}）
-              </span>
-
-              <div className={styles.peerMetric}>
-                <div className={styles.peerRowTop}>
-                  <span>本楼净有效租金</span>
-                  <strong>{latestOperating.rent != null ? `${latestOperating.rent} 元` : '—'}</strong>
-                </div>
-                <div className={styles.barTrack}>
-                  <div
-                    className={styles.barBrand}
-                    style={{ width: `${((latestOperating.rent ?? 0) / maxPeerRent) * 100}%` }}
-                  />
-                </div>
-                <div className={styles.peerRowTop}>
-                  <span className={styles.kicker}>{peerComparison.submarket} 同类均值</span>
-                  <span>{peerComparison.submarketAvgRent != null ? `${peerComparison.submarketAvgRent} 元` : '—'}</span>
-                </div>
-                <div className={styles.barTrack}>
-                  <div
-                    className={styles.barMuted}
-                    style={{ width: `${((peerComparison.submarketAvgRent ?? 0) / maxPeerRent) * 100}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className={styles.peerMetric}>
-                <div className={styles.peerRowTop}>
-                  <span>本楼空置率</span>
-                  <strong>{latestOperating.vacancyRate != null ? `${latestOperating.vacancyRate}%` : '—'}</strong>
-                </div>
-                <div className={styles.barTrack}>
-                  <div
-                    className={styles.barBrand}
-                    style={{ width: `${((latestOperating.vacancyRate ?? 0) / maxPeerVac) * 100}%` }}
-                  />
-                </div>
-                <div className={styles.peerRowTop}>
-                  <span className={styles.kicker}>{peerComparison.submarket} 同类均值</span>
-                  <span>
-                    {peerComparison.submarketAvgVacancyRate != null ? `${peerComparison.submarketAvgVacancyRate}%` : '—'}
-                  </span>
-                </div>
-                <div className={styles.barTrack}>
-                  <div
-                    className={styles.barMuted}
-                    style={{ width: `${((peerComparison.submarketAvgVacancyRate ?? 0) / maxPeerVac) * 100}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 03 Architectural Specs Ledger (Catalog vs Brochure strictly separated) */}
-        <section id="asset-specs" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div>
-            <span className={styles.kicker}>03 · 硬件条件与楼书档案（单源列示，不跨源混写）</span>
-            <h2 className={styles.sectionTitle}>目录主档与楼书技术参数对照</h2>
-          </div>
-
-          <div className={styles.equalTwoCol}>
-            <div className={styles.panel}>
-              <strong>目录主档字段（buildings）</strong>
-              <div className={styles.specList}>
-                <div className={styles.specRow}>
-                  <span className={styles.specLabel}>行政区 / 子市场</span>
-                  <span className={styles.specValue}>
-                    {building.district || '—'} · {building.submarket}
-                  </span>
-                </div>
-                <div className={styles.specRow}>
-                  <span className={styles.specLabel}>资产等级</span>
-                  <span className={styles.specValue}>{building.grade || '—'}</span>
-                </div>
-                <div className={styles.specRow}>
-                  <span className={styles.specLabel}>目录地址</span>
-                  <span className={styles.specValue}>{building.address || '—'}</span>
-                </div>
-                <div className={styles.specRow}>
-                  <span className={styles.specLabel}>建成年份</span>
-                  <span className={styles.specValue}>{building.completionYear || '—'}</span>
-                </div>
-                <div className={styles.specRow}>
-                  <span className={styles.specLabel}>目录可租面积</span>
-                  <span className={styles.specValue}>{formatNum(building.leasableAreaSqm, ' ㎡')}</span>
-                </div>
-                <div className={styles.specRow}>
-                  <span className={styles.specLabel}>历史别名</span>
-                  <span className={styles.specValue}>
-                    {building.formerNames.length ? building.formerNames.join('、') : '—'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className={styles.panel}>
-              <strong>楼书提取参数（building_brochure_data）</strong>
-              {brochureSpecs.available ? (
-                <div className={styles.specList}>
-                  <div className={styles.specRow}>
-                    <span className={styles.specLabel}>总建面 / 办公建面</span>
-                    <span className={styles.specValue}>
-                      {formatNum(brochureSpecs.gfaTotalSqm, ' ㎡')} / {formatNum(brochureSpecs.gfaOfficeSqm, ' ㎡')}
-                    </span>
-                  </div>
-                  <div className={styles.specRow}>
-                    <span className={styles.specLabel}>标准层面积</span>
-                    <span className={styles.specValue}>{formatNum(brochureSpecs.standardFloorAreaSqm, ' ㎡')}</span>
-                  </div>
-                  <div className={styles.specRow}>
-                    <span className={styles.specLabel}>建筑高度 / 层数</span>
-                    <span className={styles.specValue}>
-                      {brochureSpecs.heightMeters != null ? `${brochureSpecs.heightMeters} m` : '—'} · 地上{' '}
-                      {brochureSpecs.floorsAbove ?? '—'} 层 / 地下 {brochureSpecs.floorsBelow ?? '—'} 层
-                    </span>
-                  </div>
-                  <div className={styles.specRow}>
-                    <span className={styles.specLabel}>客梯 / 停车位</span>
-                    <span className={styles.specValue}>
-                      {brochureSpecs.elevators != null ? `${brochureSpecs.elevators} 部` : '—'} /{' '}
-                      {formatNum(brochureSpecs.parkingSpaces, ' 个')}
-                    </span>
-                  </div>
-                  <div className={styles.specRow}>
-                    <span className={styles.specLabel}>轨交通达</span>
-                    <span className={styles.specValue}>{brochureSpecs.metro || '—'}</span>
-                  </div>
-                  <div className={styles.specRow}>
-                    <span className={styles.specLabel}>物业与绿色认证</span>
-                    <span className={styles.specValue}>
-                      {[brochureSpecs.propertyManagement, brochureSpecs.leed, brochureSpecs.well, brochureSpecs.greenStandard]
-                        .filter(Boolean)
-                        .join(' · ') || '—'}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className={styles.emptyNote}>该楼宇暂未入库结构化楼书提取参数，仅展示目录主档与锁定季度指标。</div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* 04 Authorized Photos & Sales Materials */}
-        <section id="asset-media" className={`${styles.section} ${styles.sectionDivider}`}>
-          <div>
-            <span className={styles.kicker}>04 · 已授权建筑照片与招租资料目录</span>
-            <h2 className={styles.sectionTitle}>原始资料溯源入口</h2>
-          </div>
-
-          <div className={styles.equalTwoCol}>
-            <div className={styles.panel}>
-              <strong>已授权实景照片（{photos.length} 张）</strong>
-              {photos.length > 0 ? (
-                <div className={styles.mediaList}>
-                  {photos.map(photo => (
-                    <div key={photo.id} className={styles.mediaItem}>
-                      <span>{photo.caption}</span>
-                      <a href={photo.accessUrl} target="_blank" rel="noreferrer" className={styles.subtleLink} style={{ padding: 0 }}>
-                        查看原图 →
-                      </a>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className={styles.emptyNote}>暂未录入已授权实景照片，不使用占位图或外部网图。</div>
-              )}
-            </div>
-
-            <div className={styles.panel}>
-              <strong>招租楼书与销控资料（{materials.length} 份）</strong>
-              {materials.length > 0 ? (
-                <div className={styles.mediaList}>
-                  {materials.map(mat => (
-                    <div key={mat.id} className={styles.mediaItem}>
-                      <span>{mat.title}</span>
-                      <span className={styles.kicker}>{mat.kind}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className={styles.emptyNote}>暂未录入状态就绪的招租资料。</div>
-              )}
-            </div>
-          </div>
-
-          <ReportProvenanceAppendix
-            title="V2 证据包与资产口径说明"
-            subtitle={`证据包 ${payload.evidence.packageId.slice(0, 18)}… · ${payload.evidence.verified ? '校验通过' : '未校验'}`}
-            open={appendixOpen}
-            openLabel="展开证据包核验信息"
-            closeLabel="收起证据包核验信息"
-            onToggle={() => setAppendixOpen(v => !v)}
-          >
-            <div style={{ fontSize: 13, color: 'var(--rs-ink-muted)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div>• 全部经营数据仅取自已锁定非草稿季度记录，不混入草稿或未核验估算值。</div>
-              <div>• 证据包版本：{payload.evidence.version} · 摘要：{payload.evidence.digest.slice(0, 24)}…</div>
-            </div>
-          </ReportProvenanceAppendix>
-
-          <footer className={styles.footer}>
-            <strong>{building.name} · 办公资产研究档案</strong> · 高力国际北京办公楼市场数据平台
-          </footer>
-        </section>
-      </main>
-    </div>
-  );
+        </div>
+      </section>
+      <section id="asset-specs" className={styles.section}>
+        <div className={styles.sectionHead}><h2>建筑资料</h2></div>
+        <div className={styles.specColumns}>
+          <article><h3>楼宇目录</h3><Facts rows={[
+            ['片区', [building.district, building.submarket].filter(Boolean).join(' · ')], ['等级', grade], ['地址', building.address], ['建成年份', building.completionYear],
+            ['可租面积', format(building.leasableAreaSqm, ' ㎡')], ['绿色认证', building.leed], ['曾用名', building.formerNames.join('、')],
+          ]} /></article>
+          <article><h3>业主楼书</h3>{!brochure.available ? <p className={styles.note}>尚未收录楼书参数。</p> : <Facts rows={[
+            ['地址', brochure.address], ['竣工日期', brochure.completionDate], ['总建筑面积', format(brochure.gfaTotalSqm, ' ㎡')], ['办公建筑面积', format(brochure.gfaOfficeSqm, ' ㎡')],
+            ['标准层面积', format(brochure.standardFloorAreaSqm, ' ㎡')], ['建筑高度', format(brochure.heightMeters, ' 米')], ['楼层', [format(brochure.floorsAbove, ' 层（地上）'), format(brochure.floorsBelow, ' 层（地下）')].filter(Boolean).join(' · ')],
+            ['电梯', format(brochure.elevators, ' 部')], ['停车位', format(brochure.parkingSpaces, ' 个')], ['轨道交通', brochure.metro], ['物业管理', brochure.propertyManagement], ['交付标准', brochure.deliveryStandard],
+            ['空调', brochure.hvac], ['电信', brochure.telecom], ['绿色认证', [brochure.leed, brochure.well, brochure.greenStandard].filter(Boolean).join(' · ')],
+          ]} />}</article>
+        </div>
+      </section>
+      <section id="asset-media" className={styles.section}>
+        <div className={styles.sectionHead}><h2>照片与楼书</h2></div>
+        <div className={styles.specColumns}>
+          <article><h3>实景照片{photos.length > 0 && <small>{photos.length} 张</small>}</h3>
+            {photo ? <><PhotoReader key={photo.id} buildingId={building.id} photo={photo} />
+              {photos.length > 1 && <label className={styles.photoSelect}>选择照片<select value={photoIndex} onChange={e => setPhotoIndex(Number(e.target.value))}>
+                {photos.map((p, i) => <option key={p.id} value={i}>{i + 1} · {p.caption}</option>)}</select></label>}</>
+              : <p className={styles.note}>尚未收录可查看的照片。</p>}</article>
+          <article><h3>业主资料{materials.length > 0 && <small>{materials.length} 份</small>}</h3>
+            {materials.length ? <><ul className={styles.materials}>{Array.from(materialGroups, ([title, records]) => {
+              const formats = [...new Set(records.map(record => record.kind).filter(kind => kind && kind !== '资料'))];
+              const detail = [...formats, ...(records.length > 1 ? [`${records.length} 份同名资料`] : [])].join(' · ');
+              return <li key={title}><strong>{title}</strong>{detail && <small>{detail}</small>}</li>;
+            })}</ul>
+              <Link href={`${mapHref}&section=brochure`} className={styles.actionLink}>在楼宇资料库中查看 ↗</Link></>
+              : <p className={styles.note}>尚未收录可查看的楼书或招租资料。</p>}</article>
+        </div>
+      </section>
+      <ReportProvenanceAppendix title="资料来源与统计口径" subtitle="楼宇目录、业主楼书与正式季度记录"
+        open={appendixOpen} openLabel="查看说明" closeLabel="收起说明" onToggle={() => setAppendixOpen(v => !v)}>
+        <p>经营指标取自正式季度记录。同片区比较采用同季度其他同类楼宇的经营数据。建筑参数按目录与业主楼书分别列出。</p>
+        <p>本次记录 {payload.evidence.itemCount} 项 · {payload.evidence.verified ? '来源校验通过' : '来源待核验'} · {payload.evidence.digest}</p>
+      </ReportProvenanceAppendix>
+    </main>
+  </div>;
 }
