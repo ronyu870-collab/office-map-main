@@ -12,23 +12,9 @@ import { loadDataAuthority } from './serverAuthority';
 import { readQuerySnapshots } from './snapshotReader';
 import { shiftQuarter } from './relativeQuarter';
 
-const normalized = (value: string) => value.normalize('NFKC').replace(/[\s·•._,，。()（）\-—/\\]+/g, '').toLowerCase();
-export type BuildingIdentity = { id: string; name: string; submarket: string | null; aliases?: string[] };
-/** Similarity may offer candidates; only canonical or governed exact identities select automatically. */
-export function resolveBuildingCandidates(name: string, rows: BuildingIdentity[], exactAliases: { building_id: string }[] = [], projectAliases: { building_id: string }[] = [], allowShortName = false) {
-  const target = normalized(name), byId = new Map(rows.map(row => [row.id, row]));
-  const projects = [...new Set(projectAliases.map(row => row.building_id))].flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
-  if (projects.length) return { unique: null, candidates: projects, reason: 'project' as const };
-  const exactIds = new Set(exactAliases.map(row => row.building_id));
-  const exact = rows.filter(row => normalized(row.name) === target || row.aliases?.some(alias => normalized(alias) === target) || exactIds.has(row.id));
-  if (exact.length === 1) return { unique: exact[0], candidates: exact, reason: 'exact' as const };
-  if (exact.length > 1) return { unique: null, candidates: exact, reason: 'ambiguous' as const };
-  const candidates = rows.filter(row => normalized(row.name).includes(target) || row.aliases?.some(alias => normalized(alias).includes(target)));
-  const shortName = (value: string) => normalized(value).replace(/(?:大厦|写字楼|中心|广场|大楼|办公楼)$/, '');
-  if (allowShortName && candidates.length === 1 && target.length >= 2 && shortName(candidates[0].name) === target)
-    return { unique: candidates[0], candidates, reason: 'short_name' as const };
-  return { unique: null, candidates, reason: 'candidate' as const };
-}
+import { resolveBuildingCandidates, type BuildingIdentity } from '@/src/lib/business-core/entities';
+export { resolveBuildingCandidates, type BuildingIdentity } from '@/src/lib/business-core/entities';
+
 export function buildingLocationTarget(question: string): string | null {
   const match = /^(?:请问)?(.{2,80}?)(?:(?:位于|属于)(?:哪个|哪一)子市场|在哪(?:个|一)?子市场)[。？?]?$/.exec(question.trim());
   const target = match?.[1].trim();
