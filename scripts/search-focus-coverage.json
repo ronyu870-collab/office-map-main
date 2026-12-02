@@ -684,5 +684,15 @@
     "cases": [
       "preserves login input focus while editing credentials and redirects authenticated shared links"
     ]
+  },
+  {
+    "id": "settings-password-focus",
+    "roots": [
+      "src/app/settings/page.tsx"
+    ],
+    "file": "src/app/settings/__tests__/password-change-session.test.tsx",
+    "cases": [
+      "focuses invalid confirmation and returns to the original shared pitch after changing the password"
+    ]
   }
 ]
