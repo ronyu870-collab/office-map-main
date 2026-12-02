@@ -132,7 +132,7 @@ try {
       await page.screenshot({ path: fileURLToPath(new URL(`${variant}-activity-${key}.png`, out)), fullPage: true });
       if (role === 'admin') {
         await page.getByRole('link', { name: '企业选址洞察报告', exact: true }).click();
-        await page.waitForURL('**/occupier-insights');
+        await page.waitForURL('**/occupier-insights/v2');
         await page.goBack();
         await page.getByRole('link', { name: '季度数据填报', exact: true }).waitFor();
       } else {
