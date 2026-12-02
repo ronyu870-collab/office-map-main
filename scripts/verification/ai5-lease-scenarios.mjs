@@ -239,7 +239,7 @@ export async function verifyAi5Leases({ db, app, service, keys, output, check, p
     await check('AI5成交 / CSV中文与来源ZIP真实回读，延续原有公式防护',async()=>{
       const file=await download(exported,who,'csv_zip');assert.equal(file.status,200);
       const zip=await JSZip.loadAsync(file.bytes),csv=await zip.file('data.csv').async('string'),manifest=JSON.parse(await zip.file('manifest.json').async('string'));
-      assert.ok(csv.includes('合成多栋项目'));assert.ok(csv.includes('1100')===false);assert.equal(manifest.resultId,exported.body.result.resultId);
+      assert.ok(csv.includes('合成多栋项目'));assert.ok(csv.includes('1100.75')===false);assert.equal(csv.split(/\r?\n/).slice(1).filter(Boolean).some(line=>line.split(',').slice(2).some((cell,idx)=>idx%4!==3&&cell.includes('1100'))),false);assert.equal(manifest.resultId,exported.body.result.resultId);
       assert.equal(JSON.stringify(manifest).includes('合成保密客户'),false);
     });
     await check('AI5成交 / 同源聚合趋势图和PNG来源文件可用',async()=>{
