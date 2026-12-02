@@ -34,6 +34,7 @@ export function readPitchAnalysisPeriods(parameters: unknown) {
 }
 
 const prefix = "#add-to-pitch=";
+export const MAX_PITCH_BUILDINGS = 20;
 export const pitchLeaseSearchSourceSchema = z.strictObject({
   kind: z.literal("lease-search"),
   dataset: z.enum(["live", "history", "combined"]),
@@ -57,7 +58,7 @@ export const pitchStackingSourceSchema = z.strictObject({
 });
 
 const sourceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("buildings"), buildingIds: z.array(z.uuid()).min(1).max(20).refine(ids => new Set(ids).size === ids.length) }),
+  z.object({ kind: z.literal("buildings"), buildingIds: z.array(z.uuid()).min(1).max(MAX_PITCH_BUILDINGS).refine(ids => new Set(ids).size === ids.length) }),
   z.object({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
   z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions) }),
   z.strictObject({ kind: z.literal("analysis-result"), id: z.uuid(), resultId: z.uuid().optional() }),

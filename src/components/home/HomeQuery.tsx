@@ -82,7 +82,8 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const [lastSuccessfulTurn, setLastSuccessfulTurn] = React.useState<string | undefined>(undefined);
   const [pendingClarification, setPendingClarification] = React.useState<string>();
   const [resumedContext, setResumedContext] = React.useState<QueryConversation | null>(null);
-  const [resumedAgent, setResumedAgent] = React.useState(false);
+  const [resumedAgent, setResumedAgent] = React.useState<boolean | null>(null);
+  const [recoveryContextMissing, setRecoveryContextMissing] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [compactHistoryOpen, setCompactHistoryOpen] = React.useState(false);
   const [historyMounted, setHistoryMounted] = React.useState(false);
@@ -153,7 +154,14 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const detailClose = React.useRef(detail?.close);
   React.useEffect(() => { detailClose.current = detail?.close; }, [detail?.close]);
   const storageKey = `trusted-query:last:${queryScopeKey(scope)}`;
-  const clearSaved = React.useCallback(() => { setSavedId(null); try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ } }, [storageKey]);
+  const clearSaved = React.useCallback(() => {
+    setSavedId(null);
+    try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
+  }, [storageKey]);
+  const switchDraft = React.useCallback((id: string | null) => {
+    composing.current = false;
+    draftStore.switchTo(id);
+  }, [draftStore]);
   const resetConversation = React.useCallback((reason?: 'access_revoked' | 'identity_changed') => {
     const clearDraft = !!reason;
     generation.current++; current.current?.abort(); current.current = null;
@@ -162,16 +170,17 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     setHistoryContextEpoch(value => value + 1);
     setHistoryCursor(undefined); setHistoryLoading(false); setHistoryError(''); setHelpOpen(false);
     setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setConversationId(crypto.randomUUID());
-    setResumedContext(null); setResumedAgent(false); setBuildingSelection(null); setResearchOpen(false);
+    setRecoveryContextMissing(false); switchDraft(null);
+    setResumedContext(null); setResumedAgent(null); setBuildingSelection(null); setResearchOpen(false);
     setBusy(false); setHistoryWork(false); setConfirmedFailure(false); setTerminalFailure(false); setReply(null); setAttempt(null); setHistory([]); setCollapsed(false); setMessage(''); setStreamDraft('');
     if (clearDraft) {
       console.info('AI_WORKSPACE_EXIT', { reason });
       detailClose.current?.();
-      setDraft(''); composing.current = false; clearWorkspaceComposition(); exitWorkspace();
+      draftStore.clear(); clearWorkspaceComposition(); exitWorkspace();
       setHistoryOpen(false); setCompactHistoryOpen(false); setHistoryMounted(false); setResearchMounted(false);
     }
     clearSaved();
-  }, [clearSaved, exitWorkspace, clearWorkspaceComposition, setDraft]);
+  }, [clearSaved, exitWorkspace, clearWorkspaceComposition, draftStore, switchDraft]);
 
   React.useEffect(() => {
     alive.current = true; generation.current++;
@@ -227,9 +236,10 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       clearSaved();
     }
     const agentAvailable = access.agentEnabled === true && !!next.conversation && !next.buildingSelection && !next.replayRequestId
-      && (!next.conversation.resumeToken || resumedAgent);
+      && (resumedAgent ?? !next.conversation.resumeToken);
     const transport = next.transport ?? (agentAvailable ? access.agentStreamEnabled ? 'stream' : 'agent' : 'query');
     next = { ...next, transport };
+    if (!historical && !recovering && next.conversation) switchDraft(next.conversation.id);
     setBusy(true); setHistoryWork(!!historical);
     const progress = recovering ? '正在核对权限并恢复结果…' : '正在处理你的问题…';
     const updateHistory = (updated: Turn) => setHistory(items => items.map(item =>
@@ -242,15 +252,15 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     }
     let observedRequestId = next.requestId, receiptConfirmed = next.receiptConfirmed;
     const requestState = () => ({ ...next, requestId: observedRequestId, receiptConfirmed });
-    const rememberRequest = (requestId: string, confirmed = false) => {
+    const rememberRequest = (requestId: string, confirmed = false, snapshot?: Attempt) => {
       observedRequestId = requestId;
       receiptConfirmed ||= confirmed;
       if (historical) {
         updateHistory({ ...historical, attempt: requestState(), confirmedFailure: false });
         return;
       }
-      setAttempt(requestState()); setSavedId(requestId);
-      try { sessionStorage.setItem(storageKey, requestId); } catch { /* Storage is optional. */ }
+      setAttempt(snapshot ?? requestState()); setSavedId(requestId);
+      try { sessionStorage.setItem(storageKey, requestId); } catch { /* Only an opaque request identifier is stored. */ }
     };
     try {
       const payload = { idempotencyKey: next.idempotencyKey, question: next.question, ...(next.conversation ? { conversation: next.conversation } : {}), ...(next.candidateId ? { candidateId: next.candidateId } : {}), ...(next.buildingSelection ? { buildingSelection: next.buildingSelection } : {}), ...(next.replayRequestId ? { replayRequestId: next.replayRequestId } : {}) };
@@ -287,7 +297,22 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       const confirmed = recovering && failureConfirmed(result);
       observedRequestId = result.requestId ?? observedRequestId;
       receiptConfirmed ||= confirmsReceipt(result) || confirmed;
-      const updated = requestState();
+      const completed = ['ready', 'assistant', 'clarification'].includes(result.status);
+      let responseConversation = result.conversation ?? next.conversation;
+      const recoveredParent = result.requestId;
+      let recoveredAgent = result.isNativeAgent ?? null;
+      if (recovering && !historical && completed && !responseConversation && result.requestId) {
+        try {
+          const { trustedQueryHistoryClient } = await import('@/src/services/trustedQueryHistoryClient');
+          const opened = await trustedQueryHistoryClient.open(scope, { requestId: result.requestId }, controller.signal);
+          if (opened.conversation.parentRequestId === result.requestId) {
+            responseConversation = opened.conversation;
+            recoveredAgent = opened.selected.reply.isNativeAgent === true;
+          }
+        } catch { /* The independently authorized result remains readable. */ }
+        if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
+      }
+      const updated = { ...requestState(), conversation: responseConversation };
       const historyExpired = result.status === 'failed' && result.reason === 'history_reopen';
       const terminal = excludedRetry(result) || confirmed;
       const feedback = turnMessage(result, confirmed, !!next.question);
@@ -298,25 +323,28 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         return;
       }
       setAttempt(updated); setTerminalFailure(terminal); setConfirmedFailure(confirmed);
-      if (historyExpired) { setResumedContext(null); setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setConversationId(crypto.randomUUID()); }
+      if (historyExpired) {
+        setResumedContext(null); setResumedAgent(null); setLastSuccessfulTurn(undefined);
+        setPendingClarification(undefined); setConversationId(crypto.randomUUID()); switchDraft(null);
+      }
       if (excludedRetry(result) || confirmed && !next.question || result.status === 'assistant' || result.status === 'clarification') clearSaved();
-      else if (updated.requestId) rememberRequest(updated.requestId);
+      else if (updated.requestId) rememberRequest(updated.requestId, false, updated);
       if (!recovering && result.status === 'ready' && result.result) revealNextAnswer();
       setStreamDraft(''); setReply(result);
-      // Only completed, attributed turns become parents. A restored old request
-      // without this page's conversation cannot silently seed a new dialogue.
-      const responseConversation = result.conversation ?? next.conversation;
-      const recoveredOptions = recovering && !next.conversation && result.status === 'assistant' && !!result.options?.length;
-      if ((result.status === 'ready' || result.status === 'assistant' || result.status === 'clarification') && result.requestId
-        && responseConversation && (recoveredOptions || responseConversation.id === next.conversation?.id)) {
+      const hasContext = completed && recoveredParent && responseConversation
+        && (responseConversation.id === next.conversation?.id || recovering && !next.conversation);
+      setRecoveryContextMissing(recovering && !next.conversation && completed && !hasContext);
+      if (hasContext && responseConversation && recoveredParent) {
+        if (!next.conversation) switchDraft(responseConversation.id);
         setConversationId(responseConversation.id);
         if (result.status === 'clarification' && result.reason !== 'assistant_help' || result.status === 'assistant' && !!result.options?.length) {
-          setPendingClarification(result.requestId);
+          setPendingClarification(recoveredParent);
         } else if (result.agent?.executionStatus !== 'limited') {
-          setLastSuccessfulTurn(result.requestId);
+          setLastSuccessfulTurn(recoveredParent);
           setPendingClarification(undefined);
         }
-        setResumedContext(null);
+        setResumedContext(responseConversation.resumeToken && responseConversation.parentRequestId === recoveredParent ? responseConversation : null);
+        if (recovering && !next.conversation) setResumedAgent(recoveredAgent);
       }
       setMessage(feedback);
     } catch (error) {
@@ -337,7 +365,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       if (current.current === controller) current.current = null;
       if (alive.current && ticket === generation.current) { setBusy(false); setHistoryWork(false); }
     }
-  }, [access.enabled, access.agentEnabled, access.agentStreamEnabled, resumedAgent, attempt, reply, message, confirmedFailure, clearSaved, resetConversation, scope, storageKey, revealNextAnswer]);
+  }, [access.enabled, access.agentEnabled, access.agentStreamEnabled, resumedAgent, attempt, reply, message, confirmedFailure, clearSaved, resetConversation, scope, storageKey, switchDraft, revealNextAnswer]);
   function stopWaiting() {
     generation.current++; current.current?.abort(); current.current = null; setBusy(false); setStreamDraft('');
     if (!historyWork) setMessage('已停止等待，回答可能仍在生成。可以检查状态并恢复结果。');
@@ -356,12 +384,12 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   }
   function submitDraft() {
     const draft = draftStore.value();
-    if (!draft.trim() || busy || current.current || !access.enabled || composing.current) return;
+    if (!draft.trim() || busy || current.current || !access.enabled || composing.current || recoveryContextMissing) return;
     const submitted = draft;
     scroll.followNext();
-    void run(newAttempt(submitted));
     // Clear only this synchronous submit, never a later draft on response arrival.
-    setDraft(''); input.current?.focus();
+    setDraft('');
+    void run(newAttempt(submitted)); input.current?.focus();
   }
   function followUp(action: QueryAction, turn: Turn) {
     const source = turn.reply?.conversation ?? turn.attempt.conversation;
@@ -377,7 +405,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   function reexecute() {
     if (!attempt?.requestId || busy) return;
     const id = crypto.randomUUID();
-    setConversationId(id); setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setResumedContext(null); setHistoryCursor(undefined);
+    setConversationId(id); setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setResumedContext(null); setResumedAgent(null); setHistoryCursor(undefined);
     // The server reauthorizes the archived executed plan. In particular, a
     // relative question such as "去年同期" must not shift its dates a second time.
     void run({ idempotencyKey: crypto.randomUUID(), question: attempt.question,
@@ -390,6 +418,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     setBusy(false); setHistoryWork(false); setConfirmedFailure(false); setTerminalFailure(false); setCollapsed(false); setHistoryLoading(false); setHistoryError('');
     setHistory((opened.timeline ?? []).filter(turn => turn.requestId !== selected.requestId).map(turn => historyTurn(turn, opened.conversation)));
     setHistoryCursor(opened.timeline && opened.hasMore ? opened.nextCursor : undefined);
+    switchDraft(opened.conversation.id); setRecoveryContextMissing(false);
     setConversationId(opened.conversation.id); setLastSuccessfulTurn(opened.conversation.parentRequestId);
     setPendingClarification(selected.reply.status === 'clarification' && selected.reply.reason !== 'assistant_help' || !!selected.reply.options?.length && selected.reply.status === 'assistant'
       ? selected.requestId : undefined); setResumedContext(opened.conversation);
@@ -398,7 +427,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     setReply(selected.reply); setMessage(['ready', 'assistant'].includes(selected.reply.status) || selected.reply.reason === 'assistant_help' ? '' : selected.reply.message ?? selected.reply.error ?? '已打开历史工作记录。');
     setBuildingSelection(null); setSavedId(selected.requestId);
     try { sessionStorage.setItem(storageKey, selected.requestId); } catch { /* Only an opaque request reference is stored. */ }
-  }, [storageKey]);
+  }, [storageKey, switchDraft]);
   async function loadEarlier() {
     if (!historyCursor || historyLoading || busy) return;
     const controller = new AbortController(); earlierRequest.current?.abort(); earlierRequest.current = controller;
@@ -617,12 +646,16 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     </div>
     </div>
     <div className={workspaceStyles.inputDock}>
+    {recoveryContextMissing && <div className={styles.status} role="status">
+      原结果已恢复，暂时无法接续原对话。请重试恢复，或开始新对话。
+      {activeTurn && <Button variant="ghost" disabled={busy} onClick={recoveryActions(activeTurn).onRecover}>重试恢复对话</Button>}
+    </div>}
     {access.enabled && accessError && <p role="status" className={styles.status}>暂时无法核对查询资格，已保留当前内容。连接恢复后可继续。</p>}
     {scroll.unseen && <div className={workspaceStyles.jump}><Button variant="secondary" onClick={scroll.toLatest}><ArrowDown size={14} aria-hidden="true" />回到最新消息</Button></div>}
     <div ref={workspaceComposerSlotRef} className={workspaceStyles.composerSlot}>
     <div ref={workspaceComposerRef} className={`${styles.composer} ${access.enabled ? styles.enabled : ''}`}>
       {buildingSelection && <div className={styles.selectionContext}><span>来自地图 · 已选择 {buildingSelection.ids.length} 栋楼宇</span><Button variant="ghost" onClick={() => setBuildingSelection(null)}>移除项目范围</Button></div>}
-      <HomeQueryComposer draftStore={draftStore} modelModes={access.modelModes} modelMode={selectedMode} onModelModeChange={setModeChoice} editorRef={input} composingRef={composing} enabled={access.enabled} busy={busy} followUp={!!attempt}
+      <HomeQueryComposer draftStore={draftStore} modelModes={access.modelModes} modelMode={selectedMode} onModelModeChange={setModeChoice} editorRef={input} composingRef={composing} enabled={access.enabled && !recoveryContextMissing} busy={busy} followUp={!!attempt}
         onFocus={() => { if (access.enabled && mode === 'compact') focusWorkspace(); }} onSubmit={submitDraft} onStop={stopWaiting}
         status={accessError ? '暂时无法核对查询资格，连接恢复后可继续。' : message || '目前请使用下方业务入口。'} />
     </div>

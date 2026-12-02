@@ -163,6 +163,10 @@ const businessCatalog = z.object({
     }),
   ),
 });
+const capabilitySchema = z.object({ allowedDynamic: z.array(z.string()), buildingSearch: z.boolean() });
+const auxiliaryActions = ["business", "preferences", "capabilities"] as const;
+type AuxiliaryAction = typeof auxiliaryActions[number];
+
 export function PitchWorkspace() {
   const leave = React.useRef<(() => void) | null>(null);
   const { session, status } = useAppSession(),
@@ -200,13 +204,13 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
   const paragraphLabelPrefix = React.useId();
   const [panel, setPanel] = React.useState<Panel>("home"),
     [catalog, setCatalog] = React.useState<Catalog | null>(null),
-    [templates, setTemplates] = React.useState<Template[]>([]),
+    [business, setBusiness] = React.useState<z.infer<typeof businessCatalog>>(),
+    [capabilities, setCapabilities] = React.useState<z.infer<typeof capabilitySchema>>(),
+    [auxiliaryErrors, setAuxiliaryErrors] = React.useState<AuxiliaryAction[]>([]),
+    [auxiliaryPending, setAuxiliaryPending] = React.useState(false),
     [templateCategory, setTemplateCategory] = React.useState<"all" | "favorites">("all"),
     [handoff, setHandoff] = React.useState<(PitchHandoffNavigation & { destination?: HandoffDestination }) | null>(null),
-    [preferences, setPreferences] = React.useState({
-      favorites: [] as string[],
-      recent: [] as string[],
-    });
+    [preferences, setPreferences] = React.useState<z.infer<typeof preferencesSchema>>();
   const [detail, setDetail] = React.useState<WorkspaceDetail | null>(null),
     [recovery, setRecovery] = React.useState<Recovery>(),
     [draft, setDraft] = React.useState<Draft | null>(null),
@@ -240,7 +244,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     [assistSeed, setAssistSeed] = React.useState(""),
     [creationBrief, setCreationBrief] = React.useState(""),
     [creationEntryScope, setCreationEntryScope] = React.useState<PitchScope>(),
-    [buildingSearch, setBuildingSearch] = React.useState(false);
+    [catalogAttempt, setCatalogAttempt] = React.useState(0);
   const createFromBrief = !!creationBrief;
   const [dataBuildingsOpen, setDataBuildingsOpen] = React.useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = React.useState(false);
@@ -329,6 +333,8 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [fallbackMenuOpen]);
+  const handoffStorageKey = session.user.id === session.session.user.id
+    ? `pitch:handoff:1:${session.user.id}` : null;
   const call = React.useCallback<Call>(
     async <T,>(
       input: Record<string, unknown>,
@@ -338,6 +344,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     ) => {
       if (session.user.id !== session.session.user.id)
         throw new WorkspaceError("请先退出模拟身份。", 401);
+      const lifetime = life.current.signal;
       const { data } = await supabase.auth.getSession();
       if (data.session?.user.id !== session.session.user.id)
         throw new WorkspaceError("账号已切换，请重新进入工作台。", 401);
@@ -354,7 +361,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
           method: write ? "POST" : "GET",
           cache: "no-store",
           signal: AbortSignal.any([
-            life.current.signal,
+            lifetime,
             ...(signal ? [signal] : []),
           ]),
           headers: {
@@ -381,65 +388,64 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     [session.session.user.id, session.user.id],
   );
   React.useEffect(() => {
-    const c = life.current;
+    if (life.current.signal.aborted) life.current = new AbortController();
+    const controller = life.current;
     return () => {
       cancelProjectOpen();
-      c.abort();
+      controller.abort();
     };
   }, [cancelProjectOpen]);
+  const [catalogError, setCatalogError] = React.useState(false);
   React.useEffect(() => {
-    let alive = true;
-    void Promise.all([
-      call<Catalog>({ action: "catalog" }, false, ""),
-      call({ action: "catalog" }, false, "business"),
-      call({ action: "preferences" }),
-      call<{ allowedDynamic: string[]; buildingSearch: boolean }>({
-        action: "capabilities",
-      }),
-    ])
-      .then(([c, b, p, cap]) => {
-        if (!alive) return;
-        setCatalog(c);
-        if (
-          new URLSearchParams(window.location.search).get("panel") ===
-            "admin" &&
-          c.scopes.some((s) => s.canAdmin)
-        )
-          setPanel("admin");
-        setBuildingSearch(cap.buildingSearch);
-        setPreferences(preferencesSchema.parse(p));
-        const parsed = businessCatalog.parse(b);
-        setTemplates([
-          ...parsed.recipes
-            .filter((r) => r.enabled)
-            .map((r) => ({
-              id: r.id,
-              name: r.names.zh ?? r.names.en,
-              description: r.description,
-              kind: r.accepts[0],
-              recipe: r,
-              group:ECOSYSTEM_BY_ID.get(r.id)?.group,
-            })),
-          ...parsed.dynamic
-            .filter(
-              (r) =>
-                r.status === "available" && cap.allowedDynamic.includes(r.id),
-            )
-            .map((r) => ({
-              id: r.id,
-              name: r.name,
-              description: r.reason,
-              kind: "dynamic",
-            })),
-        ]);
-      })
-      .catch((e) => {
-        if (alive) setMessage(e.message);
-      });
-    return () => {
-      alive = false;
+    const controller = new AbortController();
+    void call<Catalog>({ action: "catalog" }, false, "", controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      setCatalog(value);
+      setCatalogError(false);
+      const params = new URLSearchParams(window.location.search);
+      if (!params.has("project") && params.get("panel") === "admin" && value.scopes.some(scope => scope.canAdmin)) setPanel("admin");
+    }).catch(() => {
+      if (!controller.signal.aborted) setCatalogError(true);
+    });
+    return () => controller.abort();
+  }, [call, catalogAttempt]);
+  const loadAuxiliary = React.useCallback(async (names: readonly AuxiliaryAction[], signal: AbortSignal) => {
+    const requests = {
+      business: async () => {
+        const value = businessCatalog.parse(await call({ action: "catalog" }, false, "business", signal));
+        if (!signal.aborted) setBusiness(value);
+      },
+      preferences: async () => {
+        const value = preferencesSchema.parse(await call({ action: "preferences" }, false, "workspace", signal));
+        if (!signal.aborted) setPreferences(value);
+      },
+      capabilities: async () => {
+        const value = capabilitySchema.parse(await call({ action: "capabilities" }, false, "workspace", signal));
+        if (!signal.aborted) setCapabilities(value);
+      },
     };
+    const results = await Promise.allSettled(names.map(name => requests[name]()));
+    if (signal.aborted) return;
+    setAuxiliaryErrors(previous => [
+      ...previous.filter(name => !names.includes(name)),
+      ...names.filter((_, index) => results[index].status === "rejected"),
+    ]);
+    setAuxiliaryPending(false);
   }, [call]);
+  React.useEffect(() => {
+    const controller = new AbortController();
+    void loadAuxiliary(auxiliaryActions, controller.signal);
+    return () => controller.abort();
+  }, [loadAuxiliary]);
+  const buildingSearch = capabilities?.buildingSearch ?? false;
+  const templates = React.useMemo<Template[]>(() => business ? [
+    ...business.recipes.filter(recipe => recipe.enabled).map(recipe => ({
+      id: recipe.id, name: recipe.names.zh ?? recipe.names.en, description: recipe.description,
+      kind: recipe.accepts[0], recipe, group: ECOSYSTEM_BY_ID.get(recipe.id)?.group,
+    })),
+    ...business.dynamic.filter(template => template.status === "available" && capabilities?.allowedDynamic.includes(template.id))
+      .map(template => ({ id: template.id, name: template.name, description: template.reason, kind: "dynamic" as const })),
+  ] : [], [business, capabilities]);
   const accept = React.useCallback((value: WorkspaceDetail) => {
     setRecovery(undefined);
     if (current.current.detail?.project.id !== value.project.id) {
@@ -496,37 +502,65 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     setRecovery(value);
     setPanel("recovery");
   }, []);
+  const discardStoredHandoff = React.useCallback(() => {
+    if (!handoffStorageKey) return;
+    try { sessionStorage.removeItem(handoffStorageKey); } catch { /* Storage is optional. */ }
+    if (readPitchHandoff(window.location.hash)) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, [handoffStorageKey]);
+  const closeHandoff = React.useCallback(() => {
+    discardStoredHandoff();
+    setHandoff(null);
+  }, [discardStoredHandoff]);
   React.useEffect(() => {
-    const incoming = readPitchHandoff(window.location.hash);
-    if (!incoming) return;
+    if (!handoffStorageKey) return;
     const timer = setTimeout(() => {
-      setHandoff(incoming);
-      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      const hash = window.location.hash;
+      const incoming = readPitchHandoff(hash);
+      if (incoming) {
+        try {
+          sessionStorage.setItem(handoffStorageKey, hash);
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        } catch { /* Leave the original link intact when storage fails. */ }
+        setHandoff(incoming);
+      } else {
+        try { setHandoff(readPitchHandoff(sessionStorage.getItem(handoffStorageKey) ?? "")); } catch { /* Storage is optional. */ }
+      }
     }, 0);
     return () => clearTimeout(timer);
-  }, []);
-  const linkedProjectRead = React.useRef(false);
+  }, [handoffStorageKey]);
   React.useEffect(() => {
-    if (!catalog || linkedProjectRead.current) return;
     const id = new URLSearchParams(window.location.search).get("project");
     if (!id || !z.uuid().safeParse(id).success) return;
-    linkedProjectRead.current = true;
     const { controller, isCurrent } = beginProjectOpen();
     void loadProject(id, controller.signal)
       .then((value) => {
-        if (isCurrent()) {
-          if (value.recovery) showRecovery(value.recovery);
-          else {
-            accept(value.detail);
-            setPanel("quick");
-          }
+        if (!isCurrent()) return;
+        if (value.recovery) showRecovery(value.recovery);
+        else {
+          accept(value.detail);
+          setPanel("quick");
         }
       })
       .catch((e) => {
         if (isCurrent()) setMessage(e.message);
       });
     return () => controller.abort();
-  }, [catalog, loadProject, accept, showRecovery, beginProjectOpen]);
+  }, [loadProject, accept, showRecovery, beginProjectOpen]);
+  const shownProjectId = panel === "quick" ? detail?.project.id : panel === "recovery" ? recovery?.projectId : undefined;
+  React.useLayoutEffect(() => {
+    if (!shownProjectId && panel !== "projects") return;
+    const url = new URL(window.location.href);
+    if (shownProjectId) {
+      if (url.searchParams.get("project") === shownProjectId) return;
+      url.searchParams.set("project", shownProjectId);
+    } else {
+      if (!url.searchParams.has("project")) return;
+      url.searchParams.delete("project");
+    }
+    window.history.replaceState(null, "", url);
+  }, [panel, shownProjectId]);
 
   const edit = React.useCallback((update: DraftEdit) => {
     const value = current.current;
@@ -751,6 +785,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     throw new Error("请先填写项目名称。");
   }
   const updatePreference = async (id: string) => {
+    if (!preferences) throw new Error("暂时无法读取模板偏好，请重试辅助设置。");
     const value = {
       ...preferences,
       favorites: preferences.favorites.includes(id)
@@ -795,6 +830,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
         true,
       );
       setTask({ id: taskId, state: "queued" });
+      if (!preferences) return;
       const value = {
         ...preferences,
         recent: [
@@ -1561,10 +1597,19 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
           <Button onClick={() => void run(conflictCopy)}>将编辑另存副本</Button>
         </div>
       )}
-      {!catalog ? (
-        <p className={styles.content}>
-          {message ? "当前无法打开工作台。" : "正在读取工作台…"}
-        </p>
+      {catalogError && <div className={styles.notice}>
+        <p role="status">工作台配置暂时不可用。</p>
+        <Button variant="ghost" onClick={() => setCatalogAttempt(value => value + 1)}>重试工作台配置</Button>
+      </div>}
+      {auxiliaryErrors.length > 0 && <div className={styles.notice}>
+        <p role="status">部分模板、偏好或楼宇查询功能暂时不可用。</p>
+        <Button variant="ghost" loading={auxiliaryPending} onClick={() => {
+          setAuxiliaryPending(true);
+          void loadAuxiliary(auxiliaryErrors, life.current.signal);
+        }}>重试辅助设置</Button>
+      </div>}
+      {!catalog && panel !== "projects" && panel !== "quick" && panel !== "recovery" ? (
+        !catalogError && <p className={styles.content}>正在读取工作台…</p>
       ) : (
         <>
           {panel === "templates" && (
@@ -1574,8 +1619,8 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               call={call}
               templates={templates}
               onChoose={(t) => void choose(t)}
-              favorites={preferences.favorites}
-              recent={preferences.recent}
+              favorites={preferences?.favorites ?? []}
+              recent={preferences?.recent ?? []}
               onFavorite={(id) => void run(() => updatePreference(id))}
             />
           )}
@@ -1585,7 +1630,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               <AssetPicker
                 call={call}
                 onAdd={addAssets}
-                categories={catalog.categories}
+                categories={catalog?.categories ?? []}
                 busy={busy || addingAssets || !canGenerate}
               />
             </div>
@@ -1597,7 +1642,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
             <WorkspaceRecovery key={recovery.projectId} recovery={recovery} call={call} onResolved={open}
               onBack={() => { setRecovery(undefined); openSection("projects"); }} />
           )}
-          {panel === "admin" && canManage && (
+          {panel === "admin" && catalog && canManage && (
             <Manager
               call={call}
               catalog={catalog}
@@ -1984,8 +2029,8 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       compact
                       templates={templates}
                       onChoose={(t) => void choose(t)}
-                      favorites={preferences.favorites}
-                      recent={preferences.recent}
+                      favorites={preferences?.favorites ?? []}
+                      recent={preferences?.recent ?? []}
                       onFavorite={(id) => void run(() => updatePreference(id))}
                     />
                   )}
@@ -2121,11 +2166,11 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       projectBuildingIds={detail.workspace.context.buildingIds}
                       period={draft.context.period}
                       language={draft.context.language}
-                      admin={catalog.scopes.some((s) => s.canAdmin)}
+                      admin={catalog?.scopes.some((s) => s.canAdmin) ?? false}
                       busy={busy || generationPending || conflict}
                       outlineCanResubmit={task?.outline && ["cancelled", "not_accepted"].includes(task.state)}
                       onGenerate={generate}
-                      revisionDestination={catalog.categories.find(c => c.system_code === "general" && c.enabled) &&
+                      revisionDestination={catalog?.categories.find(c => c.system_code === "general" && c.enabled) &&
                         catalog.scopes.some(s => s.canAdmin && s.canMaintain && s.organizationId === detail.project.organization_id &&
                           (s.region === null || s.region === detail.project.region) && (s.city === null || s.city === detail.project.city) &&
                           (s.businessLine === null || s.businessLine === detail.project.business_line)) ? {
@@ -2169,7 +2214,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       />
                     </>
                   ) : inspector === "assets" ? (
-                    <AssetPicker key={detail.project.id} call={call} onAdd={addAssets} categories={catalog.categories} projectId={detail.project.id}
+                    <AssetPicker key={detail.project.id} call={call} onAdd={addAssets} categories={catalog?.categories ?? []} projectId={detail.project.id}
                       busy={busy || addingAssets || generationPending || conflict || !canGenerate} />
                   ) : inspector === "properties" ? (
                     <div className={styles.properties}>
@@ -2372,7 +2417,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                                 edit((d) => ({ ...d, themeId, themeVersion }));
                               }}
                             >
-                              {catalog.themes.map((t) => (
+                              {catalog?.themes.map((t) => (
                                 <option
                                   key={t.id}
                                   value={JSON.stringify([
@@ -2393,11 +2438,11 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
           )}
         </>
       )}
-      {handoff && catalog && !buildingProposal && <HandoffReview source={handoff} call={call} theme={catalog.themes[0]} destination={handoff.destination}
+      {handoff && catalog && !buildingProposal && !createOpen && !clientProposal && <HandoffReview source={handoff} call={call} theme={catalog.themes[0]} destination={handoff.destination}
         grants={grants.flatMap(scope => scope.region && scope.city && scope.businessLine
           ? [{ organizationId: scope.organizationId, region: scope.region, city: scope.city, businessLine: scope.businessLine }] : [])}
         buildingProposals={{ scenarios: availableBuildingProposals, open: setBuildingProposal }}
-        onOpen={open} onClose={() => setHandoff(null)} />}
+        onOpen={async id => { discardStoredHandoff(); await open(id); }} onClose={closeHandoff} />}
       {photoTarget && detail && photoTarget.projectId === detail.project.id && photoTarget.version === detail.project.version &&
         photoTarget.pageId === active && <PhotoReplacementPicker key={`${photoTarget.pageId}:${photoTarget.objectId}:${photoTarget.version}`}
           call={call} detail={detail} pageId={photoTarget.pageId} objectId={photoTarget.objectId} onClose={() => setPhotoTarget(undefined)}
@@ -2416,13 +2461,13 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               const { scope, buildingIds, period, language } = buildingProposal;
               openBriefProjectSettings(question, "client", scope, { buildingIds, period, language });
               setBuildingProposal(undefined);
-              setHandoff(null);
             } : undefined}
             createProject={input => createScopedProposalProject(input, buildingProposal.scope)}
             onGenerating={setProposalGenerating} onGenerated={async id => {
+              discardStoredHandoff();
               await open(id);
               setBuildingProposal(undefined);
-              setHandoff(null);
+              closeHandoff();
             }} />
         </div>
       </Dialog>}
@@ -2451,7 +2496,9 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
         <div className={`${styles.studio} ${styles.form}`}>
           <ClientProposal key={clientProposal.projectId} projectId={clientProposal.projectId} question={clientProposal.question}
             call={call} onGenerating={setProposalGenerating} onGenerated={async id => {
+              if (handoff) discardStoredHandoff();
               await open(id);
+              if (handoff) closeHandoff();
               setClientProposal(undefined);
             }} />
         </div>

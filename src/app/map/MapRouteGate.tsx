@@ -9,8 +9,9 @@ import { useAppSession } from '@/src/components/SessionProvider';
 import type { QueryMapContext } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { IntelligenceMapRouteState } from './model/intelligenceMapHandoff';
 import { MapLoadingShell } from './components/MapLoadingShell';
+import type { MapBuildingSection } from './workspace/continuity';
 
-export type BuildingFocus = { id: string; future: boolean; section?: 'brochure' | 'availability' | 'deals'; back?: string };
+export type BuildingFocus = { id: string; future: boolean; section?: MapBuildingSection; back?: string };
 
 const MapClient = dynamic(() => import('./MapClient').then(module => module.default), {
   ssr: false,

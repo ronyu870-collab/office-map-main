@@ -1,3 +1,4 @@
+import { BROKER_ID } from '@/src/lib/broker/links';
 import type { SidebarFilterState } from '@/src/components/SidebarFilter';
 import type { RequirementCapability, RequirementParseResult } from '@/src/lib/intelligence/requirementSchema';
 import {
@@ -14,6 +15,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set<RequirementCapability['key']>(['location
 
 export type IntelligenceMapHandoff = {
   href: string;
+  buildingLinks: { id: string; href: string }[];
   filterState: SidebarFilterState;
   appliedCapabilities: RequirementCapability['key'][];
   skippedCapabilities: Array<{
@@ -89,7 +91,7 @@ function parseRepeatedValues(reader: SearchParamReader, key: string, allowed: re
   return raw;
 }
 
-export function createIntelligenceMapHandoff(result: RequirementParseResult): IntelligenceMapHandoff {
+export function createIntelligenceMapHandoff(result: RequirementParseResult, buildingIds: string[] = []): IntelligenceMapHandoff {
   const supported = supportedCapabilityKeys(result);
   const filterState = defaultFilterState();
   const appliedCapabilities: RequirementCapability['key'][] = [];
@@ -202,7 +204,12 @@ export function createIntelligenceMapHandoff(result: RequirementParseResult): In
   }
 
   return {
-    href: `/map?${params.toString()}`,
+    href: `/map?${params}`,
+    buildingLinks: unique(buildingIds).filter(id => BROKER_ID.test(id)).map(id => {
+      const focus = new URLSearchParams(params);
+      focus.set('building', id);
+      return { id, href: `/map?${focus}` };
+    }),
     filterState,
     appliedCapabilities,
     skippedCapabilities,
@@ -240,7 +247,7 @@ export function parseIntelligenceMapHandoff(reader: SearchParamReader): Intellig
     .filter((key): key is RequirementCapability['key'] => ALLOWED_CAPABILITY_KEYS.has(key as RequirementCapability['key']));
 
   const hasRealFilter = districts.length > 0 || submarkets.length > 0 || projectTypes.length > 0 || rentMin !== null || rentMax !== null;
-  if (!hasRealFilter) return null;
+  if (!hasRealFilter && !BROKER_ID.test(reader.get('building') ?? '')) return null;
 
   return {
     source: 'intelligence',

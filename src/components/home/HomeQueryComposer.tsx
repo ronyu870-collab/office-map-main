@@ -7,13 +7,26 @@ import { modelModeSchema, type ModelMode } from '@/src/lib/intelligence/agent/mo
 import styles from './HomeQuery.module.css';
 
 export function createQueryDraft() {
-  let value = '';
+  let key: string | null = null;
+  const drafts = new Map<string | null, string>();
   const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(listener => listener());
   return {
-    value: () => value,
+    value: () => drafts.get(key) ?? '',
     setValue(next: string) {
-      value = next;
-      listeners.forEach(listener => listener());
+      if (next) drafts.set(key, next);
+      else drafts.delete(key);
+      notify();
+    },
+    switchTo(next: string | null) {
+      if (key === next) return;
+      key = next;
+      notify();
+    },
+    clear() {
+      drafts.clear();
+      key = null;
+      notify();
     },
     subscribe(listener: () => void) {
       listeners.add(listener);

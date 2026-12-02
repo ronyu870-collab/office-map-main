@@ -117,17 +117,15 @@ describe('homepage AI P1 structured conversation and request ownership', () => {
     expect(client.submit.mock.calls[2][1].conversation.parentRequestId).toBe(requestIds[0]);
   });
 
-  it('does not import another conversation when restoring an earlier saved result', async () => {
+  it('continues the attributed conversation when restoring an earlier saved result', async () => {
     sessionStorage.setItem(`trusted-query:last:${JSON.stringify([scope.actorId, scope.effectiveId, scope.sessionId, scope.targetId])}`, requestIds[0]);
     const oldInput = { idempotencyKey: requestIds[2], question: '旧页问题', conversation: { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } };
     client.recover.mockResolvedValue(response(oldInput, 0, [{ id: 'trend', label: '旧对话建议', question: '最近四季度' }]));
     client.submit.mockImplementationOnce(async (_scope, input: Submission) => response(input, 1));
     const { input } = await open(); fireEvent.click(await screen.findByRole('button', { name: '检查状态并恢复结果' }));
     await screen.findByRole('region', { name: '查询结果' });
-    expect(screen.queryByRole('button', { name: '旧对话建议' })).not.toBeInTheDocument();
     send(input, '2026Q2 CBD租金'); await waitFor(() => expect(client.submit).toHaveBeenCalledOnce());
-    expect(client.submit.mock.calls[0][1].conversation).toEqual({ id: expect.any(String) });
-    expect(client.submit.mock.calls[0][1].conversation.id).not.toBe(oldInput.conversation.id);
+    expect(client.submit.mock.calls[0][1].conversation).toEqual({ id: oldInput.conversation.id, parentRequestId: requestIds[0] });
   });
 
   it('guides recovery after a temporary failure while keeping the draft and original request reference', async () => {
@@ -163,13 +161,13 @@ describe('homepage AI P1 structured conversation and request ownership', () => {
       conversation: { ...conversation, parentRequestId: requestIds[0] } });
   });
 
-  it('starts a separate conversation without inheriting the previous conditions or discarding a draft', async () => {
+  it('starts a separate conversation without inheriting the previous conditions or draft', async () => {
     client.submit.mockImplementation(async (_scope, input: Submission) => response(input, client.submit.mock.calls.length - 1));
     const { input } = await open(); send(input, '2026Q3 CBD租金'); await screen.findByRole('region', { name: '查询结果' });
     fireEvent.change(input, { target: { value: '全新问题' } });
     fireEvent.click(screen.getByRole('button', { name: '新对话' }));
-    expect(screen.queryByText('2026Q3 CBD租金')).not.toBeInTheDocument(); expect(input).toHaveValue('全新问题');
-    fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
+    expect(screen.queryByText('2026Q3 CBD租金')).not.toBeInTheDocument(); expect(input).toHaveValue('');
+    send(input, '新对话的问题');
     await waitFor(() => expect(client.submit).toHaveBeenCalledTimes(2));
     expect(client.submit.mock.calls[1][1].conversation).toEqual({ id: expect.any(String) });
     expect(client.submit.mock.calls[1][1].conversation.id).not.toBe(client.submit.mock.calls[0][1].conversation.id);

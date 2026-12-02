@@ -13,6 +13,7 @@ import { units, type QueryResultView } from '@/src/lib/intelligence/query/presen
 import type { QueryClientScope } from '@/src/services/trustedQueryClient';
 import { HomeQueryMenu } from './HomeQueryMenu';
 import { HomeQueryDetailContent, useQueryDetail } from './HomeQueryDetailPanel';
+import { HomeQueryTablePitchAction, usesTablePitchScope } from './HomeQueryResultActions';
 import { useQueryDownload } from './useQueryDownload';
 import styles from './HomeQueryDataTable.module.css';
 
@@ -45,7 +46,10 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
   const allColumns = result.table.columns.filter(column => !hiddenColumns.has(column.key));
   const deferredSearch = React.useDeferredValue(search);
   const indexes = React.useMemo(() => tableRowIndexes(result, deferredSearch, filters, sort), [result, deferredSearch, filters, sort]);
-  const buildings = React.useMemo(() => new Set(resultBuildingRows(result).map(building => building.id)), [result]);
+  const mapRows = React.useMemo(() => resultBuildingRows(result), [result]);
+  const buildings = React.useMemo(() => new Set(mapRows.map(building => building.id)), [mapRows]);
+  const rawBuildingRows = React.useMemo(() => result.parameters.agentTableView === undefined ? mapRows
+    : resultBuildingRows({ ...result, parameters: { ...result.parameters, agentTableView: undefined } }), [result, mapRows]);
   const filterOptions = React.useMemo(() => result.table.columns.filter(column => ['submarket', 'grade', 'district'].includes(column.key)).map(column => ({
     ...column, values: [...new Set(result.table.rows.map(row => tableCellText(row.cells[column.key], column.key, column.unit)))].sort(),
   })), [result]);
@@ -65,6 +69,17 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
   const canSelect = fullControls && ['list', 'rank'].includes(result.operation) && !result.parameters.agentReport && !result.parameters.researchTask;
   const canExport = ['list', 'rank'].includes(result.operation) && !result.parameters.agentReport && !result.parameters.researchTask;
   const mapEligible = resultMapEligible(result);
+  const range = selected.size ? 'selected' : deferredSearch || filters.length ? 'filtered' : 'all';
+  const rowIndexes = range === 'selected' ? [...selected].sort((a, b) => a - b) : indexes;
+  const scopedRows = rowIndexes.map(index => result.table.rows[index]);
+  const rowIds = new Set(scopedRows.map(row => row.entityId));
+  const scopedBuildings = result.parameters.businessTool === 'query_stacking_plan'
+    ? resultBuildingRows({ ...result, parameters: { ...result.parameters, agentTableView: undefined }, table: { ...result.table, rows: scopedRows } })
+    : rawBuildingRows.filter(building => rowIds.has(building.id));
+  const mapBuildings = scopedBuildings.filter(building => buildings.has(building.id));
+  const wholeMap = range === 'all' && !result.parameters.agentMap && mapBuildings.length === scopedBuildings.length
+    && mapBuildings.length === mapRows.length;
+  const scopeLabel = { all: '全部结果', filtered: '当前筛选', selected: '已选项目' }[range];
   const pageCount = Math.max(1, Math.ceil(indexes.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const shown = indexes.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
@@ -89,8 +104,21 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
       {fullControls && <HomeQueryMenu label="显示字段">{result.table.columns.map(column => <label key={column.key}>
         <input type="checkbox" checked={!hiddenColumns.has(column.key)} disabled={!hiddenColumns.has(column.key) && columns.length === 1}
           onChange={() => setHiddenColumns(current => { const next = new Set(current); if (next.has(column.key)) next.delete(column.key); else next.add(column.key); return next; })} />{column.label}</label>)}</HomeQueryMenu>}
-      {mapEligible && requestId && <Link className={styles.mapLink} href={queryMapHref(requestId, undefined, false, result.resultId)} prefetch={false}>在地图中查看</Link>}
-      {requestId && scope && internalExport && canExport && <TableExport result={result} requestId={requestId} scope={scope} filtered={indexes} selected={selected} hasFilter={!!search || filters.length > 0} />}
+      {requestId && (mapEligible || internalExport && canExport) && <span className={styles.scope}>
+        {scopeLabel} · {rowIndexes.length} 条
+      </span>}
+      {mapEligible && requestId && mapBuildings.length > 0 && (wholeMap || mapBuildings.length === 1
+        ? <Link className={styles.mapLink} href={queryMapHref(requestId, wholeMap ? undefined : mapBuildings[0].id, false, result.resultId)}
+          prefetch={false}>{wholeMap ? '在地图中查看' : '在地图中查看（1 栋）'}</Link>
+        : <HomeQueryMenu label={`在地图中查看（${mapBuildings.length} 栋）`}>
+          <p>选择一栋楼宇定位</p>
+          {mapBuildings.map(building => <Link key={building.id} className={styles.mapLink}
+            href={queryMapHref(requestId, building.id, false, result.resultId)} prefetch={false}>{building.name}</Link>)}
+        </HomeQueryMenu>)}
+      {requestId && scope && internalExport && canExport && <TableExport result={result} requestId={requestId} scope={scope}
+        range={range} rowIndexes={rowIndexes} scopeLabel={scopeLabel} />}
+      {requestId && internalExport && usesTablePitchScope(result) && <HomeQueryTablePitchAction
+        result={result} buildingIds={scopedBuildings.map(building => building.id)} />}
       </div>
     </div>
     {(search || filters.length > 0 || selected.size > 0 || sort) && <div className={styles.selection} role="status">
@@ -133,21 +161,20 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
     {indexes.length > PAGE_SIZE && <div className={styles.footer}><span>第 {indexes.length ? currentPage * PAGE_SIZE + 1 : 0}–{Math.min((currentPage + 1) * PAGE_SIZE, indexes.length)} 条，共 {indexes.length} 条</span>
       {indexes.length > PAGE_SIZE && <div><Button variant="ghost" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}>上一页</Button>
         <Button variant="ghost" disabled={currentPage + 1 >= pageCount} onClick={() => changePage(currentPage + 1)}>下一页</Button></div>}</div>}
-    {selected.size > 3000 && <p role="status">单次范围导出最多 3,000 条；可减少选择或导出全部正式结果。</p>}
+    {range !== 'all' && rowIndexes.length > 3000 && <p role="status">单次范围导出最多 3,000 条，请缩小范围或清除筛选和选择。</p>}
   </div></HomeQueryDetailContent>;
 }
-function TableExport({ result, requestId, scope, filtered, selected, hasFilter }: { result: QueryResultView; requestId: string; scope: QueryClientScope; filtered: number[]; selected: ReadonlySet<number>; hasFilter: boolean }) {
+function TableExport({ result, requestId, scope, range, rowIndexes, scopeLabel }: {
+  result: QueryResultView; requestId: string; scope: QueryClientScope;
+  range: 'all' | 'filtered' | 'selected'; rowIndexes: number[]; scopeLabel: string;
+}) {
   const { busy, message, download } = useQueryDownload(scope, requestId, result.resultId);
-  const [range, setRange] = React.useState<'all' | 'filtered' | 'selected'>('all');
-  const count = range === 'selected' ? selected.size : range === 'filtered' ? filtered.length : result.table.rows.length;
-  return <div className={styles.export}><HomeQueryMenu label="导出表格" onOpen={() => setRange(selected.size ? 'selected' : hasFilter ? 'filtered' : 'all')}>
-    <label>导出范围<select aria-label="导出范围" value={range} disabled={busy} onChange={event => setRange(event.target.value as typeof range)}>
-      <option value="all">全部结果 · {result.table.rows.length} 条</option><option value="filtered">当前筛选 · {filtered.length} 条</option><option value="selected" disabled={!selected.size}>已选项目 · {selected.size} 条</option>
-    </select></label>
+  const count = rowIndexes.length;
+  return <div className={styles.export}><HomeQueryMenu label="导出表格" disabled={!count}>
+    <p>导出范围：{scopeLabel} · {count} 条</p>
     <p>导出包含全部获权字段，不受显示字段设置影响。</p>
-    {range === 'selected' && selected.size > filtered.filter(index => selected.has(index)).length && <p>包含筛选外已选记录。</p>}
     {(['xlsx', 'csv_zip'] as const).map(format => <Button key={format} variant="ghost" disabled={busy || !count || (range !== 'all' && count > 3000)} onClick={() => void download({ format,
-      ...(range === 'all' ? {} : { selection: { kind: range, rowIndexes: range === 'selected' ? [...selected].sort((a, b) => a - b) : filtered } }),
+      ...(range === 'all' ? {} : { selection: { kind: range, rowIndexes } }),
     })}>{format === 'xlsx' ? 'Excel' : 'CSV 与来源'}</Button>)}
   </HomeQueryMenu>{message && <span role="status">{message}</span>}</div>;
 }

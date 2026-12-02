@@ -12,6 +12,7 @@ import type { WorkspaceBuildingDetail } from './workspace/buildingDetail';
 import { observeMapCanvas } from './runtime/observeMapCanvas';
 import { WorkspaceBuildingDetail as BuildingDetailView, type BuildingReadingState } from './components/WorkspaceBuildingDetail';
 import { MapQuerySelection } from './MapQuerySelection';
+import { MapBuildingCompareBridge } from './MapBuildingCompareBridge';
 import type { QueryMapContext } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { BuildingContext } from '@/src/lib/intelligence/query/buildingCards';
 import { readMapFilterPreference } from './model/mapFilterPreference';
@@ -851,7 +852,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     const ctrl = controllerRef.current;
     if (!buildingFocus || !mapReady || !ctrl || openedFocus.current === focusKey) return;
     if (returnState && !restoredReturn.current) return;
-    if (returnState?.right?.kind === 'building' && returnState.selected === buildingFocus.id && (buildingFocus.future ? futureSupplies : allBuildings).some(item => item.id === buildingFocus.id)) { openedFocus.current = focusKey; return; }
     let cancelled = false;
     const open = async () => {
       if (!buildingFocus.future && mapDataLoading) return;
@@ -860,9 +860,13 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       const item = items.find(entry => entry.id === buildingFocus.id);
       if (!item) { setFocusStatus({ key: focusKey, found: false }); return; }
       openedFocus.current = focusKey;
-      changeWorkspaceView('map');
-      if (buildingFocus.future) ctrl.openFutureSupplyInfoWindow(item,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
-      else ctrl.openBuildingInfoWindow(item.id,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
+      const restoredBuilding = returnState?.right?.kind === 'building'
+        && returnState.right.id === item.id && Boolean(returnState.right.future) === buildingFocus.future;
+      if (!restoredBuilding) {
+        changeWorkspaceView('map');
+        if (buildingFocus.future) ctrl.openFutureSupplyInfoWindow(item,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
+        else ctrl.openBuildingInfoWindow(item.id,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
+      }
       if (!buildingFocus.future && buildingFocus.section) {
         window.dispatchEvent(new CustomEvent('broker:building-section', {
           detail: { id: item.id, name: item.name, section: buildingFocus.section },
@@ -942,7 +946,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   const saveReturnRef = React.useRef(() => {});
   saveReturnRef.current = () => {
-    if (!allowed || queryContext || initialIntelligenceHandoff) return;
+    if (!allowed || queryContext || initialIntelligenceHandoff || (buildingFocus && focusStatus?.key !== focusKey)) return;
     const map = controllerRef.current?.map;
     const center = map?.getCenter?.();
     const point: [number, number] | null = center ? [center.getLng?.() ?? center.lng ?? center[0], center.getLat?.() ?? center.lat ?? center[1]] : null;
@@ -962,9 +966,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     rememberMapEntry(returnToken, workspace.right?.kind === 'building' ? { id: workspace.right.building.id, future: workspace.right.building._dataType === 'future' } : null);
   };
   React.useEffect(() => {
-    if (!mapReady || !stockLoaded || (buildingFocus && !openedFocus.current && !restoredReturn.current)) return;
+    if (!mapReady || !stockLoaded) return;
     saveReturnRef.current();
-  }, [workspace.right, workspace.focus, mapReady, stockLoaded, buildingFocus]);
+  }, [workspace.right, workspace.focus, mapReady, stockLoaded, focusKey, focusStatus?.key]);
   React.useEffect(() => {
     const save = () => saveReturnRef.current();
     // Capture before client navigation, middle-click or a new-tab context menu.
@@ -976,9 +980,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   }, []);
   const restoredComparisonBuildings = React.useMemo(() => {
     if (!futureLoaded || !returnState?.reading.comparisonIds) return [];
-    const selected = new Set(returnState.reading.comparisonIds);
-    return [...allBuildings, ...futureSupplies.map(building => ({ ...building, _dataType: 'future' as const }))]
-      .filter(building => selected.has(`${building._dataType === 'future' ? 'future' : 'existing'}:${building.id}`));
+    const byKey = new Map<string, FullListBuilding>([
+      ...allBuildings.map(building => [`existing:${building.id}`, building] as const),
+      ...futureSupplies.map(building => [`future:${building.id}`, { ...building, _dataType: 'future' as const }] as const),
+    ]);
+    return returnState.reading.comparisonIds.flatMap(key => {
+      const building = byKey.get(key);
+      return building ? [building] : [];
+    });
   }, [futureLoaded, returnState, allBuildings, futureSupplies]);
   const stackingBack = buildingDetail ? `/map?building=${encodeURIComponent(buildingDetail.building.id)}&resume=${returnToken}` : undefined;
 
@@ -986,6 +995,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   return (
     <MapReadingContext.Provider value={readingStore}>
+      <MapBuildingCompareBridge />
       <MapWorkbenchView
         restoredComparisonBuildings={restoredComparisonBuildings}
         comparisonIdentityKey={readingScope}

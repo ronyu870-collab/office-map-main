@@ -210,7 +210,7 @@ function RecommendationCard({
             {expanded ? '收起分析' : '展开分析'}
           </button>
           <Link
-            href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}`}
+            href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}&returnTo=${encodeURIComponent('/intelligence')}`}
             className="text-xs font-medium text-[var(--cd-color-brand)] hover:underline"
           >
             查看详细参数 →
@@ -221,6 +221,29 @@ function RecommendationCard({
   );
 }
 
+type RecommendationDraft = {
+  requirement: string;
+  submittedRequirement: string;
+  response: RecommendationResponse | null;
+  selectedIds: string[];
+  aiPreselectedIds: string[];
+  expandedIds: string[];
+  showAll: boolean;
+};
+
+function readRecommendationDraft(key: string): RecommendationDraft | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Partial<RecommendationDraft> | null;
+    if (draft && typeof draft.requirement === 'string' && typeof draft.submittedRequirement === 'string'
+      && typeof draft.showAll === 'boolean' && Array.isArray(draft.selectedIds)
+      && Array.isArray(draft.aiPreselectedIds) && Array.isArray(draft.expandedIds)
+      && (draft.response === null || Array.isArray(draft.response?.plan?.recommendations) && draft.response.meta)) {
+      return draft as RecommendationDraft;
+    }
+  } catch { /* Storage may be unavailable or invalid. */ }
+  return null;
+}
+
 export function IntelligenceRecommendationWorkspace() {
   const router = useRouter();
   const { session, status } = useAppSession();
@@ -228,25 +251,29 @@ export function IntelligenceRecommendationWorkspace() {
     if (status === 'unauthenticated') router.replace('/login');
   }, [router, status]);
 
-  if (status === 'loading' || !session) return <IntelligenceLoadingShell />;
+  if (status !== 'authenticated' || !session) return <IntelligenceLoadingShell />;
   if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) return <PreviewUnavailable />;
   const draftScope = getProposalDraftScope(session);
-  const key = draftScope ?? JSON.stringify([session.session.user.id, session.user.id, session.role]);
-  return <RecommendationForm key={key} accessToken={session.session.access_token} draftScope={draftScope} />;
+  const key = `intelligence:recommendation:1:${JSON.stringify([session.user.id, session.role])}`;
+  return <RecommendationForm key={key} storageKey={key} accessToken={session.session.access_token} draftScope={draftScope} />;
 }
 
-function RecommendationForm({ accessToken, draftScope }: { accessToken: string; draftScope: ProposalDraftScope | null }) {
+function RecommendationForm({ accessToken, draftScope, storageKey }: {
+  accessToken: string; draftScope: ProposalDraftScope | null; storageKey: string;
+}) {
   const router = useRouter();
-  const [requirement, setRequirement] = React.useState('');
-  const [submittedRequirement, setSubmittedRequirement] = React.useState('');
-  const [response, setResponse] = React.useState<RecommendationResponse | null>(null);
+  const [restored] = React.useState(() => readRecommendationDraft(storageKey));
+  const [requirement, setRequirement] = React.useState(restored?.requirement ?? '');
+  const [submittedRequirement, setSubmittedRequirement] = React.useState(restored?.submittedRequirement ?? '');
+  const [response, setResponse] = React.useState(restored?.response ?? null);
   const [loading, setLoading] = React.useState(false);
   const [canceled, setCanceled] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [showAll, setShowAll] = React.useState(false);
-  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
-  const [aiPreselectedIds, setAiPreselectedIds] = React.useState<Set<string>>(new Set());
-  const [expandedIds, setExpandedIds] = React.useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = React.useState(restored?.showAll ?? false);
+  const [selectedIds, setSelectedIds] = React.useState(restored?.selectedIds ?? []);
+  const [aiPreselectedIds, setAiPreselectedIds] = React.useState(() => new Set(restored?.aiPreselectedIds));
+  const [expandedIds, setExpandedIds] = React.useState(() => new Set(restored?.expandedIds));
+  const [mapTarget, setMapTarget] = React.useState('');
   const [selectionMessage, setSelectionMessage] = React.useState<string | null>(null);
   const active = React.useRef<AbortController | null>(null);
 
@@ -255,8 +282,17 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
     active.current = null;
   }, []);
 
+  React.useEffect(() => {
+    const next: RecommendationDraft = {
+      requirement, submittedRequirement, response, selectedIds, showAll,
+      aiPreselectedIds: [...aiPreselectedIds], expandedIds: [...expandedIds],
+    };
+    try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep the in-memory workspace. */ }
+  }, [storageKey, requirement, submittedRequirement, response, selectedIds, showAll, aiPreselectedIds, expandedIds]);
+
   const plan = response?.plan ?? null;
   const isDirty = Boolean(plan && requirement.trim() !== submittedRequirement);
+  const stale = loading || isDirty;
 
   async function handleRecommend() {
     const input = requirement.trim();
@@ -298,8 +334,11 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
   }
 
   const visible = plan?.recommendations.slice(0, showAll ? response?.meta.returnedCount ?? 5 : 5) ?? [];
-  const mapHandoff = plan ? createIntelligenceMapHandoff(plan.effectiveResult) : null;
   const selectedBuildings = plan?.recommendations.filter(item => selectedIds.includes(item.id)) ?? [];
+  const mapHandoff = plan ? createIntelligenceMapHandoff(plan.effectiveResult, selectedBuildings.map(item => item.id)) : null;
+  const buildingLinks = mapHandoff?.buildingLinks ?? [];
+  const mapBuilding = buildingLinks.find(item => item.id === mapTarget) ?? buildingLinks[0];
+  const mapHref = mapBuilding?.href ?? (mapHandoff?.appliedCapabilities.length ? mapHandoff.href : undefined);
 
   function toggleSelected(buildingId: string) {
     setSelectionMessage(null);
@@ -327,13 +366,13 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
     });
   }
 
-  function prepareDraft() {
-    if (!plan || !mapHandoff) return false;
+  function prepareDraft(reportFailure = true) {
+    if (!plan || !mapHandoff || stale || active.current) return false;
     const draft = draftScope && beginProposalDraft(draftScope, plan.effectiveResult, mapHandoff.appliedCapabilities, {
       candidates: selectedBuildings.map(item => ({ buildingId: item.id, buildingName: item.name })),
     });
     if (!draft) {
-      setError('浏览器会话存储不可用，暂时无法创建客户方案。');
+      if (reportFailure) setError('浏览器会话存储不可用，暂时无法创建客户方案。');
       return false;
     }
     return true;
@@ -525,17 +564,28 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-slate-200 bg-white px-4 py-3 sm:px-5">
               <div>
                 <div className="text-sm font-semibold text-slate-900">方案候选 {selectedIds.length} / 5</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">系统默认预选前 5 名；你可以取消或替换，确认后再核验地图或生成方案。</div>
+                <p className="mt-0.5 break-words text-xs text-slate-600">当前候选对应需求：{submittedRequirement}</p>
+                {stale && <p role="status" className="mt-1 text-xs text-amber-700">
+                  {loading ? '正在测算新需求，完成后可继续核验或生成方案。' : '需求已修改，重新推荐后可核验或生成方案。'}
+                </p>}
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {buildingLinks.length > 1 && <label className="flex items-center gap-2 text-sm text-slate-600">
+                  逐栋核验
+                  <select aria-label="地图核验楼宇" value={mapBuilding?.id ?? ''} disabled={stale}
+                    onChange={event => setMapTarget(event.target.value)} className="min-h-9 rounded-md border border-slate-200 bg-white px-2">
+                    {buildingLinks.map(({ id }) => <option key={id} value={id}>{selectedBuildings.find(item => item.id === id)?.name}</option>)}
+                  </select>
+                </label>}
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={!mapHandoff || mapHandoff.appliedCapabilities.length === 0}
+                  disabled={stale || !mapHref}
                   onClick={() => {
-                    if (!mapHandoff || !prepareDraft()) return;
-                    router.push(mapHandoff.href);
+                    if (!mapHref || stale || active.current) return;
+                    prepareDraft(false);
+                    router.push(mapHref);
                   }}
                 >
                   <MapPinned size={13} aria-hidden="true" /> 在地图核验
@@ -544,7 +594,7 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
                   type="button"
                   size="sm"
                   variant="primary"
-                  disabled={selectedIds.length === 0 || !mapHandoff}
+                  disabled={stale || selectedBuildings.length === 0 || !mapHandoff}
                   onClick={() => {
                     if (!prepareDraft()) return;
                     router.push('/intelligence/proposal');
