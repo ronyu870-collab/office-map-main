@@ -660,6 +660,7 @@ try {
         await choices.getByRole('button', { name: '清空关键词', exact: true }).click();
         assert.equal(await search.inputValue(), '');
         assert.ok(await search.evaluate(el => el === document.activeElement));
+        await openMapDrawingTools(page);
         await liveStats.getByText('地图项目', { exact: true }).waitFor();
         await page.keyboard.press('Escape');
         await page.setViewportSize({ width, height });
