@@ -93,8 +93,11 @@ export function DemandSupplyProjectsSection({
                   </div>
                 )}
                 <div className={styles.assetLinks}>
+                  <Link href={`/research/buildings/${linked.buildingId}`} className={styles.subtleLink} style={{ padding: 0 }}>
+                    打开资产研究档案 →
+                  </Link>
                   <Link href={linked.mapHref} className={styles.subtleLink} style={{ padding: 0 }}>
-                    在地图中打开楼宇档案 →
+                    在地图中定位
                   </Link>
                   {linked.photos.map(photo => (
                     <a

@@ -1,0 +1,411 @@
+.page {
+  min-height: 100svh;
+  flex: 1 0 auto;
+  width: 100%;
+  background: var(--rs-ground);
+  color: var(--rs-ink);
+  font-size: var(--rs-fs-body);
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusPage {
+  min-height: 100svh;
+  background: var(--rs-ground);
+  color: var(--rs-ink);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 16px;
+  padding: clamp(24px, 6vw, 80px);
+}
+
+.statusLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--rs-border-strong);
+  background: var(--rs-surface);
+  color: var(--rs-brand);
+  font-size: var(--rs-fs-body);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.main {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: clamp(24px, 3.5vw, 44px) clamp(16px, 3vw, 32px) 64px;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(40px, 4.8vw, 60px);
+}
+
+.section {
+  scroll-margin-top: 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.sectionDivider {
+  border-top: 1px solid var(--rs-border);
+  padding-top: clamp(30px, 3.8vw, 44px);
+}
+
+.sectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.headingGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 760px;
+}
+
+.kicker {
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+}
+
+.kickerBrand {
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-brand);
+  font-weight: 600;
+}
+
+.heroTitle {
+  font-size: var(--rs-fs-hero);
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 0;
+}
+
+.sectionTitle {
+  font-size: var(--rs-fs-heading);
+  font-weight: 600;
+  line-height: 1.32;
+  margin: 0;
+}
+
+.lead {
+  margin: 0;
+  color: var(--rs-ink-muted);
+  max-width: 72ch;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--rs-border-strong);
+  background: var(--rs-surface);
+}
+
+.segmentBtn {
+  border: 0;
+  background: transparent;
+  color: var(--rs-ink-muted);
+  font-size: var(--rs-fs-meta);
+  padding: 0 11px;
+  min-height: 36px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.segmentBtnActive {
+  background: var(--rs-brand);
+  color: #faf9f6;
+  font-weight: 600;
+}
+
+.subtleLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 8px;
+  color: var(--rs-brand);
+  font-size: var(--rs-fs-meta);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.subtleLink:hover {
+  text-decoration: underline;
+}
+
+.benchmarkStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  padding: 12px 16px;
+  background: var(--rs-surface);
+  border: 1px solid var(--rs-border);
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+}
+
+/* 16-Submarket Interactive Atlas Grid */
+.atlasGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.atlasTile {
+  text-align: left;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.atlasTile:hover {
+  border-color: var(--rs-border-strong);
+  background: var(--rs-surface-hover);
+}
+
+.atlasTileSelected {
+  border-color: var(--rs-brand);
+  background: var(--rs-brand-soft);
+}
+
+.tileTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tileName {
+  font-size: var(--rs-fs-body);
+  font-weight: 600;
+  color: var(--rs-ink);
+}
+
+.typeBadge {
+  font-size: 12px;
+  padding: 1px 6px;
+  background: var(--rs-surface-muted);
+  color: var(--rs-ink-muted);
+  white-space: nowrap;
+}
+
+.typeBadgeOffice {
+  background: var(--rs-brand-soft);
+  color: var(--rs-brand);
+}
+
+.typeBadgePark {
+  background: var(--rs-sage-soft);
+  color: var(--rs-sage);
+}
+
+.typeBadgeMixed {
+  background: var(--rs-warm-soft);
+  color: var(--rs-warm);
+}
+
+.tileMetrics {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+}
+
+.tileBarTrack {
+  height: 5px;
+  background: var(--rs-surface-muted);
+}
+
+.tileBarFill {
+  height: 100%;
+  background: var(--rs-brand);
+}
+
+/* Focus Submarket Deep-Dive */
+.panel {
+  background: var(--rs-surface);
+  border: 1px solid var(--rs-border);
+  padding: clamp(16px, 2.2vw, 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.kpiStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--rs-border-strong);
+  border-bottom: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+}
+
+.kpiCell {
+  padding: 16px 18px;
+  border-right: 1px solid var(--rs-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kpiCell:last-child {
+  border-right: 0;
+}
+
+.kpiValue {
+  font-size: var(--rs-fs-heading);
+  font-weight: 600;
+  color: var(--rs-ink);
+}
+
+.editorialGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.editorialCard {
+  padding: 14px 16px;
+  background: var(--rs-ground);
+  border: 1px solid var(--rs-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--rs-fs-meta);
+}
+
+.noticeBox {
+  padding: 12px 14px;
+  background: var(--rs-ground);
+  border-left: 2px solid var(--rs-border-strong);
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+}
+
+/* Tables (Buildings + 16-Submarket Matrix) */
+.tableWrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+}
+
+.dataTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--rs-fs-body);
+}
+
+.dataTable th,
+.dataTable td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rs-border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.dataTable th:first-child,
+.dataTable td:first-child {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  background: var(--rs-surface);
+  z-index: 2;
+}
+
+.dataTable thead th {
+  background: var(--rs-surface-muted);
+  font-size: var(--rs-fs-meta);
+  font-weight: 600;
+  color: var(--rs-ink-muted);
+}
+
+.dataTable thead th:first-child {
+  background: var(--rs-surface-muted);
+  z-index: 3;
+}
+
+.dataTable tbody tr:hover td {
+  background: var(--rs-surface-hover);
+}
+
+.dataTable tbody tr.rowSelected td {
+  background: var(--rs-brand-soft);
+}
+
+.actionCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: flex-end;
+}
+
+.footer {
+  border-top: 1px solid var(--rs-border);
+  padding-top: 18px;
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.desktopOnly {
+  display: inline-flex;
+}
+
+@media (max-width: 1024px) {
+  .atlasGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpiStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpiCell {
+    border-bottom: 1px solid var(--rs-border);
+  }
+
+  .editorialGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .desktopOnly {
+    display: none;
+  }
+
+  .atlasGrid,
+  .kpiStrip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kpiCell {
+    border-right: 0;
+  }
+
+  .segmentBtn {
+    min-height: 44px;
+  }
+}

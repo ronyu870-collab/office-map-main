@@ -390,7 +390,7 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     fireEvent.click(screen.getByRole('tab', { name: /丽泽/ }));
     fireEvent.click(screen.getByRole('button', { name: '查看楼宇档案' }));
     expect(screen.getByText(/北京市丰台区丽泽路/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /在地图中打开楼宇档案/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /打开资产研究档案/ })).toBeInTheDocument();
 
     // Expand macro appendix
     fireEvent.click(screen.getByRole('button', { name: '展开宏观背景与口径附录' }));

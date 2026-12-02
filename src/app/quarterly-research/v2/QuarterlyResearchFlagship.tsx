@@ -299,6 +299,9 @@ export function QuarterlyResearchFlagship() {
               </span>
             )}
 
+            <Link href="/research/submarkets" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
+              16区图鉴
+            </Link>
             <Link href="/quarterly-research" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
               返回旧版
             </Link>
