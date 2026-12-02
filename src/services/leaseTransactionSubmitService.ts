@@ -956,7 +956,6 @@ export async function updateTransaction(
       "old_district",
       "old_sub_market",
       "old_building_grade",
-      "transaction_date",
       "transaction_year",
       "transaction_quarter",
       "is_face_rent_estimated",
@@ -969,6 +968,11 @@ export async function updateTransaction(
         cleanedData[field] =
           transaction[field as keyof LeaseTransaction] ?? null;
       }
+    }
+
+    // An empty edit date carries no date change, including older form payloads.
+    if (transaction.transaction_date != null) {
+      cleanedData.transaction_date = transaction.transaction_date;
     }
 
     // ========== 季度格式标准化 ==========

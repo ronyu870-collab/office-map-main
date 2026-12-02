@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OSSManager } from '../OSSManager';
 import type { ResearchLibraryItem } from '../oss/libraryModel';
@@ -31,6 +31,40 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 async function open() { await act(async () => { render(<OSSManager userEmail="admin@example.test" />); }); }
 async function enterFolder() { await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: '甲目录' })[0]); }); }
+
+describe('research library batch delete confirmation', () => {
+  it.each([
+    { action: '仅删除当前可见的 1 项', includeHidden: false },
+    { action: '确认删除 2 项（含隐藏项）', includeHidden: true },
+  ])('deletes only the targets confirmed by $action', async ({ action, includeHidden }) => {
+    const folderPath = '甲目录/文件夹 A/';
+    const filePath = '甲目录/文件 B.pdf';
+    await open();
+    fetchMock.mockResolvedValueOnce(response([{ name: folderPath, type: 'folder' }, file(filePath)]));
+    await enterFolder();
+    fireEvent.click(screen.getAllByRole('checkbox', { name: '选择 文件夹 A' })[0]);
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索当前目录资料' }), { target: { value: '文件 B' } });
+    expect(screen.queryByRole('checkbox', { name: '选择 文件夹 A' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('checkbox', { name: '选择 文件 B.pdf' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '删除选中' }));
+
+    const dialog = within(screen.getByRole('dialog', { name: '批量删除确认' }));
+    const folderTarget = within(dialog.getByText('文件夹 A').closest('li')!);
+    expect(folderTarget.getByText(folderPath)).toBeVisible();
+    expect(folderTarget.getByText('文件夹（递归删除全部子内容）')).toBeVisible();
+    expect(dialog.getByText('文件 B.pdf')).toBeVisible();
+    expect(dialog.getByText(filePath)).toBeVisible();
+    expect(dialog.getByText('其中包含 1 项在当前筛选下已隐藏的项目')).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => fireEvent.click(dialog.getByRole('button', { name: action })));
+
+    const deleted = fetchMock.mock.calls
+      .filter(([, request]) => request.method === 'POST')
+      .map(([url]) => new URL(url, 'http://localhost').searchParams.get('file'));
+    expect(deleted.sort()).toEqual((includeHidden ? [folderPath, filePath] : [filePath]).sort());
+  });
+});
 
 describe('research library directory request ordering', () => {
   it('reuses a verified read-only directory after a short return but reloads after credential rotation', async () => {

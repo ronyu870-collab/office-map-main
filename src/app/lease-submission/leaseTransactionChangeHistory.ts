@@ -35,6 +35,7 @@ const FIELD_CONFIG = [
   ['rent_free_months', '免租期'],
   ['is_face_rent_estimated', '表面租金预估'],
   ['is_effective_rent_estimated', '有效租金预估'],
+  ['transaction_date', '成交日期'],
   ['transaction_year', '成交年份'],
   ['transaction_quarter', '成交季度'],
   ['remarks', '备注'],

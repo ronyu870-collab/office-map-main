@@ -44,6 +44,7 @@ import { beginResearchDirectoryRead, clearResearchDirectories, invalidateResearc
 type UploadStatus = 'queued' | 'uploading' | 'success' | 'error' | 'duplicate' | 'unsupported';
 type UploadEntry = { id: string; name: string; status: UploadStatus; progress: number; message?: string };
 type Notice = { tone: 'success' | 'error' | 'warning'; text: string } | null;
+type BatchDeleteTarget = { item: ResearchLibraryItem; hidden: boolean };
 type DirectoryRequest = {
   controller: AbortController;
   prefix: string;
@@ -70,12 +71,14 @@ function Modal({
   onClose,
   title,
   children,
+  footer,
   danger = false,
 }: {
   isOpen: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
+  footer?: React.ReactNode;
   danger?: boolean;
 }) {
   return (
@@ -84,6 +87,7 @@ function Modal({
       onOpenChange={(open) => { if (!open) onClose(); }}
       title={<span className={danger ? 'flex items-center gap-2 text-rose-700' : undefined}>{danger ? <AlertTriangle aria-hidden="true" size={16} /> : null}{title}</span>}
       size="sm"
+      footer={footer}
     >
       {children}
     </Dialog>
@@ -172,7 +176,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const [showCreateFolderModal, setShowCreateFolderModal] = React.useState(false);
   const [showRenameModal, setShowRenameModal] = React.useState(false);
   const [showDeleteModal, setShowDeleteModal] = React.useState(false);
-  const [showBatchDeleteModal, setShowBatchDeleteModal] = React.useState(false);
+  const [batchDeleteTargets, setBatchDeleteTargets] = React.useState<BatchDeleteTarget[] | null>(null);
   const [targetItem, setTargetItem] = React.useState<ResearchLibraryItem | null>(null);
   const [newName, setNewName] = React.useState('');
   const [folderName, setFolderName] = React.useState('');
@@ -189,6 +193,8 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     [items, query, typeFilter, sort],
   );
   const filtersActive = Boolean(query.trim()) || typeFilter !== 'all';
+  const visibleDeleteTargets = batchDeleteTargets?.filter((target) => !target.hidden) ?? [];
+  const hiddenDeleteCount = (batchDeleteTargets?.length ?? 0) - visibleDeleteTargets.length;
 
   const isCurrent = React.useCallback((request: DirectoryRequest) => (
     mounted.current && listRequest.current === request && !request.controller.signal.aborted
@@ -207,6 +213,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     listRequest.current = null;
     setItems([]);
     setSelectedItems(new Set());
+    setBatchDeleteTargets(null);
     resetPaging();
     setLoading(false);
     setLoadError(message);
@@ -255,6 +262,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     resetPaging();
     setCurrentPrefix(prefix);
     setSelectedItems(new Set());
+    setBatchDeleteTargets(null);
     try {
       const authorization = await listAuthorization();
       if (!isCurrent(request)) return;
@@ -566,16 +574,30 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     }
   };
 
-  const deleteSelected = async () => {
-    if (!selectedItems.size) return;
-    const attempted = selectedItems.size;
-    const refreshSelection = () => refreshDirectory(currentPrefix, [], [...selectedItems].filter(key => key.endsWith('/')));
+  const openBatchDelete = () => {
+    const visibleKeys = new Set(visibleItems.map((item) => item.name));
+    const targets = items
+      .filter((item) => selectedItems.has(item.name))
+      .map((item) => ({ item, hidden: !visibleKeys.has(item.name) }));
+    if (targets.length) setBatchDeleteTargets(targets);
+  };
+
+  const deleteSelected = async (targets: BatchDeleteTarget[]) => {
+    if (!canManage || operationInProgress || !targets.length) return;
+    const attempted = targets.length;
+    const refreshSelection = () => refreshDirectory(currentPrefix, [], targets
+      .filter(({ item }) => item.type === 'folder')
+      .map(({ item }) => item.name));
     setOperationInProgress(true);
     let success = 0;
     let failed = 0;
+    let sent = false;
     try {
-      const headers = await authHeaders();
-      for (const name of selectedItems) {
+      const authorization = await listAuthorization();
+      if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要删除的项目。');
+      const { headers } = authorization;
+      for (const { item: { name } } of targets) {
+        sent = true;
         const response = await fetch(`/api/oss?action=delete&batch=1&file=${encodeURIComponent(name)}`, { method: 'POST', headers });
         if (response.ok) success += 1; else failed += 1;
       }
@@ -588,14 +610,14 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
           item_audit_authority: 'server',
         });
       }
-      setShowBatchDeleteModal(false);
       setSelectedItems(new Set());
       setNotice({ tone: failed ? 'warning' : 'success', text: `批量删除完成：成功 ${success} 个，失败 ${failed} 个。` });
       await refreshSelection();
     } catch (error) {
       setNotice({ tone: 'error', text: error instanceof Error ? error.message : '批量删除失败' });
-      if (success || failed) await refreshSelection();
+      if (sent) await refreshSelection();
     } finally {
+      setBatchDeleteTargets(null);
       setOperationInProgress(false);
     }
   };
@@ -677,7 +699,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         </>}
       </div>
 
-      {canManage && selectedItems.size ? <div className="shrink-0 border-t border-slate-200 bg-[#f8fafc] px-3 py-2 sm:px-4"><div className="flex items-center justify-between gap-3"><span className="text-xs text-slate-600">已选择 {selectedItems.size} 项</span><Button variant="danger" size="sm" onClick={() => setShowBatchDeleteModal(true)}><Trash2 size={13} />删除选中</Button></div></div> : null}
+      {canManage && selectedItems.size ? <div className="shrink-0 border-t border-slate-200 bg-[#f8fafc] px-3 py-2 sm:px-4"><div className="flex items-center justify-between gap-3"><span className="text-xs text-slate-600">已选择 {selectedItems.size} 项</span><Button variant="danger" size="sm" disabled={operationInProgress} onClick={openBatchDelete}><Trash2 size={13} />删除选中</Button></div></div> : null}
 
       <Modal isOpen={showCreateFolderModal} onClose={() => !operationInProgress && setShowCreateFolderModal(false)} title="新建文件夹"><label className="block text-xs font-medium text-slate-700">文件夹名称<Input autoFocus value={folderName} onChange={(event) => setFolderName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void createFolder()} className="mt-1.5" /></label><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowCreateFolderModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void createFolder()} disabled={operationInProgress || !folderName.trim()}>{operationInProgress ? '创建中…' : '创建'}</Button></div></Modal>
 
@@ -685,7 +707,44 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
 
       <Modal isOpen={showDeleteModal} onClose={() => !operationInProgress && setShowDeleteModal(false)} title="确认删除" danger><div className="rounded-md border border-rose-200 bg-rose-50 p-3"><p className="text-xs text-rose-900">确定删除以下{targetItem?.type === 'folder' ? '文件夹' : '文件'}？</p><p className="mt-2 break-all font-mono text-xs font-semibold text-rose-700">{targetItem ? itemDisplayName(targetItem) : ''}</p>{targetItem?.type === 'folder' ? <p className="mt-2 text-[10px] font-medium text-rose-700">文件夹删除会递归删除其中所有对象，无法撤销。</p> : null}</div><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowDeleteModal(false)} disabled={operationInProgress}>取消</Button><Button variant="danger" size="sm" onClick={() => void deleteOne()} disabled={operationInProgress}><Trash2 size={13} />{operationInProgress ? '删除中…' : '确认删除'}</Button></div></Modal>
 
-      <Modal isOpen={showBatchDeleteModal} onClose={() => !operationInProgress && setShowBatchDeleteModal(false)} title="批量删除确认" danger><div className="rounded-md border border-rose-200 bg-rose-50 p-3"><p className="text-xs font-semibold text-rose-900">确定删除选中的 {selectedItems.size} 项？</p><p className="mt-2 text-[10px] text-rose-700">其中若包含文件夹，将沿用现有递归删除逻辑。此操作无法撤销。</p></div><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowBatchDeleteModal(false)} disabled={operationInProgress}>取消</Button><Button variant="danger" size="sm" onClick={() => void deleteSelected()} disabled={operationInProgress}><Trash2 size={13} />{operationInProgress ? '删除中…' : '确认删除'}</Button></div></Modal>
+      {batchDeleteTargets && (
+        <Modal
+          isOpen
+          onClose={() => !operationInProgress && setBatchDeleteTargets(null)}
+          title="批量删除确认"
+          danger
+          footer={<>
+            <Button variant="secondary" size="sm" disabled={operationInProgress} onClick={() => setBatchDeleteTargets(null)}>取消</Button>
+            {hiddenDeleteCount > 0 && visibleDeleteTargets.length > 0 && (
+              <Button variant="secondary" size="sm" disabled={operationInProgress} onClick={() => void deleteSelected(visibleDeleteTargets)}>
+                仅删除当前可见的 {visibleDeleteTargets.length} 项
+              </Button>
+            )}
+            <Button variant="danger" size="sm" disabled={operationInProgress} onClick={() => void deleteSelected(batchDeleteTargets)}>
+              {operationInProgress ? '删除中…' : `确认删除 ${batchDeleteTargets.length} 项${hiddenDeleteCount ? '（含隐藏项）' : ''}`}
+            </Button>
+          </>}
+        >
+          <div className="space-y-3 text-[var(--cd-font-size-sm)]">
+            <p className="text-[var(--cd-color-text-secondary)]">已选中 {batchDeleteTargets.length} 项。删除后无法撤销。</p>
+            {hiddenDeleteCount > 0 && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 font-semibold text-amber-900">
+                其中包含 {hiddenDeleteCount} 项在当前筛选下已隐藏的项目
+              </p>
+            )}
+            <ul className="divide-y divide-[var(--cd-color-border)] rounded-md border border-[var(--cd-color-border)]" aria-label="待删除项目">
+              {batchDeleteTargets.map(({ item, hidden }) => (
+                <li key={item.name} className="space-y-0.5 px-3 py-2 [overflow-wrap:anywhere]">
+                  <p className="font-semibold text-[var(--cd-color-text-primary)]">{itemDisplayName(item)}</p>
+                  <p className="text-[var(--cd-color-text-secondary)]">{item.name}</p>
+                  {item.type === 'folder' && <p className="text-rose-700">文件夹（递归删除全部子内容）</p>}
+                  {hidden && <p className="text-amber-900">筛选已隐藏</p>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

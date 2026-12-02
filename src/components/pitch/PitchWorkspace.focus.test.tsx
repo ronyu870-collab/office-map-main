@@ -444,6 +444,81 @@ async function enter() {
   await screen.findByLabelText("页面标题");
   return user;
 }
+describe("Pitch project opening races", () => {
+  async function listWithPendingProjects(recentOnly = false) {
+    const projectA = { ...detail.project, title: "项目 A" };
+    const projectB = { ...detail.project, id: proposalId, title: "项目 B" };
+    const requestA = Promise.withResolvers<Response>();
+    const requestB = Promise.withResolvers<Response>();
+    const reads = new Map<string, RequestInit>();
+    const fallback = fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      const action = init?.body ? JSON.parse(String(init.body)).action : new URL(url, window.location.origin).searchParams.get("action");
+      if (action === "list") return Promise.resolve(Response.json({
+        items: [projectA, projectB].map(project => ({ ...project, page_count: 1, updated_at: "2026-11-26T01:00:00Z", deleted_at: null })),
+        next: null,
+      }));
+      if (action === "get" && init) {
+        const { projectId: id } = JSON.parse(String(init.body));
+        reads.set(id, init);
+        return id === projectA.id ? requestA.promise : requestB.promise;
+      }
+      return fallback(url, init);
+    }));
+    render(<PitchWorkspace />);
+    if (!recentOnly) fireEvent.click(screen.getByRole("button", { name: "我的 Pitch" }));
+    const first = await screen.findByRole("button", { name: /项目 A/ });
+    return { first, projectA, projectB, requestA, requestB, reads };
+  }
+
+  it.each(["resolve", "reject"] as const)("keeps B and its unsaved name when A settles late (%s)", async result => {
+    const { first, projectA, projectB, requestA, requestB, reads } = await listWithPendingProjects();
+    await act(async () => fireEvent.click(first));
+    expect(reads.has(projectA.id)).toBe(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /项目 B/ })));
+    expect(reads.has(projectB.id)).toBe(true);
+    await act(async () => requestB.resolve(Response.json({ ...detail, project: projectB })));
+    const name = screen.getByRole("textbox", { name: "项目名称" });
+    expect(name).toHaveValue("项目 B");
+    fireEvent.change(name, { target: { value: "项目 B 未保存修改" } });
+
+    // The deferred transport deliberately allows A to settle even after abort.
+    await act(async () => {
+      if (result === "resolve") requestA.resolve(Response.json({ ...detail, project: projectA }));
+      else requestA.reject(new Error("项目 A 读取失败"));
+    });
+
+    expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("项目 B 未保存修改");
+    expect(screen.getByText("待保存")).toBeInTheDocument();
+    expect(writes.some(write => write.action === "save")).toBe(false);
+    expect(screen.queryByText("项目 A 读取失败")).not.toBeInTheDocument();
+    expect(reads.get(projectA.id)?.signal?.aborted).toBe(true);
+  });
+
+  it("keeps a superseded error silent while the next project is still loading", async () => {
+    const { first, projectB, requestA, requestB } = await listWithPendingProjects();
+    await act(async () => fireEvent.click(first));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /项目 B/ })));
+    await act(async () => requestA.reject(new Error("项目 A 读取失败")));
+
+    expect(screen.queryByText("项目 A 读取失败")).not.toBeInTheDocument();
+
+    await act(async () => requestB.resolve(Response.json({ ...detail, project: projectB })));
+    expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("项目 B");
+  });
+
+  it("stays on the full list when an abandoned recent project resolves", async () => {
+    const { first, projectA, requestA, reads } = await listWithPendingProjects(true);
+    await act(async () => fireEvent.click(first));
+    fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+    await act(async () => requestA.resolve(Response.json({ ...detail, project: projectA })));
+
+    expect(screen.getByRole("searchbox", { name: "搜索 Pitch" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "项目名称" })).not.toBeInTheDocument();
+    expect(reads.get(projectA.id)?.signal?.aborted).toBe(true);
+  });
+});
+
 describe("Pitch workspace continuous editing", () => {
   it("protects a formally bound paragraph in the inspector and canvas while submitting only the new manual text", async () => {
     const page = detail.slides[0];

@@ -48,6 +48,20 @@ describe('lease transaction change history', () => {
     expect(service).toContain('避免覆盖最新数据');
   });
 
+  it('shows an exact date change in the field history', () => {
+    expect(buildLeaseTransactionChanges(
+      { transaction_date: '2024-03-15' },
+      { transaction_date: null },
+    )).toEqual([{
+      key: 'transaction_date',
+      label: '成交日期',
+      before: '2024-03-15',
+      after: null,
+      beforeText: '2024-03-15',
+      afterText: '—',
+    }]);
+  });
+
   it('keeps transaction history controls behind the admin management boundary', () => {
     const table = source('src/app/lease-submission/components/SubmissionDetailTable.tsx');
     const drawer = source('src/app/lease-submission/components/LeaseTransactionHistoryDrawer.tsx');

@@ -294,6 +294,19 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     current = React.useRef({ detail, draft, dirty }),
     pending = React.useRef<Promise<WorkspaceDetail> | null>(null),
     draftSequence = React.useRef(0);
+  const projectOpen = React.useRef<{ token: number; controller: AbortController | null }>({ token: 0, controller: null });
+  const cancelProjectOpen = React.useCallback(() => {
+    projectOpen.current.token++;
+    projectOpen.current.controller?.abort();
+    projectOpen.current.controller = null;
+  }, []);
+  const beginProjectOpen = React.useCallback(() => {
+    cancelProjectOpen();
+    const controller = new AbortController();
+    const token = projectOpen.current.token;
+    projectOpen.current.controller = controller;
+    return { controller, isCurrent: () => projectOpen.current.token === token && !controller.signal.aborted };
+  }, [cancelProjectOpen]);
   const shortcutMenu = React.useRef<HTMLDivElement>(null);
   const shortcutTrigger = React.useRef<HTMLButtonElement>(null);
   const [fallbackMenuOpen, setFallbackMenuOpen] = React.useState(false);
@@ -369,8 +382,11 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
   );
   React.useEffect(() => {
     const c = life.current;
-    return () => c.abort();
-  }, []);
+    return () => {
+      cancelProjectOpen();
+      c.abort();
+    };
+  }, [cancelProjectOpen]);
   React.useEffect(() => {
     let alive = true;
     void Promise.all([
@@ -495,10 +511,10 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     const id = new URLSearchParams(window.location.search).get("project");
     if (!id || !z.uuid().safeParse(id).success) return;
     linkedProjectRead.current = true;
-    const c = new AbortController();
-    void loadProject(id, c.signal)
+    const { controller, isCurrent } = beginProjectOpen();
+    void loadProject(id, controller.signal)
       .then((value) => {
-        if (!c.signal.aborted) {
+        if (isCurrent()) {
           if (value.recovery) showRecovery(value.recovery);
           else {
             accept(value.detail);
@@ -507,10 +523,10 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
         }
       })
       .catch((e) => {
-        if (!c.signal.aborted) setMessage(e.message);
+        if (isCurrent()) setMessage(e.message);
       });
-    return () => c.abort();
-  }, [catalog, loadProject, accept, showRecovery]);
+    return () => controller.abort();
+  }, [catalog, loadProject, accept, showRecovery, beginProjectOpen]);
 
   const edit = React.useCallback((update: DraftEdit) => {
     const value = current.current;
@@ -694,22 +710,34 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     setMaterialTarget(undefined);
   }
   const open = async (id: string) => {
-    if (current.current.detail) {
+    const { controller: { signal }, isCurrent } = beginProjectOpen();
+    const performOpen = async (saveFirst: boolean): Promise<void> => {
+      if (!isCurrent()) return;
       try {
-        await flush();
+        if (saveFirst && current.current.detail) {
+          try {
+            await flush();
+          } catch (error) {
+            if (!isCurrent() || !(error instanceof WorkspaceError) || error.status !== 403) throw error;
+            const value = await loadProject(id, signal);
+            if (!isCurrent()) return;
+            if (!value.recovery) throw error;
+            setConfirmation({
+              title: "放弃未保存编辑并打开修复？",
+              body: "原稿的部分资料已失效，当前编辑无法保存。继续会放弃未保存的编辑，已保存的稿件可进入修复视图。",
+              run: () => performOpen(false),
+            });
+            return;
+          }
+        }
+        if (!isCurrent()) return;
+        const value = await loadProject(id, signal);
+        if (isCurrent()) displayProject(value);
       } catch (error) {
-        if (!(error instanceof WorkspaceError) || error.status !== 403) throw error;
-        const value = await loadProject(id);
-        if (!value.recovery) throw error;
-        setConfirmation({
-          title: "放弃未保存编辑并打开修复？",
-          body: "原稿的部分资料已失效，当前编辑无法保存。继续会放弃未保存的编辑，已保存的稿件可进入修复视图。",
-          run: async () => displayProject(await loadProject(id)),
-        });
-        return;
+        if (isCurrent()) throw error;
       }
-    }
-    displayProject(await loadProject(id));
+    };
+    await performOpen(true);
   };
   async function copyProjectLink(id: string) {
     const url = new URL("/intelligence/pitch", window.location.origin);
@@ -1414,6 +1442,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     accept(saved);
   }
   function openSection(id: Panel) {
+    cancelProjectOpen();
     if (id === "templates") setTemplateCategory("all");
     if (panel === "quick") leaveEditor(() => setPanel(id), id === "projects");
     else setPanel(id);
@@ -1566,7 +1595,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
           )}
           {panel === "recovery" && recovery && (
             <WorkspaceRecovery key={recovery.projectId} recovery={recovery} call={call} onResolved={open}
-              onBack={() => { setRecovery(undefined); setPanel("projects"); }} />
+              onBack={() => { setRecovery(undefined); openSection("projects"); }} />
           )}
           {panel === "admin" && canManage && (
             <Manager
@@ -1631,7 +1660,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               <section className={styles.homeRecent} aria-labelledby="pitch-recent-heading">
                 <div className={styles.sectionTitle}>
                   <h2 id="pitch-recent-heading">最近编辑</h2>
-                  <Button variant="ghost" onClick={() => setPanel("projects")}>查看全部</Button>
+                  <Button variant="ghost" onClick={() => openSection("projects")}>查看全部</Button>
                 </div>
                 <Projects call={call} onOpen={open} onCopy={copyProject} recentOnly />
               </section>
@@ -1643,7 +1672,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                 <IconButton
                   label="返回我的 Pitch"
                   variant="ghost"
-                  onClick={() => leaveEditor(() => setPanel("projects"), true)}
+                  onClick={() => openSection("projects")}
                 >
                   <ArrowLeft size={18} />
                 </IconButton>

@@ -50,6 +50,9 @@ type Payload = {
 };
 type ExportScope = 'visible' | 'all';
 
+// This query controls both the fixed drawer styles and its modal behavior.
+const MODAL_DRAWER_QUERY = '(width < 640px)';
+
 const FILTERS: { value: SpaceFilter; label: string }[] = [
   { value: 'all', label: '全部状态' }, { value: 'occupied', label: '已租' },
   { value: 'vacant', label: '空置' }, { value: 'other', label: '其他用途' },
@@ -148,7 +151,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   }, []);
 
   useEffect(() => {
-    const query = window.matchMedia?.('(max-width: 760px)');
+    const query = window.matchMedia?.(MODAL_DRAWER_QUERY);
     if (!query) return;
     const update = () => setMobileDrawer(query.matches);
     update(); query.addEventListener?.('change', update);
@@ -169,6 +172,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   const rows = useMemo(() => selectFloorRows(floors, unitList, filter, search),
     [floors, unitList, filter, search]);
   const selected = unitList.find(s => s.id === selectedId) ?? null;
+  const modalDrawerOpen = mobileDrawer && selected !== null;
   const dirty = Boolean(isEditing && selected && (edit.tenant_name !== (selected.tenant_name ?? '') || edit.occupancy_status !== selected.occupancy_status || edit.area_sqm !== (selected.area_sqm === null ? '' : String(selected.area_sqm)) || edit.notes !== (selected.notes ?? '')));
   useUnsavedNavigation(dirty);
   useEffect(() => {
@@ -187,7 +191,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   useEffect(() => {
     if (!selected) return;
     const keyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Tab' && mobileDrawer) {
+      if (event.key === 'Tab' && modalDrawerOpen) {
         const controls = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea,a[href],[tabindex="0"]') ?? []).filter(el => el.getClientRects().length > 0);
         const first = controls[0], last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -196,13 +200,14 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeUnit(); }
     };
     window.addEventListener('keydown', keyboard);
-    const mobile = mobileDrawer;
-
     const previous = document.body.style.overflow;
-    if (mobile) document.body.style.overflow = 'hidden';
-    return () => { window.removeEventListener('keydown', keyboard); if (mobile) document.body.style.overflow = previous; };
-  }, [selectedId, dirty, closingUnit, mobileDrawer]);
-  useEffect(() => { if (selectedId && mobileDrawer) drawer.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }); }, [selectedId, mobileDrawer]);
+    if (modalDrawerOpen) document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', keyboard);
+      if (modalDrawerOpen) document.body.style.overflow = previous;
+    };
+  }, [selectedId, dirty, closingUnit, modalDrawerOpen]);
+  useEffect(() => { if (modalDrawerOpen) drawer.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }); }, [selectedId, modalDrawerOpen]);
   useEffect(() => () => closeAnimation.current?.cancel(), []);
   const selectedFloor = floors.find(f => f.id === selected?.floor_id);
   const linked = selected ? unitList.filter(s => matchingTenant(selected, s)) : [];
@@ -595,9 +600,10 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                 </div>
               </section>
 
-              {selected && <button type="button" aria-label="关闭租赁详情" className={styles.drawerBackdrop} data-closing={closingUnit || undefined}
+              {modalDrawerOpen && <button type="button" aria-label="关闭租赁详情" className={styles.drawerBackdrop} data-closing={closingUnit || undefined}
                 onClick={closeUnit}/>}
-              <aside role={mobileDrawer ? 'dialog' : undefined} aria-modal={mobileDrawer || undefined} ref={drawer} inert={closingUnit || undefined} aria-hidden={closingUnit || undefined} data-closing={closingUnit || undefined} className={[styles.details, selected ? styles.drawerActive : styles.detailsHidden].join(' ')}
+              <aside role={modalDrawerOpen ? 'dialog' : undefined} aria-modal={modalDrawerOpen || undefined} ref={drawer} inert={closingUnit || undefined} aria-hidden={closingUnit || undefined} data-closing={closingUnit || undefined}
+                className={[styles.details, modalDrawerOpen && styles.drawerActive, !selected && styles.detailsHidden].filter(Boolean).join(' ')}
                 aria-label="租赁单元详情">
                 {selected && <>
                   <div className={styles.detailHeader}>
