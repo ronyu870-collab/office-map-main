@@ -193,13 +193,13 @@ describe('Home workspace behavior', () => {
   it.each([
     ['viewer', 'viewer@colliers.com'],
     ['editor', 'tony.yan@colliers.com'],
-  ] as const)('shows only the three shared business entries to a %s', (role, email) => {
+  ] as const)('shows the four shared business entries to a %s', (role, email) => {
     setSession(role, email);
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss',
+      '/map', '/lease-submission', '/update', '/oss', '/research',
     ]);
     expect(navigation.queryByText('仅管理员可见')).not.toBeInTheDocument();
   });
@@ -209,7 +209,7 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss', '/quarterly-research', '/occupier-insights', '/intelligence',
+      '/map', '/lease-submission', '/update', '/oss', '/research', '/quarterly-research/v2', '/occupier-insights/v2', '/intelligence',
     ]);
     expect(navigation.getByRole('link', { name: '业务智能 Intelligence' })).toHaveAttribute('href', '/intelligence');
     expect(navigation.getByText('内部试用')).toBeVisible();

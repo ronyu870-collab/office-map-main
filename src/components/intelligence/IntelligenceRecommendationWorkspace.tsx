@@ -342,7 +342,22 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
   return (
     <WorkspaceShell
       className="h-screen h-[100dvh] overflow-hidden bg-[var(--cd-color-canvas)]"
-      header={<AppHeader title="业务智能 Intelligence" homeHref="/" status={<Badge tone="brand">Pilot Preview</Badge>} />}
+      header={
+        <AppHeader
+          title="业务智能 Intelligence"
+          homeHref="/"
+          status={<Badge tone="brand">Pilot Preview</Badge>}
+          actions={
+            <Link
+              href="/research"
+              className="inline-flex items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]"
+            >
+              <FileChartColumn size={14} aria-hidden="true" />
+              研究报告中心
+            </Link>
+          }
+        />
+      }
     >
       <main className="h-full overflow-y-auto overscroll-contain pb-8">
         <div className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 lg:px-8">
