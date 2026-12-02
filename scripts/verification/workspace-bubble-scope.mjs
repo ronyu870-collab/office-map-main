@@ -17,8 +17,8 @@ export async function verifyBubbleScope(page,{width,base}) {
   const count=expected=>page.waitForFunction(value=>document.querySelectorAll('.map-live-stats .map-metric-number')[2]?.textContent===String(value),expected);
   const bubble=async(count,rent,vacancy)=>{
     await page.waitForFunction(({count,rent,vacancy})=>{
-      const text=document.querySelector('#map-container')?.textContent??'';
-      return text.includes(`甲乙级 ${count} 个`)&&text.includes(`¥${rent}.0`)&&text.includes(`${vacancy}.0%`);
+      const plate=document.querySelector('#map-container .map-submarket-bubble[data-submarket="CBD"]');
+      return plate?.textContent.includes(`¥${rent}.0 · 甲乙级 ${count} 个`)&&plate.title.includes(`空置率${vacancy}.0%`);
     },{count,rent,vacancy});
   };
   await count(2);await bubble(2,200,20);

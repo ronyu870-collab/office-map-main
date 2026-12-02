@@ -16,13 +16,13 @@ import { MapWorkspaceLayout } from './MapWorkspaceLayout';
 import { WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { MapDisclosure } from './MapDisclosure';
 import { MapMarketDataDetails } from './MarketDataDetails';
-import { submarketScale, SUBMARKET_LEED_COLORS, SUBMARKET_NEUTRAL } from '../runtime/mapSubmarketPresentation';
+import { submarketScale, SUBMARKET_LEED_COLORS, SUBMARKET_NEUTRAL, SUBMARKET_PROJECT_COLOR } from '../runtime/mapSubmarketPresentation';
 import { compactMarketArea } from '../model/mapMetricPresentation';
-import { futureSupplyImage } from '../runtime/mapSelectionMarker';
+import { futureSupplyImage, leedMarkerVisual } from '../runtime/mapSelectionMarker';
 import { animateWorkspace, WORKSPACE_MOTION } from '../runtime/workspaceMotion';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 import { contentPanelWidth, type PanelWidths, type WorkspaceKind } from '../workspace/workspaceState';
-import { Maximize2, Minimize2, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays } from 'lucide-react';
+import { Maximize2, Minimize2, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
 import { FullBuildingList } from './FullBuildingList';
 import { type FullListBuilding } from '../model/fullBuildingList';
 import { describeMapSearchMatch, rankMapSearchCandidates } from '../model/mapSearchCandidates';
@@ -92,6 +92,7 @@ type MapWorkbenchViewProps = {
   filterState: SidebarFilterState | null;
   renderMode: RenderMode;
   baseMapPointsVisible?: boolean;
+  futureMarkersEnabled?: boolean;
   onBaseMapPointsChange?: (visible: boolean) => void;
   compareGroups: CompareGroup[];
   filterCompareGroups?: CompareGroup[];
@@ -127,6 +128,8 @@ type MapWorkbenchViewProps = {
   onRemoveFilterChip: (patch: Partial<SidebarFilterState>) => void;
   onResetFilters: () => void;
   onRenderModeChange: (mode: RenderMode) => void;
+  onZoom?: (step: -1 | 1) => void;
+  onResetCamera?: () => void;
   onOpenList: () => void;
   onCloseList: () => void;
   onRetryMap: () => void;
@@ -189,12 +192,14 @@ type LegendItem = {
 };
 
 function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, onPointsChange, mapReady }: { mode: RenderMode; compareGroups: CompareGroup[]; active: boolean; futureVisible: boolean; pointsVisible: boolean; onPointsChange?: (visible: boolean) => void; mapReady: boolean }) {
-  const [aggregate, setAggregate] = React.useState(false);
+  const [tier, setTier] = React.useState<string>();
+  const aggregate = tier === 'submarket';
+  const showsSupplyMarkers = tier === 'building';
   React.useEffect(() => {
     if (!active) return;
     const container = document.getElementById('map-container');
     if (!container) return;
-    const update = () => setAggregate(container.dataset.markerTier === 'submarket');
+    const update = () => setTier(container.dataset.markerTier);
     update();
     const observer = new MutationObserver(update);
     observer.observe(container, { attributes: true, attributeFilter: ['data-marker-tier'] });
@@ -233,29 +238,32 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
     leed: {
       title: 'LEED 认证',
       items: [
-        { label: '未认证（N）', className: 'border border-[#bdc6ce] bg-[#eef1f4]' },
-        { label: '未提供（–）', className: 'border border-[#bdc6ce] bg-[#eef1f4]' },
-        { label: '已认证（C）', className: 'border border-[#bdc6ce] bg-[#eef1f4]' },
-        { label: '白银', className: 'border border-[#9ca8b3] bg-[#e7ebef]' },
-        { label: '黄金', className: 'border border-[#b69a52] bg-[#eadfbd]' },
-        { label: '铂金', className: 'border border-[#68aebf] bg-[#d9edf3]' },
-      ],
+        ['未认证', 'N'], ['未提供', null], ['已认证', 'Certified'],
+        ['白银', 'Silver'], ['黄金', 'Gold'], ['铂金', 'Platinum'],
+      ].map(([label, level]) => {
+        const { background, border, text } = leedMarkerVisual(level);
+        return { label: `${label}（${text}）`, style: { backgroundColor: background, border: `1px solid ${border}` } };
+      }),
     },
   };
 
+  const neutralSwatch = { className: 'map-legend-swatch--neutral', style: { backgroundColor: SUBMARKET_NEUTRAL } };
   const config: { title: string; items: LegendItem[] } = aggregate && (mode === 'rent' || mode === 'vacancy') ? {
     title: mode === 'rent' ? '子市场净有效租金（元/㎡/月）' : '子市场空置率',
-    items: metricConfig[mode].items.map((item, index) => ({ label: item.label, style: { backgroundColor: submarketScale(mode)[index] ?? SUBMARKET_NEUTRAL } })),
+    items: metricConfig[mode].items.map(({ label }, index) => {
+      const color = submarketScale(mode)[index];
+      return { label, ...(color ? { style: { backgroundColor: color } } : neutralSwatch) };
+    }),
   } : aggregate && mode === 'leed' ? {
     title: '子市场 LEED 认证情况', items: [
       { label: '<20%', style: { backgroundColor: SUBMARKET_LEED_COLORS[0] } },
       { label: '20–<40%', style: { backgroundColor: SUBMARKET_LEED_COLORS[1] } },
       { label: '40–<60%', style: { backgroundColor: SUBMARKET_LEED_COLORS[2] } },
       { label: '≥60%', style: { backgroundColor: SUBMARKET_LEED_COLORS[3] } },
-      { label: '记录不全 / 区域资料', style: { backgroundColor: SUBMARKET_NEUTRAL } },
+      { label: '记录不全 / 区域资料', ...neutralSwatch },
     ],
   } : aggregate && mode === 'default' ? {
-    title: '子市场', items: [{ label: '租金 · 空置率 · 甲乙级数量 / 产业园', className: 'bg-[#245b78]' }, { label: '区域资料', style: { backgroundColor: SUBMARKET_NEUTRAL } }],
+    title: '子市场', items: [{ label: '行情 · 项目数', style: { backgroundColor: SUBMARKET_PROJECT_COLOR } }, { label: '行情未收录 / 区域资料', ...neutralSwatch }],
   } : mode === 'default' && compareGroups.length > 0
     ? {
         title: '项目对比组',
@@ -266,8 +274,16 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
       }
     : metricConfig[mode];
 
+  const previewSwatches = mode === 'leed' && !aggregate ? config.items.slice(-3) : config.items.slice(0, 4);
   return (
-    <MapDisclosure width={320} active={active} className="map-workspace-legend" label={<><Info size={16} aria-hidden="true" /><span className="map-legend-label">图例</span></>}>
+    <MapDisclosure width={320} fade={false} active={active} className="map-workspace-legend" label={<>
+      <Info className="map-legend-info" size={16} aria-hidden="true" />
+      <span className="map-legend-preview" aria-hidden="true">
+        {previewSwatches.map(item => <i key={item.label} className={item.className} style={item.style} />)}
+        {previewSwatches.length < 3 ? <i className="map-legend-selected" /> : null}
+      </span>
+      <span className="map-legend-label">图例</span>
+    </>}>
       <h2>{config.title}</h2>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2">
         {config.items.map(item => (
@@ -277,15 +293,21 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
           </div>
         ))}
       </div>
-      {aggregate ? <p className="map-legend-note">{mode === 'leed' ? '记录完整时显示认证率，否则仅显示已确认认证数量。' : '甲乙级与园区行情分别统计；纯园区展示园区行情。气泡颜色表示指标区间，不代表市场规模。'}</p> : null}
+      {aggregate ? <p className="map-legend-note">{mode === 'leed' ? '记录完整时显示认证率，否则仅显示已确认认证数量。' : '甲乙级与园区行情分别统计；纯园区展示园区行情。租金、空置与 LEED 模式按指标区间着色。'}</p> : null}
       <label className="map-legend-places">
         <input type="checkbox" checked={pointsVisible} disabled={!mapReady || !onPointsChange} onChange={event => onPointsChange?.(event.target.checked)} />
         底图地点标注
       </label>
       <div className="map-legend-states">
         <span><i className="map-legend-selected" aria-hidden="true" />当前项目</span>
-        {futureVisible ? <><span><img src={futureSupplyImage({}, 'default')} width="24" height="24" alt="" />未来供应</span><span><img src={futureSupplyImage({ status: 'pending' }, 'default')} width="24" height="24" alt="" />待核实项目</span></> : null}
+        {futureVisible && showsSupplyMarkers ? <>
+          <span><img data-legend-supply="future" src={futureSupplyImage({ leed_certification: 'Gold' }, mode)} width="24" height="24" alt="" />未来供应</span>
+          <span><img data-legend-supply="pending" src={futureSupplyImage({ status: 'pending', leed_certification: 'Gold' }, mode)} width="24" height="24" alt="" />待核实项目</span>
+        </> : null}
       </div>
+      {futureVisible && mapReady && !showsSupplyMarkers ? <p className="map-legend-supply-note">放大至楼宇层级后显示供应点位。</p> : null}
+      {futureVisible && showsSupplyMarkers && mode === 'leed' ? <p className="map-legend-supply-note">供应符号以黄金认证为例，颜色和字母随认证等级变化。</p> : null}
+      {futureVisible && showsSupplyMarkers && (mode === 'rent' || mode === 'vacancy') ? <p className="map-legend-supply-note">供应点位无此项存量指标，以「–」显示。</p> : null}
     </MapDisclosure>
   );
 }
@@ -413,7 +435,7 @@ export function MapWorkbenchView({
   keyword,
   filterState,
   renderMode,
-  baseMapPointsVisible = false, onBaseMapPointsChange,
+  baseMapPointsVisible = false, onBaseMapPointsChange, futureMarkersEnabled,
   compareGroups,
   filterCompareGroups,
   isFilterPanelOpen,
@@ -442,6 +464,8 @@ export function MapWorkbenchView({
   onRemoveFilterChip,
   onResetFilters,
   onRenderModeChange,
+  onZoom,
+  onResetCamera,
   onOpenList,
   onCloseList,
   onRetryMap,
@@ -465,6 +489,7 @@ export function MapWorkbenchView({
   comparisonIdentityKey,
 }: MapWorkbenchViewProps) {
 
+  const showProposalBasket = Boolean(intelligenceContext && mapReady && !mapError && !isFilterPanelOpen && !isSupplyOpen && !isListVisible);
   const reading = React.useContext(MapReadingContext);
   const [filterSections, setFilterSections] = useMapReadingState<Record<string, boolean>>('filterSections', {});
   const filterScroll = React.useRef<HTMLDivElement>(null);
@@ -812,7 +837,7 @@ export function MapWorkbenchView({
           </div>
 
             <select className="map-mode-select" aria-label="地图显示模式" value={renderMode} onChange={event => onRenderModeChange(event.currentTarget.value as RenderMode)}>{MODE_OPTIONS.map(option => <option key={option.mode} value={option.mode}>{option.label}</option>)}</select>
-            <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible} futureVisible={filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} mapReady={mapReady} />
+            <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible} futureVisible={futureMarkersEnabled ?? filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} mapReady={mapReady} />
           </div>
           <div className="map-toolbar-actions">
             <IconButton label="未来供应" text="供应" active={isSupplyOpen} onClick={toggleSupplyPanel}>
@@ -893,6 +918,14 @@ export function MapWorkbenchView({
       <main className="relative min-h-0 flex-1 overflow-hidden map-workspace-canvas">
         <div id="map-container" className="absolute inset-0 bg-[#f3f6f8]" aria-label="北京办公楼地理分布" />
 
+        {mapReady && !mapError && onZoom && onResetCamera ? (
+          <div className="map-camera-controls" data-basket={showProposalBasket || undefined} data-map-avoidance role="group" aria-label="地图视角">
+            <button type="button" aria-label="放大" title="放大" onClick={() => onZoom(1)}><Plus size={14} aria-hidden="true" /></button>
+            <button type="button" aria-label="缩小" title="缩小" onClick={() => onZoom(-1)}><Minus size={14} aria-hidden="true" /></button>
+            <button type="button" aria-label="复位视角" title="复位视角" onClick={onResetCamera}><RotateCcw size={14} aria-hidden="true" /></button>
+          </div>
+        ) : null}
+
         {mapError ? (
           <div className="map-workspace-feedback absolute inset-0 z-[240] flex items-center justify-center bg-slate-50/80 p-4">
             <div className="w-full max-w-[460px] rounded-[var(--cd-radius-lg)] border border-[color:rgb(201_54_43_/_0.15)] bg-[var(--cd-color-surface)] p-5 shadow-[var(--cd-shadow-panel)]">
@@ -921,7 +954,7 @@ export function MapWorkbenchView({
           </div>
         ) : null}
 
-        {intelligenceContext && mapReady && !mapError && !isFilterPanelOpen && !isSupplyOpen && !isListVisible ? <div className="map-workspace-feedback absolute inset-0 pointer-events-none"><ProposalDraftBasket /></div> : null}
+        {showProposalBasket ? <div className="map-workspace-feedback absolute inset-0 pointer-events-none"><ProposalDraftBasket /></div> : null}
 
 
       </main>

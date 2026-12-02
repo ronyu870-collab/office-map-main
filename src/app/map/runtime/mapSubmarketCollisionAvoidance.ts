@@ -6,7 +6,8 @@ type LayoutNode = {
   anchorY: number;
   x: number;
   y: number;
-  radius: number;
+  halfWidth: number;
+  halfHeight: number;
   name: string;
 };
 
@@ -77,22 +78,23 @@ function collectAvoidRects(container: HTMLElement): AvoidRect[] {
 }
 
 function keepInsideMap(node: LayoutNode, width: number, height: number): void {
-  const minX = node.radius + SETTINGS.edgeGap;
-  const maxX = width - node.radius - SETTINGS.edgeGap;
-  const minY = node.radius + SETTINGS.edgeGap;
-  const maxY = height - node.radius - SETTINGS.edgeGap;
+  const minX = node.halfWidth + SETTINGS.edgeGap;
+  const maxX = width - node.halfWidth - SETTINGS.edgeGap;
+  const minY = node.halfHeight + SETTINGS.edgeGap;
+  const maxY = height - node.halfHeight - SETTINGS.edgeGap;
 
   if (maxX >= minX) node.x = clamp(node.x, minX, maxX);
   if (maxY >= minY) node.y = clamp(node.y, minY, maxY);
 }
 
 function pushOutsideUi(node: LayoutNode, rect: AvoidRect, width: number, height: number): void {
-  const padding = node.radius + SETTINGS.uiGap;
+  const paddingX = node.halfWidth + SETTINGS.uiGap;
+  const paddingY = node.halfHeight + SETTINGS.uiGap;
   const expanded = {
-    left: rect.left - padding,
-    top: rect.top - padding,
-    right: rect.right + padding,
-    bottom: rect.bottom + padding,
+    left: rect.left - paddingX,
+    top: rect.top - paddingY,
+    right: rect.right + paddingX,
+    bottom: rect.bottom + paddingY,
   };
 
   if (
@@ -104,10 +106,10 @@ function pushOutsideUi(node: LayoutNode, rect: AvoidRect, width: number, height:
     return;
   }
 
-  const minX = node.radius + SETTINGS.edgeGap;
-  const maxX = width - node.radius - SETTINGS.edgeGap;
-  const minY = node.radius + SETTINGS.edgeGap;
-  const maxY = height - node.radius - SETTINGS.edgeGap;
+  const minX = node.halfWidth + SETTINGS.edgeGap;
+  const maxX = width - node.halfWidth - SETTINGS.edgeGap;
+  const minY = node.halfHeight + SETTINGS.edgeGap;
+  const maxY = height - node.halfHeight - SETTINGS.edgeGap;
 
   const candidates = [
     { x: expanded.left, y: node.y },
@@ -133,27 +135,88 @@ function pushOutsideUi(node: LayoutNode, rect: AvoidRect, width: number, height:
   node.y = candidates[0].y;
 }
 
-function separatePair(a: LayoutNode, b: LayoutNode, aIndex: number, bIndex: number): void {
-  let dx = b.x - a.x;
-  let dy = b.y - a.y;
-  let distance = Math.hypot(dx, dy);
-  const minimumDistance = a.radius + b.radius + SETTINGS.collisionGap;
-  if (distance >= minimumDistance) return;
+function separatePair(a: LayoutNode, b: LayoutNode, width: number, height: number): void {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const overlapX = a.halfWidth + b.halfWidth + SETTINGS.collisionGap - Math.abs(dx);
+  const overlapY = a.halfHeight + b.halfHeight + SETTINGS.collisionGap - Math.abs(dy);
+  if (overlapX <= 0 || overlapY <= 0) return;
 
-  if (distance < 0.001) {
-    const angle = (((aIndex + 1) * 53 + (bIndex + 1) * 97) % 360) * (Math.PI / 180);
-    dx = Math.cos(angle);
-    dy = Math.sin(angle);
-    distance = 1;
+  const [left, right] = dx >= 0 ? [a, b] : [b, a];
+  const [top, bottom] = dy >= 0 ? [a, b] : [b, a];
+  const roomLeft = left.x - left.halfWidth - SETTINGS.edgeGap;
+  const roomRight = width - right.x - right.halfWidth - SETTINGS.edgeGap;
+  const roomAbove = top.y - top.halfHeight - SETTINGS.edgeGap;
+  const roomBelow = height - bottom.y - bottom.halfHeight - SETTINGS.edgeGap;
+  const canSeparateX = roomLeft + roomRight >= overlapX;
+  const canSeparateY = roomAbove + roomBelow >= overlapY;
+
+  // Prefer the shorter separation that fits inside the map. If one plate is
+  // against an edge, the other receives the rest of the displacement.
+  if (canSeparateX && (!canSeparateY || overlapX < overlapY)) {
+    const push = Math.min(overlapX + 0.25, roomLeft + roomRight);
+    const shift = clamp(push / 2, push - roomRight, roomLeft);
+    left.x -= shift;
+    right.x += push - shift;
+  } else if (canSeparateY) {
+    const push = Math.min(overlapY + 0.25, roomAbove + roomBelow);
+    const shift = clamp(push / 2, push - roomBelow, roomAbove);
+    top.y -= shift;
+    bottom.y += push - shift;
   }
+}
 
-  const ux = dx / distance;
-  const uy = dy / distance;
-  const push = (minimumDistance - distance) / 2 + 0.05;
-  a.x -= ux * push;
-  a.y -= uy * push;
-  b.x += ux * push;
-  b.y += uy * push;
+function hasClearance(a: LayoutNode, b: LayoutNode): boolean {
+  // Leave room for the quarter-pixel rounding of published translations.
+  const gap = SETTINGS.collisionGap - 0.15;
+  return Math.abs(a.x - b.x) >= a.halfWidth + b.halfWidth + gap ||
+    Math.abs(a.y - b.y) >= a.halfHeight + b.halfHeight + gap;
+}
+
+function packCrowdedLayout(nodes: LayoutNode[], avoidRects: AvoidRect[], width: number, height: number): void {
+  if (nodes.every((node, index) => nodes.slice(index + 1).every(other => hasClearance(node, other)))) return;
+
+  // Dense views can trap the pairwise solver against an edge. Try placing
+  // the largest plates first, at the nearest free point to each anchor.
+  const ordered = [...nodes].sort((a, b) => b.halfWidth * b.halfHeight - a.halfWidth * a.halfHeight);
+  const placed: { node: LayoutNode; x: number; y: number }[] = [];
+  for (const node of ordered) {
+    const minX = node.halfWidth + SETTINGS.edgeGap;
+    const maxX = width - minX;
+    const minY = node.halfHeight + SETTINGS.edgeGap;
+    const maxY = height - minY;
+    const obstacles = avoidRects.map(rect => ({
+      left: rect.left - node.halfWidth - SETTINGS.uiGap,
+      right: rect.right + node.halfWidth + SETTINGS.uiGap,
+      top: rect.top - node.halfHeight - SETTINGS.uiGap,
+      bottom: rect.bottom + node.halfHeight + SETTINGS.uiGap,
+    }));
+    for (const other of placed) {
+      const dx = other.node.halfWidth + node.halfWidth + SETTINGS.collisionGap;
+      const dy = other.node.halfHeight + node.halfHeight + SETTINGS.collisionGap;
+      obstacles.push({ left: other.x - dx, right: other.x + dx, top: other.y - dy, bottom: other.y + dy });
+    }
+    const xs = [clamp(node.anchorX, minX, maxX), minX, maxX, ...obstacles.flatMap(rect => [rect.left, rect.right])];
+    const ys = [clamp(node.anchorY, minY, maxY), minY, maxY, ...obstacles.flatMap(rect => [rect.top, rect.bottom])];
+    let best: (typeof placed)[number] | undefined;
+    let nearest = Infinity;
+    for (const x of xs) {
+      if (x < minX || x > maxX) continue;
+      for (const y of ys) {
+        if (y < minY || y > maxY) continue;
+        const distance = (x - node.anchorX) ** 2 + (y - node.anchorY) ** 2;
+        if (distance >= nearest || obstacles.some(rect => x > rect.left && x < rect.right && y > rect.top && y < rect.bottom)) continue;
+        best = { node, x, y };
+        nearest = distance;
+      }
+    }
+    if (!best) return;
+    placed.push(best);
+  }
+  for (const { node, x, y } of placed) {
+    node.x = x;
+    node.y = y;
+  }
 }
 
 function solve(nodes: LayoutNode[], avoidRects: AvoidRect[], width: number, height: number): void {
@@ -177,9 +240,11 @@ function solve(nodes: LayoutNode[], avoidRects: AvoidRect[], width: number, heig
       }
     }
 
+    for (const node of nodes) keepInsideMap(node, width, height);
+
     for (let aIndex = 0; aIndex < nodes.length; aIndex += 1) {
       for (let bIndex = aIndex + 1; bIndex < nodes.length; bIndex += 1) {
-        separatePair(nodes[aIndex], nodes[bIndex], aIndex, bIndex);
+        separatePair(nodes[aIndex], nodes[bIndex], width, height);
       }
     }
 
@@ -188,6 +253,7 @@ function solve(nodes: LayoutNode[], avoidRects: AvoidRect[], width: number, heig
       keepInsideMap(node, width, height);
     }
   }
+  packCrowdedLayout(nodes, avoidRects, width, height);
 }
 
 function resetBubbleShift(element: HTMLElement): void {
@@ -202,6 +268,10 @@ export function installSubmarketCollisionAvoidance(
   map: any,
   container: HTMLElement,
 ): () => void {
+  const workspace = container.closest<HTMLElement>('.map-workspace-layout');
+  const openDrawer = () => workspace?.hasAttribute('data-compact')
+    ? workspace.querySelector<HTMLElement>(':scope > aside[data-open]') : null;
+  let drawerOpen = false;
   let frame: number | null = null;
   let settleTimer: number | null = null;
   let disposed = false;
@@ -223,6 +293,16 @@ export function installSubmarketCollisionAvoidance(
     }, SETTINGS.settleDelayMs);
   };
 
+  const syncDrawerVisibility = () => {
+    const drawer = Boolean(openDrawer());
+    if (drawer || drawerOpen) {
+      container.querySelectorAll<HTMLElement>('.map-submarket-bubble').forEach(bubble => {
+        bubble.hidden = drawer && bubble.getAttribute('aria-pressed') !== 'true';
+      });
+    }
+    drawerOpen = drawer;
+  };
+
   const layout = () => {
     if (disposed || container.dataset.markerTier !== 'submarket') return;
     if (
@@ -237,7 +317,7 @@ export function installSubmarketCollisionAvoidance(
     const containerRect = container.getBoundingClientRect();
     if (containerRect.width <= 0 || containerRect.height <= 0) return;
 
-    const bubbles = Array.from(container.querySelectorAll<HTMLElement>('.map-submarket-bubble'))
+    const bubbles = Array.from(container.querySelectorAll<HTMLElement>('.map-submarket-bubble:not([hidden])'))
       .filter(element => {
         const style = window.getComputedStyle(element);
         return style.display !== 'none' && style.visibility !== 'hidden';
@@ -254,7 +334,7 @@ export function installSubmarketCollisionAvoidance(
       const computed = window.getComputedStyle(element);
       const renderedWidth = finiteNumber(computed.width, rect.width);
       const renderedHeight = finiteNumber(computed.height, rect.height);
-      const radius = Math.max(42, Math.max(renderedWidth, renderedHeight) / 2);
+
       const currentCenterX = rect.left - containerRect.left + rect.width / 2;
       const currentCenterY = rect.top - containerRect.top + rect.height / 2;
       // Read the currently painted translation, not the previous animation target.
@@ -277,18 +357,29 @@ export function installSubmarketCollisionAvoidance(
         // rebuilding markers must produce the same screen offsets.
         x: anchorX,
         y: anchorY,
-        radius,
+        halfWidth: renderedWidth / 2,
+        halfHeight: renderedHeight / 2,
         name: element.dataset.submarket || element.title || element.textContent || '',
       });
     }
     if (!nodes.length) return;
 
-    solve(nodes, collectAvoidRects(container), containerRect.width, containerRect.height);
+    const drawer = openDrawer();
+    let height = containerRect.height;
+    if (drawer && workspace) {
+      // Use the drawer's layout position so its slide animation cannot move the card below the final edge.
+      const drawerTop = drawer.offsetHeight
+        ? workspace.getBoundingClientRect().top + drawer.offsetTop
+        : drawer.getBoundingClientRect().top;
+      height = Math.min(height / 2, drawerTop - containerRect.top, window.innerHeight / 2 - containerRect.top);
+    }
+    if (height <= 0) return;
+    solve(nodes, collectAvoidRects(container), containerRect.width, height);
 
     for (const node of nodes) {
-      const shiftX = Math.round((node.x - node.anchorX) * 2) / 2;
-      const shiftY = Math.round((node.y - node.anchorY) * 2) / 2;
-      if (Math.abs(shiftX - finiteNumber(node.element.dataset.collisionX)) < 1 && Math.abs(shiftY - finiteNumber(node.element.dataset.collisionY)) < 1) continue;
+      const shiftX = Math.round((node.x - node.anchorX) * 4) / 4;
+      const shiftY = Math.round((node.y - node.anchorY) * 4) / 4;
+      if (shiftX === finiteNumber(node.element.dataset.collisionX) && shiftY === finiteNumber(node.element.dataset.collisionY)) continue;
       node.element.style.setProperty('--sm-collision-x', `${shiftX}px`);
       node.element.style.setProperty('--sm-collision-y', `${shiftY}px`);
       node.element.dataset.collisionX = String(shiftX);
@@ -298,10 +389,18 @@ export function installSubmarketCollisionAvoidance(
     }
   };
 
-  const observer = new MutationObserver(() => scheduleSettled());
-  observer.observe(container, { childList: true, subtree: true });
-  const workspace = container.closest('.map-workspace-layout');
-  const panels = new MutationObserver(scheduleSettled);
+  const observer = new MutationObserver(() => {
+    syncDrawerVisibility();
+    scheduleSettled();
+    if (drawerOpen) schedule();
+  });
+  observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed'] });
+  const panels = new MutationObserver(() => {
+    const wasOpen = drawerOpen;
+    syncDrawerVisibility();
+    if (wasOpen || drawerOpen) schedule();
+    scheduleSettled();
+  });
   if (workspace) panels.observe(workspace, { attributes: true, subtree: true, attributeFilter: ['data-open', 'data-expanded', 'data-compact'] });
   const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleSettled);
   resize?.observe(container);
@@ -312,6 +411,7 @@ export function installSubmarketCollisionAvoidance(
   map.on?.('moveend', onViewportSettled);
   window.addEventListener('resize', scheduleSettled, { passive: true });
 
+  syncDrawerVisibility();
   scheduleSettled();
 
   return () => {
@@ -324,6 +424,7 @@ export function installSubmarketCollisionAvoidance(
     map.off?.('moveend', onViewportSettled);
     window.removeEventListener('resize', scheduleSettled);
     for (const element of container.querySelectorAll<HTMLElement>('.map-submarket-bubble')) {
+      element.hidden = false;
       resetBubbleShift(element);
     }
   };

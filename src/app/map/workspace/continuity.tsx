@@ -37,7 +37,7 @@ const snapshot = z.object({
   reading: readingSchema, comparison: z.array(z.string().max(110)).max(500),
   competitors: z.array(z.string().max(100)).max(1000).nullable(), target: z.string().max(100).nullable(),
   groups: z.array(z.object({ id: z.string().max(100), name: z.string().max(100), color: z.string().max(50), submarkets: z.array(z.string()).max(100), grades: z.array(z.string()).max(100), districts: z.array(z.string()).max(100) })).max(20).default([]),
-  research: z.object({ filters: mapFilterCriteria, input: z.string().max(200), center: z.tuple([z.number(), z.number()]).optional(), zoom: z.number().optional(), retained: z.boolean() }).nullable().default(null),
+  research: z.object({ filters: mapFilterCriteria, input: z.string().max(200), center: z.tuple([z.number(), z.number()]).optional(), zoom: z.number().optional(), retained: z.boolean(), submarket: z.string().max(100).optional() }).nullable().default(null),
 });
 export type MapReturnSnapshot = z.infer<typeof snapshot>;
 export type Camera = NonNullable<MapReturnSnapshot['camera']>;

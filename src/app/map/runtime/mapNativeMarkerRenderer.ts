@@ -4,7 +4,7 @@ import { leedFallbackBadge } from '@/src/lib/leed-display';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 
 import { futureSupplyImage } from './mapSelectionMarker';
-import { mapBuildingLabel } from './mapMarkerLabel';
+import { MAP_BUILDING_LABEL_STYLE, mapBuildingLabel } from './mapMarkerLabel';
 import { markerTextColor } from './mapMarkerContrast';
 
 import type { MapController } from '@/src/services/MapController';
@@ -763,15 +763,7 @@ export function installNativeMarkerRenderer(
           content: mapBuildingLabel(buildingName),
           direction: 'right',
           offset: [22, 0],
-          style: {
-            fontSize: 11,
-            fontWeight: '600',
-            fillColor: '#26394d',
-            strokeColor: '#ffffff',
-            strokeWidth: 3,
-            padding: '1, 2',
-            fold: false,
-          },
+          style: MAP_BUILDING_LABEL_STYLE,
         },
       });
       bindLabelEvents(nameLabel, building);

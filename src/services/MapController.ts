@@ -54,6 +54,7 @@ export interface MapCenter extends LngLat {}
 
 const DEFAULT_MAP_CENTER: MapCenter = { lng: 116.460787, lat: 39.905477 };
 const DEFAULT_MAP_ZOOM = 11.2;
+const TRANSIT_OVERLAY_COLOR = "#6b728e";
 export interface BuildingMarkerData {
   id?: string;
   name?: string;
@@ -1375,76 +1376,54 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   ): void {
     const tooltip = this.createHoverTooltip();
 
-    const name = supply.name || "-";
-    const grade = supply.grade || "-";
     const area = supply.total_area
       ? `${Number(supply.total_area).toLocaleString()} ㎡`
       : "-";
     const pending = isPendingFutureSupply(supply);
-    const time = futureSupplyDate(supply);
 
     tooltip.innerHTML = `
-      <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 6px; line-height: 1.3;">
-        <span style="background:#d1fae5; color:#047857; font-size:9px; padding:1px 4px; border-radius:3px; font-weight:bold; margin-right:4px;">${futureSupplyDisplayLabel(supply)}</span>
-        ${this._mask(name)}
+      <div class="map-hover-tooltip__heading">
+        <span class="map-hover-tooltip__badge" data-pending="${pending}">${futureSupplyDisplayLabel(supply)}</span>
+        ${this._mask(supply.name || "-")}
       </div>
-      <div style="display: flex; gap: 16px;">
+      <div class="map-hover-tooltip__metrics">
         <div>
-          <div style="font-size: 10px; color: #94a3b8; margin-bottom: 2px;">${pending ? '时间状态' : '预计入市'}</div>
-          <div style="font-size: 13px; font-weight: 700; color: #10b981;">${time}</div>
+          <div class="map-hover-tooltip__label">${pending ? '时间状态' : '预计入市'}</div>
+          <div class="map-hover-tooltip__value">${futureSupplyDate(supply)}</div>
         </div>
-        <div style="border-left: 1px solid #e2e8f0; padding-left: 12px;">
-          <div style="font-size: 10px; color: #94a3b8; margin-bottom: 2px;">体量</div>
-          <div style="font-size: 13px; font-weight: 700; color: #0f172a;">${area}</div>
+        <div>
+          <div class="map-hover-tooltip__label">体量</div>
+          <div class="map-hover-tooltip__value">${area}</div>
         </div>
       </div>
     `;
 
-    // 定位
-    const tooltipWidth = 180;
-    const tooltipHeight = 80;
-    const padding = 16;
-
-    let left = x + padding;
-    let top = y - tooltipHeight / 2;
-
-    if (left + tooltipWidth > window.innerWidth) {
-      left = x - tooltipWidth - padding;
-    }
-    if (top < padding) top = padding;
-    if (top + tooltipHeight > window.innerHeight - padding) {
-      top = window.innerHeight - tooltipHeight - padding;
-    }
-
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-    tooltip.style.opacity = "1";
-    tooltip.style.transform = "translateY(0)";
+    this.positionHoverTooltip(tooltip, x, y);
   }
 
-  // 创建悬停提示框
   private createHoverTooltip(): HTMLDivElement {
     if (this.hoverTooltip) return this.hoverTooltip;
 
     const tooltip = document.createElement("div");
-    tooltip.style.cssText = `
-      position: fixed;
-      z-index: 9999;
-      pointer-events: none;
-      background: white;
-      border-radius: 8px;
-      box-shadow: 0 4px 16px rgba(0,0,0,0.12), 0 1px 4px rgba(0,0,0,0.08);
-      padding: 10px 14px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      opacity: 0;
-      transform: translateY(4px);
-      transition: opacity 0.15s ease, transform 0.15s ease;
-      min-width: 160px;
-      border: 1px solid rgba(0,0,0,0.06);
-    `;
+    tooltip.className = "map-hover-tooltip";
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.setAttribute("aria-hidden", "true");
     document.body.appendChild(tooltip);
     this.hoverTooltip = tooltip;
     return tooltip;
+  }
+
+  private positionHoverTooltip(tooltip: HTMLDivElement, x: number, y: number): void {
+    const padding = 16;
+    const width = tooltip.offsetWidth;
+    const height = tooltip.offsetHeight;
+    const maxLeft = window.innerWidth - width - padding;
+    const maxTop = window.innerHeight - height - padding;
+    const left = x + padding <= maxLeft ? x + padding : x - width - padding;
+
+    tooltip.style.left = `${Math.max(padding, Math.min(left, maxLeft))}px`;
+    tooltip.style.top = `${Math.max(padding, Math.min(y - height / 2, maxTop))}px`;
+    tooltip.setAttribute("aria-hidden", "false");
   }
 
   // 显示悬停提示框
@@ -1468,52 +1447,26 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
         : "-";
 
     tooltip.innerHTML = `
-      <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 6px; line-height: 1.3;">
+      <div class="map-hover-tooltip__heading">
         ${this._mask(building.name || "-")}
       </div>
-      <div style="display: flex; gap: 16px;">
+      <div class="map-hover-tooltip__metrics">
         <div>
-          <div style="font-size: 10px; color: #94a3b8; margin-bottom: 2px;">净有效租金</div>
-          <div style="font-size: 14px; font-weight: 800; color: #003e7e;">${rentText}</div>
+          <div class="map-hover-tooltip__label">净有效租金</div>
+          <div class="map-hover-tooltip__value">${rentText}</div>
         </div>
-        <div style="border-left: 1px solid #e2e8f0; padding-left: 12px;">
-          <div style="font-size: 10px; color: #94a3b8; margin-bottom: 2px;">空置率</div>
-          <div style="font-size: 14px; font-weight: 800; color: #f59e0b;">${vacText}</div>
+        <div>
+          <div class="map-hover-tooltip__label">空置率</div>
+          <div class="map-hover-tooltip__value">${vacText}</div>
         </div>
       </div>
     `;
 
-    // 定位：优先右侧，空间不足时放左侧
-    const tooltipWidth = 180;
-    const tooltipHeight = 80;
-    const padding = 16;
-
-    let left = x + padding;
-    let top = y - tooltipHeight / 2;
-
-    // 右侧空间不足
-    if (left + tooltipWidth > window.innerWidth) {
-      left = x - tooltipWidth - padding;
-    }
-
-    // 上下边界
-    if (top < padding) top = padding;
-    if (top + tooltipHeight > window.innerHeight - padding) {
-      top = window.innerHeight - tooltipHeight - padding;
-    }
-
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-    tooltip.style.opacity = "1";
-    tooltip.style.transform = "translateY(0)";
+    this.positionHoverTooltip(tooltip, x, y);
   }
 
-  // 隐藏悬停提示框
   private hideHoverTooltip(): void {
-    if (this.hoverTooltip) {
-      this.hoverTooltip.style.opacity = "0";
-      this.hoverTooltip.style.transform = "translateY(4px)";
-    }
+    this.hoverTooltip?.setAttribute("aria-hidden", "true");
   }
 
   // 清理悬停提示框
@@ -1553,6 +1506,17 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     const reduced = immediately || (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
     this.map.setZoomAndCenter(camera.zoom, camera.center, reduced, reduced ? 0 : WORKSPACE_MOTION.spatial);
     return true;
+  }
+
+  zoomBy(step: -1 | 1): void {
+    const zoom = this.map?.getZoom?.();
+    const center = this.map?.getCenter?.();
+    if (!Number.isFinite(zoom) || !center) return;
+    const [minZoom, maxZoom] = this.map.getZooms?.() ?? [2, 20];
+    const next = Math.min(maxZoom, Math.max(minZoom, zoom + step));
+    if (next === zoom) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    this.map.setZoomAndCenter(next, center, reduced, reduced ? 0 : WORKSPACE_MOTION.spatial);
   }
 
   /** 恢复地图工作台的初始总览视野（大气泡层级）。 */
@@ -1633,9 +1597,10 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
         for (const boundary of districtData.boundaries) {
           if (renderVersion !== this._districtRenderVersion) return;
           const polygon = new this.AMap.Polygon({
-            strokeWeight: 2,
+            strokeWeight: 1.5,
+            strokeOpacity: 0.45,
             path: boundary,
-            fillOpacity: 0.05,
+            fillOpacity: 0.03,
             fillColor: "#003e7e",
             strokeColor: "#003e7e",
             strokeStyle: "dashed",
@@ -1691,8 +1656,9 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
 
       this.subwayPolyline = new this.AMap.Polyline({
         path: subwayData.path,
-        strokeColor: "#e11d48",
-        strokeWeight: 4,
+        strokeColor: TRANSIT_OVERLAY_COLOR,
+        strokeWeight: 2.5,
+        strokeOpacity: 0.65,
         strokeStyle: "solid",
         lineJoin: "round",
       });
@@ -1716,19 +1682,19 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
 
     this.stationMarker = new this.AMap.Marker({
       position: station.center,
-      content: `<div style="width:16px;height:16px;background:#e11d48;border:2px solid #fff;border-radius:50%;box-shadow:0 0 5px rgba(0,0,0,0.5);"></div>`,
-      offset: new this.AMap.Pixel(-8, -8),
-      zIndex: 150,
+      content: `<div style="width:12px;height:12px;background:${TRANSIT_OVERLAY_COLOR};border:1px solid #f8fafc;border-radius:50%;"></div>`,
+      anchor: "center",
+      zIndex: 105,
     });
     this.radiusCircle = new this.AMap.Circle({
       center: station.center,
       radius: distanceMeters,
-      strokeColor: "#e11d48",
-      strokeOpacity: 0.4,
-      strokeWeight: 2,
+      strokeColor: TRANSIT_OVERLAY_COLOR,
+      strokeOpacity: 0.35,
+      strokeWeight: 1.5,
       strokeStyle: "dashed",
-      fillColor: "#e11d48",
-      fillOpacity: 0.1,
+      fillColor: TRANSIT_OVERLAY_COLOR,
+      fillOpacity: 0.06,
       zIndex: 50,
     });
     this.map.add([this.stationMarker, this.radiusCircle]);
@@ -2154,16 +2120,19 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
 
     // 3级缩放策略：
     // Level 2: zoom < 11.3 → 子市场聚合气泡
-    // Level 3: 11.3 ≤ zoom < 13 → 小圆点（只显示颜色）
-    // Level 4: zoom ≥ 13 → 完整标记（显示文字）
+    // Level 3: 11.3 到楼宇层级之间用小圆点
+    // Level 4: 楼宇层级用完整标记
     let targetMode: "submarket" | "dot" | "building";
     if (zoom < 11.3) {
       targetMode = "submarket";
-    } else if (zoom < 13) {
+    } else if (zoom < MAP_BUILDING_TIER_MIN_ZOOM) {
       targetMode = "dot";
     } else {
       targetMode = "building";
     }
+
+    const container = this.map.getContainer?.() ?? document.getElementById("map-container");
+    if (container) container.dataset.markerTier = targetMode;
 
     if (this.currentRenderMode !== targetMode) {
       // 移除所有现有标记

@@ -61,13 +61,13 @@ function centers(rows: readonly BubbleBuilding[]) {
   return new Map([...sums].map(([name, sum]) => [name, [sum.lng / sum.count, sum.lat / sum.count] as [number, number]]));
 }
 
-/** Catalog coordinates determine position only. Every metric uses the supplied filtered scope. */
+/** Catalog coordinates determine position only. The overview scope supplies cards and their metrics. */
 export function buildSubmarketBubbleEntries(visible: readonly BubbleBuilding[], scope: readonly BubbleBuilding[] = visible,
   authorizedCatalog: readonly BubbleBuilding[] = visible, showPlaceholders = false) {
   const facts = summarizeBubbleMarkets(scope);
   const catalogCenters = centers(authorizedCatalog);
-  const filteredCenters = centers(visible);
-  const names = new Set(visible.map(row => normalizeMapSubmarket(row.submarket)).filter(name => name && name !== '其他'));
+  const filteredCenters = centers(scope);
+  const names = new Set(scope.map(row => normalizeMapSubmarket(row.submarket)).filter(name => name && name !== '其他'));
   const entries: { name: string; center: [number, number]; summary?: BubbleMarketSummary; placeholder: boolean }[] = [];
   for (const name of names) {
     const center = catalogCenters.get(name) ?? filteredCenters.get(name);

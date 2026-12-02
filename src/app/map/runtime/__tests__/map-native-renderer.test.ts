@@ -63,6 +63,7 @@ function createNativeHarness() {
     off = this.handlers.off;
     setOpacity = vi.fn();
     setzIndex = vi.fn();
+    setIcon = vi.fn();
   }
   class LabelsLayer {
     options: any;
@@ -84,6 +85,7 @@ function createNativeHarness() {
     setMap = vi.fn();
     clear = vi.fn();
     setOpacity = vi.fn();
+    setStyle = vi.fn();
     on = this.handlers.on;
     off = this.handlers.off;
   }
@@ -164,11 +166,11 @@ it.each(['v3', 'v2', 'native'] as const)('%s summarizes the filtered observation
     };
     const first = await render([all[0]]);
     expect(first).toHaveLength(1); expect(first[0].textContent).toContain('¥100');
-    expect(first[0].textContent).toContain('10.0%');
+    expect(first[0].title).toContain('空置率10.0%');
     expect(first[0].textContent).toContain('甲乙级 1 个');
     const second = await render([all[1]]);
     expect(second).toHaveLength(1); expect(second[0].textContent).toContain('¥300');
-    expect(second[0].textContent).toContain('30.0%');
+    expect(second[0].title).toContain('空置率30.0%');
     expect(await render([])).toEqual([]);
     // A caller can still request a separately declared overview scope.
     {
@@ -253,7 +255,7 @@ describe('native map visual hierarchy', () => {
         const bubble = harness.markerInstances.slice(before).find(marker => (marker.options.content as HTMLElement)?.title?.startsWith('CBD'))?.options.content as HTMLElement;
         expect(bubble.textContent).toContain(`甲乙级 ${summary.officeCount} 个`);
         expect(bubble.textContent).toContain(`¥${summary.rent!.toFixed(1)}`);
-        expect(bubble.textContent).toContain(`${summary.vacancyPct!.toFixed(1)}%`);
+        expect(bubble.title).toContain(`空置率${summary.vacancyPct!.toFixed(1)}%`);
       }
       expect(submarketSummary([located, unlocated], 'CBD').officeCount).toBe(2);
     } finally { cleanup?.(); }
@@ -277,9 +279,10 @@ describe('native map visual hierarchy', () => {
       const populated = contents.find(node => node.title.startsWith('玉渊潭'));
       // Complete office observations retain weighted rent, vacant percentage and office count.
       expect(populated?.textContent).toContain('¥205.8');
-      expect(populated?.textContent).toContain('31.0%');
+      expect(populated?.title).toContain('空置率31.0%');
       expect(populated?.textContent).toContain('甲乙级 1 个');
-      expect(populated?.querySelector('.map-submarket-bubble__secondary')).not.toBeNull();
+      expect(populated?.querySelector('.map-submarket-bubble__details')?.textContent).toBe('¥205.8 · 甲乙级 1 个');
+      expect(populated?.classList.contains('map-submarket-bubble--compact')).toBe(false);
       expect(contents.find(node => node.title.startsWith('CBD'))?.textContent).toContain('¥305');
       const pending = contents.find(node => node.title.startsWith('四季青'));
       expect(pending?.textContent).toBe('四季青区域资料');
@@ -404,10 +407,25 @@ describe('native map visual hierarchy', () => {
     expect(harness.massMarksInstances[0].setOpacity.mock.lastCall?.[0]).toBeGreaterThan(0);
     expect(harness.labelsLayerInstances[0].setOpacity.mock.lastCall?.[0]).toBeGreaterThan(0);
 
+    const icon = harness.labelMarkerInstances[0];
+    const mass = harness.massMarksInstances[0];
+    const during = icon.setIcon.mock.lastCall[0];
+    expect(during).toMatchObject({ size: [34, 34], anchor: 'center' });
+    expect(decodeURIComponent(during.image)).not.toContain('viewBox="0 0 34 34"');
+    expect(mass.options.style[0]).toMatchObject({ size: { width: 12, height: 12 }, anchor: { x: 6, y: 6 } });
+    expect(mass.setStyle.mock.lastCall[0][0]).toMatchObject({ size: { width: 15, height: 15 }, anchor: { x: 7.5, y: 7.5 } });
+    const changed = icon.setIcon.mock.calls.length;
+    harness.emitMap('zoomchange');
+    expect(icon.setIcon).toHaveBeenCalledTimes(changed);
+    icon.handlers.emit('click');
+    mass.handlers.emit('click', { data: mass.data[0] });
+    expect(controller.openBuildingInfoWindow).not.toHaveBeenCalled();
+
     harness.setZoom(13.35);
     harness.emitMap('zoomend');
     expect(harness.massMarksInstances[0].setOpacity.mock.lastCall?.[0]).toBe(0);
     expect(harness.labelsLayerInstances[0].setOpacity.mock.lastCall?.[0]).toBe(1);
+    expect(decodeURIComponent(icon.setIcon.mock.lastCall[0].image)).toContain('viewBox="0 0 34 34"');
     expect(document.getElementById('map-container')?.dataset.markerTier).toBe('building');
 
     cleanup();
@@ -597,8 +615,9 @@ describe('native map visual hierarchy', () => {
         controller.renderMarkers([item], 'default');
         await flushFrames();
         const name = harness.labelMarkerInstances.find(marker => marker.options.name === 'long:name');
-        expect(name.options.text.style.fold).toBe(false);
-        expect(Array.from(name.options.text.content).length).toBeLessThanOrEqual(12);
+        expect(name.options.text.style).toMatchObject({ fold: false, fontSize: 12, fontWeight: '600', strokeWidth: 2, strokeColor: '#f8fafc' });
+        expect(name.options.text.style).not.toHaveProperty('backgroundColor');
+        expect(Array.from(name.options.text.content)).toHaveLength(16);
         expect(name.options.text.content).toMatch(/…$/);
         name.handlers.emit('click');
         expect(controller.openBuildingInfoWindow).toHaveBeenCalledWith(item.id);

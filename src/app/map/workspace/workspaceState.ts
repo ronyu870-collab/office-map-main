@@ -7,7 +7,7 @@ export type WorkspaceView =
   | { kind: 'list' | 'supply' | 'search' | 'compare' | 'full-list' };
 export type ResearchSnapshot = {
   filters: SidebarFilterState; input: string;
-  center?: [number, number]; zoom?: number; retained: boolean;
+  center?: [number, number]; zoom?: number; retained: boolean; submarket?: string;
 };
 export type WorkspaceKind = WorkspaceView['kind'];
 export const PANEL_SIZES: Record<WorkspaceKind, { initial: number; min: number; max: number }> = {
@@ -59,7 +59,10 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case 'back': return { ...state, right: state.history.at(-1) ?? null, history: state.history.slice(0, -1),
       width: panelWidth(state.history.at(-1)?.kind ?? 'list', state.widths) };
     case 'close': return { ...state, right: null, history: [] };
-    case 'research': return { ...state, focus: false, right: { kind: 'submarket', name: action.name }, width: panelWidth('submarket', state.widths), history: [], research: state.research?.retained ? action.snapshot : state.research ?? action.snapshot };
+    case 'research': {
+      const snapshot = state.research?.retained ? action.snapshot : state.research ?? action.snapshot;
+      return { ...state, focus: false, right: { kind: 'submarket', name: action.name }, width: panelWidth('submarket', state.widths), history: [], research: { ...snapshot, submarket: action.name } };
+    }
     case 'retain': return { ...state, research: state.research ? { ...state.research, retained: true } : null };
     case 'end-research': return { ...state, research: null };
   }

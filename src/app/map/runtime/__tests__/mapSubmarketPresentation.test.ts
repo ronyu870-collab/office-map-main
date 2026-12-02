@@ -12,7 +12,9 @@ describe('submarket facts expressed in a shared compact bubble', () => {
     const summary = submarketSummary([row(name)], name);
     const bubble = createSubmarketBubble({ name, summary });
     expect(bubble.querySelector('.map-submarket-bubble__name')?.textContent).toBe(name);
-    expect(bubble.textContent).toContain('¥0.0'); expect(bubble.textContent).toContain('0.0%');
+    expect(bubble.querySelector('.map-submarket-bubble__details')?.textContent).toBe('¥0.0 · 甲乙级 1 个');
+    expect(bubble.querySelector('br')).toBeNull();
+    expect(bubble.title).toContain('空置率0.0%');
     expect(bubble.textContent).toContain('甲乙级 1 个');
     expect(bubble.tagName).toBe('BUTTON');
     expect(bubble.getAttribute('aria-label')).toContain('0.0元/平方米/月');
@@ -22,7 +24,7 @@ describe('submarket facts expressed in a shared compact bubble', () => {
     const summary = summarizeBubbleMarkets(rows).get('丰台科技园');
     const bubble = createSubmarketBubble({ name: '丰台科技园', summary });
     expect(bubble.textContent).toContain('产业园 2 个');
-    expect(bubble.textContent).toContain('¥150.0'); expect(bubble.textContent).toContain('30.0%');
+    expect(bubble.textContent).toContain('¥150.0'); expect(bubble.title).toContain('30.0%');
     expect(bubble.textContent).not.toMatch(/甲乙级 0|产业园市场/);
     const sparse = createSubmarketBubble({ name: '丰台科技园', mode: 'rent', summary: summarizeBubbleMarkets(rows.slice(0, 1)).get('丰台科技园') });
     expect(sparse.textContent).toContain('样本不足'); expect(sparse.textContent).not.toContain('¥100');
@@ -46,12 +48,15 @@ describe('submarket facts expressed in a shared compact bubble', () => {
   });
   it('distinguishes partial observations, unpublished fields and profile-only areas', () => {
     const missing = createSubmarketBubble({ name: 'CBD', summary: submarketSummary([row('CBD', 'A', null, null)], 'CBD') });
-    expect(missing.textContent).toContain('行情未收录');
+    expect(missing.textContent).toContain('行情未收录 · 甲乙级 1 个');
+    expect(missing.classList.contains('map-submarket-bubble--compact')).toBe(true);
     const partial = createSubmarketBubble({ name: 'CBD', mode: 'vacancy', summary: submarketSummary([row('CBD', 'A', null, .2)], 'CBD') });
+    expect(partial.classList.contains('map-submarket-bubble--compact')).toBe(false);
     expect(partial.querySelector('.map-submarket-bubble__primary')?.textContent).toBe('20.0%');
     expect(partial.textContent).not.toContain('¥'); expect(partial.getAttribute('aria-label')).toContain('净有效租金未收录');
     const profile = createSubmarketBubble({ name: '玉渊潭' });
     expect(profile.textContent).toBe('玉渊潭区域资料'); expect(profile.textContent).not.toMatch(/150|¥|0 个/);
+    expect(profile.classList.contains('map-submarket-bubble--compact')).toBe(true);
     expect(profile.querySelector('.map-submarket-bubble__metrics')).toBeNull();
   });
   it('prioritizes the active measure and preserves full facts and selection separately from magnitude', () => {
@@ -70,7 +75,8 @@ describe('submarket facts expressed in a shared compact bubble', () => {
 it('keeps 16 distinct named area anchors across mode changes without using a reference estimate', () => {
   const names = ['CBD','上地','东城商务区','丽泽','中关村','丰台科技园','亚奥','亦庄','北清路','四季青','望京-酒仙桥','燕莎','玉渊潭','通州','通惠河传媒走廊','金融街'];
   const rows = names.map((name,index)=>({...row(name, ['上地','四季青'].includes(name) ? 'BP' : 'A', 120, .2), id:'region-'+index, location_lng:116.2+index*.025, location_lat:39.9+(index%4)*.05}));
-  const entries = buildSubmarketBubbleEntries(rows,rows,rows,true);
+  expect(buildSubmarketBubbleEntries([rows[0]], undefined, rows).map(entry => entry.name)).toEqual(['CBD']);
+  const entries = buildSubmarketBubbleEntries([rows[0]],rows,rows,true);
   expect(entries.map(entry=>entry.name).sort()).toEqual([...names].sort());
   for (const entry of entries) for (const mode of ['default','rent','vacancy','leed'] as const) {
     const bubble = createSubmarketBubble({...entry,mode});

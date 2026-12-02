@@ -176,6 +176,26 @@ describe('MapClient render mode synchronization', () => {
     queryBridge.selection = null; queryBridge.publish = undefined;
   });
 
+  it('retains the overview scope when closing research while keeping projects filtered to the selected region', async () => {
+    const other = { ...BUILDINGS[0], id: 'building-2', submarket: '金融街' };
+    controller.fetchMapData.mockResolvedValueOnce([...BUILDINGS, other]);
+    render(<MapWorkbenchPage initialIntelligenceHandoff={null} />);
+    await waitFor(() => expect(controller.renderMarkers.mock.lastCall?.[0]).toEqual([...BUILDINGS, other]));
+
+    const open = (name: string) => fireEvent(window, new CustomEvent('map-submarket-open', { detail: { name } }));
+    open('CBD');
+    await waitFor(() => {
+      expect(controller.renderMarkers.mock.lastCall?.[0]).toEqual(BUILDINGS);
+      expect(controller.renderMarkers.mock.lastCall?.[5]).toEqual([...BUILDINGS, other]);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'close-submarket' }));
+    fireEvent.click(screen.getByRole('button', { name: 'switch-to-rent' }));
+    await waitFor(() => expect(controller.renderMarkers).toHaveBeenLastCalledWith(BUILDINGS, 'rent', expect.anything(), undefined, true, [...BUILDINGS, other]));
+    open('金融街');
+    await waitFor(() => expect(controller.renderMarkers).toHaveBeenLastCalledWith([other], 'rent', expect.anything(), undefined, true, [...BUILDINGS, other]));
+  });
+
   it('passes the actual future supply status for the current research filters', async () => {
     let resolveSupplies!: (supplies: unknown[]) => void;
     const pending = new Promise<unknown[]>(resolve => { resolveSupplies = resolve; });

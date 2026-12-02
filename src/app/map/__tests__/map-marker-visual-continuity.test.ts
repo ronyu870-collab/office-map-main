@@ -6,13 +6,15 @@ const root = process.cwd();
 const read = (file: string) => readFileSync(resolve(root, file), 'utf8');
 
 describe('map marker visual continuity', () => {
-  it('keeps all three marker tiers circular and readable', () => {
+  it('uses content-sized overview plates and circular markers at closer zooms', () => {
     const renderer = read('src/app/map/runtime/mapNativeMarkerRenderer.ts');
     const css = read('src/app/map/map-native-overlays.css');
+    const activeRenderer = read('src/app/map/runtime/mapVisualHierarchyV3.ts');
 
-    expect(css).toContain('.map-submarket-bubble');
-    expect(css).toContain('border-radius: 50%');
-    expect(css).toContain('--sm-size: 108px');
+    const plate = css.match(/\.map-submarket-bubble \{([^}]+)\}/)?.[1];
+    expect(plate).toContain('width: max-content');
+    expect(plate).toContain('border-radius: 12px');
+    expect(plate).not.toMatch(/108px|overflow: hidden/);
 
     expect(renderer).toContain('function dotImage');
     expect(renderer).toContain('size: new Size(12, 12)');
@@ -20,6 +22,7 @@ describe('map marker visual continuity', () => {
     expect(renderer).toContain('function detailBubbleImage');
     expect(renderer).toContain("type: 'image'");
     expect(renderer).toContain('size: [34, 34]');
+    expect(activeRenderer).toContain("size: [34, 34], anchor: 'center'");
 
     // High-zoom markers must not regress to tiny rectangular text backgrounds.
     expect(renderer).not.toContain('backgroundColor: visual.background');

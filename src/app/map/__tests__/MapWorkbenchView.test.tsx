@@ -39,6 +39,7 @@ vi.mock('@/src/components/SidebarFilter', () => ({
 }));
 
 import { MapWorkbenchView } from '@/src/app/map/components/MapWorkbenchView';
+import * as workspaceMotion from '@/src/app/map/runtime/workspaceMotion';
 
 const emptyCalendar = {
   '2026': { total: 0, office: 0, park: 0, commercial: 0 },
@@ -300,10 +301,10 @@ it('explains the visible LEED aggregate colors instead of showing project certif
   expect(screen.getByText('LEED 认证')).toBeVisible();
   document.getElementById('map-container')!.dataset.markerTier = 'submarket';
   await waitFor(() => expect(screen.getByText('子市场 LEED 认证情况')).toBeVisible());
-  expect(screen.queryByText('铂金')).not.toBeInTheDocument();
+  expect(screen.queryByText('铂金（P）')).not.toBeInTheDocument();
   expect(screen.getByText('≥60%')).toBeVisible();
   document.getElementById('map-container')!.dataset.markerTier = 'building';
-  await waitFor(() => expect(screen.getByText('铂金')).toBeVisible());
+  await waitFor(() => expect(screen.getByText('铂金（P）')).toBeVisible());
 });
 
 it('distinguishes a future supply read failure from an empty supply result', () => {
@@ -324,15 +325,57 @@ it('returns focus to the visible filter control when the final focused condition
 });
 
 
-it('shows one accurate future identity and one pending identity in the project legend', async () => {
-  renderWorkbench();
-  fireEvent.click(screen.getByText('图例'));
-  const pending = await screen.findByText('待核实项目', {exact: true});
-  const popup = pending.closest('.map-disclosure-content')!;
-  expect(within(popup as HTMLElement).getAllByText('未来供应', {exact: true})).toHaveLength(1);
-  expect(pending).toBeVisible();
+it('keeps the legend opaque while it slides in over the map', () => {
+  const animation = vi.spyOn(workspaceMotion, 'animateWorkspace');
+  try {
+    renderWorkbench({ renderMode: 'rent' });
+    fireEvent.click(screen.getByText('图例'));
+    const popup = screen.getByText('净有效租金（元/㎡/月）').closest('.map-disclosure-content');
+    const frames = animation.mock.calls.find(([element]) => element === popup)?.[1];
+    expect(frames?.map(frame => frame.opacity)).toEqual([1, 1]);
+  } finally {
+    animation.mockRestore();
+  }
 });
 
+it('uses the current marker tier and mode for future and pending legend symbols', async () => {
+  const view = renderWorkbench({ mapReady: true });
+  const map = document.getElementById('map-container')!;
+  map.dataset.markerTier = 'dot';
+  fireEvent.click(screen.getByText('图例'));
+  expect(await screen.findByText('放大至楼宇层级后显示供应点位。')).toBeVisible();
+  expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(0);
+
+  map.dataset.markerTier = 'building';
+  await waitFor(() => expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(2));
+  const readIcon = (type: 'future' | 'pending') => decodeURIComponent(document.querySelector(`[data-legend-supply="${type}"]`)!.getAttribute('src')!);
+  expect(readIcon('future')).toMatch(/stroke-dasharray="3 2".*>F<\/text>/);
+  expect(readIcon('pending')).toMatch(/17,2 32,17 17,32 2,17.*>\?<\/text>/);
+  for (const mode of ['rent', 'vacancy'] as const) {
+    view.update({ renderMode: mode });
+    expect(readIcon('future')).toMatch(/fill="#94a3b8" stroke="#ffffff".*>–<\/text>/);
+    expect(readIcon('pending')).not.toContain('stroke-dasharray');
+  }
+  view.update({ renderMode: 'leed' });
+  expect(readIcon('future')).toMatch(/fill="#eadfbd".*>G<\/text>/);
+  expect(screen.getByText('供应符号以黄金认证为例，颜色和字母随认证等级变化。')).toBeVisible();
+  view.update({ futureMarkersEnabled: false });
+  expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(0);
+});
+
+it('wires all three accessible camera controls when the map is ready', () => {
+  const zoom = vi.fn();
+  const reset = vi.fn();
+  const view = renderWorkbench({ mapReady: true, onZoom: zoom, onResetCamera: reset });
+  const controls = within(screen.getByRole('group', { name: '地图视角' }));
+  fireEvent.click(controls.getByRole('button', { name: '放大' }));
+  fireEvent.click(controls.getByRole('button', { name: '缩小' }));
+  fireEvent.click(controls.getByRole('button', { name: '复位视角' }));
+  expect(zoom.mock.calls).toEqual([[1], [-1]]);
+  expect(reset).toHaveBeenCalledOnce();
+  view.update({ mapReady: false });
+  expect(screen.queryByRole('group', { name: '地图视角' })).not.toBeInTheDocument();
+});
 
 it('distinguishes a pending supply read from an authorized empty result', () => {
   const callbacks=renderWorkbench({isSupplyOpen:true,rightKind:'supply',futureSupplyLoading:'initial'});
