@@ -21,6 +21,7 @@ import { compactMarketArea } from '../model/mapMetricPresentation';
 import { futureSupplyImage, leedMarkerVisual } from '../runtime/mapSelectionMarker';
 import { animateWorkspace, WORKSPACE_MOTION } from '../runtime/workspaceMotion';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
+import { hasMapEscapeDialog } from '../workspace/escape';
 import { contentPanelWidth, type PanelWidths, type WorkspaceKind } from '../workspace/workspaceState';
 import { Maximize2, Minimize2, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
 import { FullBuildingList } from './FullBuildingList';
@@ -590,7 +591,7 @@ export function MapWorkbenchView({
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (document.querySelector('dialog[open], [aria-modal="true"], [data-map-related-leases], [data-building-metrics-edit], #__colliers_contact_modal_overlay')) return;
+      if (hasMapEscapeDialog() || document.querySelector('[data-map-related-leases], [data-building-metrics-edit], #__colliers_contact_modal_overlay')) return;
       if (searchChoicesVisible) {
         event.preventDefault();
         setSearchChoicesOpen(false);
@@ -604,6 +605,7 @@ export function MapWorkbenchView({
       else if (isFilterPanelOpen && event.target instanceof Element && event.target.closest('.map-workspace-left')) onFilterPanelOpenChange(false);
       else if (rightKind || isListVisible || isSupplyOpen) { if (onWorkspaceClose) onWorkspaceClose(); else if (isListVisible) onCloseList(); else onSupplyOpenChange(false); }
       else if (isFilterPanelOpen) onFilterPanelOpenChange(false);
+      else return;
       event.preventDefault();
     };
     window.addEventListener('keydown', handleKeyDown);

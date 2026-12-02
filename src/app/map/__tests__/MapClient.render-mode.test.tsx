@@ -39,6 +39,11 @@ const controller = vi.hoisted(() => ({
 
 const controllerRef = vi.hoisted(() => ({ current: controller }));
 
+vi.mock('next/navigation', () => {
+  const router = { push: vi.fn(), prefetch: vi.fn() };
+  return { useRouter: () => router };
+});
+
 vi.mock('next/dynamic', () => ({
   default: () => function MockDynamicComponent({
     name, suspended, onOpenBuilding, onClose, futureState, futureCount,
@@ -134,6 +139,7 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
   ),
 }));
 
+import { saveMapReturn } from '../workspace/continuity';
 import MapWorkbenchPage from '@/src/app/map/MapClient';
 
 const BUILDINGS = [
@@ -174,6 +180,32 @@ describe('MapClient render mode synchronization', () => {
       if (building) publish?.({ building, metric: null, photos: [], isDemo: false, canEdit: false, overrides: {} });
     });
     queryBridge.selection = null; queryBridge.publish = undefined;
+  });
+
+  it('reopens a deep-linked brochure on top of the restored building after refreshing', async () => {
+    const pinned = BUILDINGS[0];
+    const resume = 'restored-brochure-test';
+    const lastUrl = window.location.href;
+    const listener = vi.fn();
+    window.addEventListener('broker:building-section', listener);
+    try {
+      window.history.replaceState(null, '', `/map?building=${pinned.id}&section=brochure&resume=${resume}`);
+      saveMapReturn(JSON.stringify(['test-user', 'admin', null, null]), resume, {
+        savedAt: Date.now(), selected: pinned.id, camera: null, mode: 'default', input: '', filters: null,
+        right: { kind: 'building', id: pinned.id }, history: [{ kind: 'list' }], leftOpen: false,
+        widths: {}, reading: {}, comparison: [], competitors: null, target: null, groups: [], research: null,
+      });
+      const view = render(<MapWorkbenchPage initialIntelligenceHandoff={null} resume={resume}
+        buildingFocus={{ id: pinned.id, future: false, section: 'brochure' }} />);
+      await waitFor(() => expect(listener).toHaveBeenCalledOnce());
+      expect(listener.mock.calls[0][0].detail).toEqual({ id: pinned.id, name: pinned.name, section: 'brochure' });
+      expect(controller.openBuildingInfoWindow).toHaveBeenCalledExactlyOnceWith(pinned.id, 'map_return');
+      expect(new URL(window.location.href).searchParams.get('section')).toBe('brochure');
+      view.unmount();
+    } finally {
+      window.removeEventListener('broker:building-section', listener);
+      window.history.replaceState(null, '', lastUrl);
+    }
   });
 
   it('retains the overview scope when closing research while keeping projects filtered to the selected region', async () => {

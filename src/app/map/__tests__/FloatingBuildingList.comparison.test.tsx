@@ -127,3 +127,41 @@ describe('floating map building list comparison', () => {
     expect(handoff()).toEqual({ source: { kind: 'buildings', buildingIds: buildings.map(building => building.id) } });
   });
 });
+
+it('opens comparison with the active stock project and the other checked stock projects', () => {
+  const selected = [ALL[0], { ...ALL[1], _dataType: 'future' }, ALL[2], ALL[3]];
+  const request = vi.fn();
+  window.addEventListener('map-building-compare-request', request);
+  try {
+    render(<FloatingBuildingList buildings={selected} onClose={vi.fn()} targetBuildingId={ALL[2].id}
+      selectedComparisonBuildings={selected} onComparisonSelectionChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择项目（4）' }));
+    fireEvent.click(screen.getByRole('button', { name: '楼宇对比' }));
+    expect(request.mock.calls[0][0].detail).toMatchObject({
+      buildingId: ALL[2].id, competitorIds: [ALL[0].id, ALL[3].id],
+    });
+  } finally {
+    window.removeEventListener('map-building-compare-request', request);
+  }
+});
+
+it('explains omissions and hands off the first 20 stock projects or guides a future-only selection', () => {
+  const stock = ALL.slice(0, 21).map((building, i) => ({
+    ...building, id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+  }));
+  const future = { ...ALL[22], _dataType: 'future' };
+  const view = (selected: typeof stock) => <PitchHandoffProvider enabled>
+    <FloatingBuildingList buildings={[future, ...stock]} selectedComparisonBuildings={selected}
+      onClose={vi.fn()} onComparisonSelectionChange={vi.fn()} />
+  </PitchHandoffProvider>;
+  const { rerender } = render(view([future, ...stock]));
+  fireEvent.click(screen.getByRole('button', { name: '选择项目（22）' }));
+  expect(screen.getByText(/未来供应.*前 20 栋存量楼宇/)).toBeVisible();
+  const href = screen.getByRole('link', { name: /加入 Pitch/ }).getAttribute('href')!;
+  expect(readPitchHandoff(new URL(href, window.location.origin).hash)?.source).toEqual({
+    kind: 'buildings', buildingIds: stock.slice(0, 20).map(building => building.id),
+  });
+  rerender(view([future]));
+  expect(screen.getByText(/请选择存量楼宇/)).toBeVisible();
+  expect(screen.getByRole('button', { name: '加入 Pitch' })).toBeDisabled();
+});

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { hasMapEscapeDialog } from './workspace/escape';
 
 const EXIT_SELECTOR = '.comp-exit-btn';
 
@@ -51,7 +52,7 @@ export function MapCompetitorModeGuard() {
     const onCleared = () => setActive(false);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!active || event.key !== 'Escape') return;
+      if (!active || event.key !== 'Escape' || event.defaultPrevented || hasMapEscapeDialog()) return;
       event.preventDefault();
       requestExit();
     };

@@ -4,7 +4,6 @@ import { MapSalesMaterialsBridge } from './MapSalesMaterialsBridge';
 import './map-workbench.css';
 import './map-native-overlays.css';
 import './map-building-popup.css';
-import { MapBuildingCompareBridge } from './MapBuildingCompareBridge';
 import { MapCompetitorModeGuard } from './MapCompetitorModeGuard';
 import { MapLeaseTransactionsBridge } from './MapLeaseTransactionsBridge';
 import { MapProposalBridge } from './MapProposalBridge';
@@ -37,13 +36,12 @@ export default async function MapPage({ searchParams }: MapPageProps) {
   const id = future ?? params.get('building');
   const section = params.get('section');
   const buildingFocus = id && BROKER_ID.test(id) ? {
-    id, future: Boolean(future), section: section === 'brochure' || section === 'availability' || section === 'deals' ? section : undefined,
+    id, future: Boolean(future), section: section === 'brochure' || section === 'availability' || section === 'commission' || section === 'deals' ? section : undefined,
     back: brokerReturn(params.get('back')),
   } as const : null;
 
   return (
     <>
-      <MapBuildingCompareBridge />
       <MapLeaseTransactionsBridge />
       <MapSalesMaterialsBridge />
       {initialIntelligenceHandoff ? <MapProposalBridge enabled /> : null}
