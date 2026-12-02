@@ -14,8 +14,9 @@ export function requestedArtifactFormats(question: string): Format[] {
     .some(match => !/(?:不要|不用|不需要|无需|不必|而非|不是|别)(?:生成|导出|下载|制作)?\s*$/.test(question.slice(0, match.index))));
 }
 
-export function artifactFulfillment(question: string, result: QueryResult | undefined, deliveries: readonly QueryResult[] = []) {
-  const requested = requestedArtifactFormats(question), available = new Set<Format>();
+export function artifactFulfillment(question: string, result: QueryResult | undefined, deliveries: readonly QueryResult[] = [], plannedFormat?: Format) {
+  const requested = [...new Set([...requestedArtifactFormats(question), ...(plannedFormat ? [plannedFormat] : [])])];
+  const available = new Set<Format>();
   for (const snapshot of deliveries.length ? deliveries : result ? [result] : []) {
     const p = snapshot.parameters;
     if (p.dataDomain === 'deep-research/1') {

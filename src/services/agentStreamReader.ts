@@ -15,8 +15,10 @@ export async function readAgentEventStream(
   response: Response, signal: AbortSignal,
   onProgress: (event: AgentProgressEvent) => void,
 ): Promise<AgentStreamFinal> {
-  if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream') || !response.body)
-    throw new QueryClientError(response.status === 401 || response.status === 403 ? 'identity' : 'service', errorMessage);
+  if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
+    const failureCode = response.status === 403 ? 'access_denied' : response.status === 429 ? 'rate_limited' : undefined;
+    throw new QueryClientError(response.status === 401 ? 'identity' : 'service', errorMessage, undefined, failureCode);
+  }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -35,8 +37,11 @@ export async function readAgentEventStream(
     if (!parsed.success || eventLines[0].slice(7) !== parsed.data.type)
       throw new QueryClientError('protocol', errorMessage);
     const event = parsed.data;
-    if (event.type === 'run_failed')
-      throw new QueryClientError(event.status === 401 || event.status === 403 ? 'identity' : 'service', event.message);
+    if (event.type === 'run_failed') {
+      if (started && event.requestId && started !== event.requestId) throw new QueryClientError('protocol', errorMessage);
+      const kind = event.status === 401 ? 'identity' : 'service';
+      throw new QueryClientError(kind, errorMessage, undefined, event.failureCode ?? (event.status === 403 ? 'access_denied' : undefined), started ?? event.requestId);
+    }
     if (event.type === 'run_started') {
       if (started) throw new QueryClientError('protocol', errorMessage);
       started = event.requestId;
@@ -52,7 +57,9 @@ export async function readAgentEventStream(
   try {
     while (!terminal) {
       signal.throwIfAborted();
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch(() => {
+        throw new QueryClientError('network', errorMessage, undefined, 'stream_interrupted', started);
+      });
       if (chunk.done) break;
       size += chunk.value.byteLength;
       if (size > MAX_BYTES) throw new QueryClientError('protocol', errorMessage);
@@ -66,7 +73,7 @@ export async function readAgentEventStream(
         if (terminal) break;
       }
     }
-    if (!terminal) throw new QueryClientError('network', errorMessage);
+    if (!terminal) throw new QueryClientError('network', errorMessage, undefined, 'stream_interrupted', started);
     return terminal;
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? new QueryClientError('network', errorMessage);

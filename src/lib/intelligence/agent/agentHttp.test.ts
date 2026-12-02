@@ -49,6 +49,7 @@ vi.mock('./agentConversation', async original => ({
   readAgentHistory: state.history,
 }));
 
+import { ModelProviderError } from './modelProvider';
 import { handleAgentSubmission } from './agentHttp';
 import { handleAgentStream } from './agentStreamHttp';
 import { readAgentEventStream } from '@/src/services/agentStreamReader';
@@ -66,9 +67,9 @@ const authority = {
   fields: [], allSubmarkets: false, submarkets: [], allBuildings: false, buildingIds: [],
 };
 
-function fakeRequest(question = '你好') {
+function fakeRequest(question = '你好', mode?: 'quick') {
   const conversation = { id: randomUUID() };
-  const input = { idempotencyKey: randomUUID(), question, conversation };
+  const input = { idempotencyKey: randomUUID(), question, conversation, ...(mode ? { mode } : {}) };
   return { input, request: new Request('https://www.colliersdata.com/api/intelligence/query/agent', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer isolated-test-only' },
     body: JSON.stringify(input),
@@ -404,7 +405,8 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(body.result.table.rows.map((row: { entityId: string }) => row.entityId)).toEqual([match]);
     expect(body.result.parameters.agentMap.buildingIds).toEqual([match]);
     expect(body.answerSelection).toMatchObject({ status: 'partial', notice: expect.stringContaining(`${test.area} ㎡连续可租面积`) });
-    expect(body.answerSelection.notice).toContain(`${test.route} 米步行路径`);
+    expect(body.answerSelection.notice).toContain(`步行上限为 ${test.route} 米`);
+    expect(body.answerSelection.notice).toContain('实际步行路线待核验');
     expect(body.answerSelection.results[1].result.table.rows[0].cells.metro.value).toBe('楼书记录邻近两条地铁线路');
     expect(state.provider).not.toHaveBeenCalled();
   });
@@ -827,8 +829,37 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(body.agent.executionStatus).toBe('partial');
     expect(body.result.parameters.responsePresentation.narrativeRole).toBe('grounded');
     expect(body.message).toMatch(/2026Q3.*170/);
-    expect(body.answerSelection.notice).toContain('部分步骤未取得');
+    expect(body.answerSelection.notice).toContain('仍有查询范围未能核验');
     expect(body.message).not.toMatch(/\|季度\||猜测|query_quarterly_metrics|source_unavailable/);
+  });
+
+  it.each(['tool', 'round', 'cached'])('distinguishes queued queries from already verified work at the execution limit (%s)', async limit => {
+    const raw = buildAggregateResult(fixture(), 'rent');
+    const scope = { inventory: 'tracked' };
+    const first = { scope, period: { year: 2026, quarter: 3 }, metric: 'rent' };
+    const result = { ...raw, parameters: { ...raw.parameters, executedPlan: parseQueryPlan({ operation: 'aggregate', ...first }) } };
+    const data = (args: object) => ({ id: randomUUID(), type: 'function', function: { name: 'query_quarterly_metrics', arguments: JSON.stringify(args) } });
+    const completed = (tool_calls: ReturnType<typeof data>[]) => ({ model: 'deepseek-flash', inputTokens: 12, outputTokens: 18,
+      message: { role: 'assistant', content: null, tool_calls } });
+    const next = { ...first, period: { year: 2026, quarter: 4 } };
+    state.structured.mockResolvedValueOnce({ result, content: '{"status":"ready"}' });
+    state.provider.mockReset().mockResolvedValueOnce(completed([data(first)]));
+    if (limit !== 'tool') state.provider.mockResolvedValueOnce(completed([data(first)]));
+    state.provider.mockResolvedValueOnce(completed(limit === 'tool' ? [data(next), data(first), data(first), data(first)]
+      : [data(limit === 'cached' ? first : next)]));
+    const question = limit === 'cached' ? '请复合核对 Q3 租金资料' : '查询Q3净有效租金，并核对Q4覆盖。';
+    const response = await handleAgentSubmission(fakeRequest(question, 'quick').request, deps());
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(body.result.resultId).toBe(result.resultId);
+    expect(body.agent.executionStatus).toBe('partial');
+    expect(body.answerSelection.status).toBe(limit === 'cached' ? 'answered' : 'partial');
+    expect(body.agent.unresolvedFailures).toContainEqual({ tool: limit === 'cached' ? 'model_synthesis' : 'execution', code: 'tool_limit' });
+    expect(body.message).toContain('170');
+    expect(body.message.includes('后续查询尚未执行')).toBe(limit !== 'cached');
+    expect(state.structured).toHaveBeenCalledOnce();
+    const archived = state.append.mock.calls.find(([, kind]) => kind === 'response_generated')?.[2].result;
+    expect(archived).toMatchObject({ status: body.answerSelection.status });
   });
   it.each(['Excel', 'CSV', 'PNG', 'SVG'])('rejects an invented %s file even without a formal result', async format => {
     state.provider.mockResolvedValue({ model: 'deepseek-flash', inputTokens: 12, outputTokens: 18,
@@ -1134,6 +1165,41 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     expect(state.provider).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [new Error('AGENT_ROUND_LIMIT'), 409, 'tool_limit'],
+    [new ModelProviderError('rate_limited', undefined, 429), 429, 'rate_limited'],
+    [new ModelProviderError('timeout'), 504, 'provider_timeout'],
+    [new ModelProviderError('parameter_rejected', undefined, 400), 422, 'parameter_rejected'],
+  ])('reports the controlled failure %s in HTTP and durable audit', async (error, status, failureCode) => {
+    state.provider.mockRejectedValue(error);
+    const response = await handleAgentSubmission(fakeRequest('解释市场研究的方法').request, deps());
+    const body = await response.json();
+    expect(response.status).toBe(status);
+    expect(body).toMatchObject({ status: 'unavailable', failureCode });
+    expect(state.append).toHaveBeenCalledWith(body.requestId, 'failed', expect.objectContaining({
+      failureCode, requestedMode: 'auto', delivery: 'not_sent',
+    }));
+    const attempt = state.append.mock.calls.find(call => call[2]?.protocol === 'agent-model-attempt/1')?.[2];
+    expect(() => sanitizeAuditContent(attempt)).not.toThrow();
+  });
+
+  it('classifies the 54-second run deadline independently of a supplier timeout', async () => {
+    const runDeadline = new AbortController(), realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
+      ms === 54000 ? runDeadline.signal : realTimeout(ms));
+    try {
+      state.provider.mockImplementation(async () => {
+        runDeadline.abort(new DOMException('synthetic run timeout', 'TimeoutError'));
+        throw new ModelProviderError('timeout');
+      });
+      const response = await handleAgentSubmission(fakeRequest('解释市场研究的方法').request, deps());
+      expect(response.status).toBe(504);
+      const body = await response.json();
+      expect(body.failureCode).toBe('run_timeout');
+      expect(state.append).toHaveBeenCalledWith(body.requestId, 'failed', expect.objectContaining({ failureCode: 'run_timeout' }));
+    } finally { timeout.mockRestore(); }
+  });
+
   it('budget denial is distinct from a completed model response', async () => {
     const { request } = fakeRequest('解释市场研究的方法');
     const response = await handleAgentSubmission(request, deps(false));
@@ -1281,7 +1347,7 @@ describe('AI 4.0 authenticated route with model and auditable delivery', () => {
     const output = await response.json();
     expect(output.status).toBe('assistant');
     expect(output.agent.executionStatus).toBe('limited');
-    expect(output.message).toContain('未取得可核验的完整结果');
+    expect(output.message).toContain('未取得可核验的数据结果');
     expect(output.agent.unresolvedFailures[0]).toMatchObject({ code: 'source_unavailable' });
   });
 
@@ -1408,7 +1474,8 @@ describe('AI 5.0 natural-language export through the authenticated Agent handler
     const response = await handleAgentSubmission(fakeRequest('把结果导出 CSV。').request, deps());
     const body = await response.json();
     expect(response.status).toBe(200); expect(body.agent.executionStatus).toBe('partial');
-    expect(body.message).toBe(body.answerSelection.notice); expect(body.message).toContain('未生成 CSV');
+    expect(body.answerSelection.deliveryNotice).toContain('未生成 CSV');
+    expect(body.message).toContain(body.answerSelection.deliveryNotice);
     expect(body.result.parameters.agentExport.format).toBe('xlsx');
     const { buildResultArtifact } = await import('../query/artifacts');
     const artifact = await buildResultArtifact(body.result, { requestId: body.requestId, resultId: body.result.resultId, action: 'export', format: 'xlsx' });
@@ -1430,7 +1497,7 @@ describe('AI 5.0 natural-language export through the authenticated Agent handler
     expect(body.agent.executionStatus).toBe('partial'); expect(body.answerSelection.status).toBe('partial');
     expect(body.answerSelection.results).toHaveLength(3);
     expect(body.agent.unresolvedFailures).toContainEqual({ tool: 'export_table', code: 'delivery_limit' });
-    expect(body.message).toContain('尚未全部完成');
+    expect(body.answerSelection.deliveryNotice).toContain('请分次生成');
     const event = state.append.mock.calls.find(entry => entry[1] === 'tool_finished' && entry[2]?.protocol === 'agent-answer/1')?.[2];
     expect(event.exportFiles).toHaveLength(3);
   });

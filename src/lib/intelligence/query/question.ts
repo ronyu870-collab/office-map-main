@@ -4,6 +4,16 @@ import { expandRelativeQuarters, shiftQuarter, type RelativeQuarterContext } fro
 export const QUESTION_GRAMMAR_VERSION = 'bounded-business-question/9';
 // Canonical submarket names from the existing map, not inferred geographic aliases.
 export const QUESTION_SUBMARKETS = ['CBD', '中关村', '亚奥', '望京-酒仙桥', '东城商务区', '燕莎', '丽泽', '金融街', '通州', '其他', '上地', '亦庄', '北清路', '通惠河传媒走廊', '丰台科技园', '玉渊潭', '四季青'] as const;
+export const stripQueryEnd = (question: string) => question.trim().replace(/[呢吗吧啊。！？.!?]+$/u, '').trim();
+
+const comparisonMarket = '(?:' + [...QUESTION_SUBMARKETS, '望京'].join('|') + ')';
+const pair = `(${comparisonMarket})(?:和|与|及|、)(${comparisonMarket})`;
+const marketComparison = new RegExp(`^(?:请)?(?:(?:把|将)?${pair}(?:放在一起|一起|并排)?(?:比|比较|对比)(?:一下)?|(?:比较|对比)${pair})$`, 'iu');
+export function normalizeMarketComparison(text: string): string {
+  const match = marketComparison.exec(text);
+  return match ? `${match[1] ?? match[3]}和${match[2] ?? match[4]}对比` : text;
+}
+
 export type QuestionClarification = { code: 'conditions_required'; message: string };
 export type QuestionResolution = { kind: 'plan'; plan: QueryPlan; timeResolution?: RelativeQuarterContext } | { kind: 'clarification'; clarification: QuestionClarification };
 const markets = `(${QUESTION_SUBMARKETS.join('|')}|全部获权楼宇)`;

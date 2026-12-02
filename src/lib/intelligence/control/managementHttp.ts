@@ -45,7 +45,11 @@ export async function handleManagement(request: Request, dependencies: { client:
         .abortSignal(AbortSignal.any([request.signal,AbortSignal.timeout(6000)]));
       if(read.error)throw new Error('CONTROL_UNAVAILABLE');
       if(read.data?.allowed!==true)throw new Error('CONTROL_DENIED');
-      result=input.action==='overview'?operationsOverviewSchema.parse(read.data):input.action==='tasks'?operationsTaskPageSchema.parse(read.data):operationDetailSchema.parse(read.data);
+      if(input.action==='detail') {
+        const detail=operationDetailSchema.parse(read.data);
+        if(detail.request && detail.request.request_id!==input.requestId)throw new Error('CONTROL_UNAVAILABLE');
+        result=detail;
+      } else result=input.action==='overview'?operationsOverviewSchema.parse(read.data):operationsTaskPageSchema.parse(read.data);
     }
     else if(input.action==='history')result=historySchema.parse(await call('history'));
     else {

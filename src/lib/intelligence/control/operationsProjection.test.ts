@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe,it,expect,vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { operationMetadata } from './operationsProjection';
@@ -43,4 +44,57 @@ describe('production-shaped safe operational projection',()=>{
   expect(rpc.mock.calls.length).toBeGreaterThan(1);for(const call of rpc.mock.calls)expect(call).toEqual(['ai_query_audit_append_operational',expect.objectContaining({p_metadata:expect.objectContaining({formalResult:true})})]);
  });
  it('runs fixed evaluation cases against the production router with no model or data calls',()=>{expect(routeEvaluation().filter(r=>r.state==='failed')).toEqual([]);});
+});
+
+it('links requested and effective mode, attempt status and safe failure and recovery details to the deployment', () => {
+  const commit = 'abcde'.repeat(8), sourceRequestId = crypto.randomUUID();
+  expect(operationMetadata('tool_finished', sanitizeAuditContent({
+    phase: 'task_routed', requestedMode: 'auto', executionRoute: 'bounded_agent',
+    operations: { mode: 'professional', configurationVersion: 'environment/1' }, prompt: 'private prompt',
+  }), commit)).toEqual({
+    protocol: 'ai-operations/1', kind: 'tool_finished', type: 'lifecycle',
+    commitSha: commit, phase: 'task_routed', requestedMode: 'auto', route: 'bounded_agent',
+    mode: 'professional', configurationVersion: 'environment/1',
+  });
+  expect(operationMetadata('accounting', sanitizeAuditContent({
+    protocol: 'agent-model-attempt/1', provider: 'deepseek', model: 'deepseek-flash', durationMs: 18000,
+    httpStatus: 200, finishReason: 'length', state: 'failed', errorCode: 'invalid_response', error: 'private body',
+  }))).toMatchObject({ model: 'deepseek-flash', modelHttpStatus: 200, finishReason: 'length', durationMs: 18000,
+    attemptState: 'failed', errorCode: 'invalid_response' });
+  expect(operationMetadata('failed', { failureCode: 'budget_exceeded', budgetRejection: 'account_admission', delivery: 'not_sent' }))
+    .toMatchObject({ failureCode: 'budget_exceeded', errorCode: 'budget_exceeded', budgetRejection: 'account_admission', deliveryState: 'not_sent' });
+  expect(operationMetadata('succeeded', { sourceRequestId, recoveryState: 'restored', recoveryCompleted: true }))
+    .toMatchObject({ sourceRequestId, recoveryState: 'restored', recoveryCompleted: true });
+  expect(operationMetadata('accounting', { protocol: 'agent-model-attempt/1', finishReason: 'raw supplier text', httpStatus: 'private' },
+    'invalid-commit')).toEqual({ protocol: 'ai-operations/1', kind: 'accounting', type: 'model_attempt' });
+});
+
+it.each([false, true])('writes an accepted operational event against the deployed whitelist (expanded=%s)', async expanded => {
+  const migration = readFileSync('supabase/migrations/20261125152942_ai_control_center.sql', 'utf8');
+  const fields = /jsonb_object_keys\(meta\) k where k not in \(([^)]+)\)/.exec(migration)![1];
+  const allowlisted = new Set([...fields.matchAll(/'([^']+)'/g)].map(match => match[1]));
+  const stored: unknown[] = [];
+  const rpc = vi.fn((name: string, args: { p_metadata: Record<string, unknown>; p_event_id: string }) => ({
+    abortSignal: async () => {
+      if (name.endsWith('_v2') && !expanded) return { data: null, error: { code: 'PGRST202', message: `Could not find ${name}` } };
+      if (!name.endsWith('_v2')) expect(Object.keys(args.p_metadata).every(key => allowlisted.has(key))).toBe(true);
+      stored.push(args.p_metadata);
+      return { data: { event_id: args.p_event_id, sequence: stored.length, event_hash: 'a'.repeat(64), replayed: false }, error: null };
+    },
+  }));
+  const actor = crypto.randomUUID(), requestId = crypto.randomUUID();
+  const audit = createRpcAuditPort({ rpc } as unknown as SupabaseClient,
+    { actorId: actor, effectiveUserId: actor, sessionId: crypto.randomUUID(), expiresAt: Date.now() + 10000 },
+    { keyId: 'old-schema', encryptionKey: new Uint8Array(32).fill(1), digestKey: new Uint8Array(32).fill(2) });
+  for (let event = 0; event < 2; event++) await audit.append(requestId, 'failed', {
+    executionRoute: 'bounded_agent', requestedMode: 'auto', failureCode: 'provider_timeout', delivery: 'not_sent',
+    operations: { mode: 'quick', configurationVersion: 'environment/1' },
+  });
+  expect(stored).toHaveLength(2);
+  expect(stored[0]).toMatchObject({ route: 'bounded_agent', mode: 'quick', errorCode: 'provider_timeout' });
+  if (expanded) expect(stored[0]).toMatchObject({ requestedMode: 'auto', failureCode: 'provider_timeout', deliveryState: 'not_sent' });
+  else expect(stored[0]).not.toHaveProperty('requestedMode');
+  expect(rpc.mock.calls.map(([name]) => name)).toEqual(expanded
+    ? ['ai_query_audit_append_operational_v2', 'ai_query_audit_append_operational_v2']
+    : ['ai_query_audit_append_operational_v2', 'ai_query_audit_append_operational', 'ai_query_audit_append_operational']);
 });

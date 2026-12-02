@@ -53,7 +53,7 @@ describe('authenticated Agent streaming HTTP envelope', () => {
     });
     const progress = vi.fn();
     await expect(readAgentEventStream(handleAgentStream(request(), fakeDeps),
-      new AbortController().signal, progress)).rejects.toMatchObject({ kind: 'identity' });
+      new AbortController().signal, progress)).rejects.toMatchObject({ kind: 'service', failureCode: 'access_denied' });
     expect(progress).toHaveBeenCalledTimes(2);
     expect(state.run).toHaveBeenCalledOnce();
   });

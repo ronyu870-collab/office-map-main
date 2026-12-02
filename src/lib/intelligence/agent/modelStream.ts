@@ -127,7 +127,7 @@ export async function parseDeepSeekStream(
     if (finishReason === 'tool_calls' && !tools.length || finishReason === 'stop' && (!text.trim() || tools.length))
       throw new ModelProviderError('invalid_response');
     return {
-      model: actualModel, providerRequestId,
+      model: actualModel, providerRequestId, httpStatus: response.status, finishReason,
       message: { role: 'assistant', content: text || null,
         ...(tools.length ? { tool_calls: tools, ...(reasoning !== null ? { reasoning_content: reasoning } : {}) } : {}) },
       ...(accounting.usage?.prompt_cache_hit_tokens!==undefined?{cachedInputTokens:accounting.usage.prompt_cache_hit_tokens}:{}),
@@ -137,12 +137,12 @@ export async function parseDeepSeekStream(
   } catch (error) {
     if (signal.aborted) {
       if (signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError')
-        throw new ModelProviderError('timeout');
+        throw new ModelProviderError('timeout', undefined, response.status, finishReason ?? undefined);
       throw error;
     }
     if (error instanceof Error && error.message === 'QUERY_DENIED') throw error;
-    if (error instanceof ModelProviderError) throw error;
-    throw new ModelProviderError('invalid_response');
+    throw new ModelProviderError(error instanceof ModelProviderError ? error.code : 'invalid_response',
+      undefined, response.status, finishReason ?? undefined);
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();

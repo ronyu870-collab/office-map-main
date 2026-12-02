@@ -5,7 +5,7 @@ import { agentChartDescriptorSchema } from './chartProtocol';
 import { resultBuildingRows } from './buildingCards';
 import { resultAvailability } from './resultAvailability';
 import { defaultResultChartRequest, resultNumericColumns } from './resultEligibility';
-import { cellText, formatExact, resultSummary, units, type QueryResultView } from './presentation';
+import { cellTextWithUnit, formatExact, resultSummary, units, type QueryResultView } from './presentation';
 import { resultMetrics, resultMetricColumns, metricLabels } from './multiMetricView';
 import type { ResearchAnalysis } from './researchAnalysisView';
 
@@ -38,7 +38,7 @@ export function answerDisplayPreferences(question?: string) {
   const text = question ?? '';
   const tableOnly = /不要(?:画|绘制|生成|显示|展示)?(?:图表|折线图|柱状图|图)|不需要(?:图表|图)|只(?:用|要|看)表格|不用(?:图表|图)/.test(text);
   const wantsTable = tableOnly || /(?:用|给出|展示|列出|提供|生成|看)(?:一张|一个)?表格|表格形式/.test(text);
-  const wantsChart = !tableOnly && /(?:画|绘制|生成|展示|提供|给出|看)(?:一张|一个)?(?:折线图|柱状图|散点图|图表|趋势图)|可视化|作图/.test(text);
+  const wantsChart = !tableOnly && /(?:画成?|绘制|生成|展示|提供|给出|看|做)\s*(?:一?[张个])?\s*(?:折线图|柱状图|条形图|散点图|图表|趋势图|直方图|热力图|箱线图)|可视化|作图/.test(text);
   const wantsSamples = /样本|参与计算|覆盖率|分母/.test(text);
   return { tableOnly, wantsTable, wantsChart, wantsSamples };
 }
@@ -86,10 +86,8 @@ export function responseDecision(result: QueryResultView, task?: string, questio
  * counts never stand in for an unavailable primary metric. No new statistics. */
 export function responseFactCells(result: QueryResultView, task?: string) {
   if (resultAvailability(result)) return [];
-  const metricKeys = resultMetrics(result).flatMap(metric => {
-    const keys = resultMetricColumns(result, metric);
-    return [keys.value, keys.current, keys.base].filter(Boolean);
-  });
+  const bindings = resultMetrics(result).map(metric => ({ metric, keys: resultMetricColumns(result, metric) }));
+  const metricKeys = bindings.flatMap(({ keys }) => [keys.value, keys.current, keys.base].filter(Boolean));
   const leaseAggregate = result.parameters.dataDomain === 'lease-research/1' && (result.parameters.scope as { mode?: string } | undefined)?.mode !== 'details';
   const preferred = leaseAggregate ? ['count', 'area'] : [typeof result.parameters.field === 'string' ? result.parameters.field : '', ...metricKeys, 'value'];
   const numeric = resultNumericColumns(result);
@@ -116,7 +114,7 @@ export function responseFactCells(result: QueryResultView, task?: string) {
     const cell = row.cells[column.key];
     if (!cell || cell.kind === 'text') return [];
     const period = row.cells.period?.kind === 'text' ? row.cells.period.value : leaseAggregate && row.cells.group?.kind === 'text' ? row.cells.group.value : '';
-    const metric = resultMetrics(result).length > 1 ? resultMetrics(result).find(metric => resultMetricColumns(result, metric).value === column.key) : undefined;
+    const metric = bindings.length > 1 ? bindings.find(({ keys }) => keys.value === column.key)?.metric : undefined;
     const fieldLabel = metric ? metricLabels[metric] : column.label;
     const name = ['rank', 'group_trend', 'cross_trend'].includes(result.operation) && row.cells.name?.kind === 'text' ? row.cells.name.value : '';
     const label = [name, period, fieldLabel].filter(Boolean).join(' · ');
@@ -186,6 +184,11 @@ export function responseNarrative(message: string | undefined, result?: QueryRes
   return composeResponse(message, result).blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n\n');
 }
 
+/** Older encrypted replies can still contain the former generic status copy. */
+export function withoutLegacyFailure(text?: string) {
+  return text?.replace(/部分步骤未取得可核验的完整结果，任务尚未全部完成。|以下是本轮已核验的查询结果。综合结论尚未完成，请对照各项范围、期间和来源。|查询已完成，附加分析未生成。|已(?:取得正式结果，部分后续步骤未完成|保留正式结果，部分步骤未完成)。/gu, '').trim();
+}
+
 /** Editorial content comes only from the verified snapshot and attributed
  * findings. Method text remains available separately from the lead sentence. */
 export function responseResultContent(result: QueryResultView, research: ResearchAnalysis | null) {
@@ -197,8 +200,8 @@ export function responseResultContent(result: QueryResultView, research: Researc
     ? metrics.flatMap(metric => {
       const key = resultMetricColumns(result, metric).value;
       const column = result.table.columns.find(item => item.key === key), cell = result.table.rows[0].cells[key];
-      return column && cell ? [`${metricLabels[metric]}为 ${cellText(cell, column.unit)}${cell.kind === 'number' ? ` ${units[column.unit ?? ''] ?? column.unit ?? ''}` : ''}`] : [];
-    }).join('；') : '';
+      return column && cell ? [`${metricLabels[metric]}为 ${cellTextWithUnit(cell, column.unit)}`] : [];
+    }).join('，') : '';
   const series = primaryFinding && research?.series.find(item => primaryFinding.evidence.seriesKey === item.key);
   const shortTrend = series?.periods.length === 2 && series.overall ? series.overall : null;
   const shortLead = shortTrend?.baseValue && shortTrend.currentValue && series ? (() => {
@@ -208,11 +211,12 @@ export function responseResultContent(result: QueryResultView, research: Researc
     const change = shortTrend.difference;
     const movement = change && change.numeric !== 0 ? change.numeric < 0 ? '下降' : '上升' : '持平';
     const period = (p: { year: number; quarter: number }) => p.year + ' Q' + p.quarter;
-    const label = series.metric === 'rent' ? '面积加权净有效租金' : metricLabels[series.metric];
+    const label = metricLabels[series.metric];
     const unit = units[series.unit] ?? series.unit;
     const magnitude = (v: Parameters<typeof formatExact>[0], u: string) => formatExact(v, u).replace(/^-/, '');
     const delta = change && change.numeric !== 0 ? (series.metric === 'vacancy' ? magnitude(change, 'percentage_point') + ' 个百分点' : shortTrend.change ? magnitude(shortTrend.change, shortTrend.changeUnit) + '%（' + magnitude(change, series.unit) + ' ' + unit + '）' : magnitude(change, series.unit) + ' ' + unit) : '';
-    return scope + period(shortTrend.current) + ' ' + label + '为 ' + value + ' ' + unit + '，较 ' + period(shortTrend.base) + ' 的 ' + base + ' ' + unit + ' ' + movement + delta + '。';
+    const suffix = unit === '%' ? unit : ' ' + unit;
+    return scope + period(shortTrend.current) + ' ' + label + '为 ' + value + suffix + '，较 ' + period(shortTrend.base) + ' 的 ' + base + suffix + ' ' + movement + delta + '。';
   })() : undefined;
   const conclusion = shortLead ?? primaryFinding?.text ?? (result.parameters.dataDomain === 'lease-research/1' ? '成交汇总' : aggregate ? `${aggregate}。` : summary[index] ?? summary[0]);
   return { conclusion, primaryFinding, context: summary.filter((line, i) => (primaryFinding || i !== index) && line !== conclusion) };

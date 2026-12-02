@@ -94,7 +94,7 @@ describe('P1 current-catalog cross-dimensional trend presentation', () => {
     const table = await screen.findByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' });
     const validRow = value.table.rows.findIndex(row => row.cells.vacancy_value.kind === 'number');
     expect(validRow).toBeGreaterThanOrEqual(0);
-    fireEvent.click(within(table).getAllByRole('button', { name: /^查看来源：空置率 · 空置率 / })[validRow]);
+    fireEvent.click(within(table).getAllByRole('button', { name: /^查看来源：空置率 / })[validRow]);
     const sources = screen.getByRole('region', { name: '来源详情' });
     expect(sources).toHaveTextContent('vacant_area');
     expect(sources).not.toHaveTextContent('net_effective_rent');
@@ -126,7 +126,7 @@ describe('P1 current-catalog cross-dimensional trend presentation', () => {
     expect(client.chart).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('查看数据明细（8 行）'));
     const table = await screen.findByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' });
-    expect(within(table).getAllByRole('button', { name: /查看来源：空置率 · 空置率 未知/ })).toHaveLength(8);
+    expect(within(table).getAllByRole('button', { name: /查看来源：空置率 未知/ })).toHaveLength(8);
   });
 
   it('retries the chosen cross-trend metric after failure without showing the previous metric chart', async () => {

@@ -18,7 +18,7 @@ export type AnswerResultRequest = z.infer<typeof selectAnswerResultsSchema>;
  * without mutating it (including already generated file digests). */
 export const answerSelectionSchema = z.object({
   version: z.literal('answer-selection/1'), task: answerTaskSchema, status: answerStatusSchema,
-  primaryResultId: z.uuid(), notice: z.string().max(600).optional(),
+  primaryResultId: z.uuid(), notice: z.string().max(600).optional(), deliveryNotice: z.string().max(600).optional(),
   results: z.array(z.object({ role: answerRoleSchema, result: resultViewSchema })).min(1).max(3),
 }).superRefine((value, ctx) => {
   const ids = value.results.map(item => item.result.resultId);

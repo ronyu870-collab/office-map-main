@@ -1,5 +1,5 @@
 import { verifyAiControlCenter } from './ai-control-center-scenarios.mjs';
-import { verifyAi6Runtime } from './ai6-runtime-scenarios.mjs';
+import { verifyAi6Consultant, verifyAi6Runtime } from './ai6-runtime-scenarios.mjs';
 import { verifyAi5ModelOperations } from './ai5-model-operations-scenarios.mjs';
 import { verifyAi5FinalHardening } from './ai5-final-hardening-scenarios.mjs';
 import { verifyAi5Knowledge } from './ai5-knowledge-scenarios.mjs';
@@ -656,6 +656,7 @@ try{
   await verifyP2History({db,app,check,person,call,recover,artifact,events,decrypt,exportCaps});
   await verifyAiControlCenter({db,app,check,person});
   await verifyAi6Runtime({db,app,fixture:companyFixture,service,keys:{keyId,encryptionKey,digestKey},output,check,person,artifact,recover,events,decrypt,exportCaps});
+  await verifyAi6Consultant({db,app,fixture:companyFixture,check,person,artifact,recover,exportCaps});
   await verifyAi5Exports({db,service,keys:{keyId,encryptionKey,digestKey},output,check,person,artifact,recover,events,decrypt,exportCaps,buildingIds:BUILDINGS});
   await verifyAi5Charts({db,service,keys:{keyId,encryptionKey,digestKey},output,check,person,artifact,recover,events,decrypt,exportCaps,buildingIds:BUILDINGS});
   await verifyAi5Reports({db,service,keys:{keyId,encryptionKey,digestKey},output,check,person,artifact,recover,events,decrypt,exportCaps,buildingIds:BUILDINGS});

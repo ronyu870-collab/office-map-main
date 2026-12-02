@@ -11,6 +11,7 @@ import type { QueryConversation } from '@/src/lib/intelligence/query/conversatio
 import type { AgentProgressEvent } from '@/src/lib/intelligence/agent/agentStreamProtocol';
 import { QueryClientError } from '@/src/services/queryClientErrors';
 import type { HistoryOpened } from '@/src/lib/intelligence/query/historyProtocol';
+import questions from '@/scripts/verification/fixtures/ai-consultant-questions.json';
 
 const client = vi.hoisted(() => ({ capabilities: vi.fn(), submit: vi.fn(), submitAgent: vi.fn(), submitAgentStream: vi.fn(), recover: vi.fn(), reportDelivery: vi.fn() }));
 const historyClient = vi.hoisted(() => ({ list: vi.fn(), open: vi.fn(), change: vi.fn() }));
@@ -124,6 +125,119 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('Conversational Experience P1 shared workspace lifecycle', () => {
+  it('isolates malformed multi-metric results and recovers the card without losing the workspace, draft or prior answer', async () => {
+    const diagnostic = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const recovered = { status: 'ready', requestId: requestIds[1], result };
+    client.submit.mockImplementationOnce(async (_scope, body: Submission) => help(body))
+      .mockResolvedValueOnce({ ...recovered, result: { ...result, parameters: { ...result.parameters, metrics: ['vacancy', 'rent'] } } });
+    client.recover.mockResolvedValue(recovered);
+    const { input } = await open();
+    await expand();
+    send(input, '此前仍有效的问题');
+    await screen.findByText('助手回应：此前仍有效的问题');
+    send(input, '这轮指标元数据异常');
+    fireEvent.change(input, { target: { value: '未发送的草稿' } });
+    const card = screen.getByRole('article', { name: '本次问答' });
+    await within(card).findByText(/这条回答暂时无法显示/);
+    expect(diagnostic).toHaveBeenCalledWith('AI_RENDER_ERROR', { surface: 'turn', code: 'MULTI_METRIC_METADATA_INVALID', requestId: requestIds[1] });
+    expect(screen.getByRole('dialog', { name: 'Colliers AI 工作空间' })).toBeVisible();
+    expect(screen.getByText('助手回应：此前仍有效的问题')).toBeInTheDocument();
+    expect(screen.getByText('主页其他操作')).toBeInTheDocument();
+    expect(input).toHaveValue('未发送的草稿');
+    fireEvent.click(within(card).getByRole('button', { name: '重试本次请求' }));
+    await within(card).findByRole('region', { name: '查询结果' });
+    expect(client.recover).toHaveBeenCalledWith(scope, requestIds[1], expect.any(AbortSignal));
+    expect(client.submit).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(input).toHaveValue('未发送的草稿');
+  });
+
+  it('preserves the draft and prior results after a request-specific denial with workspace access still active', async () => {
+    client.submit.mockImplementationOnce(async (_scope, body: Submission) => help(body))
+      .mockResolvedValueOnce({ status: 'denied', failureCode: 'access_denied', requestId: requestIds[1] });
+    const { input } = await open();
+    await expand();
+    send(input, '已回答的获权问题');
+    await screen.findByText('助手回应：已回答的获权问题');
+    send(input, '单次查询无权');
+    fireEvent.change(input, { target: { value: '保留的草稿' } });
+    await screen.findByText(/没有本次查询所需的权限/);
+    expect(screen.getByText('助手回应：已回答的获权问题')).toBeVisible();
+    expect(screen.getByRole('dialog', { name: 'Colliers AI 工作空间' })).toBeVisible();
+    expect(input).toHaveValue('保留的草稿');
+    expect(input).toBeEnabled();
+  });
+
+  it.each(['ready', 'failed'])('checks a historical failure in place before any new submission (%s)', async status => {
+    client.submit.mockResolvedValueOnce({ status: 'unavailable', requestId: requestIds[0] })
+      .mockImplementation(async (_scope, body: Submission) => help(body, 1));
+    client.recover.mockResolvedValue({ status, requestId: requestIds[0], ...(status === 'ready' ? { result } : {}) });
+    const { input } = await open();
+    send(input, '提交后断开的一轮');
+    await screen.findByRole('button', { name: '检查状态并恢复结果' });
+    send(input, '当前活动问题');
+    await screen.findByText('助手回应：当前活动问题');
+    fireEvent.change(input, { target: { value: '另一个未发送的草稿' } });
+    const card = screen.getByRole('article', { name: '此前问答' });
+    expect(within(card).getByRole('button', { name: '重试本次请求' })).toBeEnabled();
+    fireEvent.click(within(card).getByRole('button', { name: '检查状态并恢复结果' }));
+    await waitFor(() => expect(client.recover).toHaveBeenCalledWith(scope, requestIds[0], expect.any(AbortSignal)));
+    if (status === 'ready') {
+      expect(await within(card).findByRole('button', { name: '展开数据与来源' })).toBeEnabled();
+      expect(client.submit).toHaveBeenCalledTimes(2);
+    } else {
+      await within(card).findByText(/原请求已结束/);
+      expect(client.submit).toHaveBeenCalledTimes(2);
+      fireEvent.click(within(card).getByRole('button', { name: '重试本次请求' }));
+      await waitFor(() => expect(client.submit).toHaveBeenCalledTimes(3));
+      const original = client.submit.mock.calls[0][1], next = client.submit.mock.calls[2][1];
+      expect(next).toMatchObject({ question: original.question, conversation: original.conversation });
+      expect(next.idempotencyKey).not.toBe(original.idempotencyKey);
+    }
+    expect(screen.getByText('助手回应：当前活动问题')).toBeInTheDocument();
+    expect(input).toHaveValue('另一个未发送的草稿');
+  });
+
+  it('reuses the new historical retry key if waiting stops before a receipt', async () => {
+    const pending = deferred<unknown>();
+    client.submit.mockResolvedValueOnce({ status: 'unavailable', requestId: requestIds[0] })
+      .mockImplementationOnce(async (_scope, body: Submission) => help(body, 1))
+      .mockReturnValueOnce(pending.promise)
+      .mockImplementationOnce(async (_scope, body: Submission) => help(body, 2));
+    client.recover.mockResolvedValue({ status: 'failed', requestId: requestIds[0] });
+    const { input } = await open();
+    send(input, '待恢复的历史问题');
+    await screen.findByRole('button', { name: '检查状态并恢复结果' });
+    send(input, '另一个问题');
+    await screen.findByText('助手回应：另一个问题');
+    const prior = () => within(screen.getByRole('article', { name: '此前问答' }));
+    fireEvent.click(prior().getByRole('button', { name: '检查状态并恢复结果' }));
+    await prior().findByText(/原请求已结束/);
+    fireEvent.click(prior().getByRole('button', { name: '重试本次请求' }));
+    fireEvent.click(await screen.findByRole('button', { name: '停止等待' }));
+    fireEvent.click(prior().getByRole('button', { name: '重试本次请求' }));
+    await prior().findByText('助手回应：待恢复的历史问题');
+    expect(client.submit.mock.calls[3][1]).toEqual(client.submit.mock.calls[2][1]);
+    await act(async () => pending.resolve({ status: 'unavailable' }));
+  });
+
+  it('sends an archived candidate UUID with the pending turn reference', async () => {
+    const choice = { id: 'building:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', label: '汉威大厦 · CBD', question: '介绍汉威大厦（CBD，候选1）' };
+    client.capabilities.mockResolvedValue({ ...access, agentEnabled: true });
+    client.submitAgent.mockImplementationOnce(async (_scope, body: Submission) => ({
+      ...help(body), status: 'assistant', message: '请选择具体楼座。', options: [choice],
+    })).mockImplementationOnce(async (_scope, body: Submission) => ({ ...help(body, 1), status: 'assistant' }));
+    const { input } = await open();
+    send(input, questions.Q6);
+    fireEvent.click(await screen.findByRole('button', { name: choice.label }));
+    await waitFor(() => expect(client.submitAgent).toHaveBeenCalledTimes(2));
+    expect(client.submitAgent.mock.calls[0][1].question).toBe(questions.Q6);
+    expect(client.submitAgent.mock.calls[1][1]).toMatchObject({
+      question: choice.question, candidateId: choice.id,
+      conversation: { parentRequestId: requestIds[0] },
+    });
+  });
+
   it('uses the native Agent only when the authorized capabilities advertise an available model', async () => {
     client.capabilities.mockResolvedValue({ ...access, agentEnabled: true });
     client.submitAgent.mockImplementation(async (_scope, body: Submission) => ({
@@ -235,9 +349,29 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
     send(input, '同一条流式请求');
     fireEvent.click(await screen.findByRole('button', { name: '重试本次请求' }));
     await screen.findByText(/服务端仍在处理/);
-    expect(client.submitAgentStream.mock.calls[1][1]).toEqual(client.submitAgentStream.mock.calls[0][1]);
+    expect(client.submitAgentStream).toHaveBeenCalledTimes(started ? 1 : 2);
+    if (!started) expect(client.submitAgentStream.mock.calls[1][1]).toEqual(client.submitAgentStream.mock.calls[0][1]);
     expect(client.recover).toHaveBeenCalledWith(scope, requestIds[0], expect.any(AbortSignal));
     expect(sessionStorage.getItem(`trusted-query:last:${JSON.stringify(scope)}`)).toBe(requestIds[0]);
+  });
+
+  it.each(['envelope', 'protocol', 'known'])('distinguishes an observed request ID from receipt confirmation (%s)', async kind => {
+    if (kind === 'protocol') client.submit.mockRejectedValueOnce(new QueryClientError('protocol', 'bad response', undefined, undefined, requestIds[0]));
+    else client.submit.mockResolvedValueOnce({ status: kind === 'known' ? 'received' : 'unavailable', requestId: requestIds[0] });
+    client.submit.mockResolvedValueOnce({ status: 'already_received', requestId: requestIds[0] });
+    client.recover.mockResolvedValue({ status: 'ready', requestId: requestIds[0], result });
+    const { input } = await open();
+    send(input, '带有待核对编号的原请求');
+    const retry = await screen.findByRole('button', { name: '重试本次请求' });
+    expect(screen.getByRole('button', { name: '检查状态并恢复结果' })).toBeEnabled();
+    expect(client.recover).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '仍未发送的草稿' } });
+    fireEvent.click(retry);
+    await screen.findByRole('region', { name: '查询结果' });
+    expect(client.submit).toHaveBeenCalledTimes(kind === 'known' ? 1 : 2);
+    if (kind !== 'known') expect(client.submit.mock.calls[1][1]).toEqual(client.submit.mock.calls[0][1]);
+    expect(client.recover).toHaveBeenCalledExactlyOnceWith(scope, requestIds[0], expect.any(AbortSignal));
+    expect(input).toHaveValue('仍未发送的草稿');
   });
 
   it.each(['network', 'service'] as const)('preserves draft, transcript and recovery reference on %s then clears on confirmed denial', async kind => {

@@ -1,5 +1,6 @@
-import { expandPendingQuestion, resolveSemanticQuestion, type SemanticContext } from '../query/semanticPlanner';
-import { buildingLocationTarget, buildingProfileTarget } from '../query/buildingIntent';
+import { readRankingIntent, type RankingIntent } from './rankingIntent';
+import { expandPendingQuestion, inferSemanticPeriodFieldGroups, resolveSemanticQuestion, type SemanticContext } from '../query/semanticPlanner';
+import { buildingLocationTarget, buildingProfileTarget, buildingRentAndHeightTarget } from '../query/buildingIntent';
 import { requiresDataFactEvidence } from './queryObligation';
 import { parseQueryPlan, type QueryPlan } from '../query/plan';
 import { resultBuildingRows } from '../query/buildingCards';
@@ -8,7 +9,7 @@ import { resultViewSchema } from '../query/presentation';
 import { agentExportDescriptorSchema } from '../query/exportProtocol';
 import { restoredResultTableView, type ResultTableView, type ResultTableReference } from '../query/tableView';
 import { externalModelForbidden } from './modelContext';
-import { readMetroScreeningRequest, readSiteSelectionRequest, walkingOnlyThreshold, type SiteSelectionRequest } from './siteSelection';
+import { readMetroScreeningRequest, readSiteSelectionRequest, siteSelectionUnitOption, walkingOnlyThreshold, type SiteSelectionRequest } from './siteSelection';
 import type { MetroScreeningRequest } from '../query/metroScreening';
 import { requestedArtifactFormats } from './artifactFulfillment';
 
@@ -18,6 +19,8 @@ export type TaskRoute = {
   taskType: 'social' | 'query' | 'artifact' | 'analysis' | 'research';
   question: string;
   plan?: QueryPlan;
+  resolvePeriods?: { context?: SemanticContext };
+  ranking?: RankingIntent;
   reply?: string;
   exportFormat?: 'xlsx' | 'csv_zip';
   reusePrevious?: boolean;
@@ -25,7 +28,7 @@ export type TaskRoute = {
   repeatExport?: boolean;
   reuseComparison?: boolean;
   reusePriorExport?: 'auto' | 'separate';
-  catalogLookup?: 'location' | 'profile';
+  catalogLookup?: 'location' | 'profile' | 'selected_building';
   siteSelection?: SiteSelectionRequest;
   metroSelection?: MetroScreeningRequest;
   walkingRouteUnavailable?: true;
@@ -113,6 +116,10 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
   const expandedQuestion = savedContext ? expandPendingQuestion(text, savedContext) : text;
   if (savedContext?.pending?.clarification.options.some(option => option.id.startsWith('building:') && option.question === expandedQuestion))
     return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'profile', question: expandedQuestion };
+  if (buildingRentAndHeightTarget(text)) return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'selected_building', question: text };
+  const ranking = readRankingIntent(text);
+  if (ranking) return { route: 'deterministic_query', taskType: ranking.kind === 'export_name' ? 'artifact' : 'analysis',
+    question: text, ranking, ...(ranking.kind === 'export_name' ? { exportFormat: 'xlsx' } : {}) };
   if (buildingLocationTarget(text)) return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'location', question: text };
   if (buildingProfileTarget(text)) return { route: 'deterministic_query', taskType: 'query', catalogLookup: 'profile', question: text };
   if (precedingMarketComparison(text)) {
@@ -120,30 +127,26 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
     if ((contextPlan?.scope.submarkets?.length ?? 0) < 2)
       return { route: 'direct_response', taskType: 'query', question, reply: '当前会话没有两份查询条件一致且可重新核验的结果。请明确要比较的两个子市场及指标。' };
   }
-  if (/^(?:请)?(?:这个数(?:字)?怎么看|这(?:个结果|组数据)?意味着什么|为什么差这么多|为什么差这么大|这说明了什么|这有什么影响|怎么理解(?:这个结果|这个数)?|(?:解读|解释|分析)(?:一下)?(?:刚才|上面|这组|这份)(?:的)?(?:结果|数据|指标|差异))$/u.test(text))
+  if (/^(?:请)?(?:怎么看|这(?:个数(?:字)?|组数据|个结果)怎么看|这(?:个结果|组数据)?意味着什么|为什么差这么(?:多|大)|这说明了什么|这有什么影响|怎么理解(?:这个结果|这个数)?|(?:对比|比较)解读(?:一下)?|(?:解读|解释|分析)(?:一下)?(?:刚才|上一轮|上面|这组|这份)(?:的)?(?:对比|比较)?(?:结果|数据|指标|差异))(?:[?,。\s]*(?:对(?:选址|租赁|议价)(?:有)?什么(?:建议|启示)))?$/u.test(text))
     return hasPreviousResult ? { route: 'deterministic_query', taskType: 'analysis', question, reusePrevious: true, explainPrevious: true }
       : { route: 'direct_response', taskType: 'analysis', question, reply: '你想解读哪项数据？可以打开原结果再问，或告诉我楼宇、区域及指标。' };
   if (/^(?:(?:还是|就用|再给我|打开|下载)(?:刚才|上一轮|前面)那份(?:导出|文件)(?:吧)?|还是刚才那份导出)$/u.test(text))
     return previousResult && agentExportDescriptorSchema.safeParse(previousResult.parameters.agentExport).success
       ? { route: 'deterministic_query', taskType: 'artifact', question, reusePrevious: true, repeatExport: true }
       : { route: 'direct_response', taskType: 'artifact', question, reply: '请先打开那份导出所在的回答，我会沿用原文件。' };
-  if (/^(?:请)?(?:把)?(?:这两栋|排名前两栋|排名前两座)(?:楼)?(?:对比|比较)(?:一下)?$/u.test(text)) {
+  if (/^(?:请)?(?:把)?这两栋(?:楼)?(?:对比|比较)(?:一下)?$/u.test(text)) {
     const view = resultViewSchema.safeParse(previousResult);
-    const ranked = /排名前两/.test(text);
-    if (view.success && (contextPlan?.operation === 'rank' || !ranked && contextPlan?.operation === 'list')
-      && (!ranked || view.data.operation === 'rank')) {
-      const projected = ranked ? { ...view.data, parameters: { ...view.data.parameters, agentTableView: undefined } } : projectResultTable(view.data);
+    if (view.success && (contextPlan?.operation === 'rank' || contextPlan?.operation === 'list')) {
+      const projected = projectResultTable(view.data);
       const bound = new Map(resultBuildingRows(projected).map(row => [row.id, row]));
       const rows = projected.table.rows.flatMap(row => {
         const building = bound.get(row.entityId);
         return building ? [building] : [];
       });
       const exactPair = rows.length === 2 && rows.length === projected.table.rows.length;
-      if (exactPair && view.data.table.rows.length === 2 && !ranked)
+      if (exactPair && view.data.table.rows.length === 2)
         return { route: 'deterministic_query', taskType: 'analysis', question, reusePrevious: true, explainPrevious: true };
-      const firstTwoBound = projected.table.rows.length >= 2
-        && projected.table.rows.slice(0, 2).every(row => bound.has(row.entityId));
-      if (exactPair || ranked && firstTwoBound) {
+      if (exactPair) {
         const fields = contextPlan.operation === 'rank' ? [contextPlan.field] : contextPlan.fields;
         return { route: 'deterministic_query', taskType: 'analysis', question, explainPrevious: true,
           plan: parseQueryPlan({ operation: 'list', fields, period: contextPlan.period, filter: contextPlan.filter,
@@ -179,7 +182,7 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
       ?? /^export (?:the current chart as )?(PNG|SVG)$/i.exec(text);
     if (exportedChart && previousResult.parameters.agentChart)
       return { route: 'deterministic_query', taskType: 'artifact', question, reusePrevious: true, chartExport: /PNG/i.test(exportedChart[1]) ? 'png_zip' : 'svg_zip' };
-    const madeChart = /^(?:生成|绘制)(柱状图|折线图|散点图|图表)$/.exec(text);
+    const madeChart = /^(?:生成|绘制|画成|画(?:个|张)|做(?:个|张))(柱状图|折线图|散点图|图表)$/.exec(text);
     if (madeChart) return { route: 'deterministic_query', taskType: 'artifact', question, reusePrevious: true,
       chartType: ({ 柱状图: 'bar', 折线图: 'line', 散点图: 'scatter', 图表: 'auto' } as const)[madeChart[1] as '柱状图'] };
 
@@ -217,8 +220,19 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
       return { route: 'deterministic_query', taskType: 'analysis', question, plan: resolution.plan, reply, conceptExample: true };
     }
   }
-  const siteSelection = readSiteSelectionRequest(text);
-  if (siteSelection) return { route: 'deterministic_query', taskType: 'query', question, siteSelection };
+  const siteQuestion = savedContext ? expandPendingQuestion(text, savedContext) : text;
+  const siteSelection = readSiteSelectionRequest(siteQuestion);
+  if (siteSelection) return { route: 'deterministic_query', taskType: 'query', question: siteQuestion, siteSelection };
+  const siteUnit = siteSelectionUnitOption(text);
+  if (siteUnit) {
+    const reply = '预算按每平方米每月的净有效租金计算吗？请确认这一项。';
+    return { route: 'direct_response', taskType: 'query', question, reply,
+      pendingSemantic: { version: 'colliers-semantic-context/1', comparisonSubmarkets: savedContext?.comparisonSubmarkets ?? [],
+        ...(contextPlan ? { lastPlan: contextPlan } : {}), pending: { question, clarification: {
+          code: 'conditions_required', reason: 'metric_required', message: reply,
+          options: [{ id: 'monthly_unit_rent', label: '按元/㎡/月净有效租金初筛', question: siteUnit }],
+        } } } };
+  }
   const metroSelection = readMetroScreeningRequest(text);
   if (metroSelection) return { route: 'deterministic_query', taskType: 'query', question, metroSelection, walkingRouteUnavailable: true };
   const walkMeters = walkingOnlyThreshold(text);
@@ -226,7 +240,7 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
     reply: `目前没有可核验的步行路线，无法确认 ${walkMeters} 米以内的办公楼。请提供目标地铁站或子市场。地图的「地铁通勤辐射圈」可按指定站点做直线距离初筛，步行距离仍需核实。` };
   if (!requiresDataFactEvidence(text, contextPlan) && /概念|含义|是什么|什么是|定义|方法|如何计算|怎么计算|写一|解释|what is|define|explain/i.test(text))
     return { route: 'bounded_agent', taskType: 'analysis', question };
-  const chart = /^(?:请)?(?:把|将)?(.+?)(?:[,，]?(?:并|再|然后))?(?:生成|绘制|画成)\s*(柱状图|折线图|散点图|图表|图)$/.exec(text);
+  const chart = /^(?:请)?(?:把|将)?(.+?)(?:[,，]?(?:并|再|然后))?(?:生成|绘制|画成|画(?:一?[个张])?|做(?:一?[个张]))\s*(柱状图|折线图|散点图|图表|图)$/.exec(text);
   const chartType = chart ? ({ 柱状图: 'bar', 折线图: 'line', 散点图: 'scatter', 图表: 'auto', 图: 'auto' } as const)[chart[2] as '柱状图'] : undefined;
   const exported = /^(?:请)?(?:把|将)?(.+?)(?:导出(?:为|成)?|生成|输出)\s*(Excel|xlsx|CSV)(?:文件)?$/i.exec(text);
   const exportFormat = exported ? /CSV/i.test(exported[2]) ? 'csv_zip' as const : 'xlsx' as const : undefined;
@@ -240,8 +254,11 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
     version: 'colliers-semantic-context/1', lastPlan: contextPlan, comparisonSubmarkets: contextPlan.scope.submarkets ?? [],
   } : undefined);
   const standalone = resolveSemanticQuestion({ question: query, now: new Date(), availablePeriods: [] });
-  const resolution = standalone.kind === 'plan' || !context ? standalone
-    : resolveSemanticQuestion({ question: query, context, now: new Date(), availablePeriods: [] });
+  const standaloneTime = standalone.kind === 'clarification' && standalone.clarification.reason === 'unavailable_periods'
+    && inferSemanticPeriodFieldGroups(query).length > 0;
+  const resolutionContext = standaloneTime ? undefined : context;
+  const resolution = standalone.kind === 'plan' || !resolutionContext ? standalone
+    : resolveSemanticQuestion({ question: query, context: resolutionContext, now: new Date(), availablePeriods: [] });
   if (resolution.kind === 'plan') {
     const previousFields = previousResult?.parameters.interpretation as { unavailableFields?: string[]; requestedBuildingArea?: boolean } | undefined;
     const inheritedFields = /呢$/u.test(query) && contextPlan?.operation === 'rank' && resolution.plan.operation === 'rank'
@@ -251,6 +268,12 @@ export function routeTask(question: string, previousContext?: QueryPlan | Semant
       question: query, plan: resolution.plan, planNotices: resolution.interpretation.notices,
       unavailableFields: [...new Set([...(resolution.interpretation.unavailableFields ?? []), ...inheritedFields])],
       ...(exportFormat ? { exportFormat } : {}), ...(chartType ? { chartType } : {}) };
+  }
+  if (resolution.clarification.reason === 'unavailable_periods'
+    && /最新|最近一期|(?:最近|过去|近)[二两三四五六七八九十0-9]{1,2}个?季度/u.test(query)
+    && inferSemanticPeriodFieldGroups(query, resolutionContext).length) {
+    return { route: 'deterministic_query', taskType: exportFormat ? 'artifact' : 'query',
+      question: query, resolvePeriods: { context: resolutionContext }, ...(chartType ? { chartType } : {}), ...(exportFormat ? { exportFormat } : {}) };
   }
   if (resolution.clarification.reason === 'metric_required' && !chart && !exported) {
     const option = resolution.clarification.options.find(item => item.id === 'net_effective_rent');

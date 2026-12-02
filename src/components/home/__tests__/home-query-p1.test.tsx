@@ -208,10 +208,11 @@ describe('homepage AI P1 structured conversation and request ownership', () => {
     expect(client.submit.mock.calls[1][1].conversation.id).not.toBe(client.submit.mock.calls[0][1].conversation.id);
   });
 
-  it('T11 clears visible old answers immediately on a denied response', async () => {
+  it('T11 clears visible old answers after confirming workspace access was revoked', async () => {
     client.submit.mockImplementationOnce(async (_scope, input: Submission) => response(input, 0))
       .mockResolvedValueOnce({ status: 'denied', error: '当前查询已无权限。' });
     const { input } = await open(); send(input, '旧的可见答案'); await screen.findByRole('region', { name: '查询结果' });
+    client.capabilities.mockResolvedValue({ enabled: false, examples: [] });
     send(input, '撤权后的问题'); await waitFor(() => expect(input).toBeDisabled());
     expect(screen.queryByText('旧的可见答案')).not.toBeInTheDocument(); expect(screen.queryByText('撤权后的问题')).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '查询结果' })).not.toBeInTheDocument(); expect(sessionStorage.length).toBe(0);

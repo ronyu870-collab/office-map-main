@@ -22,14 +22,24 @@ import { HomeQuerySampleMembership } from './HomeQuerySampleMembership';
 import { sampleMembershipRequest } from '@/src/lib/intelligence/query/sampleMembership';
 import { HomeQuerySources, SourceOverview } from './HomeQuerySources';
 export { SourceOverview } from './HomeQuerySources';
+import { HomeQueryBoundary, type QueryRecoveryActions } from './HomeQueryBoundary';
 import { useQueryDetail } from './HomeQueryDetailPanel';
 import styles from './HomeQuery.module.css';
 import experienceStyles from './HomeQueryResultExperience.module.css';
 
-export const HomeQueryResult = React.memo(function HomeQueryResult({ result, requestId, scope, delivery, internalExport = false, presentation = 'expanded', visible = true, responseActions, answerTask, question }: {
+type ResultProps = QueryRecoveryActions & {
   result: QueryResultView; requestId?: string; scope?: QueryClientScope; delivery?: object; internalExport?: boolean;
   presentation?: 'compact' | 'expanded'; onExpand?: () => void; visible?: boolean; responseActions?: React.ReactNode; answerTask?: string; question?: string;
-}) {
+};
+
+export const HomeQueryResult = React.memo(function HomeQueryResult({ busy, onRetry, onRecover, ...props }: ResultProps) {
+  return <HomeQueryBoundary surface="result" requestId={props.requestId} resetKey={props.result}
+    busy={busy} onRetry={onRetry} onRecover={onRecover}>
+    <ResultContent {...props} />
+  </HomeQueryBoundary>;
+});
+
+function ResultContent({ result, requestId, scope, delivery, internalExport = false, presentation = 'expanded', visible = true, responseActions, answerTask, question }: ResultProps) {
   const [page, setPage] = React.useState(0);
   const [selected, setSelected] = React.useState<{ ids: readonly string[]; label: string } | null>(null);
   const [sourcePage, setSourcePage] = React.useState(0);
@@ -153,8 +163,10 @@ export const HomeQueryResult = React.memo(function HomeQueryResult({ result, req
     destination?.focus({ preventScroll: true });
   }
   return <section ref={resultPanel} tabIndex={-1} className={`${styles.result} ${experienceStyles.result}`} aria-label="查询结果" data-presentation={presentation} data-result-id={result.resultId}>
-    {conclusionSources.length > 0 && <Button variant="ghost" className={styles.resultDisclosure}
-      onClick={event => showSources(conclusionSources, '正文的数据依据', event.currentTarget)}>查看结论依据</Button>}
+    {conclusionSources.length > 0 && <div className={experienceStyles.conclusionEvidence}>
+      <Button variant="ghost" className={styles.resultDisclosure}
+        onClick={event => showSources(conclusionSources, '正文的数据依据', event.currentTarget)}>查看结论依据</Button>
+    </div>}
     {availability && <section className={styles.emptyState} aria-label="查询数据状态"><h3>{availability.title}</h3><p>{availability.description}</p></section>}
     {blocks.map(block => <div key={`${result.resultId}:${block.type}`} className={block.type === 'file' ? experienceStyles.readingVisual : ['analysis', 'building', 'table', 'research'].includes(block.type) ? experienceStyles.readingSection : undefined}>
       {renderers[block.type]?.()}
@@ -166,7 +178,7 @@ export const HomeQueryResult = React.memo(function HomeQueryResult({ result, req
     </div>}
     {selected && (!detail || detail.active?.id === sourceDetailId) && <HomeQuerySources detailId={sourceDetailId} result={result} research={research} context={context} selected={selected} sources={sources} sourcePage={sourcePage} setSourcePage={setSourcePage} onClose={closeSources} panelRef={sourcePanel} />}
   </section>;
-});
+}
 
 /** Keep material uncertainty visible; detailed source and method prose can fold.
  * These signals come from typed cells/source metadata, never keyword matching. */

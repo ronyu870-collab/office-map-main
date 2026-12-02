@@ -25,6 +25,7 @@ export type AgentLoopResult<T> = {
   inputTokens: number | null; outputTokens: number | null; toolNames: string[];
   phases: AgentPhase[]; executionStatus: 'completed' | 'partial' | 'limited';
   unresolvedFailures: Array<{ tool: string; code: string }>;
+  unexecutedQuery?: true;
 };
 export type AgentEvent = { type: 'model_finished' | 'tool_started' | 'tool_finished' | 'phase_changed';
   phase?: AgentPhase; tools?: string[]; model?: string; name?: string;
@@ -33,6 +34,7 @@ export type AgentEvent = { type: 'model_finished' | 'tool_started' | 'tool_finis
 export type AgentDependencies<T> = {
   question: string;
   taskRoute?: TaskRoute;
+  rankingResult?: T;
   previousResultId?: string;
   previousComparisonIds?: readonly string[];
   priorExportResultIds?: readonly string[];
@@ -211,7 +213,9 @@ async function runPlannedTask<T>(input: AgentDependencies<T>, task: TaskRoute): 
   };
   let clarification: string | undefined;
   let serverReply: string | undefined;
-  if (task.capabilities) {
+  if (task.ranking && input.rankingResult) {
+    result = input.rankingResult;
+  } else if (task.capabilities) {
     const observed = await run('get_data_capabilities', task.availablePeriods ? { includePeriods: true } : {});
     if (observed) {
       const payload = JSON.parse(observed.content);
@@ -286,6 +290,7 @@ async function runPlannedTask<T>(input: AgentDependencies<T>, task: TaskRoute): 
     // snapshot and applies the existing exact export predicates.
     const view = task.reusePrevious ? restoredResultTableView(source) : undefined;
     await run('export_table', { resultIds: [source.resultId], format: task.exportFormat,
+      ...(task.ranking?.kind === 'export_name' ? { fields: ['name'] } : {}),
       ...(view ? { filters: view.filters.map(filter => ({ field: filter.key, operator: filter.operator ?? 'eq',
         value: filter.key === 'grade' ? ({ 甲级: 'A', 乙级: 'B' }[filter.value] ?? filter.value) : filter.value })),
         ...(view.sort ? { sort: { field: view.sort.key, direction: view.sort.direction } } : {}) } : {}),
@@ -370,6 +375,29 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
     phases.push(value);
     await input.onEvent?.({ type: 'phase_changed', phase: value, ...(tools ? { tools } : {}) });
   };
+  const preserveResult = async (error: Error, tool: string, code: string): Promise<AgentLoopResult<T>> => {
+    input.signal.throwIfAborted();
+    const verified = selectedResult ?? result;
+    if (verified === undefined) throw error;
+    await input.revalidate?.(input.signal);
+    await phase('completed');
+    return { answer: '', result: verified, model, calls, toolCalls,
+      inputTokens, outputTokens, toolNames, phases, executionStatus: 'partial',
+      unresolvedFailures: [...unresolved].map(([tool, code]) => ({ tool, code })).concat({ tool, code }) };
+  };
+  const toolIdentity = (name: string, args: string) => {
+    let parsed: Record<string, unknown> | undefined;
+    try { parsed = parseAgentToolArguments(name, JSON.parse(args)); }
+    catch { /* Strict execution reports a bounded argument error. */ }
+    let signature: unknown = parsed ?? args, family = name;
+    if (parsed && !parsed.question && STRUCTURED_DATA_TOOL_NAMES.has(name)) {
+      try { signature = structuredQueryPlan(name as StructuredDataToolName, parsed); family = 'formal_query'; } catch { /* Keep the original tool signature. */ }
+    }
+    const priorResultId = result && typeof result === 'object' && 'resultId' in result
+      && typeof result.resultId === 'string' ? result.resultId : 'no_verified_result';
+    return { parsed, fingerprint: family + ':' + canonicalToolArguments(signature)
+      + (PRESENTATION_TOOL_NAMES.has(name) && !parsed?.resultId ? ':' + priorResultId : '') };
+  };
   await phase('understanding');
   let selectionCorrectionUsed = false;
   for (let round = 0; round < limits.rounds; round++) {
@@ -380,12 +408,8 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
     catch (error) {
       // Only optional supplier synthesis may degrade. Authorization, audit,
       // source checks and cancellation must propagate and never deliver data.
-      if (!(error instanceof ModelProviderError) || result === undefined || input.signal.aborted) throw error;
-      await input.revalidate?.(input.signal);
-      await phase('completed');
-      return { answer: '查询已完成，附加分析未生成。', result: selectedResult ?? result, model, calls, toolCalls,
-        inputTokens, outputTokens, toolNames, phases, executionStatus: 'partial',
-        unresolvedFailures: [...unresolved].map(([tool, code]) => ({ tool, code })).concat({ tool: 'model_synthesis', code: error.budgetReason ?? error.code }) };
+      if (!(error instanceof ModelProviderError)) throw error;
+      return preserveResult(error, 'model_synthesis', error.budgetReason ?? error.code);
     }
     calls++; model = completed.model;
     inputTokens = inputTokens === null || completed.inputTokens === null ? null : inputTokens + completed.inputTokens;
@@ -394,7 +418,7 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
       inputTokens: completed.inputTokens, outputTokens: completed.outputTokens,
       providerRequestId: completed.providerRequestId });
     if ((inputTokens ?? 0) + (outputTokens ?? 0) > AGENT_LIMITS.maxTotalTokens)
-      throw new Error('AGENT_TOKEN_BUDGET_EXCEEDED');
+      return preserveResult(new Error('AGENT_TOKEN_BUDGET_EXCEEDED'), 'model_synthesis', 'token_budget_exceeded');
     const requested = socialReply ? [] : [...(completed.message.calls ?? [])];
     if (socialReply) completed.message = { role: 'assistant', content: socialReply };
     const dataLookupAttempted = toolNames.some(name => name === 'query_verified_real_estate' || STRUCTURED_DATA_TOOL_NAMES.has(name)
@@ -430,9 +454,6 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
       if (/(?:Word|PPT|PowerPoint|docx|pptx)/i.test(input.question) && !toolNames.includes('generate_research_deliverable')) unresolved.set('generate_research_deliverable', 'not_generated');
       const failures = [...unresolved].map(([tool, code]) => ({ tool, code }));
       const executionStatus = failures.length ? result === undefined ? 'limited' : 'partial' : 'completed';
-      const warning = failures.length
-        ? '\n\n部分步骤未取得可核验的完整结果，任务尚未全部完成。'
-        : '';
       await phase('completed');
       // A tool being named is not evidence. When the governed lookup only
       // produced clarification/failure, do not publish an invented free-text
@@ -440,12 +461,20 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
       const finalAnswer = dataFactRequired && result === undefined
         ? trustedClarification ?? '本轮未取得可核验的数据结果，尚不能回答具体数值。请明确范围、期间和指标口径后重试。'
         : completed.message.content;
-      return { answer: (finalAnswer + warning).slice(0, 12000),
+      return { answer: finalAnswer.slice(0, 12000),
         ...((selectedResult ?? result) === undefined ? {} : { result: selectedResult ?? result }), model, calls, toolCalls,
         inputTokens, outputTokens, toolNames, phases, executionStatus, unresolvedFailures: failures };
     }
-    if (toolCalls + requested.length > limits.tools || round === limits.rounds - 1)
-      throw new Error('AGENT_TOOL_BUDGET_EXCEEDED');
+    if (toolCalls + requested.length > limits.tools || round === limits.rounds - 1) {
+      const outstanding = requested.filter(call => call.name === 'advance_research_task'
+        || !observed.get(toolIdentity(call.name, call.arguments).fingerprint)?.result);
+      const unexecutedQuery = outstanding.some(({ name }) => name === 'query_verified_real_estate'
+        || STRUCTURED_DATA_TOOL_NAMES.has(name) || BUSINESS_TOOL_NAMES.has(name) || KNOWLEDGE_TOOL_NAMES.has(name)
+        || name === 'query_lease_transactions' || name === 'advance_research_task');
+      const synthesisOnly = outstanding.every(({ name }) => ['get_source_evidence', 'prepare_research_output', 'select_answer_results'].includes(name));
+      const preserved = await preserveResult(new Error('AGENT_TOOL_BUDGET_EXCEEDED'), synthesisOnly ? 'model_synthesis' : 'execution', 'tool_limit');
+      return unexecutedQuery ? { ...preserved, unexecutedQuery: true } : preserved;
+    }
     if (new Set(requested.map(call => call.id)).size !== requested.length) throw new Error('AGENT_DUPLICATE_TOOL_ID');
     await phase('tool_selection', requested.map(call => call.name));
     messages.push({ ...completed.message, calls: requested });
@@ -453,19 +482,7 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
       const name = call.name;
       if (!REGISTERED_AGENT_TOOL_NAMES.has(name)) throw new Error('AGENT_UNREGISTERED_TOOL');
       await input.revalidate?.(input.signal);
-      let parsed: Record<string, unknown> | undefined;
-      try { parsed = parseAgentToolArguments(name, JSON.parse(call.arguments)); }
-      catch { /* Return a bounded structured validation error, not an invented result. */ }
-      const presentation = PRESENTATION_TOOL_NAMES.has(name);
-      const priorResultId = result && typeof result === 'object' && 'resultId' in result
-        && typeof result.resultId === 'string' ? result.resultId : 'no_verified_result';
-      let signature: unknown = parsed ?? call.arguments;
-      let family = name;
-      if (parsed && !parsed.question && STRUCTURED_DATA_TOOL_NAMES.has(name)) {
-        try { signature = structuredQueryPlan(name as StructuredDataToolName, parsed); family = 'formal_query'; } catch { /* Strict execution reports a bounded error. */ }
-      }
-      const fingerprint = family + ':' + canonicalToolArguments(signature)
-        + (presentation && !parsed?.resultId ? ':' + priorResultId : '');
+      const { parsed, fingerprint } = toolIdentity(name, call.arguments);
       const reused = parsed && name !== 'advance_research_task' ? observed.has(fingerprint) : false;
       if (!reused) await input.onEvent?.({ type: 'tool_started', name });
       const startedAt = Date.now();
@@ -492,7 +509,7 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
         const attempt = (errors.get(name) ?? 0) + 1;
         errors.set(name, attempt);
         unresolved.set(name, code);
-        if (attempt > AGENT_LIMITS.recoveriesPerTool) throw new Error('AGENT_TOOL_RECOVERY_EXHAUSTED');
+        if (attempt > AGENT_LIMITS.recoveriesPerTool) return preserveResult(new Error('AGENT_TOOL_RECOVERY_EXHAUSTED'), name, 'tool_recovery_exhausted');
         observation.content = JSON.stringify({ status: 'error', code,
           retryable: !['export_not_authorized', 'unsupported', 'field_not_available', 'map_excluded'].includes(code) && attempt <= AGENT_LIMITS.recoveriesPerTool,
           remainingRetries: Math.max(0, AGENT_LIMITS.recoveriesPerTool - attempt),
@@ -527,11 +544,11 @@ export async function runAgentLoop<T>(input: AgentDependencies<T>): Promise<Agen
     }
     if (stagnant >= 3) {
       await input.revalidate?.(input.signal);
-      return { answer: result === undefined ? '执行未能取得完整结果，请明确查询条件。' : '已保留正式结果，部分步骤未完成。',
+      return { answer: result === undefined ? '请补充查询范围、期间或指标后重试。' : '',
         result: selectedResult ?? result, model, calls, toolCalls, inputTokens, outputTokens, toolNames, phases,
         executionStatus: result === undefined ? 'limited' : 'partial',
         unresolvedFailures: [...unresolved].map(([tool, code]) => ({ tool, code })).concat({ tool: 'execution', code: 'no_progress' }) };
     }
   }
-  throw new Error('AGENT_ROUND_LIMIT');
+  return preserveResult(new Error('AGENT_ROUND_LIMIT'), 'execution', 'round_limit');
 }

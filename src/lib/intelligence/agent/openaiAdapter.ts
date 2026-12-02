@@ -12,9 +12,14 @@ export function createOpenAIAdapter(): ModelAdapter {
     if (!options?.model || !/^(?:gpt-|o[134](?:-|$))[a-zA-Z0-9._-]*$/.test(options.model)) throw new ModelProviderError('invalid_configuration');
     // Deliberately do not inherit OPENAI_BASE_URL, organization URLs or redirects.
     const { default: OpenAI } = await import('openai');
+    let httpStatus: number | undefined;
     const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY.trim(), baseURL: 'https://api.openai.com/v1',
       maxRetries: 0, timeout: options.timeoutMs, logLevel: 'off',
-      fetch: (url, init) => fetch(url, { ...init, redirect: 'error', cache: 'no-store' }) });
+      fetch: async (url, init) => {
+        const response = await fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
+        httpStatus = response.status;
+        return response;
+      } });
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)]);
     const input: ResponseInput = [];
     for (const message of messages) {
@@ -87,7 +92,7 @@ export function createOpenAIAdapter(): ModelAdapter {
       const continuation = randomUUID(); continuations.set(continuation, response.output);
       const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0 ? Number(n) : null;
       const result: AgentCompletion = { provider: 'openai', model: response.model,
-        providerRequestId: response.id,
+        providerRequestId: response.id, httpStatus, finishReason: response.status,
         inputTokens: count(response.usage?.input_tokens), outputTokens: count(response.usage?.output_tokens),
         cachedInputTokens: count(response.usage?.input_tokens_details?.cached_tokens),
         reasoningTokens: count(response.usage?.output_tokens_details?.reasoning_tokens),
@@ -96,14 +101,15 @@ export function createOpenAIAdapter(): ModelAdapter {
       return result;
     } catch (error) {
       if (signal.aborted || error instanceof Error && error.message === 'QUERY_DENIED') throw error;
-      if (error instanceof ModelProviderError) throw error;
-      if (deadline.aborted || error instanceof OpenAI.APIConnectionTimeoutError) throw new ModelProviderError('timeout');
-      if (error instanceof SyntaxError || error instanceof TypeError) throw new ModelProviderError('invalid_response');
+      if (error instanceof ModelProviderError) throw new ModelProviderError(error.code, error.budgetReason, httpStatus, response?.status);
+      if (deadline.aborted || error instanceof OpenAI.APIConnectionTimeoutError) throw new ModelProviderError('timeout', undefined, httpStatus);
+      if (error instanceof SyntaxError || error instanceof TypeError) throw new ModelProviderError('invalid_response', undefined, httpStatus);
       if (error instanceof OpenAI.APIError) {
         throw new ModelProviderError(error.status === 401 || error.status === 403 ? 'unauthorized'
           : error.status === 429 ? (error.code === 'insufficient_quota' ? 'payment_required' : 'rate_limited')
           : error.status === 404 ? 'model_not_found' : error.status === 402 ? 'payment_required'
-          : error.status && error.status < 500 ? 'invalid_response' : 'provider_unavailable');
+          : error.status === 400 || error.status === 422 ? 'parameter_rejected'
+          : error.status && error.status < 500 ? 'invalid_response' : 'provider_unavailable', undefined, error.status);
       }
       throw new ModelProviderError('provider_unavailable');
     }

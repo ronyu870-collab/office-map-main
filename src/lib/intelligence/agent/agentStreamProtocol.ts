@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { agentFailureCodeSchema } from './agentFailures';
 
 /** Shared, bounded server/client transport contract. Terminal reply content
  * goes through the existing QueryReply and signed receipt validators. */
@@ -16,6 +17,7 @@ export const agentStreamEventSchema = z.discriminatedUnion('type', [
     receipt: z.strictObject({ deliveryToken: z.string().min(1).max(4000),
       bodySha256: z.string().regex(/^[a-f0-9]{64}$/) }) }),
   z.strictObject({ type: z.literal('run_failed'),
+    requestId: z.uuid().optional(), failureCode: agentFailureCodeSchema.optional(),
     status: z.number().int().min(400).max(599), message: z.string().min(1).max(1000) }),
 ]);
 export type AgentStreamEvent = z.infer<typeof agentStreamEventSchema>;

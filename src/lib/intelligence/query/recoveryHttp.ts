@@ -32,6 +32,7 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
   const attemptId=randomUUID(),{client,keys}=dependencies;
   let audit:AuditPort|undefined,received=false,terminal=false;
   let csvAlternative = false;
+  let recoverySource: string | undefined;
   try {
     const body=await readQueryBody(request,keys.digestKey);
     let identity:VerifiedQueryIdentity|undefined,impersonationDenied=false,identityUnavailable=false;
@@ -61,6 +62,7 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(30000)]),verified=identity;
     const authority=await loadDataAuthority(client,verified,signal);
     if((input.action==='export'||input.action==='copy')&&!authority.grants.includes('export:internal'))throw new Error('QUERY_DENIED');
+    if (mode === 'recover') recoverySource = input.requestId;
     await audit.append(attemptId,'running',{authority,sourceRequestId:input.requestId,action:input.action,...(mode==='recover'&&input.action==='recover'?{phase:'result_recovery',recoveryRequested:true}:{})});
     const record=await readOwnResult(client,verified,input.requestId,input.action!=='status'?'archive':'status',signal);
     if(record.permission_revision!==authority.permissionRevision)throw new Error('QUERY_DENIED');
@@ -139,7 +141,8 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
       ...(artifact?{artifact:artifact.type==='chart'?{kind:'chart',spec:artifact.chart,resultDigest:artifact.resultDigest}
         :artifact.type==='copy'?{kind:'copy',format:artifact.format,text:artifact.text,resultDigest:artifact.resultDigest,rendererVersion:'result-copy/1'}
         :{kind:'download',format:mode==='document'?'document_original':(input as ArtifactInput & {format:string}).format,filename:artifact.filename,bytes:artifact.bytes.byteLength,resultDigest:artifact.resultDigest,rendererVersion:mode==='document'?'document-original/1':'result-chart/1',chart:'chart' in input?input.chart:null}}:{})}});
-    await audit.append(attemptId,'succeeded',{delivery:'not_yet_sent',...(mode==='recover'&&input.action==='recover'&&(restored||agentReply)?{recoveryCompleted:true}:{})});terminal=true;
+    await audit.append(attemptId,'succeeded',{delivery:'not_yet_sent',...(recoverySource?{sourceRequestId:recoverySource,recoveryState:restored||agentReply?'restored':record.state,
+      ...(restored||agentReply?{recoveryCompleted:true}:{})}:{})});terminal=true;
     const deliveryHeaders=await prepareDelivery(audit,keys,verified,{requestId:attemptId,bodySha256,
       kind:artifact?.type==='download'?'download':artifact?.type==='chart'?'chart':artifact?.type==='copy'?'copy':restored||agentReply?.result?'result':'status',
       resultId:restored?.resultId??agentReply?.result?.resultId??null,itemCount:artifact?.type==='chart'?artifact.chart.points.length:restored?(restored.result as {table:{rows:unknown[]}}).table.rows.length:agentReply?.result?.table.rows.length??0},
@@ -171,7 +174,8 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
       : limited ? csvAlternative ? 'csv_alternative' : 'scope_limit'
       : code === 'ARTIFACT_SELECTION_INVALID' ? 'selection_invalid' : unsupported ? 'unsupported' : 'unavailable';
     if(audit&&received){
-      try{await audit.append(attemptId,terminal?'correction':denied?'denied':'failed',{delivery:'not_sent',reason:denied?'recovery_not_granted':changed?'recovery_stream_changed':unsupported?'artifact_unsupported':'recovery_unavailable'});}
+      try{await audit.append(attemptId,terminal?'correction':denied?'denied':'failed',{delivery:'not_sent',
+        ...(recoverySource?{sourceRequestId:recoverySource,recoveryState:denied?'denied':changed?'changed':'unavailable'}:{}),reason:denied?'recovery_not_granted':changed?'recovery_stream_changed':unsupported?'artifact_unsupported':'recovery_unavailable'});}
       catch{return json({attemptId,status:'unavailable',failureCode:'unavailable',error:deliveryFailureMessages.unavailable},503);}
     }
     const status = denied ? 'denied' : changed ? 'changed' : notReady ? 'not_ready' : limited ? 'scope_limit' : unsupported ? 'unsupported' : 'unavailable';

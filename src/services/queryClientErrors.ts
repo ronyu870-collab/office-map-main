@@ -1,9 +1,11 @@
+import { agentFailureMessages, type AgentFailureCode } from '@/src/lib/intelligence/agent/agentFailures';
 import { deliveryFailureMessages, type DeliveryFailure } from '@/src/lib/intelligence/query/deliveryFailures';
 
 export type QueryFailureKind = 'network' | 'timeout' | 'identity' | 'service' | 'protocol';
 
 export class QueryClientError extends Error {
-  constructor(readonly kind: QueryFailureKind, message: string, readonly deliveryFailure?: DeliveryFailure) {
+  constructor(readonly kind: QueryFailureKind, message: string, readonly deliveryFailure?: DeliveryFailure,
+    readonly failureCode?: AgentFailureCode, readonly requestId?: string) {
     super(message); this.name = 'QueryClientError';
   }
 }
@@ -24,7 +26,8 @@ export function deliveryActionMessage(error: unknown, action: 'download' | 'reco
 
 /** Only fixed server-authored explanations may cross the generic service error
  * boundary. Arbitrary transport errors, provider bodies and private text stay hidden. */
-export function queryServiceMessage(message?: string): string {
+export function queryServiceMessage(message?: string, failureCode?: AgentFailureCode): string {
+  if (failureCode) return agentFailureMessages[failureCode];
   if (message === '本轮模型调用已达到 token 或费用估算预算，未继续调用供应商。'
     || message === '本轮研究超过模型 token 安全预算，未执行后续工具或生成新的结论。') return message;
   return '查询服务暂时不可用，不能据此判断没有数据。可稍后检查状态或重试本次请求。';
@@ -32,6 +35,7 @@ export function queryServiceMessage(message?: string): string {
 
 /** Only recognized states get specific guidance. Never surface raw transport payloads. */
 export function queryFailureMessage(error: unknown): string {
+  if (error instanceof QueryClientError && error.failureCode) return agentFailureMessages[error.failureCode];
   if ((error instanceof QueryClientError && error.kind === 'timeout')
     || (!!error && typeof error === 'object' && 'name' in error && error.name === 'TimeoutError')) {
     return '等待响应超时，服务端可能仍在处理。请检查状态或重试本次请求，继续使用原请求编号，不会另发一笔查询。';

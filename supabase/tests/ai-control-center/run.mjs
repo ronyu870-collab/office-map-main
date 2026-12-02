@@ -23,6 +23,14 @@ const publish = async (draft,expectedRevision,reason='synthetic model switch') =
 let n=0; const check=async (name,fn)=>{await fn();n++;console.log('PASS '+name);};
 try {
   await db.setup.query(await readFile(new URL('../../migrations/20261125152942_ai_control_center.sql',import.meta.url),'utf8'));
+  await check('v1 operational audit and read remain available before the phase-one projection migration',async()=>{
+    const signatures=(await db.setup.query(`select
+      to_regprocedure('public.ai_query_audit_append_operational(uuid,uuid,text,text,jsonb,jsonb)') is not null as writer,
+      to_regprocedure('public.ai_operations_read(uuid,uuid,jsonb)') is not null as reader,
+      to_regprocedure('public.ai_query_audit_append_operational_v2(uuid,uuid,text,text,jsonb,jsonb)') is null as legacy`)).rows[0];
+    assert.deepEqual(signatures,{writer:true,reader:true,legacy:true});
+  });
+  await db.setup.query(await readFile(new URL('../../migrations/20261201182000_ai_phase_one_operations.sql',import.meta.url),'utf8'));
   await check('migration preserves legacy AI state, creates no grants/config, and keeps global AI disabled',async()=>{
     assert.equal((await db.setup.query('select count(*) n from private.ai_management_grants')).rows[0].n,'0');
     assert.equal((await db.setup.query('select count(*) n from private.ai_control_versions')).rows[0].n,'0');
@@ -139,8 +147,8 @@ try {
   const window={from:new Date(Date.now()-3600000).toISOString(),to:new Date(Date.now()+1000).toISOString()};
   let partial;
   await check('operations projections are idempotent and count requests separately from paid attempts and preflight refusals',async()=>{
-    partial=await synthetic([{}, {usageStatus:'unknown_reserved',inputTokens:null,outputTokens:null,cachedInputTokens:null,reasoningTokens:null,estimateUsd:.002,fallback:true},
-      {usageStatus:'not_sent',inputTokens:null,outputTokens:null,estimateUsd:0}], 'partial',{filesRequested:1,filesCompleted:0});
+    partial=await synthetic([{modelHttpStatus:200,finishReason:'tool_calls'}, {usageStatus:'unknown_reserved',inputTokens:null,outputTokens:null,cachedInputTokens:null,reasoningTokens:null,estimateUsd:.002,fallback:true},
+      {usageStatus:'not_sent',inputTokens:null,outputTokens:null,estimateUsd:0}], 'partial',{filesRequested:1,filesCompleted:0,commitSha:'c'.repeat(40),requestedMode:'auto',configurationVersion:'environment/1',deliveryState:'not_sent',failureCode:'provider_timeout'});
     await service.query('select public.ai_operations_project($1,$2)',[partial.requestId,JSON.stringify(partial.events)]);
     await synthetic([]);await synthetic([{}],'failed');
     const overview=await operations({action:'overview',...window});
@@ -157,6 +165,16 @@ try {
       {...partial.events[0],metadata:{...partial.events[0].metadata,question:'synthetic private text'}}])
       await assert.rejects(()=>service.query('select public.ai_operations_project($1,$2)',[partial.requestId,JSON.stringify([item])]),/audit event absent|invalid projection metadata/);
     const detail=await operations({action:'detail',requestId:partial.requestId});
+    assert.equal(detail.request.metadata.commitSha,'c'.repeat(40));
+    assert.equal(detail.request.metadata.requestedMode,'auto');
+    assert.equal(detail.request.metadata.mode,'professional');
+    assert.equal(detail.request.metadata.configurationVersion,'environment/1');
+    assert.equal(detail.request.metadata.route,'bounded_agent');
+    assert.equal(detail.request.metadata.failureCode,'provider_timeout');
+    assert.equal(detail.request.metadata.deliveryState,'not_sent');
+    const attempt=detail.events.find(event=>event.metadata.attempt===1).metadata;
+    assert.equal(attempt.model,'deepseek-flash');assert.equal(attempt.durationMs,50);
+    assert.equal(attempt.modelHttpStatus,200);assert.equal(attempt.finishReason,'tool_calls');
     assert.equal(detail.events.length,partial.events.length);assert.ok(!JSON.stringify(detail).includes('cipher'));
     assert.ok(!JSON.stringify(detail).includes('synthetic private text'));
   });
@@ -265,6 +283,13 @@ try {
     await append('response_generated',{protocol:'ai-operations/1',kind:'response_generated',type:'lifecycle',formalResult:true});
     await append('succeeded',{protocol:'ai-operations/1',kind:'succeeded',type:'lifecycle'});
     assert.equal((await operations({action:'detail',requestId:id})).request.state,'completed');
+    const modern=randomUUID();
+    await service.query('select public.ai_query_audit_append_operational_v2($1,$2,$3,$4,$5,$6)',[
+      id,modern,'delivery_receipt','b'.repeat(64),cipher(),
+      {protocol:'ai-operations/1',kind:'delivery_receipt',type:'lifecycle',deliveryState:'response_prepared',commitSha:'c'.repeat(40)},
+    ]);
+    const rows=await operations({action:'detail',requestId:id});
+    assert.equal(rows.events.find(event=>event.event_id===modern).metadata.commitSha,'c'.repeat(40));
   });
   await check('candidate edits invalidate proof; four bounded protocols and an explicit approval are required',async()=>{
     const candidate={...model,id:'candidate-protocol',verification:'verified',model:'deepseek-v4-pro'};

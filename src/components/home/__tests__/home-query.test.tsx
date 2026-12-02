@@ -160,10 +160,10 @@ describe('homepage trusted query actual input and result lifecycle', () => {
     render(view()); const input = screen.getByRole('textbox'); await waitFor(() => expect(input).toBeEnabled());
     fireEvent.change(input, { target: { value: 'CBD最高的楼是什么' } }); fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
     await screen.findByText(/未能取得查询响应/); fireEvent.change(input, { target: { value: '新问题' } });
-    fireEvent.click(screen.getByRole('button', { name: '重试本次请求' })); await screen.findByRole('button', { name: '检查状态并恢复结果' });
+    fireEvent.click(screen.getByRole('button', { name: '重试本次请求' })); await screen.findByRole('region', { name: '查询结果' });
     expect(client.submit.mock.calls[0][1]).toEqual(client.submit.mock.calls[1][1]); expect(input).toHaveValue('新问题');
-    fireEvent.click(screen.getByRole('button', { name: '检查状态并恢复结果' })); await screen.findByRole('region', { name: '查询结果' });
-    expect(client.submit).toHaveBeenCalledTimes(2); expect(client.recover).toHaveBeenCalledOnce();
+    expect(client.submit).toHaveBeenCalledTimes(2);
+    expect(client.recover).toHaveBeenCalledExactlyOnceWith(expect.anything(), requestId, expect.any(AbortSignal));
     expect(screen.getByText('A座 · 建筑高度')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查看来源：A座 · 建筑高度 210' }));
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('building_height');

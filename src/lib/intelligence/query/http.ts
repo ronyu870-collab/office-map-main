@@ -14,15 +14,16 @@ import { QUESTION_GRAMMAR_VERSION, resolveBusinessQuestion } from './question';
 import { isQuerySameOrigin } from './sameOrigin';
 import { prepareDelivery } from './deliveryToken';
 import { recordQueryIntake } from './intake';
-import { queryConversationSchema, SEMANTIC_PROTOCOL_VERSION } from './conversationProtocol';
+import { queryCandidateIdSchema, queryConversationSchema, SEMANTIC_PROTOCOL_VERSION } from './conversationProtocol';
 import { readConversation } from './conversationStore';
 import { prepareSemanticExecution, attachSemanticExecution } from './semanticExecution';
 import { prepareQueryJsonResponse } from './jsonResponse';
 import { prepareHistoryReplay, recordHistorySubmission } from './historyStore';
 import { buildingSelectionSchema } from './buildingNavigation';
 
-const submissionSchema = z.strictObject({ idempotencyKey: z.uuid(), question: z.string().min(1).max(6000).refine(value => value.trim().length > 0), plan: z.unknown().optional(), conversation: queryConversationSchema.optional(), buildingSelection: buildingSelectionSchema.optional(), replayRequestId: z.uuid().optional() })
-  .refine(value => !value.replayRequestId || (!Object.hasOwn(value, 'plan') && !value.buildingSelection));
+const submissionSchema = z.strictObject({ idempotencyKey: z.uuid(), question: z.string().min(1).max(6000).refine(value => value.trim().length > 0), plan: z.unknown().optional(), conversation: queryConversationSchema.optional(), candidateId: queryCandidateIdSchema.optional(), buildingSelection: buildingSelectionSchema.optional(), replayRequestId: z.uuid().optional() })
+  .refine(value => (!value.replayRequestId || (!Object.hasOwn(value, 'plan') && !value.buildingSelection && !value.candidateId))
+    && (!value.candidateId || !!value.conversation?.parentRequestId && !value.buildingSelection && !Object.hasOwn(value, 'plan')));
 function scopedRequestId(identity: VerifiedQueryIdentity, nonce: string): string {
   const bytes = createHash('sha256').update(`query-http/1:${identity.actorId}:${identity.effectiveUserId}:${nonce}`).digest().subarray(0, 16);
   bytes[6] = (bytes[6] & 15) | 128; bytes[8] = (bytes[8] & 63) | 128;
@@ -112,7 +113,7 @@ export async function handleQuerySubmission(request: Request, dependencies: Retu
           prepared = parsed!.replayRequestId
             ? await prepareHistoryReplay({ client, identity: verified, keys, authority, signal }, parsed!.replayRequestId)
             : await prepareSemanticExecution({ client, identity: verified, keys, authority, audit, requestId,
-              conversation, question: parsed!.question, buildingSelection: parsed!.buildingSelection, preferLatest: !!parsed!.conversation, receivedAt, signal });
+              conversation, question: parsed!.question, buildingSelection: parsed!.buildingSelection, candidateId: parsed!.candidateId, preferLatest: !!parsed!.conversation, receivedAt, signal });
           return { plan: prepared.resolution.kind === 'plan' ? prepared.resolution.plan : null,
             ...(prepared.resolution.kind === 'clarification' ? { clarification: prepared.resolution.clarification } : {}), metadata: prepared.metadata };
         },

@@ -4,7 +4,7 @@ import { queryClarificationReasonSchema, type QueryClarificationReason } from '.
 import { authorizePlan, type QueryAuthority } from './admission';
 import { quarterSchema, type Quarter } from './contracts';
 import { parseQueryPlan, planPeriods, type QueryPlan } from './plan';
-import { QUESTION_SUBMARKETS, resolveBusinessQuestion } from './question';
+import { QUESTION_SUBMARKETS, normalizeMarketComparison, stripQueryEnd, resolveBusinessQuestion } from './question';
 import { shanghaiQuarter, shiftQuarter } from './relativeQuarter';
 import { predicateFields, predicateInputFields, type Predicate, type PredicateField } from './facts';
 import { numericFields, type NumericField } from './registry';
@@ -38,6 +38,7 @@ export type SemanticInterpretation = {
   unavailableFields?: string[];
   deniedFields?: string[];
   buildingProfile?: true;
+  buildingRentAndHeight?: true;
   buildingLocation?: { subject: string; submarket: string };
 };
 export type SemanticResolution =
@@ -131,7 +132,7 @@ const latestPeriodPattern = /最新(?:有(?:正式)?数据的?|可用的?|正式
 const formalRangeToLatestPattern = /(?:19\d{2}|20\d{2}|21\d{2}|2200)年?Q[1-4](?:起)?(?:至|到)(?:最新(?:(?:有(?:正式)?数据|可用)的?|正式)?季度|最近一期)/;
 const countOf = (value: string) => numberWords[value] ?? Number(value);
 function normalize(question: string): string {
-  return question.trim().replace(/\s+/g, '').replace(/cbd/gi, 'CBD').replace(/q(?=\d)/g, 'Q')
+  return normalizeMarketComparison(stripQueryEnd(question).replace(/\s+/g, '')).replace(/cbd/gi, 'CBD').replace(/q(?=\d)/g, 'Q')
     .replace(/(19\d{2}|20\d{2}|21\d{2}|2200)年第?([一二三四1-4])季度/g, (_, year, q) => `${year}Q${'一二三四'.includes(q) ? '一二三四'.indexOf(q) + 1 : q}`);
 }
 function detectedMarkets(text: string): string[] {
@@ -449,7 +450,7 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
   let field: keyof typeof fieldLabels | undefined = explicitFields[0] ?? (metric === 'rent' ? 'netEffectiveRent' : metric === 'totalArea' ? 'totalArea' : prior?.operation === 'rank' ? prior.field : undefined);
   if (buildingHeightRankPattern.test(text) && !/租金|最贵|最便宜|空置率/.test(text)) field = 'height';
   const rank = /最贵|最便宜|最高|最低|排名|排前|前\d+栋|前[二两三四五六七八九十]栋/.test(text);
-  const isList = requestsBuildingRows(text);
+  const isList = !rank && requestsBuildingRows(text);
   const distribution = /分布|分位数|直方图|箱线图/.test(text);
   if (relation && metricMatches.length !== 2) return clarify('unsupported', '当前关系分析专门比较同季度净有效租金与空置率，不能静默忽略其他指标。可以查询这些指标的分组比较或趋势。');
   if ((rank || distribution) && metricMatches.length > 1) return clarify('unsupported', '逐楼排名或分布需要明确一个指标；多指标支持统一聚合、分组、两期比较和趋势，不会只挑其中一个指标执行。');
@@ -654,7 +655,7 @@ export function resolveSemanticQuestion(input: ResolveSemanticInput): SemanticRe
   consume(new RegExp(crossGroupingPattern.source, 'g'));
   consume(/按子市场|按等级|不同等级|各等级|各子市场/g);
   consume(/这两(?:个)?(?:地区|子市场|区域)?|这两个|两者|两地|这些(?:地区|子市场|区域)|上述(?:地区|子市场|区域)|它们/g);
-  consume(/排名前\d{1,3}|前\d{1,3}栋|前[二两三四五六七八九十]栋|(?:最高|最低|最贵|最便宜)的?(?:\d{1,3}|[二两三四五六七八九十]{1,3})(?:栋|座|幢)?/g);
+  consume(/排名前(?:\d{1,3}|[一二两三四五六七八九十]{1,3})|前\d{1,3}栋|前[二两三四五六七八九十]栋|(?:最高|最低|最贵|最便宜)的?(?:\d{1,3}|[二两三四五六七八九十]{1,3})(?:栋|座|幢)?/g);
   consume(/所有|全部|净有效|最高|最低|最贵|最便宜|建筑|楼宇|写字楼|楼列表|列表|清单|有哪些|有多少栋|是哪栋|是什么|多少|楼|栋|子市场|地区|区域/g);
   consume(/请你|请|帮我|给我|我想|想看|想知道|可以|能否|分析一下|分析|看一下|查看|看看|再看看|再看|对比一下|比较一下|对比|比较|变化情况|变化|趋势|同比|环比|逐季|分别|按|交叉统计|交叉分析|分组|统计|关系|相关性|相关关系|分布|分位数|直方图|箱线图|列出来|列出|找出|筛出|筛选|查询/g);
   consume(/把|这|那|再|的|是|呢|吧|出来|一下|并且|以及|同时|或者|并|且|或|和|与|及|、|至|到|在|里|内|等|三个|两个|四个|[，,。？?！!；;：:（）()]/g);

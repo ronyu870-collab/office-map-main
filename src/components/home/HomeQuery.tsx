@@ -7,11 +7,13 @@ import { Button } from '@/src/components/ui/Button';
 import { IconButton } from '@/src/components/ui/IconButton';
 import type { ModelMode } from '@/src/lib/intelligence/agent/modelProtocol';
 import { trustedQueryClient, queryScopeKey, type QueryAccess, type QueryClientScope, type QueryReply } from '@/src/services/trustedQueryClient';
-import { queryActionSchema, type QueryAction, type QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
+import { queryActionSchema, queryCandidateIdSchema, type QueryCandidateId, type QueryAction, type QueryConversation } from '@/src/lib/intelligence/query/conversationProtocol';
 import { HomeQueryDetailProvider, HomeQueryDetailPanel, useQueryDetail } from './HomeQueryDetailPanel';
-import { HomeQueryComposer, type QueryComposerHandle } from './HomeQueryComposer';
+import { HomeQueryComposer, createQueryDraft } from './HomeQueryComposer';
+import { HomeQueryBoundary, type QueryRecoveryActions } from './HomeQueryBoundary';
 import { HomeQueryResponse } from './HomeQueryResponse';
 import { resultSummary, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
+import { responseNarrative, withoutLegacyFailure } from '@/src/lib/intelligence/query/responsePresentation';
 import { QueryWelcome, AssistantHeading, QueryWorkingIndicator, queryStarters } from './HomeQueryExperience';
 import { deliveryActionMessage, QueryClientError, queryFailureMessage, queryServiceMessage } from '@/src/services/queryClientErrors';
 import { readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
@@ -33,8 +35,13 @@ const HomeQueryResearchPanel = dynamic(() => import('./HomeQueryResearchPanel').
 // the shared workspace. An explicit loading component adds a local boundary.
 const HomeQueryMarkdown = dynamic(() => import('./HomeQueryMarkdown').then(module => module.HomeQueryMarkdown), { loading: () => null });
 const HomeQueryAssistantActions = dynamic(() => import('./HomeQueryAssistantActions').then(module => module.HomeQueryAssistantActions), { loading: () => null });
-type Attempt = { idempotencyKey: string; question: string; requestId?: string; transport?: 'query' | 'agent' | 'stream'; mode?: ModelMode; conversation?: QueryConversation; buildingSelection?: BuildingSelection; replayRequestId?: string };
-type Turn = { attempt: Attempt; reply: QueryReply | null; message: string };
+type Attempt = { idempotencyKey: string; question: string; requestId?: string; receiptConfirmed?: boolean; transport?: 'query' | 'agent' | 'stream'; mode?: ModelMode; candidateId?: QueryCandidateId; conversation?: QueryConversation; buildingSelection?: BuildingSelection; replayRequestId?: string };
+type Turn = { attempt: Attempt; reply: QueryReply | null; message: string; confirmedFailure?: boolean };
+const failureConfirmed = (reply: QueryReply) => reply.status === 'failed' || reply.status === 'cancelled';
+const confirmsReceipt = (reply: QueryReply) => ['already_received', 'received', 'running', 'ready', 'assistant', 'clarification'].includes(reply.status)
+  || reply.historySaved === true;
+const excludedRetry = (reply: QueryReply | null) => reply?.reason === 'scope_limit' || reply?.reason === 'history_reopen';
+const logReturnHome = () => console.info('AI_WORKSPACE_EXIT', { reason: 'returned_home' });
 const CLOSED: QueryAccess = { enabled: false, examples: [] };
 
 /** A different verified identity must never inherit even in-memory questions. */
@@ -44,6 +51,7 @@ export function HomeQuery({ scope, displayName }: { scope: QueryClientScope; dis
   React.useEffect(() => {
     if (previousKey.current !== key) {
       try { sessionStorage.removeItem(`trusted-query:last:${previousKey.current}`); } catch { /* Storage is optional. */ }
+      console.info('AI_WORKSPACE_EXIT', { reason: 'identity_changed' });
       previousKey.current = key;
     }
   }, [key]);
@@ -55,20 +63,24 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const [modeChoice, setModeChoice] = React.useState<ModelMode | 'auto'>('auto');
   const selectedMode = modeChoice !== 'auto' && access.modelModes?.includes(modeChoice) ? modeChoice : 'auto';
   const [accessError, setAccessError] = React.useState(false);
-  const composerHandle = React.useRef<QueryComposerHandle>(null);
-  const setDraft = React.useCallback((value: string) => composerHandle.current?.setValue(value), []);
+  const [draftStore] = React.useState(createQueryDraft);
+  const setDraft = draftStore.setValue;
   const [reply, setReply] = React.useState<QueryReply | null>(null);
   const [message, setMessage] = React.useState('');
   const [streamDraft, setStreamDraft] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [historyWork, setHistoryWork] = React.useState(false);
+  const [confirmedFailure, setConfirmedFailure] = React.useState(false);
   const [terminalFailure, setTerminalFailure] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(false);
-  const [attempt, setAttempt] = React.useState<Attempt | null>(null);
+  const [lastSubmittedTurn, setAttempt] = React.useState<Attempt | null>(null);
+  const attempt = lastSubmittedTurn;
   const [helpOpen, setHelpOpen] = React.useState(false);
   const [history, setHistory] = React.useState<Turn[]>([]);
   const [savedId, setSavedId] = React.useState<string | null>(null);
   const [conversationId, setConversationId] = React.useState(() => crypto.randomUUID());
-  const [parentRequest, setParentRequest] = React.useState<string | undefined>(undefined);
+  const [lastSuccessfulTurn, setLastSuccessfulTurn] = React.useState<string | undefined>(undefined);
+  const [pendingClarification, setPendingClarification] = React.useState<string>();
   const [resumedContext, setResumedContext] = React.useState<QueryConversation | null>(null);
   const [resumedAgent, setResumedAgent] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
@@ -89,7 +101,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const { anchor: workspaceAnchorRef, surface: workspaceSurfaceRef, scroller: workspaceScrollRef,
     composer: workspaceComposerRef, composerSlot: workspaceComposerSlotRef, toggle: workspaceToggleRef, mode, expanded, floating, transitioning,
     focus: focusWorkspace, expand: expandWorkspace, collapse: exitWorkspace,
-    clearComposition: clearWorkspaceComposition, isComposing: isWorkspaceComposing } = useQueryWorkspace(composing);
+    clearComposition: clearWorkspaceComposition, isComposing: isWorkspaceComposing } = useQueryWorkspace(composing, logReturnHome);
   const preparePanelsForDrawer = React.useCallback(() => {
     const active = document.activeElement;
     // Resizing must not turn a panel into a modal over an active editor/IME.
@@ -135,20 +147,26 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     fitPanels();
   }, [expanded, historyOpen, researchOpen, panelLayout, workspaceSurfaceRef]);
   const current = React.useRef<AbortController | null>(null);
+  const refreshAccess = React.useRef<(() => Promise<void>) | null>(null);
   const generation = React.useRef(0), revision = React.useRef<string | undefined>(undefined);
   useQueryPresentationReceipt(scope, reply, access.enabled && reply?.status === 'clarification' ? { surface: 'clarification' } : null);
+  const detailClose = React.useRef(detail?.close);
+  React.useEffect(() => { detailClose.current = detail?.close; }, [detail?.close]);
   const storageKey = `trusted-query:last:${queryScopeKey(scope)}`;
   const clearSaved = React.useCallback(() => { setSavedId(null); try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ } }, [storageKey]);
-  const resetConversation = React.useCallback((clearDraft = true) => {
+  const resetConversation = React.useCallback((reason?: 'access_revoked' | 'identity_changed') => {
+    const clearDraft = !!reason;
     generation.current++; current.current?.abort(); current.current = null;
     if (clearDraft) setModeChoice('auto');
     earlierRequest.current?.abort(); earlierRequest.current = null;
     setHistoryContextEpoch(value => value + 1);
     setHistoryCursor(undefined); setHistoryLoading(false); setHistoryError(''); setHelpOpen(false);
-    setParentRequest(undefined); setConversationId(crypto.randomUUID());
+    setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setConversationId(crypto.randomUUID());
     setResumedContext(null); setResumedAgent(false); setBuildingSelection(null); setResearchOpen(false);
-    setBusy(false); setTerminalFailure(false); setReply(null); setAttempt(null); setHistory([]); setCollapsed(false); setMessage(''); setStreamDraft('');
+    setBusy(false); setHistoryWork(false); setConfirmedFailure(false); setTerminalFailure(false); setReply(null); setAttempt(null); setHistory([]); setCollapsed(false); setMessage(''); setStreamDraft('');
     if (clearDraft) {
+      console.info('AI_WORKSPACE_EXIT', { reason });
+      detailClose.current?.();
       setDraft(''); composing.current = false; clearWorkspaceComposition(); exitWorkspace();
       setHistoryOpen(false); setCompactHistoryOpen(false); setHistoryMounted(false); setResearchMounted(false);
     }
@@ -158,49 +176,53 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   React.useEffect(() => {
     alive.current = true; generation.current++;
     let previous: AbortController | null = null;
-    let initialId: string | null = null, first = true;
+    let initialId: string | null = null, first = true, wasEnabled = false;
     try { const id = sessionStorage.getItem(storageKey); if (id && /^[0-9a-f-]{36}$/.test(id)) initialId = id; } catch { /* Never persist query text or results. */ }
     const refresh = async () => {
       previous?.abort(); const controller = new AbortController(); previous = controller;
       try {
         const value = await trustedQueryClient.capabilities(scope, controller.signal);
         if (controller.signal.aborted || !alive.current) return;
-        const changed = revision.current && value.permissionRevision !== revision.current;
-        revision.current = value.permissionRevision;
+        const changed = revision.current && value.permissionRevision && value.permissionRevision !== revision.current;
+        if (value.permissionRevision) revision.current = value.permissionRevision;
         setAccess(value); setAccessError(false);
         if (first && value.enabled && !changed) setSavedId(initialId);
         first = false;
-        if (!value.enabled || changed) {
-          resetConversation();
+        if ((!value.enabled && (wasEnabled || initialId)) || changed) {
+          resetConversation('access_revoked');
+          if (!value.enabled) revision.current = undefined;
+          initialId = null;
           if (changed) setMessage('查询权限已变化，旧结果已收起，请重新查询。');
         }
+        wasEnabled = value.enabled;
       } catch (error) {
         if (controller.signal.aborted || !alive.current) return;
         if (error instanceof QueryClientError && error.kind === 'identity') {
-          first = false;
+          first = false; wasEnabled = false; initialId = null;
           revision.current = undefined;
-          setAccess(CLOSED); setAccessError(false); resetConversation();
+          setAccess(CLOSED); setAccessError(false); resetConversation('identity_changed');
         } else {
           setAccessError(true);
         }
       }
     };
+    refreshAccess.current = refresh;
     void refresh();
     const focus = () => { if (document.visibilityState === 'visible') void refresh(); };
     window.addEventListener('online', focus);
     window.addEventListener('focus', focus); document.addEventListener('visibilitychange', focus);
     const timer = window.setInterval(focus, 30000);
-    return () => { alive.current = false; previous?.abort(); current.current?.abort(); current.current = null; earlierRequest.current?.abort(); window.clearInterval(timer); window.removeEventListener('focus', focus); window.removeEventListener('online', focus); document.removeEventListener('visibilitychange', focus); };
+    return () => { refreshAccess.current = null; alive.current = false; previous?.abort(); current.current?.abort(); current.current = null; earlierRequest.current?.abort(); window.clearInterval(timer); window.removeEventListener('focus', focus); window.removeEventListener('online', focus); document.removeEventListener('visibilitychange', focus); };
   }, [scope, storageKey, resetConversation]);
 
 
-  const run = React.useCallback(async (next: Attempt, recovering = false) => {
-    if (current.current || !access.enabled || composing.current) return;
+  const run = React.useCallback(async (next: Attempt, recovering = false, historical?: Turn, replace = false) => {
+    if (current.current || !access.enabled || composing.current || (recovering && !next.requestId)) return;
     earlierRequest.current?.abort(); earlierRequest.current = null; setHistoryLoading(false);
     const controller = new AbortController(); current.current = controller;
     const ticket = ++generation.current;
-    if (!recovering && next.idempotencyKey !== attempt?.idempotencyKey) {
-      if (attempt) setHistory(items => [...items, { attempt, reply, message }]);
+    if (!historical && !recovering && next.idempotencyKey !== attempt?.idempotencyKey) {
+      if (attempt && !replace) setHistory(items => [...items, { attempt, reply, message, confirmedFailure }]);
       // An interrupted new query must not restore the previous question's ID.
       clearSaved();
     }
@@ -208,26 +230,39 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       && (!next.conversation.resumeToken || resumedAgent);
     const transport = next.transport ?? (agentAvailable ? access.agentStreamEnabled ? 'stream' : 'agent' : 'query');
     next = { ...next, transport };
-    setBusy(true); setTerminalFailure(false); setCollapsed(false); setStreamDraft(''); setMessage(recovering ? '正在核对权限并恢复结果…' : '正在处理你的问题…'); setReply(null); setAttempt(next);
-    setBuildingSelection(null);
-    let observedRequestId = next.requestId;
+    setBusy(true); setHistoryWork(!!historical);
+    const progress = recovering ? '正在核对权限并恢复结果…' : '正在处理你的问题…';
+    const updateHistory = (updated: Turn) => setHistory(items => items.map(item =>
+      item.attempt.idempotencyKey === next.idempotencyKey || item.attempt.idempotencyKey === historical?.attempt.idempotencyKey ? updated : item));
+    if (historical) updateHistory({ ...historical, attempt: next, confirmedFailure: false });
+    else {
+      setTerminalFailure(false); setConfirmedFailure(false); setCollapsed(false); setStreamDraft('');
+      setMessage(progress); setReply(null); setAttempt(next);
+      if (!recovering) setBuildingSelection(null);
+    }
+    let observedRequestId = next.requestId, receiptConfirmed = next.receiptConfirmed;
+    const requestState = () => ({ ...next, requestId: observedRequestId, receiptConfirmed });
+    const rememberRequest = (requestId: string, confirmed = false) => {
+      observedRequestId = requestId;
+      receiptConfirmed ||= confirmed;
+      if (historical) {
+        updateHistory({ ...historical, attempt: requestState(), confirmedFailure: false });
+        return;
+      }
+      setAttempt(requestState()); setSavedId(requestId);
+      try { sessionStorage.setItem(storageKey, requestId); } catch { /* Storage is optional. */ }
+    };
     try {
-      const payload = { idempotencyKey: next.idempotencyKey, question: next.question, ...(next.conversation ? { conversation: next.conversation } : {}), ...(next.buildingSelection ? { buildingSelection: next.buildingSelection } : {}), ...(next.replayRequestId ? { replayRequestId: next.replayRequestId } : {}) };
+      const payload = { idempotencyKey: next.idempotencyKey, question: next.question, ...(next.conversation ? { conversation: next.conversation } : {}), ...(next.candidateId ? { candidateId: next.candidateId } : {}), ...(next.buildingSelection ? { buildingSelection: next.buildingSelection } : {}), ...(next.replayRequestId ? { replayRequestId: next.replayRequestId } : {}) };
       const useStream = transport === 'stream';
       let result = recovering && next.requestId ? await trustedQueryClient.recover(scope, next.requestId, controller.signal)
         : useStream
           ? await trustedQueryClient.submitAgentStream(scope, { ...payload, ...(next.mode ? { mode: next.mode } : {}) } as typeof payload & { conversation: QueryConversation },
             controller.signal, event => {
               if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
-              if (event.type === 'run_started') {
-                // The terminal frame may never arrive. Keep only this opaque,
-                // identity-scoped reference so recovery reads the original run
-                // rather than issuing a fresh model request after interruption.
-                observedRequestId = event.requestId;
-                setAttempt({ ...next, requestId: event.requestId }); setSavedId(event.requestId);
-                try { sessionStorage.setItem(storageKey, event.requestId); } catch { /* Mounted-session recovery remains available. */ }
-                setMessage('正在确认查询范围…');
-              }
+              if (event.type === 'run_started') rememberRequest(event.requestId, true);
+              if (historical) return;
+              if (event.type === 'run_started') setMessage('正在确认查询范围…');
               else if (event.type === 'tool_started') {
                 setStreamDraft(''); setMessage(queryProgress(next.question, event.name));
               } else if (event.type === 'tool_completed') setMessage(event.status === 'ready'
@@ -240,78 +275,87 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
           : transport === 'agent' ? await trustedQueryClient.submitAgent(scope, { ...payload, ...(next.mode ? { mode: next.mode } : {}) }, controller.signal)
             : await trustedQueryClient.submit(scope, payload, controller.signal);
       if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
-      if (!recovering && useStream && result.status === 'already_received' && result.requestId) {
-        if (observedRequestId && result.requestId !== observedRequestId) throw new QueryClientError('protocol', '恢复编号与原请求不一致。');
-        observedRequestId = result.requestId;
-        setAttempt({ ...next, requestId: observedRequestId }); setSavedId(observedRequestId);
-        try { sessionStorage.setItem(storageKey, observedRequestId); } catch { /* Storage is optional. */ }
-        setMessage('请求已接收，正在检查状态…');
+      if (!recovering && result.status === 'already_received' && result.requestId) {
+        if (receiptConfirmed && observedRequestId && result.requestId !== observedRequestId) throw new QueryClientError('protocol', '恢复编号与原请求不一致。');
+        rememberRequest(result.requestId, true);
+        if (!historical) setMessage('请求已接收，正在检查状态…');
         recovering = true;
-        result = await trustedQueryClient.recover(scope, observedRequestId, controller.signal);
+        result = await trustedQueryClient.recover(scope, result.requestId, controller.signal);
         if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
       }
-      const updated = { ...next, requestId: result.requestId ?? observedRequestId }; setAttempt(updated);
-      // Capacity rejection and a confirmed failed recovery are terminal for
-      // this request key. A smaller edited question gets its own new key.
+      // A failed archive check permits a later explicit submission with a new key.
+      const confirmed = recovering && failureConfirmed(result);
+      observedRequestId = result.requestId ?? observedRequestId;
+      receiptConfirmed ||= confirmsReceipt(result) || confirmed;
+      const updated = requestState();
       const historyExpired = result.status === 'failed' && result.reason === 'history_reopen';
-      const terminal = result.status === 'failed' && (result.reason === 'scope_limit' || historyExpired || recovering);
-      setTerminalFailure(terminal);
-      if (historyExpired) { setResumedContext(null); setParentRequest(undefined); setConversationId(crypto.randomUUID()); }
-      if (terminal || result.status === 'assistant') clearSaved();
-      else if (updated.requestId) {
-        setSavedId(updated.requestId); try { sessionStorage.setItem(storageKey, updated.requestId); } catch { /* Recovery also works in this mounted session. */ }
-      }
-      if (result.status === 'denied') {
-        setAccess(CLOSED); setAccessError(false); resetConversation();
-        setMessage(result.error ?? '当前查询资格已不可用，请重新核对权限。');
+      const terminal = excludedRetry(result) || confirmed;
+      const feedback = turnMessage(result, confirmed, !!next.question);
+      if (result.status === 'denied') void refreshAccess.current?.();
+      setHistoryRefresh(value => value + 1);
+      if (historical) {
+        updateHistory({ attempt: updated, reply: result, message: feedback, confirmedFailure: confirmed });
         return;
       }
+      setAttempt(updated); setTerminalFailure(terminal); setConfirmedFailure(confirmed);
+      if (historyExpired) { setResumedContext(null); setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setConversationId(crypto.randomUUID()); }
+      if (excludedRetry(result) || confirmed && !next.question || result.status === 'assistant' || result.status === 'clarification') clearSaved();
+      else if (updated.requestId) rememberRequest(updated.requestId);
       if (!recovering && result.status === 'ready' && result.result) revealNextAnswer();
       setStreamDraft(''); setReply(result);
-      setHistoryRefresh(value => value + 1);
       // Only completed, attributed turns become parents. A restored old request
       // without this page's conversation cannot silently seed a new dialogue.
       const responseConversation = result.conversation ?? next.conversation;
       const recoveredOptions = recovering && !next.conversation && result.status === 'assistant' && !!result.options?.length;
       if ((result.status === 'ready' || result.status === 'assistant' || result.status === 'clarification') && result.requestId
-        && responseConversation && (recoveredOptions || responseConversation.id === next.conversation?.id)) { setConversationId(responseConversation.id); setParentRequest(result.requestId); setResumedContext(null); }
-      if (result.status === 'ready' && result.result) setMessage('研究结果已生成。');
-      else if (result.status === 'assistant') setMessage('');
-      else if (historyExpired) setMessage('此历史上下文已过期，请重新打开历史记录后继续分析。也可以开始一个新问题。');
-      else if (terminal) setMessage(result.reason === 'scope_limit'
-        ? result.error ?? '本次查询范围超过交互容量，请减少子市场、季度或指标后重新提问。'
-        : '本次请求未生成可恢复的结果，请修改问题后重新提交。');
-      else if (result.status === 'clarification') { setMessage(result.reason === 'assistant_help' ? '' : result.message ?? '请补充完整查询条件。'); clearSaved(); }
-      else if (result.status === 'running' || result.status === 'received') setMessage('请求已接收，服务端仍在处理。可检查状态并恢复原结果；不会重新查数。');
-      else if (['already_received', 'succeeded', 'changed'].includes(result.status)) setMessage('请求已接收，可检查状态并恢复原结果；不会重新查数。');
-      else if (result.status === 'unavailable') setMessage(queryServiceMessage(result.error));
-      else setMessage(result.error ?? '本次请求没有可恢复的结果，请检查权限或修改条件后重新查询。');
+        && responseConversation && (recoveredOptions || responseConversation.id === next.conversation?.id)) {
+        setConversationId(responseConversation.id);
+        if (result.status === 'clarification' && result.reason !== 'assistant_help' || result.status === 'assistant' && !!result.options?.length) {
+          setPendingClarification(result.requestId);
+        } else if (result.agent?.executionStatus !== 'limited') {
+          setLastSuccessfulTurn(result.requestId);
+          setPendingClarification(undefined);
+        }
+        setResumedContext(null);
+      }
+      setMessage(feedback);
     } catch (error) {
       if (!alive.current || ticket !== generation.current || controller.signal.aborted) return;
-      if (error instanceof QueryClientError && error.kind === 'identity') { setAccess(CLOSED); setAccessError(false); resetConversation(); }
-      setStreamDraft(''); setMessage(recovering ? deliveryActionMessage(error, 'recover') : queryFailureMessage(error));
+      if (error instanceof QueryClientError) {
+        if (error.kind === 'identity' && error.deliveryFailure !== 'access_denied') {
+          setAccess(CLOSED); setAccessError(false); resetConversation('identity_changed');
+          setMessage(recovering ? deliveryActionMessage(error, 'recover') : queryFailureMessage(error));
+          return;
+        }
+        if (error.deliveryFailure === 'access_denied' || error.failureCode === 'access_denied') void refreshAccess.current?.();
+        if (error.requestId && (!observedRequestId || observedRequestId === error.requestId)) rememberRequest(error.requestId);
+      }
+      const feedback = recovering ? deliveryActionMessage(error, 'recover') : queryFailureMessage(error);
+      if (historical) updateHistory({ attempt: requestState(), reply: null, message: feedback });
+      else { setStreamDraft(''); setMessage(feedback); }
     } finally {
       if (current.current === controller) current.current = null;
-      if (alive.current && ticket === generation.current) setBusy(false);
+      if (alive.current && ticket === generation.current) { setBusy(false); setHistoryWork(false); }
     }
-  }, [access.enabled, access.agentEnabled, access.agentStreamEnabled, resumedAgent, attempt, reply, message, clearSaved, resetConversation, scope, storageKey, revealNextAnswer]);
+  }, [access.enabled, access.agentEnabled, access.agentStreamEnabled, resumedAgent, attempt, reply, message, confirmedFailure, clearSaved, resetConversation, scope, storageKey, revealNextAnswer]);
   function stopWaiting() {
     generation.current++; current.current?.abort(); current.current = null; setBusy(false); setStreamDraft('');
-    setMessage('已停止等待，回答可能仍在生成。可以检查状态并恢复结果。');
+    if (!historyWork) setMessage('已停止等待，回答可能仍在生成。可以检查状态并恢复结果。');
+    setHistoryWork(false);
   }
   const edit = React.useCallback((question: string) => {
     setDraft(question);
     if (!expanded) focusWorkspace();
     input.current?.focus({ preventScroll: true });
   }, [expanded, focusWorkspace, setDraft]);
-  function newAttempt(question: string, parent = parentRequest): Attempt {
+  function newAttempt(question: string, parent = pendingClarification ?? lastSuccessfulTurn): Attempt {
     return { idempotencyKey: crypto.randomUUID(), question, ...(selectedMode !== 'auto' ? { mode: selectedMode } : {}),
       ...(buildingSelection ? { buildingSelection } : {}),
       conversation: { id: conversationId, ...(parent ? { parentRequestId: parent } : {}),
         ...(resumedContext?.parentRequestId === parent && resumedContext?.resumeToken ? { resumeToken: resumedContext.resumeToken } : {}) } };
   }
   function submitDraft() {
-    const draft = composerHandle.current?.value() ?? '';
+    const draft = draftStore.value();
     if (!draft.trim() || busy || current.current || !access.enabled || composing.current) return;
     const submitted = draft;
     scroll.followNext();
@@ -323,6 +367,8 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     const source = turn.reply?.conversation ?? turn.attempt.conversation;
     if (!turn.reply?.requestId || source?.id !== conversationId) return;
     const next = newAttempt(action.question, turn.reply.requestId);
+    const candidateId = queryCandidateIdSchema.safeParse(action.id).data;
+    if (candidateId) next.candidateId = candidateId;
     if (turn.attempt.conversation?.parentRequestId === turn.reply.requestId && turn.attempt.conversation.resumeToken) {
       next.conversation = { id: conversationId, parentRequestId: turn.reply.requestId, resumeToken: turn.attempt.conversation.resumeToken };
     }
@@ -331,7 +377,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   function reexecute() {
     if (!attempt?.requestId || busy) return;
     const id = crypto.randomUUID();
-    setConversationId(id); setParentRequest(undefined); setResumedContext(null); setHistoryCursor(undefined);
+    setConversationId(id); setLastSuccessfulTurn(undefined); setPendingClarification(undefined); setResumedContext(null); setHistoryCursor(undefined);
     // The server reauthorizes the archived executed plan. In particular, a
     // relative question such as "去年同期" must not shift its dates a second time.
     void run({ idempotencyKey: crypto.randomUUID(), question: attempt.question,
@@ -341,12 +387,14 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     generation.current++; current.current?.abort(); current.current = null;
     earlierRequest.current?.abort(); earlierRequest.current = null;
     const selected = opened.selected;
-    setBusy(false); setTerminalFailure(false); setCollapsed(false); setHistoryLoading(false); setHistoryError('');
+    setBusy(false); setHistoryWork(false); setConfirmedFailure(false); setTerminalFailure(false); setCollapsed(false); setHistoryLoading(false); setHistoryError('');
     setHistory((opened.timeline ?? []).filter(turn => turn.requestId !== selected.requestId).map(turn => historyTurn(turn, opened.conversation)));
     setHistoryCursor(opened.timeline && opened.hasMore ? opened.nextCursor : undefined);
-    setConversationId(opened.conversation.id); setParentRequest(opened.conversation.parentRequestId); setResumedContext(opened.conversation);
+    setConversationId(opened.conversation.id); setLastSuccessfulTurn(opened.conversation.parentRequestId);
+    setPendingClarification(selected.reply.status === 'clarification' && selected.reply.reason !== 'assistant_help' || !!selected.reply.options?.length && selected.reply.status === 'assistant'
+      ? selected.requestId : undefined); setResumedContext(opened.conversation);
     setResumedAgent(selected.reply.isNativeAgent === true);
-    setAttempt({ idempotencyKey: crypto.randomUUID(), question: selected.question, requestId: selected.requestId, conversation: opened.conversation });
+    setAttempt({ idempotencyKey: crypto.randomUUID(), question: selected.question, requestId: selected.requestId, receiptConfirmed: true, conversation: opened.conversation });
     setReply(selected.reply); setMessage(['ready', 'assistant'].includes(selected.reply.status) || selected.reply.reason === 'assistant_help' ? '' : selected.reply.message ?? selected.reply.error ?? '已打开历史工作记录。');
     setBuildingSelection(null); setSavedId(selected.requestId);
     try { sessionStorage.setItem(storageKey, selected.requestId); } catch { /* Only an opaque request reference is stored. */ }
@@ -399,16 +447,25 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         void run({ idempotencyKey: crypto.randomUUID(), question: '', requestId }, true);
       }).finally(() => {
         if (current.current === controller) current.current = null;
-        if (alive.current && ticket === generation.current) setBusy(false);
+        if (alive.current && ticket === generation.current) { setBusy(false); setHistoryWork(false); }
       });
   }, [access.enabled, run, openHistory, scope, setDraft]);
-  const activeTurn: Turn | null = attempt ? { attempt, reply, message } : null;
+  const activeTurn: Turn | null = attempt ? { attempt, reply, message, confirmedFailure } : null;
+  const activeBusy = busy && !historyWork;
+  function recoveryActions(turn: Turn, historical?: Turn) {
+    const { attempt: original } = turn;
+    const onRecover = original.requestId && !(turn.confirmedFailure && !original.question) ? () => void run(original, true, historical) : undefined;
+    const onRetry = original.question ? () => {
+      if (original.receiptConfirmed && original.requestId && !turn.confirmedFailure) { onRecover?.(); return; }
+      const next = turn.confirmedFailure ? { ...original, idempotencyKey: crypto.randomUUID(), requestId: undefined, receiptConfirmed: false } : original;
+      void run(next, false, historical, turn.confirmedFailure);
+    } : undefined;
+    return { busy, onRecover, onRetry };
+  }
   const activeContext = !!attempt && !!reply?.requestId && (reply.conversation ?? attempt.conversation)?.id === conversationId;
   const ready = reply?.status === 'ready' && !!reply.result;
   const assistantHelp = reply?.status === 'clarification' && reply.reason === 'assistant_help';
   const needsConditions = reply?.status === 'clarification' && !assistantHelp;
-  const recoveryAvailable = !!savedId && !busy && !ready && reply?.status !== 'assistant';
-  const retry = attempt && !busy && !terminalFailure && !reply?.result && !['clarification', 'assistant'].includes(reply?.status ?? '');
   const examples = [...new Set(access.examples)];
   const starters = queryStarters(examples);
   const emptyConversation = !attempt && !history.length;
@@ -442,9 +499,9 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     scroll.followNext(); openHistory(opened);
     if (panelLayout === 'drawer') closeHistory();
   };
-  const startNew = () => { detail?.close(); panelReturnFocus.current = input.current; resetConversation(false); setHistoryOpen(false); setCompactHistoryOpen(false); scroll.followNext(); input.current?.focus({ preventScroll: true }); };
+  const startNew = () => { detail?.close(); panelReturnFocus.current = input.current; resetConversation(); setHistoryOpen(false); setCompactHistoryOpen(false); scroll.followNext(); input.current?.focus({ preventScroll: true }); };
   const closeHelp = () => { setHelpOpen(false); };
-  const returnHome = () => { detail?.close(); if (!exitWorkspace()) return; setHelpOpen(false); setHistoryOpen(false); setCompactHistoryOpen(false); };
+  const returnHome = () => { detail?.close(); if (!exitWorkspace()) return; logReturnHome(); setHelpOpen(false); setHistoryOpen(false); setCompactHistoryOpen(false); };
   function panelKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || isWorkspaceComposing()) return;
     if (event.key === 'Escape' && (helpOpen || (panelLayout === 'drawer' && (historyShown || researchShown)))) {
@@ -486,6 +543,10 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     data-panels={panelLayout} onKeyDown={panelKeyDown}
     role={floating ? 'dialog' : undefined} aria-modal={floating ? true : undefined}
     aria-label={floating ? 'Colliers AI 工作空间' : undefined} tabIndex={-1}>
+    <HomeQueryBoundary surface="workspace" onReset={() => {
+      composing.current = false; clearWorkspaceComposition(); detail?.close();
+      setHelpOpen(false); setHistoryOpen(false); setCompactHistoryOpen(false); setResearchOpen(false);
+    }}>
     <header className={workspaceStyles.toolbar} inert={!!modalPanel || (!!detailId && panelLayout === 'drawer')}>
       <div className={workspaceStyles.identity}><strong>Colliers <span>AI</span></strong>{expanded && attempt?.question && <span className={workspaceStyles.conversationTitle} title={attempt.question}>{attempt.question}</span>}</div>
       {access.enabled && <div className={workspaceStyles.toolbarActions}>
@@ -525,18 +586,20 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     {access.enabled && <div className={styles.transcript}>
       {historyCursor && <div className={styles.historyPaging}><Button variant="ghost" disabled={historyLoading || busy} onClick={() => void loadEarlier()}>{historyLoading ? '正在加载更早问答…' : '加载更早问答'}</Button></div>}
       {historyError && <p role="alert" className={styles.historyError}>{historyError}</p>}
-      {history.map(turn => <PreviousTurn key={turn.attempt.idempotencyKey} turn={turn} scope={scope} internalExport={access.internalExport === true} onEdit={edit}
+      {history.map(turn => <HomeQueryBoundary key={turn.attempt.idempotencyKey} surface="turn" requestId={turn.attempt.requestId}
+        resetKey={turn.reply} {...recoveryActions(turn, turn)}><PreviousTurn turn={turn} recovery={recoveryActions(turn, turn)} scope={scope} internalExport={access.internalExport === true} onEdit={edit}
         presentation={presentation} onExpand={expandWorkspace}
-        canFollowUp={!busy && (turn.reply?.conversation ?? turn.attempt.conversation)?.id === conversationId} onFollowUp={action => followUp(action, turn)} />)}
-      {attempt && <article key={attempt.idempotencyKey} className={styles.turn} aria-label="本次问答" data-query-turn={attempt.idempotencyKey}>
+        canFollowUp={!busy && (turn.reply?.conversation ?? turn.attempt.conversation)?.id === conversationId} onFollowUp={action => followUp(action, turn)} /></HomeQueryBoundary>)}
+      {attempt && activeTurn && <article key={attempt.idempotencyKey} className={styles.turn} aria-label="本次问答" data-query-turn={attempt.idempotencyKey}>
         <div className={styles.questionRow}><p className={styles.question}><span className="sr-only">你的问题：</span>{attempt.question || '已恢复的查询'}{!busy && <button type="button" className={styles.editQuestion} onClick={() => edit(attempt.question)} aria-label="编辑问题" title="编辑问题"><Pencil size={14} aria-hidden="true" /></button>}</p></div>
         <div className={styles.assistantResponse}>
+        <HomeQueryBoundary surface="turn" requestId={attempt.requestId} resetKey={reply} {...recoveryActions(activeTurn)}>
         <AssistantHeading label={needsConditions ? '需要补充条件' : terminalFailure ? '查询未完成' : undefined} />
-      <div role="status" aria-live="polite" className={ready || reply?.status === 'assistant' || assistantHelp ? 'sr-only' : styles.status} data-state={busy ? 'working' : needsConditions ? 'clarification' : terminalFailure ? 'error' : 'status'}>
-        {busy && <QueryWorkingIndicator />}{message}
+      <div role="status" aria-live="polite" className={ready || reply?.status === 'assistant' || assistantHelp ? 'sr-only' : styles.status} data-state={activeBusy ? 'working' : needsConditions ? 'clarification' : terminalFailure ? 'error' : 'status'}>
+        {activeBusy && <QueryWorkingIndicator />}{message}
       </div>
-      {busy && streamDraft && <HomeQueryMarkdown text={streamDraft} streaming aria-label="正在生成的部分回答" />}
-      {(reply?.status === 'assistant' || ready || assistantHelp) && <HomeQueryResponse question={attempt?.question} message={reply?.message} answerSelection={reply?.answerSelection} result={ready ? reply?.result : undefined} executionStatus={reply?.agent?.executionStatus} delivery={reply ?? undefined} requestId={reply?.requestId} scope={scope} internalExport={access.internalExport === true} presentation={presentation} onExpand={expandWorkspace} collapsed={collapsed} onReveal={() => setCollapsed(false)} responseActions={ready && attempt ? <>
+      {activeBusy && streamDraft && <HomeQueryMarkdown text={streamDraft} streaming aria-label="正在生成的部分回答" />}
+      {(reply?.status === 'assistant' || ready || assistantHelp) && <HomeQueryResponse {...recoveryActions(activeTurn)} question={attempt?.question} message={reply?.message} answerSelection={reply?.answerSelection} result={ready ? reply?.result : undefined} executionStatus={reply?.agent?.executionStatus} delivery={reply ?? undefined} requestId={reply?.requestId} scope={scope} internalExport={access.internalExport === true} presentation={presentation} onExpand={expandWorkspace} collapsed={collapsed} onReveal={() => setCollapsed(false)} responseActions={ready && attempt ? <>
         <Button variant="ghost" onClick={reexecute} disabled={!attempt.question || !attempt.requestId || busy}>重新查询</Button>
         {longResult(reply?.result) && <Button variant="ghost" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>收起本次结果</Button>}
       </> : undefined} />}
@@ -544,10 +607,8 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       {activeTurn && activeContext && (needsConditions || reply?.status === 'assistant') && <QueryActions label="请选择查询口径" actions={reply?.options} disabled={busy} onSelect={action => followUp(action, activeTurn)} />}
       {ready && reply?.historySaved === false && <p role="status" className={styles.saveStatus}>本次结果已留存，历史列表暂不可用。</p>}
       {activeTurn && activeContext && ready && !collapsed && <QueryActions label="继续分析" actions={suggestions(reply)} disabled={busy} onSelect={action => followUp(action, activeTurn)} />}
-      {(retry || recoveryAvailable) && <div className={`${styles.actions} ${styles.turnActions}`}>
-        {retry && <Button variant="secondary" onClick={() => void run(attempt)}>重试本次请求</Button>}
-        {recoveryAvailable && <Button variant="ghost" onClick={() => void run({ idempotencyKey: attempt?.idempotencyKey ?? crypto.randomUUID(), question: attempt?.question ?? '', requestId: savedId, conversation: attempt?.conversation }, true)}>检查状态并恢复结果</Button>}
-      </div>}
+      <TurnRecoveryActions turn={activeTurn} {...recoveryActions(activeTurn)} />
+        </HomeQueryBoundary>
         </div>
       </article>}
       {!attempt && message && <p role="status" aria-live="polite" className={styles.status}>{message}</p>}
@@ -561,7 +622,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     <div ref={workspaceComposerSlotRef} className={workspaceStyles.composerSlot}>
     <div ref={workspaceComposerRef} className={`${styles.composer} ${access.enabled ? styles.enabled : ''}`}>
       {buildingSelection && <div className={styles.selectionContext}><span>来自地图 · 已选择 {buildingSelection.ids.length} 栋楼宇</span><Button variant="ghost" onClick={() => setBuildingSelection(null)}>移除项目范围</Button></div>}
-      <HomeQueryComposer modelModes={access.modelModes} modelMode={selectedMode} onModelModeChange={setModeChoice} editorRef={input} composingRef={composing} handle={composerHandle} enabled={access.enabled} busy={busy} followUp={!!attempt}
+      <HomeQueryComposer draftStore={draftStore} modelModes={access.modelModes} modelMode={selectedMode} onModelModeChange={setModeChoice} editorRef={input} composingRef={composing} enabled={access.enabled} busy={busy} followUp={!!attempt}
         onFocus={() => { if (access.enabled && mode === 'compact') focusWorkspace(); }} onSubmit={submitDraft} onStop={stopWaiting}
         status={accessError ? '暂时无法核对查询资格，连接恢复后可继续。' : message || '目前请使用下方业务入口。'} />
     </div>
@@ -580,16 +641,17 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       <HomeQueryHelp examples={helpOpen ? examples.filter(question => !starters.some(item => item.question === question)) : []} onClose={closeHelp} onSelect={question => { panelReturnFocus.current = input.current; setHelpOpen(false); edit(question); }} />
     </div>
     </div>
+    </HomeQueryBoundary>
   </div>
   </div>;
 }
-const PreviousTurn = React.memo(function PreviousTurn({ turn, scope, internalExport, onEdit, canFollowUp, onFollowUp, presentation, onExpand }: { turn: Turn; scope: QueryClientScope; internalExport: boolean; onEdit: (question: string) => void; canFollowUp: boolean; onFollowUp: (action: QueryAction) => void; presentation: 'compact' | 'expanded'; onExpand: () => void }) {
+const PreviousTurn = React.memo(function PreviousTurn({ turn, scope, internalExport, onEdit, canFollowUp, onFollowUp, presentation, onExpand, recovery }: { turn: Turn; recovery: QueryRecoveryActions; scope: QueryClientScope; internalExport: boolean; onEdit: (question: string) => void; canFollowUp: boolean; onFollowUp: (action: QueryAction) => void; presentation: 'compact' | 'expanded'; onExpand: () => void }) {
   const [open, setOpen] = React.useState(false);
   const [mounted, setMounted] = React.useState(false);
   const resultPanelId = React.useId();
   const result = turn.reply?.status === 'ready' ? turn.reply.result : undefined;
   const help = turn.reply?.reason === 'assistant_help';
-  const text = turn.reply?.message ?? turn.message;
+  const text = ['assistant', 'clarification'].includes(turn.reply?.status ?? '') ? turn.reply?.message ?? turn.message : turn.message;
   const longText = text.length > 240;
   const actions = turn.reply?.options ?? suggestions(turn.reply);
   const controls = <>
@@ -601,11 +663,12 @@ const PreviousTurn = React.memo(function PreviousTurn({ turn, scope, internalExp
     <div className={styles.assistantResponse}>
       <AssistantHeading label={!help && turn.reply?.status === 'clarification' ? '需要补充条件' : undefined} />
       {result ? <>
-        {!open && <HomeQueryMarkdown text={turn.reply?.answerSelection?.notice ?? resultSummary(result)[0]} navigation={false} />}
+        {!open && <HomeQueryMarkdown text={responseNarrative(withoutLegacyFailure(turn.reply?.message), result)
+          .split('\n\n')[0] || withoutLegacyFailure(turn.reply?.answerSelection?.notice) || resultSummary(result)[0]} navigation={false} />}
         <Button className={styles.resultDisclosure} variant="ghost" aria-expanded={open} aria-controls={resultPanelId} data-query-result-disclosure={result.resultId}
           onClick={() => { setOpen(value => !value); setMounted(true); }}>{open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}{open ? '收起数据与来源' : '展开数据与来源'}</Button>
         <div id={resultPanelId} hidden={!open}>
-          {mounted && <HomeQueryResponse question={turn.attempt.question} message={turn.reply?.message} answerSelection={turn.reply?.answerSelection} result={result} executionStatus={turn.reply?.agent?.executionStatus} delivery={turn.reply ?? undefined} requestId={turn.reply?.requestId} scope={scope} internalExport={internalExport} presentation={presentation} onExpand={onExpand} collapsed={!open} />}
+          {mounted && <HomeQueryResponse {...recovery} question={turn.attempt.question} message={turn.reply?.message} answerSelection={turn.reply?.answerSelection} result={result} executionStatus={turn.reply?.agent?.executionStatus} delivery={turn.reply ?? undefined} requestId={turn.reply?.requestId} scope={scope} internalExport={internalExport} presentation={presentation} onExpand={onExpand} collapsed={!open} />}
           {open && controls}
         </div>
       </> : <>
@@ -618,17 +681,40 @@ const PreviousTurn = React.memo(function PreviousTurn({ turn, scope, internalExp
           {(!longText || mounted) && <HomeQueryMarkdown text={text} navigation />}
           {(turn.reply?.status === 'assistant' || help) && turn.reply?.requestId && turn.attempt.conversation && <HomeQueryAssistantActions scope={scope} requestId={turn.reply.requestId} conversationId={turn.attempt.conversation.id} message={turn.reply.message ?? ''} internalExport={internalExport} />}
           <div className={styles.turnActions}>{controls}</div>
+          <TurnRecoveryActions turn={turn} {...recovery} />
         </div>
       </>}
     </div>
   </article>;
 });
+function TurnRecoveryActions({ turn, busy, onRetry, onRecover }: QueryRecoveryActions & { turn: Turn }) {
+  const status = turn.reply?.status;
+  if (busy || (!onRetry && !onRecover) || excludedRetry(turn.reply) || status === 'ready' && turn.reply?.result
+    || status === 'clarification' || status === 'assistant') return null;
+  return <div className={`${styles.actions} ${styles.turnActions}`}>
+    {onRetry && <Button variant="secondary" onClick={onRetry}>重试本次请求</Button>}
+    {onRecover && <Button variant="ghost" onClick={onRecover}>检查状态并恢复结果</Button>}
+  </div>;
+}
+function turnMessage(result: QueryReply, confirmed: boolean, hasQuestion: boolean) {
+  if (result.status === 'ready' && result.result) return '研究结果已生成。';
+  if (result.status === 'assistant' || result.reason === 'assistant_help') return '';
+  if (result.reason === 'history_reopen') return '此历史上下文已过期，请重新打开历史记录后继续分析。也可以开始一个新问题。';
+  if (result.reason === 'scope_limit') return result.error ?? '本次查询范围超过交互容量，请减少子市场、季度或指标后重新提问。';
+  if (confirmed) return hasQuestion ? '原请求已结束，没有可恢复的结果。选择“重试本次请求”可重新提交。'
+    : '本次请求未生成可恢复的结果，请修改问题后重新提交。';
+  if (result.status === 'clarification') return result.message ?? '请补充完整查询条件。';
+  if (result.status === 'running' || result.status === 'received') return '请求已接收，服务端仍在处理。可检查状态并恢复原结果；不会重新查数。';
+  if (['already_received', 'succeeded', 'changed'].includes(result.status)) return '请求已接收，可检查状态并恢复原结果；不会重新查数。';
+  if (result.failureCode || result.status === 'unavailable') return queryServiceMessage(result.error, result.failureCode);
+  return result.error ?? '本次请求没有可恢复的结果，请检查权限或修改条件后重新查询。';
+}
 function historyTurn(snapshot: HistoryOpened['selected'], conversation: QueryConversation): Turn {
-  return { attempt: { idempotencyKey: crypto.randomUUID(), requestId: snapshot.requestId, question: snapshot.question, conversation: snapshot.reply.conversation ?? conversation },
+  return { attempt: { idempotencyKey: crypto.randomUUID(), requestId: snapshot.requestId, receiptConfirmed: true, question: snapshot.question, conversation: snapshot.reply.conversation ?? conversation },
     reply: snapshot.reply, message: snapshot.reply.message ?? snapshot.reply.error ?? '' };
 }
 function longResult(result?: QueryResultView): boolean {
-  return !!result && (result.table.rows.length > 5 || result.table.columns.length > 6 || result.parameters.researchTask != null);
+  return !!result && ((result.table?.rows?.length ?? 0) > 5 || (result.table?.columns?.length ?? 0) > 6 || result.parameters?.researchTask != null);
 }
 function queryProgress(question: string, tool: string) {
   if (/导出|下载|文件|Excel|CSV/i.test(question) && /export|deliverable/.test(tool)) return '正在按当前范围整理文件…';
@@ -641,7 +727,7 @@ function queryProgress(question: string, tool: string) {
   return '正在核对回答所需的资料…';
 }
 function suggestions(reply: QueryReply | null): QueryAction[] {
-  const parsed = queryActionSchema.array().max(6).safeParse(reply?.result?.parameters.suggestions);
+  const parsed = queryActionSchema.array().max(6).safeParse(reply?.result?.parameters?.suggestions);
   return parsed.success ? parsed.data : [];
 }
 function StarterQuestions({ starters, onSelect }: { starters: { question: string; label: string }[]; onSelect: (question: string) => void }) {

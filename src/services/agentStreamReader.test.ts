@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { queryFailureMessage } from './queryClientErrors';
 import { readAgentEventStream } from './agentStreamReader';
 
 const hash = 'a'.repeat(64);
@@ -37,17 +38,31 @@ describe('signed Agent SSE browser reader', () => {
     expect(result.receipt?.bodySha256).toBe(hash);
   });
   it('never interprets a partial text stream without completion as success', async () => {
-    await expect(readAgentEventStream(frames([
+    const error = await readAgentEventStream(frames([
       { type: 'run_started', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
       { type: 'message_delta', delta: '没写完' },
-    ]), new AbortController().signal, vi.fn())).rejects.toMatchObject({ kind: 'network' });
+    ]), new AbortController().signal, vi.fn()).catch((error: unknown) => error);
+    expect(error).toMatchObject({ kind: 'network', failureCode: 'stream_interrupted', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+    expect(queryFailureMessage(error)).toMatch(/回答连接中断/);
   });
-  it('returns a safe provider error and never a fake completed response', async () => {
-    await expect(readAgentEventStream(frames([
-      { type: 'run_failed', status: 503, message: '模型超时' },
-    ]), new AbortController().signal, vi.fn())).rejects.toMatchObject({
-      kind: 'service', message: '模型超时',
-    });
+  it.each([
+    [409, 'tool_limit', /专业.*深度/],
+    [429, 'rate_limited', /过于频繁/],
+    [504, 'provider_timeout', /模型响应超时/],
+    [504, 'run_timeout', /总时限/],
+    [400, 'parameter_rejected', /不支持本次请求的参数/],
+    [422, 'parameter_rejected', /不支持本次请求的参数/],
+    [503, 'invalid_response', /无法解析/],
+    [503, 'budget_exceeded', /模型调用预算/],
+    [403, 'access_denied', /所需的权限/],
+  ])('maps SSE HTTP %s (%s) to controlled guidance', async (status, failureCode, expected) => {
+    const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const error = await readAgentEventStream(frames([
+      { type: 'run_failed', status, requestId, failureCode, message: 'untrusted supplier body' },
+    ]), new AbortController().signal, vi.fn()).catch((error: unknown) => error);
+    expect(error).toMatchObject({ kind: 'service', failureCode, requestId });
+    expect(queryFailureMessage(error)).toMatch(expected);
+    expect(String(error)).not.toContain('untrusted supplier body');
   });
   it('rejects forged progress and unsigned terminal records', async () => {
     await expect(readAgentEventStream(frames([

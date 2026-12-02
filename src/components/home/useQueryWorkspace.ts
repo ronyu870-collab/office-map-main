@@ -69,7 +69,7 @@ function revealControl(control: HTMLElement, surface: HTMLElement) {
 
 /** A single DOM/React tree changes its bounds. No portal, router, query or session
  * key participates in a mode switch. The placeholder preserves the homepage. */
-export function useQueryWorkspace(composingRef: React.RefObject<boolean>) {
+export function useQueryWorkspace(composingRef: React.RefObject<boolean>, onEscape?: () => void) {
   const anchor = React.useRef<HTMLDivElement>(null);
   const surface = React.useRef<HTMLDivElement>(null);
   const scroller = React.useRef<HTMLDivElement>(null);
@@ -336,7 +336,7 @@ export function useQueryWorkspace(composingRef: React.RefObject<boolean>) {
       const activeComposition = surfaceComposition.current;
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composingRef.current
         || (activeComposition?.isConnected && node.contains(activeComposition))) return;
-      if (event.key === 'Escape') { event.preventDefault(); collapse(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); if (collapse()) onEscape?.(); return; }
       if (event.key !== 'Tab') return;
       const controls = visibleControls(node);
       event.preventDefault();
@@ -380,7 +380,7 @@ export function useQueryWorkspace(composingRef: React.RefObject<boolean>) {
       });
       lockedScroll.current = [];
     };
-  }, [floating, collapse, composingRef]);
+  }, [floating, collapse, composingRef, onEscape]);
 
   React.useEffect(() => () => {
     ticket.current++; animation.current?.cancel(); composerAnimation.current?.cancel(); editorAnimation.current?.cancel(); releaseComposer.current?.();

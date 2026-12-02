@@ -18,6 +18,8 @@ export type ModelCompletion = {
   cachedInputTokens?: number | null;
   reasoningTokens?: number | null;
   providerRequestId?: string;
+  httpStatus?: number;
+  finishReason?: string;
 };
 
 export const DATA_TOOL = {
@@ -71,7 +73,8 @@ const responseSchema = z.object({
 export class ModelProviderError extends Error {
   constructor(public readonly code: 'not_configured' | 'invalid_configuration' | 'unauthorized' | 'payment_required'
     | 'model_not_found' | 'rate_limited' | 'timeout' | 'provider_unavailable' | 'invalid_response' | 'stream_interrupted'
-    | 'budget_exceeded' | 'disclosure_denied', public readonly budgetReason?: 'global_daily' | 'global_monthly' | 'provider_daily' | 'provider_monthly' | 'model_daily' | 'model_monthly' | 'test_daily' | 'account_admission' | 'admission_service_unavailable' | 'attempt_limit' | 'token_reservation' | 'cost_reservation' | 'actual_token_limit' | 'actual_cost_limit') {
+    | 'budget_exceeded' | 'disclosure_denied' | 'parameter_rejected', public readonly budgetReason?: 'global_daily' | 'global_monthly' | 'provider_daily' | 'provider_monthly' | 'model_daily' | 'model_monthly' | 'test_daily' | 'account_admission' | 'admission_service_unavailable' | 'attempt_limit' | 'token_reservation' | 'cost_reservation' | 'actual_token_limit' | 'actual_cost_limit',
+    public readonly httpStatus?: number, public readonly finishReason?: string) {
     super('AGENT_MODEL_' + code.toUpperCase());
   }
 }
@@ -141,7 +144,8 @@ export async function completeWithDeepSeek(messages: ModelMessage[], signal: Abo
       : response.status === 402 ? 'payment_required'
       : response.status === 404 ? 'model_not_found'
       : response.status === 429 ? 'rate_limited'
-      : 'provider_unavailable');
+      : response.status === 400 || response.status === 422 ? 'parameter_rejected'
+      : 'provider_unavailable', undefined, response.status);
   }
   if (onDelta) {
     const { parseDeepSeekStream } = await import('./modelStream');
@@ -152,15 +156,15 @@ export async function completeWithDeepSeek(messages: ModelMessage[], signal: Abo
     body = await boundedJson(response, options?.maxResponseBytes ?? (options?.reasoningEffort ? 1_000_000 : undefined));
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new ModelProviderError(deadline.aborted ? 'timeout' : 'invalid_response');
+    throw new ModelProviderError(deadline.aborted ? 'timeout' : 'invalid_response', undefined, response.status);
   }
   const parsed = responseSchema.safeParse(body);
-  if (!parsed.success) throw new ModelProviderError('invalid_response');
+  if (!parsed.success) throw new ModelProviderError('invalid_response', undefined, response.status);
   const choice = parsed.data.choices[0], message = choice.message;
   if (!['stop', 'tool_calls'].includes(choice.finish_reason)
     || (choice.finish_reason === 'tool_calls' && !message.tool_calls?.length)
-    || (choice.finish_reason === 'stop' && (message.tool_calls?.length || !message.content?.trim()))) throw new ModelProviderError('invalid_response');
-  return { model: parsed.data.model || model,
+    || (choice.finish_reason === 'stop' && (message.tool_calls?.length || !message.content?.trim()))) throw new ModelProviderError('invalid_response', undefined, response.status, choice.finish_reason);
+  return { httpStatus: response.status, finishReason: choice.finish_reason, model: parsed.data.model || model,
     message: { role: 'assistant', content: message.content ?? null,
       ...(message.tool_calls?.length && typeof message.reasoning_content === 'string' ? { reasoning_content: message.reasoning_content } : {}),
       ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}) },

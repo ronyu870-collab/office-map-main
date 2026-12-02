@@ -23,6 +23,24 @@ export async function loadAgentHandler(output) {
   return handleAgentSubmission;
 }
 
+export async function verifyConsultantNameWorkbook({ artifact, recover, owner, other, reply, name, rankingSourceResultId }) {
+  const { requestId, result } = reply;
+  assert.equal(result.parameters.rankingSourceResultId, rankingSourceResultId);
+  assert.equal(result.parameters.agentExport.format, 'xlsx');
+  assert.equal(result.parameters.agentExport.exportedRows, 1);
+  assert.deepEqual(result.table.columns.map(column => column.key), ['name']);
+  assert.equal(result.sources.length, 1);
+  const request = { requestId, resultId: result.resultId, action: 'export', format: 'xlsx' };
+  const file = await artifact(owner, request);
+  assert.equal(file.status, 200);
+  const workbook = XLSX.read(file.bytes, { type: 'array' });
+  assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets['数据'], { header: 1 }), [['楼宇'], [name]]);
+  const sources = XLSX.utils.sheet_to_json(workbook.Sheets['来源'], { header: 1 });
+  assert.ok(!JSON.stringify(sources).includes('国贸大厦'));
+  assert.deepEqual((await recover(owner, requestId)).body.result, result);
+  assert.equal((await artifact(other, request)).status, 403);
+}
+
 export async function verifyAi5Exports({ db, service, keys, output, check, person, artifact, recover, events, decrypt, exportCaps, buildingIds }) {
   const handleAgentSubmission = await loadAgentHandler(output);
   let scenario, round;
