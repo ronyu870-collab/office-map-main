@@ -159,9 +159,14 @@ export async function verifyAi5ModelOperations({ db, service, keys, output, chec
       const reply = await submit(who, { failure: 503 }); assert.equal(reply.status, 200, JSON.stringify(reply.body));
       assert.deepEqual(reply.calls.map(c => c.provider), ['deepseek', 'openai']); const records = await attempts(reply.body.requestId);
       assert.equal(records[0].usageStatus, 'unknown_reserved'); assert.equal(records[1].fallback, true);
-      for (const [failure, errorCode] of [[429, 'rate_limited'], [402, 'payment_required'], [403, 'unauthorized']]) {
+      for (const [failure, errorCode, httpStatus, failureCode] of [
+        [429, 'rate_limited', 429, 'rate_limited'],
+        [402, 'payment_required', 503, 'provider_configuration'],
+        [403, 'unauthorized', 503, 'provider_configuration'],
+      ]) {
         const denied = await submit(who, { failure });
-        assert.equal(denied.status, 503, JSON.stringify(denied.body));
+        assert.equal(denied.status, httpStatus, JSON.stringify(denied.body));
+        assert.equal(denied.body.failureCode, failureCode);
         assert.deepEqual(denied.calls.map(c => c.provider), ['deepseek']);
         const recorded = await attempts(denied.body.requestId);
         assert.equal(recorded.length, 1);

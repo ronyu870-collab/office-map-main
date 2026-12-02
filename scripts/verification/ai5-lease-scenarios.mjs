@@ -308,7 +308,8 @@ export async function verifyAi5Leases({ db, app, service, keys, output, check, p
         const conversation = { id: randomUUID() };
         const stopped = await submit(plan, { question, interruptAfterDetails: true }, who, conversation);
         assert.equal(stopped.status, 409, JSON.stringify(stopped.body));
-        assert.match(stopped.body.error, /历史恢复/);
+        assert.equal(stopped.body.failureCode, 'cancelled');
+        assert.match(stopped.body.error, /已保存的正式结果可恢复/);
         assert.equal(stopped.body.result, undefined);
         const restored = await recover(who, stopped.body.requestId);
         assert.equal(restored.status, 200);

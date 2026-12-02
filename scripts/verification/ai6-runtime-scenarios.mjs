@@ -469,7 +469,10 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
       assert.deepEqual(response.body.result.table.rows.map(row => row.entityId), [ids[0]]);
       assert.equal(response.body.answerSelection.status, 'partial');
       assert.match(response.body.answerSelection.notice, /2000 ㎡连续可租面积/);
-      assert.match(response.body.answerSelection.notice, /尚无可核验的 800 米步行路径/);
+      assert.equal(response.body.result.parameters.siteSelection.walkMeters, 800);
+      assert.equal(response.body.result.parameters.metroScreening.radiusMeters, 800);
+      assert.match(response.body.answerSelection.notice, /步行上限为 800 米/);
+      assert.match(response.body.answerSelection.notice, /800 米直线距离初筛.*实际步行路线待核验/);
       const dossier = response.body.answerSelection.results.find(item => item.role === 'supporting').result;
       assert.equal(dossier.table.rows[0].cells.metro.value, metro);
       assert.deepEqual(response.body.result.parameters.agentMap.buildingIds, [ids[0]]);
@@ -732,7 +735,8 @@ export async function verifyAi6Runtime({ db, app, fixture, service, keys, output
     await check('AI6 / 请求中断后保留普通正式结果检查点，撤权仍拒绝恢复', async () => {
       mode = 'cancel'; const reply = await submit(owner, '复合核对全部获权楼宇的季度市场资料');
       assert.equal(reply.status, 409, JSON.stringify(reply.body));
-      assert.match(reply.body.error, /历史恢复/);
+      assert.equal(reply.body.failureCode, 'cancelled');
+      assert.match(reply.body.error, /已保存的正式结果可恢复/);
       assert.equal((await recover(owner, reply.body.requestId)).status, 200);
       await db.query('update private.ai_query_grants set enabled=false where user_id=$1', [owner.id]);
       assert.equal((await recover(owner, reply.body.requestId)).status, 403);
