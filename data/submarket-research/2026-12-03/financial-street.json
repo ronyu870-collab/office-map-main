@@ -1,0 +1,156 @@
+{
+  "version": 2,
+  "market": "金融街",
+  "updatedOn": "2026-12-03",
+  "positioning": "国家金融管理核心区，银行保险总部与资产管理机构沿西二环集聚",
+  "tags": [
+    "金融总部",
+    "资管集聚",
+    "监管邻近",
+    "成熟商务"
+  ],
+  "summary": "金融街沿西二环阜成门至复兴门展开，银行总行、保险总部与资产管理机构集中，适合频繁对接监管、同业及专业服务的团队。近期部分机构调整办公面积，为有明确区位需求的企业增加了续租与置换的比选机会，整层需求宜提前锁定交付条件。",
+  "guide": {
+    "location": {
+      "boundary": "传统办公核心东至太平桥大街，西至西二环，南至复兴门内大街，北至阜成门内大街，主要楼群沿金融大街与金城坊街分布。",
+      "metroLines": [
+        "1号线",
+        "2号线",
+        "4号线"
+      ],
+      "stations": [
+        "复兴门站",
+        "阜成门站",
+        "西单站"
+      ],
+      "commute": "复兴门可换乘1号线和2号线，西单可换乘1号线和4号线。赴北京西站可从长椿街接驳地面交通，也可从复兴门乘2号线到宣武门换4号线，再在菜市口换7号线。赴首都机场可到东直门换首都机场线。西二环辅路早晚高峰宜为落客预留时间。"
+    },
+    "industry": {
+      "summary": "银行总行、保险总部及资管机构围绕金融监管和交易服务形成紧密的协作网络。截至2025年8月，金融街功能区驻区资管机构管理资产规模超过20万亿元。",
+      "industries": [
+        "银行总部",
+        "保险与资管",
+        "证券与基金",
+        "金融专业服务"
+      ],
+      "representativeTenants": [
+        "中国工商银行",
+        "中国银行",
+        "国寿资管",
+        "工银瑞信基金"
+      ]
+    },
+    "amenities": {
+      "summary": "金融大街沿线以总部办公和正式商务会面为主，金城坊街周边集中提供客户接待、工作餐及会后交流场所。",
+      "highlights": [
+        "高端商业：金融街购物中心集餐饮、零售和客户会面于一处",
+        "商务酒店：金融街威斯汀与金融街丽思卡尔顿可承接差旅住宿和会议",
+        "文化与生活：金融街中心广场及金城坊街沿线适合午间步行"
+      ]
+    },
+    "selectionAdvice": {
+      "suitableFor": [
+        "需频繁与金融监管部门和银行总行当面沟通的金融机构",
+        "需要与保险资管、基金和券商保持高频协作的投资管理团队",
+        "主要客户位于西二环的金融法律、审计及合规服务团队"
+      ],
+      "considerations": [
+        "连层办公需求宜提前逐栋核对相邻楼层可用时间及分期交付条件",
+        "有访客保密要求的团队应实测落客、门禁与专用会议区的分流",
+        "对监管邻近要求较低的大面积职能部门可与丽泽比较装修投入和总成本"
+      ]
+    }
+  },
+  "highlights": [
+    {
+      "kind": "supply",
+      "title": "核心楼群以存量流转提供置换机会",
+      "body": "2026年第三季度，部分机构退租带来存量空间重新流转。要在核心楼群内调整面积，可在续约前确认同楼增减租的条件，及周边楼宇的腾退和交付时间。"
+    },
+    {
+      "kind": "demand",
+      "title": "机构面积调整与长期区位需求并存",
+      "body": "2026年第三季度，金融街办公市场受到存量退租影响。对需要频繁往返监管部门、交易服务机构和同业总部的团队，步行可达的协作半径仍是留在区内的重要理由。"
+    },
+    {
+      "kind": "outlook",
+      "title": "续租与搬迁应放在同一成本表比较",
+      "body": "若机构继续整合办公，部分楼宇可能释放更多可选单元。临近续租的企业可按同等使用面积比较免租、装修和恢复原状费用，再测算搬迁后业务往返成本。"
+    }
+  ],
+  "projects": [],
+  "sources": [
+    {
+      "id": "am",
+      "url": "https://www.beijing.gov.cn/ywdt/zwzt/lqjs/wzn/202508/t20250804_4165893.html",
+      "basis": "官方公开区内资管机构管理资产规模超过20万亿元。",
+      "scope": "北京金融街金融功能区",
+      "title": "金融街资管机构管理规模",
+      "publisher": "首都之窗",
+      "scopeType": "functional",
+      "observedAt": "2025-08报道时点",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2025-08-04"
+    },
+    {
+      "id": "case",
+      "url": "https://www.beijing.gov.cn/ywdt/gqrd/202509/t20250912_4201019.html",
+      "basis": "公开资料列出国寿资管、工银瑞信基金等机构，另披露金融街驻区机构资产总规模。",
+      "scope": "北京金融街金融功能区",
+      "title": "金融街服贸会资管建设成果",
+      "publisher": "西城区人民政府",
+      "scopeType": "functional",
+      "observedAt": "2025年服贸会",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2025-09-12"
+    },
+    {
+      "id": "lize",
+      "url": "https://www.beijing.gov.cn/fuwu/lqfw/gggs/202601/t20260105_4399580.html",
+      "basis": "2025年工作数据披露37座楼宇提供219万平方米空间，入驻企业1520家。",
+      "scope": "北京丽泽金融商务区",
+      "title": "丽泽入驻企业与楼宇运营数据",
+      "publisher": "首都之窗",
+      "scopeType": "functional",
+      "observedAt": "2025年度",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2026-01-05"
+    },
+    {
+      "id": "market-q3",
+      "url": "https://www.cbre.com.cn/press-releases/2026q3-beijing-mv",
+      "basis": "Q3金融街受退租拖累出现负净吸纳。",
+      "scope": "金融街办公楼监测",
+      "title": "2026年第三季度北京房地产市场回顾",
+      "publisher": "世邦魏理仕",
+      "scopeType": "external_market",
+      "observedAt": "2026Q3",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2026-10-12"
+    },
+    {
+      "id": "knight-q3",
+      "url": "https://data.eastmoney.com/report/zw_industry.jshtml?infocode=AP202611041831395195",
+      "basis": "金融街空置率10.1%，全市18.1%，金融街较上季下降。",
+      "scope": "金融街甲级办公样本",
+      "title": "北京甲级写字楼市场季度报告（2026Q3）",
+      "publisher": "莱坊（东方财富转载）",
+      "scopeType": "external_market",
+      "observedAt": "2026Q3",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2026-11-04"
+    },
+    {
+      "id": "savills-q3",
+      "url": "https://pdf.savills.asia/asia-pacific-research/china-research/beijing-research/beijing-office/26q3-beijing-office-cn.pdf",
+      "basis": "金融街租金环比下降2.9%；丽泽净吸纳约6.1万平方米，金融和大型国央企搬迁及扩租带动。",
+      "scope": "金融街及丽泽甲级办公市场",
+      "title": "北京办公楼市场简报（2026Q3）",
+      "publisher": "第一太平戴维斯",
+      "scopeType": "external_market",
+      "observedAt": "2026Q3",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": null
+    }
+  ]
+}

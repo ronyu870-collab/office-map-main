@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
-import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY, normalizeMapSubmarket } from '@/src/app/map/model/mapDomain';
+import { canReadSubmarketDraft, submarketAdminClient, validateName } from '@/src/lib/server/submarketRequest';
+import { parseUserRole } from '@/src/types/auth';
 import { computeParkSubmarketTrend, computeSubmarketTrends, type TrendMetricRow } from '@/src/app/map/model/submarketMarketTrend';
 import { submarketDatabaseNames } from '@/src/app/map/model/marketIdentity';
 import { classifyResearchMarket, belongsToResearchProduct } from '@/src/app/map/model/submarketProductResearch';
@@ -13,24 +14,11 @@ import { publicBriefReviewErrors, visibleSubmarketProfile } from '@/src/app/map/
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const allowedSubmarkets = new Set([...MAP_SUBMARKETS, ...MAP_SUBMARKETS_SECONDARY].filter(name => name !== '其他'));
 const PAGE_SIZE = 1000;
 const MAX_TREND_ROWS = 12000;
 
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
-}
-
-function adminClient(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const secret = process.env.SUPABASE_SECRET_KEY;
-  if (!url || !secret) return null;
-  return createClient(url, secret, { auth: { autoRefreshToken: false, persistSession: false } });
-}
-
-function validateName(request: NextRequest): string | null {
-  const name = normalizeMapSubmarket(request.nextUrl.searchParams.get('submarket'));
-  return allowedSubmarkets.has(name) ? name : null;
 }
 
 function missingProfileTable(error: { code?: string; message?: string } | null) {
@@ -145,16 +133,15 @@ async function readTrend(client: SupabaseClient, name: string, stock: StockMembe
 export async function GET(request: NextRequest) {
   const name = validateName(request);
   if (!name) return json({ error: '不支持的子市场' }, 400);
-  const client = adminClient();
+  const client = submarketAdminClient();
   if (!client) return json({ error: '服务器数据连接未配置' }, 500);
 
   try {
     const result = await resolveEffectiveRequestIdentity(request, client);
     if ('response' in result) return result.response;
-    if (!['viewer', 'editor', 'admin'].includes(result.identity.effectiveRole)) return json({ error: '无权读取子市场' }, 403);
+    if (!parseUserRole(result.identity.effectiveRole)) return json({ error: '无权读取子市场' }, 403);
 
-    const canEdit = result.identity.callerRole === 'admin' && result.identity.effectiveRole === 'admin'
-      && !result.identity.isImpersonating;
+    const canEdit = canReadSubmarketDraft(result.identity);
     const history = request.nextUrl.searchParams.get('researchHistory');
     if (history !== null) {
       if (!canEdit) return json({ error: '仅管理员可以查看资料版本' }, 403);
@@ -199,7 +186,7 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   const name = validateName(request);
   if (!name) return json({ error: '不支持的子市场' }, 400);
-  const client = adminClient();
+  const client = submarketAdminClient();
   if (!client) return json({ error: '服务器数据连接未配置' }, 500);
 
   try {

@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY } from './mapDomain';
-import cbdGuide from '../../../../data/submarket-research/2026-12-03/cbd.json';
 import { readSubmarketIntelligence, submarketGuideV2Schema, submarketIntelligenceV1Schema, type SubmarketIntelligenceV1 } from './submarketIntelligence';
 import { readSubmarketProfileRow } from './submarketProfile';
 import { publicBriefReviewErrors, visibleSubmarketProfile } from './submarketPublication';
@@ -10,12 +9,15 @@ import { submarketResearchSignal } from './submarketResearchSignal';
 
 const edition = Object.values(import.meta.glob('../../../../data/submarket-research/2026-11-27/*.json',
   { eager: true, import: 'default' })).map(entry => submarketIntelligenceV1Schema.parse(entry));
+const guides = Object.values(import.meta.glob('../../../../data/submarket-research/2026-12-03/*.json',
+  { eager: true, import: 'default' })).map(entry => submarketGuideV2Schema.parse(entry));
+const namedMarkets = [...MAP_SUBMARKETS, ...MAP_SUBMARKETS_SECONDARY].filter(market => market !== '其他').sort();
 const cbd = edition.find(item => item.market === 'CBD')!;
 const lize = edition.find(item => item.market === '丽泽')!;
 
 describe('structured submarket research edition', () => {
   it('covers every named map market with a valid public profile and preserves scope', () => {
-    expect(edition.map(item => item.market).sort()).toEqual([...MAP_SUBMARKETS, ...MAP_SUBMARKETS_SECONDARY].filter(market => market !== '其他').sort());
+    expect(edition.map(item => item.market).sort()).toEqual(namedMarkets);
     for (const research of edition) {
       const profile = readSubmarketProfileRow({ headline: '内部核验材料', research }, research.market);
       expect(visibleSubmarketProfile(profile, true)).toMatchObject({ overview: '', headline: research.positioning, research });
@@ -40,17 +42,31 @@ describe('structured submarket research edition', () => {
     expect(submarketIntelligenceV1Schema.safeParse(lize).success).toBe(true);
   });
 
-  it('publishes the CBD guide without exposing citation fields and rejects evidence copy', () => {
-    const guide = submarketGuideV2Schema.parse(cbdGuide);
+  it('publishes complete V2 guides for every named market without exposing citation fields', () => {
+    expect(guides.map(guide => guide.market).sort()).toEqual(namedMarkets);
+    for (const guide of guides) {
+      const { market, sources, ...publicGuide } = guide;
+      const baseline = edition.find(item => item.market === market)!;
+      const profile = readSubmarketProfileRow({ research: guide }, market);
+      expect(publicBriefReviewErrors(profile), market).toEqual([]);
+      expect(profile.research?.sources, market).toEqual(sources);
+      const visible = visibleSubmarketProfile(profile, true).research;
+      expect(visible, market).not.toHaveProperty('sources');
+      expect(visible, market).toEqual({
+        market,
+        ...publicGuide,
+        projects: guide.projects.map(({ buildingId, role, reason }) => ({ buildingId, role, reason })),
+      });
+      expect(guide.projects.map(project => project.buildingId), market).toEqual(baseline.projects.map(project => project.buildingId));
+    }
+  });
+
+  it('keeps scoped official figures and rejects evidence copy', () => {
+    const guide = guides.find(item => item.market === 'CBD')!;
     const profile = readSubmarketProfileRow({ research: guide }, 'CBD');
     expect(publicBriefReviewErrors(profile)).toEqual([]);
     expect(guide.guide.industry.summary).toContain('据 2026 年 6 月官方统计，北京 CBD 功能区汇集全市约半数跨国公司地区总部');
     expect(publicBriefReviewErrors({ ...profile, research: { ...guide, summary: '北京CBD功能区汇集跨国公司地区总部。' } })).toEqual([]);
-    const visible = visibleSubmarketProfile(profile, true).research;
-    expect(visible).toMatchObject({ version: 2, summary: guide.summary, guide: guide.guide, highlights: guide.highlights });
-    expect(visible).not.toHaveProperty('sources');
-    expect(visible?.projects).toEqual(guide.projects.map(({ buildingId, role, reason }) => ({ buildingId, role, reason })));
-    expect(profile.research?.sources).toEqual(guide.sources);
 
     for (const summary of ['研究报告指出需求回升。', '监测数据显示需求回升。', '据某机构报告，需求回升。']) {
       expect(publicBriefReviewErrors({ ...profile, research: { ...guide, summary } })).toHaveLength(1);
