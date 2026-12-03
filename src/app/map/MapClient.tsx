@@ -381,7 +381,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     }
   }, [candidateIds]);
 
-  const { controllerRef, mapReady, mapStage } = useMapRuntime({
+  const { controllerRef, mapReady, mapStage, controllerGeneration, shouldReloadOnRetry, retryMap } = useMapRuntime({
     enabled: allowed,
     containerId: 'map-container',
     userRole,
@@ -478,8 +478,10 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     else if (workspaceRef.current.right?.kind === 'supply') closeWorkspace();
   }, [closeWorkspace]);
   React.useEffect(() => {
-    if (workspace.right?.kind !== 'building') controllerRef.current?.closeWorkspaceBuilding?.();
-  }, [workspace.right?.kind, controllerRef]);
+    const view = workspace.right;
+    if (view?.kind !== 'building') controllerRef.current?.closeWorkspaceBuilding?.();
+    else if (mapReady) controllerRef.current?.restoreWorkspaceBuilding?.(view.building);
+  }, [workspace.right, controllerRef, mapReady]);
   const disposeDetailTrend = React.useCallback(() => controllerRef.current?.disposeWorkspaceTrend?.(), [controllerRef]);
 
   React.useEffect(() => {
@@ -1024,7 +1026,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
           window.dispatchEvent(new CustomEvent('map-workspace-selection', { detail: workspace.history.at(-1)?.kind === 'building' ? (workspace.history.at(-1) as { kind: 'building'; building: FullListBuilding }).building : null }));
         }}
         buildingDetailPanel={buildingDetail && workspace.right?.kind === 'building' ? <BuildingDetailView
-          key={JSON.stringify([readingScope, buildingDetail.building._dataType, buildingDetail.building.id])} detail={{ ...buildingDetail, canEdit: buildingDetail.canEdit && !getImpersonationTargetUserId() }}
+          key={JSON.stringify([readingScope, buildingDetail.building._dataType, buildingDetail.building.id, controllerGeneration])} detail={{ ...buildingDetail, canEdit: buildingDetail.canEdit && !getImpersonationTargetUserId() }}
           outsideResults={!fullListBusy && !combinedBuildingList.some(item => item.id === buildingDetail.building.id && item._dataType === buildingDetail.building._dataType)}
           readingState={buildingReadingStates.get(`${buildingDetail.building._dataType}:${buildingDetail.building.id}`)}
           onReadingChange={state => buildingReadingStates.set(`${buildingDetail.building._dataType}:${buildingDetail.building.id}`, state)}
@@ -1123,7 +1125,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         onRetryMap={() => {
           const controller = controllerRef.current;
           if (controller && mapReady) void loadMapData(controller);
-          else window.location.reload();
+          else if (mapStage === 'sdk' || shouldReloadOnRetry()) window.location.reload();
+          else retryMap();
         }}
         onExportMapData={handleExportMapData}
         onBuildingClick={handleBuildingClick}
