@@ -63,7 +63,8 @@ async function openList() {
 function restoreTimers() { vi.clearAllTimers(); vi.useRealTimers(); }
 
 beforeEach(() => {
-    window.sessionStorage.clear();
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+  window.sessionStorage.clear();
   vi.clearAllMocks(); runtime.mounts = 0; runtime.cleanups = 0; runtime.role = 'viewer';
   controllerRef.current = controller;
   controller.refreshBuildingData.mockResolvedValue(undefined);

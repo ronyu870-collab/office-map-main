@@ -632,7 +632,7 @@ export function MapWorkbenchView({
     onClearSearch={clearSearchChip} onReset={resetFilters} />;
   const filterContext = intelligenceContext && (
     <div className="map-filter-context">
-      <span>{intelligenceContext.selectedCount ? '已选楼宇' : '客户需求'} · {intelligenceContext.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}</span>
+      <span>{intelligenceContext.selectedCount ? '已选楼宇' : '客户需求'} · {intelligenceContext?.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}</span>
       <Link href={intelligenceContext.caseProject ? '/intelligence/pitch?project=' + intelligenceContext.caseProject : '/intelligence'}>
         {intelligenceContext.caseProject ? '返回客户提案' : '返回需求'}
       </Link>
