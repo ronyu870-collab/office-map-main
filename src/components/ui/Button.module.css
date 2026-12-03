@@ -41,9 +41,9 @@
   .icon { width: var(--cd-control-height-md); height: var(--cd-control-height-md); padding: 0; }
   .iconSmall { width: var(--cd-control-height-sm); height: var(--cd-control-height-sm); }
   .withProgress { display: inline-grid; }
-  .content, .progress { transition: opacity var(--cd-motion-fast) var(--cd-ease-state); grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: var(--cd-space-2); }
+  .content, .progress { transition: opacity var(--cd-motion-fast) var(--cd-ease-state), visibility 0s linear 0s; grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: var(--cd-space-2); }
   .progress { white-space: nowrap; }
-  .withProgress:not(.busy) .progress, .busy .content { opacity: 0; pointer-events: none; }
+  .withProgress:not(.busy) .progress, .busy .content { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--cd-motion-fast) var(--cd-ease-state), visibility 0s linear var(--cd-motion-fast); }
   .spinner { width: var(--cd-icon-md); height: var(--cd-icon-md); flex-shrink: 0; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: none; }
   .busy .spinner { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
