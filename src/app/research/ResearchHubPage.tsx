@@ -5,6 +5,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useAppSession } from '@/src/components/SessionProvider';
+import { canReadQuarterlyResearch, researchEditions } from '@/src/config/quarterlyResearch';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import {
@@ -36,6 +38,7 @@ const AI_FILTER_OPTIONS: Array<{ key: AiFilterKey; label: string }> = [
 export function ResearchHubPage() {
   const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
+  const { isImpersonating, targetUserId } = useImpersonation();
 
   const allowed =
     status === 'authenticated'
@@ -112,7 +115,7 @@ export function ResearchHubPage() {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, token]);
+  }, [allowed, token, targetUserId]);
 
   const jumpToScene = (id: string) => {
     setActiveScene(id);
@@ -148,6 +151,7 @@ export function ResearchHubPage() {
     );
   }
 
+  const canAccessQuarterly = payload.canAccessQuarterly && canReadQuarterlyResearch(session?.role, isImpersonating);
   const filteredAiReports = payload.aiReports.filter(item => {
     if (aiFilter === 'all') return true;
     if (aiFilter === 'v2_conversation') return item.sourceKind === 'v2_conversation';
@@ -210,35 +214,46 @@ export function ResearchHubPage() {
           <article className={styles.leadCover}>
             <div className={styles.leadBody}>
               <p className={styles.leadMeta}>
-                {payload.canAccessQuarterly ? '2026 年第三季度' : '2026 年企业需求专题'}
+                {canAccessQuarterly ? '2026 年第三季度' : '2026 年企业需求专题'}
               </p>
-              <h1 className={styles.leadTitle} aria-label={payload.canAccessQuarterly ? '北京写字楼市场季度研究' : '中国企业办公需求洞察'}>
-                <span>{payload.canAccessQuarterly ? '北京写字楼' : '中国企业'}</span>
-                <span>{payload.canAccessQuarterly ? '市场季度研究' : '办公需求洞察'}</span>
+              <h1 className={styles.leadTitle} aria-label={canAccessQuarterly ? '北京写字楼市场季度研究' : '中国企业办公需求洞察'}>
+                <span>{canAccessQuarterly ? '北京写字楼' : '中国企业'}</span>
+                <span>{canAccessQuarterly ? '市场季度研究' : '办公需求洞察'}</span>
               </h1>
               <p className={styles.leadSummary}>
-                {payload.canAccessQuarterly
+                {canAccessQuarterly
                   ? '新增供应 56.9 万㎡，净吸纳量 15.1 万㎡。集中交付推动全市甲级写字楼空置率升至 19.8%。'
                   : '中国大陆受访企业中，45.7% 处于优化阶段，25.9% 处于整合阶段。三类行业的选址清单帮助团队把调查结果用于北京看房。'}
               </p>
               <div className={styles.leadActions}>
                 <Link
-                  href={payload.canAccessQuarterly ? '/quarterly-research/v2' : '/occupier-insights/v2'}
+                  href={canAccessQuarterly ? '/quarterly-research/v2' : '/occupier-insights/v2'}
                   className={styles.primaryBtn}
                 >
-                  {payload.canAccessQuarterly ? '阅读本期季报 →' : '阅读企业洞察 →'}
+                  {canAccessQuarterly ? '阅读本期季报 →' : '阅读企业洞察 →'}
                 </Link>
-                <Link
-                  href={payload.canAccessQuarterly ? '/quarterly-research' : '/occupier-insights'}
-                  className={styles.quietLink}
-                >
-                  对照旧版
-                </Link>
+                {canAccessQuarterly ? (
+                  <Link href={`/quarterly-research/compare?edition=${researchEditions[0]}`} className={styles.compareBtn}>新老对照</Link>
+                ) : (
+                  <Link href="/occupier-insights" className={styles.quietLink}>对照旧版</Link>
+                )}
               </div>
+              {canAccessQuarterly && (
+                <div className={styles.legacyEditions}>
+                  <span>老版本演示稿</span>
+                  <div className={styles.legacyLinks}>
+                    {researchEditions.map(edition => (
+                      <Link key={edition} href={`/quarterly-research?edition=${edition}`}>
+                        {edition.replace('Q', ' Q')} 老版本
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
             <div className={styles.leadPhotoWrap}>
               <Image
-                src={payload.canAccessQuarterly ? '/occupier-insights/office-district.webp' : '/occupier-insights/office-workplace-panorama.webp'}
+                src={canAccessQuarterly ? '/occupier-insights/office-district.webp' : '/occupier-insights/office-workplace-panorama.webp'}
                 alt=""
                 loading="eager"
                 width={1200}
@@ -251,7 +266,7 @@ export function ResearchHubPage() {
 
           {/* Balanced 2-Column Editorial Companions */}
           <div className={styles.companionGrid}>
-            {payload.canAccessQuarterly && (
+            {canAccessQuarterly && (
               <article className={styles.companionCard}>
                 <div className={styles.companionPhotoWrap}>
                   <Image
@@ -311,7 +326,7 @@ export function ResearchHubPage() {
               </div>
             </article>
 
-            {!payload.canAccessQuarterly && (
+            {!canAccessQuarterly && (
               <article className={styles.companionCard}>
                 <div className={styles.companionPhotoWrap}>
                   <Image
