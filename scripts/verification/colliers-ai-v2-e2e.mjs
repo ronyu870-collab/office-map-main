@@ -447,7 +447,7 @@ function proxyRest(req, res, url, token, data, event) {
   });
 }
 
-const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:conversation|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36})\.json$/;
+const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36})\.json$/;
 const prefixPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
 async function storage(req, res, path, directory) {
   const missing = () => json(res, 404, { statusCode: '404', message: 'Object not found' });
