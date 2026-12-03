@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { QuarterlyResearchCompare } from '../compare/QuarterlyResearchCompare';
 import { HistoryDualChart } from './components/HistoryDualChart';
 import { QuarterlyResearchFlagship } from './QuarterlyResearchFlagship';
 
@@ -328,6 +329,7 @@ beforeEach(() => {
   ctx.session.role = 'admin';
   ctx.session.user.app_metadata.must_change_password = false;
   fetcher.mockReset().mockImplementation(async (input: string) => {
+    if (input.startsWith('/api/quarterly-research?')) return new Response('<body>老版本演示稿</body>');
     const edition = input.includes('2026Q2') ? '2026Q2' : '2026Q3';
     return new Response(JSON.stringify({ payload: buildFixture(edition) }), {
       status: 200,
@@ -475,5 +477,64 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: '需求持续释放，集中供应推高空置压力', level: 1 })).not.toBeInTheDocument();
     });
+  });
+});
+
+
+describe('对照页内的新版季报', () => {
+  const q3Headline = '需求持续释放，集中供应推高空置压力';
+  const q2Headline = '去化加快，区域表现仍有差异';
+  const displayed = (edition: string) => readingAudit.mock.calls.filter(([, action, details]) =>
+    action === 'VIEW_RESEARCH_REPORT' && details.edition === edition && details.variant === 'v2_flagship');
+
+  it('只在新版可见后记录阅读，每位用户每季度只记录一次', async () => {
+    window.history.replaceState(null, '', '/quarterly-research/compare');
+    render(<QuarterlyResearchCompare />);
+    expect(await screen.findByRole('heading', { name: q3Headline })).toBeVisible();
+    expect(displayed('2026Q3')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '仅看老版本' }));
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
+    await screen.findByTitle('2026Q2 老版本季度研究');
+    expect(fetcher).not.toHaveBeenCalledWith('/api/quarterly-research/v2?edition=2026Q2', expect.anything());
+    expect(displayed('2026Q2')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: '仅看新版' }));
+    expect(await screen.findByRole('heading', { name: q2Headline })).toBeVisible();
+    expect(displayed('2026Q2')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q3' }));
+    expect(await screen.findByRole('heading', { name: q3Headline })).toBeVisible();
+    expect(displayed('2026Q3')).toHaveLength(1);
+  });
+
+  it('在主页面渲染报告与跨模块链接，独立打开保留章节及子组件筛选', async () => {
+    window.history.replaceState(null, '', '/quarterly-research/compare?edition=2026Q2');
+    render(<QuarterlyResearchCompare />);
+    const reader = within(screen.getByRole('region', { name: '新版 · 2026 Q2' }));
+    expect(await reader.findByRole('heading', { name: q2Headline })).toBeVisible();
+    const old = await screen.findByTitle('2026Q2 老版本季度研究');
+    expect([...document.querySelectorAll('iframe')]).toEqual([old]);
+    expect(reader.queryByRole('button', { name: '打开报告目录' })).not.toBeInTheDocument();
+
+    const area = reader.getByLabelText('选择子市场');
+    fireEvent.focus(area);
+    fireEvent.change(area, { target: { value: '金融街' } });
+    const expand = reader.getByRole('button', { name: /展开全量数据/ });
+    fireEvent.pointerDown(expand);
+    fireEvent.click(expand);
+    fireEvent.click(reader.getByRole('tab', { name: /乙级市场/ }));
+    const link = reader.getByRole<HTMLAnchorElement>('link', { name: '独立打开' });
+    const reading = new URL(link.href);
+    expect(reading.pathname).toBe('/quarterly-research/v2');
+    expect(Object.fromEntries(reading.searchParams)).toMatchObject({
+      edition: '2026Q2', section: 'scene-spatial', area: '金融街', table: '1', tab: 'gradeB',
+    });
+    expect(window.location.search).toBe('?edition=2026Q2');
+
+    fireEvent.click(reader.getByRole('tab', { name: /丽泽/ }));
+    fireEvent.click(reader.getByRole('button', { name: '查看楼宇档案' }));
+    const dossierLink = reader.getByRole('link', { name: /打开资产研究档案/ });
+    expect(dossierLink.getAttribute('href')).toMatch(/^\/research\/buildings\//);
+    expect(dossierLink.ownerDocument).toBe(document);
   });
 });
