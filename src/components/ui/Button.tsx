@@ -13,9 +13,9 @@ type ButtonProps = ComponentPropsWithRef<"button"> & {
 
 export function Button({
   className = "", variant = "primary", size = "md", type = "button",
-  loading = false, loadingLabel, disabled, children, ...props
+  loading, loadingLabel, disabled, children, ...props
 }: ButtonProps) {
-  const hasProgress = loading || loadingLabel !== undefined;
+  const hasProgress = loading !== undefined || loadingLabel !== undefined;
   return (
     <button
       type={type}

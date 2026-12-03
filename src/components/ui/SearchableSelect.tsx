@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { ChevronDown, X } from 'lucide-react';
+import { useExitPresence } from '@/src/hooks/useExitPresence';
 import styles from './SearchableSelect.module.css';
 
 type Option = string | { value: string; label: string; detail?: string; keywords?: readonly string[]; aliases?: readonly string[] };
@@ -47,9 +48,10 @@ export function SearchableSelect({
   const ref = React.useRef<HTMLDivElement>(null);
   const listboxId = React.useId();
   const list = React.useRef<HTMLDivElement>(null);
+  const present = useExitPresence(open, list);
   React.useLayoutEffect(() => {
     const panel = list.current;
-    if (!open || listPlacement !== 'overlay' || !panel?.showPopover) return;
+    if (!present || listPlacement !== 'overlay' || !panel?.showPopover) return;
     panel.popover = 'manual'; panel.showPopover();
     const place = () => {
       const box = ref.current?.getBoundingClientRect();
@@ -69,6 +71,7 @@ export function SearchableSelect({
     place();
     const resize = new ResizeObserver(place);
     if (ref.current) resize.observe(ref.current);
+    resize.observe(panel);
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
     window.visualViewport?.addEventListener('resize', place);
@@ -79,7 +82,7 @@ export function SearchableSelect({
       window.removeEventListener('scroll', place, true);
       window.visualViewport?.removeEventListener('resize', place);
     };
-  }, [open, listPlacement, query, options]);
+  }, [present, listPlacement]);
 
   const normalized = React.useMemo(() => normalizeOptions(options), [options]);
 
@@ -136,6 +139,13 @@ export function SearchableSelect({
     }
   };
 
+  const openList = () => {
+    if (open || disabled) return;
+    setQuery('');
+    setActiveIndex(0);
+    setOpen(true);
+  };
+
   // 锁定状态：显示选中值 + 清除按钮
   if (locked && value) {
     return (
@@ -170,7 +180,8 @@ export function SearchableSelect({
         aria-activedescendant={open && filtered.length ? `${listboxId}-${Math.min(activeIndex, filtered.length - 1)}` : undefined}
         value={open ? query : selectedLabel}
         onChange={(e) => { setQuery(e.target.value); setActiveIndex(0); setOpen(true); }}
-        onFocus={() => { if (!disabled) { setQuery(''); setActiveIndex(0); setOpen(true); } }}
+        onFocus={openList}
+        onClick={openList}
         onKeyDown={handleKeyDown}
         placeholder={open ? '搜索…' : placeholder}
         disabled={disabled}
@@ -183,8 +194,8 @@ export function SearchableSelect({
       <div className={styles.chevron} data-open={open}>
         <ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
       </div>
-      <div ref={list} id={listboxId} role="listbox" hidden={!open} className={`${styles.list} ${listClass}`}>
-          {open ? filtered.length > 0 ? <>
+      <div ref={list} id={listboxId} role="listbox" hidden={!present} inert={!open || undefined} aria-hidden={!open || undefined} data-open={open} className={`${styles.list} ${listClass}`}>
+          {present ? filtered.length > 0 ? <>
           {filtered.map((opt, index) => (
             <button
               type="button"

@@ -87,6 +87,8 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
         let height = prefix + Math.min(scroller?.scrollHeight ?? aside.scrollHeight, 240);
         if (marker) height = layoutTop(marker) + marker.offsetHeight - asideTop + 12;
         if (kind === 'list' || kind === 'compare') height = prefix + Math.min(scroller?.scrollHeight ?? 0, 160);
+        const firstResult = !leftVisible && kind === 'list' ? visible('.workspace-result-record .workspace-list-row') : null;
+        if (firstResult) height = layoutTop(firstResult) + firstResult.offsetHeight - asideTop + 4;
         // Publish geometry only after consecutive layout reads agree. This
         // coalesces lazy content/header commits before any camera is issued.
         if (candidate === null || Math.abs(candidate - height) >= 1) { candidate = height; frame = requestAnimationFrame(read); return; }

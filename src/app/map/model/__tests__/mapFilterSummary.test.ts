@@ -15,3 +15,14 @@ it('describes text matching as containment while keeping numeric comparison and 
   expect(chips.find(chip=>chip.id==='numeric-rent')?.label).toBe('净有效租金 >= 120');
   expect(chips.find(chip=>chip.id==='numeric-owner')?.patch.numericFilters).toEqual([state.numericFilters[1]]);
 });
+
+it('names a single selected submarket and independently restores excluded future supply', () => {
+  const defaults = createDefaultFilterState();
+  const state = { ...defaults, submarkets: ['CBD'], showFutureSupply: false, futureSupplyGrades: [], futureSupplyYears: [] };
+  const chips = buildActiveFilterChips(state);
+  expect(chips.map(chip => chip.label)).toEqual(['子市场：CBD', '不含未来供应']);
+  const restored = { ...state, ...chips.find(chip => chip.id === 'futureSupply')!.patch };
+  expect(restored.futureSupplyGrades).toEqual(defaults.futureSupplyGrades);
+  expect(restored.futureSupplyYears).toEqual(defaults.futureSupplyYears);
+  expect(buildActiveFilterChips(restored).map(chip => chip.label)).toEqual(['子市场：CBD']);
+});

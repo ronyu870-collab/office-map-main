@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { brokerReturn, mapBuildingHref } from '@/src/lib/broker/links';
 import { useUnsavedNavigation } from '@/src/lib/broker/useUnsavedNavigation';
 import { animateWorkspace } from '@/src/app/map/runtime/workspaceMotion';
 import {
-  AlertTriangle, ArrowDownToLine, ArrowLeft, Building2, Check, ChevronRight,
+  AlertTriangle, ArrowDownToLine, ArrowLeft, Check, ChevronRight,
   Download, Edit3, FileImage, FileSpreadsheet, FileUp, Link2,
   RefreshCw, Search, X,
 } from 'lucide-react';
@@ -95,7 +95,9 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   const content = useRef<HTMLDivElement>(null);
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const drawer = useRef<HTMLElement>(null);
-  const unitTrigger = useRef<HTMLElement | null>(null);
+  const detailBody = useRef<HTMLDivElement>(null);
+  const returnToUnit = useRef<string | null>(null);
+  const revealOverviewUnit = useRef(false);
   const closeAnimation = useRef<Animation | null>(null);
   const [closingUnit, setClosingUnit] = useState(false);
   const [edit, setEdit] = useState({
@@ -175,18 +177,42 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   const modalDrawerOpen = mobileDrawer && selected !== null;
   const dirty = Boolean(isEditing && selected && (edit.tenant_name !== (selected.tenant_name ?? '') || edit.occupancy_status !== selected.occupancy_status || edit.area_sqm !== (selected.area_sqm === null ? '' : String(selected.area_sqm)) || edit.notes !== (selected.notes ?? '')));
   useUnsavedNavigation(dirty);
-  useEffect(() => {
-    if (!selected) return;
-    const animation = animateWorkspace(drawer.current, [{ opacity: .4, transform: 'translateY(16px)' }, { opacity: 1, transform: 'translateY(0)' }]);
+  useLayoutEffect(() => {
+    if (!selectedId || !revealOverviewUnit.current) return;
+    revealOverviewUnit.current = false;
+    document.getElementById('stacking-unit-' + selectedId)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [selectedId]);
+  useLayoutEffect(() => {
+    if (selectedId || !returnToUnit.current) return;
+    const button = document.getElementById('stacking-unit-' + returnToUnit.current);
+    returnToUnit.current = null;
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [selectedId]);
+  useLayoutEffect(() => {
+    const animation = animateWorkspace(detailBody.current, [{ opacity: .65 }, { opacity: 1 }], 140);
     return () => animation?.cancel();
   }, [selectedId]);
   const closeUnit = () => {
     if (closingUnit || dirty && !window.confirm('编辑内容尚未保存，确定关闭吗？')) return;
-    const finish = () => { setSelectedId(null); setIsEditing(false); setClosingUnit(false); (unitTrigger.current?.isConnected ? unitTrigger.current : document.querySelector<HTMLElement>(`[data-unit-id="${selectedId}"]`))?.focus({ preventScroll: true }); };
-    const animation = animateWorkspace(drawer.current, [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(16px)' }], 180, 'forwards');
+    const finish = () => {
+      returnToUnit.current = selectedId;
+      setSelectedId(null);
+      setIsEditing(false);
+      setClosingUnit(false);
+    };
+    const offset = mobileDrawer ? 'translateY(24px)' : 'translateX(10px)';
+    const animation = animateWorkspace(drawer.current, [
+      { opacity: 1, transform: 'none' }, { opacity: 0, transform: offset },
+    ], 150);
     if (!animation) { finish(); return; }
-    setClosingUnit(true); closeAnimation.current = animation;
-    void animation.finished.then(() => { if (closeAnimation.current === animation) { closeAnimation.current = null; finish(); } }).catch(() => {});
+    setClosingUnit(true);
+    closeAnimation.current = animation;
+    void animation.finished.then(() => {
+      if (closeAnimation.current !== animation) return;
+      closeAnimation.current = null;
+      finish();
+    }).catch(() => {});
   };
   useEffect(() => {
     if (!selected) return;
@@ -218,7 +244,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       if (!window.confirm('当前编辑尚未保存，确定切换单元吗？')) return;
     }
     closeAnimation.current?.cancel(); closeAnimation.current = null; setClosingUnit(false);
-    unitTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    returnToUnit.current = null;
     setSelectedId(space.id);
     setIsEditing(false);
     setEdit({
@@ -247,6 +273,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       setFilter('all');
       setSearch('');
     }
+    revealOverviewUnit.current = true;
     setTowerCode(code);
     setView('detail');
     selectUnit(space);
@@ -443,13 +470,18 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
         <Link href={brokerReturn(backHref) ?? mapBuildingHref(buildingId)} prefetch={false} className={styles.back}>
           <ArrowLeft size={16} /> 返回项目详情
         </Link>
-        <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
-        <button type="button" onClick={refreshData} disabled={refreshing}
-          className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
       </header>
 
       <div className={styles.container} aria-busy={refreshing}>
         {refreshing && payload ? <p role="status" className={styles.refreshStatus}>正在刷新，保留上次结果…</p> : null}
+        <div className={styles.heading}>
+          <div>
+            <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
+          </div>
+          <button type="button" onClick={refreshData} disabled={refreshing}
+            className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
+        </div>
+
         {status === 'loading' ? <div className={styles.state}>正在校验管理员身份…</div>
           : unauthorized ? <div className={styles.state}>仅管理员账号可访问此功能。<a href="/map">返回地图</a></div>
           : !payload && !error ? <div className={styles.state}>正在读取楼层资料…</div>
@@ -527,13 +559,23 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
               </div>
             </section>
 
+            <div className={styles.chartKey}>
+              <div className={styles.legend}>
+                <span><i className={styles.occupied}/> 已租</span>
+                <span><i className={styles.vacant}/> 空置</span>
+                <span><i className={styles.other}/> 其他用途</span>
+                <span><i className={styles.unknown}/> 待确认</span>
+              </div>
+              {source?.source_as_of && source.as_of_kind === 'source_data_as_of' &&
+                <span className={styles.sourceDate}>资料日期 <time>{source.source_as_of}</time></span>}
+            </div>
             <div ref={content}>
             {view === 'overview'
               ? <StackingPlanOverview towers={payload.towers} floors={payload.floors} spaces={payload.spaces}
                   filter={filter} search={search} onOpen={openOverviewUnit}
                   onOpenTower={code => { setTowerCode(code); switchView('detail'); }}
                   onClear={() => { setFilter('all'); setSearch(''); }}/>
-              : <div className={[styles.layout, selected ? '' : styles.layoutSingle].join(' ')}>
+              : <div className={styles.layout} data-open={Boolean(selected && !closingUnit)}>
               <section className={styles.plan} aria-label="楼宇租赁立面">
                 <div className={styles.sectionTitle}>
                   <div>
@@ -543,11 +585,11 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                 </div>
 
                 <div className={styles.facade}>
-                  <div className={styles.roof}><Building2 size={16}/><span>{tower?.display_name ?? '楼座'}</span></div>
+                  <div className={styles.floorColumns} aria-hidden="true"><span>楼层</span><span>租户 / 单元</span><span>楼层面积</span></div>
                   <div className={styles.tower}>
                     {rows.length ? rows.map(({ floor, spaces }) => {
                       const display = unitLayout(floor, spaces, filtered);
-                      return <div key={floor.id} className={styles.floor}>
+                      return <div key={floor.id} className={styles.floor} data-selected={selected?.floor_id === floor.id || undefined}>
                         <div className={styles.level}>
                           <strong>{floor.floor_code.startsWith('B') ? floor.floor_code : floor.floor_code + 'F'}</strong>
                           <small>{floor.zone ?? '—'}</small>
@@ -556,7 +598,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                           {spaces.map(space => {
                             const weight = display.items.find(item => item.id === space.id)?.weight ?? 1;
                             const related = matchingTenant(selected, space);
-                            return <button key={space.id} type="button" data-unit-id={space.id}
+                            return <button key={space.id} type="button" data-unit-id={space.id} id={'stacking-unit-' + space.id}
                               className={[
                                 styles.unit, styles[space.occupancy_status],
                                 selected?.id === space.id ? styles.chosen : '',
@@ -566,8 +608,9 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                               style={{ flexGrow: weight, flexBasis: 0 }}
                               title={asUnitName(space) + ' · ' + fmt(space.area_sqm) + (areaNumber(space.area_sqm) === null ? '' : '㎡')}
                               aria-pressed={selected?.id === space.id}>
-                              <span>{asUnitName(space)}</span>
-                              <small>{fmt(space.area_sqm)} {areaNumber(space.area_sqm) === null ? '' : '㎡'}</small>
+                              <span className={styles.unitName}>{selected?.id === space.id && <Check size={15} aria-hidden="true"/>}<span>{asUnitName(space)}</span></span>
+                              {(spaces.length > 1 || areaNumber(space.area_sqm) !== areaNumber(floor.floor_area_sqm)) &&
+                                <small>{fmt(space.area_sqm)} {areaNumber(space.area_sqm) === null ? '' : '㎡'}</small>}
                             </button>;
                           })}
                           {display.residual > 0.1 && <div className={styles.unallocated} style={{
@@ -578,60 +621,52 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                           {!spaces.length && <div className={styles.emptyUnit}>本层未录入空间单元</div>}
                         </div>
                         <div className={styles.floorArea}>
-                          <span>{fmt(floor.floor_area_sqm)} <small>㎡</small></span>
+                          <span>{fmt(floor.floor_area_sqm)}{areaNumber(floor.floor_area_sqm) !== null && <small>㎡</small>}</span>
 
                         </div>
                       </div>;
                     }) : <p className={styles.emptyFloor}>没有符合条件的单元。可清空搜索或切换状态筛选。</p>}
                   </div>
-                  <div className={styles.plinth} aria-hidden="true"/>
                 </div>
 
-                <div className={styles.legend}>
-                  <span><i className={styles.occupied}/> 已租</span>
-                  <span><i className={styles.vacant}/> 空置</span>
-                  <span><i className={styles.other}/> 其他用途</span>
-                  <span><i className={styles.unknown}/> 待确认</span>
-                </div>
               </section>
 
               {modalDrawerOpen && <button type="button" aria-label="关闭租赁详情" className={styles.drawerBackdrop} data-closing={closingUnit || undefined}
                 onClick={closeUnit}/>}
-              <aside role={modalDrawerOpen ? 'dialog' : undefined} aria-modal={modalDrawerOpen || undefined} ref={drawer} inert={closingUnit || undefined} aria-hidden={closingUnit || undefined} data-closing={closingUnit || undefined}
-                className={[styles.details, modalDrawerOpen && styles.drawerActive, !selected && styles.detailsHidden].filter(Boolean).join(' ')}
+              {selected && <aside role={modalDrawerOpen ? 'dialog' : undefined} aria-modal={modalDrawerOpen || undefined} ref={drawer} inert={closingUnit || undefined} aria-hidden={closingUnit || undefined} data-closing={closingUnit || undefined}
+                className={[styles.details, modalDrawerOpen && styles.drawerActive].filter(Boolean).join(' ')}
                 aria-label="租赁单元详情">
-                {selected && <>
                   <div className={styles.detailHeader}>
-                    <span className={styles.sectionKicker}>单元详情</span>
+                    <p className={styles.detailHint}>{tower?.display_name} · {selectedFloor?.floor_code?.startsWith('B') ? selectedFloor.floor_code : selectedFloor?.floor_code + 'F'} · {selected.unit_code}</p>
                     <button type="button" aria-label="关闭详情" onClick={closeUnit}><X size={18}/></button>
                   </div>
-                  <h2>{selected.tenant_name || asUnitName(selected)}</h2>
-                  <p className={styles.detailHint}>{tower?.display_name} · {selectedFloor?.floor_code?.startsWith('B') ? selectedFloor.floor_code : selectedFloor?.floor_code + 'F'} · {selected.unit_code}</p>
-                  <div className={styles.detailFacts}>
-                    <div><small>租赁状态</small><strong>{OCCUPANCY_LABELS[selected.occupancy_status].replace(/（来源标注）|状态/g, '')}</strong></div>
-                    <div><small>单元面积</small><strong>{fmt(selected.area_sqm)} ㎡</strong></div>
-                  </div>
-                  {linked.length > 1 && <div className={styles.linkedTenants}>
-                    <div className={styles.linkedTitle}><Link2 size={15}/> 同名来源标注 · {linked.length} 个单元</div>
-                    <div className={styles.linkedList}>
-                      {linked.map(space => {
-                        const floor = floors.find(f => f.id === space.floor_id);
-                        return <button key={space.id} type="button" data-unit-id={space.id} aria-current={selected.id === space.id}
-                          onClick={() => selectUnit(space)}>
-                          {floor?.floor_code?.startsWith('B') ? floor.floor_code : floor?.floor_code + 'F'} <span>{fmt(space.area_sqm)}㎡</span>
-                        </button>;
-                      })}
+                  <div ref={detailBody}>
+                    <h2>{asUnitName(selected)}</h2>
+                    <div className={styles.detailFacts}>
+                      <div><small>租赁状态</small><strong>{OCCUPANCY_LABELS[selected.occupancy_status].replace(/（来源标注）|状态/g, '')}</strong></div>
+                      <div><small>单元面积</small><strong>{fmt(selected.area_sqm)} ㎡</strong></div>
                     </div>
-                  </div>}
-                  <h3>租金阶段</h3>
-                  {selected.lease_steps.length ? selected.lease_steps.map((step, index) =>
-                    <div className={styles.step} key={index}>
-                      <strong>{step.face_rent_monthly != null ? fmt(step.face_rent_monthly) + ' 元/㎡/月'
-                        : step.monthly_total_rent != null ? fmt(step.monthly_total_rent) + ' 元/月（总租金）'
-                          : '租金未注明'}</strong>
-                      <span>{step.start || '日期未知'} — {step.end || '日期未知'}</span>
-                      {step.area_sqm != null && <span>阶段面积 {fmt(step.area_sqm)} ㎡</span>}
-                    </div>) : <p className={styles.none}>暂无租金记录</p>}
+                    {linked.length > 1 && <div className={styles.linkedTenants}>
+                      <div className={styles.linkedTitle}><Link2 size={15}/> 同名来源标注 · {linked.length} 个单元</div>
+                      <div className={styles.linkedList}>
+                        {linked.map(space => {
+                          const floor = floors.find(f => f.id === space.floor_id);
+                          return <button key={space.id} type="button" data-unit-id={space.id} aria-current={selected.id === space.id}
+                            onClick={() => selectUnit(space)}>
+                            {floor?.floor_code?.startsWith('B') ? floor.floor_code : floor?.floor_code + 'F'} <span>{fmt(space.area_sqm)}㎡</span>
+                          </button>;
+                        })}
+                      </div>
+                    </div>}
+                    <h3>租金阶段</h3>
+                    {selected.lease_steps.length ? selected.lease_steps.map((step, index) =>
+                      <div className={styles.step} key={index}>
+                        <strong>{step.face_rent_monthly != null ? fmt(step.face_rent_monthly) + ' 元/㎡/月'
+                          : step.monthly_total_rent != null ? fmt(step.monthly_total_rent) + ' 元/月（总租金）'
+                            : '租金未注明'}</strong>
+                        <span>{step.start || '日期未知'} — {step.end || '日期未知'}</span>
+                        {step.area_sqm != null && <span>阶段面积 {fmt(step.area_sqm)} ㎡</span>}
+                      </div>) : <p className={styles.none}>暂无租金记录</p>}
 
                   {!isEditing ? <>
                     <button type="button" className={styles.editButton} disabled={saving} onClick={() => setIsEditing(true)}>
@@ -658,8 +693,8 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                       <Check size={16}/>{saving ? '正在保存…' : '保存修改'}
                     </button>
                   </fieldset>}
-                </>}
-              </aside>
+                  </div>
+              </aside>}
             </div>}
             </div>
 
