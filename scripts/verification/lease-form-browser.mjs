@@ -27,6 +27,17 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
   const now = new Date();
   const year = Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(now));
   const quarter = 'Q' + Math.ceil(Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', month: 'numeric' }).format(now)) / 3);
+  const personalRecord = page.getByRole('region', { name: '我的提交记录', exact: true }).getByRole('row')
+    .filter({ has: page.getByRole('cell', { name: company, exact: true }) });
+  const verifyReceiptAndReturn = async () => {
+    const receipt = page.getByRole('complementary', { name: '租赁成交填报结果', exact: true });
+    await receipt.getByText(company, { exact: true }).waitFor();
+    await receipt.getByText(building, { exact: true }).waitFor();
+    await receipt.getByText('100 ㎡', { exact: true }).waitFor();
+    await receipt.getByRole('button').filter({ hasText: '返回记录列表' }).click();
+    await receipt.waitFor({ state: 'hidden' });
+    await personalRecord.waitFor();
+  };
   let recordId;
   let fixtureReadinessAttempts = 0, schemaCacheMisses = 0;
   try {
@@ -77,7 +88,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     await select(page.getByPlaceholder('季度'), quarter);
     await page.getByRole('button', { name: '提交记录', exact: true }).click();
     await page.getByRole('button', { name: '确认不是同一笔并提交', exact: true }).click();
-    await page.getByRole('heading', { name: '提交成功', exact: true }).waitFor();
+    await verifyReceiptAndReturn();
     const records = (await db.query('select id,lease_term_months,fit_out_months,rent_free_months from public.lease_transactions where company=$1', [company])).rows;
     assert.equal(records.length, 1); recordId = records[0].id;
     assert.equal(Number(records[0].lease_term_months), 3);
@@ -86,12 +97,15 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     await page.goto(app + '/lease-submission/expiry'); await candidate().waitFor();
     const interval = await candidate().innerText();
     await page.goto(app + '/lease-submission');
-    await page.getByRole('region', { name: '我的提交记录', exact: true }).getByRole('row').filter({ has: page.getByRole('cell', { name: company, exact: true }) }).getByRole('button', { name: '编辑', exact: true }).click();
+    await personalRecord.getByRole('button', { name: '编辑', exact: true }).click();
     await page.locator('#lease_term_months').fill('4');
     await page.getByRole('button', { name: '更新记录', exact: true }).click();
     await page.getByRole('button', { name: '确认不是同一笔并提交', exact: true }).click();
-    await page.getByRole('button', { name: '确认更新', exact: true }).click();
-    await page.getByRole('heading', { name: '提交成功', exact: true }).waitFor();
+    const confirmEdit = page.getByRole('dialog', { name: '确认保存修改？', exact: true });
+    await confirmEdit.getByRole('button', { name: '保存修改', exact: true }).click();
+    await verifyReceiptAndReturn();
+    const editedRecords = (await db.query('select id,lease_term_months from public.lease_transactions where company=$1', [company])).rows;
+    assert.deepEqual(editedRecords.map(record => [record.id, Number(record.lease_term_months)]), [[recordId, 4]]);
     await page.goto(app + '/lease-submission/expiry'); await candidate().waitFor();
     assert.notEqual(await candidate().innerText(), interval);
     await context.setOffline(true);

@@ -84,9 +84,10 @@ try {
         assert.equal(draftReads, 0);
         assert.equal(await quote.count(), 0);
       } else {
-        await page.getByText('正在读取历史参考，暂时只读。').waitFor();
+        await quote.waitFor();
         await page.waitForFunction(() => Array.from(document.querySelectorAll('input[data-quarterly-field="qQuote"]')).some(input => input.value === '321'));
-        assert.equal(await quote.evaluate(input => input.value === '321' && input.readOnly), true);
+        assert.equal(await quote.inputValue(), '321');
+        assert.equal(await quote.evaluate(input => input.readOnly), true);
         assert.equal(await save.count(), 0);
         assert.equal(await page.getByRole('button', { name: '提交当前分类' }).count(), 0);
       }
@@ -94,13 +95,19 @@ try {
       release();
       await save.waitFor();
       await page.waitForFunction(() => Array.from(document.querySelectorAll('input[data-quarterly-field="qQuote"]')).some(input => input.value === '321'));
-      assert.equal(await quote.evaluate(input => input.value === '321' && !input.readOnly), true);
-      const historicalPeriod = width === 390
-        ? page.getByRole('columnheader', { name: '历史参考 2026 Q3' })
-        : page.getByText(baseline ? '参考期 2026 Q3' : '上季度 2026 Q3').filter({ visible: true });
+      assert.equal(await quote.inputValue(), '321');
+      assert.equal(await quote.isEditable(), true);
+      const historicalPeriod = baseline && width !== 390
+        ? page.getByText('参考期 2026 Q3').filter({ visible: true })
+        : page.getByRole('columnheader', { name: /^历史参考\s*(?:·\s*)?2026 Q3$/ });
       await historicalPeriod.waitFor();
       assert.equal(writes, 0);
       if (!baseline) {
+        const quoteRow = page.getByRole('row').filter({ has: quote });
+        const historicalQuote = width === 390
+          ? quoteRow.getByLabel('报价历史参考：444', { exact: true })
+          : quoteRow.getByRole('cell', { name: '444', exact: true });
+        await historicalQuote.waitFor();
         await page.getByRole('button', { name: '批量填写 / 复制' }).click();
         const pasted = page.getByLabel('粘贴表格内容');
         await pasted.fill('120\t30\t110\t2\t0\t合成行备注');
