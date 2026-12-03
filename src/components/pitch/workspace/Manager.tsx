@@ -211,14 +211,10 @@ export function Manager({
             {catalog.themes.map((t) => (
               <li key={t.id}>
                 <span>{themeLabel(t.id)}</span>
-                <span>
-                  版本 {t.current_version} ·{" "}
-                  {t.id.startsWith("colliers-") ? "临时主题" : "已注册主题"}
-                </span>
+                <span>第 {t.current_version} 版</span>
               </li>
             ))}
           </ul>
-          <p>主题版本由已验证的渲染配置注册，业务素材与模板无需随之修改。</p>
         </>
       )}
       {tab === "operations" && admin && stats && (
@@ -312,7 +308,6 @@ export function Manager({
               </li>
             ))}
           </ul>
-          <p>数据模块的独立授权仍由原权限管理入口维护。</p>
         </>
       )}
     </section>

@@ -307,7 +307,8 @@ export function AiAssist({
         >
           获取提纲建议
         </Button>
-        <p>在「数据」中关联 1–5 栋楼宇并设置默认季度后，可加入正式数据章节。仅供内部使用。</p>
+        {(!outlineBuildingIds.safeParse(buildingIds).success || !outlineQuarter.safeParse(period).success) &&
+          <p>在「数据」中关联楼宇并选择季度，即可加入数据章节。</p>}
         <label className={styles.check}>
           <input type="checkbox" checked={compareQuarters} disabled={working || busy}
             onChange={event => setCompareQuarters(event.target.checked)} />
@@ -342,8 +343,7 @@ export function AiAssist({
                 }
               />
               {s.review && <div>
-                <p>正式季度：{s.review.parameters.period.year}-Q{s.review.parameters.period.quarter} · 仅限内部</p>
-                <p>缺失值原样标记；不替换楼宇或季度。</p>
+                <p>正式季度：{s.review.parameters.period.year}-Q{s.review.parameters.period.quarter}</p>
                 <ul aria-label="已核对楼宇">
                   {s.review.buildings.map(building => <li key={building.id}>
                     <strong>{building.name}</strong>
@@ -640,7 +640,6 @@ export function AiAssist({
               <option value="en">English</option>
             </select>
           </label>
-          <p>需要模型的整理受独立资料授权约束；结果需核对后采用。</p>
           <Button
             disabled={working || !selected.length}
             onClick={() =>

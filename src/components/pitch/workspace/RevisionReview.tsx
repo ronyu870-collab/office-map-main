@@ -129,7 +129,7 @@ export function RevisionReview({ call, taskId, destination, disabled, canvasTarg
           onClick={() => void save()}>保存为私有草稿</Button>}
       </>}>
       {preview && <div className={`${styles.studio} ${styles.form}`}>
-        <p>来源 v{preview.sourceVersion} · 资料日期 {preview.dataAsOf}。保存不会覆盖当前页面，也不会发布素材。</p>
+        <p>资料日期 {preview.dataAsOf}</p>
         {preview.redacted ? <p>仅展示获批脱敏片段的修订，不显示完整原文。原表格、图表与其他内容不进入这份独立草稿。</p>
           : <p>{preview.preservedBlocks} 个未改动的内容块保留，包含原有表格或图表（如有）。原始来源随草稿保留。</p>}
         {!preview.redacted && preview.beforeLanguage !== preview.afterLanguage &&

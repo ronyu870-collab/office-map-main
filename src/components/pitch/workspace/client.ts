@@ -53,7 +53,7 @@ export const themeLabel = (id: string) =>
   id === "colliers-default-v1"
     ? "标准主题"
     : id === "colliers-render-verification"
-      ? "替换验证主题"
+      ? "备选主题"
       : candidateThemeLabel(id) ?? id;
 export function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob),

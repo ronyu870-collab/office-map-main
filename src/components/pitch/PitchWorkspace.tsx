@@ -2353,7 +2353,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                               调整参数并重新生成
                             </Button>
                           )}
-                          <PageSources content={page.content} manual={!!detail.workspace.page_settings[page.id]?.manual}
+                          <PageSources content={page.content}
                             evidence={materialEvidence} openRequest={sourceRequest} audit={bindings.status === "ready" && bindings.data.projectVersion === detail.project.version
                               ? bindings.data.pages.find(item => item.id === page.id)?.audit : undefined} focus={materialFocus} onClear={() => setMaterialTarget(undefined)} />
                         </>
@@ -2748,7 +2748,6 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               ))}
             </select>
           </label>
-          <p>内容标为用户输入，仅保存到当前 Pitch，默认仅供内部使用。</p>
         </div>
       </Dialog>
       <Dialog

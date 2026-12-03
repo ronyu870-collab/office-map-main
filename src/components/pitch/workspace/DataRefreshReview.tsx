@@ -91,7 +91,7 @@ export function DataRefreshComparison({ review, slides }: {
         <h3>{index >= 0 && `第 ${index + 1} 页 · `}{title}</h3>
         <p>{change.before.dataAsOf} → {change.after.dataAsOf}</p>
         {change.before.dataVersion && change.after.dataVersion && change.before.dataVersion !== change.after.dataVersion &&
-          sameValue(change.before.blocks, change.after.blocks) && <p>正式来源版本有更新，页面数值保持一致。</p>}
+          sameValue(change.before.blocks, change.after.blocks) && <p>数据已更新，数值无变化。</p>}
         {change.after.blocks.map((after, block) => {
           const before = change.before.blocks[block];
           return sameValue(before, after) ? null : <div key={block} className={styles.revisionColumns}>

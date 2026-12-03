@@ -62,6 +62,20 @@ type Operations = {
     }[];
   };
 };
+const taskStates: Record<string, string> = {
+  queued: "等待处理",
+  processing: "正在处理",
+  completed: "已完成",
+  failed: "未完成",
+  paused: "已暂停",
+  cancelled: "已取消",
+};
+const candidateStates: Record<string, string> = {
+  pending: "待核对",
+  accepted: "已确认",
+  rejected: "未采用",
+  withdrawn: "已撤回",
+};
 const profileDefaults: ScopedModelProfile = {
   provider: "deepseek",
   model: "",
@@ -183,7 +197,7 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
                 setConfig((c) => ({ ...c, enabled: e.target.checked }))
               }
             />
-            启用已获独立资料授权的模型任务
+            启用已授权的文字整理
           </label>
           {(["default", "extraction", "analysis"] as const).map((slot) => (
             <details key={slot}>
@@ -311,10 +325,6 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
               />
             </label>
           ))}
-          <p>
-            当前仅支持文本；视觉、OCR、Embedding
-            和供应商自动降级未开放。密钥继续使用原服务端配置。
-          </p>
           <Button
             disabled={busy}
             onClick={() =>
@@ -337,7 +347,7 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
       )}
       {tab === "policy" && (
         <div className={styles.form}>
-          <h2>指定素材版本的处理范围</h2>
+          <h2>素材处理授权</h2>
           <label>
             素材 ID
             <input
@@ -397,9 +407,9 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
                 setApprovedText("");
               }}
             >
-              <option value="deterministic_only">仅内部确定性处理</option>
+              <option value="deterministic_only">仅限内部规则处理</option>
               <option value="controlled_internal_ai">
-                仅受控内部 AI（当前未配置执行器）
+                仅限内部 AI（暂不可用）
               </option>
               <option value="redacted_external">仅已核对的脱敏文字</option>
               <option value="approved_provider">
@@ -489,7 +499,7 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
                   "ai",
                 );
                 setPolicyRevision((v) => v + 1);
-                setError("此版本的处理授权已保存；旧结果不会跨策略复用。");
+                setError("已保存素材授权。");
               })
             }
           >
@@ -574,7 +584,7 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
               .flatMap((t) =>
                 t.attempts_log.map((record) => ({ content: record })),
               )}
-            label="Pitch 任务当前筛选的有界样本"
+            label="当前任务统计"
           />
           <div className={styles.tableScroll}>
             <table>
@@ -613,8 +623,7 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
                   <tr key={t.id}>
                     <td>{TASK_LABELS[t.task]}</td>
                     <td>
-                      {t.state}
-                      {t.error_code ? " · " + t.error_code : ""}
+                      {taskStates[t.state] ?? "状态未知"}
                     </td>
                     <td>{new Date(t.created_at).toLocaleString("zh-CN")}</td>
                     <td>
@@ -749,10 +758,10 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
           <ul className={styles.rows}>
             {ops.candidates.map((c) => (
               <li key={c.id} style={{ display: "block" }}>
-                <span>
-                  {c.content.title} · 来源项目版本 {c.project_version} ·{" "}
-                  {c.state}
-                </span>
+                <div className={styles.candidateHeading}>
+                  <strong>{c.content.title}</strong>
+                  <span>{candidateStates[c.state] ?? "待核对"}</span>
+                </div>
                 <div className={styles.actions}>
                   <Button
                     variant="ghost"
@@ -940,7 +949,7 @@ function CandidateContent({ content }: { content: SlideContent }) {
               {b.limitations.join("；")}
             </p>
           ) : b.kind === "image" ? (
-            <p>图片：{b.alt}（媒体仍按原权限在素材库核对）</p>
+            <p>图片：{b.alt}</p>
           ) : b.kind === "map" ? (
             table(
               ["地图点位", "经度", "纬度"],
