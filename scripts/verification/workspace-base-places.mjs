@@ -1,3 +1,4 @@
+import { openMapDrawingTools } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
 
 // Actual legend control and public SDK state; never write SDK/private DOM state.
@@ -11,6 +12,7 @@ export async function verifyBaseMapPlaces(page, { width, evidencePrefix = 'map-b
       identity: document.querySelector('.workspace-building[data-building-id]')?.getAttribute('data-building-id') ?? null,
     };
   });
+  await openMapDrawingTools(page);
   const before = await snapshot();
   assert.deepEqual(before.features, ['bg', 'building', 'road'], 'base POIs are quiet by default while roads/buildings remain');
   await page.evaluate(() => { window.__placesMapReference = window.__workspaceMap; });

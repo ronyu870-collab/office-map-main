@@ -130,7 +130,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   // This route contains only the public research article. Session expiry still
   // clears credentials; readers simply remain on the article as visitors.
-  const readingPublicReport = pathname === '/occupier-insights';
+  const readingPublicReport = pathname === '/occupier-insights' || pathname === '/occupier-insights/v2';
   const handlesSignOutInPlace = readingPublicReport || isPitchSharePath(pathname);
   const router = useRouter();
 

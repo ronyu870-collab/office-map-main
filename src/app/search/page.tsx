@@ -5,15 +5,63 @@ import Link from 'next/link';
 import { AppHeader, Input, LoadingState } from '@/src/components/ui';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { getBuildings, type BuildingRow } from '@/src/services/apiClient';
+import { getBuildings } from '@/src/services/apiClient';
 import { fetchFutureSupplyPayload } from '@/src/services/mapDataClient';
 import { searchLeaseCompanies } from '@/src/services/leaseCompanyLookupClient';
 import { canAccessModule } from '@/src/utils/accessControl';
-import { buildingChoices, matchesBuildingChoice } from '@/src/lib/broker/buildingChoices';
+import { buildingChoices, normalizeBuildingQuery } from '@/src/lib/broker/buildingChoices';
+import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import { dealHistoryHref, mapBuildingHref } from '@/src/lib/broker/links';
 import type { LeaseCompanySuggestion } from '../lease-submission/leaseCompanyLookup';
 
-const action = 'inline-flex min-h-11 items-center rounded-md px-2 text-sm text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-surface-alt)]';
+const action = 'inline-flex min-h-11 items-center text-sm text-[var(--cd-color-brand)] hover:underline';
+const pageSize = 20;
+
+async function stockChoices() {
+  const rows = await getBuildings({ select: 'id,name,former_names,district,submarket,grade,location_lng,location_lat' });
+  const missing = new Set(rows.filter(row => !hasMapCoordinates({ location_lng: row.lng, location_lat: row.lat })).map(row => row.id));
+  return buildingChoices(rows).map(item => ({ ...item, located: !missing.has(item.value), supplyType: '' }));
+}
+
+async function futureChoices() {
+  const rows = await fetchFutureSupplyPayload();
+  const byId = new Map(rows.map(row => [row.id, row]));
+  return buildingChoices(rows).map(item => {
+    const row = byId.get(item.value);
+    return { ...item, located: hasMapCoordinates(row), supplyType: ['未来供应', row?.type].filter(Boolean).join(' · ') };
+  });
+}
+
+type Choices = Awaited<ReturnType<typeof stockChoices>>;
+
+function useCatalog(load: () => Promise<Choices>) {
+  const [rows, setRows] = React.useState<Choices | null>();
+  const [attempt, setAttempt] = React.useState(0);
+  React.useEffect(() => {
+    let active = true;
+    void load().then(
+      data => { if (active) setRows(data); },
+      () => { if (active) setRows(null); },
+    );
+    return () => { active = false; };
+  }, [load, attempt]);
+  return { rows, retry: () => { setRows(undefined); setAttempt(value => value + 1); } };
+}
+
+function matchRank(keywords: string[], query: string) {
+  const [name, ...aliases] = keywords;
+  if (name === query) return 0;
+  if (aliases.includes(query)) return 1;
+  if (keywords.some(value => value.startsWith(query))) return 2;
+  if (keywords.some(value => value.includes(query))) return 3;
+  return Infinity;
+}
+
+function CatalogStatus({ label, catalog, matched }: { label: string; catalog: ReturnType<typeof useCatalog>; matched: boolean }) {
+  if (catalog.rows === undefined) return <p role="status">正在读取{label}…</p>;
+  if (catalog.rows === null) return <p role="status">{label}读取失败。<button type="button" className={action} onClick={catalog.retry}>重试{label}</button></p>;
+  return matched ? null : <p>没有匹配的{label}。</p>;
+}
 
 export default function BrokerSearchPage() {
   const { session, status } = useAppSession();
@@ -27,27 +75,12 @@ export default function BrokerSearchPage() {
 function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
   const [input, setInput] = React.useState(() => typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('q')?.slice(0, 200) ?? '');
   const [composing, setComposing] = React.useState(false);
-  const [catalog, setCatalog] = React.useState<{ stock: BuildingRow[]; future: BuildingRow[]; errors: string[] }>();
-  const [retry, setRetry] = React.useState(0);
+  const stock = useCatalog(stockChoices);
+  const future = useCatalog(futureChoices);
+  const [limit, setLimit] = React.useState(pageSize);
+  const [companyAttempt, setCompanyAttempt] = React.useState(0);
   const [companyRead, setCompanyRead] = React.useState<{ query: string; results: LeaseCompanySuggestion[] | null }>();
   const query = composing ? '' : input.trim();
-  React.useEffect(() => {
-    let alive = true;
-    void Promise.allSettled([
-      getBuildings({ select: 'id,name,former_names,district,submarket,grade,location_lng,location_lat' }),
-      fetchFutureSupplyPayload(),
-    ]).then(([stock, future]) => {
-      if (!alive) return;
-      setCatalog({
-        stock: stock.status === 'fulfilled' ? stock.value : [],
-        future: future.status === 'fulfilled' ? future.value.map(row => ({
-          ...row, name: row.name, lng: row.location_lng, lat: row.location_lat,
-        } as BuildingRow)) : [],
-        errors: [stock.status === 'rejected' ? '楼宇' : '', future.status === 'rejected' ? '未来供应' : ''].filter(Boolean),
-      });
-    });
-    return () => { alive = false; };
-  }, [retry]);
   React.useEffect(() => {
     if (!query || !companyAccess) return;
     const controller = new AbortController();
@@ -58,59 +91,71 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
       );
     }, 280);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [companyAccess, query, retry]);
-  const stock = React.useMemo(() => buildingChoices(catalog?.stock ?? []), [catalog]);
-  const future = React.useMemo(() => buildingChoices(catalog?.future ?? []), [catalog]);
-  const matched = query ? [
-    ...stock.filter(item => matchesBuildingChoice(item, query)).map(item => ({ ...item, future: false })),
-    ...future.filter(item => matchesBuildingChoice(item, query)).map(item => ({ ...item, future: true })),
-  ] : [];
+  }, [companyAccess, query, companyAttempt]);
+  const matches = React.useMemo(() => {
+    const key = normalizeBuildingQuery(query);
+    if (!key) return [];
+    return [
+      ...(stock.rows ?? []).map(item => ({ item, future: false })),
+      ...(future.rows ?? []).map(item => ({ item, future: true })),
+    ].map(row => ({ ...row, rank: matchRank(row.item.keywords, key) }))
+      .filter(row => Number.isFinite(row.rank))
+      .sort((a, b) => a.rank - b.rank || a.item.label.localeCompare(b.item.label, 'zh-CN'));
+  }, [query, stock.rows, future.rows]);
   const companies = companyRead?.query === query ? companyRead.results : undefined;
   const back = `/search?${new URLSearchParams({ q: input })}`;
 
   const updateInput = (value: string) => {
     setInput(value);
+    setLimit(pageSize);
+    if (value.trim() !== input.trim()) setCompanyRead(undefined);
     window.history.replaceState(null, '', value ? `/search?${new URLSearchParams({ q: value })}` : '/search');
   };
 
+  const contentWidth = companyAccess ? 'max-w-7xl' : 'max-w-4xl';
+
   return <div className="min-h-dvh bg-[var(--cd-color-canvas)]">
-    <header className="border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"><AppHeader title="统一搜索" homeHref="/" /></header>
-    <main className="mx-auto w-full max-w-3xl px-4 py-5">
-      <label htmlFor="broker-search" className="mb-2 block text-sm font-medium">楼宇、项目或企业</label>
-      <Input id="broker-search" value={input} maxLength={200} placeholder="输入名称或曾用名" onChange={event => updateInput(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
-      {query && <>
-        <section className="mt-5" aria-label="楼宇与项目">
+    <header className="border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"><AppHeader title="统一搜索" homeHref="/" className={`mx-auto w-full ${contentWidth}`} /></header>
+    <main className={`mx-auto w-full px-4 py-5 sm:px-5 lg:py-8 ${contentWidth}`}>
+      <div className="max-w-3xl">
+        <label htmlFor="broker-search" className="mb-2 block text-sm font-medium">楼宇、项目或企业</label>
+        <Input id="broker-search" value={input} maxLength={200} placeholder="输入名称或曾用名" onChange={event => updateInput(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
+      </div>
+      {query && <div className={`mt-5 grid gap-5 lg:gap-10 ${companyAccess ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
+        <section className="min-w-0" aria-label="楼宇与项目">
           <h2 className="text-sm font-semibold">楼宇与项目</h2>
-          {!catalog ? <p role="status" className="py-2 text-sm">正在读取楼宇与项目…</p> : <>
-            {catalog.errors.length > 0 && <p role="status" className="text-sm">{catalog.errors.join('、')}读取失败。<button type="button" className={action} onClick={() => setRetry(value => value + 1)}>重试</button></p>}
-            {!matched.length && !catalog.errors.length && <p className="py-2 text-sm">没有匹配的楼宇或项目。</p>}
-            <ul className="divide-y divide-[var(--cd-color-border)]">
-              {matched.slice(0, 20).map(item => {
-                const row = (item.future ? catalog.future : catalog.stock).find(row => row.id === item.value);
-                const located = Number.isFinite(row?.lng) && Number.isFinite(row?.lat);
-                return <li key={`${item.future}:${item.value}`} className="py-2 text-sm">
-                  <p className="break-words font-medium">{item.label}{item.future ? ' · 未来供应' : ''}</p>
-                  <p className="break-words text-[var(--cd-color-text-secondary)]">{item.detail}{item.aliases.length > 0 ? ` · 曾用名：${item.aliases.join('、')}` : ''}</p>
-                  <div className="flex flex-wrap gap-x-2">
-                    {located ? <Link prefetch={false} className={action} href={mapBuildingHref(item.value, { future: item.future, back })}>地图详情</Link> : <span className="self-center text-sm">暂无地图坐标</span>}
-                    {companyAccess && !item.future && <Link prefetch={false} className={action} href={dealHistoryHref({ id: item.value, name: item.label }, back)}>成交</Link>}
-                    {!item.future && <Link prefetch={false} className={action} href={mapBuildingHref(item.value, { section: 'brochure', back })}>楼书与资料</Link>}
-                  </div>
-                </li>;
-              })}
-            </ul>
-            {matched.length > 20 && <p className="text-sm">显示前 20 项，请缩小搜索范围。</p>}
-          </>}
+          <div className="text-sm text-[var(--cd-color-text-secondary)]">
+            <CatalogStatus label="存量楼宇" catalog={stock} matched={matches.some(row => !row.future)} />
+            <CatalogStatus label="未来供应" catalog={future} matched={matches.some(row => row.future)} />
+          </div>
+          <ul className="divide-y divide-[var(--cd-color-border)]">
+            {matches.slice(0, limit).map(({ item, future }) => (
+              <li key={`${future}:${item.value}`} className="flex flex-wrap items-center gap-x-4 text-sm">
+                <Link prefetch={false} href={mapBuildingHref(item.value, { future, back })}
+                  className="min-w-0 flex-[1_1_14rem] break-words py-2 hover:underline">
+                  <span className="block font-semibold">{item.label}<span className="sr-only"> 地图详情</span></span>
+                  <span className="text-[var(--cd-color-text-secondary)]">
+                    {[item.supplyType, item.detail, !item.located && '暂无地图坐标', item.aliases.length > 0 && `曾用名：${item.aliases.join('、')}`].filter(Boolean).join(' · ')}
+                  </span>
+                </Link>
+                {!future && <div className="flex gap-3 text-[var(--cd-color-text-secondary)]">
+                  {companyAccess && <Link prefetch={false} className="inline-flex min-h-11 items-center hover:underline" href={dealHistoryHref({ id: item.value, name: item.label }, back)}>成交</Link>}
+                  <Link prefetch={false} className="inline-flex min-h-11 items-center hover:underline" href={mapBuildingHref(item.value, { section: 'brochure', back })}>楼书与资料</Link>
+                </div>}
+              </li>
+            ))}
+          </ul>
+          {matches.length > limit && <button type="button" className={action} onClick={() => setLimit(value => value + pageSize)}>查看更多（剩余 {matches.length - limit} 项）</button>}
         </section>
-        {companyAccess && <section className="mt-5" aria-label="企业">
+        {companyAccess && <section className="min-w-0" aria-label="企业">
           <h2 className="text-sm font-semibold">成交库企业</h2>
-          {companies === undefined ? <p role="status" className="py-2 text-sm">正在查询企业…</p> : companies === null ? <p role="status" className="text-sm">企业查询失败。<button type="button" className={action} onClick={() => setRetry(value => value + 1)}>重试</button></p> :
+          {companies === undefined ? <p role="status" className="py-2 text-sm">正在查询企业…</p> : companies === null ? <p role="status" className="text-sm">企业查询失败。<button type="button" className={action} onClick={() => { setCompanyRead(undefined); setCompanyAttempt(value => value + 1); }}>重试企业</button></p> :
             companies.length ? <ul className="divide-y divide-[var(--cd-color-border)]">{companies.map(item => <li key={item.company}>
               <Link prefetch={false} className={action} href={dealHistoryHref({ company: item.company }, back)}>{item.company} · 查看成交</Link>
               {item.matchedFullName && <p className="px-2 pb-2 text-sm">历史填报名称线索：{item.matchedFullName}</p>}
             </li>)}</ul> : <p className="py-2 text-sm">可查看的成交库中没有匹配企业。</p>}
         </section>}
-      </>}
+      </div>}
     </main>
   </div>;
 }

@@ -10,6 +10,8 @@ import { projectContextSchema, type WorkspaceCommand } from './protocol';
 import { getWorkspace } from './workflow';
 import { requireStackingHandoff, stackingReviewBinding, stackingReviewFingerprint, type StackingHandoffPort } from './stacking-handoff';
 
+import { comparisonQuarterFields } from '../comparison';
+
 type HandoffCommand = Extract<WorkspaceCommand, { action: 'review_handoff' | 'add_to_pitch' }>;
 type Handoff = HandoffCommand['handoff'];
 const reviewSchema = z.object({ state: z.string() }).passthrough();
@@ -40,6 +42,7 @@ async function prepareHandoff(ctx: PitchContext, input: Handoff, stackingPort?: 
       pages: [{ title, blocks, sources }],
     };
   }
+  const comparison = source.kind === 'buildings' ? source.comparison : undefined;
   const lease = source.kind === 'lease-search' ? source : undefined;
   const research = source.kind === 'quarterly-research' ? source : undefined;
   if (research && current && current.project.city !== '北京') throw new Error('QUERY_DENIED');
@@ -53,7 +56,7 @@ async function prepareHandoff(ctx: PitchContext, input: Handoff, stackingPort?: 
   const archivedPeriod = archivedEnd && quarterKey(archivedEnd);
   if (archivedPeriod && input.period && input.period !== archivedPeriod) throw new Error('PITCH_HANDOFF_CHANGED');
   const periodKey = lease ? '' : research ? research.edition.replace('Q', '-Q')
-    : archivedPeriod || input.period || current?.workspace.context.period;
+    : archivedPeriod || input.period || comparison?.periods.filter((key): key is string => !!key).sort().at(-1) || current?.workspace.context.period;
   if (!lease && !periodKey) return { status: 'period_required' as const, buildingIds, submarkets, language };
   const period = quarterSchema.parse(lease
     ? { year: Number(lease.to.slice(0, 4)), quarter: Math.ceil(Number(lease.to.slice(5, 7)) / 3) }
@@ -64,8 +67,9 @@ async function prepareHandoff(ctx: PitchContext, input: Handoff, stackingPort?: 
       : analysis || !buildingIds.length ? 'quarter-market-summary'
         : buildingIds.length === 1 ? 'building-profile' : 'project-comparison',
     buildingIds, submarkets, inventory: research ? 'tracked' : analysis?.plan.scope.inventory ?? 'all_authorized', period, start: period, end: period,
-    ...(research ? { researchScope: 'beijing-office-grade-a' } : {}),
-    fields: lease || analysis ? [] : ['totalArea', 'vacantArea', 'netEffectiveRent'],
+    ...(research ? { researchScope: 'beijing-office-grade-a', ...(research.view ? {researchView: research.view} : {}) } : {}),
+    ...(comparison ? { comparison } : {}),
+    fields: comparison ? comparisonQuarterFields(comparison) : lease || analysis ? [] : ['totalArea', 'vacantArea', 'netEffectiveRent'],
     chart: lease && lease.view !== 'transactions' ? 'bar' : 'table', direction: lease?.direction ?? 'asc',
     from: lease?.from ?? period.year + '-01-01', to: lease?.to ?? period.year + '-12-31',
     leaseSource: lease?.dataset ?? 'combined', measure: lease?.view === 'industry-area' ? 'area' : 'count',
@@ -73,11 +77,11 @@ async function prepareHandoff(ctx: PitchContext, input: Handoff, stackingPort?: 
   });
   const snapshot = await runPitchDataAdapter(ctx, parameters, language, false, analysis?.plan);
   if (!lease && !analysis && buildingIds.length) {
-    const included = new Set(snapshot.results[0].table.rows.map(row => row.entityId));
+    const included = new Set(snapshot.results.flatMap(result => result.table.rows.map(row => row.entityId)));
     if (buildingIds.some(id => !included.has(id))) throw new Error('QUERY_DENIED');
   }
   const binding = { ...snapshot.binding, dataVersion: snapshot.dataVersion, dataAsOf: snapshot.dataAsOf };
-  const version = documentDataVersion(snapshot.results);
+  const version = parameters.researchView ? snapshot.dataVersion : documentDataVersion(snapshot.results);
   const fingerprint = digest(Buffer.from(JSON.stringify({ source, projectId: input.projectId, parameters, language, version, authority: snapshot.binding })));
   return { status: 'ready' as const, buildingIds, submarkets, period: periodKey ?? '', language, binding, version, parameters, fingerprint,
     ...(research ? { sourceCity: '北京' } : {}),
@@ -111,7 +115,7 @@ export async function startHandoff(ctx: PitchContext, command: Extract<HandoffCo
   return reviewSchema.parse(await pitchRpc(ctx, {
     action: 'workspace_handoff_start', projectId, expectedVersion, taskId, sourceProjectId: randomUUID(), create,
     command: {
-      part: { mode: 'handoff', ...(review.stackingSource
+      part: { mode: 'handoff', ...(handoff.syncCaseCandidates ? { syncCaseCandidates: true } : {}), ...(review.stackingSource
         ? { stackingSource: review.stackingSource, dataAsOf: review.binding.dataAsOf, observedOn: review.binding.observedOn }
         : { parameters: review.parameters }),
         language: review.language, dataVersion: review.version,

@@ -206,7 +206,7 @@ export async function checkAllQueryMenus(session, helpers) {
   const tableExport = answer.getByRole('button', { name: '导出表格', exact: true });
   await tableExport.click();
   const exportPanel = await assertMenu(page, tableExport, 'selected table export');
-  assert.equal(await exportPanel.getByRole('combobox', { name: '导出范围', exact: true }).inputValue(), 'selected');
+  await exportPanel.getByText('导出范围：已选项目 · 1 条', { exact: true }).waitFor();
   const selectedFile = page.waitForEvent('download');
   await exportPanel.getByRole('button', { name: 'CSV 与来源', exact: true }).click();
   assert.equal((await selectedFile).suggestedFilename(), 'fixture.zip');

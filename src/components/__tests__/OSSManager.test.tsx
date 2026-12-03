@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OSSManager } from '../OSSManager';
 import type { ResearchLibraryItem } from '../oss/libraryModel';
@@ -31,6 +31,40 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 async function open() { await act(async () => { render(<OSSManager userEmail="admin@example.test" />); }); }
 async function enterFolder() { await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: '甲目录' })[0]); }); }
+
+describe('research library batch delete confirmation', () => {
+  it.each([
+    { action: '仅删除当前可见的 1 项', includeHidden: false },
+    { action: '确认删除 2 项（含隐藏项）', includeHidden: true },
+  ])('deletes only the targets confirmed by $action', async ({ action, includeHidden }) => {
+    const folderPath = '甲目录/文件夹 A/';
+    const filePath = '甲目录/文件 B.pdf';
+    await open();
+    fetchMock.mockResolvedValueOnce(response([{ name: folderPath, type: 'folder' }, file(filePath)]));
+    await enterFolder();
+    fireEvent.click(screen.getAllByRole('checkbox', { name: '选择 文件夹 A' })[0]);
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索当前目录资料' }), { target: { value: '文件 B' } });
+    expect(screen.queryByRole('checkbox', { name: '选择 文件夹 A' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('checkbox', { name: '选择 文件 B.pdf' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '删除选中' }));
+
+    const dialog = within(screen.getByRole('dialog', { name: '批量删除确认' }));
+    const folderTarget = within(dialog.getByText('文件夹 A').closest('li')!);
+    expect(folderTarget.getByText(folderPath)).toBeVisible();
+    expect(folderTarget.getByText('文件夹（递归删除全部子内容）')).toBeVisible();
+    expect(dialog.getByText('文件 B.pdf')).toBeVisible();
+    expect(dialog.getByText(filePath)).toBeVisible();
+    expect(dialog.getByText('其中包含 1 项在当前筛选下已隐藏的项目')).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => fireEvent.click(dialog.getByRole('button', { name: action })));
+
+    const deleted = fetchMock.mock.calls
+      .filter(([, request]) => request.method === 'POST')
+      .map(([url]) => new URL(url, 'http://localhost').searchParams.get('file'));
+    expect(deleted.sort()).toEqual((includeHidden ? [folderPath, filePath] : [filePath]).sort());
+  });
+});
 
 describe('research library directory request ordering', () => {
   it('reuses a verified read-only directory after a short return but reloads after credential rotation', async () => {
@@ -204,4 +238,111 @@ describe('research library directory request ordering', () => {
     expect(signal.aborted).toBe(true);
     await act(async () => { pending.resolve(response()); });
   });
+});
+
+it('keeps the folder through token renewal and selects the current search results on mobile', async () => {
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button', { name: '甲目录' });
+  const listing = [file('甲目录/A.pdf'), file('甲目录/B.pdf')];
+  fetchMock.mockResolvedValue(response(listing));
+  await enterFolder();
+  const filter = screen.getByRole('button', { name: '筛选与排序' });
+  expect(filter).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(filter);
+  expect(filter).toHaveAttribute('aria-expanded', 'true');
+  auth.token = 'renewed';
+  await act(async () => view.rerender(<OSSManager userEmail="admin@example.test" />));
+  expect(within(screen.getByRole('navigation', { name: '资料库路径' })).getByText('甲目录')).toBeVisible();
+  expect(fetchMock.mock.lastCall?.[1].headers.Authorization).toBe('Bearer renewed');
+  const input = screen.getByRole('textbox', { name: '搜索当前目录资料' });
+  fireEvent.change(input, { target: { value: 'A.pdf' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: '全选当前筛选结果' }));
+  fireEvent.change(input, { target: { value: '' } });
+  expect(screen.getAllByLabelText('选择 A.pdf')[0]).toBeChecked();
+  expect(screen.getAllByLabelText('选择 B.pdf')[0]).not.toBeChecked();
+});
+
+it('finishes a queued upload with the renewed credentials in its original directory', async () => {
+  const prepare = deferred<Response>();
+  let finishUpload!: () => void;
+  vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+    status = 200;
+    upload = new EventTarget();
+    open() {}
+    send() { finishUpload = () => this.dispatchEvent(new Event('load')); }
+  });
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.includes('prepare-upload')) return prepare.promise;
+    if (url.includes('confirm-upload')) return Response.json({ status: 'success' });
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button', { name: '甲目录' });
+  await enterFolder();
+  const fileName = '报告.pdf';
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {
+    target: { files: [new File(['test'], fileName, { type: 'application/pdf' })] },
+  });
+  expect(await screen.findByText('等待上传')).toBeVisible();
+  auth.token = 'renewed';
+  await act(async () => view.rerender(<OSSManager userEmail="admin@example.test" />));
+  await act(async () => prepare.resolve(Response.json({ status: 'success', host: 'https://example.invalid',
+    files: [{ file_name: folder.name + fileName, operation_id: 'fixture' }] })));
+  await waitFor(() => expect(finishUpload).toBeTypeOf('function'));
+  await act(async () => finishUpload());
+  expect(await screen.findByText('上传完成')).toBeVisible();
+  const confirmation = fetchMock.mock.calls.find(([url]) => url.includes('confirm-upload'));
+  expect(confirmation?.[1].headers.Authorization).toBe('Bearer renewed');
+  expect(within(screen.getByRole('navigation', { name: '资料库路径' })).getByText('甲目录')).toBeVisible();
+});
+
+it('retries just the failed version confirmation with its original receipt and zero additional transfers', async () => {
+  let sent = 0, confirmations = 0, prepared = 0;
+  const receipts: string[] = [];
+  vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+    status = 200; upload = new EventTarget(); open() {} abort() {}
+    send() { sent++; queueMicrotask(() => this.dispatchEvent(new Event('load'))); }
+  });
+  fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+    if (url.includes('prepare-upload')) { prepared++; return Response.json({status:'success',host:'https://example.invalid',files:[{file_name:'A.pdf',operation_id:'r1'}]}); }
+    if (url.includes('confirm-upload')) {
+      receipts.push(JSON.parse(String(init.body)).operation_id);
+      return ++confirmations === 1 ? Response.json({}, {status:503}) : Response.json({status:'success'});
+    }
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {target:{files:[new File(['test'],'A.pdf')]}});
+  const retry = await screen.findByRole('button',{name:'重试 A.pdf'});
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  expect(await screen.findByText('上传完成')).toBeVisible();
+  expect([prepared,sent]).toEqual([1,1]); expect(receipts).toEqual(['r1','r1']);
+});
+
+it('cancels queued and in-flight files individually and completes the other upload', async () => {
+  const active = new Map<string, EventTarget>();
+  const confirmations: string[] = [];
+  vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+    status = 200; upload = new EventTarget(); open() {}
+    send(body: FormData) { active.set(String(body.get('key')), this); }
+    abort() { this.dispatchEvent(new Event('abort')); }
+  });
+  fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+    if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',files:['A.pdf','B.pdf','C.pdf'].map(name=>({file_name:name,operation_id:name}))});
+    if (url.includes('confirm-upload')) { confirmations.push(JSON.parse(String(init.body)).operation_id); return Response.json({status:'success'}); }
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {target:{files:['A.pdf','B.pdf','C.pdf'].map(name=>new File(['test'],name))}});
+  await waitFor(()=>expect(active.size).toBe(2));
+  fireEvent.click(screen.getByRole('button',{name:'取消上传 C.pdf'}));
+  fireEvent.click(screen.getByRole('button',{name:'取消上传 A.pdf'}));
+  await act(async()=> { active.get('B.pdf')!.dispatchEvent(new Event('load')); });
+  expect(await screen.findByText('上传完成')).toBeVisible();
+  expect(screen.getByText('已取消')).toBeVisible();
+  expect(screen.getByText('已停止传输')).toBeVisible();
+  expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations).toEqual(['B.pdf']);
 });

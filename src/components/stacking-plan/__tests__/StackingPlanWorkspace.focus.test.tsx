@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import postcss from 'postcss';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StackingPlanWorkspace } from '../StackingPlanWorkspace';
+import styles from '../StackingPlanWorkspace.module.css';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 
 const mocks = vi.hoisted(() => ({
@@ -40,6 +44,88 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => fixture })));
 });
 
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it('allows page panning from both horizontally scrollable unit tracks', () => {
+  const sheet = postcss.parse(readFileSync(resolve('src/components/stacking-plan/StackingPlanWorkspace.module.css'), 'utf8'));
+  for (const track of ['.units', '.miniUnits']) {
+    const overflow: string[] = [];
+    sheet.walkRules(rule => {
+      if (!rule.selectors.includes(track)) return;
+      rule.walkDecls('overflow-x', decl => { overflow.push(decl.value); });
+      rule.walkDecls('touch-action', decl => {
+        expect(decl.value.split(/\s+/)).toEqual(expect.arrayContaining([
+          expect.stringMatching(/^(auto|manipulation|pan-y)$/),
+        ]));
+      });
+    });
+    expect(overflow).toContain('auto');
+  }
+});
+
+describe('Stacking Plan detail modality', () => {
+  function viewport(initialWidth: number) {
+    let width = initialWidth;
+    const changes = new EventTarget();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() {
+        const maxWidth = query.match(/max-width:\s*([\d.]+)px/)?.[1];
+        const exclusiveWidth = query.match(/width\s*<\s*([\d.]+)px/)?.[1];
+        return maxWidth !== undefined ? width <= Number(maxWidth)
+          : exclusiveWidth !== undefined && width < Number(exclusiveWidth);
+      },
+      addEventListener: changes.addEventListener.bind(changes),
+      removeEventListener: changes.removeEventListener.bind(changes),
+    }));
+    return (nextWidth: number) => act(() => {
+      width = nextWidth;
+      changes.dispatchEvent(new Event('change'));
+    });
+  }
+
+  it.each([640, 700, 1280])('keeps in-page details non-modal at %spx', async width => {
+    viewport(width);
+    const overflow = document.body.style.overflow;
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: '分层详情' }));
+    const trigger = screen.getByRole('button', { name: /奥迪/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    expect(document.body.style.overflow).toBe(overflow);
+    const details = screen.getByRole('complementary', { name: '租赁单元详情' });
+    expect(details).not.toHaveAttribute('aria-modal');
+    expect(details).not.toHaveClass(styles.drawerActive);
+    expect(screen.queryByRole('button', { name: '关闭租赁详情' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('moves the open mobile drawer in-page and restores scrolling at 640px', async () => {
+    const resize = viewport(639);
+    const overflow = document.body.style.overflow;
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: /奥迪/ }));
+
+    const details = screen.getByRole('dialog', { name: '租赁单元详情' });
+    expect(details).toHaveAttribute('aria-modal', 'true');
+    expect(details).toHaveClass(styles.drawerActive);
+    expect(screen.getByRole('button', { name: '关闭租赁详情' })).toHaveClass(styles.drawerBackdrop);
+    expect(screen.getByRole('button', { name: '关闭详情' })).toHaveFocus();
+    expect(document.body.style.overflow).toBe('hidden');
+
+    resize(639.5);
+    expect(details).toHaveAttribute('aria-modal', 'true');
+    resize(640);
+    expect(screen.getByRole('complementary', { name: '租赁单元详情' })).toBe(details);
+    expect(details).not.toHaveAttribute('aria-modal');
+    expect(details).not.toHaveClass(styles.drawerActive);
+    expect(document.body.style.overflow).toBe(overflow);
+  });
+});
+
 describe('Stacking Plan actual workspace focus continuity', () => {
   it('keeps Stacking Plan tenant input focused through filters, mid-word edits and Chinese IME', async () => {
     render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
@@ -64,6 +150,28 @@ describe('Stacking Plan actual workspace focus continuity', () => {
     expect(screen.getByLabelText('租户 / 用途')).toBe(tenant);
     expect(document.activeElement).toBe(tenant);
     expect(tenant.value).toBe('奥迪租户中国');
+  });
+
+  it('locks every draft field until the save settles and retains the draft on failure', async () => {
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: /奥迪/ }));
+    fireEvent.click(screen.getByRole('button', { name: /编辑信息/ }));
+    const notes = screen.getByLabelText('备注 / 待核验事项');
+    fireEvent.change(notes, { target: { value: '需复核面积' } });
+    let rejectSave!: (error: Error) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject; }));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    for (const label of ['租户 / 用途', '来源标注状态', '单元面积（㎡）', '备注 / 待核验事项']) {
+      expect(screen.getByLabelText(label)).toBeDisabled();
+    }
+    await waitFor(() => expect(rejectSave).toBeTypeOf('function'));
+    await act(async () => rejectSave(new Error('保存失败')));
+    expect(notes).toBeEnabled();
+    expect(notes).toHaveValue('需复核面积');
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ space: { ...fixture.spaces[0], notes: '需复核面积', revision: 2 } })));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await screen.findByRole('button', { name: /编辑信息/ });
+    expect(screen.getByText('草稿修改已保存，空间事实仍属待核验来源。')).toBeVisible();
   });
 
   it('keeps unsaved notes editable during the filter transition and does not rewrite the source snapshot', async () => {

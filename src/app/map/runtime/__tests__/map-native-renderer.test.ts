@@ -281,8 +281,9 @@ describe('native map visual hierarchy', () => {
       expect(populated?.textContent).toContain('¥205.8');
       expect(populated?.title).toContain('空置率31.0%');
       expect(populated?.textContent).toContain('甲乙级 1 个');
-      expect(populated?.querySelector('.map-submarket-bubble__details')?.textContent).toBe('¥205.8 · 甲乙级 1 个');
-      expect(populated?.classList.contains('map-submarket-bubble--compact')).toBe(false);
+      expect(populated?.querySelector('.map-submarket-bubble__primary')?.textContent).toBe('¥205.8');
+      expect(populated?.querySelector('.map-submarket-bubble__secondary')?.textContent).toBe('31.0%');
+      expect(populated?.querySelector('.map-submarket-bubble__count')?.textContent).toBe('甲乙级 1 个');
       expect(contents.find(node => node.title.startsWith('CBD'))?.textContent).toContain('¥305');
       const pending = contents.find(node => node.title.startsWith('四季青'));
       expect(pending?.textContent).toBe('四季青区域资料');

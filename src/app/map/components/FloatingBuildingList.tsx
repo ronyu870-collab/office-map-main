@@ -1,5 +1,5 @@
 'use client';
-import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { MAX_PITCH_BUILDINGS, PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { coordinateNotice } from '@/src/lib/map-coordinates';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
@@ -8,6 +8,8 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { MapDisclosure } from './MapDisclosure';
+import { requestMapBuildingComparison } from '../MapBuildingCompareBridge';
+import { hasMapEscapeDialog } from '../workspace/escape';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 import { BuildingBasicCard } from './BuildingBasicCard';
 import { futureSupplyDate, isPendingFutureSupply } from '@/src/lib/future-supply-status';
@@ -51,7 +53,8 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const resetScroll = useMapReadingScroll(listContainerRef, 'listScroll', active);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const isDemo = useIsDemo();
-  const [selectionMode, setSelectionMode] = React.useState(false);
+  const pitchEnabled = usePitchHandoffEnabled();
+  const [selectionMode, setSelectionMode] = useMapReadingState('listSelectionMode', false);
   const [exportOpen, setExportOpen] = React.useState(false);
   const [layout, setLayout] = React.useState<ComparisonLayout>('rows');
   const [exportBusy, setExportBusy] = React.useState(false);
@@ -61,7 +64,13 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const selectedKeys = new Set(selectedComparisonBuildings.map(comparisonKey));
   const resultKeys = new Set(results.map(comparisonKey));
   const hiddenSelection = selectedComparisonBuildings.filter(building => !resultKeys.has(comparisonKey(building)));
-  const selectedPeriods = selectionMode ? new Set(selectedComparisonBuildings.map(building => listBuildingValues(building).period)) : null;
+  const stockSelection = selectedComparisonBuildings.filter(building => building._dataType !== 'future');
+  const comparisonTarget = stockSelection.find(isCurrent) ?? stockSelection[0];
+  const sendToPitch = pitchEnabled && !isDemo && !getImpersonationTargetUserId() && selectedComparisonBuildings.length > 0;
+  const pitchBuildings = stockSelection.slice(0, MAX_PITCH_BUILDINGS);
+  const futureSelected = stockSelection.length < selectedComparisonBuildings.length;
+  const pitchOverflow = stockSelection.length > MAX_PITCH_BUILDINGS;
+  const selectedPeriods = selectionMode && sendToPitch ? new Set(pitchBuildings.map(building => listBuildingValues(building).period)) : null;
   const commonPeriod = selectedPeriods?.size === 1 ? selectedPeriods.values().next().value : null;
 
   React.useEffect(() => {
@@ -113,8 +122,9 @@ export default function FloatingBuildingList({ buildings, active = true, display
   React.useEffect(() => {
     if (!active) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="dialog"][aria-modal="true"]'))) return;
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      if (event.key !== 'Escape' || event.defaultPrevented || hasMapEscapeDialog()) return;
+      event.preventDefault();
+      onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -240,14 +250,27 @@ export default function FloatingBuildingList({ buildings, active = true, display
           <div className="workspace-comparison-actions">
             <button type="button" className="workspace-business-action" disabled={!results.length}
               onClick={() => onComparisonSelectionChange(results, true)}>全选当前结果</button>
+            <button type="button" className="workspace-business-action" disabled={!comparisonTarget}
+              onClick={() => {
+                if (!comparisonTarget) return;
+                requestMapBuildingComparison({
+                  buildingId: comparisonTarget.id, buildingName: comparisonTarget.name,
+                  competitorIds: stockSelection.filter(building => building.id !== comparisonTarget.id).map(building => building.id),
+                });
+              }}>楼宇对比</button>
             <button type="button" className="workspace-business-action" disabled={!selectedComparisonBuildings.length || isDemo}
               onClick={() => { setExportError(null); setExportOpen(true); }}>导出对比图 PNG</button>
-            {!isDemo && !getImpersonationTargetUserId() && selectedComparisonBuildings.length > 0 &&
-              selectedComparisonBuildings.every(building => building._dataType !== 'future') &&
-              <PitchHandoffLink source={{ kind: 'buildings', buildingIds: selectedComparisonBuildings.map(building => building.id) }}
+            {sendToPitch && (pitchBuildings.length > 0
+              ? <PitchHandoffLink source={{ kind: 'buildings', buildingIds: pitchBuildings.map(building => building.id) }}
                 period={commonPeriod?.replace('Q', '-Q')}
-                className="workspace-business-action workspace-resource-action" label="将所选楼宇加入 Pitch" />}
+                className="workspace-business-action workspace-resource-action" label="将所选楼宇加入 Pitch" />
+              : <button type="button" className="workspace-business-action" disabled>加入 Pitch</button>)}
           </div>
+          {sendToPitch && (futureSelected || pitchOverflow) ? <p className="workspace-note" role="status">
+            {futureSelected ? 'Pitch 暂不支持未来供应。' : ''}
+            {!pitchBuildings.length ? '请选择存量楼宇。'
+              : pitchOverflow ? `单次上限为 ${MAX_PITCH_BUILDINGS} 栋，将交接前 ${MAX_PITCH_BUILDINGS} 栋存量楼宇。` : `将交接 ${pitchBuildings.length} 栋已选存量楼宇。`}
+          </p> : null}
           {hiddenSelection.length ? <div className="workspace-comparison-outside"><p className="workspace-note">其中 {hiddenSelection.length} 栋不在当前结果中。</p><button type="button" className="workspace-business-action" onClick={() => onComparisonSelectionChange(hiddenSelection, false)}>移除结果外已选项目</button></div> : null}
           {isDemo ? <p className="workspace-note">演示账号不提供未脱敏数据导出。</p> : null}
         </section>

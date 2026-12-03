@@ -81,6 +81,12 @@ describe('Research Library page', () => {
     render(<OSSPage />);
 
     expect(screen.getByTestId('oss-manager')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '主页' })).toHaveAttribute('href', '/');
+    const back = screen.getByRole('link', { name: '返回首页' });
+    const title = screen.getByRole('heading', { name: '研究资料库' });
+    const search = screen.getByRole('link', { name: '统一搜索' });
+    expect(back).toHaveAttribute('href', '/');
+    expect(search).toHaveAttribute('href', '/search');
+    expect(back.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(title.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

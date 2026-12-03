@@ -108,6 +108,12 @@
   max-width: 1260px;
   margin: 0 auto;
 }
+.projectList {
+  max-width: none;
+}
+.projectList .filters {
+  max-width: 860px;
+}
 .content .content {
   padding: 16px 0;
 }
@@ -607,6 +613,7 @@
     display: none;
   }
   .panelTools { display: flex; justify-content: center; }
+  .panelTools:not([data-mobile="preview"]),
   .editor:not([data-mobile="preview"]) .center {
     display: none;
   }
@@ -639,6 +646,18 @@
   .left .ribbon { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
 }
 @media (max-width: 700px) {
+  .projectList .rows > li {
+    display: grid;
+    gap: 4px;
+  }
+  .projectList .rowTitle {
+    width: 100%;
+  }
+  .projectList .actions {
+    justify-content: flex-start;
+    gap: 4px;
+  }
+
   .nav {
     gap: 20px;
     padding: 0 16px;

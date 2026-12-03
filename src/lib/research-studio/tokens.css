@@ -1,0 +1,48 @@
+/* Colliers Research Studio — Refined Editorial Design System
+ * Warm alabaster ground, tactile elevated paper cards, restrained Colliers Blue accent.
+ * Strictly 2 weights (400 / 600), crisp typographic hierarchy, wide-screen editorial balance.
+ */
+:root {
+  --rs-ground: #f5f3ee;
+  --rs-surface: #fcfbf8;
+  --rs-surface-subtle: #efece5;
+  --rs-surface-muted: #e8e4db;
+  --rs-surface-hover: #f3f0e8;
+
+  --rs-border: rgba(24, 34, 44, 0.08);
+  --rs-border-strong: rgba(24, 34, 44, 0.16);
+  --rs-shadow-sm: 0 1px 2px rgba(24, 34, 44, 0.04), 0 4px 12px rgba(24, 34, 44, 0.03);
+  --rs-shadow-md: 0 2px 6px rgba(24, 34, 44, 0.04), 0 14px 32px rgba(24, 34, 44, 0.06);
+
+  --rs-radius-sm: 8px;
+  --rs-radius-md: 12px;
+  --rs-radius-lg: 16px;
+  --rs-radius-pill: 999px;
+
+  --rs-max-width: 1320px;
+
+  --rs-ink: #18222c;
+  --rs-ink-muted: #55616d;
+  --rs-ink-soft: #6c7783;
+
+  --rs-brand: #0b4b85;
+  --rs-brand-hover: #083b6a;
+  --rs-brand-soft: rgba(11, 75, 133, 0.08);
+  --rs-brand-mid: #4b79a6;
+
+  --rs-warm: #b05337;
+  --rs-warm-soft: rgba(176, 83, 55, 0.09);
+  --rs-sage: #266650;
+  --rs-sage-soft: rgba(38, 102, 80, 0.09);
+  --rs-illustrative: #8a949e;
+
+  --rs-fs-hero: clamp(28px, 2.8vw, 36px);
+  --rs-fs-heading: clamp(20px, 1.7vw, 24px);
+  --rs-fs-body: 15px;
+  --rs-fs-meta: 13.5px;
+}
+
+::selection {
+  background: rgba(11, 75, 133, 0.16);
+  color: #18222c;
+}

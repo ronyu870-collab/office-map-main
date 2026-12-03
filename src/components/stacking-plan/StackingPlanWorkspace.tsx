@@ -50,6 +50,9 @@ type Payload = {
 };
 type ExportScope = 'visible' | 'all';
 
+// This query controls both the fixed drawer styles and its modal behavior.
+const MODAL_DRAWER_QUERY = '(width < 640px)';
+
 const FILTERS: { value: SpaceFilter; label: string }[] = [
   { value: 'all', label: '全部状态' }, { value: 'occupied', label: '已租' },
   { value: 'vacant', label: '空置' }, { value: 'other', label: '其他用途' },
@@ -148,7 +151,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   }, []);
 
   useEffect(() => {
-    const query = window.matchMedia?.('(max-width: 760px)');
+    const query = window.matchMedia?.(MODAL_DRAWER_QUERY);
     if (!query) return;
     const update = () => setMobileDrawer(query.matches);
     update(); query.addEventListener?.('change', update);
@@ -169,6 +172,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   const rows = useMemo(() => selectFloorRows(floors, unitList, filter, search),
     [floors, unitList, filter, search]);
   const selected = unitList.find(s => s.id === selectedId) ?? null;
+  const modalDrawerOpen = mobileDrawer && selected !== null;
   const dirty = Boolean(isEditing && selected && (edit.tenant_name !== (selected.tenant_name ?? '') || edit.occupancy_status !== selected.occupancy_status || edit.area_sqm !== (selected.area_sqm === null ? '' : String(selected.area_sqm)) || edit.notes !== (selected.notes ?? '')));
   useUnsavedNavigation(dirty);
   useEffect(() => {
@@ -187,8 +191,8 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   useEffect(() => {
     if (!selected) return;
     const keyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Tab' && mobileDrawer) {
-        const controls = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea,a[href],[tabindex="0"]') ?? []).filter(el => el.getClientRects().length > 0);
+      if (event.key === 'Tab' && modalDrawerOpen) {
+        const controls = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]') ?? []).filter(el => el.getClientRects().length > 0);
         const first = controls[0], last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -196,13 +200,14 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeUnit(); }
     };
     window.addEventListener('keydown', keyboard);
-    const mobile = mobileDrawer;
-
     const previous = document.body.style.overflow;
-    if (mobile) document.body.style.overflow = 'hidden';
-    return () => { window.removeEventListener('keydown', keyboard); if (mobile) document.body.style.overflow = previous; };
-  }, [selectedId, dirty, closingUnit, mobileDrawer]);
-  useEffect(() => { if (selectedId && mobileDrawer) drawer.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }); }, [selectedId, mobileDrawer]);
+    if (modalDrawerOpen) document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', keyboard);
+      if (modalDrawerOpen) document.body.style.overflow = previous;
+    };
+  }, [selectedId, dirty, closingUnit, modalDrawerOpen]);
+  useEffect(() => { if (modalDrawerOpen) drawer.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }); }, [selectedId, modalDrawerOpen]);
   useEffect(() => () => closeAnimation.current?.cancel(), []);
   const selectedFloor = floors.find(f => f.id === selected?.floor_id);
   const linked = selected ? unitList.filter(s => matchingTenant(selected, s)) : [];
@@ -293,6 +298,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
           area_sqm: parsedArea, notes: edit.notes,
         },
       });
+      if (loadedIdentity.current !== identity) return;
       setPayload(previous => previous && ({
         ...previous, spaces: previous.spaces.map(s => s.id === selected.id ? next.space as Space : s),
       }));
@@ -437,19 +443,13 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
         <Link href={brokerReturn(backHref) ?? mapBuildingHref(buildingId)} prefetch={false} className={styles.back}>
           <ArrowLeft size={16} /> 返回项目详情
         </Link>
-        <span className={styles.brand}>Stacking Plan</span>
+        <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
+        <button type="button" onClick={refreshData} disabled={refreshing}
+          className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
       </header>
 
       <div className={styles.container} aria-busy={refreshing}>
         {refreshing && payload ? <p role="status" className={styles.refreshStatus}>正在刷新，保留上次结果…</p> : null}
-        <div className={styles.heading}>
-          <div>
-            <h1>{payload?.building.name ?? '楼宇租赁堆叠图'} <span>Stacking Plan</span></h1>
-          </div>
-          <button type="button" onClick={refreshData} disabled={refreshing}
-            className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
-        </div>
-
         {status === 'loading' ? <div className={styles.state}>正在校验管理员身份…</div>
           : unauthorized ? <div className={styles.state}>仅管理员账号可访问此功能。<a href="/map">返回地图</a></div>
           : !payload && !error ? <div className={styles.state}>正在读取楼层资料…</div>
@@ -595,9 +595,10 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                 </div>
               </section>
 
-              {selected && <button type="button" aria-label="关闭租赁详情" className={styles.drawerBackdrop} data-closing={closingUnit || undefined}
+              {modalDrawerOpen && <button type="button" aria-label="关闭租赁详情" className={styles.drawerBackdrop} data-closing={closingUnit || undefined}
                 onClick={closeUnit}/>}
-              <aside role={mobileDrawer ? 'dialog' : undefined} aria-modal={mobileDrawer || undefined} ref={drawer} inert={closingUnit || undefined} aria-hidden={closingUnit || undefined} data-closing={closingUnit || undefined} className={[styles.details, selected ? styles.drawerActive : styles.detailsHidden].join(' ')}
+              <aside role={modalDrawerOpen ? 'dialog' : undefined} aria-modal={modalDrawerOpen || undefined} ref={drawer} inert={closingUnit || undefined} aria-hidden={closingUnit || undefined} data-closing={closingUnit || undefined}
+                className={[styles.details, modalDrawerOpen && styles.drawerActive, !selected && styles.detailsHidden].filter(Boolean).join(' ')}
                 aria-label="租赁单元详情">
                 {selected && <>
                   <div className={styles.detailHeader}>
@@ -633,10 +634,10 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                     </div>) : <p className={styles.none}>暂无租金记录</p>}
 
                   {!isEditing ? <>
-                    <button type="button" className={styles.editButton} onClick={() => setIsEditing(true)}>
+                    <button type="button" className={styles.editButton} disabled={saving} onClick={() => setIsEditing(true)}>
                       <Edit3 size={16}/> 编辑信息 <ChevronRight size={15}/>
                     </button>
-                  </> : <div className={styles.editPanel}>
+                  </> : <fieldset disabled={saving} aria-label="编辑单元信息" className={styles.editPanel}>
                     <div className={styles.editPanelHeader}><h3>编辑信息</h3><button type="button"
                       onClick={() => setIsEditing(false)}>取消编辑</button></div>
                     <div className={styles.field}><label htmlFor="sp-tenant">租户 / 用途</label>
@@ -656,7 +657,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                     <button type="button" onClick={() => void save()} disabled={saving} className={styles.save}>
                       <Check size={16}/>{saving ? '正在保存…' : '保存修改'}
                     </button>
-                  </div>}
+                  </fieldset>}
                 </>}
               </aside>
             </div>}

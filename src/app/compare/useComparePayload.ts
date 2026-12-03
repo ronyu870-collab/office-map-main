@@ -27,8 +27,9 @@ export function useComparePayload({ token, userId, role, targetUserId }: Compare
       clearTimeout(refreshTimer);
       expiresAt = Infinity;
       setState(previous => {
-        const value = previous.retry === retry && (hasSnapshot || (isSelection && previous.key !== key)) ? previous.value : null;
-        return { ...initial, key, retry, value, loading: !hasSnapshot, refreshing: hasSnapshot };
+        const sameRead = previous.retry === retry && previous.key === key && Boolean(previous.value);
+        const value = sameRead || (isSelection && previous.retry === retry) ? previous.value : null;
+        return { ...initial, key, retry, value, loading: !sameRead, refreshing: sameRead };
       });
       try {
         const payload = await fetchComparePayload({ token, userId, role, targetUserId }, slice);

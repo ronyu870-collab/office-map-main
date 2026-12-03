@@ -12,6 +12,7 @@ import type { WorkspaceBuildingDetail } from './workspace/buildingDetail';
 import { observeMapCanvas } from './runtime/observeMapCanvas';
 import { WorkspaceBuildingDetail as BuildingDetailView, type BuildingReadingState } from './components/WorkspaceBuildingDetail';
 import { MapQuerySelection } from './MapQuerySelection';
+import { MapBuildingCompareBridge } from './MapBuildingCompareBridge';
 import type { QueryMapContext } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { BuildingContext } from '@/src/lib/intelligence/query/buildingCards';
 import { readMapFilterPreference } from './model/mapFilterPreference';
@@ -236,7 +237,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   }, [preferenceKey, buildingFocus, initialIntelligenceHandoff, queryContext, filterState, searchInput]);
   const keyword = searchInput.trim();
   const fullListFilterKey = React.useMemo(() => JSON.stringify([keyword, filterState, compareGroups]), [keyword, filterState, compareGroups]);
-  const futureSupplyEnabled = !queryContext && (filterState?.showFutureSupply ?? true);
+  const candidateIds = React.useMemo(() => initialIntelligenceHandoff?.candidateIds
+    ? new Set(initialIntelligenceHandoff.candidateIds) : null, [initialIntelligenceHandoff]);
+  const futureSupplyEnabled = !candidateIds && !queryContext && (filterState?.showFutureSupply ?? true);
   const researchFutureState = !futureSupplyEnabled ? 'disabled'
     : filteredFutureState?.filterKey === fullListFilterKey ? filteredFutureState.status : 'loading';
   const [settledFullListFilterKey, setSettledFullListFilterKey] = React.useState<string | null>(null);
@@ -360,7 +363,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
       // viewer/editor/admin 读取同一楼宇范围；角色差异只体现在业务写权限。索引只构建一次。
       const role = userRoleRef.current;
-      mapDataStoreRef.current.replaceBuildings(buildings);
+      mapDataStoreRef.current.replaceBuildings(candidateIds ? buildings.filter(building => candidateIds.has(building.id)) : buildings);
       const visible = mapDataStoreRef.current.getRoleVisible(role);
       recordMapStartup('stock_data_ready');
       setAllBuildings(visible);
@@ -376,7 +379,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     } finally {
       if (!isCancelled()) setMapDataLoading(false);
     }
-  }, []);
+  }, [candidateIds]);
 
   const { controllerRef, mapReady, mapStage } = useMapRuntime({
     enabled: allowed,
@@ -388,6 +391,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setEditingBuilding({ id: buildingId, name: buildingName });
     },
     onReady: async (controller, isCancelled) => {
+      controller.showCandidateMarkers = Boolean(candidateIds);
       controller.setBaseMapPointsVisible(readingStore.baseMapPointsVisible === true);
       controller.setWorkspaceDetailHandler(detail => {
         if (isCancelled()) return;
@@ -401,7 +405,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setFutureLoadState('loading');
       const [_, future] = await Promise.allSettled([
         loadMapData(controller, isCancelled),
-        queryContext ? Promise.resolve([]) : controller.fetchFutureSupplies(),
+        (queryContext || candidateIds) ? Promise.resolve([]) : controller.fetchFutureSupplies(),
       ]);
       if (isCancelled()) return;
       if (future.status === 'fulfilled') {
@@ -591,7 +595,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     // An explicit authorized identity remains visible when its grade/district is
     // unknown; the default category checkboxes must not silently drop it. Any
     // deliberate narrowing/search continues through the existing filter engine.
-    const exactQueryGroup = queryContext && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
+    const exactQueryGroup = (queryContext || candidateIds) && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
     const filtered = (exactQueryGroup ? mapDataStoreRef.current.getRoleVisible(userRoleRef.current) : selectStock(activeFilterState, ctrl))
       .filter(building => activeFilterState.submarkets.length !== 1 || activeFilterState.submarkets.includes(normalizeMapSubmarket(building.submarket)))
       .filter(building => !queryContext || queryIds.has(building.id)
@@ -599,6 +603,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     const overviewBuildings = overviewFilters ? selectStock(overviewFilters, ctrl) : undefined;
     setBenchmarkStock(benchmarkFilters ? { filterKey: fullListFilterKey, buildings: overviewBuildings ?? selectStock(benchmarkFilters, ctrl) } : undefined);
 
+    if (initialIntelligenceHandoff && stockLoaded && !intelligenceCandidatesResolved) setIntelligenceCandidatesResolved(true);
     if (!mapReady) {
       // Business data remains usable while the SDK/tiles are loading or unavailable.
       setFilteredBuildings(filtered);
@@ -634,7 +639,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
          });
       }
       if (activeFilterState.subwayStation && activeFilterState.subwayDistance) {
-         ctrl.drawSubwayRadius(activeFilterState.subwayStation, activeFilterState.subwayDistance);
+         if (!competitorModeRef.current) ctrl.drawSubwayRadius(activeFilterState.subwayStation, activeFilterState.subwayDistance);
       } else {
          if (ctrl.radiusCircle) { ctrl.map.remove(ctrl.radiusCircle); ctrl.radiusCircle = null; }
          if (ctrl.stationMarker) { ctrl.map.remove(ctrl.stationMarker); ctrl.stationMarker = null; }
@@ -658,9 +663,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       });
     };
     if (!loadFuture) setSettledFullListFilterKey(fullListFilterKey);
-    if (initialIntelligenceHandoff && !intelligenceCandidatesResolved) {
-      setIntelligenceCandidatesResolved(true);
-    }
 
     // 竞品分析模式下跳过地图标记渲染，避免覆盖竞品标记
     if (!competitorModeRef.current) {
@@ -681,7 +683,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
     if (initialIntelligenceHandoff && !intelligenceAutoFitDoneRef.current && filtered.length > 0) {
       intelligenceAutoFitDoneRef.current = true;
-      ctrl.fitToBuildings(filtered);
+      ctrl.fitToBuildings(filtered, false, false, Boolean(candidateIds));
     }
 
     // ================= 🌟 未来新增供应分支逻辑 (修复后) =================
@@ -741,10 +743,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, selectStock, renderStock]);
+  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, selectStock, renderStock, candidateIds, initialIntelligenceHandoff, intelligenceCandidatesResolved]);
 
   const handleFilterChange = React.useCallback((state: SidebarFilterState) => {
     cancelPendingBuildingNavigation();
+    if (competitorModeRef.current && state.subwayStation && (state.subwayStation.name !== filterState?.subwayStation?.name
+      || state.subwayDistance !== filterState?.subwayDistance || state.subwayLine !== filterState?.subwayLine)) {
+      controllerRef.current?.clearCompetitorElements?.();
+    }
     const researchSubmarket = workspaceRef.current.research?.submarket;
     if (researchSubmarket && (state.submarkets.length !== 1 || state.submarkets[0] !== researchSubmarket)) {
       dispatchWorkspace({ type: 'end-research' });
@@ -758,7 +764,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
     if (isDefault && !hasOtherWorkspaceState) setIsListVisible(false);
     queueSettledFilterAudit(state);
-  }, [activeCompareGroups.length, keyword, queueSettledFilterAudit, cancelPendingBuildingNavigation]);
+  }, [activeCompareGroups.length, keyword, queueSettledFilterAudit, cancelPendingBuildingNavigation, controllerRef, filterState]);
 
   const handleCompareGroupsChange = React.useCallback((groups: CompareGroup[]) => {
     cancelPendingBuildingNavigation();
@@ -822,6 +828,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     if (returnState.right?.future && !futureLoaded) return;
     restoredReturn.current = true;
     const state = restoreWorkspace(returnState, allBuildings, futureSupplies);
+    const targetId = returnState.nearby?.target ?? (returnState.competitors ? returnState.target : null);
+    const target = targetId && allBuildings.find(building => building.id === targetId);
+    if (target) controllerRef.current.restoreNearbyComparison(target, returnState.nearby);
     if (state.right?.kind === 'building') {
       const ctrl = controllerRef.current;
       if (state.right.building._dataType === 'future') ctrl.openFutureSupplyInfoWindow(state.right.building,'map_return');
@@ -832,10 +841,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     if (state.right?.kind !== 'building' && returnState.camera) {
       canvasCoordinator.current?.focus({ center: returnState.camera.center, camera: returnState.camera, exact: true });
       restoreCamera.current = null;
-    }
-    if (returnState.competitors) {
-      setCompetitorBuildings(allBuildings.filter(building => returnState.competitors!.includes(building.id)));
-      setTargetBuildingId(returnState.target);
     }
     window.dispatchEvent(new CustomEvent('map-workspace-selection', { detail: state.right?.kind === 'building' ? state.right.building : null }));
   }, [returnState, mapReady, mapDataLoading, stockLoaded, allBuildings, futureSupplies, futureLoaded, controllerRef]);
@@ -851,7 +856,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     const ctrl = controllerRef.current;
     if (!buildingFocus || !mapReady || !ctrl || openedFocus.current === focusKey) return;
     if (returnState && !restoredReturn.current) return;
-    if (returnState?.right?.kind === 'building' && returnState.selected === buildingFocus.id && (buildingFocus.future ? futureSupplies : allBuildings).some(item => item.id === buildingFocus.id)) { openedFocus.current = focusKey; return; }
     let cancelled = false;
     const open = async () => {
       if (!buildingFocus.future && mapDataLoading) return;
@@ -860,9 +864,13 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       const item = items.find(entry => entry.id === buildingFocus.id);
       if (!item) { setFocusStatus({ key: focusKey, found: false }); return; }
       openedFocus.current = focusKey;
-      changeWorkspaceView('map');
-      if (buildingFocus.future) ctrl.openFutureSupplyInfoWindow(item,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
-      else ctrl.openBuildingInfoWindow(item.id,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
+      const restoredBuilding = returnState?.right?.kind === 'building'
+        && returnState.right.id === item.id && Boolean(returnState.right.future) === buildingFocus.future;
+      if (!restoredBuilding) {
+        changeWorkspaceView('map');
+        if (buildingFocus.future) ctrl.openFutureSupplyInfoWindow(item,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
+        else ctrl.openBuildingInfoWindow(item.id,buildingFocus.back?.startsWith('/search')?'search':'direct_link');
+      }
       if (!buildingFocus.future && buildingFocus.section) {
         window.dispatchEvent(new CustomEvent('broker:building-section', {
           detail: { id: item.id, name: item.name, section: buildingFocus.section },
@@ -942,7 +950,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   const saveReturnRef = React.useRef(() => {});
   saveReturnRef.current = () => {
-    if (!allowed || queryContext || initialIntelligenceHandoff) return;
+    if (!allowed || (returnState && !restoredReturn.current) || queryContext || initialIntelligenceHandoff || (buildingFocus && focusStatus?.key !== focusKey)) return;
     const map = controllerRef.current?.map;
     const center = map?.getCenter?.();
     const point: [number, number] | null = center ? [center.getLng?.() ?? center.lng ?? center[0], center.getLat?.() ?? center.lat ?? center[1]] : null;
@@ -954,7 +962,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       filters: serializableMapFilters(filterState),
       right: compactView(workspace.right), history: workspace.history.map(compactView).filter((item): item is NonNullable<typeof item> => Boolean(item)),
       leftOpen: workspace.leftOpen, widths: workspace.widths, reading: readingStore,
-      comparison: [], competitors: competitorBuildings?.map(building => building.id) ?? null, target: targetBuildingId,
+      comparison: [], nearby: controllerRef.current?.getNearbyComparison?.(),
       groups: compareGroups,
       research: workspace.research ? { ...workspace.research, filters: serializableMapFilters(workspace.research.filters) ?? createDefaultFilterState() } : null,
     };
@@ -962,9 +970,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     rememberMapEntry(returnToken, workspace.right?.kind === 'building' ? { id: workspace.right.building.id, future: workspace.right.building._dataType === 'future' } : null);
   };
   React.useEffect(() => {
-    if (!mapReady || !stockLoaded || (buildingFocus && !openedFocus.current && !restoredReturn.current)) return;
+    if (!mapReady || !stockLoaded) return;
     saveReturnRef.current();
-  }, [workspace.right, workspace.focus, mapReady, stockLoaded, buildingFocus]);
+  }, [workspace.right, workspace.focus, competitorBuildings, mapReady, stockLoaded, focusKey, focusStatus?.key]);
   React.useEffect(() => {
     const save = () => saveReturnRef.current();
     // Capture before client navigation, middle-click or a new-tab context menu.
@@ -976,9 +984,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   }, []);
   const restoredComparisonBuildings = React.useMemo(() => {
     if (!futureLoaded || !returnState?.reading.comparisonIds) return [];
-    const selected = new Set(returnState.reading.comparisonIds);
-    return [...allBuildings, ...futureSupplies.map(building => ({ ...building, _dataType: 'future' as const }))]
-      .filter(building => selected.has(`${building._dataType === 'future' ? 'future' : 'existing'}:${building.id}`));
+    const byKey = new Map<string, FullListBuilding>([
+      ...allBuildings.map(building => [`existing:${building.id}`, building] as const),
+      ...futureSupplies.map(building => [`future:${building.id}`, { ...building, _dataType: 'future' as const }] as const),
+    ]);
+    return returnState.reading.comparisonIds.flatMap(key => {
+      const building = byKey.get(key);
+      return building ? [building] : [];
+    });
   }, [futureLoaded, returnState, allBuildings, futureSupplies]);
   const stackingBack = buildingDetail ? `/map?building=${encodeURIComponent(buildingDetail.building.id)}&resume=${returnToken}` : undefined;
 
@@ -986,6 +999,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   return (
     <MapReadingContext.Provider value={readingStore}>
+      <MapBuildingCompareBridge />
       <MapWorkbenchView
         restoredComparisonBuildings={restoredComparisonBuildings}
         comparisonIdentityKey={readingScope}
@@ -1075,6 +1089,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
           unavailable: focusStatus?.key === focusKey && !focusStatus.found,
         } : null}
         intelligenceContext={initialIntelligenceHandoff ? {
+          selectedCount: candidateIds?.size,
+          caseProject: initialIntelligenceHandoff.caseProject,
           candidateCount: intelligenceCandidatesResolved ? filteredBuildings.length : null,
           appliedCapabilities: initialIntelligenceHandoff.appliedCapabilities,
         } : null}

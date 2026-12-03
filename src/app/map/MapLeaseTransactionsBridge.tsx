@@ -5,7 +5,8 @@ import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { canAccessModule } from '@/src/utils/accessControl';
 import * as React from 'react';
-import { currentMapReturnHref } from './workspace/continuity';
+import { clearMapBuildingSection, currentMapReturnHref, rememberMapBuildingSection } from './workspace/continuity';
+import { hasMapEscapeDialog } from './workspace/escape';
 import { ChevronDown, ChevronLeft, ChevronRight, Database, X } from 'lucide-react';
 
 import { getSessionFast } from '@/src/services/Auth';
@@ -169,21 +170,22 @@ export function MapLeaseTransactionsBridge() {
   const [expandedReadId, setExpandedReadId] = React.useState<string | null>(null);
 
   const activeContext = context?.scope === sessionScope && status === 'authenticated' ? context : null;
+  const activeBuildingId = activeContext?.buildingId;
   const readKey = activeContext ? JSON.stringify([activeContext.scope, activeContext.buildingId, page]) : '';
   const payload = resource?.key === readKey ? resource.payload : null;
   const error = resource?.key === readKey ? resource.error : null;
   const loading = Boolean(activeContext) && resource?.key !== readKey;
   const dismiss = React.useCallback(() => {
+    if (activeBuildingId) clearMapBuildingSection(activeBuildingId, ['deals']);
     setContext(null);
     if (origin.current?.isConnected && !origin.current.closest('[inert], [aria-hidden="true"]')) origin.current.focus({ preventScroll: true });
-  }, []);
+  }, [activeBuildingId]);
   React.useEffect(() => {
     cache.clear();
     setContext(null);
     setResource(null);
     return () => { cache.clear(); };
   }, [sessionScope]);
-  const activeBuildingId = activeContext?.buildingId;
   React.useLayoutEffect(() => {
     if (activeBuildingId) panel.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }, [activeBuildingId, sessionScope]);
@@ -202,7 +204,8 @@ export function MapLeaseTransactionsBridge() {
       origin.current = button;
       setPage(0);
       setExpandedReadId(null);
-      setContext({ ...nextContext, scope: sessionScope, backHref: currentMapReturnHref(nextContext.buildingId) });
+      rememberMapBuildingSection(nextContext.buildingId, 'deals');
+      setContext({ ...nextContext, scope: sessionScope, backHref: currentMapReturnHref(nextContext.buildingId, 'deals') });
     };
 
     const onSection = (event: Event) => {
@@ -210,7 +213,7 @@ export function MapLeaseTransactionsBridge() {
       if (section !== 'deals' || status !== 'authenticated') return;
       origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setPage(0);
-      setContext({ buildingId: id, buildingName: name, scope: sessionScope, backHref: currentMapReturnHref(id) });
+      setContext({ buildingId: id, buildingName: name, scope: sessionScope, backHref: currentMapReturnHref(id, 'deals') });
     };
     document.addEventListener('click', handleClick, true);
     window.addEventListener('broker:building-section', onSection);
@@ -243,7 +246,7 @@ export function MapLeaseTransactionsBridge() {
   React.useEffect(() => {
     if (!activeContext) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || hasMapEscapeDialog()) return;
       event.preventDefault();
       event.stopPropagation();
       dismiss();

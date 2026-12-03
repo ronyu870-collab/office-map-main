@@ -16,6 +16,8 @@ import { slideContentSchema, type SlideContent } from '../contracts/content';
 import type { PitchContext } from '../data/store';
 import { digest } from '../data/store';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';
+import { comparisonResultKey } from '../comparison';
+import { FIELD_MAP } from '@/src/lib/comparisonFields';
 import { readQuarterlyResearchSnapshot } from './quarterly-research';
 import { analysisPlanAtPeriod, readAnalysisPlan } from './analysis-source';
 import { quarterKey } from '@/src/lib/intelligence/query/contracts';
@@ -36,6 +38,15 @@ export async function searchPitchBuildings(ctx:PitchContext,q:string,offset:numb
   return {items:rows.slice(offset,offset+30).map(r=>({id:r.entityId,name:r.cells.name.kind==='text'?r.cells.name.value:''})),next:rows.length>offset+30?offset+30:null};
 }
 /** A reviewed adapter owns every query/metric. Business templates receive only SlideContent and an immutable receipt. */
+function comparedGroups(p: DynamicParameters) {
+  const groups = new Map<string, string[]>();
+  p.comparison?.periods.forEach((period, index) => {
+    const key = period ?? quarterKey(p.period);
+    groups.set(key, [...(groups.get(key) ?? []), p.buildingIds[index]]);
+  });
+  return [...groups].map(([key, buildingIds]) => ({ buildingIds,
+    period: { year: Number(key.slice(0, 4)), quarter: Number(key.at(-1)) } }));
+}
 export function quarterPlans(p: DynamicParameters): QueryPlan[] {
   if (p.researchScope) return rejected('季度研究的城市样本须由服务端读取。');
   if (p.analysisResult) return [analysisPlanAtPeriod(p.analysisResult.plan, p.period)];
@@ -43,6 +54,8 @@ export function quarterPlans(p: DynamicParameters): QueryPlan[] {
   const list=(fields:string[])=>parseQueryPlan({operation:'list',scope,fields,period:p.period});
   if(['building-profile','project-comparison'].includes(p.templateId)) {
     if(!p.buildingIds.length || p.templateId==='building-profile'&&p.buildingIds.length!==1)rejected('请选择明确的项目；概况模板只接受一个项目。');
+    if (p.comparison) return comparedGroups(p).map(group => parseQueryPlan({ operation: 'list',
+      scope: { ...scope, buildingIds: group.buildingIds }, fields: p.fields, period: group.period }));
     if(!p.fields.length)rejected('请选择需要披露的参数。');return [list(p.fields)];
   }
   if(['rent-comparison','vacancy-comparison'].includes(p.templateId)) {
@@ -82,6 +95,9 @@ function analysisTables({ rows }: QueryResultView['table'], columns: QueryResult
 }
 
 export function resultContent(r: QueryResultView, p: DynamicParameters, language: 'zh'|'en', asOf:string, index:number, projection: 'slide' | 'review' = 'slide'): SlideContent {
+  const compared = p.comparison;
+  const comparisonPeriod = compared ? comparedGroups(p)[index]?.period : undefined;
+  if (comparisonPeriod) asOf = quarterDate(comparisonPeriod.year, comparisonPeriod.quarter);
   const capability=DYNAMIC_CAPABILITIES.find(c=>c.id===p.templateId)!;
   const sourceId=randomUUID(), sourceIds=[sourceId];
   const marketSummary = p.templateId === 'quarter-market-summary';
@@ -103,7 +119,19 @@ export function resultContent(r: QueryResultView, p: DynamicParameters, language
   }
   const trend=r.operation==='trend';
   const blocks:SlideContent['blocks']=[];
-  if (p.analysisResult && r.operation !== 'aggregate') {
+  if (compared) {
+    const english = language === 'en';
+    const role = (id: string) => id === compared.targetId ? (english ? 'Target' : '目标楼')
+      : compared.targetId ? (english ? 'Comparable' : '竞品') : (english ? 'Candidate' : '候选');
+    const sorted = rows.sort((a,b) => p.buildingIds.indexOf(a.entityId) - p.buildingIds.indexOf(b.entityId));
+    const ordered = sorted.map(row => {
+      const cell = row.cells.name;
+      return cell?.kind === 'text' ? { ...row, cells: { ...row.cells,
+        name: { ...cell, value: role(row.entityId) + ' · ' + cell.value } } } : row;
+    });
+    const wanted = new Set(['name', ...compared.fields.map(comparisonResultKey)]);
+    blocks.push(...analysisTables({ ...r.table, rows: ordered }, columns.filter(column => wanted.has(column.key)), sourceIds));
+  } else if (p.analysisResult && r.operation !== 'aggregate') {
     blocks.push(...analysisTables(r.table, columns, sourceIds));
   } else if (marketSummary) {
     if (rows.length !== 1 || !p.analysisResult && columns.length > 12) return rejected('季度汇总超出页面容量，请缩小范围。');
@@ -127,7 +155,7 @@ export function resultContent(r: QueryResultView, p: DynamicParameters, language
   const analysisPlan = p.analysisResult && analysisPlanAtPeriod(p.analysisResult.plan, p.period);
   const analysisStart = analysisPlan && ('base' in analysisPlan ? analysisPlan.base : 'start' in analysisPlan ? analysisPlan.start : null);
   const analysisPeriod = analysisPlan && [analysisStart && quarterKey(analysisStart), quarterKey(p.period)].filter(Boolean).join(' – ');
-  const data:SlideContent={protocol:'colliers-pitch/1',locale:language,title:index?title+' · 参考统计':title,subtitle:analysisPeriod || (trend?`${p.start.year} Q${p.start.quarter} – ${p.end.year} Q${p.end.quarter}`:
+  const data:SlideContent={protocol:'colliers-pitch/1',locale:language,title:index && !compared ? title+' · 参考统计':title,subtitle:comparisonPeriod ? quarterKey(comparisonPeriod) : analysisPeriod || (trend?`${p.start.year} Q${p.start.quarter} – ${p.end.year} Q${p.end.quarter}`:
     marketSummary ? [`${p.period.year} Q${p.period.quarter}`, p.researchScope &&
       (language === 'en' ? 'Authorized tracked buildings' : '获权跟踪样本')].filter(Boolean).join(' · ') : undefined),dataAsOf:asOf,disclosure:'internal',isTestData:false,sources:[provenance],blocks};
   return slideContentSchema.parse(data);
@@ -196,7 +224,9 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
       const plan = verifiedAnalysisPlan ?? (await readAnalysisPlan(ctx, p.analysisResult.requestId, p.analysisResult.resultId)).plan;
       if (compareOutline || JSON.stringify(plan) !== JSON.stringify(p.analysisResult.plan)) throw new Error('PITCH_HANDOFF_CHANGED');
     }
-    if (p.researchScope) {
+    if (p.researchView) {
+      if (compareOutline || !authority.grants.includes('query:quarter')) throw new Error('QUERY_DENIED');
+    } else if (p.researchScope) {
       if (compareOutline) throw new Error('PITCH_INVALID');
       const { plan, snapshots } = await readQuarterlyResearchSnapshot(ctx, authority, p.period);
       plans.push(plan);
@@ -215,7 +245,8 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
         if (!snapshot) throw new Error('PITCH_OUTLINE_DATA_CHANGED');
         results.push(resultViewSchema.parse(executeQueryPlan(plan, [snapshot])));
       }
-    } else for(const plan of quarterPlans(p)){
+    } else for(const plan of quarterPlans(p.comparison ? { ...p, fields: p.fields.filter(field =>
+      authority.fields.includes(field) && (!['height','floors','parking'].includes(field) || authority.grants.includes('query:brochure'))) } : p)){
       plans.push(plan);const snapshots=await readQuerySnapshots(ctx.client,ctx.identity,authority,plan,ctx.signal);
       let result=resultViewSchema.parse(executeQueryPlan(plan,snapshots));
       if(p.templateId==='vacancy-comparison'&&plan.operation==='list') {
@@ -232,12 +263,26 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
     binding={domain:'quarter',permissionRevision:authority.permissionRevision,policyVersion:authority.policyVersion};
     const fresh=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal);if(fresh.permissionRevision!==binding.permissionRevision||!fresh.grants.includes('export:internal'))throw new Error('QUERY_DENIED');
   }
+  if (p.researchView) {
+    const { quarterlyViewSlides } = await import('./quarterly-view');
+    const { slides, version } = await quarterlyViewSlides(ctx,p.period,p.researchView,asOf,language);
+    return {adapter:'pitch-data/1',binding,parameters:p,plans,capturedAt:new Date().toISOString(),dataAsOf:asOf,dataVersion:version,results,content:slides};
+  }
   const core = compareOutline ? results.slice(0, 1) : results;
   const content=core.map((r,i)=>resultContent(r,p,language,asOf,i));
   for (const [index, result] of core.entries()) {
     const base = content[index];
+    const available = new Set(result.table.columns.map(column => column.key));
+    const focus = p.comparison?.fields;
+    const labels = (keys: string[]) => keys.map(key => FIELD_MAP.get(key)?.label).join('、');
+    const reported = labels(focus?.filter(key => available.has(comparisonResultKey(key))) ?? []);
+    const pending = labels(focus?.filter(key => !available.has(comparisonResultKey(key))) ?? []);
+    const focusNote = focus && [
+      reported && (language === 'en' ? 'Included in this table: ' : '本表列示：') + reported,
+      pending && (language === 'en' ? 'Requires separate verification: ' : '须另行核验：') + pending,
+    ].filter(Boolean).join('。');
     content.push({ ...base, title: base.title + (language === 'en' ? ' · Methodology' : ' · 统计口径'),
-      blocks: [{ kind: 'paragraph', text: slideMethod(result, language === 'en').join(' '), sourceIds: base.sources.map(source => source.id) }] });
+      blocks: [{ kind: 'paragraph', text: [focusNote, ...slideMethod(result, language === 'en')].filter(Boolean).join(' '), sourceIds: base.sources.map(source => source.id) }] });
   }
   if (compareOutline) {
     const baseline = comparisonQuarters(p.period);

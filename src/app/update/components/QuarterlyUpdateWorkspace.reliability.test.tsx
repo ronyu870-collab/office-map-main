@@ -529,9 +529,9 @@ function expectReferenceRemoved() {
   expect(screen.getByRole('button', { name: '历史记录' })).toBeInTheDocument();
 }
 const referenceCategories = [
-  { tab: 'GradeA', label: '甲级', quote: '876' },
-  { tab: 'GradeB', label: '乙级', quote: '765' },
-  { tab: 'BP', label: '产业园', quote: '654' },
+  { tab: 'GradeA', label: '甲级', id: 'synthetic-a', quote: '876' },
+  { tab: 'GradeB', label: '乙级', id: 'synthetic-b', quote: '765' },
+  { tab: 'BP', label: '产业园', id: 'synthetic-bp', quote: '654' },
 ];
 async function selectReferenceCategory(label: string) {
   await ready();
@@ -553,7 +553,7 @@ describe('legacy reference banner choices', () => {
     expect(screen.getByRole('button', { name: '提交当前分类' })).toBeEnabled();
     openRecovery();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByRole('status', { name: '原草稿参考提示' })).toHaveTextContent(empty ? '0 个项目' : '3 个项目');
+    expect(screen.getByRole('status', { name: '原草稿参考提示' })).toHaveTextContent(empty ? '0 个项目' : '1 个项目');
     expect(screen.getByRole('button', { name: '导出备份' })).toBeEnabled();
     expect(screen.getByText(/原有草稿 2026 Q3/)).toBeInTheDocument();
     expect(quoteInputs().every((input) => input.value === '')).toBe(true);
@@ -562,7 +562,7 @@ describe('legacy reference banner choices', () => {
     expectReferenceRemoved();
   });
 
-  it.each(referenceCategories)('removes the entire $tab banner only after a successful confirmed restore, including on reload', async ({ tab, label, quote }) => {
+  it.each(referenceCategories)('removes the entire $tab banner only after a successful confirmed restore, including on reload', async ({ tab, label, id, quote }) => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
     const view = render(<QuarterlyUpdateWorkspace />); await selectReferenceCategory(label);
     openRecovery();
@@ -582,13 +582,14 @@ describe('legacy reference banner choices', () => {
     openRecovery();
     await screen.findByText(/原有草稿 2026 Q3/);
     expect(quoteInputs().every((input) => input.value === quote)).toBe(true);
-    expect(JSON.parse(screen.getByText(/"qQuote": "876"/).textContent!)).toEqual({ ...legacyDraft().data.draft_data, __futureSupply__: {} });
+    const visibleDraft = screen.getByRole('dialog').querySelector('details pre')!;
+    expect(JSON.parse(visibleDraft.textContent!)).toEqual({ [id]: { qQuote: quote }, __futureSupply__: {} });
     expect(screen.getByRole('button', { name: '载入草稿' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '返回填写' }));
     expectReferenceRemoved();
   });
 
-  it.each(referenceCategories)('removes the entire ignored $tab banner without saving, deleting or filling any draft, including on reload', async ({ tab, label }) => {
+  it.each(referenceCategories)('removes the entire ignored $tab banner without saving, deleting or filling any draft, including on reload', async ({ tab, label, id, quote }) => {
     const view = render(<QuarterlyUpdateWorkspace />); await selectReferenceCategory(label);
     openRecovery();
     const banner = await screen.findByRole('status', { name: '原草稿参考提示' });
@@ -607,7 +608,8 @@ describe('legacy reference banner choices', () => {
     openRecovery();
     await screen.findByText(/原有草稿 2026 Q3/);
     expect(quoteInputs().every((input) => input.value === '')).toBe(true);
-    expect(JSON.parse(screen.getByText(/"qQuote": "876"/).textContent!)).toEqual({ ...legacyDraft().data.draft_data, __futureSupply__: {} });
+    const visibleDraft = screen.getByRole('dialog').querySelector('details pre')!;
+    expect(JSON.parse(visibleDraft.textContent!)).toEqual({ [id]: { qQuote: quote }, __futureSupply__: {} });
     expect(screen.getByText(/原稿保存时间：2026-06-12T08:30:00.000Z/)).toHaveTextContent('保存时间不代表数据所属季度');
     expect(screen.getByRole('button', { name: '载入草稿' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '返回填写' }));
@@ -849,6 +851,18 @@ describe('mobile project navigation', () => {
   afterEach(() => { state.buildings = originalBuildings; });
   const card = () => within(screen.getByLabelText('手机项目填写区'));
 
+  it('takes the reader from a category validation error to the offending mobile project and input', async () => {
+    const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390);
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    fireEvent.change(quoteInputs()[1], { target: { value: '-1' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+    fireEvent.click(screen.getByRole('button', { name: /Synthetic Tower A2 → 报价 → 报价为负值/ }));
+    expect(screen.getByRole('combobox', { name: '选择项目' })).toHaveValue('building:synthetic-a2');
+    await waitFor(() => expect(card().getByRole('spinbutton', { name: /报价/ })).toHaveFocus());
+    expect(state.rpc).not.toHaveBeenCalled();
+    width.mockRestore();
+  });
+
   it('shows one mobile project, supports direct selection and boundary buttons, and keeps every desktop row', async () => {
     render(<QuarterlyUpdateWorkspace />); await ready();
     const picker = screen.getByRole('combobox', { name: '选择项目' });
@@ -957,6 +971,7 @@ describe('desktop and mobile quarterly presentation parity', () => {
 it('previews pasted values, rejects an invalid range, then saves confirmed cells and an annotation to the existing draft', async () => {
   render(<QuarterlyUpdateWorkspace />);
   await ready();
+  fireEvent.click(await screen.findByText('填写工具'));
   const edit = await screen.findByRole('button', { name: '批量填写 / 复制' });
   fireEvent.click(edit);
   const paste = screen.getByLabelText('粘贴表格内容');
@@ -971,6 +986,7 @@ it('previews pasted values, rejects an invalid range, then saves confirmed cells
   expect(quoteInputs()[0]).toHaveValue(null);
   fireEvent.click(screen.getByRole('button', { name: '写入草稿' }));
   expect(quoteInputs()[0]).toHaveValue(100);
+  fireEvent.click(screen.getByText('填写工具'));
   fireEvent.click(screen.getByRole('button', { name: '单元格备注' }));
   fireEvent.change(screen.getByLabelText('备注内容'), { target: { value: '报价待核对' } });
   fireEvent.click(screen.getByRole('button', { name: '完成' }));
@@ -979,4 +995,34 @@ it('previews pasted values, rejects an invalid range, then saves confirmed cells
   const [, args] = state.rpc.mock.calls.find(([name]) => String(name).includes('draft'))!;
   expect(JSON.stringify(args)).toContain('"qVacArea":"0"');
   expect(JSON.stringify(args)).toContain('"cellNote:qQuote":"报价待核对"');
+});
+
+it.each([false, true])('undoes a paste atomically and protects later edits (changed=%s)', async changed => {
+  render(<QuarterlyUpdateWorkspace />); await ready();
+  fireEvent.change(quoteInputs()[0], { target: { value: '0' } });
+  fireEvent.click(await screen.findByText('填写工具'));
+  fireEvent.click(await screen.findByRole('button', { name: '批量填写 / 复制' }));
+  fireEvent.change(screen.getByLabelText('粘贴表格内容'), { target: { value: '100\t20' } });
+  fireEvent.click(screen.getByRole('button', { name: '预览填写' }));
+  fireEvent.click(screen.getByRole('button', { name: '写入草稿' }));
+  if (changed) fireEvent.change(quoteInputs()[0], { target: { value: '101' } });
+  fireEvent.click(screen.getByRole('button', { name: '撤销本次粘贴' }));
+  expect(quoteInputs()[0]).toHaveValue(changed ? 101 : 0);
+  expect(document.querySelector('[data-quarterly-field="qProp"]')).toHaveValue(changed ? 20 : null);
+});
+
+it('counts and restores only submitted projects of the current category', async () => {
+  state.formal = [{ id: 'r1', building_id: 'synthetic-b', asking_rent: 75 }];
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<QuarterlyUpdateWorkspace />); await ready(); openRecovery();
+  let dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('table')).toHaveAccessibleName('本季度提交记录 · 0 个项目');
+  expect(dialog.getByRole('button', { name: '载入已提交数据' })).toBeDisabled();
+  fireEvent.click(dialog.getByRole('button', { name: '返回填写' }));
+  fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+  await screen.findByRole('region', { name: 'Synthetic Tower B填报' });
+  openRecovery(); dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('table')).toHaveAccessibleName('本季度提交记录 · 1 个项目');
+  fireEvent.click(dialog.getByRole('button', { name: '载入已提交数据' }));
+  expect(quoteInputs()[0]).toHaveValue(75);
 });

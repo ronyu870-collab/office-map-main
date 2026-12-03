@@ -3,6 +3,7 @@
 import { LeaseExpiryLink } from '@/src/components/lease/LeaseExpiryLink';
 import { BrokerSearchLink } from '@/src/components/BrokerSearchLink';
 import * as React from 'react';
+import { getLeaseResume, setLeaseResume } from './leaseResume';
 import dynamic from 'next/dynamic';
 import { formatLeaseRent } from '@/src/utils/formatLeaseRent';
 import Link from 'next/link';
@@ -10,7 +11,7 @@ import { useRouter } from 'next/navigation';
 import { Building2, CheckCircle2, CircleAlert, Edit2, Gift, Plus, RotateCcw } from 'lucide-react';
 
 import { getSessionFast } from '@/src/services/Auth';
-import { getAllBrokers, getAllSubmissions, getMySubmissions, getWeeklyProgress } from '@/src/services/leaseTransactionSubmitService';
+import { getAllBrokers, getAllSubmissions, getMySubmissions, getWeeklyProgress, readOwnLeaseForRecovery } from '@/src/services/leaseTransactionSubmitService';
 import { logAction } from '@/src/utils/audit';
 import { discardUnsentLeaseTransfer, getPendingLeaseTransfers, LeaseTransferError, prepareLeaseTransfer, submitLeaseTransfer } from '@/src/services/leaseTransferService';
 import type { LeaseTransferRecord, PendingLeaseTransfer } from '@/src/services/leaseTransferService';
@@ -229,6 +230,39 @@ export default function LeaseSubmissionPage() {
     return () => { cancelled = true; };
   }, [loadCoreData, loadTeamData, router]);
 
+  const resumed = React.useRef('');
+  const [resumeError, setResumeError] = React.useState('');
+  const [resumeAttempt, retryResume] = React.useReducer((count: number) => count + 1, 0);
+  React.useEffect(() => {
+    if (!ready || !userId || !canWrite || showForm || resumed.current === userId) return;
+    const target = getLeaseResume(userId);
+    if (!target) return;
+    const record = target === 'create' ? null : submissions?.find(item => item.id === target)
+      ?? (isUserAdmin(userRole) ? teamSubmissions.find(item => item.id === target) : null);
+    if (target === 'create' || record) {
+      let active = true;
+      queueMicrotask(() => {
+        if (!active) return;
+        resumed.current = userId;
+        setResumeError('');
+        setEditingRecord(record ?? null);
+        setShowForm(true);
+      });
+      return () => { active = false; };
+    }
+    if (!submissions || submissionsPending || (isUserAdmin(userRole) && (teamLoading || teamError))) return;
+    const controller = new AbortController();
+    void readOwnLeaseForRecovery(userId, target, controller.signal).then(older => {
+      if (controller.signal.aborted) return;
+      resumed.current = userId;
+      if (older) { setEditingRecord(older); setShowForm(true); setResumeError(''); }
+      else { setLeaseResume(userId, null); setResumeError('上次编辑的记录已移除或不再可编辑。'); }
+    }).catch(() => {
+      if (!controller.signal.aborted) setResumeError('暂时无法恢复上次编辑的成交记录。');
+    });
+    return () => controller.abort();
+  }, [ready, userId, userRole, canWrite, showForm, submissions, submissionsPending, teamSubmissions, teamLoading, teamError, resumeAttempt]);
+
   const refreshData = React.useCallback(async () => {
     if (!userId) return;
     setLastSubmissionAt(new Date());
@@ -339,6 +373,7 @@ export default function LeaseSubmissionPage() {
   const progressLabel = progress ? complete ? '本周已完成' : '本周进行中' : progressPending ? '周进度加载中' : '周进度暂不可用';
   const admin = isUserAdmin(userRole);
   const coreReadFailed = Boolean(progressError || submissionsError);
+  const monitoringLinkClass = 'items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]';
 
   return (
     <div className="min-h-screen bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]" inert={buildingSelection !== null}>
@@ -353,12 +388,13 @@ export default function LeaseSubmissionPage() {
           homeHref="/"
           actions={(
             <>
-              {admin && <Link href="/lease-submission/monitoring" className="hidden h-8 items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] sm:inline-flex">团队监控</Link>}
+              {admin && <Link href="/lease-submission/monitoring" className={`hidden min-h-8 sm:inline-flex ${monitoringLinkClass}`}>团队监控</Link>}
               {admin && !getImpersonationTargetUserId() && <LeaseExpiryLink variant="compact" />}
               {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[11px] font-medium text-slate-400">只读模式</span>}
             </>
           )}
         />
+        {admin && <div className="flex justify-end px-3 sm:hidden"><Link href="/lease-submission/monitoring" className={`inline-flex min-h-11 ${monitoringLinkClass}`}>团队监控</Link></div>}
       </header>
 
       <main className="mx-auto max-w-[1500px] space-y-3 p-3 sm:p-5">
@@ -407,6 +443,9 @@ export default function LeaseSubmissionPage() {
           </div>
         </section>
 
+        {resumeError && <p role="status" className="flex items-center gap-2 text-sm text-amber-800">{resumeError}
+          {getLeaseResume(userId) && <button type="button" className="underline" onClick={retryResume}>重试恢复</button>}
+        </p>}
         {(progressError || submissionsError) && <div className="grid gap-2 sm:grid-cols-2">{progressError && <div className="flex items-center gap-2"><ValidationMessage severity="error">本周进度：{progressError}</ValidationMessage><button onClick={() => { void loadProgress(userId); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载本周进度"><RotateCcw size={13} /></button></div>}{submissionsError && <div className="flex items-center gap-2"><ValidationMessage severity="error">提交记录：{submissionsError}</ValidationMessage><button onClick={() => { void loadSubmissions(userId); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载提交记录"><RotateCcw size={13} /></button></div>}</div>}
 
         {transferNotice && <ValidationMessage severity="info">{transferNotice}</ValidationMessage>}
@@ -423,7 +462,7 @@ export default function LeaseSubmissionPage() {
 
       {buildingSelection && <BuildingDealsDrawer record={buildingSelection.record} trigger={buildingSelection.trigger} onClose={() => setBuildingSelection(null)} />}
 
-      {canWrite && showForm ? <LeaseTransactionForm isOpen={showForm} onClose={() => { setShowForm(false); setEditingRecord(null); }} onSubmitSuccess={refreshData} userId={userId} userName={userName} mode={editingRecord ? 'edit' : 'create'} initialData={editingRecord || undefined} /> : null}
+      {canWrite && showForm ? <LeaseTransactionForm isOpen={showForm} onClose={() => { setLeaseResume(userId, null); setShowForm(false); setEditingRecord(null); }} onSubmitSuccess={refreshData} userId={userId} userName={userName} mode={editingRecord ? 'edit' : 'create'} initialData={editingRecord || undefined} /> : null}
 
       {canWrite && transferringRecord && (
         <Dialog

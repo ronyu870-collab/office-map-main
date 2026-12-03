@@ -3,14 +3,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), restore: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
+const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), submit: vi.fn(), restore: vi.fn(), remove: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
 const buildings = [
   { id: 'test-building', name: 'Synthetic Tower', submarket: 'CBD', district: '朝阳区', grade: 'A' },
   { id: 'second-building', name: 'Remote Plaza', submarket: '金融街', district: '西城区', grade: 'A' },
 ];
 vi.mock('@/src/hooks/useBuildings', () => ({ useBuildings: () => ({ buildings, isLoading: false }) }));
-vi.mock('@/src/services/leaseTransactionDraftService', () => ({ getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: vi.fn() }));
-vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: vi.fn(), updateTransaction: (...args: unknown[]) => state.update(...args) }));
+vi.mock('@/src/services/leaseTransactionDraftService', async importOriginal => ({ ...await importOriginal<typeof import('@/src/services/leaseTransactionDraftService')>(), getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: state.remove }));
+vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => ({ select: async () => ({ data: [], error: null }) }) } }));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({
@@ -36,10 +36,53 @@ beforeEach(() => {
   state.companyDeals.mockReset().mockResolvedValue({ records: [] });
   state.companyAssessment.mockReset().mockResolvedValue(undefined);
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 afterEach(cleanup);
 
 describe('lease close protection', () => {
+  it('restores unsaved fields and form controls only for the same user, and forgets an explicit discard', async () => {
+    const form = (userId: string) => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId={userId} userName="Test" />;
+    const first = render(form('owner'));
+    await ready();
+    fireEvent.change(company(), { target: { value: '仅本人可恢复' } });
+    fireEvent.click(screen.getByLabelText('代他人填报', { exact: false }));
+    first.unmount();
+    const second = render(form('another'));
+    await ready();
+    expect(company()).toHaveValue('');
+    expect(screen.getByLabelText(/代他人填报/)).not.toBeChecked();
+    second.rerender(form('owner'));
+    await ready();
+    expect(company()).toHaveValue('仅本人可恢复');
+    expect(screen.getByLabelText(/代他人填报/)).toBeChecked();
+    fireEvent.click(backdrop());
+    fireEvent.click(await screen.findByRole('button', { name: '放弃修改并关闭' }));
+    second.unmount();
+    render(form('owner'));
+    await ready();
+    expect(company()).toHaveValue('');
+    expect(screen.getByLabelText(/代他人填报/)).not.toBeChecked();
+  });
+
+  it('keeps a clean local copy for offline recovery but prefers a newer cloud draft', async () => {
+    openForm(); await ready();
+    fireEvent.change(company(), { target: { value: '已保存的版本' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByText('草稿已保存到云端');
+    cleanup();
+    state.restore.mockRejectedValueOnce(new Error('offline'));
+    openForm(); await ready();
+    expect(company()).toHaveValue('已保存的版本');
+    cleanup();
+    const saved = state.save.mock.calls[0][2];
+    state.restore.mockResolvedValueOnce({ updatedAt: '2026-12-02', draft: {
+      ...saved, values: { ...saved.values, company: '另一窗的新版本' },
+    } });
+    openForm(); await ready();
+    expect(company()).toHaveValue('另一窗的新版本');
+  });
+
   it('prevents all draft fields from accepting input before a delayed cloud restore', async () => {
     let finish!: (value: null) => void;
     state.restore.mockReturnValueOnce(new Promise<null>(resolve => { finish = resolve; }));
@@ -246,6 +289,39 @@ describe('existing record close protection', () => {
   });
 });
 
+describe('existing lease edit payload', () => {
+  async function saveRemarks(initialData: LeaseTransaction) {
+    state.update.mockResolvedValue({ success: true, data: { ...initialData, remarks: 'Updated note' } });
+    fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Updated note' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
+    const confirmation = await screen.findByRole('dialog', { name: '确认更新成交记录' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
+  }
+
+  it('keeps the exact date when only remarks are edited', async () => {
+    const initialData = { ...record, building_grade: '甲级', transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', updated_at: '2024-03-16T00:00:00Z' };
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData} />);
+
+    await saveRemarks(initialData);
+
+    expect(state.update).toHaveBeenCalledWith(initialData.id, expect.objectContaining({
+      transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', remarks: 'Updated note',
+    }), initialData.submitter_id, initialData.updated_at);
+  });
+
+  it('loads and saves low monthly rent in the stored unit', async () => {
+    const initialData = { ...record, building_grade: '甲级', face_rent: 20, effective_rent: 15 };
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData} />);
+
+    expect(screen.getByLabelText(/表面租金 \(元\/㎡\/月\)/)).toHaveValue(20);
+    expect(screen.getByLabelText(/有效租金 \(元\/㎡\/月\)/)).toHaveValue(15);
+    await saveRemarks(initialData);
+
+    expect(state.update.mock.calls[0][1]).toMatchObject({ face_rent: 20, effective_rent: 15 });
+  });
+});
+
 
 describe('duplicate confirmation preserves validated values', () => {
   it('keeps cleared optional numbers null after duplicate and edit confirmation', async () => {
@@ -421,4 +497,157 @@ describe('新增成交的企业联想与近期成交', () => {
     expect(state.companyDeals).toHaveBeenCalledExactlyOnceWith(selected, expect.any(AbortSignal));
     expect(state.companyAssessment).not.toHaveBeenCalled();
   });
+});
+
+it('starts a clean transaction after submitting daily rents and an unknown floor', async () => {
+  const { mapLeaseRecordToFormDefaults } = await import('../leaseEntryModel');
+  state.restore.mockResolvedValueOnce({ updatedAt: '2026-10-25', draft: {
+    values: mapLeaseRecordToFormDefaults({ ...record, floor: '未知', face_rent: 5, effective_rent: 4 }),
+    ui: {
+      faceRentUnit: 'daily', effectiveRentUnit: 'daily', floorUnknown: true, floorInfoUnknown: false,
+      oldAddressUnknown: false, oldSubmarketUnknown: false, oldDistrictUnknown: false, oldGradeUnknown: false,
+      isCustomSubIndustry: false, customSubIndustryText: '', isOnBehalf: false, behalfUserId: '',
+      manualBuilding: false, manualOldBuilding: false, buildingLocked: true, oldBuildingLocked: false,
+    },
+  } });
+  state.submit.mockResolvedValueOnce({ success: true, data: record });
+  openForm(); await ready();
+  expect(document.getElementById('floor')).toBeDisabled();
+  fireEvent.change(company(), { target: { value: '提交后清理' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));
+  expect(state.remove).toHaveBeenCalledWith('synthetic-user', '2026-10-25');
+  expect(window.sessionStorage.getItem('lease-transaction:recovery:synthetic-user')).toBeNull();
+  expect(screen.getByLabelText(/表面租金.*月/)).toHaveValue(null);
+  expect(screen.getByLabelText(/有效租金.*月/)).toHaveValue(null);
+  expect(document.getElementById('floor')).toBeEnabled();
+  expect(company()).toHaveValue('');
+  expect(state.restore).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the pasted message focused and preserves its selection when a corrected company match replaces a stale lookup', async () => {
+  const user = userEvent.setup();
+  let resolveOld!: (result: LeaseCompanyLookupResult) => void;
+  let resolveNew!: (result: LeaseCompanyLookupResult) => void;
+  state.companySearch
+    .mockImplementationOnce(() => new Promise<LeaseCompanyLookupResult>(resolve => { resolveOld = resolve; }))
+    .mockImplementationOnce(() => new Promise<LeaseCompanyLookupResult>(resolve => { resolveNew = resolve; }));
+
+  openForm(); await ready();
+  await user.click(screen.getByText('粘贴成交信息'));
+  const message = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '粘贴一条消息或一行成交数据，可附表头' });
+  await user.click(message);
+  await user.paste('企业：青岸科技；面积：1200㎡');
+  const recognize = () => screen.getByRole('button', { name: '识别字段' });
+  await user.click(recognize());
+  expect(state.companySearch).toHaveBeenLastCalledWith('青岸科技', expect.any(AbortSignal));
+  const firstSignal = state.companySearch.mock.lastCall![1] as AbortSignal;
+
+  await user.click(message);
+  message.setSelectionRange(4, 4);
+  await user.keyboard('云');
+  expect(message).toHaveFocus();
+  expect(message.selectionStart).toBe(5);
+  expect(firstSignal.aborted).toBe(true);
+  await user.keyboard('海');
+  expect(message).toHaveValue('企业：青云海岸科技；面积：1200㎡');
+  expect(message.selectionStart).toBe(6);
+
+  await user.click(recognize());
+  expect(state.companySearch).toHaveBeenLastCalledWith('青云海岸科技', expect.any(AbortSignal));
+  await user.click(message);
+  message.setSelectionRange(4, 6);
+  await act(async () => resolveNew({ suggestions: [{ company: '青云海岸科技有限公司', matchedFullName: '青云海岸科技' }], hasRecentDeals: false }));
+  const review = screen.getByRole('group', { name: '核对后填入' });
+  expect(within(review).getByRole('checkbox', { name: /青云海岸科技有限公司/ })).toBeChecked();
+  await act(async () => resolveOld({ suggestions: [{ company: '旧匹配企业', matchedFullName: '青岸科技' }], hasRecentDeals: false }));
+  expect(screen.getByRole('textbox', { name: '粘贴一条消息或一行成交数据，可附表头' })).toBe(message);
+  expect(message).toHaveFocus();
+  expect([message.selectionStart, message.selectionEnd]).toEqual([4, 6]);
+  expect(screen.queryByText('旧匹配企业')).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '填入所选字段' }));
+  expect(company()).toHaveValue('青云海岸科技有限公司');
+  expect(document.getElementById('area_sqm')).toHaveValue(1200);
+  expect(state.submit).not.toHaveBeenCalled();
+});
+
+it('shows paste differences and writes only selected values with their original rent unit', async () => {
+  openForm(); await ready();
+  fireEvent.change(company(), { target: { value: '保留原企业' } });
+  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '企业：来稿企业；楼宇：Synthetic Tower；面积：1,200㎡；有效租金：5 元/㎡/日' } });
+  fireEvent.click(screen.getByRole('button', { name: '识别字段' }));
+  const review = await screen.findByRole('group', { name: '核对后填入' });
+  expect(within(review).getByRole('checkbox', { name: /保留原企业/ })).not.toBeChecked();
+  expect(document.getElementById('company')).toHaveValue('保留原企业');
+  fireEvent.click(screen.getByRole('button', { name: '填入所选字段' }));
+  expect(document.getElementById('company')).toHaveValue('保留原企业');
+  expect(document.getElementById('area_sqm')).toHaveValue(1200);
+  expect(document.getElementById('effective_rent')).toHaveValue(5);
+  expect(document.getElementById('effective_rent')?.closest('div')?.textContent).toContain('天');
+  expect(state.submit).not.toHaveBeenCalled();
+});
+
+it('restores only locally edited fields for the same record and account; discarding clears its route', async () => {
+  const { shareDestination } = await import('@/src/app/login/shareDestination');
+  const edit = (item: LeaseTransaction, id = 'synthetic-user') => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId={id} userName="Synthetic" mode="edit" initialData={item} />;
+  const form = render(edit(record));
+  await waitFor(() => expect(company()).toHaveValue('Saved company'));
+  fireEvent.change(company(), { target: { value: '本机改名' } });
+  expect(shareDestination('/', '', 'synthetic-user')).toBe('/lease-submission');
+  expect(shareDestination('/', '', 'other')).toBe('/');
+  form.unmount();
+  const other = render(edit(record, 'other'));
+  await waitFor(() => expect(company()).toHaveValue('Saved company'));
+  other.rerender(edit({ ...record, id: 'other-record' }));
+  await waitFor(() => expect(company()).toHaveValue('Saved company'));
+  other.rerender(edit({ ...record, area_sqm: 330 }));
+  await waitFor(() => expect(company()).toHaveValue('本机改名'));
+  expect(document.getElementById('area_sqm')).toHaveValue(330);
+  fireEvent.click(backdrop());
+  fireEvent.click(await screen.findByRole('button', { name: '放弃修改并关闭' }));
+  expect(shareDestination('/', '', 'synthetic-user')).toBe('/');
+});
+
+it.each([
+  {year:2055,quarter:'Q1',id:'transaction_year'},
+  {year:2020,quarter:'unknown',id:'transaction_quarter'},
+])('focuses the actual invalid period input $id after submission', async ({year,quarter,id}) => {
+  render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={{ ...record, transaction_year:year, transaction_quarter:quarter }} />);
+  await waitFor(()=>expect(company()).toHaveValue('Saved company'));
+  fireEvent.click(screen.getByRole('button',{name:'更新记录'}));
+  const input = document.getElementById(id)!;
+  await waitFor(()=>expect(input).toHaveFocus());
+  expect(input).toHaveAttribute('aria-invalid','true');
+  expect(input).toHaveAttribute('aria-describedby',id+'-error');
+});
+
+it('recovers an unreviewed pasted message only for its operator, before any field is applied', async () => {
+  openForm(); await ready();
+  fireEvent.click(screen.getByText('粘贴成交信息'));
+  const label = '粘贴一条消息或一行成交数据，可附表头';
+  fireEvent.change(screen.getByLabelText(label), {target:{value:'企业：尚未核对'}});
+  cleanup(); openForm(); await ready();
+  expect(screen.getByLabelText(label)).toHaveValue('企业：尚未核对');
+  expect(screen.getByText('粘贴成交信息').closest('details')).toHaveAttribute('open');
+  expect(document.getElementById('company')).toHaveValue('');
+  fireEvent.click(backdrop());
+  fireEvent.click(await screen.findByRole('button',{name:'放弃修改并关闭'}));
+  cleanup(); openForm(); await ready();
+  expect(screen.getByLabelText(label)).toHaveValue('');
+});
+
+it('requires a fresh decision if a selected pasted field changed after preview', async () => {
+  openForm(); await ready();
+  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '面积：1200㎡' } });
+  fireEvent.click(screen.getByRole('button', { name: '识别字段' }));
+  const apply = await screen.findByRole('button', { name: '填入所选字段' });
+  const area = document.getElementById('area_sqm')!;
+  fireEvent.change(area, {target:{value:'1500'}});
+  fireEvent.click(apply);
+  expect(area).toHaveValue(1500);
+  expect(screen.getByText('成交面积刚在表单内修改，请重新核对。')).toBeVisible();
+  expect(apply).toBeDisabled();
 });

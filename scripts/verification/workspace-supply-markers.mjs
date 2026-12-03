@@ -1,8 +1,10 @@
+import { openMapDrawingTools } from './workspace-actions.mjs';
 import { verifySelectedRecenter } from './workspace-selected-recenter.mjs';
 import assert from 'node:assert/strict';
 import { waitForVisibleProject } from './workspace-visible-map.mjs';
 
 export async function verifySupplyMarkers(page, { width, openRegion, supplies, evidencePrefix, live = false }) {
+  await openMapDrawingTools(page);
   await openRegion('CBD');
   await page.getByRole('button', { name: '查看全部项目', exact: true }).click();
   const list = page.getByRole('region', { name: '项目列表', exact: true });

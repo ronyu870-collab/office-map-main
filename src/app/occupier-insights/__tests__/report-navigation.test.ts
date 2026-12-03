@@ -74,7 +74,7 @@ describe('occupier report native-scroll navigation', () => {
     const add = vi.spyOn(window, 'addEventListener');
     cleanup = mountReportNavigation(root);
     expect(add).toHaveBeenCalledWith('scroll', expect.any(Function), { passive: true });
-    expect(add).toHaveBeenCalledWith('wheel', expect.any(Function), { passive: true });
+    expect(add.mock.calls.some(([type]) => type === 'wheel')).toBe(false);
     expect(add.mock.calls.some(([type]) => type === 'touchmove')).toBe(false);
   });
 
@@ -98,24 +98,18 @@ describe('occupier report native-scroll navigation', () => {
     expect(window.location.hash).toBe('#checklist');
   });
 
-  it('starts desktop chart motion only after the whole scene arrives', () => {
-    vi.stubGlobal('innerWidth', 1280);
+  it('reveals a chart as soon as it enters the viewport', () => {
+    let notify!: (entries: Partial<IntersectionObserverEntry>[]) => void;
     vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof notify) { notify = callback; }
       observe() {} unobserve() {} disconnect() {}
     });
-    const target = document.getElementById('factors')!;
-    target.innerHTML = '<figure data-study data-reveal></figure>';
-    root.querySelectorAll('section').forEach((section, index) => {
-      vi.mocked(section.getBoundingClientRect).mockImplementation(() => rect(76 + index * 824 - scroll, 824));
-    });
+    const figure = document.createElement('figure');
+    figure.dataset.reveal = '';
+    root.querySelector('section')!.append(figure);
     cleanup = mountReportNavigation(root); flush();
-    scroll = 600; window.dispatchEvent(new Event('scroll')); flush();
-    expect(target.querySelector<HTMLElement>('figure')!.dataset.visible).toBeUndefined();
-    scroll = 824; window.dispatchEvent(new Event('scroll')); flush();
-    expect(target.querySelector<HTMLElement>('figure')!.dataset.visible).toBe('true');
-    expect(target.dataset.entered).toBe('true');
-    cleanup(); cleanup = undefined;
-    expect(target.dataset.entered).toBeUndefined();
+    notify([{ target: figure, isIntersecting: true }]);
+    expect(figure.dataset.visible).toBe('true');
   });
 
   it('ignores malformed and unrelated hashes', () => {

@@ -19,6 +19,10 @@ function pathKey(pathname: string) {
   return pathname.replace(/\/+$/, '') || '/';
 }
 
+export function trackGuardedNavigation(result: Promise<boolean>) {
+  window.dispatchEvent(new CustomEvent('navigation-progress-guard', { detail: result }));
+}
+
 export function NavigationProgress() {
   const pathname = usePathname();
   const pending = useRef({
@@ -66,10 +70,20 @@ export function NavigationProgress() {
       state.expire = setTimeout(finish, MAX_PENDING_MS);
     };
 
+    const handleGuard = (event: Event) => {
+      const attempted = pending.current.expire;
+      const finishAttempt = () => { if (pending.current.expire === attempted) finish(); };
+      void (event as CustomEvent<Promise<boolean>>).detail.then(left => {
+        if (!left) finishAttempt();
+      }, finishAttempt);
+    };
+
     // Observe before Next's handler prevents the browser's default navigation.
     document.addEventListener('click', handleClick, true);
+    window.addEventListener('navigation-progress-guard', handleGuard);
     return () => {
       document.removeEventListener('click', handleClick, true);
+      window.removeEventListener('navigation-progress-guard', handleGuard);
       finish();
     };
   }, [finish]);

@@ -107,6 +107,8 @@ const GROUPS: NavGroup[] = [
   },
 ];
 
+export const AdminMobileNavigation = React.createContext({ open: false, close: () => {} });
+
 interface AdminSidebarProps {
   active: AdminSection;
   onChange?: (section: AdminSection) => void;
@@ -173,16 +175,26 @@ function SidebarContents({ active, onChange, onMobileClose }: AdminSidebarProps)
 }
 
 export function AdminSidebar(props: AdminSidebarProps) {
+  const navigation = React.useContext(AdminMobileNavigation);
+  const open = props.mobileOpen ?? navigation.open;
+  const close = props.onMobileClose ?? navigation.close;
+  const mobilePanel = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement;
+    mobilePanel.current?.querySelector<HTMLButtonElement>('[aria-label="关闭管理导航"]')?.focus();
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); };
+  }, [open]);
   return (
     <>
       <aside className="hidden w-[204px] shrink-0 border-r border-zinc-200 lg:block">
         <SidebarContents {...props} />
       </aside>
-      {props.mobileOpen ? (
+      {open ? (
         <div className="fixed inset-0 z-50 lg:hidden">
-          <button type="button" className="absolute inset-0 bg-[var(--cd-color-overlay)]" onClick={props.onMobileClose} aria-label="关闭管理导航遮罩" />
-          <aside className="absolute inset-y-0 left-0 w-[260px] max-w-[84vw] border-r border-[var(--cd-color-border)] shadow-[var(--cd-shadow-drawer)]">
-            <SidebarContents {...props} />
+          <button type="button" className="absolute inset-0 bg-[var(--cd-color-overlay)]" onClick={close} aria-label="关闭管理导航遮罩" />
+          <aside ref={mobilePanel} id="admin-mobile-sidebar" aria-label="管理导航" onKeyDown={event => { if (event.key === 'Escape') close(); }} className="absolute inset-y-0 left-0 w-[260px] max-w-[84vw] border-r border-[var(--cd-color-border)] shadow-[var(--cd-shadow-drawer)]">
+            <SidebarContents {...props} onMobileClose={close} />
           </aside>
         </div>
       ) : null}

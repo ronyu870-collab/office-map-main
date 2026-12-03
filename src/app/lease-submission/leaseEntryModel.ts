@@ -1,6 +1,11 @@
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 import type { LeaseTransactionFormData } from './schemas/leaseTransactionSchema';
 
+export function monthlyRent(value: number | undefined, unit: 'monthly' | 'daily') {
+  const amount = value ?? 0;
+  return unit === 'daily' ? amount * 365 / 12 : amount;
+}
+
 export function dbGradeToFormGrade(value: string | null | undefined): '' | '甲级' | '乙级' | '产业园' | '其他' {
   if (!value) return '';
   const normalized = value.trim().toUpperCase();

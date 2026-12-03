@@ -3,6 +3,8 @@
 import * as React from 'react'
 import { Plus, Search } from 'lucide-react'
 
+import { useAdminEditProtection } from './AdminEditProtection'
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders'
@@ -220,10 +222,19 @@ export function UserManager() {
   const [assignmentState, setAssignmentState] = React.useState<AssignmentState>({ status: 'loading' })
   const directoryRequest = React.useRef<AbortController | null>(null)
   const assignmentRequest = React.useRef<AbortController | null>(null)
-  const [search, setSearch] = React.useState('')
+  const operator = useAdminOperator()
+  const searchKey = operator ? 'admin:user-search:' + operator.userId : null
+  const [search, setSearch] = React.useState(() => {
+    try { return searchKey ? sessionStorage.getItem(searchKey) ?? '' : '' } catch { return '' }
+  })
+  const changeSearch = (text: string) => {
+    setSearch(text)
+    try { if (searchKey) sessionStorage.setItem(searchKey, text) } catch { /* Search remains usable. */ }
+  }
   const [showCreate, setShowCreate] = React.useState(false)
   const [createForm, setCreateForm] = React.useState<UserForm>(EMPTY_FORM)
   const [createPassword, setCreatePassword] = React.useState('')
+  const [initialCreatePassword, setInitialCreatePassword] = React.useState('')
   const [showCreatePassword, setShowCreatePassword] = React.useState(false)
   const [oneTimeCredential, setOneTimeCredential] = React.useState<OneTimeCredential | null>(null)
   const [selected, setSelected] = React.useState<UserRow | null>(null)
@@ -314,13 +325,28 @@ export function UserManager() {
 
   const openCreate = () => {
     setCreateForm(EMPTY_FORM)
-    setCreatePassword(generateTemporaryPassword())
+    const password = generateTemporaryPassword()
+    setInitialCreatePassword(password)
+    setCreatePassword(password)
     setShowCreatePassword(false)
     setShowCreate(true)
   }
 
+  const createDirty = showCreate && (JSON.stringify(createForm) !== JSON.stringify(EMPTY_FORM) || createPassword !== initialCreatePassword)
+  const profileDirty = selected !== null && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
+  const { register } = useAdminEditProtection()
+  React.useEffect(() => {
+    if (!createDirty && !profileDirty) return
+    return register(Symbol('user-profile'), async () => !busy && window.confirm('用户资料尚未保存，放弃修改并离开？'))
+  }, [createDirty, profileDirty, register, busy])
+  const closeCreate = () => {
+    if (busy || (createDirty && !window.confirm('新用户资料尚未保存，放弃填写？'))) return
+    setShowCreate(false)
+  }
   const closeManager = () => {
     if (busy) return
+    if (profileDirty
+      && !window.confirm('用户资料尚未保存，放弃修改并关闭？')) return
     setSelected(null)
     setTransferPreview(null)
   }
@@ -491,7 +517,7 @@ export function UserManager() {
       showNotice(result.message, true)
       setTransferPreview(null)
       await fetchUsers()
-      setSelected(null)
+      setTransferTarget('')
     } catch (transferError) {
       showNotice(transferError instanceof Error ? transferError.message : '任务转移失败', false)
     } finally {
@@ -502,17 +528,17 @@ export function UserManager() {
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <label className="relative w-[320px] max-w-[72vw]">
+        <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
+          <label className="relative min-w-0 flex-1 sm:w-80 sm:flex-none">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cd-color-text-muted)]" />
             <Input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => changeSearch(event.target.value)}
               placeholder="搜索姓名、邮箱、电话或角色"
               className="pl-9"
             />
           </label>
-          {!loading && !error && <Badge>{visibleRows.length} 名用户</Badge>}
+          {!loading && !error && <Badge className="shrink-0 whitespace-nowrap">{visibleRows.length} 名用户</Badge>}
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" variant="secondary" onClick={() => void fetchUsers()} disabled={loading}>
@@ -543,8 +569,8 @@ export function UserManager() {
         ) : visibleRows.length === 0 ? (
           <div className="p-4"><EmptyState title="没有找到匹配的用户" /></div>
         ) : (
-          <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
-            <thead className="sticky top-0 z-10 bg-slate-50 text-xs font-semibold text-slate-500">
+          <table className="block w-full md:table md:min-w-[1080px] border-collapse text-left text-sm">
+            <thead className="sticky top-0 z-10 hidden md:table-header-group bg-slate-50 text-xs font-semibold text-slate-500">
               <tr>
                 <th className="border-b border-slate-200 px-5 py-3">姓名</th>
                 <th className="border-b border-slate-200 px-4 py-3">状态</th>
@@ -555,24 +581,30 @@ export function UserManager() {
                 <th className="border-b border-slate-200 px-5 py-3 text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="block divide-y divide-slate-100 md:table-row-group">
               {visibleRows.map((row) => {
                 const counts = assignmentState.status === 'ready' ? assignmentState.byUser.get(row.user_id) : undefined
                 const futureCount = counts?.future_assignment_count ?? 0
                 return (
-                  <tr key={row.user_id} className="hover:bg-slate-50/70">
-                    <td className="px-5 py-3.5">
+                  <tr key={row.user_id} className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 px-3 py-2 hover:bg-slate-50/70 md:table-row">
+                    <td className="col-span-2 min-w-0 break-words md:px-5 md:py-3.5">
                       <div className="font-medium text-slate-800">{displayName(row)}</div>
                       {row.full_name && row.chinese_name && <div className="mt-0.5 text-xs text-slate-400">{row.full_name}</div>}
+                      <details className="text-sm text-slate-600 md:hidden">
+                        <summary className="cursor-pointer">详情</summary>
+                        <p>{row.email || '—'}</p>
+                        <p>负责楼宇 · {assignmentState.status === 'ready' ? `${counts?.stock_assignment_count ?? 0} 个存量 · ${futureCount} 个未来` : assignmentState.status === 'loading' ? '统计加载中…' : '—'}</p>
+                        <p>最近登录 · {formatDateTime(row.last_sign_in_at)}</p>
+                      </details>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="row-start-2 md:px-4 md:py-3.5">
                       <Badge tone={row.disabled ? 'neutral' : 'success'}>{row.disabled ? '已停用' : '正常'}</Badge>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="row-start-2 md:px-4 md:py-3.5">
                       <Badge tone="neutral">{getUserRoleLabel(row.role)}</Badge>
                     </td>
-                    <td className="px-4 py-3.5 text-slate-600">{row.email || '—'}</td>
-                    <td className="px-4 py-3.5 text-slate-600">
+                    <td className="hidden px-4 py-3.5 md:table-cell text-slate-600">{row.email || '—'}</td>
+                    <td className="hidden px-4 py-3.5 md:table-cell text-slate-600">
                       {assignmentState.status === 'loading' ? '统计加载中…' : assignmentState.status === 'failed' ? '—' : (
                         <>
                           <span>{counts?.stock_assignment_count ?? 0} 个存量</span>
@@ -580,8 +612,8 @@ export function UserManager() {
                         </>
                       )}
                     </td>
-                    <td className="px-4 py-3.5 text-slate-500">{formatDateTime(row.last_sign_in_at)}</td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td className="hidden px-4 py-3.5 md:table-cell text-slate-500">{formatDateTime(row.last_sign_in_at)}</td>
+                    <td className="col-start-3 row-start-1 row-span-2 text-right md:px-5 md:py-3.5">
                       <Button type="button" variant="secondary" size="sm" onClick={() => openManager(row)}>管理</Button>
                     </td>
                   </tr>
@@ -594,14 +626,14 @@ export function UserManager() {
 
       <Dialog
         open={showCreate}
-        onOpenChange={(open) => { if (!busy) setShowCreate(open) }}
+        onOpenChange={(open) => { if (!open) closeCreate() }}
         title="新增用户"
         description="设置临时密码，用户首次登录后必须修改。"
         size="lg"
         dismissible={!busy}
         footer={(
           <>
-            <Button variant="secondary" onClick={() => setShowCreate(false)} disabled={Boolean(busy)}>取消</Button>
+            <Button variant="secondary" onClick={closeCreate} disabled={Boolean(busy)}>取消</Button>
             <Button type="submit" form="create-user-form" disabled={Boolean(busy)}>{busy === 'create' ? '创建中…' : '创建用户'}</Button>
           </>
         )}

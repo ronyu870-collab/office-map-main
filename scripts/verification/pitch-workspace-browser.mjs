@@ -325,7 +325,7 @@ export async function verifyPitchWorkspaceBrowser({
         await sharing.getByRole("button", { name: "关闭", exact: true }).click();
         await sharing.waitFor({ state: "hidden" });
 
-        await projectBar(page).getByRole("button", { name: "导出", exact: true }).click();
+        await projectBar(page).getByRole("button", { name: /^(导出|上次导出可下载)$/ }).click();
         const exportDialog = page.getByRole("dialog", { name: "导出 Pitch", exact: true });
         await exportDialog
           .getByLabel("页面范围", { exact: true })
@@ -434,7 +434,7 @@ async function closeFlagshipBrowser(browser) {
 }
 
 async function downloadPitchFile(page, format) {
-  await projectBar(page).getByRole("button", { name: "导出", exact: true }).click();
+  await projectBar(page).getByRole("button", { name: /^(导出|上次导出可下载)$/ }).click();
   const dialog = page.getByRole("dialog", { name: "导出 Pitch", exact: true });
   await dialog.getByLabel("文件格式").selectOption(format);
   await dialog.getByRole("button", { name: "生成文件", exact: true }).click();

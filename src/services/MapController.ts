@@ -13,6 +13,7 @@ import { WORKSPACE_MOTION } from '@/src/app/map/runtime/workspaceMotion';
 import {beginBuildingReading,type ReadingEntry} from '@/src/utils/readingAuditContext';
 import { createSelectionMarker, markerBadgeImage, futureSupplyImage } from '@/src/app/map/runtime/mapSelectionMarker';
 import { markerTextColor } from '@/src/app/map/runtime/mapMarkerContrast';
+import type { NearbyComparison } from '@/src/app/map/workspace/continuity';
 import type { WorkspaceBuildingDetail, WorkspaceBuilding } from '@/src/app/map/workspace/buildingDetail';
 import { auditBuildingReading } from '@/src/utils/buildingReadingAudit';
 import { resolveBuildingId } from './buildingIdentity';
@@ -342,6 +343,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private workspaceSelectedBuilding: WorkspaceBuilding | null = null;
   private workspaceSelectionContent: HTMLDivElement | null = null;
   private workspaceSelectionRenderer: ((building: WorkspaceBuilding) => string) | null = null;
+  showCandidateMarkers = false;
   private workspaceMarkerMode: RenderMode = 'default';
   private workspaceMarkerGroups: CompareGroup[] | undefined;
 
@@ -846,11 +848,26 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     }
   }
 
+  getNearbyComparison(): NearbyComparison | undefined {
+    if (!this._compBuildingId) return;
+    return { target: this._compBuildingId, radius: this._compRadius,
+      grades: [...this._compFilterGrades], leeds: [...this._compFilterLeeds],
+      conditions: this._compFilterConds.map(condition => ({ ...condition })) };
+  }
+
+  restoreNearbyComparison(building: WorkspaceBuilding, saved?: NearbyComparison) {
+    if (!hasMapCoordinates(building)) return;
+    this.analyzeCompetitors(building.id, building.location_lng, building.location_lat,
+      Number(pickLatestMetric(building.metrics ?? [])?.net_effective_rent ?? 0), saved, true);
+  }
+
   public analyzeCompetitors(
     buildingId: string,
     lng: number,
     lat: number,
     currentRent: number,
+    saved?: NearbyComparison,
+    restoring = false,
   ) {
     if (!this.map || !this.AMap || !this._allBuildingsCache.length || !hasMapCoordinates({ location_lng: lng, location_lat: lat })) return;
 
@@ -864,14 +881,15 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     this._compCenterPoint = [lng, lat];
     this._compBuildingId = buildingId;
     this._compCurrentRent = currentRent;
-    this._compRadius = 5000;
-    this._compDistances.clear();
-
-    this._renderCompetitorsByRadius();
+    this._compRadius = saved?.radius ?? 5000;
+    this._compFilterGrades = new Set(saved?.grades);
+    this._compFilterLeeds = new Set(saved?.leeds);
+    this._compFilterConds = saved?.conditions.slice() ?? [];
+    this._renderCompetitorsByRadius(restoring);
   }
 
   // 🌟 CL-010: 按半径筛选并渲染周边项目
-  private _renderCompetitorsByRadius() {
+  private _renderCompetitorsByRadius(restoring = false) {
     if (
       !this.map ||
       !this.AMap ||
@@ -947,7 +965,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
       return true;
     });
 
-    if (competitors.length === 0) {
+    if (!restoring && competitors.length === 0) {
       const radiusLabel = radius < 1000 ? `${radius}m` : `${radius / 1000}km`;
       alert(`方圆${radiusLabel}内未发现其他周边项目。`);
     }
@@ -987,7 +1005,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
       : competitors;
     this._renderDistanceMarkers(markersToRender);
 
-    this.fitToBuildings(markersToRender);
+    if (!restoring) this.fitToBuildings(markersToRender);
 
     this.showCompExitButton();
 
@@ -1228,7 +1246,9 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     const condList = wrapper.querySelector(
       ".comp-filter-cond-list",
     ) as HTMLElement;
-    const addCondRow = () => {
+    wrapper.querySelectorAll<HTMLInputElement>('[data-grade-cb]').forEach(input => { input.checked = this._compFilterGrades.has(input.dataset.gradeCb!); });
+    wrapper.querySelectorAll<HTMLInputElement>('[data-leed-cb]').forEach(input => { input.checked = this._compFilterLeeds.has(input.dataset.leedCb!); });
+    const addCondRow = (condition?: NearbyComparison['conditions'][number]) => {
       const row = document.createElement("div");
       row.style.cssText = "display:flex;align-items:center;gap:4px;";
       row.innerHTML = `
@@ -1244,11 +1264,17 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
       row
         .querySelector(".comp-cf-del")
         ?.addEventListener("click", () => row.remove());
+      if (condition) {
+        row.querySelector<HTMLSelectElement>('.comp-cf-field')!.value = condition.field;
+        row.querySelector<HTMLSelectElement>('.comp-cf-op')!.value = condition.op;
+        row.querySelector<HTMLInputElement>('.comp-cf-val')!.value = String(condition.value);
+      }
       condList.appendChild(row);
     };
+    this._compFilterConds.forEach(addCondRow);
     wrapper
       .querySelector(".comp-filter-add-cond")
-      ?.addEventListener("click", addCondRow);
+      ?.addEventListener("click", () => addCondRow());
 
     // 应用筛选
     wrapper
@@ -1484,9 +1510,9 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private workspaceCameraHandler: ((move: (immediately?: boolean) => void) => void) | null = null;
   setWorkspaceCameraHandler(handler: ((move: (immediately?: boolean) => void) => void) | null) { this.workspaceCameraHandler = handler; }
 
-  fitToBuildings(buildingsData: BuildingWithMetrics[], coordinated = false, immediately = false): boolean {
+  fitToBuildings(buildingsData: BuildingWithMetrics[], coordinated = false, immediately = false, includeNames = false): boolean {
     if (!coordinated && this.workspaceCameraHandler) {
-      this.workspaceCameraHandler(immediate => this.fitToBuildings(buildingsData, true, immediate));
+      this.workspaceCameraHandler(immediate => this.fitToBuildings(buildingsData, true, immediate, includeNames));
       return false;
     }
     if (!this.map || !this.AMap || buildingsData.length === 0) return false;
@@ -1494,7 +1520,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     const container = this.map.getContainer?.() ?? document.getElementById('map-container');
     if (!container) return false;
     const { rect, reserved } = readMapVisibleArea(container);
-    const camera = fitMapExtent(buildingsData, rect, visibleMapRect(rect, reserved));
+    const camera = fitMapExtent(buildingsData, rect, visibleMapRect(rect, reserved), includeNames);
     // Diagnose invalid coordinates without correcting production records or
     // excluding a geographically distant but valid business project.
     const invalid = buildingsData.flatMap(building => {

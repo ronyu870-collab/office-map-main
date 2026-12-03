@@ -20,7 +20,7 @@ import {
 import { createIntelligenceMapHandoff } from '@/src/app/map/model/intelligenceMapHandoff';
 import { WorkspaceShell } from '@/src/components/layout';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { AppHeader, Badge, Button, LoadingState } from '@/src/components/ui';
+import { AppHeader, Button, LoadingState } from '@/src/components/ui';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
 import type {
@@ -52,7 +52,7 @@ function formatVacancy(value: number | null) {
 
 function IntelligenceLoadingShell() {
   return (
-    <WorkspaceShell header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}>
+    <WorkspaceShell header={<AppHeader title="AI 选址" homeHref="/" />}>
       <div className="flex h-full items-center justify-center px-6">
         <LoadingState rows={0} label="正在加载业务智能工作台" className="w-full max-w-sm" />
       </div>
@@ -62,12 +62,11 @@ function IntelligenceLoadingShell() {
 
 function PreviewUnavailable() {
   return (
-    <WorkspaceShell header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}>
+    <WorkspaceShell header={<AppHeader title="AI 选址" homeHref="/" />}>
       <div className="mx-auto flex min-h-[65vh] w-full max-w-[780px] items-center px-5 py-10">
         <div className="w-full rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-white p-7">
-          <Badge tone="brand">Pilot Preview</Badge>
-          <h1 className="mt-4 text-lg font-semibold text-slate-900">业务智能正在内部验证</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-500">当前账号暂未开放该预览；现有地图与数据填报工作流不受影响。</p>
+          <h1 className="text-lg font-semibold text-slate-900">选址顾问暂未开放</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-500">当前账号仍可从首页进入已开放的工作区。</p>
         </div>
       </div>
     </WorkspaceShell>
@@ -102,36 +101,20 @@ function RecommendationCard({
 }) {
   const visibleReasons = expanded ? building.reasons : building.reasons.slice(0, 2);
   return (
-    <article className={`rounded-[var(--cd-radius-lg)] border bg-white transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)] shadow-[0_4px_18px_rgb(15_23_42_/_0.05)]' : 'border-[var(--cd-color-border)]'}`}>
-      <div className="p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${rank <= 3 ? 'bg-[var(--cd-color-brand)] text-white' : 'bg-slate-100 text-slate-600'}`}>{rank}</span>
-              <h3 className="max-w-[520px] truncate text-[15px] font-semibold text-slate-900">{building.name}</h3>
-              <Badge tone="neutral">{formatGrade(building.grade)}</Badge>
-              {rank <= 5 ? <Badge tone="brand">AI 推荐 #{rank}</Badge> : null}
-            </div>
-            <div className="mt-1.5 text-xs text-slate-500">
-              {building.district || '—'} · {building.submarket || '—'}
-              {building.brochure?.address ? ` · ${building.brochure.address}` : ''}
-            </div>
+    <article className={`rounded-[var(--cd-radius-lg)] border bg-white text-sm transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)] shadow-[0_4px_18px_rgb(15_23_42_/_0.05)]' : 'border-[var(--cd-color-border)]'}`}>
+      <div className="p-4 sm:p-5 lg:grid lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-x-7 lg:gap-y-3">
+        <div className="flex items-start justify-between gap-3 lg:justify-start lg:flex-wrap">
+          <div className="min-w-0">
+            <h3 className="break-words text-base font-semibold text-slate-900">{building.name}</h3>
+            <p className="mt-1 text-slate-600">第 {rank} 名 · {formatGrade(building.grade)} · {building.district || '—'} · {building.submarket || '—'}</p>
+            {building.brochure?.address && <p className="text-slate-600">{building.brochure.address}</p>}
           </div>
-          <div className="flex items-start gap-3">
-            <div className="text-right">
-              <div className="text-[10px] text-slate-400">综合匹配</div>
-              {building.score === null ? (
-                <div className="mt-1 text-sm font-semibold text-slate-600">符合硬条件</div>
-              ) : (
-                <div className="mt-0.5 text-2xl font-semibold tabular-nums text-[var(--cd-color-brand)]">{building.score}<span className="text-[10px] font-normal text-slate-400"> /100</span></div>
-              )}
-              <div className="mt-0.5 text-[10px] text-slate-400">数据完整度 {building.dataCompleteness}%</div>
-            </div>
+          <div className="shrink-0">
             <button
               type="button"
               onClick={onToggleSelected}
               aria-pressed={selected}
-              className={`inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-md)] border px-2.5 text-xs font-medium transition ${selected ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]'}`}
+              className={`inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-md)] border px-2.5 transition ${selected ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]'}`}
             >
               {selected ? <Check size={13} aria-hidden="true" /> : null}
               {selected ? (aiPreselected ? 'AI 预选' : '已确认') : '加入方案'}
@@ -139,79 +122,64 @@ function RecommendationCard({
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">租金</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{building.rentDaily === null ? '—' : `¥${building.rentDaily.toFixed(1)}`}</div>
-            <div className="text-[10px] text-slate-400">元/㎡/天 · {building.rentBasisLabel || '—'}</div>
-          </div>
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">地铁</div>
-            <div className="mt-1 line-clamp-1 text-sm font-semibold text-slate-900">{building.brochure?.metroAccess || '—'}</div>
-            <div className="text-[10px] text-slate-400">楼书通达信息</div>
-          </div>
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">标准层面积</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}</div>
-            <div className="text-[10px] text-slate-400">非实时可租面积</div>
-          </div>
-          <div className="rounded-md bg-slate-50 p-3">
-            <div className="text-[10px] text-slate-400">空置率</div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{formatVacancy(building.metrics.vacancyRate ?? null)}</div>
-            <div className="text-[10px] text-slate-400">市场指标 · {building.metricPeriod || '—'}</div>
-          </div>
+        <div className="mt-3 space-y-1 border-y border-slate-100 py-3 text-slate-700 lg:row-span-2 lg:mt-0 lg:border-y-0 lg:border-l lg:py-0 lg:pl-5">
+          <p>租金 · {building.rentDaily === null ? '—' : building.rentDaily.toFixed(1)} 元/㎡/天 · {building.rentBasisLabel || '—'}</p>
+          <p>数据期间 · {building.metricPeriod || '—'} · 空置率 {formatVacancy(building.metrics.vacancyRate ?? null)}</p>
+          <p>标准层面积 · {building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}（非实时可租面积）</p>
+          <p>地铁（楼书通达信息） · {building.brochure?.metroAccess || '—'}</p>
         </div>
 
-        <div className="mt-4">
-          <div className="text-[11px] font-semibold text-slate-600">核心推荐理由</div>
-          <div className="mt-2 grid gap-1.5 lg:grid-cols-2">
+        <div className="mt-4 lg:row-span-2 lg:mt-0">
+          <div className="font-semibold text-slate-600">核心推荐理由</div>
+          <div className="mt-2 grid gap-1.5">
             {visibleReasons.length > 0 ? visibleReasons.map(reason => (
-              <div key={reason} className="flex items-start gap-2 text-xs leading-5 text-slate-600">
+              <div key={reason} className="flex items-start gap-2 leading-5 text-slate-600">
                 <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
                 <span>{reason}</span>
               </div>
-            )) : <div className="text-xs text-slate-400">当前没有额外排序偏好，项目主要因满足硬条件进入候选。</div>}
+            )) : <div className="text-slate-600">当前没有额外排序偏好，项目主要因满足硬条件进入候选。</div>}
           </div>
         </div>
 
         {expanded ? (
-          <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 lg:grid-cols-2">
+          <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 lg:col-span-full lg:row-start-3 lg:mt-0 lg:grid-cols-2">
             <div>
-              <div className="text-[11px] font-semibold text-slate-600">评分构成</div>
+              <div className="font-semibold text-slate-600">评分构成</div>
+              <p className="text-slate-600">{building.score === null ? '符合硬条件' : `综合匹配 ${building.score}/100`} · 数据完整度 {building.dataCompleteness}%</p>
               <div className="mt-2 space-y-2">
                 {building.scoreBreakdown.length > 0 ? building.scoreBreakdown.map(factor => (
                   <div key={factor.key} className="rounded-md bg-slate-50 px-3 py-2">
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <span className="font-medium text-slate-700">{factor.label}</span>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-700">{factor.label}</span>
                       <span className="tabular-nums text-slate-500">{Math.round(factor.score)} / {factor.max}</span>
                     </div>
-                    <div className="mt-1 text-[11px] leading-4 text-slate-400">{factor.detail}</div>
+                    <div className="mt-1 leading-4 text-slate-600">{factor.detail}</div>
                   </div>
-                )) : <div className="text-xs text-slate-400">没有额外排序因子；仅按硬条件筛选和数据覆盖排序。</div>}
+                )) : <div className="text-slate-600">没有额外排序因子；仅按硬条件筛选和数据覆盖排序。</div>}
               </div>
             </div>
             <div>
-              <div className="text-[11px] font-semibold text-slate-600">需业务人员确认 / 权衡</div>
+              <div className="font-semibold text-slate-600">需业务人员确认 / 权衡</div>
               <div className="mt-2 space-y-1.5">
                 {building.cautions.length > 0 ? building.cautions.map(caution => (
-                  <div key={caution} className="flex items-start gap-2 text-xs leading-5 text-slate-500">
+                  <div key={caution} className="flex items-start gap-2 leading-5 text-slate-500">
                     <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-500" aria-hidden="true" />
                     <span>{caution}</span>
                   </div>
-                )) : <div className="text-xs text-slate-400">当前没有额外待确认项。</div>}
+                )) : <div className="text-slate-600">当前没有额外待确认项。</div>}
               </div>
             </div>
           </div>
         ) : null}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          <button type="button" onClick={onToggleExpanded} className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition hover:text-[var(--cd-color-brand)]">
+        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 pt-3 lg:col-start-1 lg:row-start-2 lg:mt-0 lg:border-0 lg:pt-0">
+          <button type="button" aria-expanded={expanded} onClick={onToggleExpanded} className="inline-flex items-center gap-1 text-slate-500 transition hover:text-[var(--cd-color-brand)]">
             {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
             {expanded ? '收起分析' : '展开分析'}
           </button>
           <Link
-            href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}`}
-            className="text-xs font-medium text-[var(--cd-color-brand)] hover:underline"
+            href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}&returnTo=${encodeURIComponent('/intelligence')}`}
+            className="text-[var(--cd-color-brand)] hover:underline"
           >
             查看详细参数 →
           </Link>
@@ -221,6 +189,29 @@ function RecommendationCard({
   );
 }
 
+type RecommendationDraft = {
+  requirement: string;
+  submittedRequirement: string;
+  response: RecommendationResponse | null;
+  selectedIds: string[];
+  aiPreselectedIds: string[];
+  expandedIds: string[];
+  showAll: boolean;
+};
+
+function readRecommendationDraft(key: string): RecommendationDraft | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Partial<RecommendationDraft> | null;
+    if (draft && typeof draft.requirement === 'string' && typeof draft.submittedRequirement === 'string'
+      && typeof draft.showAll === 'boolean' && Array.isArray(draft.selectedIds)
+      && Array.isArray(draft.aiPreselectedIds) && Array.isArray(draft.expandedIds)
+      && (draft.response === null || Array.isArray(draft.response?.plan?.recommendations) && draft.response.meta)) {
+      return draft as RecommendationDraft;
+    }
+  } catch { /* Storage may be unavailable or invalid. */ }
+  return null;
+}
+
 export function IntelligenceRecommendationWorkspace() {
   const router = useRouter();
   const { session, status } = useAppSession();
@@ -228,25 +219,28 @@ export function IntelligenceRecommendationWorkspace() {
     if (status === 'unauthenticated') router.replace('/login');
   }, [router, status]);
 
-  if (status === 'loading' || !session) return <IntelligenceLoadingShell />;
+  if (status !== 'authenticated' || !session) return <IntelligenceLoadingShell />;
   if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) return <PreviewUnavailable />;
   const draftScope = getProposalDraftScope(session);
-  const key = draftScope ?? JSON.stringify([session.session.user.id, session.user.id, session.role]);
-  return <RecommendationForm key={key} accessToken={session.session.access_token} draftScope={draftScope} />;
+  const key = `intelligence:recommendation:1:${JSON.stringify([session.user.id, session.role])}`;
+  return <RecommendationForm key={key} storageKey={key} accessToken={session.session.access_token} draftScope={draftScope} />;
 }
 
-function RecommendationForm({ accessToken, draftScope }: { accessToken: string; draftScope: ProposalDraftScope | null }) {
+function RecommendationForm({ accessToken, draftScope, storageKey }: {
+  accessToken: string; draftScope: ProposalDraftScope | null; storageKey: string;
+}) {
   const router = useRouter();
-  const [requirement, setRequirement] = React.useState('');
-  const [submittedRequirement, setSubmittedRequirement] = React.useState('');
-  const [response, setResponse] = React.useState<RecommendationResponse | null>(null);
+  const [restored] = React.useState(() => readRecommendationDraft(storageKey));
+  const [requirement, setRequirement] = React.useState(restored?.requirement ?? '');
+  const [submittedRequirement, setSubmittedRequirement] = React.useState(restored?.submittedRequirement ?? '');
+  const [response, setResponse] = React.useState(restored?.response ?? null);
   const [loading, setLoading] = React.useState(false);
   const [canceled, setCanceled] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [showAll, setShowAll] = React.useState(false);
-  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
-  const [aiPreselectedIds, setAiPreselectedIds] = React.useState<Set<string>>(new Set());
-  const [expandedIds, setExpandedIds] = React.useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = React.useState(restored?.showAll ?? false);
+  const [selectedIds, setSelectedIds] = React.useState(restored?.selectedIds ?? []);
+  const [aiPreselectedIds, setAiPreselectedIds] = React.useState(() => new Set(restored?.aiPreselectedIds));
+  const [expandedIds, setExpandedIds] = React.useState(() => new Set(restored?.expandedIds));
   const [selectionMessage, setSelectionMessage] = React.useState<string | null>(null);
   const active = React.useRef<AbortController | null>(null);
 
@@ -255,8 +249,17 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
     active.current = null;
   }, []);
 
+  React.useEffect(() => {
+    const next: RecommendationDraft = {
+      requirement, submittedRequirement, response, selectedIds, showAll,
+      aiPreselectedIds: [...aiPreselectedIds], expandedIds: [...expandedIds],
+    };
+    try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep the in-memory workspace. */ }
+  }, [storageKey, requirement, submittedRequirement, response, selectedIds, showAll, aiPreselectedIds, expandedIds]);
+
   const plan = response?.plan ?? null;
   const isDirty = Boolean(plan && requirement.trim() !== submittedRequirement);
+  const stale = loading || isDirty;
 
   async function handleRecommend() {
     const input = requirement.trim();
@@ -298,8 +301,9 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
   }
 
   const visible = plan?.recommendations.slice(0, showAll ? response?.meta.returnedCount ?? 5 : 5) ?? [];
-  const mapHandoff = plan ? createIntelligenceMapHandoff(plan.effectiveResult) : null;
   const selectedBuildings = plan?.recommendations.filter(item => selectedIds.includes(item.id)) ?? [];
+  const mapHandoff = plan ? createIntelligenceMapHandoff(plan.effectiveResult, selectedBuildings.map(item => item.id)) : null;
+  const mapHref = mapHandoff?.selectionHref ?? (mapHandoff?.appliedCapabilities.length ? mapHandoff.href : undefined);
 
   function toggleSelected(buildingId: string) {
     setSelectionMessage(null);
@@ -327,13 +331,13 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
     });
   }
 
-  function prepareDraft() {
-    if (!plan || !mapHandoff) return false;
+  function prepareDraft(reportFailure = true) {
+    if (!plan || !mapHandoff || stale || active.current) return false;
     const draft = draftScope && beginProposalDraft(draftScope, plan.effectiveResult, mapHandoff.appliedCapabilities, {
       candidates: selectedBuildings.map(item => ({ buildingId: item.id, buildingName: item.name })),
     });
     if (!draft) {
-      setError('浏览器会话存储不可用，暂时无法创建客户方案。');
+      if (reportFailure) setError('浏览器会话存储不可用，暂时无法创建客户方案。');
       return false;
     }
     return true;
@@ -342,17 +346,31 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
   return (
     <WorkspaceShell
       className="h-screen h-[100dvh] overflow-hidden bg-[var(--cd-color-canvas)]"
-      header={<AppHeader title="业务智能 Intelligence" homeHref="/" status={<Badge tone="brand">Pilot Preview</Badge>} />}
+      header={
+        <AppHeader
+          title="AI 选址"
+          homeHref="/"
+          actions={
+            <Link
+              href="/research"
+              className="inline-flex items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-[var(--cd-color-surface)] px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]"
+            >
+              <FileChartColumn size={14} aria-hidden="true" />
+              研究报告中心
+            </Link>
+          }
+        />
+      }
     >
       <main className="h-full overflow-y-auto overscroll-contain pb-8">
-        <div className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 lg:px-8">
+        <div className="mx-auto w-full max-w-[1680px] px-4 py-6 sm:px-6 lg:px-8">
           <section className="mb-5">
             <div className="flex items-center gap-2">
               <Sparkles size={18} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
               <h1 className="text-xl font-semibold text-slate-900">AI 选址顾问</h1>
             </div>
             <p className="mt-1.5 max-w-3xl text-sm leading-6 text-slate-500">
-              输入客户需求后，系统直接从内部真实数据中生成候选项目。AI 负责理解需求，内部数据负责事实，确定性规则负责筛选与排序，最终由业务人员判断。
+              输入客户对区域、面积和租金的要求，再从匹配的楼宇中挑选方案候选。
             </p>
           </section>
 
@@ -362,7 +380,6 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
                 <Search size={16} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
                 <h2 className="text-[15px] font-semibold text-slate-900">客户需求</h2>
               </div>
-              <Badge tone="brand">DeepSeek</Badge>
             </div>
             <textarea
               aria-label="客户需求"
@@ -455,9 +472,9 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
                     </div>
                   </div>
                   <div className="rounded-md border border-amber-200 bg-amber-50/40 p-3">
-                    <div className="text-[11px] font-semibold text-amber-700">待核验 · 不作为自动判断依据</div>
+                    <div className="text-[11px] font-semibold text-amber-700">待核验 {plan.verificationRequired.length} 项 · 不作为自动判断依据</div>
                     <div className="mt-2 space-y-1 text-[11px] leading-5 text-amber-700">
-                      {plan.verificationRequired.length ? plan.verificationRequired.slice(0, 4).map(item => <div key={item}>• {item}</div>) : <div>当前没有额外待确认项</div>}
+                      {plan.verificationRequired.length ? plan.verificationRequired.map(item => <div key={item}>• {item}</div>) : <div>当前没有额外待确认项</div>}
                     </div>
                   </div>
                 </div>
@@ -521,30 +538,34 @@ function RecommendationForm({ accessToken, draftScope }: { accessToken: string; 
         </div>
 
         {plan && plan.candidateCount > 0 ? (
-          <div className="mx-auto mt-5 w-full max-w-[1180px] px-4 pb-6 sm:px-6 lg:px-8">
+          <div className="mx-auto mt-5 w-full max-w-[1680px] px-4 pb-6 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-slate-200 bg-white px-4 py-3 sm:px-5">
               <div>
                 <div className="text-sm font-semibold text-slate-900">方案候选 {selectedIds.length} / 5</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">系统默认预选前 5 名；你可以取消或替换，确认后再核验地图或生成方案。</div>
+                <p className="mt-0.5 break-words text-xs text-slate-600">当前候选对应需求：{submittedRequirement}</p>
+                {stale && <p role="status" className="mt-1 text-xs text-amber-700">
+                  {loading ? '正在测算新需求，完成后可继续核验或生成方案。' : '需求已修改，重新推荐后可核验或生成方案。'}
+                </p>}
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={!mapHandoff || mapHandoff.appliedCapabilities.length === 0}
+                  disabled={stale || !mapHref}
                   onClick={() => {
-                    if (!mapHandoff || !prepareDraft()) return;
-                    router.push(mapHandoff.href);
+                    if (!mapHref || stale || active.current) return;
+                    prepareDraft(false);
+                    router.push(mapHref);
                   }}
                 >
-                  <MapPinned size={13} aria-hidden="true" /> 在地图核验
+                  <MapPinned size={13} aria-hidden="true" /> {selectedBuildings.length ? `在地图核验 · ${selectedBuildings.length} 栋` : '按条件查看地图'}
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   variant="primary"
-                  disabled={selectedIds.length === 0 || !mapHandoff}
+                  disabled={stale || selectedBuildings.length === 0 || !mapHandoff}
                   onClick={() => {
                     if (!prepareDraft()) return;
                     router.push('/intelligence/proposal');

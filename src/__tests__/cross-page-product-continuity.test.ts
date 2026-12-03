@@ -25,7 +25,8 @@ describe('Cross-page product continuity', () => {
     expect(view).not.toContain('COLLIERS DATA');
     expect(view).not.toContain('MAP 2.0');
     expect(view).not.toContain('MAP WORKBENCH');
-    expect(view).toContain('<Link href="/"');
+    expect(view).toContain('<Link href={origin.href}');
+    expect(view).toContain("origin.href === '/' ? '主页' : origin.label");
   });
 
   it('uses the canonical product and workflow language in Quarterly Update', () => {
@@ -55,7 +56,9 @@ describe('Cross-page product continuity', () => {
     expect(manager).not.toContain('>Research Library</button>');
     expect(manager).not.toContain('>Upload status</span>');
     expect(manager).toContain('canManage ?');
-    expect(page).toContain('homeHref="/"');
+    expect(page).toContain('homeHref={origin.href}');
+    expect(page).toContain('homeLabel={origin.label}');
+    expect(page).toContain('actions={<BrokerSearchLink />}');
   });
 
   it('aligns Settings and Admin identities with the Home user menu', () => {

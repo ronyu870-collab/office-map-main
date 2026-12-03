@@ -14,7 +14,7 @@ import { setTrustedDevice } from '@/src/services/trustedDevice';
 import { hasPasswordChangeNotice, setPasswordChangeNotice, subscribeToPasswordChangeNotice } from '@/src/services/passwordChangeNotice';
 import { Button, IconButton, Input } from '@/src/components/ui';
 import { isEditorialVisualPreview } from '@/src/utils/visualPreview';
-import { pitchSharePath, pitchShareQueryKey } from '@/src/lib/pitch/workspace/shareLink';
+import { shareDestination } from './shareDestination';
 
 export default function LoginPage() {
   const { t } = useLanguage();
@@ -31,25 +31,32 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = React.useState(false);
   const [trustDevice, setTrustDevice] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<{ field: string; message: string } | null>(null);
+  const fail = (field: string, message: string) => {
+    setError({ field, message });
+    document.getElementById(field)?.focus();
+  };
   const passwordChanged = React.useSyncExternalStore(subscribeToPasswordChangeNotice, hasPasswordChangeNotice, () => false);
 
   const destination = session ? (session.user.app_metadata?.must_change_password ? '/settings?required=1' : '/') : null;
   React.useEffect(() => {
     if (!destination || submitting) return;
     perfMark('登录-开始客户端跳转');
-    const share = new URLSearchParams(window.location.search).get(pitchShareQueryKey);
-    router.replace(destination === '/' ? pitchSharePath(share) ?? destination : destination);
-  }, [destination, router, submitting]);
+    router.replace(shareDestination(destination, window.location.search, session?.user.id));
+  }, [destination, router, submitting, session?.user.id]);
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (submitting) return;
     setError(null);
+    const emailInput = e.currentTarget.elements.namedItem('email') as HTMLInputElement;
+    if (!emailInput.validity.valid) return fail('email', t('请输入有效的企业邮箱'));
     if (!/^\d{11}$/.test(phone.trim())) {
-      setError(t('请输入有效的 11 位手机号码'));
+      fail('phone', t('请输入有效的 11 位手机号码'));
       return;
     }
+
+    if (!password) return fail('password', t('请输入密码'));
 
     perfStart('登录-总耗时');
     setSubmitting(true);
@@ -68,7 +75,7 @@ export default function LoginPage() {
       perfEnd('登录-总耗时');
     } catch (err) {
       perfEnd('登录-总耗时');
-      setError(err instanceof Error ? err.message : t('登录失败，请检查邮箱与密码'));
+      fail('email', err instanceof Error ? err.message : t('登录失败，请检查邮箱与密码'));
       void logActionImmediate(email.trim(), 'LOGIN_FAILED', { error: err instanceof Error ? err.message : '未知错误' });
     } finally {
       setSubmitting(false);
@@ -106,13 +113,15 @@ export default function LoginPage() {
         </div>
 
         <div className="rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] p-6 shadow-[var(--cd-shadow-sm)] sm:p-7">
-          <form className="space-y-4" onSubmit={handleSubmit} aria-busy={submitting}>
+          <form noValidate onChange={() => setError(null)} className="space-y-4" onSubmit={handleSubmit} aria-busy={submitting}>
             <div>
               <label htmlFor="email" className="mb-1.5 block text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)]">{t('企业邮箱')}</label>
               <div className="relative">
                 <Mail size={15} strokeWidth={1.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--cd-color-text-muted)]" aria-hidden="true" />
                 <Input
                   id="email"
+                  invalid={error?.field === 'email'}
+                  aria-describedby={error?.field === 'email' ? 'login-error' : undefined}
                   name="email"
                   type="email"
                   autoComplete="email"
@@ -131,6 +140,8 @@ export default function LoginPage() {
                 <Phone size={15} strokeWidth={1.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--cd-color-text-muted)]" aria-hidden="true" />
                 <Input
                   id="phone"
+                  invalid={error?.field === 'phone'}
+                  aria-describedby={error?.field === 'phone' ? 'login-error' : undefined}
                   name="phone"
                   type="tel"
                   inputMode="numeric"
@@ -150,6 +161,8 @@ export default function LoginPage() {
                 <Lock size={15} strokeWidth={1.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--cd-color-text-muted)]" aria-hidden="true" />
                 <Input
                   id="password"
+                  invalid={error?.field === 'password'}
+                  aria-describedby={error?.field === 'password' ? 'login-error' : undefined}
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
@@ -190,8 +203,8 @@ export default function LoginPage() {
             )}
 
             {error && (
-              <div role="alert" className="rounded-[var(--cd-radius-md)] border border-[color:rgb(201_54_43_/_0.15)] bg-[var(--cd-color-danger-soft)] px-3 py-2.5 text-[var(--cd-font-size-sm)] text-[var(--cd-color-danger)]">
-                {error}
+              <div id="login-error" role="alert" className="rounded-[var(--cd-radius-md)] border border-[color:rgb(201_54_43_/_0.15)] bg-[var(--cd-color-danger-soft)] px-3 py-2.5 text-[var(--cd-font-size-sm)] text-[var(--cd-color-danger)]">
+                {error.message}
               </div>
             )}
 

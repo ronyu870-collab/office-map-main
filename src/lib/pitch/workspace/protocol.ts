@@ -1,5 +1,6 @@
 import { aiEvidenceSourceSchema } from '../contracts/ai-evidence';
 import { researchEditions } from '@/src/config/quarterlyResearch';
+import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { z } from "zod";
 import { scopeSchema, slideContentSchema } from "../contracts/content";
 import {
@@ -12,6 +13,8 @@ import { objectMoveSchema, objectTextSchema, objectOrderSchema, objectGroupsSche
 import { dynamicParametersSchema, generationPartSchema } from "../business/protocol";
 import { revisionRefs } from "../ai/protocol";
 import { quarterSchema } from "@/src/lib/intelligence/query/contracts";
+import { buildingHandoffSchema } from '../comparison';
+
 const id = z.uuid(),
   title = z.string().trim().min(1).max(160);
 export const projectContextSchema = z.strictObject({
@@ -144,7 +147,7 @@ const stackingHandoffSourceSchema = z.strictObject({
 export type StackingHandoffSource = z.infer<typeof stackingHandoffSourceSchema>;
 
 const handoffPartSchema = z.strictObject({
-  mode: z.literal("handoff"), parameters: dynamicParametersSchema, language: z.enum(["zh", "en"]),
+  mode: z.literal("handoff"), parameters: dynamicParametersSchema, syncCaseCandidates: z.literal(true).optional(), language: z.enum(["zh", "en"]),
   dataVersion: outlineFingerprint, permissionRevision: z.string().min(1).max(160), policyVersion: z.string().min(1).max(160),
 });
 export const stackingHandoffPartSchema = z.strictObject({
@@ -171,17 +174,19 @@ const leaseHandoffSourceSchema = z.strictObject({
 });
 const handoffSchema = z.strictObject({
   source: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("buildings"), buildingIds: z.array(id).min(1).max(20).refine(ids => new Set(ids).size === ids.length) }),
+    buildingHandoffSchema,
     z.strictObject({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
-    z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions) }),
+    z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions), view: researchViewSchema.optional() }),
     z.strictObject({ kind: z.literal("analysis-result"), id, resultId: id.optional() }),
     aiEvidenceSourceSchema,
     leaseHandoffSourceSchema,
     stackingHandoffSourceSchema,
   ]),
+  syncCaseCandidates: z.literal(true).optional(),
   projectId: id.optional(), period: outlineQuarter.optional(), language: z.enum(["zh", "en"]).optional(),
 }).refine(input => !["lease-search", "stacking-plan", "quarterly-research", "ai-evidence"].includes(input.source.kind) || !input.period,
-  "Dated sources retain their own periods");
+  "Dated sources retain their own periods")
+  .refine(input => !input.syncCaseCandidates || Boolean(input.projectId && input.source.kind === "buildings" && input.source.comparison));
 export type WorkspaceHandoffInput = z.input<typeof handoffSchema>;
 const handoffTargetSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("append"), expectedVersion: z.number().int().positive() }),

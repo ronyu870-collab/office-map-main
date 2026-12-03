@@ -62,7 +62,7 @@ function IntelligenceLoadingShell() {
   return (
     <WorkspaceShell
       className="h-screen h-[100dvh] overflow-hidden"
-      header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}
+      header={<AppHeader title="AI 选址" homeHref="/" />}
     >
       <div className="flex h-full items-center justify-center px-6">
         <LoadingState rows={0} label="正在加载业务智能工作台" className="w-full max-w-sm" />
@@ -75,7 +75,7 @@ function PreviewUnavailable() {
   return (
     <WorkspaceShell
       className="h-screen h-[100dvh] overflow-hidden"
-      header={<AppHeader title="业务智能 Intelligence" homeHref="/" />}
+      header={<AppHeader title="AI 选址" homeHref="/" />}
     >
       <div className="h-full overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-[960px] items-center px-5 py-10 sm:px-8">
@@ -248,7 +248,7 @@ function LegacyRequirementWorkspace({ accessToken, scope }: { accessToken: strin
       className="h-screen h-[100dvh] overflow-hidden bg-[var(--cd-color-canvas)]"
       header={(
         <AppHeader
-          title="业务智能 Intelligence"
+          title="AI 选址"
           homeHref="/"
           status={<Badge tone="brand">Pilot Preview</Badge>}
         />

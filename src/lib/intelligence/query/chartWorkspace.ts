@@ -154,17 +154,22 @@ export function axisText(n: number, unit: string | null, interval?: number) {
 }
 
 /** A single geometry contract shared by preview, SVG and PNG rasterization. */
-export function cartesianGeometry(chart: ResultChart) {
+export function cartesianGeometry(chart: ResultChart, previewWidth?: number) {
   const horizontal = chart.orientation === 'horizontal';
   const categories = [...new Set(chart.points.map(p => String(p.x)))];
   if (chart.kind === 'line' && !chart.xUnit) categories.sort((a, b) => quarter(a)! - quarter(b)!);
-  const width = horizontal ? 1100 : chart.kind === 'bar' ? Math.min(7600, Math.max(1100, categories.length * 36 + 180)) : 1100;
+  const width = horizontal ? (previewWidth ?? 1100) : chart.kind === 'bar' ? Math.min(7600, Math.max(1100, categories.length * 36 + 180)) : 1100;
   const titleColumns = Math.floor((width - 64) / 16);
   const titleLines = Array.from(chart.title).join('').match(new RegExp(`.{1,${titleColumns}}`, 'gu')) ?? [''];
   const extraTitleHeight = Math.max(0, titleLines.length - 1) * 24;
   const height = (horizontal ? Math.max(640, categories.length * 42 + 300) : 780) + extraTitleHeight;
   if (width > 16000 || height > 16000) throw new Error('CHART_SIZE_LIMIT');
-  const left = horizontal ? 290 : 110, right = width - 60, top = 150 + extraTitleHeight + Math.max(0, Math.ceil((chart.series?.length ?? 1) / 4) - 1) * 24, bottom = height - 220;
+  const legendColumns = previewWidth ? 1 : 4;
+  const left = previewWidth ? Math.round(width * 0.32) : horizontal ? 290 : 110;
+  const right = width - (previewWidth ? 20 : 60);
+  const hasLegend = chart.request.legend !== false && (chart.series?.length ?? 0) > 1;
+  const top = (previewWidth && !hasLegend ? 108 : 150) + extraTitleHeight + Math.max(0, Math.ceil((chart.series?.length ?? 1) / legendColumns) - 1) * 24;
+  const bottom = height - 220;
   const xd = axisDomain(chart, 'x'), yd = axisDomain(chart, 'y');
   const fraction = (n: number, domain: [number, number]) => (n - domain[0]) / (domain[1] - domain[0]);
   const numericX = (n: number) => left + fraction(n, xd) * (right - left);
@@ -177,22 +182,30 @@ export function cartesianGeometry(chart: ResultChart) {
   return { width, height, left, right, top, bottom, horizontal, categories, titleLines, extraTitleHeight, xd, yd, numericX, numericY, category };
 }
 
-export function renderCartesianSvg(chart: ResultChart, options?: { provenance: 'attachment' }): string {
-  const g = cartesianGeometry(chart), elements: string[] = [];
+export function renderCartesianSvg(chart: ResultChart, options?: { provenance: 'attachment' } | { previewWidth: number }): string {
+  const previewWidth = options && 'previewWidth' in options ? options.previewWidth : undefined;
+  const g = cartesianGeometry(chart, previewWidth), elements: string[] = [];
+  const inset = previewWidth ? 12 : 32;
+  const legendColumns = previewWidth ? 1 : 4;
   const text = (x: number, y: number, s: string, extra = '') => elements.push(`<text x="${x}" y="${y}" ${extra}>${xml(s)}</text>`);
   const series = chart.series ?? [{ key: 'value', label: chart.yLabel, points: chart.points }];
-  g.titleLines.forEach((line, i) => text(32, 40 + i * 24, line, 'font-size="16" font-weight="500"'));
-  text(32, 76 + g.extraTitleHeight, `${chart.xLabel} / ${chart.yLabel}（${units[chart.yUnit] ?? chart.yUnit}）；有效 ${chart.renderedCount}，未知 ${chart.unknownCount}`);
+  g.titleLines.forEach((line, i) => text(inset, 40 + i * 24, line, 'font-size="16" font-weight="500"'));
+  const coverage = `有效 ${chart.renderedCount}，未知 ${chart.unknownCount}`;
+  text(inset, 76 + g.extraTitleHeight, previewWidth ? coverage : `${chart.xLabel} / ${chart.yLabel}（${units[chart.yUnit] ?? chart.yUnit}）；${coverage}`);
   if (chart.request.legend !== false && series.length > 1) series.forEach((s, i) => {
-    const x = 32 + (i % 4) * 260, y = 108 + g.extraTitleHeight + Math.floor(i / 4) * 24;
+    const x = inset + (i % legendColumns) * 260, y = 108 + g.extraTitleHeight + Math.floor(i / legendColumns) * 24;
     elements.push(`<rect x="${x}" y="${y-12}" width="12" height="12" fill="${chartColors[i % chartColors.length]}"/>`); elements.push(`<text x="${x + 20}" y="${y}">${xml(Array.from(s.label).slice(0, 16).join('') + (Array.from(s.label).length > 16 ? '…' : ''))}<title>${xml(s.label)}</title></text>`);
   });
   const ticks = axisTicks(g.yd, chart.request.yAxis?.ticks ?? 5);
-  for (const tick of ticks) {
+  const tickLabels = ticks.map(tick => axisText(tick, chart.yUnit, Math.abs(g.yd[1] - g.yd[0]) / (ticks.length - 1)));
+  const labelWidth = Math.max(...tickLabels.map(label => label.length * 8)) + 10;
+  const labelStep = previewWidth ? Math.max(1, Math.ceil(labelWidth * (ticks.length - 1) / (g.right - g.left))) : 1;
+  for (const [i, tick] of ticks.entries()) {
     const p = g.numericY(tick);
     elements.push(g.horizontal ? `<line x1="${p}" x2="${p}" y1="${g.top}" y2="${g.bottom}" stroke="#dbe0e6"/>`
       : `<line x1="${g.left}" x2="${g.right}" y1="${p}" y2="${p}" stroke="#dbe0e6"/>`);
-    text(g.horizontal ? p : g.left - 12, g.horizontal ? g.bottom + 28 : p + 5, axisText(tick, chart.yUnit, Math.abs(g.yd[1] - g.yd[0]) / ((chart.request.yAxis?.ticks ?? 5) - 1)), `text-anchor="${g.horizontal ? 'middle' : 'end'}"`);
+    const last = ticks.length - 1;
+    if (i === last || i % labelStep === 0 && last - i >= labelStep) text(g.horizontal ? p : g.left - 12, g.horizontal ? g.bottom + 28 : p + 5, tickLabels[i], `text-anchor="${g.horizontal ? 'middle' : 'end'}"`);
   }
   if (chart.kind === 'scatter' || chart.kind === 'line' && chart.xUnit) for (const tick of axisTicks(g.xd, chart.request.xAxis?.ticks ?? 5))
     text(g.numericX(tick), g.bottom + 28, axisText(tick, chart.xUnit, Math.abs(g.xd[1] - g.xd[0]) / ((chart.request.xAxis?.ticks ?? 5) - 1)), 'text-anchor="middle"');
@@ -200,7 +213,8 @@ export function renderCartesianSvg(chart: ResultChart, options?: { provenance: '
     const every = g.horizontal ? 1 : Math.max(1, Math.ceil(g.categories.length / 12));
     g.categories.forEach((label, i) => {
       if (i % every !== 0 && i !== g.categories.length - 1) return;
-      const p = g.category(label), shown = Array.from(label).slice(0, g.horizontal ? 17 : 10).join('') + (Array.from(label).length > (g.horizontal ? 17 : 10) ? '…' : '');
+      const limit = previewWidth ? Math.max(2, Math.floor((g.left - 20) / 14) - 1) : g.horizontal ? 17 : 10;
+      const p = g.category(label), shown = Array.from(label).slice(0, limit).join('') + (Array.from(label).length > limit ? '…' : '');
       elements.push(`<text x="${g.horizontal ? g.left - 16 : p}" y="${g.horizontal ? p + 5 : g.bottom + 28}" text-anchor="${g.horizontal ? 'end' : 'middle'}">${xml(shown)}<title>${xml(label)}</title></text>`);
     });
   }
@@ -228,10 +242,22 @@ export function renderCartesianSvg(chart: ResultChart, options?: { provenance: '
       }
     }); flush();
   });
-  text(g.left, g.height - 150, g.horizontal ? `${chart.yLabel}（${units[chart.yUnit] ?? chart.yUnit}）` : `${chart.xLabel}${chart.xUnit ? '（' + (units[chart.xUnit] ?? chart.xUnit) + '）' : ''}`);
-  text(32, g.height - 108, '来源、期间、精确值、样本和计算口径见同包 manifest.json；缺失不按零绘制。');
   const period = chart.summary.find(s => /季度|期间|Q[1-4]/.test(s));
-  if (period) text(32, g.height - 76, Array.from(period).slice(0, 65).join(''));
-  text(32, g.height - 44, options?.provenance === 'attachment' ? '内部研究；完整来源与结果版本见本文件内来源附件。' : `结果版本 ${chart.resultId}；仅供内部分析。`);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${g.width}" height="${g.height}" viewBox="0 0 ${g.width} ${g.height}" role="img"><title>${xml(chart.title)}</title><metadata>${xml(JSON.stringify(chart))}</metadata><rect width="100%" height="100%" fill="#f9fafb"/><g font-family="Noto Sans SC, Arial, sans-serif" font-size="14" font-weight="400" fill="#172033">${elements.join('')}</g></svg>`;
+  let svgHeight = g.height;
+  if (previewWidth) {
+    let y = g.bottom + 60;
+    const footer = [period, '仅供内部分析。逐点数值与来源见下方明细。'].filter(Boolean).join(' ');
+    const columns = Math.max(1, Math.floor((g.width - 2 * inset) / 14));
+    for (const line of footer.match(new RegExp(`.{1,${columns}}`, 'gu')) ?? []) {
+      text(inset, y, line);
+      y += 22;
+    }
+    svgHeight = y;
+  } else {
+    text(g.left, g.height - 150, g.horizontal ? `${chart.yLabel}（${units[chart.yUnit] ?? chart.yUnit}）` : `${chart.xLabel}${chart.xUnit ? '（' + (units[chart.xUnit] ?? chart.xUnit) + '）' : ''}`);
+    text(32, g.height - 108, '来源、期间、精确值、样本和计算口径见同包 manifest.json；缺失不按零绘制。');
+    if (period) text(32, g.height - 76, Array.from(period).slice(0, 65).join(''));
+    text(32, g.height - 44, options && 'provenance' in options && options.provenance === 'attachment' ? '内部研究；完整来源与结果版本见本文件内来源附件。' : `结果版本 ${chart.resultId}；仅供内部分析。`);
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${g.width}" height="${svgHeight}" viewBox="0 0 ${g.width} ${svgHeight}" role="img"><title>${xml(chart.title)}</title><metadata>${xml(JSON.stringify(chart))}</metadata><rect width="100%" height="100%" fill="#f9fafb"/><g font-family="Noto Sans SC, Arial, sans-serif" font-size="14" font-weight="400" fill="#172033">${elements.join('')}</g></svg>`;
 }

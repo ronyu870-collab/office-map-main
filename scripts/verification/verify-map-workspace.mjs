@@ -27,7 +27,7 @@ import { verifySupplyMarkers } from './workspace-supply-markers.mjs';
 import { verifyFutureConditions } from './workspace-future-filters.mjs';
 import { verifyWorkspaceFilters } from './workspace-filters.mjs';
 import { verifyTransitFilters, transitMapData } from './workspace-transit-filters.mjs';
-import { clickWorkspaceAction } from './workspace-actions.mjs';
+import { clickWorkspaceAction, openMapDrawingTools } from './workspace-actions.mjs';
 import { verifyFullListReading } from './workspace-full-list-reading.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -177,6 +177,7 @@ try {
       await page.goto(new URL('/map', base).href);
       await page.locator('#map-container [data-building-id="10000000-1111-4111-8111-111111111111"]').first().waitFor();
       assert.equal(await page.locator('.map-workspace-right').getAttribute('aria-hidden'), 'true');
+      await openMapDrawingTools(page);
       const liveStats = page.getByRole('region', { name: '市场实时指标', exact: true });
       await liveStats.getByText('地图项目', { exact: true }).waitFor();
       assert.equal(await liveStats.locator('summary').count(), 0, 'metric values are directly readable');
@@ -659,6 +660,7 @@ try {
         await choices.getByRole('button', { name: '清空关键词', exact: true }).click();
         assert.equal(await search.inputValue(), '');
         assert.ok(await search.evaluate(el => el === document.activeElement));
+        await openMapDrawingTools(page);
         await liveStats.getByText('地图项目', { exact: true }).waitFor();
         await page.keyboard.press('Escape');
         await page.setViewportSize({ width, height });
@@ -859,6 +861,7 @@ try {
           dataGate = new Promise(resolve => { releaseData = resolve; });
           await page.evaluate(()=>sessionStorage.clear());
           await page.goto(new URL('/map',base).href);
+          await openMapDrawingTools(page);
           await liveStats.getByText('更新中',{exact:true}).waitFor();
           assert.equal(await liveStats.getAttribute('aria-busy'),'true');
           const updatingBox=await liveStats.getByText('更新中',{exact:true}).boundingBox();

@@ -1,12 +1,40 @@
 .host{position:fixed;inset:0;background:#f6f7f3;z-index:20;display:flex;flex-direction:column}.frame{width:100%;min-height:0;flex:1;border:0;display:block}.status{min-height:100svh;background:#f6f7f3;color:#193343;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:20px;padding:clamp(24px,7vw,96px);font-size:16px}.status h1{font-size:32px;font-weight:500}.status a,.status button{color:#28698f;min-height:44px;display:inline-flex;align-items:center}.status a:focus-visible,.status button:focus-visible{outline:2px solid #28698f;outline-offset:4px}
 
-.pitchActions {
+.toolbar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding-inline: clamp(12px, 3vw, 32px);
   border-bottom: 1px solid var(--cd-color-border);
   background: var(--cd-color-surface);
 }
+
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.previewLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 8px;
+  font-size: 13px;
+  color: var(--cd-color-text-secondary, #4b5563);
+  text-decoration: none;
+}
+
+.previewLink:hover { color: var(--cd-color-brand); text-decoration: underline; }
+.previewLink:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
+.toolbar label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.toolbar select { font: inherit; min-height: 36px; max-width: 100%; }
+.connection { margin: 0; padding: 8px clamp(12px, 3vw, 32px); color: var(--cd-color-text-secondary); }
+.host .status { flex: 1; min-height: 0; overflow: auto; }
 
 .pitchLink {
   display: inline-flex;
@@ -19,3 +47,16 @@
 
 .pitchLink:hover { text-decoration: underline; }
 .pitchLink:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
+@media (max-width: 600px) {
+  .toolbar { column-gap: 8px; row-gap: 0; padding: 0 10px; }
+  .toolbarActions { display: contents; }
+  .toolbar label, .toolbarActions > * { min-height: 40px; font-size: 13px; }
+  .toolbarActions > * { padding-inline: 2px; }
+  .toolbar label { gap: 3px; }
+}
+@media (min-width: 360px) and (max-width: 600px) {
+  .toolbar { display: grid; grid-template-columns: auto repeat(4,max-content); justify-content: space-between; gap: 2px; }
+  .toolbar label { font-size: 0; gap: 0; }
+  .toolbar select { width: 80px; font-size: 13px; }
+}

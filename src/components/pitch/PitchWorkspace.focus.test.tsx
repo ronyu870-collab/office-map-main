@@ -48,8 +48,10 @@ vi.mock("@/src/services/supabaseClient", () => ({
   },
 }));
 vi.mock("@/src/components/layout", () => ({
-  WorkspaceShell: ({ children }: { children: React.ReactNode }) => (
-    <>{children}</>
+  WorkspaceShell: ({ children, header }: { children: React.ReactNode; header?: React.ReactElement<{
+    onHomeNavigate?: (event: { preventDefault(): void }) => void;
+  }> }) => (
+    <><button type="button" onClick={header?.props.onHomeNavigate}>主页</button>{children}</>
   ),
 }));
 import { PitchWorkspace } from "./PitchWorkspace";
@@ -186,6 +188,8 @@ function fixtureLayout(scene: SlideScene, layoutId?: string, variant?: string) {
     ...(variant ? { variant } : {}), elements: layoutId ? scene.elements.map(element => ({ ...element, x: 2 })) : scene.elements });
 }
 beforeEach(() => {
+  window.history.replaceState(null, "", "/intelligence/pitch");
+  sessionStorage.clear();
   state.role = "editor";
   state.other = false;
   rejectSave = false;
@@ -435,15 +439,92 @@ async function menuAction(user: ReturnType<typeof userEvent.setup>, name: string
 
 async function enter() {
   const user = userEvent.setup();
+  const direct = new URLSearchParams(location.search).has("project");
   render(<PitchWorkspace />);
-  await screen.findByRole("button", { name: "我的 Pitch" });
-  await user.click(screen.getByRole("button", { name: "我的 Pitch" }));
-  await user.click(
-    await screen.findByRole("button", { name: /隔离测试 Pitch/ }),
-  );
+  if (!direct) {
+    await user.click(await screen.findByRole("button", { name: "我的 Pitch" }));
+    await user.click(await screen.findByRole("button", { name: /隔离测试 Pitch/ }));
+  }
   await screen.findByLabelText("页面标题");
   return user;
 }
+describe("Pitch project opening races", () => {
+  async function listWithPendingProjects(recentOnly = false) {
+    const projectA = { ...detail.project, title: "项目 A" };
+    const projectB = { ...detail.project, id: proposalId, title: "项目 B" };
+    const requestA = Promise.withResolvers<Response>();
+    const requestB = Promise.withResolvers<Response>();
+    const reads = new Map<string, RequestInit>();
+    const fallback = fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      const action = init?.body ? JSON.parse(String(init.body)).action : new URL(url, window.location.origin).searchParams.get("action");
+      if (action === "list") return Promise.resolve(Response.json({
+        items: [projectA, projectB].map(project => ({ ...project, page_count: 1, updated_at: "2026-11-26T01:00:00Z", deleted_at: null })),
+        next: null,
+      }));
+      if (action === "get" && init) {
+        const { projectId: id } = JSON.parse(String(init.body));
+        reads.set(id, init);
+        return id === projectA.id ? requestA.promise : requestB.promise;
+      }
+      return fallback(url, init);
+    }));
+    render(<PitchWorkspace />);
+    if (!recentOnly) fireEvent.click(screen.getByRole("button", { name: "我的 Pitch" }));
+    const first = await screen.findByRole("button", { name: /项目 A/ });
+    return { first, projectA, projectB, requestA, requestB, reads };
+  }
+
+  it.each(["resolve", "reject"] as const)("keeps B and its unsaved name when A settles late (%s)", async result => {
+    const { first, projectA, projectB, requestA, requestB, reads } = await listWithPendingProjects();
+    await act(async () => fireEvent.click(first));
+    expect(reads.has(projectA.id)).toBe(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /项目 B/ })));
+    expect(reads.has(projectB.id)).toBe(true);
+    await act(async () => requestB.resolve(Response.json({ ...detail, project: projectB })));
+    const name = screen.getByRole("textbox", { name: "项目名称" });
+    expect(name).toHaveValue("项目 B");
+    expect(new URLSearchParams(location.search).get("project")).toBe(projectB.id);
+    fireEvent.change(name, { target: { value: "项目 B 未保存修改" } });
+
+    // The deferred transport deliberately allows A to settle even after abort.
+    await act(async () => {
+      if (result === "resolve") requestA.resolve(Response.json({ ...detail, project: projectA }));
+      else requestA.reject(new Error("项目 A 读取失败"));
+    });
+
+    expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("项目 B 未保存修改");
+    expect(screen.getByText("待保存")).toBeInTheDocument();
+    expect(writes.some(write => write.action === "save")).toBe(false);
+    expect(screen.queryByText("项目 A 读取失败")).not.toBeInTheDocument();
+    expect(reads.get(projectA.id)?.signal?.aborted).toBe(true);
+    expect(new URLSearchParams(location.search).get("project")).toBe(projectB.id);
+  });
+
+  it("keeps a superseded error silent while the next project is still loading", async () => {
+    const { first, projectB, requestA, requestB } = await listWithPendingProjects();
+    await act(async () => fireEvent.click(first));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /项目 B/ })));
+    await act(async () => requestA.reject(new Error("项目 A 读取失败")));
+
+    expect(screen.queryByText("项目 A 读取失败")).not.toBeInTheDocument();
+
+    await act(async () => requestB.resolve(Response.json({ ...detail, project: projectB })));
+    expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("项目 B");
+  });
+
+  it("stays on the full list when an abandoned recent project resolves", async () => {
+    const { first, projectA, requestA, reads } = await listWithPendingProjects(true);
+    await act(async () => fireEvent.click(first));
+    fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+    await act(async () => requestA.resolve(Response.json({ ...detail, project: projectA })));
+
+    expect(screen.getByRole("searchbox", { name: "搜索 Pitch" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "项目名称" })).not.toBeInTheDocument();
+    expect(reads.get(projectA.id)?.signal?.aborted).toBe(true);
+  });
+});
+
 describe("Pitch workspace continuous editing", () => {
   it("protects a formally bound paragraph in the inspector and canvas while submitting only the new manual text", async () => {
     const page = detail.slides[0];
@@ -1149,6 +1230,16 @@ describe("Pitch workspace continuous editing", () => {
     await waitFor(() => expect(detail.slides[0].scene.elements.every(el => !el.editorGroup)).toBe(true), { timeout: 3000 });
     expect(detail.slides[0].scene.elements[1].x).toBeCloseTo(2.05);
   }, 60000);
+  it("tracks the active mobile pane for canvas-only tools", async () => {
+    const user = await enter();
+    const tabs = within(screen.getByRole("tablist", { name: "工作区面板" }));
+    const toolbar = screen.getByRole("group", { name: "画布控制" });
+    for (const [label, pane] of [["页面", "pages"], ["添加内容", "add"], ["页面编辑", "edit"], ["页面预览", "preview"]]) {
+      await user.click(tabs.getByRole("tab", { name: label }));
+      expect(toolbar).toHaveAttribute("data-mobile", pane);
+    }
+  });
+
   it("keeps delivery in one project bar and returns focus from sharing to the more trigger", async () => {
     const user = await enter();
     const project = screen.getByRole("banner");
@@ -1333,6 +1424,23 @@ describe("Pitch workspace continuous editing", () => {
     expect(writes.slice(from).map(entry => entry.action)).toEqual(["save", "get"]);
   });
 
+  it("cancels the pending home navigation when the dirty project cannot be saved", async () => {
+    await enter();
+    beforeSave = async () => { throw new TypeError("connection interrupted"); };
+    const guard = vi.fn();
+    window.addEventListener("navigation-progress-guard", guard, { once: true });
+    try {
+      fireEvent.change(screen.getByLabelText("页面标题"), { target: { value: "留在本页" } });
+      expect(fireEvent.click(screen.getByRole("button", { name: "主页" }))).toBe(false);
+      await screen.findByText("保存失败");
+      expect(screen.getByLabelText("页面标题")).toHaveValue("留在本页");
+      expect(guard).toHaveBeenCalledOnce();
+      await expect(guard.mock.calls[0][0].detail).resolves.toBe(false);
+    } finally {
+      window.removeEventListener("navigation-progress-guard", guard);
+    }
+  });
+
   it("checks the saved version with POST before retrying an interrupted request that did not commit", async () => {
     const user = await enter();
     const from = writes.length;
@@ -1406,7 +1514,7 @@ describe("Pitch workspace continuous editing", () => {
     expect(field).toHaveFocus();
     cleanup();
     await enter();
-    expect(screen.getByLabelText("正文 1")).toHaveValue(
+    expect(await screen.findByLabelText("正文 1")).toHaveValue(
       "中文 and English edit",
     );
   });
@@ -1729,4 +1837,66 @@ it("keeps category fields focused while editing and switching static filters", a
   fireEvent.change(field, { target: { value: "企业素材" } });
   fireEvent.compositionEnd(field);
   expect(screen.getByLabelText("分类名称")).toBe(field);
+});
+
+it("updates the project URL on open and clears it on returning to the list", async () => {
+  window.history.replaceState(null, "", "?keep=yes");
+  const user = await enter();
+  expect(new URLSearchParams(location.search).get("project")).toBe(projectId);
+  expect(new URLSearchParams(location.search).get("keep")).toBe("yes");
+  cleanup();
+  render(<PitchWorkspace />);
+  await screen.findByLabelText("页面标题");
+  await user.click(screen.getByRole("button", { name: "返回我的 Pitch" }));
+  await screen.findByRole("button", { name: /隔离测试 Pitch/ });
+  expect(new URLSearchParams(location.search).has("project")).toBe(false);
+  expect(new URLSearchParams(location.search).get("keep")).toBe("yes");
+});
+
+it("keeps an unconfirmed handoff after refresh, isolates accounts and clears after cancel", async () => {
+  const previousId = state.id;
+  const hash = "#add-to-pitch=" + encodeURIComponent(JSON.stringify({ source: { kind: "buildings", buildingIds: [assetId] } }));
+  window.history.replaceState(null, "", hash);
+  try {
+    const first = render(<PitchWorkspace />);
+    await screen.findByRole("dialog", { name: "加入 Pitch" });
+    expect(location.hash).toBe("");
+    first.unmount();
+    state.id = "99999999-9999-4999-8999-999999999999";
+    const other = render(<PitchWorkspace />);
+    await screen.findByRole("button", { name: "我的 Pitch" });
+    expect(screen.queryByRole("dialog", { name: "加入 Pitch" })).not.toBeInTheDocument();
+    other.unmount();
+    state.id = previousId;
+    const resumed = render(<PitchWorkspace />);
+    const dialog = await screen.findByRole("dialog", { name: "加入 Pitch" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    resumed.unmount();
+    render(<PitchWorkspace />);
+    await screen.findByRole("button", { name: "我的 Pitch" });
+    expect(screen.queryByRole("dialog", { name: "加入 Pitch" })).not.toBeInTheDocument();
+  } finally {
+    state.id = previousId;
+  }
+});
+
+it("loads a linked project during a preferences failure and offers a local retry", async () => {
+  window.history.replaceState(null, "", `?project=${projectId}`);
+  const fetcher = vi.mocked(fetch);
+  const base = fetcher.getMockImplementation()!;
+  let preferenceReads = 0;
+  fetcher.mockImplementation((url, init) => {
+    if (String(url).includes("action=preferences") && ++preferenceReads === 1)
+      return Promise.reject(new Error("偏好暂时不可用"));
+    return base(url, init);
+  });
+  render(<PitchWorkspace />);
+  await screen.findByLabelText("页面标题");
+  const retry = await screen.findByRole("button", { name: "重试辅助设置" });
+  await userEvent.click(retry);
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  expect(preferenceReads).toBe(2);
+  expect(writes.filter(entry => entry.action === "get")).toHaveLength(1);
+  expect(screen.getByLabelText("页面标题")).toBeVisible();
 });

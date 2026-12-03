@@ -1,13 +1,12 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense } from "react";
 import dynamic from "next/dynamic";
-import { Menu } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 
 import { AdminSidebar, ADMIN_SECTION_META, type AdminSection } from "@/src/components/admin/AdminSidebar";
 import { PageErrorBoundary } from "@/src/components/ErrorBoundary/PageErrorBoundary";
-import { IconButton, LoadingState } from "@/src/components/ui";
+import { LoadingState } from "@/src/components/ui";
 import { useAdminOperator } from "./adminOperatorEmail";
 import { noticeDraftKey } from "@/src/components/admin/noticeDraftStorage";
 import { useAppSession } from "@/src/components/SessionProvider";
@@ -43,7 +42,6 @@ function AdminImpersonationSection() {
 
 function AdminPageContent() {
   const searchParams = useSearchParams();
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const operator = useAdminOperator();
   const adminEmail = operator?.email ?? '';
   const noticeStorageKey = operator?.sessionId ? noticeDraftKey(operator.userId, operator.sessionId) : null;
@@ -54,15 +52,12 @@ function AdminPageContent() {
 
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden">
-      <AdminSidebar active={activeSection} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} />
+      <AdminSidebar active={activeSection} />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
-        <div className="flex h-11 shrink-0 items-center border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 lg:hidden">
-          <IconButton label="打开管理导航" className="min-h-11 min-w-11" variant="ghost" size="sm" onClick={() => setMobileNavOpen(true)}><Menu size={16} /></IconButton>
-        </div>
         <div className="min-h-0 flex-1 overflow-hidden">
           {activeSection === 'ai-management' && <AiManagementWorkspace />}
           {activeSection === 'database' && <DatabaseManager />}
-          {activeSection === 'users' && <UserManager />}
+          {activeSection === 'users' && <UserManager key={operator?.userId} />}
           {activeSection === 'submissions' && <SubmissionManager />}
           {activeSection === 'schema' && <div className="h-full min-h-0 w-full overflow-hidden"><SchemaMap /></div>}
           {activeSection === 'oss' && <div className="h-full min-h-0 w-full overflow-hidden"><OSSManager userEmail={adminEmail || 'unknown'} /></div>}

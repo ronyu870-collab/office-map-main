@@ -5,7 +5,7 @@ import path from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { chartRequestSchema, buildResultChart, renderChartSvg } from '../charts';
-import { axisDomain, cartesianGeometry } from '../chartWorkspace';
+import { axisDomain, cartesianGeometry, renderCartesianSvg } from '../chartWorkspace';
 import { buildResultArtifact } from '../artifacts';
 import { buildAggregateResult, buildCompareResult, buildListResult, buildRankResult, buildRelationshipResult, buildTrendResult, resultDigest } from '../result';
 import { executeQueryPlan } from '../executePlan';
@@ -28,6 +28,19 @@ function topTen() {
 }
 
 describe('AI5 chart bindings and coordinate geometry', () => {
+  it('fits horizontal bars inside a phone viewport without changing their scale or source bindings', () => {
+    const chart = buildResultChart(view(topTen()), plot);
+    const preview = doc(renderCartesianSvg(chart, { previewWidth: 356 }));
+    const full = doc(renderChartSvg(chart, { provenance: 'attachment' }));
+    const bars = [...preview.querySelectorAll('rect[data-entity]')];
+    expect(preview.documentElement.getAttribute('width')).toBe('356');
+    expect(full.documentElement.getAttribute('width')).toBe('1100');
+    expect(bars.map(bar => bar.getAttribute('data-entity'))).toEqual(chart.points.map(point => point.yCell.entityId));
+    const widths = bars.map(bar => Number(bar.getAttribute('width')));
+    expect(Math.max(...widths)).toBeGreaterThan(180);
+    expect(Number(bars[0].getAttribute('x')) + widths[0]).toBeLessThanOrEqual(356);
+    expect(widths[0] / widths[1]).toBeCloseTo(230 / 220);
+  });
   it('draws the complete CBD rent Top 10 as horizontal bars with exact source bindings', () => {
     const result = topTen(), digest = resultDigest(result), chart = buildResultChart(view(result), plot);
     expect(chart.points.map(p => p.y)).toEqual([230, 220, 210, 200, 190, 180, 170, 160, 150, 140]);

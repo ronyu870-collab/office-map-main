@@ -33,35 +33,59 @@ export function Projects({
     [busy, setBusy] = React.useState(false),
     [loading, setLoading] = React.useState(true),
     [deleting, setDeleting] = React.useState<Row | null>(null);
+  const generation = React.useRef(0);
+  const page = React.useRef<{ generation: number; q: string; filter: string; offset: number; signal: AbortSignal } | null>(null);
+  const [loadingMore, setLoadingMore] = React.useState(false);
+
   React.useEffect(() => {
-    const c = new AbortController(),
-      timer = setTimeout(
-        () =>
-          void call<{ items: Row[]; next: number | null }>(
-            { action: "list", q, filter },
-            false,
-            "workspace",
-            c.signal,
-          )
-            .then((r) => {
-              setItems(r.items);
-              setNext(r.next);
-              setError("");
-              setLoading(false);
-            })
-            .catch((e) => {
-              if (!c.signal.aborted) {
-                setError(e.message);
-                setLoading(false);
-              }
-            }),
-        220,
-      );
+    const controller = new AbortController();
+    const id = ++generation.current;
+    const { signal } = controller;
+    page.current = null;
+    setItems([]);
+    setNext(null);
+    setError("");
+    setLoading(true);
+    setLoadingMore(false);
+    const timer = setTimeout(async () => {
+      try {
+        const result = await call<{ items: Row[]; next: number | null }>({ action: "list", q, filter }, false, "workspace", signal);
+        if (signal.aborted) return;
+        setItems(result.items);
+        setNext(result.next);
+        if (result.next !== null) page.current = { generation: id, q, filter, offset: result.next, signal };
+      } catch (error) {
+        if (!signal.aborted) setError(error instanceof Error ? error.message : "读取项目失败。");
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }, 220);
     return () => {
       clearTimeout(timer);
-      c.abort();
+      controller.abort();
     };
   }, [call, q, filter, refresh]);
+
+  async function loadMore() {
+    const cursor = page.current;
+    if (!cursor || cursor.q !== q || cursor.filter !== filter || cursor.offset !== next) return;
+    page.current = null;
+    setLoadingMore(true);
+    try {
+      const result = await call<{ items: Row[]; next: number | null }>({ action: "list", q, filter, offset: cursor.offset }, false, "workspace", cursor.signal);
+      if (cursor.signal.aborted || cursor.generation !== generation.current) return;
+      setItems(previous => [...previous, ...result.items]);
+      setNext(result.next);
+      setError("");
+      if (result.next !== null) page.current = { ...cursor, offset: result.next };
+    } catch (error) {
+      if (cursor.signal.aborted) return;
+      page.current = cursor;
+      setError(error instanceof Error ? error.message : "读取项目失败。");
+    } finally {
+      if (!cursor.signal.aborted) setLoadingMore(false);
+    }
+  }
   async function change(row: Row, state: string) {
     setBusy(true);
     try {
@@ -83,7 +107,7 @@ export function Projects({
     }
   }
   return (
-    <section className={recentOnly ? styles.recentList : styles.content}>
+    <section className={recentOnly ? styles.recentList : `${styles.content} ${styles.projectList}`}>
       {!recentOnly && <div className={styles.filters}>
         <label>
           搜索 Pitch
@@ -176,17 +200,8 @@ export function Projects({
       {!recentOnly && next !== null && (
         <Button
           variant="secondary"
-          onClick={() =>
-            void call<{ items: Row[]; next: number | null }>(
-              { action: "list", q, filter, offset: next },
-              false,
-            )
-              .then((r) => {
-                setItems((v) => [...v, ...r.items]);
-                setNext(r.next);
-              })
-              .catch((e) => setError(e.message))
-          }
+          disabled={loadingMore}
+          onClick={() => void loadMore()}
         >
           更多 Pitch
         </Button>

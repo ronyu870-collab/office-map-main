@@ -578,6 +578,14 @@ export async function submitTransaction(
   }
 }
 
+/** Recover an older personal record after it falls outside the 200-row list. */
+export async function readOwnLeaseForRecovery(userId: string, recordId: string, signal: AbortSignal): Promise<LeaseTransaction | null> {
+  const { data, error } = await supabase.from('lease_transactions').select('*')
+    .eq('submitter_id', userId).eq('id', recordId).abortSignal(signal).maybeSingle();
+  if (error) throw new Error('暂时无法读取上次编辑的成交记录');
+  return data as LeaseTransaction | null;
+}
+
 /**
  * 获取当前用户的提交历史
  * @param userId 用户 ID
@@ -956,7 +964,6 @@ export async function updateTransaction(
       "old_district",
       "old_sub_market",
       "old_building_grade",
-      "transaction_date",
       "transaction_year",
       "transaction_quarter",
       "is_face_rent_estimated",
@@ -969,6 +976,11 @@ export async function updateTransaction(
         cleanedData[field] =
           transaction[field as keyof LeaseTransaction] ?? null;
       }
+    }
+
+    // An empty edit date carries no date change, including older form payloads.
+    if (transaction.transaction_date != null) {
+      cleanedData.transaction_date = transaction.transaction_date;
     }
 
     // ========== 季度格式标准化 ==========

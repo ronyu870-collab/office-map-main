@@ -11,6 +11,7 @@ import {
   submitTransaction,
   getMySubmissions,
   getWeeklyProgress,
+  updateTransaction,
 } from '../leaseTransactionSubmitService';
 import type {
   LeaseTransaction,
@@ -22,6 +23,7 @@ import type {
 // Mock Supabase 客户端
 vi.mock('../supabaseClient', () => ({
   supabase: {
+    auth: { getSession: vi.fn() },
     rpc: vi.fn(),
     from: vi.fn(() => ({
       insert: vi.fn(() => ({
@@ -566,6 +568,40 @@ describe('leaseTransactionSubmitService', () => {
       const result = await submitTransaction(transaction);
 
       expect(result.success).toBe(true);
+    });
+  });
+
+  describe('updateTransaction date preservation', () => {
+    it.each([undefined, null, '2024-03-17'])('handles an edit date of %s without losing the stored date', async (date) => {
+      const stored = {
+        id: 'lease-1', submitter_id: 'user-123', transaction_date: '2024-03-15',
+        updated_at: '2024-03-16T00:00:00Z', remarks: 'Previous note',
+      };
+      vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data: { session: { user: { id: stored.submitter_id } } },
+        error: null,
+      } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+      const selectRow = (data: unknown) => ({ eq: vi.fn().mockReturnValue({
+        single: vi.fn().mockResolvedValue({ data, error: null }),
+      }) });
+      const write = {
+        eq: vi.fn().mockReturnThis(),
+        select: vi.fn(),
+      };
+      const update = vi.fn((patch: Partial<LeaseTransaction>) => {
+        write.select.mockResolvedValue({ data: [{ ...stored, ...patch }], error: null });
+        return write;
+      });
+      mockedSupabase.from = vi.fn()
+        .mockReturnValueOnce({ select: vi.fn(() => selectRow({ role: 'editor' })) })
+        .mockReturnValueOnce({ select: vi.fn(() => selectRow(stored)) })
+        .mockReturnValueOnce({ update });
+
+      const result = await updateTransaction(stored.id, { remarks: 'Updated note', transaction_date: date }, stored.submitter_id, stored.updated_at);
+
+      expect(update).toHaveBeenCalledWith(date ? { remarks: 'Updated note', transaction_date: date } : { remarks: 'Updated note' });
+      expect(write.eq).toHaveBeenCalledWith('updated_at', stored.updated_at);
+      expect(result).toMatchObject({ success: true, data: { transaction_date: date ?? stored.transaction_date, remarks: 'Updated note' } });
     });
   });
 

@@ -87,12 +87,13 @@ describe('Home workspace behavior', () => {
   it.each(['admin', 'editor', 'viewer'] as const)('shows the independent Pitch pilot entrance to %s only when enabled and outside simulation', role => {
     setSession(role);
     const { rerender } = render(<HomeWorkspace />);
-    expect(screen.queryByRole('link', { name: /Pitch Studio/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /客户提案/ })).not.toBeInTheDocument();
     rerender(<HomeWorkspace pitchStudioVisible />);
-    expect(screen.getByRole('link', { name: /Pitch Studio/ })).toHaveAttribute('href', '/intelligence/pitch');
+    expect(screen.getByRole('link', { name: /客户提案/ })).toHaveAttribute('href', '/intelligence/pitch');
+    expect(screen.queryByText('内部试点')).not.toBeInTheDocument();
     state.impersonating = true;
     rerender(<HomeWorkspace pitchStudioVisible />);
-    expect(screen.queryByRole('link', { name: /Pitch Studio/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /客户提案/ })).not.toBeInTheDocument();
   });
 
   it('makes just the map link actionable during profile recovery and keeps its keyboard focus when the profile arrives', () => {
@@ -129,7 +130,7 @@ describe('Home workspace behavior', () => {
     } else { expect(query).not.toBeInTheDocument(); expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument(); }
     expect(screen.getByRole('link', { name: '北京办公楼市场地图' })).toHaveAttribute('href', '/map');
     expect(screen.getByRole('link', { name: '季度数据填报' })).toHaveAttribute('href', '/update');
-    const existingAI = screen.queryByRole('link', { name: '业务智能 Intelligence' });
+    const existingAI = screen.queryByRole('link', { name: 'AI 选址' });
     if (role === 'admin') expect(existingAI).toHaveAttribute('href', '/intelligence');
     else expect(existingAI).not.toBeInTheDocument();
   });
@@ -193,25 +194,25 @@ describe('Home workspace behavior', () => {
   it.each([
     ['viewer', 'viewer@colliers.com'],
     ['editor', 'tony.yan@colliers.com'],
-  ] as const)('shows only the three shared business entries to a %s', (role, email) => {
+  ] as const)('shows the four shared business entries to a %s', (role, email) => {
     setSession(role, email);
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss',
+      '/map', '/lease-submission', '/update', '/oss', '/research',
     ]);
     expect(navigation.queryByText('仅管理员可见')).not.toBeInTheDocument();
   });
 
-  it('preserves business entry order and groups the existing Intelligence link with the authorized tools', () => {
+  it('places site selection next to the map and keeps the authorized business entries', () => {
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss', '/quarterly-research', '/occupier-insights', '/intelligence',
+      '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research', '/quarterly-research/v2', '/occupier-insights/v2',
     ]);
-    expect(navigation.getByRole('link', { name: '业务智能 Intelligence' })).toHaveAttribute('href', '/intelligence');
+    expect(navigation.getByRole('link', { name: 'AI 选址' })).toHaveAttribute('href', '/intelligence');
     expect(navigation.getByText('内部试用')).toBeVisible();
     expect(navigation.getAllByText('仅管理员可见')).toHaveLength(2);
     for (const name of ['北京写字楼季度研究', '企业选址洞察报告']) {

@@ -1,5 +1,14 @@
 # V2 工程状态
 
+## 2026-12-03 · 对齐 main #357
+
+`codex/v2-ai-kb-rollout` 的工作区已对齐 `origin/main`（`7f5679f5`）。保留 main 的选址候选同步、研报引用、成交恢复及跨页续签，并接上 V2 的首页灰度、地图选区、混合知识库、AI 证据转交和 Pitch 原生 PPTX 导出。
+
+- `package-lock.json` 沿用包含 V2 增量的锁文件，核对了两边的依赖解析与合并后的清单。`HomeQuery.tsx` 同时保留旧会话恢复保护与 V2 分流。`PitchHandoffLink.tsx` 保留项目及子集参数、研报引用文案和 V2 自定义文案。`HandoffReview.tsx` 同时解析楼宇对比、研报视图和 AI 证据，并保留受限来源提示。两个 Pitch `protocol.ts` 保留候选同步约束、研报视图校验和来源自带期间保护。
+- 核查了 `package.json`、`SessionProvider.tsx`、Pitch `business/adapter.ts` 与 `workspace/handoff.ts`、`verify.yml`、`ci-scope.mjs` 及查询 `capabilities.ts`。保留公开研报续读和 V2 草稿清理、对比与研报快照、AI 证据重验，以及旧版与 V2 的 CI 分流和账号灰度字段。
+- `npm run typecheck` 0 错误。Vitest `run src/features/colliers-ai src/app/ai src/app/api/v2/ai src/lib/shared-intelligence src/lib/business-core src/components/home/__tests__ src/components/pitch src/lib/pitch` 通过 117 文件、943 项（经 `startVitest` 禁用环境文件加载）。`npx --no-install eslint <5 个手解 TS/TSX 文件>` 0 错误、0 警告。`git diff HEAD --check` 通过，311 个变更文本文件无冲突标记。`npm ci --dry-run --offline --ignore-scripts --no-audit --no-fund` 通过。CI 分流局部断言通过 4 个场景，另核对了 2 个工作流输出。
+- 合并文件已落盘，待宿主机暂存与提交。本次未跑真库 E2E 或生产构建。
+
 基线 `760383f8`，工作分支 `codex/v2-stage1-core-ai`。
 
 `IMPLEMENTED` 表示实现已落盘。只有指定检查通过且实测结果可查，才标记对应范围 `VERIFIED`。

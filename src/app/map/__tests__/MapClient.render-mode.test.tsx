@@ -20,6 +20,8 @@ const controller = vi.hoisted(() => ({
   fetchFutureSupplies: vi.fn(),
   getDisplayOverridesCache: vi.fn(() => new Map()),
   clearCompetitorElements: vi.fn(),
+  getNearbyComparison: vi.fn(),
+  restoreNearbyComparison: vi.fn(),
   clearDistrictBoundaries: vi.fn(),
   clearSubwayElements: vi.fn(),
   clearFutureMarkers: vi.fn(),
@@ -38,6 +40,11 @@ const controller = vi.hoisted(() => ({
 }));
 
 const controllerRef = vi.hoisted(() => ({ current: controller }));
+
+vi.mock('next/navigation', () => {
+  const router = { push: vi.fn(), prefetch: vi.fn() };
+  return { useRouter: () => router };
+});
 
 vi.mock('next/dynamic', () => ({
   default: () => function MockDynamicComponent({
@@ -134,6 +141,7 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
   ),
 }));
 
+import { saveMapReturn } from '../workspace/continuity';
 import MapWorkbenchPage from '@/src/app/map/MapClient';
 
 const BUILDINGS = [
@@ -174,6 +182,47 @@ describe('MapClient render mode synchronization', () => {
       if (building) publish?.({ building, metric: null, photos: [], isDemo: false, canEdit: false, overrides: {} });
     });
     queryBridge.selection = null; queryBridge.publish = undefined;
+  });
+
+  it.each(['refresh', 'back'])('re-enters controller mode with the saved comparison on %s', async navigation => {
+    const nearby = { target: BUILDINGS[0].id, radius: 1000, grades: ['甲级'], leeds: ['Gold'],
+      conditions: [{ field: 'vacancy_rate', op: '<=', value: 20 }] };
+    const resume = 'nearby-map-return';
+    const first = render(<MapWorkbenchPage initialIntelligenceHandoff={null} resume={resume} />);
+    await waitFor(() => expect(controller.renderMarkers).toHaveBeenCalled());
+    controller.getNearbyComparison.mockReturnValue(nearby);
+    fireEvent(window, new CustomEvent('competitors-found', { detail: { buildings: BUILDINGS, targetBuildingId: nearby.target } }));
+    if (navigation === 'refresh') fireEvent(window, new Event('pagehide'));
+    first.unmount();
+    controller.getNearbyComparison.mockReset();
+    render(<MapWorkbenchPage initialIntelligenceHandoff={null} resume={resume} />);
+    await waitFor(() => expect(controller.restoreNearbyComparison).toHaveBeenCalledExactlyOnceWith(BUILDINGS[0], nearby));
+  });
+
+  it('reopens a deep-linked brochure on top of the restored building after refreshing', async () => {
+    const pinned = BUILDINGS[0];
+    const resume = 'restored-brochure-test';
+    const lastUrl = window.location.href;
+    const listener = vi.fn();
+    window.addEventListener('broker:building-section', listener);
+    try {
+      window.history.replaceState(null, '', `/map?building=${pinned.id}&section=brochure&resume=${resume}`);
+      saveMapReturn(JSON.stringify(['test-user', 'admin', null, null]), resume, {
+        savedAt: Date.now(), selected: pinned.id, camera: null, mode: 'default', input: '', filters: null,
+        right: { kind: 'building', id: pinned.id }, history: [{ kind: 'list' }], leftOpen: false,
+        widths: {}, reading: {}, comparison: [], competitors: null, target: null, groups: [], research: null,
+      });
+      const view = render(<MapWorkbenchPage initialIntelligenceHandoff={null} resume={resume}
+        buildingFocus={{ id: pinned.id, future: false, section: 'brochure' }} />);
+      await waitFor(() => expect(listener).toHaveBeenCalledOnce());
+      expect(listener.mock.calls[0][0].detail).toEqual({ id: pinned.id, name: pinned.name, section: 'brochure' });
+      expect(controller.openBuildingInfoWindow).toHaveBeenCalledExactlyOnceWith(pinned.id, 'map_return');
+      expect(new URL(window.location.href).searchParams.get('section')).toBe('brochure');
+      view.unmount();
+    } finally {
+      window.removeEventListener('broker:building-section', listener);
+      window.history.replaceState(null, '', lastUrl);
+    }
   });
 
   it('retains the overview scope when closing research while keeping projects filtered to the selected region', async () => {

@@ -693,6 +693,56 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
     expect(client.submit).toHaveBeenCalledTimes(2);
   });
 
+  it('restores the signed parent of a refreshed request before sending a follow-up', async () => {
+    const conversation = { id: crypto.randomUUID(), parentRequestId: requestIds[0], resumeToken: 'signed-parent' };
+    const reply = { status: 'ready', requestId: requestIds[0], result };
+    const turn = { requestId: requestIds[0], question: 'CBD 的租金？', submittedAt: '2026-11-18', state: 'succeeded' };
+    sessionStorage.setItem(`trusted-query:last:${JSON.stringify(scope)}`, requestIds[0]);
+    client.recover.mockResolvedValue(reply);
+    historyClient.open.mockResolvedValue({ conversation, selected: { ...turn, reply }, turns: [turn], hasMore: false });
+    client.submit.mockImplementation(async (_scope, body: Submission) => help(body, 1));
+    const { input } = await open();
+    fireEvent.click(await screen.findByRole('button', { name: '检查状态并恢复结果' }));
+    await screen.findByRole('region', { name: '查询结果' });
+    send(input, '那空置率呢？');
+    await waitFor(() => expect(client.submit).toHaveBeenCalledWith(scope, expect.objectContaining({ conversation }), expect.any(AbortSignal)));
+  });
+
+  it('preserves separate drafts when swapping two archived conversations and the new composer', async () => {
+    const entries = ['客户甲', '客户乙'].map((title, index) => ({
+      title, conversationId: crypto.randomUUID(), requestId: requestIds[index], latestQuestion: title + '原问题',
+      updatedAt: '2026-11-18T01:00:00.000Z', archived: false,
+    }));
+    historyClient.list.mockResolvedValue({ entries, hasMore: false, indexing: false, unavailable: 0 });
+    historyClient.open.mockImplementation(async (_scope, input) => {
+      const entry = entries.find(item => item.conversationId === input.conversationId || item.requestId === input.requestId)!;
+      const turn = { requestId: entry.requestId, question: entry.latestQuestion, submittedAt: entry.updatedAt, state: 'succeeded' };
+      return { conversation: { id: entry.conversationId }, selected: { ...turn, reply: { requestId: entry.requestId, status: 'assistant', message: entry.title + '已回答' } }, turns: [turn], hasMore: false };
+    });
+    const { input } = await open();
+    await expand();
+    fireEvent.change(input, { target: { value: '新对话草稿' } });
+    const switchTo = async (title: string) => {
+      const name = '打开对话：' + title;
+      const back = screen.queryByRole('button', { name: '全部对话' });
+      if (back) fireEvent.click(back);
+      if (!screen.queryByRole('button', { name })) fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+      fireEvent.click(await screen.findByRole('button', { name }));
+      await screen.findAllByText(title + '已回答');
+    };
+    await switchTo('客户甲');
+    expect(input).toHaveValue('');
+    fireEvent.change(input, { target: { value: '甲的草稿' } });
+    await switchTo('客户乙');
+    expect(input).toHaveValue('');
+    fireEvent.change(input, { target: { value: '乙的草稿' } });
+    await switchTo('客户甲');
+    expect(input).toHaveValue('甲的草稿');
+    fireEvent.click(screen.getAllByRole('button', { name: '新对话' })[0]);
+    expect(input).toHaveValue('新对话草稿');
+    expect(client.submit).not.toHaveBeenCalled();
+  });
+
   it('continues an authenticated native Agent history through the Agent endpoint, not legacy query', async () => {
     client.capabilities.mockResolvedValue({ ...access, agentEnabled: true });
     const conversationId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';

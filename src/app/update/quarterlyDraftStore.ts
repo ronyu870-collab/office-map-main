@@ -148,12 +148,14 @@ export class QuarterlyDraftStore {
   edit(kind: 'regular' | 'future', id: string, field: string, value: string, legacyId?: string) {
     this.editCells([{ kind, id, field, value, legacyId }]);
   }
-  editCells(cells: ReadonlyArray<{ kind: 'regular' | 'future'; id: string; field: string; value: string; legacyId?: string }>) {
+  editCells(cells: ReadonlyArray<{ kind: 'regular' | 'future'; id: string; field: string; value: QuarterlyDraftRow[string]; legacyId?: string }>) {
     if (this.snapshot.quarantined || !cells.length) return;
     const next = { regular: { ...this.snapshot.payload.regular }, future: { ...this.snapshot.payload.future } };
     for (const { kind, id, field, value, legacyId } of cells) {
       const rows = next[kind];
       rows[id] = { ...(legacyId ? rows[legacyId] : {}), ...rows[id], [field]: value };
+      if (value === undefined) delete rows[id][field];
+      if (!Object.keys(rows[id]).length) delete rows[id];
       if (legacyId && legacyId !== id) delete rows[legacyId];
     }
     this.editVersion++;

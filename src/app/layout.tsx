@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { SessionProvider } from "@/src/components/SessionProvider";
 import { SWRConfig } from "swr";
+import { WorkspaceTrail } from "@/src/components/WorkspaceTrail";
 import { NavigationProgress } from "@/src/components/NavigationProgress";
 import { RootErrorBoundary } from "@/src/components/ErrorBoundary/RootErrorBoundary";
 import { DemoProvider, DemoBanner } from "@/src/components/demo";
@@ -50,7 +51,7 @@ export default function RootLayout({
                   <PageViewTracker />
                   <ImpersonationBanner />
                   <DemoBanner />
-                  {children}
+                  <WorkspaceTrail>{children}</WorkspaceTrail>
                 </DemoProvider>
               </ImpersonationProvider>
             </SessionProvider>

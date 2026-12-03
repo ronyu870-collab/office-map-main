@@ -7,6 +7,7 @@ import { Button } from '@/src/components/ui/Button';
 import { resultChartEligibility, resultNumericColumns } from '@/src/lib/intelligence/query/resultEligibility';
 import { agentChartDescriptorSchema } from '@/src/lib/intelligence/query/chartProtocol';
 import { renderChartSvg, type ChartRequest, type ResultChart } from '@/src/lib/intelligence/query/charts';
+import { renderCartesianSvg } from '@/src/lib/intelligence/query/chartWorkspace';
 import { units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
 import { deliveryActionMessage } from '@/src/services/queryClientErrors';
@@ -17,7 +18,7 @@ import workspaceStyles from './HomeQueryChartWorkspace.module.css';
 type Props = { result: QueryResultView; requestId: string; scope: QueryClientScope; internalExport: boolean; visible?: boolean;
   initialRequest?: ChartRequest; onSource: (ids: readonly string[], label: string, trigger: HTMLButtonElement) => void };
 
-/** Same fixed SVG geometry as downloaded SVG/PNG. No model-supplied markup. */
+/** Chart points, selected axes and source bindings are shared with the downloadable chart. */
 export function HomeQueryChartWorkspace({ result, requestId, scope, internalExport, onSource, visible = true, initialRequest }: Props) {
   const descriptor = React.useMemo(() => agentChartDescriptorSchema.safeParse(result.parameters.agentChart).data, [result]);
   const initial = initialRequest ?? descriptor?.request;
@@ -29,6 +30,8 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
     const timer = window.setTimeout(() => setMessage(''), 4000);
     return () => window.clearTimeout(timer);
   }, [message]);
+  const [failedRequest, setFailedRequest] = React.useState<ChartRequest | null>(null);
+  const [deliveryFailed, setDeliveryFailed] = React.useState(false);
   const [selectedPoint, setSelectedPoint] = React.useState<number | null>(null);
   const [minimum, setMinimum] = React.useState(initial?.yAxis?.min?.toString() ?? '');
   const [maximum, setMaximum] = React.useState(initial?.yAxis?.max?.toString() ?? '');
@@ -40,13 +43,14 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
   React.useEffect(() => () => { active.current?.abort(); }, [requestId, result.resultId, scope.actorId, scope.effectiveId, scope.sessionId, scope.targetId]);
   const draw = React.useCallback(async (request: ChartRequest) => {
     if (active.current) return;
+    setFailedRequest(null); setDeliveryFailed(false); setChart(null);
     if (!resultChartEligibility(result, request).eligible) { setMessage('所选字段没有满足该图形条件的有效数据，请调整字段或查看原始结果。'); return; }
     const controller = new AbortController(); active.current = controller; setBusy(true); setMessage('正在核对权限并绘制…');
     try {
       const next = await trustedQueryClient.chart(scope, requestId, result, request, controller.signal);
       if (controller.signal.aborted) return;
       setChart(next); setDraft(request); setPage(0); setSelectedPoint(null); setMessage('');
-    } catch (error) { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '图表未完成，请调整规格重试。'); }
+    } catch (error) { if (!controller.signal.aborted) { setFailedRequest(request); setMessage(error instanceof Error ? error.message : '图表未完成，请调整规格重试。'); } }
     finally { if (!controller.signal.aborted) setBusy(false); if (active.current === controller) active.current = null; }
   }, [result, requestId, scope]);
   React.useEffect(() => {
@@ -57,8 +61,27 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
     });
     return () => { disposed = true; };
   }, [initial, draw, visible, eligible]);
-  const svg = React.useMemo(() => chart ? renderChartSvg(chart) : '', [chart]);
   const canvas = React.useRef<HTMLDivElement>(null);
+  const [previewWidth, setPreviewWidth] = React.useState<number>();
+  const horizontalPlot = chart?.request.kind === 'plot' && chart.orientation === 'horizontal';
+  React.useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node || !horizontalPlot) return;
+    const measure = () => {
+      const width = node.clientWidth;
+      setPreviewWidth(window.innerWidth < 640 && width >= 200 ? width : undefined);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(node);
+    window.addEventListener('resize', measure);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [chart, horizontalPlot]);
+  const compact = horizontalPlot && previewWidth !== undefined;
+  const svg = React.useMemo(() => {
+    if (!chart) return '';
+    return compact ? renderCartesianSvg(chart, { previewWidth }) : renderChartSvg(chart);
+  }, [chart, compact, previewWidth]);
   React.useEffect(() => {
     canvas.current?.querySelectorAll<SVGElement>('[data-entity][data-key]').forEach(node => {
       node.setAttribute('tabindex', '0'); node.setAttribute('role', 'button');
@@ -69,6 +92,7 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
   if (!eligible) return <p role="status" className={styles.notice}>当前结果没有满足该图形条件的有效数据，可查看原始结果与数据依据。</p>;
   async function download(format: 'png_zip' | 'svg_zip') {
     if (active.current || !chart) return;
+    setDeliveryFailed(false);
     const controller = new AbortController(); active.current = controller; setBusy(true); setMessage('正在核对导出权限并生成图片与来源包…');
     try {
       const file = await trustedQueryClient.download(scope, { requestId, resultId: result.resultId, action: 'export', format, chart: chart.request }, controller.signal);
@@ -78,7 +102,7 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       void trustedQueryClient.reportDelivery(scope, file, 'browser_download_dispatched');
       setMessage('已发起图片与来源包下载 · 仅供内部分析');
-    } catch (error) { if (!controller.signal.aborted) setMessage(deliveryActionMessage(error)); }
+    } catch (error) { if (!controller.signal.aborted) { setDeliveryFailed(true); setMessage(deliveryActionMessage(error)); } }
     finally { if (!controller.signal.aborted) setBusy(false); if (active.current === controller) active.current = null; }
   }
   function apply(event: React.FormEvent) {
@@ -91,17 +115,17 @@ export function HomeQueryChartWorkspace({ result, requestId, scope, internalExpo
   }
   return <HomeQueryChartFrame id={`${result.resultId}-chart`} title={chart?.title ?? '图表'}><section className={workspaceStyles.workspace} aria-label="专业图表工作区">
     <div className={styles.actions}>
-      {descriptor?.format && <span>{descriptor.format === 'png_zip' ? 'PNG' : 'SVG'} 与来源包已就绪</span>}
+      {internalExport && chart && !busy && !deliveryFailed && descriptor?.format && <span>{descriptor.format === 'png_zip' ? 'PNG' : 'SVG'} 与来源包已就绪</span>}
       {internalExport && <HomeQueryMenu label="下载图表"><Button variant="ghost" disabled={busy || !chart} onClick={() => void download('png_zip')}>下载 PNG 与来源</Button>
         <Button variant="ghost" disabled={busy || !chart} onClick={() => void download('svg_zip')}>下载 SVG 与来源</Button></HomeQueryMenu>}
-      {!chart && <Button variant="ghost" disabled={busy} onClick={() => void draw(initial)}>生成图表</Button>}
+      {!chart && !busy && !failedRequest && <Button variant="ghost" onClick={() => void draw(initial)}>生成图表</Button>}
     </div>
-    <p role="status" className={styles.notice}>{message}</p>
+    <p role="status" className={styles.notice}>{message}{failedRequest && <Button variant="ghost" onClick={() => void draw(failedRequest)}>重新绘制</Button>}</p>
     {chart && <figure className={workspaceStyles.figure}>
       <figcaption>{chart.yLabel}（{units[chart.yUnit] ?? chart.yUnit}）</figcaption>
       <div onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') { const point = (event.target as Element).closest?.('[data-entity][data-key]'); if (point) { event.preventDefault(); (point as SVGElement).dispatchEvent(new MouseEvent('click', { bubbles: true })); } }
-      }} ref={canvas} className={workspaceStyles.canvas} tabIndex={0} aria-label="图表画布，可滚动查看完整图形；逐点数值与来源在下方"
+      }} ref={canvas} data-fit-width={compact || undefined} className={workspaceStyles.canvas} tabIndex={0} aria-label="图表画布，可滚动查看完整图形；逐点数值与来源在下方"
         onClick={event => {
           const point = (event.target as Element).closest?.('[data-entity][data-key]');
           if (!point) return;

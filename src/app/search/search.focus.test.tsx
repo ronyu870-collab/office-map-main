@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import SearchPage from './page';
 
@@ -39,12 +39,12 @@ it('keeps unified search focus and caret across loading, results, and Chinese co
   input.setSelectionRange(2, 2);
   fireEvent.compositionEnd(input);
   await waitFor(() => expect(mock.companies).toHaveBeenCalledWith('合成老楼', expect.any(AbortSignal)));
-  expect(screen.getByRole('link', { name: '地图详情' })).toHaveAttribute('href', expect.stringContaining('building=11111111-1111-4111-8111-111111111111'));
+  expect(screen.getByRole('link', { name: /示范中心东座/ })).toHaveAttribute('href', expect.stringContaining('building=11111111-1111-4111-8111-111111111111'));
   expect(input).toHaveFocus();
   expect(input.selectionStart).toBe(2);
   fireEvent.change(input, { target: { value: '' } });
   fireEvent.change(input, { target: { value: '项目' } });
-  expect(screen.getByRole('link', { name: '地图详情' })).toHaveAttribute('href', expect.stringContaining('future=22222222-2222-4222-8222-222222222222'));
+  expect(screen.getByRole('link', { name: /合成项目/ })).toHaveAttribute('href', expect.stringContaining('future=22222222-2222-4222-8222-222222222222'));
 });
 
 it('never starts catalogs or company reads for an anonymous session', () => {
@@ -54,4 +54,57 @@ it('never starts catalogs or company reads for an anonymous session', () => {
   expect(mock.buildings).not.toHaveBeenCalled();
   expect(mock.future).not.toHaveBeenCalled();
   expect(mock.companies).not.toHaveBeenCalled();
+});
+
+it('ranks both catalogs before paging and opens an unlocated stock building by its ID', async () => {
+  mock.buildings.mockResolvedValue([
+    ...Array.from({ length: 22 }, (_, i) => ({ id: `partial-${i}`, name: `北京国贸${i}` })),
+    { id: 'alias', name: '旧址', former_names: ['国贸'] },
+    { id: 'prefix', name: '国贸西座' },
+  ]);
+  mock.future.mockResolvedValue([{ id: 'future', name: '国贸', type: '办公' }]);
+  render(<SearchPage />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '国贸' } });
+  const region = within(screen.getByRole('region', { name: '楼宇与项目' }));
+  await region.findByRole('link', { name: /未来供应/ });
+  const rows = region.getAllByRole('listitem');
+  expect(rows).toHaveLength(20);
+  const links = rows.slice(0, 3).map(row => within(row).getAllByRole('link')[0]);
+  expect(links.map(link => link.getAttribute('href')?.split('&')[0])).toEqual(['/map?future=future', '/map?building=alias', '/map?building=prefix']);
+  expect(links[1]).toHaveTextContent('暂无地图坐标');
+  expect(links[1]).toHaveAttribute('href', expect.stringContaining('back='));
+  fireEvent.click(region.getByRole('button', { name: /查看更多/ }));
+  expect(region.getAllByRole('listitem')).toHaveLength(25);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '北京' } });
+  expect(region.getAllByRole('listitem')).toHaveLength(20);
+});
+
+it('renders stock while future supply is pending and retries only the failed source', async () => {
+  let failFuture!: (error: Error) => void;
+  mock.future.mockImplementationOnce(() => new Promise((_, reject) => { failFuture = reject; }));
+  mock.companies.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ suggestions: [{ company: '合成企业' }] });
+  render(<SearchPage />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '合成' } });
+  await screen.findByRole('link', { name: /示范中心东座/ });
+  expect(screen.getByText('正在读取未来供应…')).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: '重试企业' }));
+  expect(screen.getByText('正在查询企业…')).toBeVisible();
+  await screen.findByRole('link', { name: /合成企业/ });
+  await act(async () => failFuture(new Error('offline')));
+  fireEvent.click(screen.getByRole('button', { name: '重试未来供应' }));
+  await screen.findByRole('link', { name: /合成项目/ });
+  expect(mock.companies).toHaveBeenCalledTimes(2);
+  expect(mock.future).toHaveBeenCalledTimes(2);
+  expect(mock.buildings).toHaveBeenCalledOnce();
+});
+
+it('keeps future projects available while retrying stock', async () => {
+  mock.buildings.mockRejectedValueOnce(new Error('offline'));
+  render(<SearchPage />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '合成' } });
+  const project = await screen.findByRole('link', { name: /合成项目/ });
+  fireEvent.click(await screen.findByRole('button', { name: '重试存量楼宇' }));
+  await screen.findByRole('link', { name: /示范中心东座/ });
+  expect(project).toBeVisible();
+  expect(mock.future).toHaveBeenCalledOnce();
 });

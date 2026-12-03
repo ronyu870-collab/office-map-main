@@ -12,9 +12,10 @@ const view = z.object({ kind: z.enum(['building', 'submarket', 'list', 'supply',
 const scrollPosition = z.number().finite().min(0).max(10000000);
 const sort = z.enum(['default', 'name', 'area', 'rent', 'rent-desc', 'vacancy', 'vacancy-desc']);
 const readingSchema = z.object({
+  drawingToolsOpen: z.boolean().optional(),
   baseMapPointsVisible: z.boolean().optional(),
   listQuery: z.string().max(200).optional(), listSort: sort.optional(), fullSort: sort.optional(),
-  listCount: z.number().int().min(1).max(100000).optional(), listViewMode: z.enum(['cards', 'compact']).optional(),
+  listCount: z.number().int().min(1).max(100000).optional(), listViewMode: z.enum(['cards', 'compact']).optional(), listSelectionMode: z.boolean().optional(),
   listScroll: scrollPosition.optional(), fullScroll: scrollPosition.optional(),
   fullPaging: z.object({ queryKey: z.string().max(10000), page: z.number().int().min(1).max(10000) }).optional(),
   sheetModes: z.record(z.string().max(30), z.enum(['compact', 'reading', 'full'])).optional(),
@@ -35,11 +36,18 @@ const snapshot = z.object({
   mode: z.enum(['default', 'rent', 'vacancy', 'leed']), input: z.string().max(200), filters: mapFilterCriteria.nullable(),
   right: view.nullable(), history: z.array(view).max(20), leftOpen: z.boolean(), widths: z.record(z.string(), z.number().min(280).max(640)),
   reading: readingSchema, comparison: z.array(z.string().max(110)).max(500),
-  competitors: z.array(z.string().max(100)).max(1000).nullable(), target: z.string().max(100).nullable(),
+  // Earlier return links stored only the resulting IDs and target.
+  competitors: z.array(z.string().max(100)).max(1000).nullable().optional(), target: z.string().max(100).nullable().optional(),
+  nearby: z.object({
+    target: z.string().min(1).max(100), radius: z.number().positive().max(5000),
+    grades: z.array(z.string().max(30)), leeds: z.array(z.string().max(100)),
+    conditions: z.array(z.object({ field: z.string().max(50), op: z.string().max(2), value: z.number().finite() })),
+  }).optional(),
   groups: z.array(z.object({ id: z.string().max(100), name: z.string().max(100), color: z.string().max(50), submarkets: z.array(z.string()).max(100), grades: z.array(z.string()).max(100), districts: z.array(z.string()).max(100) })).max(20).default([]),
   research: z.object({ filters: mapFilterCriteria, input: z.string().max(200), center: z.tuple([z.number(), z.number()]).optional(), zoom: z.number().optional(), retained: z.boolean(), submarket: z.string().max(100).optional() }).nullable().default(null),
 });
 export type MapReturnSnapshot = z.infer<typeof snapshot>;
+export type NearbyComparison = NonNullable<MapReturnSnapshot['nearby']>;
 export type Camera = NonNullable<MapReturnSnapshot['camera']>;
 const TOKEN = /^[a-zA-Z0-9-]{8,80}$/;
 const PREFIX = 'map-workspace-return:v1:';
@@ -84,13 +92,36 @@ export function rememberMapEntry(token: string, selection?: { id: string; future
   const url = new URL(window.location.href);
   url.searchParams.set('resume', token);
   if (selection !== undefined) {
-    url.searchParams.delete('building'); url.searchParams.delete('future'); url.searchParams.delete('section');
+    if (!selection || selection.future || url.searchParams.get('building') !== selection.id || url.searchParams.has('future')) {
+      url.searchParams.delete('section');
+    }
+    url.searchParams.delete('building'); url.searchParams.delete('future');
     if (selection) url.searchParams.set(selection.future ? 'future' : 'building', selection.id);
   }
   window.history.replaceState({ ...window.history.state, mapWorkspaceReturn: token }, '', url);
 }
-export function currentMapReturnHref(id: string, section?: 'deals') {
+export type MapBuildingSection = 'brochure' | 'availability' | 'commission' | 'deals';
+
+export function rememberMapBuildingSection(id: string, section: MapBuildingSection) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== '/map' || url.searchParams.has('future') || url.searchParams.get('building') !== id) return;
+  url.searchParams.set('section', section);
+  window.history.replaceState(window.history.state, '', url);
+}
+
+export function clearMapBuildingSection(id: string, sections: readonly MapBuildingSection[]) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== '/map' || url.searchParams.get('building') !== id || !sections.some(section => section === url.searchParams.get('section'))) return;
+  url.searchParams.delete('section');
+  window.history.replaceState(window.history.state, '', url);
+}
+
+export function currentMapReturnHref(id?: string, section?: 'deals') {
   window.dispatchEvent(new Event('map-workspace-save-return'));
+  if (!id) {
+    const url = new URL(window.location.href);
+    return url.pathname === '/map' ? url.pathname + url.search + url.hash : '/map';
+  }
   const href = mapBuildingHref(id, { section });
   return `${href}&resume=${encodeURIComponent(mapReturnToken())}`;
 }

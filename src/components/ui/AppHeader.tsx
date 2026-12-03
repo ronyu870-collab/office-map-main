@@ -8,6 +8,7 @@ type AppHeaderProps = {
   leading?: ReactNode;
   homeHref?: string;
   homeLabel?: string;
+  homePosition?: "start" | "end";
   onHomeNavigate?: NonNullable<React.ComponentProps<typeof Link>["onNavigate"]>;
   status?: ReactNode;
   actions?: ReactNode;
@@ -19,15 +20,28 @@ export function AppHeader({
   leading,
   homeHref,
   homeLabel = "主页",
+  homePosition = "end",
   onHomeNavigate,
   status,
   actions,
   className = "",
 }: AppHeaderProps) {
+  const homeLink = homeHref ? (
+    <Link
+      href={homeHref}
+      onNavigate={onHomeNavigate}
+      aria-label={homeLabel}
+      className={`${homePosition === "start" ? "-ml-2 " : ""}inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-0 shrink-0 items-center gap-1 rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] transition-colors duration-[var(--cd-motion-fast)] motion-reduce:transition-none hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]`}
+    >
+      <ChevronLeft aria-hidden="true" className="h-4 w-4" />
+      <span className={homePosition === "start" ? "max-w-28 truncate sm:max-w-none" : "hidden sm:inline"}>{homeLabel}</span>
+    </Link>
+  ) : null;
   return (
     <div
       className={`flex h-[var(--cd-header-height)] min-w-0 items-center gap-3 px-4 sm:px-5 ${className}`}
     >
+      {homePosition === "start" ? homeLink : null}
       {leading ? <div className="flex shrink-0 items-center">{leading}</div> : null}
       <div className="min-w-0 flex-1">
         <h1 className="truncate text-[var(--cd-font-size-lg)] font-semibold text-[var(--cd-color-text-primary)]">
@@ -35,17 +49,7 @@ export function AppHeader({
         </h1>
       </div>
       {status ? <div className="hidden shrink-0 sm:block">{status}</div> : null}
-      {homeHref ? (
-        <Link
-          href={homeHref}
-          onNavigate={onHomeNavigate}
-          aria-label={homeLabel}
-          className="inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-0 shrink-0 items-center gap-1 rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] transition-colors duration-[var(--cd-motion-fast)] motion-reduce:transition-none hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]"
-        >
-          <ChevronLeft aria-hidden="true" className="h-4 w-4" />
-          <span className="hidden sm:inline">{homeLabel}</span>
-        </Link>
-      ) : null}
+      {homePosition === "end" ? homeLink : null}
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </div>
   );
