@@ -676,7 +676,7 @@ describe("Pitch workspace continuous editing", () => {
     dropProposalCreateResponse = true;
     const user = userEvent.setup();
     render(<PitchWorkspace />);
-    await user.click(await screen.findByText("按业务场景创建", { selector: "summary" }));
+    expect(await screen.findByRole("heading", { name: "按业务场景创建", level: 3 })).toBeVisible();
     await user.click(await screen.findByRole("button", { name: "办公选址对比" }));
     await screen.findByText("楼宇参数对比");
     expect(writes.filter(entry => entry.action === "create" || entry.action === "proposal_generate")).toHaveLength(0);

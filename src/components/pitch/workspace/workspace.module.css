@@ -78,6 +78,10 @@
   padding-left: 20px;
   overflow-wrap: anywhere;
 }
+.nav, .home {
+  max-width: 1440px;
+  margin-inline: auto;
+}
 .nav {
   display: flex;
   gap: 4px 24px;
@@ -735,34 +739,124 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 32px;
-  max-width: 800px;
-  margin: 0 auto;
-  padding: 32px 24px;
+  gap: 24px;
+  padding: clamp(28px, 4.5vh, 52px) 24px 48px;
 }
-.homeCreate, .homeRecent { min-width: 0; }
+.homeCreate, .homeRecent {
+  min-width: 0;
+  padding: clamp(16px, 2vw, 28px);
+  border: 1px solid var(--pitch-border);
+  border-radius: 12px;
+  background: var(--cd-color-surface-elevated, #fff);
+}
+.homeRecent {
+  align-self: stretch;
+}
 .composer {
   display: grid;
-  justify-items: start;
   gap: 8px;
 }
-.composer textarea { min-width: 0; }
-.composerActions {
-  width: 100%;
+.studio .composer textarea {
+  min-height: 124px;
+  max-width: 100%;
+  background: var(--cd-color-surface-alt, #f8fafc);
+}
+.composerActions, .composerSubmit {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px 8px;
+  gap: 8px 12px;
 }
-.composerActions > button:last-child { margin-inline-start: auto; }
-.homeActions { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 12px 0 0; }
+.composerActions {
+  margin-block-start: 8px;
+}
+.composerSubmit {
+  justify-content: flex-end;
+  min-width: 0;
+  margin-inline-start: auto;
+}
+.composerActions button, .composerSubmit .check, .sectionTitle button {
+  min-height: 44px;
+}
+.composerActions button {
+  height: auto;
+  max-width: 100%;
+  padding-block: 8px;
+}
+.homeScenarios {
+  margin-block-start: 24px;
+  border-top: 1px solid var(--pitch-border);
+  padding-block-start: 20px;
+}
+.homeScenarios h3 {
+  margin: 0 0 8px;
+  font-size: inherit;
+  font-weight: 600;
+}
+.studio .proposalStarts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  width: calc(100% + 24px);
+  margin: 0 -12px;
+  padding: 0;
+  list-style: none;
+}
+.proposalStarts button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  min-height: 64px;
+  padding: 10px 12px;
+  text-align: start;
+  color: inherit;
+}
+.scenarioCopy {
+  display: grid;
+  gap: 2px;
+}
+.scenarioCopy strong {
+  font-weight: 600;
+}
+.scenarioCopy > span {
+  overflow: hidden;
+  color: var(--pitch-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposalStarts svg {
+  color: var(--pitch-muted);
+}
 .sectionTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sectionTitle h2 { margin: 0; }
-.recentList > ul { margin: 4px 0 0; padding: 0; }
+.sectionTitle button { margin-block: -8px; }
+.recentList { margin-block-start: 16px; }
+.recentList > ul { margin: 0; }
+.recentList > p { margin: 0; color: var(--pitch-muted); }
+.recentList .rowTitle { min-height: 44px; justify-content: center; padding-inline: 0; }
 .left .modeTabs { gap: 8px; flex-wrap: wrap; }
-@media (max-width: 760px) {
-  .home { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 24px 16px; }
+@media (min-width: 1024px) {
+  .home {
+    grid-template-columns: minmax(0, 1.38fr) minmax(360px, 0.92fr);
+    gap: clamp(24px, 2.5vw, 40px);
+  }
+}
+@media (min-width: 2000px) {
+  .nav, .home {
+    max-width: 1680px;
+  }
+  .home {
+    padding-block-start: clamp(56px, 8vh, 104px);
+    gap: 44px;
+  }
+}
+@media (max-width: 700px) {
+  .home { padding: 24px 16px 32px; }
+}
+@media (max-width: 520px) {
+  .studio .proposalStarts { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Editor text and actions share one alignment edge and density. */
@@ -942,16 +1036,6 @@
 .refreshMetric > div { display: flex; justify-content: space-between; gap: 8px; }
 .refreshMetric dd { margin: 0; }
 
-.studio .proposalStarts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 0 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.proposalStarts li { border-bottom: 1px solid var(--pitch-border); }
-.proposalStarts button { width: 100%; justify-content: space-between; }
 .proposalReview > h3 { font-size: inherit; font-weight: 600; margin: 12px 0 0; }
 .proposalReview > ol { padding-inline-start: 20px; }
 .proposalPageReview { margin-block: 16px; }
