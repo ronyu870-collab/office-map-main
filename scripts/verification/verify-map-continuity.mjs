@@ -161,7 +161,17 @@ try {
   await page.getByRole('link',{name:'返回项目详情',exact:true}).click();
   console.log('return project',width);
   await detail.waitFor();await page.waitForTimeout(400);
-  assert.equal(await page.getByText('项目对比组 1', { exact: true }).count(), 1, 'Stacking return retains the configured map comparison group');
+  const expectComparisonGroup = async () => {
+    if (width <= 1100) {
+      const trigger = page.getByRole('button', { name: '筛选', exact: true });
+      await trigger.locator('.map-filter-count').filter({ hasText: /^1$/ }).waitFor();
+      assert.equal(await trigger.getAttribute('title'), '筛选（已选 1 项条件）', 'Stacking return retains the configured map comparison group');
+    } else {
+      await page.getByText('项目对比组 1', { exact: true }).waitFor();
+      assert.equal(await page.getByText('项目对比组 1', { exact: true }).count(), 1, 'Stacking return retains the configured map comparison group');
+    }
+  };
+  await expectComparisonGroup();
   assert.equal(await page.getByRole('tab',{name:'成交与资料',exact:true}).getAttribute('aria-selected'),'true','return restores original detail tab');
   assert.ok(Math.abs(await detail.locator('.workspace-scroll').evaluate(element=>element.scrollTop)-readingScroll)<2,'return restores actual detail scroll on a short phone viewport');
   if (await modeSelect.isVisible()) assert.equal(await modeSelect.inputValue(),'rent','return restores the selected mobile map mode');
@@ -181,7 +191,7 @@ try {
   await page.getByRole('button',{name:'刷新数据',exact:true}).click();
   for(let round=0;round<2;round++) {
     await page.goBack(); console.log('history back',round,page.url()); await detail.waitFor();
-    await page.getByText('项目对比组 1', { exact: true }).waitFor();
+    await expectComparisonGroup();
     assert.equal(await page.getByRole('tab',{name:'成交与资料',exact:true}).getAttribute('aria-selected'),'true','browser back restores tab');
     await page.waitForFunction(({top,camera})=>{
       const scroller=document.querySelector('.workspace-building-scroll');
