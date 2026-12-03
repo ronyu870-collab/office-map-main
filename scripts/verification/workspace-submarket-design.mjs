@@ -208,6 +208,8 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     const submarketLegendTitles = {
       default: '子市场', rent: '子市场净有效租金（元/㎡/月）', vacancy: '子市场空置率', leed: '子市场 LEED 认证情况',
     };
+    const marketScope = '租金与空置率统计甲乙级写字楼，纯园区子市场展示园区行情。';
+    const supplyScope = '未来供应点位仅在楼宇层级显示。';
     const setMode = async mode => {
       const select = page.getByRole('combobox', { name: '地图显示模式', exact: true });
       if (await select.isVisible()) await select.selectOption(mode);
@@ -301,9 +303,18 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       assert.deepEqual(errors, [], 'active native overlay has no runtime errors');
 
       const legend = page.locator('.map-workspace-legend > summary');
+      assert.equal(await page.getByText(marketScope, { exact: true }).count(), 0);
       await legend.press('Enter');
       const menu = page.locator('.map-disclosure-content');
       await menu.getByRole('heading', { name: submarketLegendTitles[mode], exact: true }).waitFor();
+      const scope = menu.getByText(marketScope, { exact: true });
+      if (mode === 'rent' || mode === 'vacancy') {
+        await scope.waitFor();
+        assert.ok(await scope.evaluate(element => parseFloat(getComputedStyle(element).fontSize) >= 12));
+      } else {
+        assert.equal(await scope.count(), 0);
+      }
+      await menu.getByText(supplyScope, { exact: true }).waitFor();
       const legendStyle = await menu.evaluate(panel => {
         const style = getComputedStyle(panel);
         const neutral = getComputedStyle(panel.querySelector('.map-legend-swatch--neutral'));
@@ -383,6 +394,8 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     const dotLegend = page.locator('.map-disclosure-content');
     await dotLegend.getByRole('heading', { name: '项目类型', exact: true }).waitFor();
     await dotLegend.getByText('甲级写字楼', { exact: true }).waitFor();
+    await dotLegend.getByText(supplyScope, { exact: true }).waitFor();
+    assert.equal(await dotLegend.getByText(marketScope, { exact: true }).count(), 0);
     assert.equal(await dotLegend.locator('[data-legend-supply]').count(), 0);
     await page.keyboard.press('Escape');
     await dotLegend.waitFor({ state: 'detached' });
@@ -457,6 +470,8 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
         await legendTrigger.press('Enter');
         const legend = page.locator('.map-disclosure-content');
         await legend.locator('[data-legend-supply="future"]').waitFor();
+        assert.equal(await legend.getByText(marketScope, { exact: true }).count(), 0);
+        assert.equal(await legend.getByText(supplyScope, { exact: true }).count(), 0);
         const glyph = mode === 'default' ? 'F' : mode === 'leed' ? 'G' : '–';
         for (const [type, id] of [['future', 'future-cbd'], ['pending', 'future-pending']]) {
           const legendImage = legend.locator(`[data-legend-supply="${type}"]`);

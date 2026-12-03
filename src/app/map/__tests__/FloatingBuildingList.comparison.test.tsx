@@ -174,10 +174,20 @@ it('counts the first 20 stock projects for handoff and responds to a future-only
   fireEvent.click(screen.getByRole('button', { name: '选择项目（22）' }));
   const pitchLink = screen.getByRole('link', { name: '加入 Pitch（20 栋存量楼宇）' });
   expect(pitchLink).toHaveTextContent('加入 Pitch（20 栋）');
+  expect(pitchLink).toHaveAccessibleDescription('仅带入前 20 栋存量楼宇，不含未来供应。');
   const href = pitchLink.getAttribute('href')!;
   expect(readPitchHandoff(new URL(href, window.location.origin).hash)?.source).toEqual({
     kind: 'buildings', buildingIds: stock.slice(0, 20).map(building => building.id),
   });
+  rerender(view(stock));
+  expect(screen.getByRole('link', { name: '加入 Pitch（20 栋存量楼宇）' }))
+    .toHaveAccessibleDescription('仅带入前 20 栋存量楼宇。');
+  rerender(view([future, ...stock.slice(0, 20)]));
+  expect(screen.getByRole('link', { name: '加入 Pitch（20 栋存量楼宇）' }))
+    .toHaveAccessibleDescription('仅带入存量楼宇，不含未来供应。');
+  rerender(view(stock.slice(0, 20)));
+  expect(screen.getByRole('link', { name: '将所选楼宇加入 Pitch' })).not.toHaveAccessibleDescription();
+  expect(screen.queryByText(/仅带入/)).not.toBeInTheDocument();
   rerender(view([future]));
   expect(screen.getByRole('status')).toBeEmptyDOMElement();
   fireEvent.click(screen.getByRole('button', { name: '加入 Pitch' }));

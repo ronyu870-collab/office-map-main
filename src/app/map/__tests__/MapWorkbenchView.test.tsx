@@ -333,6 +333,26 @@ it('explains the visible LEED aggregate colors instead of showing project certif
   await waitFor(() => expect(screen.getByText('铂金（P）')).toBeVisible());
 });
 
+it.each(['rent', 'vacancy'] as const)('shows the %s sample scope only in the open submarket legend', async mode => {
+  const view = renderWorkbench({ renderMode: mode });
+  const map = document.getElementById('map-container')!;
+  const scope = '租金与空置率统计甲乙级写字楼，纯园区子市场展示园区行情。';
+  const trigger = screen.getByText('图例');
+  map.dataset.markerTier = 'submarket';
+  expect(screen.queryByText(scope)).not.toBeInTheDocument();
+  fireEvent.click(trigger);
+  expect(await screen.findByText(scope)).toBeVisible();
+  view.update({ renderMode: 'default' });
+  expect(screen.queryByText(scope)).not.toBeInTheDocument();
+  view.update({ renderMode: mode });
+  expect(screen.getByText(scope)).toBeVisible();
+  fireEvent.click(trigger);
+  expect(screen.queryByText(scope)).not.toBeInTheDocument();
+  map.dataset.markerTier = 'building';
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.queryByText(scope)).not.toBeInTheDocument());
+});
+
 it('distinguishes a future supply read failure from an empty supply result', () => {
   renderWorkbench({ isSupplyOpen: true, rightKind: 'supply', fullListWarning: '未来供应暂时无法读取，当前仅显示存量楼宇。' });
   expect(screen.getByRole('alert')).toHaveTextContent('未来供应暂时无法读取');
@@ -365,15 +385,23 @@ it('keeps the legend opaque while it slides in over the map', () => {
 });
 
 it('uses the current marker tier and mode for future and pending legend symbols', async () => {
-  const view = renderWorkbench({ mapReady: true });
+  const view = renderWorkbench({ mapReady: true, futureMarkersEnabled: true });
   const map = document.getElementById('map-container')!;
+  const supplyNote = '未来供应点位仅在楼宇层级显示。';
   map.dataset.markerTier = 'dot';
+  expect(screen.queryByText(supplyNote)).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('图例'));
   expect(screen.getByRole('heading', { name: '点位标记' })).toBeVisible();
   expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(0);
+  expect(await screen.findByText(supplyNote)).toBeVisible();
+  view.update({ futureMarkersEnabled: false });
+  expect(screen.queryByText(supplyNote)).not.toBeInTheDocument();
+  view.update({ futureMarkersEnabled: true });
+  expect(screen.getByText(supplyNote)).toBeVisible();
 
   map.dataset.markerTier = 'building';
   await waitFor(() => expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(2));
+  expect(screen.queryByText(supplyNote)).not.toBeInTheDocument();
   const readIcon = (type: 'future' | 'pending') => decodeURIComponent(document.querySelector(`[data-legend-supply="${type}"]`)!.getAttribute('src')!);
   expect(readIcon('future')).toMatch(/stroke-dasharray="3 2".*>F<\/text>/);
   expect(readIcon('pending')).toMatch(/17,2 32,17 17,32 2,17.*>\?<\/text>/);

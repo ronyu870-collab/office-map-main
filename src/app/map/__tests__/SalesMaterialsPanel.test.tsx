@@ -21,6 +21,7 @@ describe('极简只读销控',()=>{
     expect(screen.getByText('未提供报价')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'佣金政策'}));
     expect(await screen.findByRole('article',{name:'代理佣金'})).toHaveTextContent('2026-09-01 — 2027-02-28');
+    expect(screen.queryByText(/非现行政策/)).not.toBeInTheDocument();
     expect(screen.getAllByText('数据截至 2026.10.13')).toHaveLength(1);
     for (const note of screen.getAllByText(/仅供参考/)) expect(note).not.toBeVisible();
     expect(screen.queryByText('PDF第3页')).not.toBeInTheDocument();expect(screen.queryByText('PDF第4页')).not.toBeInTheDocument();
@@ -156,12 +157,28 @@ describe('极简只读销控',()=>{
     mocks.list.mockResolvedValue({records:[{...row,historical_context:historical,content_types:['commission']}],count:1});
     mocks.access.mockResolvedValue({...access,preview_url:null,download_url:null,details:[],commission_policies:[{key:'history',title:'历史佣金条款',scope:'指定单元',summary:'基础2个月',basis:'净租金',valid_from:null,valid_until:null,validity_note:'起止未知',settlement:'原页未注明',rules:[{kind:'base',label:'基础',reward:'2个月',condition:'指定单元',applicability:'stated'}],source_ref:'历史楼书.pdf 第12页',notes:['奖励不能叠加']} ]});
     open();expect(await screen.findByRole('article',{name:'历史佣金条款'})).toBeInTheDocument();
+    expect(screen.getByRole('heading',{name:'历史佣金 · 非现行政策'})).toBeVisible();
     expect(screen.queryByRole('button',{name:'查看原件'})).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('佣金明细'));
     expect(screen.getByText('奖励不能叠加')).toBeVisible();expect(screen.getByText('来源：历史楼书.pdf 第12页')).toBeVisible();
     fireEvent.click(screen.getByRole('button',{name:'历史资料 · 2023年；日期未知'}));
     expect(screen.getByText('原件已本地归档')).toBeInTheDocument();
     expect(screen.queryByRole('button',{name:'查看对应原件'})).not.toBeInTheDocument();
+  });
+  it('labels several historical policies once without applying the label to current materials',async()=>{
+    const historical_context={period_label:'2023年',evidence:'历史归档',not_current:true as const};
+    const second={...row,id:'33333333-3333-4333-8333-333333333333',scope_label:'历史资料二',historical_context};
+    const current={...row,id:'44444444-4444-4444-8444-444444444444',scope_label:'当前资料'};
+    const records=[{...row,scope_label:'历史资料一',historical_context},second,current].map(material=>({...material,content_types:['commission']}));
+    mocks.list.mockResolvedValue({records,count:records.length});
+    mocks.access.mockImplementation((_building:string,material:string)=>Promise.resolve({
+      ...access,details:[],commission_policies:[{key:'policy',title:`佣金条款 ${material}`,scope:'指定单元',summary:'基础2个月',basis:'净租金',valid_from:null,valid_until:null,rules:[],notes:[],source_ref:'原件第1页'}],
+    }));
+    open();
+    const history=await screen.findByRole('region',{name:'历史佣金 · 非现行政策'});
+    expect(within(history).getAllByRole('article')).toHaveLength(2);
+    expect(screen.getAllByText(/非现行政策/)).toHaveLength(1);
+    expect(within(screen.getByRole('region',{name:'当前资料'})).getByRole('article')).toBeVisible();
   });
  });
 it('keeps a return control when changing from a cloud original to a locally archived version',async()=>{

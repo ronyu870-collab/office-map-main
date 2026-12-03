@@ -59,8 +59,11 @@ export async function verifySupplyMarkers(page, { width, openRegion, supplies, e
   }
   await openRegion('CBD');
   if(live) await page.waitForTimeout(800);
+  const supplyScope = '未来供应点位仅在楼宇层级显示。';
+  assert.equal(await page.getByText(supplyScope, { exact: true }).count(), 0);
   await page.locator('.map-workspace-legend > summary').click();
   const legend=page.locator('.map-disclosure-content');
+  const scope = legend.getByText(supplyScope, { exact: true });
   await legend.getByText('当前项目',{exact:true}).waitFor();
   await legend.locator('.map-legend-swatch:visible').first().waitFor();
   const map = page.locator('#map-container[data-marker-tier]');
@@ -70,9 +73,11 @@ export async function verifySupplyMarkers(page, { width, openRegion, supplies, e
     await legend.locator('[data-legend-supply="future"]').waitFor();
     await legend.getByText('待核实项目',{exact:true}).waitFor();
     assert.equal(await legend.getByText('未来供应',{exact:true}).count(),1);
+    assert.equal(await scope.count(), 0);
   } else {
     assert.ok(['submarket', 'dot'].includes(tier), `expected a map marker tier, got ${tier}`);
     assert.equal(await legend.locator('[data-legend-supply]').count(), 0);
+    await scope.waitFor();
   }
   assert.equal(await legend.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
   await page.screenshot({path:`/tmp/${evidencePrefix}-legend-${width}.png`});

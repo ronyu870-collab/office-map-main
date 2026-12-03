@@ -59,6 +59,7 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const [exportBusy, setExportBusy] = React.useState(false);
   const [exportError, setExportError] = React.useState<string | null>(null);
   const [selectionFeedback, setSelectionFeedback] = React.useState<'export' | 'pitch' | null>(null);
+  const pitchScopeId = React.useId();
   const comparisonKey = (building: any) => (building._dataType === 'future' ? 'future:' : 'existing:') + building.id;
   const isCurrent = (building: any) => targetBuildingId === building.id && (building._dataType === 'future' ? 'future' : 'existing') === targetBuildingType;
   const selectedKeys = new Set(selectedComparisonBuildings.map(comparisonKey));
@@ -68,7 +69,11 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const comparisonTarget = stockSelection.find(isCurrent) ?? stockSelection[0];
   const sendToPitch = pitchEnabled && !isDemo && !getImpersonationTargetUserId() && selectedComparisonBuildings.length > 0;
   const pitchBuildings = stockSelection.slice(0, MAX_PITCH_BUILDINGS);
-  const pitchSelectionPartial = pitchBuildings.length < selectedComparisonBuildings.length;
+  const excludesFuture = stockSelection.length < selectedComparisonBuildings.length;
+  const limitsStock = stockSelection.length > MAX_PITCH_BUILDINGS;
+  const pitchScope = sendToPitch && pitchBuildings.length > 0 && (limitsStock || excludesFuture)
+    ? `仅带入${limitsStock ? `前 ${MAX_PITCH_BUILDINGS} 栋` : ''}存量楼宇${excludesFuture ? '，不含未来供应' : ''}。`
+    : null;
   const selectedPeriods = selectionMode && sendToPitch ? new Set(pitchBuildings.map(building => listBuildingValues(building).period)) : null;
   const commonPeriod = selectedPeriods?.size === 1 ? selectedPeriods.values().next().value : null;
 
@@ -277,11 +282,13 @@ export default function FloatingBuildingList({ buildings, active = true, display
             {sendToPitch && (pitchBuildings.length > 0
               ? <PitchHandoffLink source={{ kind: 'buildings', buildingIds: pitchBuildings.map(building => building.id) }}
                 period={commonPeriod?.replace('Q', '-Q')}
-                text={pitchSelectionPartial ? `加入 Pitch（${pitchBuildings.length} 栋）` : undefined}
-                label={pitchSelectionPartial ? `加入 Pitch（${pitchBuildings.length} 栋存量楼宇）` : '将所选楼宇加入 Pitch'}
+                text={pitchScope ? `加入 Pitch（${pitchBuildings.length} 栋）` : undefined}
+                label={pitchScope ? `加入 Pitch（${pitchBuildings.length} 栋存量楼宇）` : '将所选楼宇加入 Pitch'}
+                aria-describedby={pitchScope ? pitchScopeId : undefined}
                 className="workspace-business-action workspace-resource-action" />
               : <button type="button" className="workspace-business-action" onClick={() => setSelectionFeedback('pitch')}>加入 Pitch</button>)}
           </div>
+          {pitchScope ? <p id={pitchScopeId} className="workspace-comparison-feedback">{pitchScope}</p> : null}
           <p className="workspace-comparison-feedback" role="status">
             {selectionFeedback === 'export' && isDemo && selectedComparisonBuildings.length ? '演示账号暂不支持导出。' : null}
             {selectionFeedback === 'pitch' && sendToPitch && !pitchBuildings.length ? '请选择存量楼宇加入 Pitch。' : null}
