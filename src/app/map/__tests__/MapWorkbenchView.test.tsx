@@ -505,6 +505,41 @@ it('shows the full long condition in the disclosure and restores focus after its
   expect(screen.getByRole('button', { name: '筛选' })).toHaveFocus();
 });
 
+it('keeps focus in the overflow until removing the last long condition moves the remaining chip inline', () => {
+  const propertyChip = { id: 'numeric-property_management', label: '物业公司 含 北京物业管理集团有限公司及其子公司', patch: { numericFilters: [] } };
+  const futureSupplyChip = { id: 'futureSupply', label: '不含未来供应', patch: { showFutureSupply: true } };
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('map-filter-summary')) return new DOMRect(0, 0, 600, 36);
+    if (this.parentElement?.classList.contains('map-filter-measure-row')) return new DOMRect(0, 0, 100, 36);
+    return original.call(this);
+  });
+
+  try {
+    const view = renderWorkbench({ activeFilterChips: [longOwnerChip, propertyChip, futureSupplyChip] });
+    const summary = within(screen.getByRole('group', { name: '已生效筛选条件' }));
+    const filterButton = screen.getByRole('button', { name: '筛选' });
+    fireEvent.click(summary.getByText('全部 3 项条件'));
+    const popup = screen.getByRole('region', { name: '生效条件 · 点选移除' });
+    const removeOwner = within(popup).getByRole('button', { name: `移除条件：${longOwnerChip.label}` });
+    removeOwner.focus();
+    fireEvent.click(removeOwner);
+    view.update({ activeFilterChips: [propertyChip, futureSupplyChip] });
+    expect(popup).toBeVisible();
+    expect(within(popup).getByRole('button', { name: '关闭条件列表' })).toHaveFocus();
+
+    const removeProperty = within(popup).getByRole('button', { name: `移除条件：${propertyChip.label}` });
+    removeProperty.focus();
+    fireEvent.click(removeProperty);
+    view.update({ activeFilterChips: [futureSupplyChip] });
+    expect(popup).not.toBeInTheDocument();
+    expect(summary.getByRole('button', { name: `移除条件：${futureSupplyChip.label}` })).toBeVisible();
+    expect(filterButton).toHaveFocus();
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
 
 it('keeps the legend opaque while it slides in over the map', () => {
   const animation = vi.spyOn(workspaceMotion, 'animateWorkspace');

@@ -629,7 +629,7 @@ export function MapWorkbenchView({
   const filterSummaryActive = !isFullListVisible && (!compactTools || (isFilterPanelOpen && !focusMode));
   const filterSummary = hasActiveFilters && <MapFilterSummary chips={activeFilterChips} searchTerm={searchTerm}
     compareGroups={compareGroups} active={filterSummaryActive} onRemove={removeFilterChip}
-    onClearSearch={clearSearchChip} onReset={resetFilters} />;
+    onClearSearch={clearSearchChip} onReset={resetFilters} onRestoreFocus={focusFilterButton} />;
   const filterContext = intelligenceContext && (
     <div className="map-filter-context">
       <span>{intelligenceContext.selectedCount ? '已选楼宇' : '客户需求'} · {intelligenceContext?.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}</span>
