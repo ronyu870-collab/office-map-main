@@ -50,13 +50,13 @@ describe('lease form deferred mounting', () => {
     fireEvent.click(screen.getByRole('button', { name: '新增成交' }));
     await screen.findByText('synthetic-user:create');
     expect(state.loads).toBe(initialLoads + 1);
-    expect(state.mounts).toBe(1);
+    await waitFor(() => expect(state.mounts).toBe(1));
     fireEvent.click(screen.getByRole('button', { name: 'Close form' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(state.unmounts).toBe(1);
+    await waitFor(() => expect(state.unmounts).toBe(1));
     fireEvent.click(screen.getByRole('button', { name: '新增成交' }));
     await screen.findByText('synthetic-user:create');
-    expect(state.mounts).toBe(2);
+    await waitFor(() => expect(state.mounts).toBe(2));
     expect(state.loads).toBe(initialLoads + 1);
   });
 

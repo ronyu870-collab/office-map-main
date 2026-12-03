@@ -5,8 +5,8 @@
   background: var(--cd-color-tooltip); color: var(--cd-color-surface);
   box-shadow: var(--cd-shadow-panel); font-size: var(--cd-font-size-md);
   font-weight: 400; line-height: 1.5; overflow-wrap: anywhere;
-  opacity: 1; transition: opacity var(--cd-motion-fast) var(--cd-ease-state);
+  opacity: 1; transition: opacity var(--cd-motion-fast) var(--cd-ease-state), transform var(--cd-motion-fast) var(--cd-ease-out);
 }
 .tip[hidden] { display: none; }
-@starting-style { .tip:not([data-instant]) { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .tip { transition: none; } }
+@starting-style { .tip:not([data-instant]) { opacity: 0; transform: translateY(var(--tip-offset, 3px)); } }
+@media (prefers-reduced-motion: reduce) { .tip { --tip-offset: 0px; } }

@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
+import { useExitPresence } from "@/src/hooks/useExitPresence";
 import { useBodyScrollLock } from "@/src/hooks/useBodyScrollLock";
 
 import styles from "./Dialog.module.css";
@@ -68,6 +69,11 @@ function tabStops(panel: HTMLElement) {
   return stops.sort((a, b) => order(a) - order(b));
 }
 
+// Portals need a browser host, including when an initially open dialog hydrates.
+const subscribeHost = () => () => {};
+const browserHost = () => document.body;
+const serverHost = () => null;
+
 export function Dialog({
   open,
   onOpenChange,
@@ -83,13 +89,15 @@ export function Dialog({
   layer = "primary",
   inactive = false,
 }: DialogProps) {
-  const [mounted, setMounted] = useState(false);
+  const host = useSyncExternalStore(subscribeHost, browserHost, serverHost);
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const present = useExitPresence(open, backdropRef);
   const panelRef = useRef<HTMLDivElement>(null);
+  const exitFocus = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const descriptionId = useId();
   const drawer = presentation === "drawer";
 
-  useEffect(() => setMounted(true), []);
   useBodyScrollLock(open);
   const [viewport, setViewport] = useState<{ height: number; top: number } | null>(null);
   useEffect(() => {
@@ -105,7 +113,16 @@ export function Dialog({
   }, [open, presentation]);
 
   useLayoutEffect(() => {
-    if (!mounted || !open || inactive) return;
+    if (!open && exitFocus.current) {
+      // React can refocus the closing panel during the mutation phase while it
+      // remains mounted for its exit. Restore the trigger after that commit.
+      const target = exitFocus.current;
+      exitFocus.current = null;
+      if (target.isConnected && (document.activeElement === document.body || panelRef.current?.contains(document.activeElement))) {
+        target.focus({ preventScroll: true });
+      }
+    }
+    if (!host || !present || !open || inactive) return;
 
     const previousFocus = returnFocusTo ?? document.activeElement as HTMLElement | null;
 
@@ -115,21 +132,25 @@ export function Dialog({
     (firstFocusable ?? panelRef.current)?.focus({ preventScroll: true });
 
     return () => {
+      exitFocus.current = previousFocus;
       if (drawer) previousFocus?.focus({ preventScroll: true });
       else previousFocus?.focus();
     };
-  }, [mounted, open, inactive, returnFocusTo, drawer]);
+  }, [host, present, open, inactive, returnFocusTo, drawer]);
 
-  if (!mounted || !open) return null;
+  if (!host || !present) return null;
 
   return createPortal(
     <div
+      ref={backdropRef}
+      data-state={open ? "open" : "closing"}
+      data-presentation={presentation}
       className={`${styles.backdrop} fixed inset-0 flex bg-[var(--cd-color-overlay)] ${drawer ? 'items-stretch justify-end' : `items-center justify-center ${presentation === 'fullscreen' ? 'p-0' : 'p-4'}`}`}
       style={{ zIndex: layer === 'map' ? 1100 : layer === 'child' ? 62 : drawer ? 50 : 'var(--cd-z-modal)', ...(presentation === 'fullscreen' && viewport ? { top: viewport.top, bottom: 'auto', height: viewport.height } : {}) }}
-      inert={inactive || undefined}
-      aria-hidden={inactive || undefined}
+      inert={!open || inactive || undefined}
+      aria-hidden={!open || inactive || undefined}
       onMouseDown={(event) => {
-        if (dismissible && event.target === event.currentTarget) onOpenChange(false);
+        if (open && dismissible && event.target === event.currentTarget) onOpenChange(false);
       }}
     >
       <div
@@ -142,7 +163,7 @@ export function Dialog({
         data-presentation={presentation}
         className={`${styles.panel} flex w-full flex-col overflow-hidden shadow-[var(--cd-shadow-overlay)] outline-none ${drawer ? 'max-w-xl bg-[color-mix(in_srgb,var(--cd-color-surface)_65%,var(--cd-color-workspace))]' : `border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] ${presentation === 'fullscreen' ? 'h-full max-h-full rounded-none' : `max-h-[min(88dvh,760px)] rounded-[var(--cd-radius-lg)] ${sizeClass[size]}`}`}`}
         onKeyDown={(event) => {
-          if (event.defaultPrevented || inactive || !event.currentTarget.contains(event.target as Node)) return;
+          if (event.defaultPrevented || !open || inactive || !event.currentTarget.contains(event.target as Node)) return;
           if (event.key === "Escape" && dismissible) {
             event.preventDefault();
             onOpenChange(false);
@@ -200,6 +221,6 @@ export function Dialog({
         ) : null}
       </div>
     </div>,
-    document.body,
+    host,
   );
 }

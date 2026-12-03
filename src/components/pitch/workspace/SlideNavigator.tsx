@@ -176,6 +176,7 @@ export function SlideNavigator({
                 />
                 {i + 1}
               </label>
+              {active === id && <span className={styles.currentLabel}>当前页</span>}
               {!disabled && <PageActions id={id} page={i + 1} canCopy={slides.length < maxPages}
                 canMoveUp={!q && i > 0} canMoveDown={!q && i < slides.length - 1}
                 onCopy={onCopy} onRemove={onRemove} onMove={onMove} onRecommend={onRecommend} />}
@@ -203,4 +204,26 @@ export function SlideNavigator({
       </ol>
     </section>
   );
+}
+
+export function SlideFilmstrip({ slides, active, onOpen }: Pick<Props, "slides" | "active" | "onOpen">) {
+  const strip = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    const rail = strip.current;
+    const button = rail?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!rail?.clientWidth || !button) return;
+    const item = button.getBoundingClientRect();
+    const bounds = rail.getBoundingClientRect();
+    if (item.left < bounds.left) rail.scrollLeft += item.left - bounds.left;
+    else if (item.right > bounds.right) rail.scrollLeft += item.right - bounds.right;
+  }, [active]);
+  return <nav ref={strip} className={styles.filmstrip} aria-label="画布快速切页">
+    {slides.map((slide, index) => <button type="button" key={slide.id}
+      aria-label={`切到第 ${index + 1} 页：${slide.title}`}
+      aria-current={active === slide.id ? "page" : undefined} onClick={() => onOpen(slide.id)}>
+      {slide.image ? <img src={slide.image} alt="" loading="lazy" draggable={false}/>
+        : <span className={styles.filmPlaceholder} />}
+      <span className={styles.filmCaption}><b>{index + 1}</b><span>{slide.title}</span></span>
+    </button>)}
+  </nav>;
 }

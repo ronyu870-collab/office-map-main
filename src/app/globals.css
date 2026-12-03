@@ -278,8 +278,45 @@ body {
   outline: 2px solid var(--cd-color-brand);
   outline-offset: 2px;
 }
+table th, table td { font-variant-numeric: tabular-nums; }
+
+.cd-shimmer {
+  background-image: linear-gradient(90deg, transparent 30%, color-mix(in srgb, var(--cd-color-border) 35%, transparent) 50%, transparent 70%);
+  background-size: 240% 100%;
+  animation: cd-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes cd-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+.cd-fade-in { animation: cd-fade-in 160ms var(--cd-ease-out); }
+@keyframes cd-fade-in {
+  from { opacity: 0; transform: translateY(var(--cd-fade-offset, 3px)); }
+  to { opacity: 1; transform: none; }
+}
+
+.cd-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows var(--cd-motion-normal) var(--cd-ease-out),
+    opacity var(--cd-motion-normal) var(--cd-ease-state), visibility 0s var(--cd-motion-normal);
+}
+.cd-collapsible > * { min-height: 0; overflow: hidden; }
+.cd-collapsible[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  :where(.animate-spin, .animate-pulse, .animate-bounce) { animation: none; }
+  .cd-shimmer { animation: none; background-image: none; }
+  .cd-fade-in { --cd-fade-offset: 0px; }
+  .cd-collapsible { transition-property: opacity, visibility; }
+  .animate-spin, .animate-bounce, .animate-pulse { animation: none; }
   #nprogress .bar { transition: none !important; }
   #nprogress .peg { display: none; }
 }
