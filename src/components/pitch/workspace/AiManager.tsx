@@ -16,6 +16,7 @@ import {
 } from "@/src/lib/pitch/contracts/content";
 import type { Call, Catalog } from "./client";
 import { RevisionReview } from "./RevisionReview";
+import { PitchContentPreview } from "../library/PitchContentPreview";
 import styles from "./workspace.module.css";
 type Task = {
   id: string;
@@ -69,6 +70,29 @@ const taskStates: Record<string, string> = {
   failed: "未完成",
   paused: "已暂停",
   cancelled: "已取消",
+};
+const taskFailureReasons: Readonly<Partial<Record<string, string>>> = {
+  authorization_denied: "当前账号或素材已无处理权限",
+  disclosure_denied: "素材未授权发送给模型",
+  budget_exceeded: "已达处理预算",
+  not_configured: "模型服务尚未配置",
+  invalid_configuration: "模型设置有误",
+  unauthorized: "模型服务授权失效",
+  payment_required: "模型服务账户余额不足",
+  model_not_found: "所选模型不可用",
+  rate_limited: "模型请求过于频繁",
+  timeout: "处理超时",
+  provider_unavailable: "模型服务暂不可用",
+  invalid_response: "模型返回的内容无法使用",
+  stream_interrupted: "模型响应中断",
+  parameter_rejected: "模型不接受当前请求参数",
+  cancelled: "处理已取消",
+  processing_failed: "处理过程中发生错误",
+  PITCH_AI_TASK_ROUTE: "当前任务未配置执行方式",
+  PITCH_AI_CONTEXT_LIMIT: "待处理内容超过长度限制",
+  PITCH_AI_DUPLICATE_PENDING: "同一素材的任务仍在处理",
+  PITCH_AI_REVISION: "模型未返回完整的文字修订",
+  PITCH_AI_LANGUAGE: "修订内容不符合所选语言",
 };
 const candidateStates: Record<string, string> = {
   pending: "待核对",
@@ -624,6 +648,10 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
                     <td>{TASK_LABELS[t.task]}</td>
                     <td>
                       {taskStates[t.state] ?? "状态未知"}
+                      {t.error_code && <details>
+                        <summary>{taskFailureReasons[t.error_code] ?? "查看失败信息"}</summary>
+                        <code>{t.error_code}</code>
+                      </details>}
                     </td>
                     <td>{new Date(t.created_at).toLocaleString("zh-CN")}</td>
                     <td>
@@ -840,7 +868,7 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
                   )}
                 </div>
                 {preview?.id === c.id && (
-                  <CandidateContent content={preview.content} />
+                  <PitchContentPreview content={preview.content} label="候选页面内容" />
                 )}
               </li>
             ))}
@@ -859,111 +887,5 @@ export function AiManager({ call, catalog }: { call: Call; catalog: Catalog }) {
         </>
       )}
     </section>
-  );
-}
-
-function CandidateContent({ content }: { content: SlideContent }) {
-  const table = (columns: string[], rows: (string | number | null)[][]) => (
-    <div className={styles.tableScroll}>
-      <table>
-        <thead>
-          <tr>
-            {columns.map((c, i) => (
-              <th key={i}>{c}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              {r.map((v, j) => (
-                <td key={j}>{v ?? "—"}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-  return (
-    <div className={styles.form} aria-label="候选页面内容">
-      <h3>{content.title}</h3>
-      {content.subtitle && <p>{content.subtitle}</p>}
-      {content.blocks.map((b, i) => (
-        <div key={i}>
-          {b.kind === "paragraph" ? (
-            <p style={{ whiteSpace: "pre-wrap" }}>{b.text}</p>
-          ) : b.kind === "table" ? (
-            table(b.columns, b.rows)
-          ) : b.kind === "chart" ? (
-            table(
-              [
-                "分类",
-                ...b.series.map(
-                  (s) => s.name + (s.unit ? `（${s.unit}）` : ""),
-                ),
-              ],
-              b.categories.map((c, j) => [
-                c,
-                ...b.series.map((s) => s.values[j]),
-              ]),
-            )
-          ) : b.kind === "metric" ? (
-            <p>
-              {b.label}：{b.value ?? "—"} {b.unit}
-              {b.yoy !== undefined ? `；同比 ${b.yoy ?? "—"}` : ""}
-              {b.qoq !== undefined ? `；环比 ${b.qoq ?? "—"}` : ""}
-            </p>
-          ) : b.kind === "team" ? (
-            b.members.map((m, j) => (
-              <p key={j}>
-                {m.name} · {m.title}
-                <br />
-                {m.biography}
-              </p>
-            ))
-          ) : b.kind === "case" ? (
-            <p>
-              {b.title}
-              <br />
-              挑战：{b.challenge}
-              <br />
-              策略：{b.approach}
-              <br />
-              成果：{b.outcome}
-            </p>
-          ) : b.kind === "timeline" ? (
-            b.entries.map((e, j) => (
-              <p key={j}>
-                {e.date} · {e.title}
-                <br />
-                {e.description}
-              </p>
-            ))
-          ) : b.kind === "insight" ? (
-            <p>
-              {b.claim}
-              <br />
-              {b.basis}
-              <br />
-              {b.limitations.join("；")}
-            </p>
-          ) : b.kind === "image" ? (
-            <p>图片：{b.alt}</p>
-          ) : b.kind === "map" ? (
-            table(
-              ["地图点位", "经度", "纬度"],
-              (b.points ?? []).map((p) => [p.label, p.longitude, p.latitude]),
-            )
-          ) : null}
-        </div>
-      ))}
-      <p>资料日期：{content.dataAsOf}</p>
-      {content.sources.map((s) => (
-        <p key={s.id}>
-          {s.label} · {s.locator} · {s.dataAsOf}
-        </p>
-      ))}
-    </div>
   );
 }

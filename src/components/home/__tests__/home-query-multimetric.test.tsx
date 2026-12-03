@@ -46,7 +46,7 @@ describe('P1 follow-up multi-metric result presentation', () => {
 
   it('shows both metric values and distinct valid samples without opening details', () => {
     render(<HomeQueryResult result={multiResult('aggregate')} />);
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     fireEvent.click(screen.getByText('查看口径'));
     const rent = screen.getByRole('region', { name: '净有效租金依据' });
     const vacancy = screen.getByRole('region', { name: '空置率依据' });
@@ -132,7 +132,7 @@ describe('P1 follow-up multi-metric result presentation', () => {
   it('shows an entirely missing second metric as unknown, retaining its selection and zero valid sample', async () => {
     render(<HomeQueryResult result={multiResult('aggregate', true)} />);
     expect(screen.getByRole('region', { name: '空置率指标' })).toHaveTextContent('未知：无有效样本');
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     fireEvent.click(screen.getByText('查看口径'));
     expect(screen.getByRole('region', { name: '空置率依据' })).toHaveTextContent('有效样本：0 / 4 栋');
   });
@@ -153,7 +153,7 @@ describe('P1 follow-up multi-metric result presentation', () => {
 
   it('switches grouped trends without losing the independent group sample summaries', async () => {
     render(<HomeQueryResult result={multiResult('group_trend')} requestId={requestId} scope={scope} />);
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     fireEvent.click(screen.getByText('查看口径'));
     expect(screen.getByRole('region', { name: '净有效租金依据' })).toHaveTextContent('CBD');
     expect(screen.getByRole('region', { name: '空置率依据' })).toHaveTextContent('金融街');

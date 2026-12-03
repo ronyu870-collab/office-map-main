@@ -169,6 +169,7 @@
 
 .evidence, .methodology { min-width: 0; }
 .methodologyContent { display: grid; gap: var(--cd-space-2); color: var(--cd-color-text-secondary); }
+.methodologyContent h3 { font-size: inherit; color: var(--cd-color-text-primary); }
 .answer > .methodology + .evidence { margin-block-start: calc(-1 * var(--cd-space-4)); }
 .workspace summary { min-height: 44px; align-content: center; cursor: pointer; color: var(--cd-color-text-secondary); }
 .workspace summary:hover { color: var(--cd-color-brand); }

@@ -68,14 +68,19 @@ function ResultContent({ result, requestId, scope, delivery, internalExport = fa
     return parsed.data.findings.every(finding => finding.sourceIds.every(id => knownSources.has(id))) ? parsed.data : null;
   }, [result]);
   const { conclusion, context, primaryFinding } = React.useMemo(() => responseResultContent(result, research), [result, research]);
+  const qualifications = [
+    result.table.rows.some(row => Object.values(row.cells).some(cell => cell.kind === 'unknown')) && '缺失或不可用的数值不按零处理。',
+    result.sources.some(source => source.verification === 'unreviewed') && '部分来源尚未核验。',
+    result.sources.some(source => source.verification === 'historical') && '包含历史来源，不能据此确认当前有效性。',
+  ].filter(line => typeof line === 'string');
   const [tableOpen, setTableOpen] = React.useState(false);
   const [insightsOpen, setInsightsOpen] = React.useState(false);
   const sourceMap = React.useMemo(() => new Map(result.sources.map(source => [source.id, source])), [result]);
   const sources = selected ? selected.ids.flatMap(id => sourceMap.has(id) ? [sourceMap.get(id)!] : []) : [];
   useQueryPresentationReceipt(scope, delivery, { surface: 'answer_table', page, pageSize: 25, sourceIds: sources.slice(sourcePage * 10, (sourcePage + 1) * 10).map(source => source.id) }, visible);
-  function showSources(ids: readonly string[], label: string, trigger: HTMLButtonElement) {
+  function showSources(ids: readonly string[], label: string, trigger: HTMLButtonElement, detailTitle = '数据依据') {
     returnFocus.current = trigger; setSelected({ ids: [...new Set(ids)], label }); setSourcePage(0);
-    detail?.open(sourceDetailId, '数据依据', trigger);
+    detail?.open(sourceDetailId, detailTitle, trigger);
   }
   React.useEffect(() => {
     if (!selected) return;
@@ -146,7 +151,7 @@ function ResultContent({ result, requestId, scope, delivery, internalExport = fa
       </section>;
     },
     sources: () => (<section id={`${sectionId}-sources`} tabIndex={-1} className={experienceStyles.sourceSummary} aria-label="数据来源">
-      <button type="button" data-query-all-sources className={experienceStyles.sourceLink} onClick={event => showSources(result.sources.map(source => source.id), '相关数据来源', event.currentTarget)}>数据依据</button>
+      <button type="button" data-query-all-sources className={experienceStyles.sourceLink} onClick={event => showSources(result.sources.map(source => source.id), '候选来源', event.currentTarget, '候选来源')}>候选来源</button>
     </section>),
   };
   function closeSources() {
@@ -173,7 +178,7 @@ function ResultContent({ result, requestId, scope, delivery, internalExport = fa
       <section className={experienceStyles.methodology} aria-label="统计口径">
         <SourceOverview result={result} research={research} />
         {research && <HomeQuerySampleSummary research={research} result={result} onSource={showSources} />}
-        {[...new Set([...context, ...result.limitations])].map(line => <p key={line}>{line}</p>)}
+        {[...new Set([...context, ...qualifications, ...result.limitations])].map(line => <p key={line}>{line}</p>)}
       </section>
     </details>}
     {!blocks.some(block => block.type === 'location') && <div ref={setActionContainer} className={experienceStyles.resultActions}>

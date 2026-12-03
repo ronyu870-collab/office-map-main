@@ -104,11 +104,16 @@ try {
 
       const original = page.getByRole('region', { name: originalTitle, exact: true });
       await original.getByRole('button', { name: '查看原件' }).waitFor();
+      await original.getByText(citation.passages[0].locator, { exact: true }).waitFor();
+      assert.doesNotMatch(await original.innerText(), /SHA-256|源版本|[a-f0-9]{12}/i);
       assert.ok(await original.evaluate(element => element.scrollWidth <= element.clientWidth &&
         element.getBoundingClientRect().right <= innerWidth));
       const tableRegion = page.getByRole('region', { name: '楼层与单元分布数据表' });
       for (const state of ['受控不披露', '来源冲突', '未核验']) await tableRegion.getByRole('cell', { name: state, exact: true }).waitFor();
-      await page.getByText(limitation, { exact: true }).waitFor();
+      const methodology = page.getByRole('region', { name: '统计口径' });
+      assert.equal(await methodology.isVisible(), false);
+      await page.getByText('查看口径', { exact: true }).click();
+      await methodology.getByText(limitation, { exact: true }).waitFor();
       const canvas = page.getByRole('img', { name: '季度与空置率趋势图' }).locator('canvas');
       await canvas.waitFor();
       await page.waitForFunction(() => Array.from(document.querySelectorAll('canvas')).some(canvas => {
@@ -131,7 +136,9 @@ try {
         await tableRegion.scrollIntoViewIfNeeded();
       } else {
         await page.getByText('1 条来源 · 查看依据与导出').click();
-        await page.getByText(evidence[0].digest, { exact: true }).waitFor();
+        await page.getByText('条目依据', { exact: true }).click();
+        await page.getByText('1. 示例国贸广场', { exact: true }).waitFor();
+        assert.equal(await page.getByText(evidence[0].digest, { exact: true }).count(), 0);
         await page.getByRole('button', { name: '导出 Excel' }).scrollIntoViewIfNeeded();
       }
       await page.evaluate(() => document.fonts.ready);

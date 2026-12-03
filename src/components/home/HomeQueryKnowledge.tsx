@@ -50,7 +50,7 @@ export function HomeQueryKnowledge({ result, requestId, scope, visible }: {
         }
     };
     return <div hidden={!visible} className={styles.actions}>
-  {docs.map((s, i) => <Button key={s.id} variant="ghost" disabled={busy} onClick={() => void open(s.id)}>查看原件：{titles.get(s.id) ?? `资料 ${i + 1}`}{s.original?.page ? `（第 ${s.original.page} 页）` : ''}</Button>)}
+  {docs.map((s, i) => <Button key={s.id} variant="ghost" disabled={busy} onClick={() => void open(s.id)}>下载原件：{titles.get(s.id) ?? `资料 ${i + 1}`}{s.original?.page ? `（第 ${s.original.page} 页）` : ''}</Button>)}
   {result.sources.filter(s => s.table === 'external_public_web').map(s => { let u: URL; try {
         u = new URL(s.recordId);
     }

@@ -72,7 +72,7 @@ describe('P1 source-backed research result presentation', () => {
     expect(screen.getByRole('region', { name: '查询数据状态' })).toHaveTextContent('没有可用的指标数值');
     expect(screen.queryByRole('region', { name: '核心指标' })).not.toBeInTheDocument();
     expect(screen.queryByText('加权与简单平均')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     fireEvent.click(screen.getByText('查看口径'));
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('0 / 4 栋');
   });

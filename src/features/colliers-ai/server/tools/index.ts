@@ -7,6 +7,7 @@ import {
 } from '@/src/lib/business-core';
 import { mayDiscloseToModel, type DataClassification, type ModelProvider } from '@/src/lib/shared-intelligence/models';
 import { errorDetails } from '../errors';
+import { resultContext } from '../../result-context';
 import { inheritBusinessState, type BusinessState } from '../memory';
 import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
 import { readBusinessTool } from './read';
@@ -129,6 +130,7 @@ export function createBusinessTools(input: {
           return {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
             evidence: evidence.map(summarizeEvidence), coverage, table, buildings,
+            context: resultContext({ ...effective, metric: next.input.metric, field: next.input.field }),
             chart: 'chart' in data ? data.chart : undefined,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
             exportableRows: evidence.every(item => item.accessPolicy.exportAllowedAtRead)

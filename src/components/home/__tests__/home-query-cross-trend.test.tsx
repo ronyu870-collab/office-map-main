@@ -34,7 +34,7 @@ describe('P1 current-catalog cross-dimensional trend presentation', () => {
     render(<HomeQueryResult result={value} />);
     fireEvent.click(screen.getByText('查看口径'));
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('季度');
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     expect(screen.getByRole('region', { name: '来源详情' })).toBeVisible();
   });
 

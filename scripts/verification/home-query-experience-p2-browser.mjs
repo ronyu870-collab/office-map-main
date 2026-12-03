@@ -669,8 +669,10 @@ try {
       const record = activeAnswer.getByRole('region', { name: '记录摘要', exact: true });
       await record.waitFor();
       await record.getByRole('heading', { name: entity.table.rows[0].cells.name.value, exact: true }).waitFor();
-      const boundary = activeAnswer.getByLabel('重要数据限制', { exact: true });
-      assert.equal(await boundary.count(), 1);
+      const boundary = activeAnswer.getByRole('region', { name: '统计口径', exact: true });
+      assert.equal(await boundary.isVisible(), false);
+      await activeAnswer.getByText('查看口径', { exact: true }).click();
+      await boundary.waitFor();
       assert.match(await boundary.innerText(), /不按零处理/);
       assert.match(await boundary.innerText(), /尚未核验/);
       assert.match(await boundary.innerText(), /含历史来源/);
@@ -694,10 +696,11 @@ try {
       await reading.getByRole('button', { name: '数据依据', exact: true }).click();
       const evidence = page.getByRole('region', { name: '来源详情', exact: true });
       await evidence.waitFor();
-      await evidence.getByText('记录技术信息', { exact: true }).first().click();
-      assert.ok((await evidence.innerText()).includes('net_effective_rent'));
+      await evidence.getByText('净有效租金', { exact: true }).first().waitFor();
+      assert.match(await evidence.innerText(), /来源 1[–-]/);
       await page.getByRole('button', { name: '返回对话', exact: true }).click();
       await reading.waitFor();
+      await evidence.waitFor({ state: 'hidden' });
       await capture(session, 'distribution-reading');
       session.interactionChecks.resultContextAndEvidence = { passed: true, entityLimitsVisibleOnce: true, keyboardIntervalReading: true, sourceReturn: true };
     }
@@ -710,8 +713,8 @@ try {
     assert.equal(await activeAnswer.getByRole('button', { name: /查看散点图|下一页/ }).count(), 0);
     await capture(session, 'unavailable-lease');
     await send(session, '最近一年最新一笔租赁成交', 'lease-alternative');
-    await activeAnswer.getByText(leaseSelection.notice, { exact: true }).waitFor();
-    await activeAnswer.getByText('替代信息 · 成交汇总', { exact: true }).waitFor();
+    await activeAnswer.getByRole('status').filter({ hasText: leaseSelection.notice }).waitFor();
+    await activeAnswer.getByText(variant === 'after' ? '相关成交汇总' : '替代信息 · 成交汇总', { exact: true }).waitFor();
     assert.equal(await activeAnswer.getByText('2026-Q3', { exact: true }).count(), 1);
     assert.equal(await activeAnswer.getByText('2026-Q4', { exact: true }).isVisible(), false);
     await capture(session, 'lease-alternative');

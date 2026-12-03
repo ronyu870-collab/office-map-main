@@ -641,6 +641,30 @@ describe('/ai', () => {
     for (const value of ['受控不披露', '来源冲突', '未核验', '—']) expect(table.getByRole('cell', { name: value })).toBeVisible();
   });
 
+  it('在单个口径区按指标与范围区分同季度的样本分母', async () => {
+    const { coverage } = output;
+    mockApi({ existing: true, detail: () => Response.json({ conversation, evidence: [], messages: [{
+      id: 'saved', role: 'assistant', parts: [{
+        type: 'tool-check_period_coverage', toolCallId: 'rent', state: 'output-available',
+        input: { metric: 'rent', submarkets: ['CBD'] }, output: { status: 'ok', evidence: [], coverage },
+      }, {
+        type: 'tool-check_period_coverage', toolCallId: 'vacancy', state: 'output-available',
+        input: { inherit: true }, output: { status: 'ok', evidence: [], context: { metric: '空置率', scope: '金融街' },
+          coverage: { ...coverage, formalBuildings: 4, catalogBuildings: 15 } },
+      }],
+    }] }) });
+    render(<AiPage />);
+    await openHistory();
+    const disclosure = screen.getByText('查看口径');
+    expect(disclosure.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(disclosure);
+    const methodology = within(screen.getByRole('region', { name: '统计口径' }));
+    const rent = methodology.getByRole('heading', { name: /净有效租金 · CBD/ }).parentElement;
+    const vacancy = methodology.getByRole('heading', { name: /空置率 · 金融街/ }).parentElement;
+    expect(rent).toHaveTextContent('2026Q3 正式样本 2 / 12 栋');
+    expect(vacancy).toHaveTextContent('2026Q3 正式样本 4 / 15 栋');
+  });
+
   it('聊天权限被拒绝时清除会话内容并保留用户原问题', async () => {
     mockApi({ chat: () => apiError('FORBIDDEN', 403) });
     render(<AiPage />);
@@ -672,7 +696,10 @@ describe('/ai', () => {
     const sourceSha256 = 'a'.repeat(64);
     const chunkId = '0b31331c-3e9c-4692-a17a-59c8995369a3';
     const citations = [{ title, documentId, sourceSha256, sourceVersion: 'b'.repeat(64), buildingName: '合成大厦', submarket: '金融街',
-      passages: [{ chunkId, pageNumber: 5, sectionLabel: '技术条件', lineStart: 10, lineEnd: 12, locator: '第 5 页 · 字符 1001', excerpt }] }];
+      passages: [
+        { chunkId, pageNumber: 5, sectionLabel: '技术条件', lineStart: 10, lineEnd: 12, locator: '第 5 页 · 字符 1001', excerpt },
+        { chunkId: '0b31331c-3e9c-4692-a17a-59c8995369a4', pageNumber: 5, locator: '第 5 页 · 字符 2001', excerpt: '同页的另一个片段。' },
+      ] }];
     const messages = ['search_knowledge_base', 'read_knowledge_passage'].map(name => ({ id: name, role: 'assistant', parts: [
       { type: 'text', text: '本轮引用资料。' },
       { type: 'tool-' + name, toolCallId: name, state: 'output-available', input: {}, output: { status: 'ok', evidence: [],
@@ -697,7 +724,9 @@ describe('/ai', () => {
     render(<AiPage />);
     await openHistory();
     expect(screen.getAllByRole('heading', { name: title })).toHaveLength(2);
-    expect(screen.getAllByText('第 5 页 · 技术条件 · 第 10–12 行')).toHaveLength(2);
+    expect(screen.getAllByText('第 5 页 · 字符 1001 · 技术条件 · 第 10–12 行')).toHaveLength(2);
+    expect(screen.getAllByText('第 5 页 · 字符 2001')).toHaveLength(2);
+    expect(screen.queryByText(/SHA-256|源版本/)).not.toBeInTheDocument();
     expect(screen.getAllByText(excerpt)).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: '查看原件' })[0]);
     await waitFor(() => expect(requests).toBe(1));

@@ -56,8 +56,8 @@ it('shows material uncertainty once beside a single entity without hiding its ev
   render(<Workspace><HomeQueryResult result={result} /></Workspace>);
   expect(screen.getByRole('region', { name: '记录摘要' })).toHaveTextContent('未知');
   expect(screen.getByText('查看口径').closest('details')).not.toHaveAttribute('open');
-  fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-  expect(screen.getByRole('region', { name: '数据依据' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+  expect(screen.getByRole('region', { name: '候选来源' })).toBeInTheDocument();
   expect(JSON.stringify(result)).toBe(original);
 });
 it('retains local table state through workspace opening, source switching and return without chart or query calls', async () => {

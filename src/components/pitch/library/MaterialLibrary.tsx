@@ -7,6 +7,7 @@ import { Button } from '@/src/components/ui';
 import { assetInputSchema, type ContentAssetInput, type PitchScope } from '@/src/lib/pitch/contracts/content';
 import { parsedPageSchema, uploadMetadataSchema, formats, MAX_FILE, CHUNK_SIZE } from '@/src/lib/pitch/library/protocol';
 import { themeLabel } from '../workspace/client';
+import { PitchContentPreview } from './PitchContentPreview';
 import styles from './library.module.css';
 
 type Grant = { organizationId:string; region:string|null; city:string|null; businessLine:string|null; canMaintain:boolean; canGenerate:boolean };
@@ -20,6 +21,12 @@ const documentSchema=z.object({id:z.uuid(),filename:z.string(),sha256:z.string()
 type Document=z.infer<typeof documentSchema>;
 const pageDetailSchema=z.object({page:z.object({id:z.uuid(),structure:parsedPageSchema,asset_id:z.uuid().nullable()}),document:documentSchema,media:z.array(rowSchema)});
 type PageDetail=z.infer<typeof pageDetailSchema>;
+type LibraryCall = (input: Record<string, unknown>, write?: boolean, blob?: boolean) => Promise<unknown>;
+function canMaintainScope(grants: Grant[], scope: PitchScope) {
+ return grants.some(grant => grant.canMaintain && grant.organizationId === scope.organizationId
+  && (!grant.region || grant.region === scope.region) && (!grant.city || grant.city === scope.city)
+  && (!grant.businessLine || grant.businessLine === scope.businessLine));
+}
 type Upload={id:string;file:File;progress:number;state:string;jobId?:string;documentId?:string;error?:string;metadata?:unknown;versionOf?:string};
 const statuses:Record<string,string>={queued:'排队中',processing:'解析中',completed:'完成',partially_completed:'部分完成，待核对',failed:'失败',cancelled:'已取消',uploading:'上传中',draft:'草稿',published:'已发布',pending_review:'待确认',archived:'已归档',partial:'部分解析',manual:'需人工处理'};
 const label=(r:Row)=>String(r.filename??r.title??(r.names as Record<string,string>|undefined)?.zh??(r.names as Record<string,string>|undefined)?.en??r.alt??r.id);
@@ -30,7 +37,7 @@ export function MaterialLibrary(props:Props){
  const [kind,setKind]=React.useState<'documents'|'pages'|'assets'|'media'>('documents'),[rows,setRows]=React.useState<Row[]>([]),[next,setNext]=React.useState<string|null>(null);
  const [filters,setFilters]=React.useState<Record<string,string>>({}),[selected,setSelected]=React.useState<string[]>([]),[message,setMessage]=React.useState(''),[busy,setBusy]=React.useState(false),[refresh,setRefresh]=React.useState(0);
  const [uploads,setUploads]=React.useState<Upload[]>([]),[pageDetail,setPageDetail]=React.useState<PageDetail|null>(null),[document,setDocument]=React.useState<Document|null>(null),[versions,setVersions]=React.useState<Row[]>([]);
- const [editor,setEditor]=React.useState<{id:string;version:number;viewed?:ViewedAssetVersion;pageId?:string;json:string;history:Row[];draft?:ContentAssetInput}|null>(null),[ack,setAck]=React.useState(false),[theme,setTheme]=React.useState(''),[variantKind,setVariantKind]=React.useState<'regional'|'language'>('regional'),[variantLanguage,setVariantLanguage]=React.useState('en'),[variantScope,setVariantScope]=React.useState('');
+ const [editor,setEditor]=React.useState<{id:string;version:number;viewed?:ViewedAssetVersion;pageId?:string;scope:PitchScope;json:string;history:Row[];draft?:ContentAssetInput}|null>(null),[ack,setAck]=React.useState(false),[theme,setTheme]=React.useState(''),[variantKind,setVariantKind]=React.useState<'regional'|'language'>('regional'),[variantLanguage,setVariantLanguage]=React.useState('en'),[variantScope,setVariantScope]=React.useState('');
  const normalizationAttempt=React.useRef<{key:string;projectId:string}|null>(null);
  const maintain=props.scopes.some(s=>s.canMaintain),generate=props.scopes.some(s=>s.canGenerate),active=React.useRef(true),sequence=React.useRef(0),aborters=React.useRef(new Map<string,()=>void>()),cancelled=React.useRef(new Set<string>());
  const firstGrant=props.scopes.find(s=>s.canMaintain),[meta,setMeta]=React.useState({organizationId:firstGrant?.organizationId??'',region:firstGrant?.region??'',city:firstGrant?.city??'',businessLine:firstGrant?.businessLine??'',language:'zh',dataAsOf:'',validFrom:'',validUntil:'',visibility:'organization',source:'',tags:'',categoryId:props.categories.find(c=>c.system_code==='general')?.id??'',isTestData:false,allowClientExport:false}),[versionOf,setVersionOf]=React.useState('');
@@ -69,7 +76,7 @@ export function MaterialLibrary(props:Props){
   const a=assetInputSchema.parse({scope:{organizationId:row.organization_id,region:row.region,city:row.city,businessLine:row.business_line},categoryId:row.category_id,tags:row.tags,names:row.names,content:selectedVersion.content,state:row.state,visibility:row.visibility,allowInternalGeneration:row.allow_internal_generation,allowClientExport:row.allow_client_export,allowExternalAi:row.allow_external_ai,validFrom:row.valid_from,validUntil:row.valid_until});
   const viewed={version:selectedVersion.version,title:a.content.title,canGenerate:row.state==='published'&&row.allow_internal_generation===true&&selectedVersion.state==='published'&&selectedVersion.allow_internal_generation};
   const history=z.array(rowSchema.omit({id:true}).extend({version:z.number()})).parse(value.versions??[]).map(r=>({...r,id:String(r.version)}));
-  setEditor({id,version:Number(row.current_version),viewed,json:JSON.stringify(a,null,2),draft:a,history});
+  setEditor({id,version:Number(row.current_version),viewed,scope:a.scope,json:JSON.stringify(a,null,2),draft:a,history});
  };
  const normalizeSelectedAsset=async()=>{
   if(!editor?.viewed?.canGenerate||!theme)return;
@@ -86,10 +93,11 @@ export function MaterialLibrary(props:Props){
  const toggle=(id:string)=>setSelected(v=>v.includes(id)?v.filter(s=>s!==id):[...v,id]);
  const setFilter=(name:string,value:string)=>setFilters(v=>({...v,[name]:value}));
  const selectDocument=(id:string)=>{setFilters({documentId:id});setKind('pages');};
- const seedPage=()=>{if(!pageDetail)return;const {page,document:d}=pageDetail,refId=crypto.randomUUID();const source={id:refId,kind:'document',documentId:d.id,pageId:page.id,label:`${d.filename} · ${page.structure.locator}`,locator:page.structure.locator,version:String(d.version),sha256:d.sha256,dataAsOf:d.data_as_of??''};setEditor({id:page.asset_id??crypto.randomUUID(),version:0,pageId:page.id,history:[],json:JSON.stringify({scope:scopeOf(d),categoryId:d.category_id,tags:d.tags,names:{[d.language]:page.structure.title||d.filename},content:{protocol:'colliers-pitch/1',locale:d.language,title:(page.structure.title||d.filename).slice(0,160),blocks:[...page.structure.texts.flatMap(t=>(t.text.match(/[\s\S]{1,3900}/g)??[]).map(text=>({kind:'paragraph',text,sourceIds:[refId]}))),...page.structure.images.filter(i=>i.mediaId).map(i=>({kind:'image',mediaAssetId:i.mediaId,mediaVersion:1,alt:page.structure.title||d.filename,sourceIds:[refId]}))],sources:[source],dataAsOf:d.data_as_of??'',disclosure:'internal',isTestData:d.is_test_data},state:'draft',visibility:d.visibility,allowInternalGeneration:true,allowClientExport:false,allowExternalAi:false,validFrom:d.valid_from,validUntil:d.valid_until},null,2)});};
+ const seedPage=()=>{if(!pageDetail)return;const {page,document:d}=pageDetail,refId=crypto.randomUUID();const source={id:refId,kind:'document',documentId:d.id,pageId:page.id,label:`${d.filename} · ${page.structure.locator}`,locator:page.structure.locator,version:String(d.version),sha256:d.sha256,dataAsOf:d.data_as_of??''};setEditor({id:page.asset_id??crypto.randomUUID(),version:0,pageId:page.id,scope:scopeOf(d),history:[],json:JSON.stringify({scope:scopeOf(d),categoryId:d.category_id,tags:d.tags,names:{[d.language]:page.structure.title||d.filename},content:{protocol:'colliers-pitch/1',locale:d.language,title:(page.structure.title||d.filename).slice(0,160),blocks:[...page.structure.texts.flatMap(t=>(t.text.match(/[\s\S]{1,3900}/g)??[]).map(text=>({kind:'paragraph',text,sourceIds:[refId]}))),...page.structure.images.filter(i=>i.mediaId).map(i=>({kind:'image',mediaAssetId:i.mediaId,mediaVersion:1,alt:page.structure.title||d.filename,sourceIds:[refId]}))],sources:[source],dataAsOf:d.data_as_of??'',disclosure:'internal',isTestData:d.is_test_data},state:'draft',visibility:d.visibility,allowInternalGeneration:true,allowClientExport:false,allowExternalAi:false,validFrom:d.valid_from,validUntil:d.valid_until},null,2)});};
  const editorValue=(()=>{try{return assetInputSchema.parse(JSON.parse(editor?.json??''));}catch{return null;}})();
  const fieldValue=editor?.draft??editorValue;
- const canEdit=fieldValue?props.scopes.some(g=>g.canMaintain&&g.organizationId===fieldValue.scope.organizationId&&(!g.region||g.region===fieldValue.scope.region)&&(!g.city||g.city===fieldValue.scope.city)&&(!g.businessLine||g.businessLine===fieldValue.scope.businessLine)):maintain;
+ const canEdit = !!editor && canMaintainScope(props.scopes, editor.scope);
+ const canReviewPage = !!pageDetail && canMaintainScope(props.scopes, scopeOf(pageDetail.document));
  const editAsset=(change:(asset:ContentAssetInput)=>void)=>{if(!fieldValue)return;const value=structuredClone(fieldValue);change(value);setEditor(v=>v?{...v,json:JSON.stringify(value,null,2),draft:value}:v);};
  const refreshList=()=>setRefresh(v=>v+1);
  return <section className={styles.library} aria-label="企业素材库">
@@ -118,8 +126,27 @@ export function MaterialLibrary(props:Props){
   <ul className={styles.list}>{rows.map(r=><li key={r.id}>{maintain&&['documents','assets'].includes(kind)&&<input aria-label={'选择 '+label(r)} type="checkbox" checked={selected.includes(r.id)} onChange={()=>toggle(r.id)}/>}{(kind==='pages'||kind==='media')&&<SecureThumbnail call={call} input={kind==='pages'?{pageId:r.id}:{mediaId:r.id,version:r.version??1}}/>}<div className={styles.rowText}><strong>{label(r)}</strong><p>{statuses[String(r.parse_state??r.state)]??String(r.mime??'媒体')} {r.ordinal?` · 第 ${r.ordinal} 页`:''} {r.data_as_of?` · ${r.data_as_of}`:''} {r.version?` · v${r.version}`:''} {r.current_version?` · v${r.current_version}`:''} {r.progress!==undefined?` · 解析 ${r.progress}%`:''}</p>{r.snippet?<p>{String(r.snippet)}</p>:null}{r.pixel_width?<p>{String(r.pixel_width)} × {String(r.pixel_height)} 像素 · {String(r.mime)}</p>:null}</div><div className={styles.actions}>{kind!=='media'&&<Button variant="secondary" disabled={busy} onClick={()=>void run(()=>openRow(r))}>查看</Button>}{kind==='documents'&&<><Button variant="secondary" onClick={()=>selectDocument(r.id)}>页面</Button>{maintain&&r.job_id&&r.upload_state==='ready'&&['queued','processing','failed','cancelled'].includes(String(r.parse_state))?<Button variant="secondary" disabled={busy} onClick={()=>void run(async()=>{await call({action:['failed','cancelled'].includes(String(r.parse_state))?'retry':'step',jobId:r.job_id},true);setMessage('已执行一批解析；刷新可查看持久化进度，未完成时可继续。');refreshList();})}>继续／重试解析</Button>:null}{maintain&&r.job_id&&['queued','processing','failed'].includes(String(r.parse_state))&&<Button variant="secondary" disabled={busy} onClick={()=>void run(async()=>{await call({action:'cancel',jobId:r.job_id},true);refreshList();})}>取消任务</Button>}</>}</div></li>)}</ul>
   {rows.length===0&&<p>没有匹配且当前有权访问的素材。</p>}{next&&<Button variant="secondary" disabled={busy} onClick={()=>void run(async()=>{const value=listSchema.parse(await call({action:'search',kind,...filters,before:next}));setRows(v=>[...v,...value.items]);setNext(value.next);})}>加载更多</Button>}
   {document&&<article className={styles.detail}><h2>{document.filename}</h2><p>业务日期：{document.data_as_of??'待确认'}</p>{maintain&&<Button variant="secondary" disabled={busy} onClick={()=>void run(async()=>fileDownload(await call({action:'original',documentId:document.id},false,true),document.filename))}>下载原件</Button>}<h3>文件版本</h3><ul>{versions.map(v=><li key={v.id}><Button variant="secondary" onClick={()=>void run(async()=>{const value=await call({action:'document',documentId:v.id});setDocument(documentSchema.parse(value.document));})}>版本 {String(v.version)} · {String(v.filename)}</Button></li>)}</ul></article>}
-  {pageDetail&&<article className={styles.detail}><h2>{pageDetail.page.structure.title||pageDetail.document.filename}</h2><p>{pageDetail.document.filename} · {pageDetail.page.structure.locator} · {statuses[pageDetail.page.structure.status]}</p><SecureThumbnail call={call} input={{pageId:pageDetail.page.id}} large/>{maintain&&pageDetail.page.structure.warnings.length>0&&<p>部分内容需核对原件。</p>}<div className={styles.actions}>{maintain&&<Button variant="secondary" onClick={()=>void run(async()=>fileDownload(await call({action:'original',documentId:pageDetail.document.id},false,true),pageDetail.document.filename))}>下载来源原件</Button>}{pageDetail.page.asset_id?<Button onClick={()=>void run(()=>openAsset(pageDetail.page.asset_id!))}>查看提取资产</Button>:maintain&&!pageDetail.page.structure.hidden&&<Button onClick={seedPage}>人工整理为草稿</Button>}</div></article>}
-  {editor&&<article className={styles.detail}><h2>{editor.viewed ? `${editor.viewed.title} · 第 ${editor.viewed.version} 版` : '素材草稿'}</h2>{fieldValue&&<><div className={styles.form}>
+  {pageDetail && <article className={styles.detail}>
+   <h2>{pageDetail.page.structure.title || pageDetail.document.filename}</h2>
+   <p>{pageDetail.document.filename} · {pageDetail.page.structure.locator} · {statuses[pageDetail.page.structure.status]}</p>
+   <figure>
+    <figcaption>内容预览</figcaption>
+    <SecureThumbnail call={call} input={{pageId:pageDetail.page.id}} large/>
+   </figure>
+   {canReviewPage && <SourcePageReview key={pageDetail.page.id} detail={pageDetail} call={call}/>}
+   <div className={styles.actions}>
+    {canReviewPage && <Button variant="secondary" disabled={busy} onClick={() => void run(async () => fileDownload(
+     await call({action:'original',documentId:pageDetail.document.id},false,true),pageDetail.document.filename
+    ))}>下载来源原件</Button>}
+    {pageDetail.page.asset_id
+     ? <Button disabled={busy} onClick={() => void run(() => openAsset(pageDetail.page.asset_id!))}>查看提取资产</Button>
+     : canReviewPage && !pageDetail.page.structure.hidden && <Button onClick={seedPage}>人工整理为草稿</Button>}
+   </div>
+  </article>}
+  {editor&&<article className={styles.detail}><h2>{editor.viewed ? `${editor.viewed.title} · 第 ${editor.viewed.version} 版` : '素材草稿'}</h2>
+  {!canEdit && fieldValue && <PitchContentPreview content={fieldValue.content} showTitle={false}
+   renderImage={(mediaId, version, alt) => <SecureThumbnail call={call} input={{mediaId, version}} alt={alt} large/>}/>}
+  {canEdit&&fieldValue&&<><div className={styles.form}>
    <label>资产标题<input readOnly={!canEdit} value={fieldValue.content.title} maxLength={160} onChange={e=>editAsset(a=>{a.content.title=e.target.value;a.names[a.content.locale]=e.target.value;})}/></label>
    <label>资产分类<select disabled={!canEdit} value={fieldValue.categoryId} onChange={e=>editAsset(a=>{a.categoryId=e.target.value;})}>{props.categories.map(c=><option key={c.id} value={c.id}>{c.names.zh??c.names.en}</option>)}</select></label>
    <label>资产标签<input readOnly={!canEdit} value={fieldValue.tags.join(', ')} onChange={e=>editAsset(a=>{a.tags=e.target.value.split(/[,，]/).map(t=>t.trim()).filter(Boolean);})}/></label>
@@ -131,7 +158,7 @@ export function MaterialLibrary(props:Props){
    <label><input type="checkbox" disabled={!canEdit||fieldValue.content.isTestData||fieldValue.content.disclosure!=='client_approved'} checked={fieldValue.allowClientExport} onChange={e=>editAsset(a=>{a.allowClientExport=e.target.checked;})}/>允许对客导出</label>
   </div>{fieldValue.content.blocks.map((block,index)=>block.kind==='paragraph'?<label key={index}>正文段落 {index+1}<textarea readOnly={!canEdit} rows={4} maxLength={4000} value={block.text} onChange={e=>editAsset(a=>{const b=a.content.blocks[index];if(b.kind==='paragraph')b.text=e.target.value;})}/></label>:block.kind==='table'?<div key={index}><h3>数据表 {index+1}</h3><div className={styles.table}><table><thead><tr>{block.columns.map((c,n)=><th key={n}>{c}</th>)}</tr></thead><tbody>{block.rows.map((row,n)=><tr key={n}>{row.map((v,c)=><td key={c}>{v===null?'—':v}</td>)}</tr>)}</tbody></table></div></div>:null)}</>}
   {canEdit&&<details open={!editorValue&&!fieldValue}><summary>高级内容维护</summary><label>资产完整结构<textarea aria-label="资产完整结构" rows={18} readOnly={!canEdit} value={editor.json} onChange={e=>setEditor(v=>v?{...v,json:e.target.value,draft:undefined}:v)}/></label>{!editorValue&&<p role="status">请核对必填内容、业务日期和篇幅后保存。</p>}</details>}
-  <div className={styles.form}><label>关联图片<select aria-label="关联图片" value="" disabled={!canEdit||!editorValue} onChange={e=>{if(!editorValue||!e.target.value)return;const [id,version]=JSON.parse(e.target.value);editorValue.content.blocks.push({kind:'image',mediaAssetId:id,mediaVersion:version,alt:'待填写图片说明',sourceIds:[editorValue.content.sources[0].id]});setEditor(v=>v?{...v,json:JSON.stringify(editorValue,null,2)}:v);}}><option value="">从当前来源的媒体选择</option>{pageDetail?.media.map(m=><option key={m.id} value={JSON.stringify([m.id,m.version])}>{String(m.alt??m.id)}</option>)}</select></label></div>
+  {canEdit&&<div className={styles.form}><label>关联图片<select aria-label="关联图片" value="" disabled={!canEdit||!editorValue} onChange={e=>{if(!editorValue||!e.target.value)return;const [id,version]=JSON.parse(e.target.value);editorValue.content.blocks.push({kind:'image',mediaAssetId:id,mediaVersion:version,alt:'待填写图片说明',sourceIds:[editorValue.content.sources[0].id]});setEditor(v=>v?{...v,json:JSON.stringify(editorValue,null,2)}:v);}}><option value="">从当前来源的媒体选择</option>{canReviewPage&&pageDetail?.media.map(m=><option key={m.id} value={JSON.stringify([m.id,m.version])}>{String(m.alt??m.id)}</option>)}</select></label></div>}
   <div className={styles.actions}>{canEdit&&<><label><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>已核对部分解析内容</label><Button disabled={busy||!editorValue} onClick={()=>void run(async()=>{await call({action:'save_asset',assetId:editor.id,expectedVersion:editor.version,pageId:editor.pageId,asset:editorValue,acknowledgePartial:ack},true);await openAsset(editor.id);refreshList();setMessage('已保存新版本。');})}>保存素材</Button><Button variant="secondary" disabled={busy||!editorValue||!editor.version} onClick={()=>void run(async()=>{if(!editorValue)return;await call({action:'save_asset',assetId:editor.id,expectedVersion:editor.version,asset:{...editorValue,state:'draft',allowClientExport:false},acknowledgePartial:ack},true);await openAsset(editor.id);refreshList();})}>撤回为草稿</Button></>}
   {generate&&<><label>生成主题<select value={theme} onChange={e=>setTheme(e.target.value)}><option value="">请选择</option>{props.themes.map(t=><option key={t.id} value={JSON.stringify([t.id,t.current_version])}>{themeLabel(t.id)} · 第 {t.current_version} 版</option>)}</select></label><Button disabled={busy||!theme||!editor.viewed?.canGenerate} onClick={()=>void run(normalizeSelectedAsset)}>生成标准页面并预览导出</Button></>}
   </div><details><summary>资产历史版本</summary><div className={styles.actions}>{editor.history.map(v=><Button variant="secondary" key={v.id} onClick={()=>void run(()=>openAsset(editor.id,Number(v.version)))}>第 {String(v.version)} 版 · {statuses[String(v.state)] ?? "状态未知"}</Button>)}</div></details>
@@ -139,8 +166,45 @@ export function MaterialLibrary(props:Props){
   </article>}
  </section>;
 }
-function SecureThumbnail({call,input,large=false}:{call:(input:Record<string,unknown>,write?:boolean,blob?:boolean)=>Promise<unknown>;input:Record<string,unknown>;large?:boolean}){
- const [url,setUrl]=React.useState(''),[error,setError]=React.useState(false),key=JSON.stringify(input);
- React.useEffect(()=>{let disposed=false,objectUrl='';void call({action:'thumbnail',...JSON.parse(key)},false,true).then(blob=>{if(disposed)return;objectUrl=URL.createObjectURL(blob as Blob);setUrl(objectUrl);}).catch(()=>{if(!disposed)setError(true);});return()=>{disposed=true;if(objectUrl)URL.revokeObjectURL(objectUrl);};},[key,call]);
- return url?<img className={large?styles.preview:styles.thumb} src={url} alt="版式预览"/>:<span className={styles.thumb}>{error?'预览不可用':'加载预览…'}</span>;
+function SourcePageReview({ detail, call }: { detail: PageDetail; call: LibraryCall }) {
+ const [open, setOpen] = React.useState(false);
+ const { structure } = detail.page;
+ return <details onToggle={event => setOpen(event.currentTarget.open)}>
+  <summary>核对提取内容</summary>
+  {open && <>
+   {structure.warnings.length > 0 && <ul>{structure.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
+   <h3>提取结构</h3>
+   <pre>{JSON.stringify(structure, null, 2)}</pre>
+   {detail.media.length > 0 && <>
+    <h3>关联媒体</h3>
+    <ul className={styles.list}>{detail.media.map(media => <li key={JSON.stringify([media.id, media.version])}>
+     <SecureThumbnail call={call} input={{mediaId:media.id,version:media.version ?? 1}}/>
+     <span>{typeof media.alt === 'string' && media.alt || '图片'}</span>
+    </li>)}</ul>
+   </>}
+  </>}
+ </details>;
+}
+
+function SecureThumbnail({call,input,alt='内容预览',large=false}: {
+ call: LibraryCall; input: Record<string, unknown>; alt?: string; large?: boolean;
+}) {
+ const key = JSON.stringify(input);
+ const [preview, setPreview] = React.useState<{key:string;call:LibraryCall;url:string}>();
+ React.useEffect(() => {
+  let disposed = false;
+  let url = '';
+  void call({action:'thumbnail',...JSON.parse(key)},false,true).then(blob => {
+   if (disposed) return;
+   url = URL.createObjectURL(blob as Blob);
+   setPreview({key,call,url});
+  }).catch(() => { if (!disposed) setPreview({key,call,url:''}); });
+  return () => {
+   disposed = true;
+   if (url) URL.revokeObjectURL(url);
+  };
+ }, [key, call]);
+ const current = preview?.key === key && preview.call === call ? preview : undefined;
+ return current?.url ? <img className={large?styles.preview:styles.thumb} src={current.url} alt={alt}/>
+  : <span className={styles.thumb}>{current?'预览不可用':'加载预览…'}</span>;
 }

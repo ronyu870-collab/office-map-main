@@ -55,3 +55,14 @@ it('uses source domain and business period instead of a building-directory fallb
   rerender(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/公开研究来源/)).toBeVisible();
 });
+it('distinguishes public search snippets from internal document excerpts', () => {
+  const result = leaseResult(true);
+  result.parameters = { domain: 'knowledge-research/1', evidenceKind: 'external_public' };
+  result.table = { id: 'knowledge', columns: [{ key: 'passage', label: '原始标题', unit: null }],
+    rows: [{ entityId: 'excerpt', cells: { passage: { kind: 'text', value: '合成内容', sourceIds: [] } } }] };
+  const props = { internalExport: false, onSource: vi.fn() };
+  const { rerender } = render(<HomeQueryDataTable result={result} {...props} />);
+  expect(screen.getByRole('columnheader', { name: '公开搜索摘要' })).toBeVisible();
+  rerender(<HomeQueryDataTable result={{ ...result, parameters: { ...result.parameters, evidenceKind: 'internal_document' } }} {...props} />);
+  expect(screen.getByRole('columnheader', { name: '原文片段' })).toBeVisible();
+});

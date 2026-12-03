@@ -766,7 +766,7 @@ async function rankings(ctx) {
 
 const toolNames = ['search_knowledge_base'];
 const controlledReply = '授权业务结果已通过界面直接交付。请提示用户查看结果；不要复述未向模型披露的字段、数字或记录数量。';
-const answerText = '已找到对应原文，请查看引用中的版本与定位。';
+const answerText = '已找到对应原文，引用中附有片段位置。';
 const plans = new Map();
 const hasCanary = value => [...canaries].some(marker => value.includes(marker));
 const hasPrivateText = value => hasCanary(value) || docs.some(doc => doc.pages.flat().some(line => value.includes(line)));
@@ -1174,13 +1174,13 @@ async function browserTurn(ctx, browser, mobile) {
     for (const [i, c] of citations.entries()) {
       const card = cards.nth(i);
       await card.getByRole('heading', { name: c.title, exact: true }).waitFor();
-      await card.getByText(c.buildingName + ' · ' + c.submarket, { exact: true }).waitFor();
-      await card.getByText('源版本 ' + c.sourceVersion.slice(0, 12) + ' · SHA-256 ' + c.sourceSha256.slice(0, 12),
-        { exact: true }).waitFor();
+      assert.doesNotMatch(await card.innerText(), /源版本|SHA-256/i);
+      assert.ok(!(await card.innerText()).includes(c.sourceSha256.slice(0, 12)));
+      assert.ok(!(await card.innerText()).includes(c.sourceVersion.slice(0, 12)));
       for (const [j, passage] of c.passages.entries()) {
-        await card.getByText(passage.locator, { exact: true }).waitFor();
         const quote = card.locator('blockquote').nth(j);
         await quote.waitFor();
+        await quote.locator('..').locator('p').filter({ hasText: passage.locator }).waitFor();
         assert.equal(await quote.textContent(), passage.excerpt);
       }
       await card.getByRole('button', { name: '查看原件', exact: true }).waitFor();

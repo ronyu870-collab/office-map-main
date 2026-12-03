@@ -45,7 +45,10 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
   }, [expanded]);
   const displayColumns = result.parameters.domain === 'knowledge-research/1'
     ? result.table.columns.filter(column => column.key !== 'documentId').map(column => ({
-      ...column, label: ({ title: '资料名称', passage: '相关片段', location: '资料位置' } as Record<string, string>)[column.key] ?? column.label,
+      ...column, label: ({
+        title: '资料名称', passage: '原文片段', location: '资料位置',
+        ...result.parameters.evidenceKind === 'external_public' && { title: '公开来源', passage: '公开搜索摘要', location: '来源网址' },
+      } as Record<string, string>)[column.key] ?? column.label,
     }))
     : result.table.columns;
   const allColumns = displayColumns.filter(column => !hiddenColumns.has(column.key));

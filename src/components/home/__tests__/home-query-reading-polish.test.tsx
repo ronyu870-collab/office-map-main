@@ -32,7 +32,7 @@ describe('AI answer reading and evidence navigation', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText(/查看数据明细/));
     const table = await screen.findByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' });
-    const source = screen.getByRole('button', { name: '数据依据' });
+    const source = screen.getByRole('button', { name: '候选来源' });
     fireEvent.click(source);
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' }));

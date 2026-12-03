@@ -1,6 +1,7 @@
 import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai';
 import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
 import { pitchEvidenceDomain } from '@/src/lib/pitch/contracts/ai-evidence';
+import { resultContext } from '../result-context';
 import { Download } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -33,7 +34,7 @@ export function toolProgress(message: UIMessage) {
   return '正在整理查询结果…';
 }
 
-type Result = { id: string; name: string; label: string; output: ToolOutputPayload };
+type Result = { id: string; name: string; label: string; input: unknown; output: ToolOutputPayload };
 
 type CitationAccess = {
   revokedDocuments: ReadonlySet<string>;
@@ -54,7 +55,7 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
     if (part.state === 'output-error' || part.state === 'output-denied') failed.push(label);
     if (part.state !== 'output-available' || part.preliminary) continue;
     const output = asToolOutput(part.output);
-    if (output) results.push({ id: part.toolCallId, name: getToolName(part), label, output });
+    if (output) results.push({ id: part.toolCallId, name: getToolName(part), label, input: part.input, output });
     else failed.push(label);
   }
   const hasRevokedCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
@@ -62,19 +63,25 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
   const withEvidence = results.filter(({ output }) => output.status !== 'clarification' && output.evidence.length > 0
     && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId))));
   const evidenceCount = new Set(withEvidence.flatMap(({ output }) => output.status === 'clarification' ? [] : output.evidence.map(item => item.evidenceId))).size;
-  const coverageNotes = new Set<string>();
-  const limitations = new Set<string>();
-  for (const { output } of results) {
-    if (output.status !== 'ok' && output.status !== 'no_data') continue;
-    if (output.citations?.some(citation => revokedDocuments.has(citation.documentId))) continue;
+  const methodology = results.flatMap(({ id, label, input, output }) => {
+    if (output.status !== 'ok' && output.status !== 'no_data') return [];
+    if (output.citations?.some(citation => revokedDocuments.has(citation.documentId))) return [];
     const { coverage } = output;
+    const lines = new Set([...output.limitations ?? [], ...output.chart?.limitations ?? []]);
     if (coverage) {
-      coverageNotes.add(`${formatPeriodLabel(coverage.period)} 正式样本 ${coverage.formalBuildings} / ${coverage.catalogBuildings} 栋`
+      lines.add(`${formatPeriodLabel(coverage.period)} 正式样本 ${coverage.formalBuildings} / ${coverage.catalogBuildings} 栋`
         + (coverage.formalStatus === 'insufficient_coverage' ? ' · 覆盖不完整' : '') + ` · ${COMPARABILITY[coverage.comparability]}`);
-      coverageNotes.add(`提交参考 ${coverage.reference.buildings} 栋（字段齐全 ${coverage.reference.latestFieldComplete} 栋） · 记录冲突 ${coverage.conflictingBuildings} 栋 · 最新正式期 ${formatPeriodLabel(coverage.latestFormal)}`);
+      lines.add(`提交参考 ${coverage.reference.buildings} 栋（字段齐全 ${coverage.reference.latestFieldComplete} 栋） · 记录冲突 ${coverage.conflictingBuildings} 栋 · 最新正式期 ${formatPeriodLabel(coverage.latestFormal)}`);
     }
-    for (const line of [...output.limitations ?? [], ...output.chart?.limitations ?? []]) limitations.add(line);
-  }
+    if (!lines.size) return [];
+    const { metric, scope } = output.context ?? resultContext(input);
+    const sampled = output.evidence.flatMap(({ quality }) =>
+      quality && typeof quality === 'object' && 'sampledFields' in quality && Array.isArray(quality.sampledFields) ? quality.sampledFields : []);
+    const coverageMetric = coverage && (sampled.includes('vacantArea') ? '空置率'
+      : sampled.includes('netEffectiveRent') ? '净有效租金' : sampled.includes('totalArea') ? '季度总面积' : undefined);
+    const heading = [...new Set([label, metric || output.chart?.yLabel || coverageMetric, scope].filter(Boolean))].join(' · ');
+    return [{ id, heading, lines: [...lines] }];
+  });
   const canExport = !streaming && withEvidence.some(({ output }) => exportRef(output));
   return <article className={styles.answer} aria-label="Colliers AI 回答">
     {text && !hasRevokedCitation && <div className={styles.markdown}>
@@ -90,10 +97,13 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
     })}
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
-    {(coverageNotes.size > 0 || limitations.size > 0) && <details className={styles.methodology}>
+    {methodology.length > 0 && <details className={styles.methodology}>
       <summary>查看口径</summary>
       <section className={styles.methodologyContent} aria-label="统计口径">
-        {[...coverageNotes, ...limitations].map(line => <p key={line}>{line}</p>)}
+        {methodology.map(({ id, heading, lines }) => <div key={id}>
+          <h3>{heading}</h3>
+          {lines.map(line => <p key={line}>{line}</p>)}
+        </div>)}
       </section>
     </details>}
     {evidenceCount > 0 && <details className={styles.evidence}>
@@ -144,12 +154,13 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   }
   return <section className={styles.citation} aria-label={citation.title}>
     <h3>{citation.title}</h3>
-    {citation.passages.map(({ chunkId, pageNumber, sectionLabel, lineStart, lineEnd, excerpt }) => {
+    {citation.passages.map(({ chunkId, pageNumber, sectionLabel, lineStart, lineEnd, locator, excerpt }) => {
       const position = [pageNumber && `第 ${pageNumber} 页`, sectionLabel,
         lineStart && (lineEnd && lineEnd !== lineStart ? `第 ${lineStart}–${lineEnd} 行` : `第 ${lineStart} 行`)]
-        .filter(Boolean).join(' · ');
+        .filter(value => value && !locator?.includes(value));
+      const location = [...new Set([locator, ...position].filter(Boolean))].join(' · ');
       return <div className={styles.passage} key={chunkId}>
-        {position && <p className={styles.citationLocation}>{position}</p>}
+        {location && <p className={styles.citationLocation}>{location}</p>}
         <blockquote>{excerpt}</blockquote>
       </div>;
     })}

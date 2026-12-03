@@ -54,19 +54,19 @@ describe('progressive research result in one retained workspace', () => {
     render(<HomeQueryResult result={result} presentation="compact" />);
     expect(screen.getByText('查看口径').closest('details')).not.toHaveAttribute('open');
     expect(screen.queryByRole('region', { name: '来源详情' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '数据依据' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '候选来源' })).toBeEnabled();
   });
   it('opens nearby source metadata, returns focus, and keeps full sample exclusions visible', () => {
     const result = resultViewSchema.parse(buildAggregateResult(fixture(), 'rent'));
     render(<HomeQueryResult result={result} />);
-    const source = screen.getByRole('button', { name: '数据依据' });
+    const source = screen.getByRole('button', { name: '候选来源' });
     fireEvent.click(source);
     const panel = screen.getByRole('region', { name: '来源详情' });
     expect(panel).toHaveFocus();
     expect(panel).toHaveTextContent('2026 年第 3 季度');
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' }));
     expect(source).toHaveFocus();
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     fireEvent.click(screen.getByText('查看口径'));
     const limitations = screen.getByRole('region', { name: '统计口径' });
     expect(limitations).toHaveTextContent('3 / 4 栋');
@@ -80,14 +80,14 @@ describe('progressive research result in one retained workspace', () => {
     fireEvent.click(screen.getByText(/查看数据明细/));
     await waitFor(() => expect(screen.getByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' })).toBeVisible());
     const sources = screen.getByRole('region', { name: '数据来源' });
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
     fireEvent.click(screen.getByText('查看口径'));
     const limitations = screen.getByRole('region', { name: '统计口径' });
     const copy = screen.getByRole('button', { name: '复制结论' });
     expect(copy).toBeEnabled();
     expect(sources.compareDocumentPosition(limitations) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(copy).toBeEnabled();
-    fireEvent.click(within(sources).getByRole('button', { name: '数据依据' }));
+    fireEvent.click(within(sources).getByRole('button', { name: '候选来源' }));
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveFocus();
     expect(client.chart).toHaveBeenCalledOnce();
     expect(client.download).not.toHaveBeenCalled();
@@ -177,8 +177,8 @@ describe('progressive research result in one retained workspace', () => {
   });
   it('offers all source details from a compact preview without generating or querying results again', () => {
     const result = longResult(); render(<HomeQueryResult result={result} presentation="compact" />);
-    fireEvent.click(within(screen.getByRole('region', { name: '数据来源' })).getByRole('button', { name: '数据依据' }));
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('相关数据来源');
+    fireEvent.click(within(screen.getByRole('region', { name: '数据来源' })).getByRole('button', { name: '候选来源' }));
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('候选来源');
     expect(client.chart).not.toHaveBeenCalled(); expect(client.download).not.toHaveBeenCalled();
   });
   it('shows authorized context in a companion without presenting historical values as current data', () => {
