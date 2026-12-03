@@ -8,6 +8,8 @@ import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import * as XLSX from 'xlsx';
 import { decryptAuditContent } from '@/src/lib/intelligence/query/auditCrypto';
 import { createEvidence } from '@/src/lib/business-core';
+import { aiPitchSnapshot, runPitchDataAdapter } from '@/src/lib/pitch/business/adapter';
+import { sourceCaption } from '@/src/lib/pitch/layout/source-caption';
 import { buildingId, fixture, requestFor, viewerId } from '@/src/features/colliers-ai/server/testFixture';
 import { privateConversationStore } from '@/src/features/colliers-ai/server/conversations';
 import { identity } from '@/src/features/colliers-ai/server/testFixture';
@@ -327,15 +329,47 @@ describe('V2 authenticated routes', () => {
     expect(await retry.json()).toMatchObject({ error: { code: 'CONFLICT', retryNewAttempt: true, retryMessageId: expect.any(String) } });
   });
 
-  it('excludes a stored turn from confirmed IDs when its audit completion failed', async () => {
+  it('recovers a saved turn after a transient audit failure without starting another attempt', async () => {
     db.settings.failAuditKind = 'succeeded';
     installMockModel(new MockLanguageModelV3({ doStream: [secondStep()] }));
     const response = await chat(requestFor(endpoint, { message: userMessage('pending-audit', '问题') }));
-    expect(await response.text()).not.toContain('data-turn-persisted');
+    const wire = await response.text();
+    expect(wire).toContain('TURN_CONFIRMATION_PENDING');
+    expect(wire).not.toContain('data-turn-persisted');
     const id = response.headers.get('x-colliers-conversation-id')!;
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
       messages: [{ id: 'pending-audit' }, { role: 'assistant' }], confirmedMessageIds: [],
     });
+    expect([...db.auditStates.values()]).toEqual(['running']);
+    db.settings.failAuditKind = undefined;
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
+      messages: [{ id: 'pending-audit' }, { role: 'assistant' }], confirmedMessageIds: ['pending-audit'],
+    });
+    expect([...db.auditStates.values()]).toEqual(['succeeded']);
+    const duplicate = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('pending-audit', '问题') }));
+    expect(duplicate.status).toBe(409);
+    expect((await duplicate.json()).error.retryNewAttempt).toBeUndefined();
+  });
+
+  it('retries a different turn when storage refuses to overwrite a concurrently committed slot', async () => {
+    const { conversation: { id } } = await (await create(requestFor(endpoint, {}))).json();
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    db.settings.beforeTurnUpload = async () => {
+      db.settings.beforeTurnUpload = undefined;
+      await store.append(id, 0, { user: userMessage('winner', '先写入') as import('ai').UIMessage,
+        assistant: { id: 'winner-answer', role: 'assistant', parts: [] }, evidence: [] });
+    };
+    installMockModel(new MockLanguageModelV3({ doStream: [secondStep(), secondStep()] }));
+    const payload = { conversationId: id, message: userMessage('loser', '并发提交') };
+    const response = await chat(requestFor(endpoint, payload));
+    expect(await response.text()).not.toContain('data-turn-persisted');
+    const retry = await chat(requestFor(endpoint, payload));
+    expect(retry.status).toBe(409);
+    const { error } = await retry.json();
+    expect(error).toMatchObject({ code: 'CONFLICT', retryNewAttempt: true, retryMessageId: expect.any(String) });
+    const replacement = await chat(requestFor(endpoint, { ...payload, message: userMessage(error.retryMessageId, '并发提交') }));
+    expect(await replacement.text()).toContain('data-turn-persisted');
+    expect((await store.read(id)).turns.map(turn => turn.user.id)).toEqual(['winner', error.retryMessageId]);
   });
 
   it('does not certify a new attempt or emit a persistence receipt after ambiguous storage failure', async () => {
@@ -470,6 +504,31 @@ describe('V2 authenticated routes', () => {
     expect(response.headers.get('content-disposition')).toContain('.xlsx');
     const workbook = XLSX.read(await response.arrayBuffer(), { type: 'array' });
     expect(XLSX.utils.sheet_to_json(workbook.Sheets['数据合计'] ?? workbook.Sheets['数据'], { header: 1 }).flat()).toContain(210);
+  });
+
+  it.each([
+    [undefined, null, ''],
+    [{ year: 2026, quarter: 2 }, '2026-06-30', '2026-Q2'],
+  ])('keeps Pitch business dates distinct from read times for evidence period %j', async (period, date, key) => {
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', period ? { ...rank, field: 'netEffectiveRent', period } : rank), secondStep(),
+    ] }));
+    const response = await chat(requestFor(endpoint, { message: userMessage('pitch-source', '楼宇排名') }));
+    expect(await response.text()).toContain('data-turn-persisted');
+    const conversationId = response.headers.get('x-colliers-conversation-id')!;
+    const actor = identity();
+    const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
+    const { evidenceId, digest, observedAt } = (await store.read(conversationId)).turns[0].evidence[0].evidence[0];
+    const ref = { kind: 'ai-evidence' as const, conversationId, evidenceId, digest };
+    const ctx = { client: db.client, identity: actor, signal: new AbortController().signal };
+    const { snapshot, periodKey } = await aiPitchSnapshot(ctx, ref, 'zh');
+    expect(periodKey).toBe(key);
+    expect(snapshot.dataAsOf).toBe(date);
+    expect(snapshot.content[0]).toMatchObject({ dataAsOf: date, sources: [expect.objectContaining({ dataAsOf: date, readAt: observedAt })] });
+    expect(sourceCaption(snapshot.content[0])).toContain(date ?? '数据截至日未知');
+    const target = { year: 2027, quarter: 1 as const };
+    await expect(runPitchDataAdapter(ctx, { ...snapshot.parameters, period: target, end: target }, 'zh'))
+      .rejects.toThrow('PITCH_HANDOFF_CHANGED');
   });
 });
 

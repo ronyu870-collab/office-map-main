@@ -5,6 +5,7 @@
  * routed to the fixture gateway. COLLIERS_AI_V2_E2E_REPORT is repository-local.
  * COLLIERS_AI_V2_LIVE_MODEL=1 with DEEPSEEK_API_KEY sends checked synthetic
  * requests to DeepSeek. The default provider endpoint is entirely local.
+ * In CI, --operations --skip-promptfoo runs local delivery and rollout regressions.
  */
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
@@ -32,6 +33,7 @@ import { installPitchHandoffFixture, verifyPitchHandoff } from './colliers-ai-pi
 
 const homeMode = process.argv.includes('--home');
 const opsMode = process.argv.includes('--operations');
+const skipPromptfoo = process.argv.includes('--skip-promptfoo');
 const pitchMode = process.argv.includes('--pitch');
 const usePitchFixture = pitchMode || homeMode;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -56,8 +58,12 @@ const useCiPg = process.env.COLLIERS_AI_V2_USE_CI_PG === '1';
 const modelId = liveKey ? 'deepseek-v4-flash' : 'deepseek-flash';
 const migrations = file => readFile(join(root, 'supabase/migrations', file), 'utf8');
 if (opsMode && (pitchMode || liveRequested)) throw new Error('运维验收仅使用本地夹具');
+if (skipPromptfoo && !opsMode) throw new Error('--skip-promptfoo 仅用于 --operations');
 if (homeMode && (opsMode || pitchMode || liveRequested)) throw new Error('首页迁移验收只使用独立本机夹具');
-const names = homeMode ? ['灰度默认关闭保护', '首页新会话、旧记录、地图选区与回退'] : opsMode ? ['灰度默认关闭保护', '日报任务与投递', '灰度扩大与逐级回退', 'Promptfoo 真实接口回归'] : pitchMode ? ['灰度默认关闭保护', '研究转交与独立提案、编辑、原生导出和撤权'] : [
+const names = homeMode ? ['灰度默认关闭保护', '首页新会话、旧记录、地图选区与回退'] : opsMode ? [
+  '灰度默认关闭保护', '日报任务与投递', '灰度扩大与逐级回退',
+  ...(skipPromptfoo ? [] : ['Promptfoo 真实接口回归']),
+] : pitchMode ? ['灰度默认关闭保护', '研究转交与独立提案、编辑、原生导出和撤权'] : [
   '灰度默认关闭保护', '真实数据库权限与越权拦截', '桌面楼宇排名与基础问答',
   '市场对比、空置率图表与 Q3 覆盖', '数据分级隔离与业务限制', 'Evidence 与 Excel 导出',
   '三层记忆与实时撤权', '模型暂停与预算拒绝', '取消、断线重试与幂等', '手机端完整业务能力',
@@ -1274,11 +1280,15 @@ try {
     const boot = (ids, flags) => startNext(gateway, model, env, preloadPath, ids, flags);
     await scenario(2, () => verifyDelivery(db.setup, gateway, serviceKey, owner.id));
     await scenario(3, () => verifyRollout(boot, owner, aggregateOnly, denied, apiRequest));
-    await scenario(4, async () => {
-      const { app } = await boot(actors.map(account => account.id).join(','));
-      await verifyPrompts(app, directory, owner, aggregateOnly, denied);
+    if (!skipPromptfoo) {
+      await scenario(4, async () => {
+        const { app } = await boot(actors.map(account => account.id).join(','));
+        await verifyPrompts(app, directory, owner, aggregateOnly, denied);
+        assert.equal(report.sensitive.violations + report.errors.gateway + report.errors.model, 0);
+      });
+    } else {
       assert.equal(report.sensitive.violations + report.errors.gateway + report.errors.model, 0);
-    });
+    }
   } else {
     step = '灰度 Next.js 与 Chrome';
     const { app } = await startNext(gateway, model, env, preloadPath, actors.map(account => account.id).join(','));
@@ -1317,7 +1327,7 @@ try {
   report.tools = [...coveredTools].sort();
   report.sensitive.redactedTools = [...observedRedactions].sort();
   report.sensitive.status = report.sensitive.violations ? 'failed'
-    : report.scenarios[opsMode ? 3 : (pitchMode || homeMode) ? 1 : 4].status === 'passed' ? 'passed'
+    : report.scenarios[opsMode ? 3 : (pitchMode || homeMode) ? 1 : 4]?.status === 'passed' ? 'passed'
       : report.sensitive.requestsScanned ? 'incomplete' : 'not_run';
   if (interrupted) process.exitCode = interrupted === 'SIGINT' ? 130 : 143;
   report.status = process.exitCode ? 'failed' : 'passed';

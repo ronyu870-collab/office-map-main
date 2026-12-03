@@ -53,7 +53,7 @@ language plpgsql security definer set search_path='' as $$
 begin
   delete from private.ai_document_indexes where document_id=old.id;
   delete from private.ai_knowledge_document_classifications where document_id=old.id
-    and (classification='public' or source_sha256 is distinct from new.source_sha256);
+    and (classification='public' or (classification='internal' and source_sha256 is distinct from new.source_sha256));
   return new;
 end $$;
 
@@ -86,7 +86,10 @@ language sql rows 100 set search_path='' as $$
   from (select distinct id::uuid from jsonb_array_elements_text(p_authority->'document_ids') ids(id)) d
   join public.building_sales_materials m on m.id=d.id
   join public.buildings b on b.id=m.building_id
-  left join private.ai_knowledge_document_classifications p on p.document_id=m.id and p.source_sha256=m.source_sha256
+  -- Keep the reviewed hash for provenance. Restrictive classifications remain a floor
+  -- for the same record until a reviewer explicitly classifies the replacement.
+  left join private.ai_knowledge_document_classifications p on p.document_id=m.id
+    and (p.source_sha256=m.source_sha256 or p.classification in ('confidential','restricted'))
   where m.status='ready' and m.association_status='confirmed' and m.archived_at is null
     and m.original_location='cloud' and m.storage_path is not null
     and b.is_active and b.tracking_scope='tracked' and b.merged_into_id is null
@@ -197,13 +200,29 @@ language sql stable set search_path='' set hnsw.iterative_scan='strict_order' be
   select e.chunk_id, 1.0 - (e.embedding <=> p_embedding)
   from private.ai_knowledge_chunk_embeddings e
   where e.document_id=any(p_ids) and e.embedding_model=p_model and p_embedding is not null
+    -- Match MIN_KNOWLEDGE_VECTOR_SCORE in the service. Apply before RRF assigns ranks.
+    and 1.0 - (e.embedding <=> p_embedding) > 0.10
   order by e.embedding <=> p_embedding limit p_limit;
 end;
 
 create function private.ai_hybrid_lexical(p_ids uuid[], p_terms text[], p_query text)
 returns table(id uuid, score double precision)
 language sql stable set search_path='' set pg_trgm.word_similarity_threshold='0.25' begin atomic
-  with hits as (
+  -- Chinese questions often have no spaces. Match several distinct adjacent
+  -- Han pairs so a single shared character or generic pair cannot create a hit.
+  with han_pairs as materialized (
+    select distinct substr(p_query,i,2) as pair
+    from generate_series(1,char_length(p_query)-1) i
+    where substr(p_query,i,2) collate "C" ~ '^[㐀-䶿一-鿿]{2}$'
+  ), han_scores as (
+    select e.chunk_id, count(*)::double precision /
+      (select count(*) from han_pairs) as score
+    from private.ai_knowledge_chunk_embeddings e
+    join han_pairs h on e.lexical_text like '%' || h.pair || '%'
+    where e.document_id=any(p_ids)
+    group by e.chunk_id,e.embedding_model,e.parser_version
+    having count(*) >= 2
+  ), hits as (
     select distinct e.chunk_id,e.lexical_text
     from unnest(array_append(p_terms,p_query)) term
     join private.ai_knowledge_chunk_embeddings e on e.document_id=any(p_ids)
@@ -214,7 +233,9 @@ language sql stable set search_path='' set pg_trgm.word_similarity_threshold='0.
     else greatest((select avg(case when strpos(h.lexical_text,t)>0 then 0.9
       else private.ai_hybrid_keyword_similarity(t,h.lexical_text) end) from unnest(p_terms) t),
       private.ai_hybrid_keyword_similarity(p_query,h.lexical_text))::double precision end
-  from hits h;
+  from hits h
+  union all
+  select chunk_id,score from han_scores where score >= 0.25;
 end;
 
 create function private.ai_knowledge_hybrid_search(

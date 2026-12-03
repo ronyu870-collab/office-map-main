@@ -507,7 +507,7 @@ async function mediaProvenance(
   ctx: PitchContext,
   id: string,
   version: number,
-  dataAsOf: string,
+  dataAsOf: string | null,
 ) {
   const raw = z
     .object({ source_page_id: z.uuid() })

@@ -59,7 +59,8 @@ function makeKnowledgeFixture() {
 }
 
 export function fixture() {
-  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; failAuditKind?: string; beforeTurnUpload?: () => Promise<void> } =
+  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; failAuditKind?: string;
+    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean } =
     { revoke: false, revision, detail: true, export: true };
   const knowledge = makeKnowledgeFixture();
   const files = new Map<string, Uint8Array>();
@@ -86,7 +87,8 @@ export function fixture() {
       const rows = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
         { id: uuid(9), name: '合成 CBD 楼宇', submarket: 'CBD' }].filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
-          metrics: fields.some(field => field !== 'height') ? periods.map(period => ({ id: row.id + '-q' + period.quarter,
+          metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
+            !settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter).map(period => ({ id: row.id + '-q' + period.quarter,
             year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height')) })) : [],
           brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height']) }] : [],
         }));

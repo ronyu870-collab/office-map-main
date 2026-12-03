@@ -10,7 +10,7 @@ const captureSchema = z.object({
   asset_id: z.uuid(), asset_version: z.number().int().positive(), generation_id: z.uuid(),
   snapshot_index: z.number().int().nonnegative(), content_index: z.number().int().nonnegative(),
   binding: z.object({ domain: z.enum(['quarter', 'lease']), permissionRevision: z.string(), policyVersion: z.string() }),
-  data_version: z.string(), data_as_of: z.iso.date(), parameters: dynamicParametersSchema,
+  data_version: z.string(), data_as_of: z.iso.date().nullable(), parameters: dynamicParametersSchema,
   compares_quarters: z.boolean(), has_research: z.boolean(), content: slideContentSchema, results: z.array(documentResultSchema), audit_results: z.array(z.unknown()).nullish(),
 });
 export type Capture = z.infer<typeof captureSchema>;
@@ -42,7 +42,7 @@ const documentPolicy = z.object({
 const materialReceipt = z.object({
   kind: z.literal('material_receipt'), slideId: z.uuid(),
   asset: materialIdentity.extend({
-    id: z.uuid(), dataAsOf: z.iso.date(),
+    id: z.uuid(), dataAsOf: z.iso.date().nullable(),
     policy: documentPolicy.omit({ clientExportConfigured: true }).extend({
       disclosure: disclosureSchema, internalGeneration: z.boolean(), clientExport: z.boolean(), externalAi: z.boolean(),
     }),

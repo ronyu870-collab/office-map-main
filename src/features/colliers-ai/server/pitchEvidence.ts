@@ -45,14 +45,15 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   const quarters = periods.success ? periods.data.sort((a,b) => a.year - b.year || a.quarter - b.quarter) : [];
   const end = quarters.at(-1);
   const range = z.object({ from: z.iso.date(), to: z.iso.date() }).safeParse(primary.period);
-  const dataAsOf = z.iso.date().parse(range.success ? range.data.to : end
+  const dataAsOf = range.success ? range.data.to : end
     ? new Date(Date.UTC(end.year, end.quarter * 3, 0)).toISOString().slice(0,10)
-    : (primary.observedAt ?? result.createdAt).slice(0,10));
-  const period = end ?? { year: Number(dataAsOf.slice(0,4)), quarter: Math.ceil(Number(dataAsOf.slice(5,7))/3) };
+    : null;
+  const period = end ?? (dataAsOf
+    ? { year: Number(dataAsOf.slice(0,4)), quarter: Math.ceil(Number(dataAsOf.slice(5,7))/3) } : null);
   const { permissionRevision, policyVersion } = primary.accessPolicy;
   return { result, chart, tool: receipt.name, evidence: receipt.evidence, domain, period, periodKey: end ? quarterKey(end) : '',
     from: range.success ? range.data.from : dataAsOf, dataAsOf,
     periodLabel: range.success ? range.data.from + ' – ' + range.data.to
-      : quarters.length ? [...new Set([quarterKey(quarters[0]), quarterKey(quarters.at(-1)!)])].join(' – ') : dataAsOf,
+      : end ? [...new Set([quarterKey(quarters[0]), quarterKey(end)])].join(' – ') : undefined,
     binding: { domain, permissionRevision, policyVersion } as const };
 }

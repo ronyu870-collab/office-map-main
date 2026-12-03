@@ -675,6 +675,9 @@ async function rpc(ctx, account, name, args) {
 }
 async function search(ctx, account, query, filters = {}, lexicalOnly = false, limit = 50) {
   const vector = lexicalOnly ? null : (await ctx.provider.embed({ texts: [query], classification: 'internal' }))[0];
+  return searchVector(ctx, account, query, filters, vector, limit);
+}
+async function searchVector(ctx, account, query, filters, vector, limit = 50) {
   const result = await rpc(ctx, account, 'ai_knowledge_hybrid_search', {
     p_query: query, p_embedding: vector && JSON.stringify(vector), p_embedding_model: vector && ctx.provider.modelId,
     p_filters: filters, p_limit: limit,
@@ -689,19 +692,38 @@ function uniqueDocs(result) {
   assert.equal(result.allowed, true);
   return [...new Set(result.candidates.map(c => c.documentId))];
 }
+async function verifyNoMatch(ctx) {
+  const query = '火星孢子如何进行无氧繁殖？';
+  const doc = docs[0];
+  const filters = { documentIds: [doc.id] };
+  assert.deepEqual(uniqueDocs(await search(ctx, owner, query, filters, true)), [], '无关问题意外命中关键词');
+  // Build a weak positive match with the real indexed data, independent of model choice.
+  const { rows } = await ctx.sql.query('select embedding::text from private.ai_knowledge_chunk_embeddings where document_id=$1 and embedding_model=$2',
+    [doc.id, ctx.provider.modelId]);
+  const indexed = rows.map(row => JSON.parse(row.embedding));
+  const noiseAxis = indexed[0].findIndex((_, i) => indexed.every(vector => Math.abs(vector[i]) < 0.02));
+  assert.notEqual(noiseAxis, -1, '测试原件缺少可构造低相似度向量的维度');
+  const vector = indexed[0].map((value, i) => 0.05 * value + Number(i === noiseAxis));
+  const norm = Math.hypot(...vector);
+  const cosine = original => original.reduce((sum, value, i) => sum + value * vector[i], 0) / (norm * Math.hypot(...original));
+  assert.ok(cosine(indexed[0]) > 0 && indexed.every(original => cosine(original) < 0.10));
+  const result = await searchVector(ctx, owner, query, filters, vector);
+  assert.deepEqual(uniqueDocs(result), [], '低相似度的向量候选被误作引用');
+  assert.equal(result.unindexedAuthorizedCount, 0);
+}
 async function rankings(ctx) {
   assert.equal(samples.length, 20);
   assert.equal(new Set(samples.map(([, q]) => q)).size, 20);
   for (const [key, query, semantic] of samples) {
     const result = await search(ctx, owner, query);
     const ids = uniqueDocs(result);
-    const eligible = docs.slice(0, 6).map(doc => doc.id);
-    assert.deepEqual([...ids].sort(), eligible.sort(), '召回候选未覆盖六份授权原件或包含越权文档');
+    const eligible = new Set(docs.slice(0, 6).map(doc => doc.id));
+    assert.ok(ids.every(id => eligible.has(id)), '召回包含越权文档');
     const expected = docs.find(doc => doc.key === key);
     const top5 = ids.slice(0, 5);
     const rank = ids.indexOf(expected.id) + 1;
     const record = { query, expectedDocumentId: expected.id, top5, rank, hit: top5.includes(expected.id) };
-    if (semantic) {
+    if (semantic && rank > 0) {
       const keyword = uniqueDocs(await search(ctx, owner, query, {}, true));
       const c = result.candidates.find(row => row.documentId === expected.id);
       Object.assign(record, { semantic, keywordOnlyTop5: keyword.slice(0, 5),
@@ -712,7 +734,7 @@ async function rankings(ctx) {
   }
   report.hits = report.samples.filter(s => s.hit).length;
   report.hitRate = report.hits / samples.length;
-  assert.ok(report.hits >= 18, 'Top-5 仅命中 ' + report.hits + '/20');
+  assert.equal(report.hits, 20, 'Top-5 仅命中 ' + report.hits + '/20');
   const gains = report.samples.filter(s => s.semantic === 'rescue' && s.hit && !s.keywordOnlyTop5.includes(s.expectedDocumentId)
     && s.vectorScore > 0 && s.rrfScore > 0);
   assert.ok(gains.length >= 2, '同义改写未观察到两次相对纯关键词的 Top-5 增益');
@@ -721,7 +743,8 @@ async function rankings(ctx) {
   assert.equal(fused.length, 2, '双语改写必须由两路共同贡献 RRF 分数');
   const top1 = report.samples.filter(sample => sample.rank === 1).length;
   const top3 = report.samples.filter(sample => sample.rank >= 1 && sample.rank <= 3).length;
-  console.log('检索模型 ' + ctx.provider.modelId + ' · Top-1 ' + top1 + '/20 · Top-3 ' + top3 + '/20 · 纯关键词漏召回后找回 ' + gains.length + ' 题');
+  await verifyNoMatch(ctx);
+  console.log('检索模型 ' + ctx.provider.modelId + ' · Top-1 ' + top1 + '/20 · Top-3 ' + top3 + '/20 · 纯关键词漏召回后找回 ' + gains.length + ' 题 · 无关问题无引用');
 }
 
 const toolNames = ['search_knowledge_base'];
@@ -914,7 +937,7 @@ async function isolation(ctx) {
   assert.deepEqual(await rpc(ctx, limited, 'ai_knowledge_access_check', {}), { allowed: true });
   assert.deepEqual(await rpc(ctx, limited, 'ai_knowledge_sync_documents', {}), { allowed: true,
     documents: [{ documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: doc.version }] });
-  const eligible = uniqueDocs(await search(ctx, limited, '楼宇'));
+  const eligible = uniqueDocs(await search(ctx, limited, doc.title));
   assert.deepEqual(eligible, [doc.id]);
   assert.equal((await readPassage(ctx, limited, reference(doc))).allowed, true);
   await verifyOriginal(ctx, limited, reference(doc));
@@ -1035,7 +1058,29 @@ async function revocations(ctx) {
     assert.ok(candidates.length && candidates.every(c => c.sourceSha256 === doc.digest && c.sourceVersion === doc.version));
     await deniedReference(ctx, owner, { ...oldRef, chunkId: doc.chunks[0].id });
     await deniedOriginal(ctx, owner, { documentId: doc.id, expectedSourceSha256: oldRef.expectedSourceSha256 });
+
+    const restrictedRef = reference(doc);
+    await ctx.sql.query("insert into private.ai_knowledge_document_classifications values($1,$2,'restricted')", [doc.id, doc.digest]);
+    assert.equal((await readPassage(ctx, owner, restrictedRef)).passage.classification, 'restricted');
+    await replace(oldBytes);
+    await revoked(ctx, doc, restrictedRef);
+    const version = (await ctx.sql.query('select private.ai_document_version(m) v from public.building_sales_materials m where id=$1', [doc.id])).rows[0].v;
+    let externalRequests = 0;
+    const bge = ctx.lib.createBgeM3EmbeddingProvider({ baseUrl: 'https://bge.example.test', endpointTrust: 'compliant-internal',
+      async fetcher() { externalRequests++; throw new Error('受限原件不得发送给 BGE-M3'); } });
+    const identity = await ctx.lib.verifyQueryIdentity(new Request(ctx.gateway, { headers: { Authorization: 'Bearer ' + indexer.token } }), ctx.client);
+    await assert.rejects(ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
+      { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }, bge), /KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED/);
+    assert.equal(externalRequests, 0);
+    // Use a local provider for this replacement even when the ranking run uses BGE-M3.
+    await indexDocument({ ...ctx, provider: ctx.lib.createDeterministicLocalEmbeddingProvider() }, doc);
+    assert.equal((await readPassage(ctx, owner, reference(doc))).passage.classification, 'restricted');
+    const review = await ctx.sql.query("update private.ai_knowledge_document_classifications set source_sha256=$2,classification='public' where document_id=$1",
+      [doc.id, doc.digest]);
+    assert.equal(review.rowCount, 1);
+    assert.equal((await readPassage(ctx, owner, reference(doc))).passage.classification, 'public');
   } finally {
+    await ctx.sql.query('delete from private.ai_knowledge_document_classifications where document_id=$1', [doc.id]);
     await replace(oldBytes);
     await indexDocument(ctx, doc);
   }

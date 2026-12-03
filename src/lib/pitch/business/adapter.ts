@@ -26,7 +26,7 @@ import { DYNAMIC_CAPABILITIES } from './recipes';
 import type { DynamicParameters } from './protocol';
 export type DataBinding = { domain: 'quarter'|'lease'; permissionRevision: string; policyVersion: string };
 export type PitchDataSnapshot = { adapter: 'pitch-data/1'; binding: DataBinding; parameters: DynamicParameters; plans: unknown[];
-  capturedAt: string; dataAsOf: string; dataVersion: string; results: QueryResultView[]; content: SlideContent[] };
+  capturedAt: string; dataAsOf: string | null; dataVersion: string; results: QueryResultView[]; content: SlideContent[] };
 const rejected=(detail:string):never=>{throw new DocumentError('PITCH_DATA_UNAVAILABLE',detail);};
 const hash=(v:unknown)=>digest(new TextEncoder().encode(JSON.stringify(v)));
 export async function searchPitchBuildings(ctx:PitchContext,q:string,offset:number) {
@@ -163,17 +163,20 @@ export function resultContent(r: QueryResultView, p: DynamicParameters, language
 export async function aiPitchSnapshot(ctx: PitchContext, ref: AiEvidenceSource, language: 'zh' | 'en') {
   const { readAiPitchEvidence } = await import('@/src/features/colliers-ai/server/pitchEvidence');
   const read = await readAiPitchEvidence(ctx, ref);
-  const { result, period, dataAsOf, binding, domain } = read;
+  const { result, dataAsOf, binding, domain } = read;
+  // The legacy form requires query dates even for fixed evidence, which does
+  // not run a dynamic query. Only the receipt supplies displayed business dates.
+  const period = read.period ?? { year: 2000, quarter: 1 };
   const parameters = dynamicParametersSchema.parse({
     templateId: domain === 'lease' ? 'lease-representatives' : 'quarter-market-summary', aiEvidence: ref,
     buildingIds: [], submarkets: [], inventory: 'all_authorized', fields: [], period, start: period, end: period,
-    from: read.from, to: dataAsOf, chart: 'table', direction: 'asc', leaseSource: 'combined', measure: 'count',
+    from: read.from ?? '2000-01-01', to: dataAsOf ?? '2000-01-01', chart: 'table', direction: 'asc', leaseSource: 'combined', measure: 'count',
   });
   const sources = read.evidence.map(item => ({
     id: randomUUID(), kind: 'record' as const,
     label: item.sourceType === 'quarterly-source-coverage' ? '正式样本覆盖依据' : domain === 'lease' ? '成交记录' : '市场研究数据',
     recordId: item.evidenceId, sha256: item.digest, locator: 'Colliers AI · ' + item.metric,
-    version: item.sourceVersion, dataAsOf,
+    version: item.sourceVersion, dataAsOf, readAt: item.observedAt ?? undefined,
   }));
   const sourceIds = sources.map(source => source.id);
   const content = slideContentSchema.parse({ protocol: 'colliers-pitch/1', locale: language,

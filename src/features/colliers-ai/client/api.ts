@@ -164,6 +164,7 @@ const errorMessages: Record<string, string> = {
   DOCUMENT_UNAVAILABLE: '权限已变更或原件已下线',
   NOT_FOUND: '会话已删除或已失效。',
   CONFLICT: '会话或来源数据已变化，请重新打开会话。',
+  TURN_CONFIRMATION_PENDING: '回答已保存，正在等待提交确认。可重试核实。',
   POLICY_DENIED: '当前数据分级或账号权限不允许调用模型。',
   BUDGET_EXCEEDED: '本次查询超过模型预算。可缩小查询范围后重试。',
   RATE_LIMITED: '模型服务繁忙，请稍后重试。',

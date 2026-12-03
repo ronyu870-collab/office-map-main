@@ -132,6 +132,49 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe('/ai', () => {
+  it('keeps general and map selection drafts separate across navigation', async () => {
+    mockApi();
+    const enter = async (search: string) => {
+      window.history.replaceState(null, '', '/ai' + search);
+      const view = render(<AiPage />);
+      const input = await screen.findByRole('textbox', { name: '输入问题' });
+      return { view, input };
+    };
+    const general = await enter('');
+    fireEvent.change(general.input, { target: { value: '原新会话问题' } });
+    general.view.unmount();
+    const map = '?new=1&aiBuilding=' + conversation.id;
+    const first = await enter(map);
+    expect(first.input).toHaveValue('介绍选中的楼宇');
+    fireEvent.change(first.input, { target: { value: '地图草稿' } });
+    first.view.unmount();
+    const second = await enter('?new=1&aiBuilding=11111111-1111-4111-8111-111111111111');
+    expect(second.input).toHaveValue('介绍选中的楼宇');
+    second.view.unmount();
+    const originalMap = await enter(map);
+    expect(originalMap.input).toHaveValue('地图草稿');
+    originalMap.view.unmount();
+    expect((await enter('?new=1')).input).toHaveValue('原新会话问题');
+  });
+
+  it('hides V2 on pause and restores the same login draft when re-enabled', async () => {
+    let enabled = true;
+    mockApi({ existing: true, status: () => Response.json({ ...status, enabled }),
+      chat: () => apiError('FEATURE_DISABLED', 403) });
+    render(<AiPage />);
+    await sendQuestion('暂停期间保留的问题');
+    await screen.findByRole('link', { name: '使用旧版查询' });
+    expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
+    expect(persistedDrafts()).toContain('暂停期间保留的问题');
+    enabled = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([path]) => path === api + '/status')).toHaveLength(2));
+    expect(persistedDrafts()).toContain('暂停期间保留的问题');
+    enabled = true;
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    expect(await screen.findByDisplayValue('暂停期间保留的问题')).toBeInTheDocument();
+  });
+
   it.each([
     ['未登录', () => apiError('UNAUTHENTICATED', 401), '请登录后使用 Colliers AI'],
     ['无权限', () => apiError('FORBIDDEN', 403), '当前账号暂无访问权限'],

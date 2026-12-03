@@ -19,6 +19,7 @@ const errors = {
   TIMEOUT: [504, '本次查询超时，请稍后重试。'],
   ABORTED: [499, '本次查询已取消。'],
   SERVICE_UNAVAILABLE: [503, '查询服务暂不可用，请稍后重试。'],
+  TURN_CONFIRMATION_PENDING: [409, '回答已保存，正在等待提交确认。可重试核实。'],
 } as const;
 
 export type ErrorCode = keyof typeof errors;

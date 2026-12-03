@@ -87,7 +87,7 @@ async function prepareHandoff(ctx: PitchContext, input: Handoff, stackingPort?: 
     ...(research ? { sourceCity: '北京' } : {}),
     pages: snapshot.content.map((content, index) => {
       // Review the complete authorized table, including diagnostics that belong in data sources after generation.
-      const page = analysis && index === 0
+      const page = analysis && index === 0 && snapshot.dataAsOf
         ? resultContent(snapshot.results[0], parameters, language, snapshot.dataAsOf, 0, 'review') : content;
       return { title: page.title, blocks: page.blocks, sources: page.sources };
     }),

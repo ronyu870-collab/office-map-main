@@ -1,4 +1,5 @@
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
+import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 import { verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
 import type { ConversationHistory } from './conversations';
 import { ColliersError } from './errors';
@@ -36,7 +37,7 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
   if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
     || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
-  return { result: 'result' in current ? current.result : undefined, chart: 'chart' in current ? current.chart : undefined };
+  return { result: 'result' in current ? current.result : undefined, chart: 'chart' in current ? current.chart as ResultChart : undefined };
 }
 
 export async function recheckToolReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {

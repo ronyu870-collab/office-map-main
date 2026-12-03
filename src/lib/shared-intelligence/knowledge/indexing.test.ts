@@ -2,11 +2,12 @@
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
+import { PDFDocument } from 'pdf-lib';
 import * as XLSX from 'xlsx';
 import { describe, expect, it, vi } from 'vitest';
 import { bytesDigest } from '../../intelligence/knowledge/parser';
-import { createDeterministicLocalEmbeddingProvider } from './embeddings';
-import { prepareKnowledgeChunks, synchronizeKnowledgeDocument } from './indexing';
+import { createBgeM3EmbeddingProvider, createDeterministicLocalEmbeddingProvider } from './embeddings';
+import { prepareKnowledgeChunks, synchronizeAuthorizedKnowledge, synchronizeKnowledgeDocument } from './indexing';
 
 vi.mock('server-only', () => ({}));
 
@@ -20,25 +21,35 @@ async function word(text: string) {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function fixture(text = '示例楼宇空调采用四管制', revokeAfterDownload = false) {
-  const bytes = await word(text);
-  const documentId = randomUUID(), buildingId = randomUUID(), actorId = randomUUID();
-  const sourceVersion = hash('source version'), sourceSha256 = bytesDigest(bytes), revision = hash('grant');
-  const document = { id: documentId, buildingId, title: '技术规格', version: sourceVersion, sha256: sourceSha256, mime: docx,
-    size: bytes.length, date: null, updatedAt: new Date().toISOString(), online: true, indexed: false };
+type Original = { bytes: Uint8Array; mime: string; extension: string; size?: number };
+async function batchFixture(originals: Original[], revokeAfterDownload = false) {
+  const buildingId = randomUUID(), actorId = randomUUID(), revision = hash('grant');
+  const documents = originals.map(({ bytes, mime, extension, size = bytes.length }) => {
+    const id = randomUUID();
+    return { id, buildingId, title: '技术规格', version: hash(id), sha256: bytesDigest(bytes), mime,
+      size, date: null, updatedAt: new Date().toISOString(), online: true, indexed: false,
+      storagePath: buildingId + '/' + id + '/original.' + extension };
+  });
+  const inputs = documents.map(doc => ({
+    documentId: doc.id, expectedSourceSha256: doc.sha256, expectedSourceVersion: doc.version,
+  }));
   let granted = true;
   const policy = { revision, classification: 'internal' };
-  const downloads = vi.fn(async () => {
+  const downloads = vi.fn(async (path: string) => {
     if (revokeAfterDownload) granted = false;
+    const { bytes } = originals[documents.findIndex(doc => doc.storagePath === path)];
     return { data: new Blob([new Uint8Array(bytes)]), error: null };
   });
   const rpc = vi.fn((name: string, args: Record<string, unknown>) => ({
     abortSignal: async () => {
       let data: unknown;
-      if (name === 'ai_knowledge_access') {
-        data = { allowed: true, revision, documents: [{ ...document, storagePath: buildingId + '/' + documentId + '/original.docx' }] };
-      } else if (!granted) {
+      if (!granted && name !== 'ai_knowledge_access') {
         data = { allowed: false };
+      } else if (name === 'ai_knowledge_sync_documents') {
+        data = { allowed: true, documents: inputs };
+      } else if (name === 'ai_knowledge_access') {
+        const { documentIds } = args.p_input as { documentIds: string[] };
+        data = { allowed: true, revision, documents: documents.filter(doc => documentIds.includes(doc.id)) };
       } else if (Array.isArray(args.p_chunks)) {
         if (args.p_expected_permission_revision !== policy.revision || args.p_expected_classification !== policy.classification) {
           return { data: null, error: { message: 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED' } };
@@ -54,11 +65,70 @@ async function fixture(text = '示例楼宇空调采用四管制', revokeAfterDo
   const context = { client, signal: new AbortController().signal, identity: {
     actorId, effectiveUserId: actorId, sessionId: randomUUID(), expiresAt: Date.now() + 60_000,
   } };
-  const input = { documentId, expectedSourceSha256: sourceSha256, expectedSourceVersion: sourceVersion };
-  return { context, input, rpc, policy };
+  return { context, inputs, rpc, policy, downloads };
 }
 
+async function fixture(text = '示例楼宇空调采用四管制', revokeAfterDownload = false) {
+  const batch = await batchFixture([{ bytes: await word(text), mime: docx, extension: 'docx' }], revokeAfterDownload);
+  return { ...batch, input: batch.inputs[0] };
+}
+
+const image = { bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1sAAAAASUVORK5CYII=', 'base64'),
+  mime: 'image/png', extension: 'png' };
+
 describe('knowledge indexing', () => {
+  it('skips images and no-text scans and publishes the later workbook', async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawImage(await pdf.embedPng(image.bytes));
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['车位', 1200]]), '技术参数');
+    const { context, inputs, rpc, downloads } = await batchFixture([
+      image,
+      { bytes: await pdf.save(), mime: 'application/pdf', extension: 'pdf' },
+      { bytes: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }), mime: xlsx, extension: 'xlsx' },
+    ]);
+    const onSkip = vi.fn();
+    await expect(synchronizeAuthorizedKnowledge(context, createDeterministicLocalEmbeddingProvider(), onSkip)).resolves.toBe(1);
+    expect(onSkip.mock.calls).toEqual([
+      [{ documentId: inputs[0].documentId, reason: 'KNOWLEDGE_FORMAT_UNSUPPORTED' }],
+      [{ documentId: inputs[1].documentId, reason: 'KNOWLEDGE_NO_EXTRACTABLE_TEXT' }],
+    ]);
+    expect(downloads).toHaveBeenCalledTimes(3);
+    const writes = rpc.mock.calls.filter(([name, args]) => name === 'ai_knowledge_upsert_chunk_embeddings' && args.p_chunks !== null);
+    expect(writes).toHaveLength(1);
+    expect(writes[0][1]).toMatchObject({ p_document_id: inputs[2].documentId, p_chunks: [{ text: '车位 | 1200' }] });
+  });
+
+  it('skips a legal upload above the parser size limit without downloading it', async () => {
+    const { context, inputs, downloads } = await batchFixture([{ ...image, size: 25 * 1024 * 1024 }]);
+    const onSkip = vi.fn();
+    await expect(synchronizeAuthorizedKnowledge(context, createDeterministicLocalEmbeddingProvider(), onSkip)).resolves.toBe(0);
+    expect(onSkip).toHaveBeenCalledExactlyOnceWith({ documentId: inputs[0].documentId, reason: 'KNOWLEDGE_DOCUMENT_LIMIT' });
+    expect(downloads).not.toHaveBeenCalled();
+  });
+
+  it('aborts the whole batch on authorization loss even if the first file cannot be indexed', async () => {
+    const { context, downloads } = await batchFixture([image, { bytes: await word('空调参数'), mime: docx, extension: 'docx' }], true);
+    const onSkip = vi.fn();
+    await expect(synchronizeAuthorizedKnowledge(context, createDeterministicLocalEmbeddingProvider(), onSkip))
+      .rejects.toThrow('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
+    expect(onSkip).not.toHaveBeenCalled();
+    expect(downloads).toHaveBeenCalledOnce();
+  });
+
+  it('aborts when the database fails during document admission', async () => {
+    const { context, downloads, rpc } = await batchFixture([image, { bytes: await word('空调参数'), mime: docx, extension: 'docx' }]);
+    const send = rpc.getMockImplementation()!;
+    rpc.mockImplementation((name, args) => name === 'ai_knowledge_upsert_chunk_embeddings'
+      ? { abortSignal: async () => ({ data: null, error: { message: 'connection failure' } }) }
+      : send(name, args));
+    const onSkip = vi.fn();
+    await expect(synchronizeAuthorizedKnowledge(context, createDeterministicLocalEmbeddingProvider(), onSkip))
+      .rejects.toThrow('KNOWLEDGE_UNAVAILABLE');
+    expect(onSkip).not.toHaveBeenCalled();
+    expect(downloads).not.toHaveBeenCalled();
+  });
+
   it('preserves repeatable chunk hashes, source boundaries and worksheet row locations', async () => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['停车位', 1200], ['标准层面积', 2350.5]]), '技术参数');
@@ -98,6 +168,17 @@ describe('knowledge indexing', () => {
       policy[field] = field === 'revision' ? hash('changed grant') : 'confidential';
       return local.embed(request);
     } })).rejects.toThrow('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
+  });
+
+  it('keeps a restricted replacement inside the local trust boundary', async () => {
+    const { context, input, policy } = await fixture('更新后的受限原件内容');
+    policy.classification = 'restricted';
+    const fetcher = vi.fn();
+    const provider = createBgeM3EmbeddingProvider({ baseUrl: 'https://bge.example.test', endpointTrust: 'compliant-internal', fetcher });
+    await expect(synchronizeKnowledgeDocument(context, input, provider)).rejects.toThrow('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(synchronizeKnowledgeDocument(context, input, createDeterministicLocalEmbeddingProvider()))
+      .resolves.toMatchObject({ allowed: true, count: 1 });
   });
 
   it('blocks credentials and a revoked grant before embedding or publishing', async () => {

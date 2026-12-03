@@ -126,7 +126,11 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
       await readHeader(id, entries);
       if (index !== turnFiles(entries).length || index >= MAX_TURNS) throw new UnwrittenTurnConflict();
       const filename = prefix + '/' + turnName(index);
-      await write(filename, turn);
+      try { await write(filename, turn); }
+      catch (error) {
+        if (error instanceof ColliersError && error.code === 'CONFLICT') throw new UnwrittenTurnConflict();
+        throw error;
+      }
       if ((await list(prefix)).some(entry => entry.name === 'deleted.json')) {
         await removeFiles([filename]);
         throw new ColliersError('NOT_FOUND');

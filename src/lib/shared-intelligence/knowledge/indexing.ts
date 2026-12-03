@@ -23,10 +23,26 @@ const writeSchema = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.st
   allowed: z.literal(true), permission_revision: sha256Schema, count: z.number().int().min(1).max(2000),
 })]);
 
+const parserSkipReasons = ['KNOWLEDGE_FORMAT_UNSUPPORTED', 'KNOWLEDGE_NO_EXTRACTABLE_TEXT', 'KNOWLEDGE_DOCUMENT_LIMIT',
+  'KNOWLEDGE_UNSAFE_DOCUMENT', 'KNOWLEDGE_PDF_UNREADABLE'] as const;
+type SkipReason = typeof parserSkipReasons[number];
+class UnindexableKnowledgeDocument extends Error {
+  constructor(readonly reason: SkipReason) { super(reason); }
+}
+
 export async function prepareKnowledgeChunks(bytes: Uint8Array, mime: string, expectedSourceSha256: string) {
   if (bytesDigest(bytes) !== sha256Schema.parse(expectedSourceSha256)) throw new Error('KNOWLEDGE_SOURCE_CHANGED');
-  const chunks = await parseDocument(bytes, mime);
-  if (!chunks.length) throw new Error('KNOWLEDGE_NO_EXTRACTABLE_TEXT');
+  const chunks = await parseDocument(bytes, mime).catch((error: unknown) => {
+    if (error instanceof Error) {
+      const reason = parserSkipReasons.find(code => code === error.message);
+      if (reason) throw new UnindexableKnowledgeDocument(reason);
+      if (mime === 'application/pdf' && ['InvalidPDFException', 'PasswordException', 'FormatError'].includes(error.name)) {
+        throw new UnindexableKnowledgeDocument('KNOWLEDGE_PDF_UNREADABLE');
+      }
+    }
+    throw error;
+  });
+  if (!chunks.length) throw new UnindexableKnowledgeDocument('KNOWLEDGE_NO_EXTRACTABLE_TEXT');
   return chunks.map(chunk => {
     // A legacy character split can end between UTF-16 surrogates. PostgreSQL stores UTF-8.
     const text = chunk.text.toWellFormed();
@@ -53,6 +69,11 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
   };
   const initial = await preflight();
   if (!initial.allowed) return denied;
+  const checkAdmission = async () => {
+    const current = await preflight();
+    return current.allowed && current.permission_revision === initial.permission_revision
+      && current.classification === initial.classification;
+  };
 
   let chunks: Awaited<ReturnType<typeof prepareKnowledgeChunks>>;
   try {
@@ -64,16 +85,22 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
     chunks = await prepareKnowledgeChunks(bytes, document.mime, expectedSourceSha256);
   } catch (error) {
     if (error instanceof Error && error.message === 'QUERY_DENIED') return denied;
+    // The original proxy can reject oversized uploads before the parser sees them.
+    const skipped = error instanceof UnindexableKnowledgeDocument ? error
+      : error instanceof Error && error.message === 'KNOWLEDGE_DOCUMENT_LIMIT'
+        ? new UnindexableKnowledgeDocument('KNOWLEDGE_DOCUMENT_LIMIT') : null;
+    if (skipped) {
+      if (!await checkAdmission()) return denied;
+      throw skipped;
+    }
     throw error;
   }
 
   const rows: (typeof chunks[number] & { embedding: number[] })[] = [];
   for (let offset = 0; offset < chunks.length; offset += EMBEDDING_BATCH_SIZE) {
-    const admission = await preflight();
-    if (!admission.allowed || admission.permission_revision !== initial.permission_revision
-      || admission.classification !== initial.classification) return denied;
+    if (!await checkAdmission()) return denied;
     const batch = chunks.slice(offset, offset + EMBEDDING_BATCH_SIZE);
-    const vectors = await provider.embed({ texts: batch.map(chunk => chunk.text), classification: admission.classification, signal });
+    const vectors = await provider.embed({ texts: batch.map(chunk => chunk.text), classification: initial.classification, signal });
     signal.throwIfAborted();
     if (vectors.length !== batch.length) throw new Error('KNOWLEDGE_INVALID_EMBEDDING');
     batch.forEach((chunk, index) => rows.push({ ...chunk, embedding: validateEmbeddingVector(vectors[index]) }));
@@ -87,14 +114,22 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
   return { allowed: true as const, permissionRevision: response.data.permission_revision, count: response.data.count };
 }
 
-export async function synchronizeAuthorizedKnowledge(context: IndexContext, provider: EmbeddingProvider) {
+export async function synchronizeAuthorizedKnowledge(context: IndexContext, provider: EmbeddingProvider,
+  onSkip?: (entry: { documentId: string; reason: SkipReason }) => void) {
   const scope = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
     allowed: z.literal(true), documents: z.array(sourceBindingSchema).max(100),
   })]).parse(await knowledgeRpc(context, 'ai_knowledge_sync_documents', {}));
   if (!scope.allowed) throw new Error('QUERY_DENIED');
+  let indexed = 0;
   for (const document of scope.documents) {
-    const result = await synchronizeKnowledgeDocument(context, document, provider);
-    if (!result.allowed) throw new Error('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
+    try {
+      const result = await synchronizeKnowledgeDocument(context, document, provider);
+      if (!result.allowed) throw new Error('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
+      indexed++;
+    } catch (error) {
+      if (!(error instanceof UnindexableKnowledgeDocument)) throw error;
+      onSkip?.({ documentId: document.documentId, reason: error.reason });
+    }
   }
-  return scope.documents.length;
+  return indexed;
 }

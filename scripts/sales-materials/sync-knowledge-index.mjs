@@ -35,7 +35,8 @@ async function main() {
     const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
     const identity = await verifyQueryIdentity(new Request(url, { headers: { Authorization: 'Bearer ' + token } }), client);
     const count = await synchronizeAuthorizedKnowledge({ client, identity, signal: AbortSignal.timeout(30 * 60_000) },
-      configuredKnowledgeEmbeddingProvider());
+      configuredKnowledgeEmbeddingProvider(),
+      ({ documentId, reason }) => console.warn('跳过不可索引原件 ' + documentId + ' · ' + reason));
     console.log('已同步 ' + count + ' 份获权原件。');
   } finally { await rm(directory, { recursive: true, force: true }); }
 }

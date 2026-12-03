@@ -12,9 +12,10 @@ function sourceName(source: SourceReference, english: boolean) {
 export function sourceCaption(content: SlideContent, english = content.locale.startsWith('en')) {
   const labels = [...new Set(content.sources.map(source => sourceName(source, english)))];
   const maps = content.sources.filter(source => source.visual?.kind === 'map');
-  const observedDates = [...new Set(maps.map(source => source.dataAsOf))];
+  const observedDates = [...new Set(maps.flatMap(source => source.dataAsOf ? [source.dataAsOf] : []))];
   const period = maps.length === content.sources.length && observedDates.length === 1 && observedDates[0] === content.dataAsOf
-    ? null : `${english ? 'As of' : '期间'} ${content.dataAsOf}`;
+    ? null : content.dataAsOf ? `${english ? 'As of' : '期间'} ${content.dataAsOf}`
+      : english ? 'Data date unknown' : '数据截至日未知';
   const observation = observedDates.length
     ? `${english ? 'Map observed' : '地图目录观察日'} ${observedDates.join(' / ')}` : null;
   const sources = `${english ? 'Source' : '来源'}：${labels.join('；')}`;

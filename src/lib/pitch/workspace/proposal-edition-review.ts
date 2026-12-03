@@ -8,7 +8,7 @@ const evidenceSchema = z.discriminatedUnion('kind', [
   table.omit({ sourceIds: true }),
   chart.omit({ sourceIds: true }),
 ]);
-const endpoint = z.object({ id: z.uuid(), title: z.string().max(160), position: z.number().int().min(1).max(50), dataAsOf: z.iso.date() });
+const endpoint = z.object({ id: z.uuid(), title: z.string().max(160), position: z.number().int().min(1).max(50), dataAsOf: z.iso.date().nullable() });
 const comparison = z.object({ before: evidenceSchema.optional(), after: evidenceSchema.optional() })
   .refine(pair => !!pair.before || !!pair.after);
 

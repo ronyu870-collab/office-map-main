@@ -37,6 +37,7 @@ jobs:
       ai_browser: ${{ steps.scope.outputs.ai_browser }}
       legacy_ai_browser: ${{ steps.scope.outputs.legacy_ai_browser }}
       ai_v2_browser: ${{ steps.scope.outputs.ai_v2_browser }}
+      ai_v2_scenarios: ${{ steps.scope.outputs.ai_v2_scenarios }}
       browser_mode: ${{ steps.scope.outputs.browser_mode }}
       comparison_sha: ${{ steps.scope.outputs.comparison_sha }}
       affected_only: ${{ steps.scope.outputs.affected_only }}
@@ -111,7 +112,7 @@ jobs:
     timeout-minutes: ${{ needs.changes.outputs.browser_mode == 'targeted' && 30 || 15 }}
     services:
       postgres:
-        image: ${{ needs.changes.outputs.ai_v2_browser == 'true' && needs.changes.outputs.browser_mode == 'targeted' && 'pgvector/pgvector:pg17' || '' }}
+        image: ${{ (needs.changes.outputs.ai_v2_browser == 'true' || needs.changes.outputs.ai_v2_scenarios != '') && needs.changes.outputs.browser_mode == 'targeted' && 'pgvector/pgvector:pg17' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: synthetic_ci_only
@@ -181,6 +182,7 @@ jobs:
           MAP_BROWSER: ${{ needs.changes.outputs.map_browser }}
           LEGACY_AI_BROWSER: ${{ needs.changes.outputs.legacy_ai_browser }}
           AI_V2_BROWSER: ${{ needs.changes.outputs.ai_v2_browser }}
+          AI_V2_SCENARIOS: ${{ needs.changes.outputs.ai_v2_scenarios }}
           LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           npm install --prefix "$RUNNER_TEMP/performance-browser" --no-save --ignore-scripts playwright-core@1.58.2
@@ -202,12 +204,20 @@ jobs:
             node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
             HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           fi
+          if [ "$AI_V2_BROWSER" = true ] || [ -n "$AI_V2_SCENARIOS" ]; then
+            bash scripts/verification/install-postgrest.sh
+            export COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest"
+          fi
           if [ "$AI_V2_BROWSER" = true ]; then
             COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
-            bash scripts/verification/install-postgrest.sh
-            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-e2e.mjs
-            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
+            node scripts/verification/colliers-ai-v2-e2e.mjs
+            node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
           fi
+          for scenario in $AI_V2_SCENARIOS; do
+            args=("--$scenario")
+            if [ "$scenario" = operations ]; then args+=(--skip-promptfoo); fi
+            node scripts/verification/colliers-ai-v2-e2e.mjs "${args[@]}"
+          done
 
   engineering:
     needs: changes
@@ -600,8 +610,15 @@ jobs:
           node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
           HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
-          COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 LEASE_TEST_PG_PORT="${{ job.services.postgres.ports[5432] }}" POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-e2e.mjs
-          COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 LEASE_TEST_PG_PORT="${{ job.services.postgres.ports[5432] }}" POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
+          (
+            export COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1
+            export LEASE_TEST_PG_PORT="${{ job.services.postgres.ports[5432] }}" POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest"
+            node scripts/verification/colliers-ai-v2-e2e.mjs
+            node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
+            node scripts/verification/colliers-ai-v2-e2e.mjs --home
+            node scripts/verification/colliers-ai-v2-e2e.mjs --pitch
+            node scripts/verification/colliers-ai-v2-e2e.mjs --operations --skip-promptfoo
+          )
           HOME_QUERY_MENU_ONLY=1 HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-menus" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           for zoom in 1.25 2; do
             HOME_QUERY_MENU_ONLY=1 HOME_QUERY_P2_WIDTHS=1280 HOME_QUERY_P2_BROWSER_ZOOM="$zoom" HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-menus/zoom-$zoom" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
@@ -650,6 +667,7 @@ jobs:
           MAP_BROWSER: ${{ needs.changes.outputs.map_browser }}
           LEGACY_AI_BROWSER: ${{ needs.changes.outputs.legacy_ai_browser }}
           AI_V2_BROWSER: ${{ needs.changes.outputs.ai_v2_browser }}
+          AI_V2_SCENARIOS: ${{ needs.changes.outputs.ai_v2_scenarios }}
           LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           npm install --prefix "$RUNNER_TEMP/performance-browser" --no-save --ignore-scripts playwright-core@1.58.2
@@ -671,11 +689,19 @@ jobs:
             node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
             HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           fi
+          if [ "$AI_V2_BROWSER" = true ] || [ -n "$AI_V2_SCENARIOS" ]; then
+            export COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest"
+          fi
           if [ "$AI_V2_BROWSER" = true ]; then
             COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
-            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-e2e.mjs
-            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
+            node scripts/verification/colliers-ai-v2-e2e.mjs
+            node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
           fi
+          for scenario in $AI_V2_SCENARIOS; do
+            args=("--$scenario")
+            if [ "$scenario" = operations ]; then args+=(--skip-promptfoo); fi
+            node scripts/verification/colliers-ai-v2-e2e.mjs "${args[@]}"
+          done
 
       - name: Retain Audit 2 execution evidence
         if: failure()

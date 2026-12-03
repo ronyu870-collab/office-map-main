@@ -15,6 +15,8 @@ import {
 } from './types';
 
 const denied = Object.freeze({ allowed: false } as const);
+// Match the cosine similarity cutoff in private.ai_hybrid_nearest.
+const MIN_KNOWLEDGE_VECTOR_SCORE = 0.10;
 export type ModelDisclosure = Readonly<{
   provider: ModelProvider;
   modelId: string;
@@ -141,7 +143,9 @@ export async function searchHybridKnowledge(context: KnowledgeContext, input: Hy
   const { candidates, permission_revision: revision, version } = response.data;
   if (candidates.length > limit || new Set(candidates.map(candidate => candidate.chunkId)).size !== candidates.length
     || candidates.some(candidate => !hasValidChunkDigest(candidate))) throw new Error('KNOWLEDGE_INVALID_RESPONSE');
-  const ranked = await rerankCandidates(candidates, query, classification, options.reranker, context.signal);
+  const relevant = candidates.filter(candidate =>
+    (candidate.keywordScore ?? 0) >= 0.25 || (candidate.vectorScore ?? 0) > MIN_KNOWLEDGE_VECTOR_SCORE);
+  const ranked = await rerankCandidates(relevant, query, classification, options.reranker, context.signal);
   if (!hasCurrentKnowledgeIdentity(context)) return denied;
   const citations = ranked.map(candidate => {
     const passage = Object.freeze(candidate);

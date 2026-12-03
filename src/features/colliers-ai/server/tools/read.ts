@@ -37,6 +37,17 @@ async function formalPeriod(context: BusinessQueryContext, scope: QueryPlan['sco
   return latest.latestFormal;
 }
 
+async function readTrend(context: BusinessQueryContext, plan: Extract<QueryPlan, { operation: 'trend' | 'group_trend' }>) {
+  const result = await queryMarket(context, plan);
+  try {
+    const kind = plan.operation === 'group_trend' ? 'grouped_time_series' : 'time_series';
+    return { ...result, chart: buildResultChart(resultViewSchema.parse(result.result), { kind }) };
+  } catch (error) {
+    if (!(error instanceof Error) || !['CHART_MULTIPLE_PERIODS_REQUIRED', 'CHART_VALID_VALUES_REQUIRED'].includes(error.message)) throw error;
+    return { ...result, chartUnavailable: '可用正式季度不足，无法绘制可比折线。' };
+  }
+}
+
 export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput,
   disclosure?: ModelDisclosure, classification?: DataClassification) {
   switch (name) {
@@ -47,7 +58,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const prepared = await prepareBuildingIntent({ client: context.client, identity: context.actor, authority,
         question: buildingIntentQuestions[selection.intent], buildingSelection: selection, signal: context.request.signal });
       if (!prepared || prepared.resolution.kind !== 'plan') throw new Error('EMPTY_SCOPE');
-      return queryMarket(context, prepared.resolution.plan);
+      const { plan } = prepared.resolution;
+      return plan.operation === 'trend' ? readTrend(context, plan) : queryMarket(context, plan);
     }
     case 'search_knowledge_base':
     case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
@@ -104,14 +116,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const scope = await scoped(context, p);
       const mode = p.mode ?? 'paired';
       const common = { scope, metric: p.metric ?? 'rent', start: p.start, end: p.end, mode };
-      const result = await queryMarket(context, scope.submarkets && scope.submarkets.length > 1
+      return readTrend(context, scope.submarkets && scope.submarkets.length > 1
         ? { ...common, operation: 'group_trend', groupBy: 'submarket' } : { ...common, operation: 'trend' });
-      try {
-        return { ...result, chart: buildResultChart(resultViewSchema.parse(result.result), { kind: scope.submarkets && scope.submarkets.length > 1 ? 'grouped_time_series' : 'time_series' }) };
-      } catch (error) {
-        if (!(error instanceof Error) || !['CHART_MULTIPLE_PERIODS_REQUIRED', 'CHART_VALID_VALUES_REQUIRED'].includes(error.message)) throw error;
-        return { ...result, chartUnavailable: '可用正式季度不足，无法绘制可比折线。' };
-      }
     }
     case 'query_transaction_summary':
     case 'query_transaction_records': {

@@ -15,7 +15,7 @@ export const sourceReferenceSchema = z.strictObject({
   documentId: z.uuid().optional(), pageId: z.uuid().optional(), recordId: z.string().max(200).optional(),
   locator: z.string().min(1).max(300), version: z.string().min(1).max(100), sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   quarterly: z.strictObject({edition:z.enum(researchEditions),view:researchViewSchema}).optional(),
-  dataAsOf: z.iso.date(), visual: visualReferenceReceiptSchema.optional(),
+  dataAsOf: z.iso.date().nullable(), readAt: z.iso.datetime({ offset: true }).optional(), visual: visualReferenceReceiptSchema.optional(),
 }).refine(v => v.kind !== 'document' || Boolean(v.documentId), 'Document evidence requires documentId')
   .refine(v => !v.visual || v.kind === 'record' && v.sha256 === v.visual.contentHash && v.version === v.visual.versionHash,
     { message: 'Visual receipt does not match its original source', path: ['visual'] });
@@ -39,7 +39,7 @@ export const slideContentSchema = z.strictObject({
   protocol: z.literal(PROTOCOL), locale: z.string().regex(/^[a-z]{2}(?:-[A-Za-z0-9]+)*$/),
   title: z.string().min(1).max(160), subtitle: z.string().max(400).optional(),
   blocks: z.array(contentBlockSchema).min(1).max(50), sources: z.array(sourceReferenceSchema).min(1).max(100),
-  dataAsOf: z.iso.date(), disclosure: disclosureSchema, isTestData: z.boolean(),
+  dataAsOf: z.iso.date().nullable(), disclosure: disclosureSchema, isTestData: z.boolean(),
 }).superRefine((v, ctx) => {
   if (v.sources.some(source=>source.quarterly) && v.disclosure==='client_approved')
     ctx.addIssue({code:'custom',message:'Quarterly report evidence is internal',path:['disclosure']});
@@ -71,6 +71,8 @@ export const assetInputSchema = z.strictObject({
   allowInternalGeneration: z.boolean(), allowClientExport: z.boolean(), allowExternalAi: z.boolean(),
   validFrom: z.iso.date().nullable(), validUntil: z.iso.date().nullable(),
 }).refine(v => !v.validFrom || !v.validUntil || v.validFrom <= v.validUntil, 'Invalid validity period')
+  .refine(v => v.content.dataAsOf !== null && v.content.sources.every(source => source.dataAsOf !== null),
+    { message: 'Library assets require verified business dates', path: ['content', 'dataAsOf'] })
   .refine(v => !v.allowClientExport || v.content.disclosure === 'client_approved', 'Client disclosure requires approval')
   .refine(v => v.content.sources.every(source => !source.visual), 'Visual sources can only be bound by server-side generation')
   .refine(v => !v.content.sources.some(source => source.quarterly) || !v.allowClientExport && !v.allowExternalAi,

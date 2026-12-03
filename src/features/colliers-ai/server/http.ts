@@ -13,7 +13,7 @@ import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifac
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
-import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore } from './conversations';
+import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
 import { recheckToolReceipt, restoreConversation } from './history';
@@ -78,9 +78,9 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
       const { client, keys } = dependencies();
       const actor = await verifyQueryIdentity(request, client);
       const feature = getColliersAiV2Status(actor);
-      if (!options.always && !feature.enabled) throw new ColliersError('FEATURE_DISABLED');
       const authority = await loadDataAuthority(client, actor, request.signal);
       if (!authority.grants.includes('query:catalog')) throw new ColliersError('FORBIDDEN');
+      if (!options.always && !feature.enabled) throw new ColliersError('FEATURE_DISABLED');
       return await handler({ request, client, keys, actor, authority, feature });
     } catch (error) {
       const failure = errorDetails(error);
@@ -129,11 +129,8 @@ export const readConversation = (id: string) => withAiRequest(async data => {
   const { actor, client, request, authority } = data;
   const record = await account(data, actor).read(z.uuid().parse(id));
   const restored = await restoreConversation(context(client, request, actor), authority, record);
-  const confirmed = await Promise.all(record.turns.map(async ({ user }) => {
-    const id = turnRequestId(actor.actorId, record.conversation.id, user.id);
-    const status = await readOwnResult(client, actor, id, 'status', request.signal).catch(() => null);
-    return status?.state === 'succeeded' && status.permission_revision === authority.permissionRevision ? user.id : null;
-  }));
+  const confirmed = await Promise.all(record.turns.map(async turn =>
+    await confirmStoredTurn(data, record.conversation.id, turn) ? turn.user.id : null));
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
   return json({ conversation: conversationRef(record.conversation), ...restored, confirmedMessageIds: confirmed.filter(id => id !== null) });
 });
@@ -173,6 +170,25 @@ function turnRequestId(actorId: string, conversationId: string, messageId: strin
   bytes[8] = (bytes[8] & 63) | 128;
   const hex = bytes.toString('hex');
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+const completedTurn = (evidenceCount: number) => ({ status: 'completed', evidenceCount });
+
+async function confirmStoredTurn({ client, actor, authority, request, keys }: RequestContext, conversationId: string, turn: Turn) {
+  const id = turnRequestId(actor.actorId, conversationId, turn.user.id);
+  const readStatus = () => readOwnResult(client, actor, id, 'status', request.signal).catch(() => null);
+  const status = await readStatus();
+  if (status?.permission_revision !== authority.permissionRevision) return false;
+  if (status.state === 'succeeded') return true;
+  if (status.state !== 'running' || !keys) return false;
+  try {
+    await createRpcAuditPort(client, actor, keys).append(id, 'succeeded', completedTurn(turn.evidence.length));
+    return true;
+  } catch {
+    // Another reader or the original stream may have completed this transition.
+    const latest = await readStatus();
+    return latest?.state === 'succeeded' && latest.permission_revision === authority.permissionRevision;
+  }
 }
 
 export const mapSelection = withAiRequest(async ({ client, actor, authority, request }) => {
@@ -215,7 +231,7 @@ export const chat = withAiRequest(async data => {
   let state = previousUsedKnowledge ? undefined : memory.businessState;
   let streamFailure = false;
   let writeStarted = false;
-  let persisted = false;
+  let confirmed = false;
   async function recordFailure(detail: Record<string, unknown>) {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
@@ -265,17 +281,22 @@ export const chat = withAiRequest(async data => {
           await store.append(history.conversation.id, history.turns.length, {
             user: current, assistant: responseMessage, evidence, businessState: state,
           });
-          await audit.append(requestId, 'succeeded', { status: 'completed', evidenceCount: evidence.length });
-          persisted = true;
         } catch (error) {
           if (error instanceof UnwrittenTurnConflict) writeStarted = false;
-          await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
+          // An interrupted upload may already be durable. Only an owned read can resolve it.
+          if (!writeStarted) await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
           throw error;
+        }
+        try {
+          await audit.append(requestId, 'succeeded', completedTurn(evidence.length));
+          confirmed = true;
+        } catch {
+          throw new ColliersError('TURN_CONFIRMATION_PENDING');
         }
       },
     });
     return createUIMessageStreamResponse({
-      stream: withTurnReceipt(stream, () => persisted ? {
+      stream: withTurnReceipt(stream, () => confirmed ? {
         type: 'data-turn-persisted', transient: true, data: { conversationId: history.conversation.id, messageId: current.id },
       } : undefined),
       headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },

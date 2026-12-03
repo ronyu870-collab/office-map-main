@@ -90,6 +90,24 @@ describe('hybrid knowledge service', () => {
     await expect(searchHybridKnowledge(context, { query })).resolves.toMatchObject({ allowed: true, unindexedAuthorizedCount: count, citations: [] });
   });
 
+  it('drops nonpositive and low-similarity results before creating citations or calling the reranker', async () => {
+    const noise = [-0.22, 0, 0.04, 0.10].map(vectorScore => candidate({ vectorScore, keywordScore: null }));
+    const { context } = clientFor({ ...allowed, unindexedAuthorizedCount: 0, candidates: noise });
+    const rerank = vi.fn();
+    await expect(searchHybridKnowledge(context, { query: '火星孢子如何繁殖？' }, { reranker: { execution: 'local', rerank } }))
+      .resolves.toMatchObject({ allowed: true, unindexedAuthorizedCount: 0, documentCount: 0, citations: [] });
+    expect(rerank).not.toHaveBeenCalled();
+  });
+
+  it('keeps lexical matches and relevant vector-only matches', async () => {
+    const lexical = candidate({ vectorScore: 0.04, keywordScore: 0.25 });
+    const semantic = candidate({ vectorScore: 0.35, keywordScore: null });
+    const { context } = clientFor({ ...allowed, unindexedAuthorizedCount: 0, candidates: [lexical, semantic] });
+    await expect(searchHybridKnowledge(context, { query })).resolves.toMatchObject({
+      allowed: true, documentCount: 2, citations: [{ chunkId: lexical.chunkId }, { chunkId: semantic.chunkId }],
+    });
+  });
+
   it('fails closed for denied, simulated, malformed and hash-mismatched responses', async () => {
     const f = clientFor({ allowed: false }, { ...allowed, unindexedAuthorizedCount: 0, candidates: [{ ...candidate(), title: 123 }] },
       { ...allowed, unindexedAuthorizedCount: 0, candidates: [candidate({ chunkSha256: hash('other excerpt') })] });

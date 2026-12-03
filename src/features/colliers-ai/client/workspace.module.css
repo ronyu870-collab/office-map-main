@@ -69,9 +69,9 @@
 .thread { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
 .scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain; }
 .reading { width: 100%; max-width: calc(var(--cd-ai-reading-width) + var(--workspace-start) + var(--workspace-end)); margin-inline: auto; padding-inline: var(--workspace-start) var(--workspace-end); }
-.thread[data-map-start] { justify-content: safe center; }
-.thread[data-map-start] > .scroll { flex: 0 1 auto; }
-.thread[data-map-start] .emptyReading { min-height: auto; padding-block: var(--cd-space-5) var(--cd-space-3); }
+.thread:is([data-empty-start], [data-map-start], :has(.emptyReading)) { justify-content: safe center; }
+.thread:is([data-empty-start], [data-map-start], :has(.emptyReading)) > .scroll { flex: 0 1 auto; }
+.thread:is([data-empty-start], [data-map-start], :has(.emptyReading)) .emptyReading { min-height: auto; padding-block: var(--cd-space-5) var(--cd-space-3); }
 .emptyReading { display: grid; min-height: 100%; align-content: center; padding-block: var(--cd-space-8); }
 .transcript { display: grid; gap: var(--cd-ai-message-gap); padding-block: var(--cd-space-8); }
 .question {

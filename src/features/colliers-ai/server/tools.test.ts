@@ -34,11 +34,11 @@ describe('V2 rollout', () => {
   });
 });
 
-function toolsFixture(mapIds?: string[]) {
+function toolsFixture(mapIds?: string[], intent: 'profile' | 'rent_trend' = 'profile') {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools'), actor: identity() },
-    mapSelection: mapIds ? { ids: mapIds, intent: 'profile' } : undefined,
+    mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent === 'rent_trend',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
     onResult: async receipt => { receipts.push(receipt); }, maxCalls: 20 });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
@@ -99,6 +99,22 @@ describe('14 native tools use authoritative reads and sign delivered results', (
     });
     await expect(call('query_market_trend', { start: q2, end: q3 })).resolves.toMatchObject({
       chart: { kind: 'line', connectNulls: false },
+    });
+  });
+
+  it('returns the same gap-aware rent line chart for the map trend shortcut', async () => {
+    const { call } = toolsFixture([buildingId], 'rent_trend');
+    await expect(call('query_map_selection', {})).resolves.toMatchObject({
+      status: 'ok', chart: { kind: 'line', yUnit: 'CNY/m2/month', connectNulls: false, points: Array(4).fill(expect.anything()) },
+    });
+  });
+
+  it('explains insufficient map trend samples while retaining the result table', async () => {
+    const { call, settings } = toolsFixture([buildingId], 'rent_trend');
+    settings.singleMetricPeriod = true;
+    await expect(call('query_map_selection', {})).resolves.toMatchObject({
+      status: 'ok', table: { id: 'quarter_trend' }, chart: undefined,
+      chartUnavailable: '可用正式季度不足，无法绘制可比折线。',
     });
   });
 

@@ -14,7 +14,7 @@ import {
 } from './api';
 import { WorkspaceState } from './ColliersAiErrorBoundary';
 import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
-import { clearDrafts, openWorkspaceDrafts, writeDrafts, type DraftSlot, type Drafts } from './drafts';
+import { clearDrafts, isNewDraftSlot, openWorkspaceDrafts, writeDrafts, type DraftSlot, type Drafts } from './drafts';
 import { MessageContent, toolProgress } from './MessageContent';
 import { EMPTY_DRAFT, promptClassifications, STARTER_PROMPTS, type ConversationSummary } from './types';
 import styles from './workspace.module.css';
@@ -61,14 +61,13 @@ function AccessGate({ draftScope }: { draftScope: string | null }) {
     else if (code === 'FEATURE_DISABLED') setAccess('disabled');
     else if (workspaceAccess && code === 'FORBIDDEN') setAccess('forbidden');
     else return false;
-    clearDrafts(draftScope ?? undefined);
+    if (code !== 'FEATURE_DISABLED') clearDrafts(draftScope ?? undefined);
     return true;
   }, [draftScope]);
   useEffect(() => {
     const controller = new AbortController();
     void fetchAiStatus(controller.signal).then(result => {
       if (controller.signal.aborted) return;
-      if (!result.enabled) clearDrafts(draftScope ?? undefined);
       setAccess(result.enabled ? 'available' : 'disabled');
       setModelAvailable(result.model.available);
     }).catch(error => {
@@ -76,16 +75,18 @@ function AccessGate({ draftScope }: { draftScope: string | null }) {
       if (!checkSession(error, true)) setAccess(current => current === 'available' ? current : 'unavailable');
     }).finally(() => { if (!controller.signal.aborted) setCheckingModel(false); });
     return () => controller.abort();
-  }, [attempt, checkSession, draftScope]);
+  }, [attempt, checkSession]);
   useEffect(() => {
-    if (access === 'login' || access === 'forbidden' || access === 'disabled') clearDrafts(draftScope ?? undefined);
+    if (access === 'login' || access === 'forbidden') clearDrafts(draftScope ?? undefined);
   }, [access, draftScope]);
 
   switch (access) {
     case 'loading': return <WorkspaceState title="正在检查访问权限" loading />;
     case 'login': return <WorkspaceState title="请登录后使用 Colliers AI" action={<Link href="/login">前往登录</Link>} />;
     case 'forbidden': return <WorkspaceState title="当前账号暂无访问权限" description="Colliers AI V2 需要单独授权。" />;
-    case 'disabled': return <WorkspaceState homeQuery title="Colliers AI V2 尚未开放" description="当前账号尚未加入试用。" />;
+    case 'disabled': return <WorkspaceState homeQuery title="Colliers AI V2 尚未开放"
+      description="可以继续使用旧版查询。同一次登录中保留内部草稿。"
+      action={<button type="button" onClick={() => { setAccess('loading'); setAttempt(value => value + 1); }}>重新检查</button>} />;
     case 'unavailable': return <WorkspaceState title="暂时无法检查访问权限" action={<button onClick={() => {
       setAccess('loading');
       setAttempt(value => value + 1);
@@ -122,7 +123,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
   const historyButton = useRef<HTMLButtonElement>(null);
   const drawerElement = useRef<HTMLDialogElement>(null);
   const composing = useRef(false);
-  const draftKey = active?.reference.id ?? 'new';
+  const draftKey = active?.reference.id ?? (drafts.selected && isNewDraftSlot(drafts.selected) ? drafts.selected : 'new');
   const draft: DraftSlot = drafts.slots[draftKey] ?? EMPTY_DRAFT;
   const selection = draft.buildingSelection;
   const [mapPreview, setMapPreview] = useState<{ selection: BuildingSelection; names?: string[]; error?: string } | null>(null);
@@ -168,7 +169,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
       if (controller.signal.aborted) return;
       setItems(conversations);
       const id = restoreSlot.current;
-      if (id && id !== 'new' && conversations.some(item => item.id === id)) {
+      if (id && !isNewDraftSlot(id) && conversations.some(item => item.id === id)) {
         const restoring = new AbortController();
         restoreOperation.current = restoring;
         try {
@@ -185,7 +186,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
       }
       if (controller.signal.aborted) return;
       for (const id of Object.keys(savedDrafts.current.slots)) {
-        if (id !== 'new' && !conversations.some(item => item.id === id)) excludedDrafts.current.add(id);
+        if (!isNewDraftSlot(id) && !conversations.some(item => item.id === id)) excludedDrafts.current.add(id);
       }
       writeDrafts(draftScope, savedDrafts.current, excludedDrafts.current);
       restoreSlot.current = undefined;
@@ -240,8 +241,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
       setListState('ready');
     }
     setActive(null);
-    if (savedDrafts.current.slots.new?.buildingSelection) updateDraft('new', EMPTY_DRAFT);
-    else selectDraft('new');
+    selectDraft('new');
     setNotice(null);
     if (!wide) closeDrawer();
   }
@@ -335,7 +335,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
         thread = { reference, ...createConversationChat(reference.id) };
         setItems(current => [reference, ...current]);
         setActive(thread);
-        updateDraft(reference.id, draft, 'new');
+        updateDraft(reference.id, draft, draftKey);
       } else if (draft.pending) {
         // A disconnect can happen after the server saves the answer. Recover the saved turn before trying again.
         if (await reconcile(thread, draft.pending.id)) {
@@ -382,7 +382,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
     onNew={startNew} onOpen={id => void changeHistory(id)} onDelete={id => void changeHistory(id, true)}
     onRetry={() => { setListState('loading'); setListAttempt(value => value + 1); }}
     onClose={wide ? () => { setSidebar(false); historyButton.current?.focus(); } : closeDrawer} />;
-  const orphanDrafts = Object.entries(drafts.slots).filter(([key, value]) => key !== 'new' && value.text
+  const orphanDrafts = Object.entries(drafts.slots).filter(([key, value]) => !isNewDraftSlot(key) && value.text
     && (unavailableHistory.has(key) || key !== active?.reference.id && !items.some(item => item.id === key)));
   const onExample = (text: string) => {
     updateDraft(draftKey, { ...draft, text, pending: text.trim() === draft.text.trim() ? draft.pending : undefined });
@@ -414,7 +414,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
       <div className={styles.workspaceBody}>
         {wide && sidebar && <aside id="ai-history" className={styles.sidebar}>{history}</aside>}
         {!wide && drawer && <HistoryDrawer dialogRef={drawerElement} onClose={closeDrawer}>{history}</HistoryDrawer>}
-        <div className={styles.thread} data-map-start={!active && !!selection || undefined}>
+        <div className={styles.thread} data-empty-start={!active || undefined} data-map-start={!active && !!selection || undefined}>
           {active ? <Transcript key={active.reference.id} active={active} busy={busy === 'chat'} onExample={onExample} onAccessError={onAccessError} />
             : <div className={styles.scroll}><div className={`${styles.reading} ${styles.emptyReading}`}>
               {busy === 'chat' ? <p className={styles.muted} role="status">正在创建会话…</p> : draft.buildingSelection ? <section className={styles.examples} aria-label="地图选区">

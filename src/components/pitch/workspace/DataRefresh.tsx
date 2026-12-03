@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { z } from "zod";
 import { Button, Dialog } from "@/src/components/ui";
 import { catalogDimensions, numericFields } from "@/src/lib/intelligence/query/registry";
-import { outlineQuarter, workspaceCommandSchema, workspaceDetailSchema, type WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
+import { outlineQuarter, workspaceCommandSchema, workspaceDetailSchema, workspacePartSchema, type WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
 import type { Call } from "./client";
 import type { DocumentBindings } from "./DocumentBindings";
 import { DataRefreshComparison, dataRefreshPeriodSchema, dataRefreshReviewSchema, refreshPeriodLabel,
@@ -31,11 +32,15 @@ export function DataRefresh({ bindings, ...props }: DataRefreshProps & { binding
   const receipts = new Map(pageBindings.flatMap(item => (item.receipts ?? []).map(receipt =>
     [JSON.stringify([receipt.sourceId, receipt.receiptId, receipt.resultId]), receipt] as const)));
   const page = detail.slides.find(page => page.id === slideId);
+  const part = workspacePartSchema.safeParse(detail.workspace.page_settings[slideId]?.part).data;
+  const fixedAiEvidence = pageBindings.some(item => item.query?.aiEvidence)
+    || (part?.mode === "handoff" && "parameters" in part && !!part.parameters.aiEvidence)
+    || (part?.mode === "dynamic" && !!part.parameters.aiEvidence);
   const evidence = [...receipts].flatMap(([key, receipt]) => {
     const source = page?.content.sources.find(source => source.id === receipt.sourceId);
     return source ? [{ key, source, ...receipt }] : [];
   });
-  if (!business && !evidence.length) return bindings.status === "error" ? <div role="alert">
+  if (!business && !fixedAiEvidence && !evidence.length) return bindings.status === "error" ? <div role="alert">
     <p>{bindings.message}</p><Button variant="ghost" onClick={bindings.retry}>重试读取绑定</Button>
   </div> : null;
   return <section className={styles.form} aria-label="正式数据绑定">
@@ -51,7 +56,11 @@ export function DataRefresh({ bindings, ...props }: DataRefreshProps & { binding
         </li>)}
       </ul>
     </details>}
-    {business && <RefreshActions key={`${slideId}:${suggestedPeriod ?? ""}`} {...props}
+    {fixedAiEvidence ? <div>
+      <p>{page?.content.dataAsOf ? `数据截至 ${page.content.dataAsOf}` : "数据截至日未知"}</p>
+      <p>此页绑定固定研究证据。请回到 Colliers AI 重新查询，再引用新结果。</p>
+      <Link href="/ai?new=1">前往 Colliers AI 重新查询</Link>
+    </div> : business && <RefreshActions key={`${slideId}:${suggestedPeriod ?? ""}`} {...props}
       boundPeriod={business.binding?.domain === "quarter" ? business.query?.period : undefined} />}
   </section>;
 }
