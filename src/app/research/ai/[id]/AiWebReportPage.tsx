@@ -104,12 +104,22 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
   const [copyState, setCopyState] = useState<'idle' | 'done' | 'error'>('idle');
   const [activeScene, setActiveScene] = useState<string>('ai-summary');
   const saved = report.sourceKind === 'v2_conversation';
+  const sources = report.evidence.sources.map(({ id, label, period }, index) => ({
+    id, label: saved ? `查询资料 ${index + 1}` : label, period,
+  }));
+  const table = saved ? {
+    title: report.table.title,
+    columns: [{ key: 'name', label: '来源' }, { key: 'period', label: '日期' }],
+    rows: sources.map(source => ({
+      id: source.id, cells: { name: source.label, period: source.period },
+    })),
+  } : report.table;
   const lastSection = saved ? report.sections.at(-1) : undefined;
   const latestAnswer = lastSection?.body === report.executiveSummary ? lastSection : undefined;
   const sections = latestAnswer ? report.sections.slice(0, -1) : report.sections;
   const hasVisualSection = !saved || report.evidence.sources.length > 0;
   const hasChart = report.chart.items.some(item => item.primaryValue != null || item.secondaryValue != null);
-  const hasTable = report.table.rows.length > 0 && report.table.columns.length > 0;
+  const hasTable = table.rows.length > 0 && table.columns.length > 0;
   const tableActive = (showTable || !hasChart) && hasTable;
   const hasAnalysis = sections.length > 0 || report.citedBuildings.length > 0;
   const scenes = SCENES.filter(scene => (hasAnalysis || scene.id !== 'ai-entities') && (hasVisualSection || scene.id !== 'ai-visual'));
@@ -129,31 +139,38 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
     });
   };
 
-  const sourceLinks = (refs: string[]) => refs.length > 0 && (
-    <div className={styles.references}>
-      <span>来源</span>{refs.map(id => {
-        const index = report.evidence.sources.findIndex(source => source.id === id);
-        return index < 0 ? <span key={id}>{id}</span> : (
-          <button type="button" key={id} aria-label={`查看来源 ${index + 1}：${report.evidence.sources[index].label}`} onClick={() => openSource(id)}>{index + 1}</button>
-        );
-      })}
-    </div>
-  );
+  const sourceLinks = (refs: string[]) => {
+    const citedSources = sources.flatMap((source, index) =>
+      refs.includes(source.id) ? [{ source, index }] : [],
+    );
+    return citedSources.length > 0 && (
+      <div className={styles.references}>
+        <span>来源</span>{citedSources.map(({ source, index }) => (
+          <button type="button" key={source.id} aria-label={`查看来源 ${index + 1}：${source.label}`} onClick={() => openSource(source.id)}>{index + 1}</button>
+        ))}
+      </div>
+    );
+  };
 
   const copyBrief = async () => {
+    const sourceLine = (refs: string[]) => {
+      const names = sources
+        .filter(source => refs.includes(source.id))
+        .map(source => source.label);
+      return names.length ? [`来源：${names.join('、')}`] : [];
+    };
     const lines = [
       `# ${saved ? report.question : report.headline}`,
       ...(!saved ? [`研究问题：${report.question}`] : []),
       '', report.executiveSummary,
-      ...(latestAnswer?.evidenceRefs.length ? [`来源：${latestAnswer.evidenceRefs.join('、')}`] : []), '',
-      ...report.keyMetrics.map(metric => `- ${metric.label}：${metric.value}（${metric.subtext}）`),
+      ...sourceLine(latestAnswer?.evidenceRefs ?? []), '',
+      ...report.keyMetrics.map(metric => `- ${metric.label}：${metric.value}${metric.subtext ? `（${metric.subtext}）` : ''}`),
       ...sections.flatMap(section => [
         '', `## ${section.title}`, ...(section.question ? [section.question] : []),
-        section.body, ...(section.evidenceRefs.length ? [`来源：${section.evidenceRefs.join('、')}`] : []),
+        section.body, ...sourceLine(section.evidenceRefs),
       ]),
       '', '## 样本与来源', ...report.limitations.map(line => `- ${line}`),
-      ...report.evidence.sources.map(source => `- [${source.id}] ${source.label}${source.period ? ` · ${source.period}` : ''}`),
-      `来源记录：${report.evidence.packageId}`, `SHA-256：${report.evidence.digest}`,
+      ...sources.map(source => `- ${source.label}${source.period ? ` · ${source.period}` : ''}`),
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -166,7 +183,7 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
 
   const title = saved ? report.question : report.headline;
   const headlineParts = title.split(/(望京-酒仙桥|[+-]?[\d,.]+ ?(?:元\/㎡\/月|个百分点|万㎡|%))/u);
-  const chartOrTableTitle = tableActive ? report.table.title : report.chart.title;
+  const chartOrTableTitle = tableActive ? table.title : report.chart.title;
   const validDate = new Date(report.generatedAt);
   const displayDate = Number.isNaN(validDate.getTime()) ? '' : dateFormat.format(validDate);
   return (
@@ -182,7 +199,7 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
       <main className={styles.main}>
         <div className={`${styles.opening} ${saved ? styles.savedOpening : ''}`}>
           <section id="ai-summary" className={styles.summary}>
-            <p className={styles.meta}>{saved ? '我的研究会话' : topicLabels[report.composition]}{displayDate && ` · ${displayDate}`}</p>
+            {displayDate && <p className={styles.meta}>{displayDate}</p>}
             <h1>{saved ? title : headlineParts.map((part, index) => index % 2
               ? <span className={styles.titleUnit} key={index}>{part}</span> : part)}</h1>
             {!saved && <p className={styles.lead}>{report.executiveSummary}</p>}
@@ -195,12 +212,6 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
                   <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.value}</dd><dd className={styles.metricNote}>{metric.subtext}</dd></div>
                 ))}
               </dl>
-            )}
-            {report.limitations.length > 0 && (
-              <aside className={styles.limitations} aria-label="样本与口径">
-                <strong>样本与口径</strong>
-                {report.limitations.map(text => <p key={text}>{text}</p>)}
-              </aside>
             )}
           </section>
 
@@ -220,9 +231,8 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
                 </div>
               )}
             </div>
-            {!hasChart && tableActive && <p className={styles.empty}>当前样本未披露可绘图的数值，已列出可查明细。</p>}
             <div hidden={tableActive} className={tableActive ? styles.printOnly : undefined}><ResearchFigure chart={report.chart} saved={saved} /></div>
-            {hasTable && <div hidden={!tableActive} className={tableActive ? undefined : styles.printOnly}><ResearchDataTable table={report.table} /></div>}
+            {hasTable && <div hidden={!tableActive} className={tableActive ? undefined : styles.printOnly}><ResearchDataTable table={table} /></div>}
           </section>}
         </div>
 
@@ -266,22 +276,22 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
 
         <section id="ai-actions" className={styles.sources}>
           <div className={styles.sourceHeader}>
-            <h2>数据来源</h2>
+            <h2>数据来源与口径</h2>
             <button type="button" aria-expanded={sourcesOpen} aria-controls="report-sources" onClick={() => setSourcesOpen(open => !open)}>
-              {sourcesOpen ? '收起来源' : `查看来源（${report.evidence.sources.length}）`}
+              {sourcesOpen ? '收起来源' : `查看来源（${sources.length}）`}
             </button>
           </div>
           <div id="report-sources" hidden={!sourcesOpen} className={sourcesOpen ? styles.sourceBody : styles.printOnly}>
-            {report.evidence.sources.length ? <ol className={styles.sourceList}>{report.evidence.sources.map(src => (
+            {sources.length ? <ol className={styles.sourceList}>{sources.map(src => (
               <li key={src.id} id={`source-${src.id}`} tabIndex={-1}>
                 <strong>{src.label}</strong>{src.period && ` · ${src.period}`}
               </li>
-            ))}</ol> : <p>这份报告没有随附来源条目。</p>}
-            <details className={styles.digest}>
-              <summary>来源记录 · {report.evidence.verified ? '完整性校验通过' : '尚未校验'}</summary>
-              <p>{report.evidence.packageId} · {report.evidence.version}<br />SHA-256 {report.evidence.digest}</p>
-              {report.evidence.sources.map(src => <p key={src.id}>{src.label} · {src.table} / {src.id}</p>)}
-            </details>
+            ))}</ol> : <p>—</p>}
+            {report.limitations.length > 0 && (
+              <div className={styles.limitations}>
+                {report.limitations.map(line => <p key={line}>{line}</p>)}
+              </div>
+            )}
           </div>
           <div className={styles.actions}>
             {pitchEnabled && report.pitchTarget && <PitchHandoffLink source={report.pitchTarget} className={styles.primaryButton} label="加入 Pitch 提案" />}

@@ -157,7 +157,7 @@ export function RentVacancyMatrix({
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <h2 className={styles.sectionTitle}>金融街维持高租低空置，丽泽与望京以低价换去化。</h2>
-          <p className={styles.sectionLead}>横轴为净有效租金，纵轴为空置率，圆点面积按甲级存量规模缩放</p>
+          <p className={styles.sectionLead}>圆点面积：甲级存量</p>
         </div>
 
         <div className={styles.toolbar}>
@@ -189,7 +189,7 @@ export function RentVacancyMatrix({
             {rentTicks.map(t => (
               <g key={`rx-${t}`}>
                 <line x1={xPos(t)} y1={PAD_T} x2={xPos(t)} y2={H - PAD_B} stroke="#ece8df" />
-                <text x={xPos(t)} y={H - PAD_B + 18} textAnchor="middle" fontSize="11.5" fill="#55616d">
+                <text x={xPos(t)} y={H - PAD_B + 18} textAnchor="middle" fontSize="12" fill="#55616d">
                   {t}
                 </text>
               </g>
@@ -197,7 +197,7 @@ export function RentVacancyMatrix({
             {vacTicks.map(t => (
               <g key={`vy-${t}`}>
                 <line x1={PAD_L} y1={yPos(t)} x2={W - PAD_R} y2={yPos(t)} stroke="#ece8df" />
-                <text x={PAD_L - 8} y={yPos(t) + 4} textAnchor="end" fontSize="11.5" fill="#55616d">
+                <text x={PAD_L - 8} y={yPos(t) + 4} textAnchor="end" fontSize="12" fill="#55616d">
                   {t}%
                 </text>
               </g>
@@ -207,17 +207,17 @@ export function RentVacancyMatrix({
             <line x1={avgX} y1={PAD_T} x2={avgX} y2={H - PAD_B} stroke="#909aa3" strokeDasharray="4 4" />
             <line x1={PAD_L} y1={avgY} x2={W - PAD_R} y2={avgY} stroke="#909aa3" strokeDasharray="4 4" />
 
-            <text x={avgX + 6} y={PAD_T + 12} fontSize="11.5" fill="#6c7783">
+            <text x={avgX + 6} y={PAD_T + 12} fontSize="12" fill="#6c7783">
               全市均值 {avgRent}元
             </text>
-            <text x={W - PAD_R - 4} y={avgY - 8} textAnchor="end" fontSize="11.5" fill="#6c7783">
+            <text x={W - PAD_R - 4} y={avgY - 8} textAnchor="end" fontSize="12" fill="#6c7783">
               {compact ? '全市 ' : '全市空置 '}{avgVac}%
             </text>
             {!compact && (<>
-            <text x={W - PAD_R - 6} y={H - PAD_B - 8} textAnchor="end" fontSize="11.5" fill="#266650">
+            <text x={W - PAD_R - 6} y={H - PAD_B - 8} textAnchor="end" fontSize="12" fill="#266650">
               高租 · 低空置（稳健）
             </text>
-            <text x={PAD_L + 6} y={H - PAD_B - 8} fontSize="11.5" fill="#6c7783">
+            <text x={PAD_L + 6} y={H - PAD_B - 8} fontSize="12" fill="#6c7783">
               低租 · 低空置
             </text>
             </>)}

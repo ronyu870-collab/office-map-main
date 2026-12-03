@@ -44,16 +44,16 @@ type ProductFilter = keyof typeof productLabels;
 type AtlasMetric = keyof typeof metrics;
 
 function area(value: number | null) {
-  return value === null ? '未披露' : `${(value / 10000).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 万㎡`;
+  return value === null ? '—' : `${(value / 10000).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 万㎡`;
 }
 
 function marketValue(value: number | null, unit: string) {
-  return value === null ? '未披露' : `${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}${unit}`;
+  return value === null ? '—' : `${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}${unit}`;
 }
 
 function missingMetric(entry: SubmarketAtlasEntry, metric: AtlasMetric) {
   const count = metric === 'rent' ? entry.rentSampleCount : metric === 'vacancy' ? entry.vacancySampleCount : 0;
-  return count === 1 ? '样本不足' : '未披露';
+  return count === 1 ? '样本不足' : '—';
 }
 
 export function SubmarketAtlasPage() {
@@ -219,7 +219,6 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
     current.policies.length > 0 || current.insights.length > 0 || (current.headline && current.headline !== current.positioning));
   const focus = current && <>
     <div className={styles.focusHeader}>
-      <p className={styles.eyebrow}>{productLabels[current.marketType]} · 片区研究</p>
       <h2>{current.submarket}</h2>
       {current.positioning && <p className={styles.positioning}>{current.positioning}</p>}
     </div>
@@ -227,7 +226,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
       <div><dt>净有效租金</dt><dd>{current.avgRent === null ? missingMetric(current, 'rent') : marketValue(current.avgRent, ' 元/㎡/月')}</dd><small>{current.rentSampleCount} 栋有租金记录{comparison(current.avgRent, benchmark?.avgRent, '元/㎡/月')}</small></div>
       <div><dt>空置率</dt><dd>{current.avgVacancyRate === null ? missingMetric(current, 'vacancy') : marketValue(current.avgVacancyRate, '%')}</dd><small>{current.vacancySampleCount} 栋有空置记录{comparison(current.avgVacancyRate, benchmark?.avgVacancyRate, '个百分点')}</small></div>
     </dl>
-    <p className={styles.note}>{current.latestPeriod ? `统计季度 ${current.latestPeriod}` : '暂缺正式季度记录'}{current.sampleStatus === 'sparse' && ' · 有效样本较少'}</p>
+    {current.latestPeriod && <p className={styles.note}>{current.latestPeriod}</p>}
     <dl className={styles.facts}>
       <div><dt>跟踪楼宇</dt><dd>{current.buildingCount} 栋{current.marketType === 'mixed' && `（写字楼 ${current.officeCount} 栋，产业园 ${current.parkCount} 栋）`}</dd></div>
       <div><dt>已披露楼宇面积</dt><dd>{area(current.totalStockSqm)}</dd></div>
@@ -240,7 +239,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
       {current.transport && <p><strong>交通</strong>{current.transport}</p>}
       {current.policies.map(p => <p key={p.title}><strong>{p.title}</strong>{p.summary} <small>{[p.issuer, p.asOf].filter(Boolean).join(' · ')}</small></p>)}
       {current.insights.map(i => <p key={i.title}><strong>{i.title}</strong>{i.body} <small>{[i.author, i.asOf].filter(Boolean).join(' · ')}</small></p>)}
-    </div> : <p className={styles.note}>{current.profilePublished ? '暂无可展示的片区简报正文。' : '该片区研究简报尚未发布。'}</p>}
+    </div> : null}
     <div className={styles.actions}>
       <a href="#atlas-buildings">查看片区楼宇 ↓</a>
       {pitchEnabled && <PitchHandoffLink source={{ kind: 'submarket', key: current.submarket }} label={`将 ${current.submarket} 加入 Pitch`} />}
@@ -258,9 +257,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
     <main className={styles.main}>
       <header className={styles.cover}>
         <div className={styles.coverText}>
-          <p className={styles.eyebrow}>高力国际 · 北京办公市场研究</p>
           <h1>北京子市场图鉴</h1>
-          <p>从商务区到产业园，查看各片区的租金、空置情况与跟踪楼宇。</p>
           <span className={styles.coverMeta}>{payload.totalSubmarkets} 个跟踪片区<span>／</span>{payload.totalBuildings.toLocaleString('zh-CN')} 栋楼宇</span>
         </div>
         <Image src="/occupier-insights/office-cover.webp" width={950} height={560} alt="北京办公建筑外立面" loading="eager" unoptimized className={styles.coverPhoto} />
@@ -306,9 +303,9 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
                 </div>;
               })}
             </div>
-          </> : <p className={styles.note}>暂无该类型的跟踪片区。</p>}
+          </> : <p className={styles.note}>暂无跟踪片区</p>}
         </section>
-        <section id="atlas-focus" aria-label="所选片区" className={styles.focus}>{focus || <p className={styles.note}>请选择有记录的市场类型。</p>}</section>
+        <section id="atlas-focus" aria-label="所选片区" className={styles.focus}>{focus}</section>
       </div>
 
       {current && <section id="atlas-buildings" className={styles.section}>
@@ -317,7 +314,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
             <option value="area">面积从高到低</option><option value="rent">租金从高到低</option><option value="vacancy">空置率从高到低</option>
           </select></label>}
         </div>
-        {!sortedBuildings.length ? <p className={styles.note}>当前可见范围内暂无楼宇记录。</p> : <div className={styles.tableScroll} role="region" aria-label="跟踪楼宇表" tabIndex={0}><table>
+        {!sortedBuildings.length ? <p className={styles.note}>暂无楼宇记录</p> : <div className={styles.tableScroll} role="region" aria-label="跟踪楼宇表" tabIndex={0}><table>
           <thead><tr>{['楼宇名称','等级','已披露面积','净有效租金（元/㎡/月）','空置率','记录季度','地图'].map(t => <th key={t}>{t}</th>)}</tr></thead>
           <tbody>{sortedBuildings.map(b => <tr key={b.id}>
             <th scope="row"><Link aria-label={`查看资产档案：${b.name}`} href={`/research/buildings/${b.id}`}>{b.name} ↗</Link></th>
@@ -331,13 +328,12 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
           <thead><tr>{['子市场','业态','楼宇（栋）','已披露面积','净有效租金（元/㎡/月）','空置率','待入市项目','有效样本'].map(t => <th key={t}>{t}</th>)}</tr></thead>
           <tbody>{payload.submarkets.map(s => <tr key={s.submarket}><th scope="row"><button aria-label={`阅读${s.submarket}片区研究`} onClick={() => {
             selectMarket(s.submarket, 'all'); jumpToScene('atlas-focus');
-          }}>{s.submarket}</button></th><td>{productLabels[s.marketType]}</td><td>{s.buildingCount}</td><td>{area(s.totalStockSqm)}</td><td>{s.avgRent === null ? missingMetric(s, 'rent') : marketValue(s.avgRent, '')}</td><td>{s.avgVacancyRate === null ? missingMetric(s, 'vacancy') : marketValue(s.avgVacancyRate, '%')}</td><td>{s.futureSupplyCount}</td><td>{s.sampleStatus === 'empty' ? '暂无' : s.sampleStatus === 'sparse' ? '偏少' : '充足'}</td></tr>)}</tbody>
+          }}>{s.submarket}</button></th><td>{productLabels[s.marketType]}</td><td>{s.buildingCount}</td><td>{area(s.totalStockSqm)}</td><td>{s.avgRent === null ? missingMetric(s, 'rent') : marketValue(s.avgRent, '')}</td><td>{s.avgVacancyRate === null ? missingMetric(s, 'vacancy') : marketValue(s.avgVacancyRate, '%')}</td><td>{s.futureSupplyCount}</td><td>{s.sampleStatus === 'empty' ? '—' : s.sampleStatus === 'sparse' ? '偏少' : '充足'}</td></tr>)}</tbody>
         </table></div>
       </section>
       <ReportProvenanceAppendix title="数据来源与口径" subtitle="高力国际北京楼宇目录与正式季度经营记录"
         open={appendixOpen} openLabel="查看说明" closeLabel="收起说明" onToggle={() => setAppendixOpen(v => !v)}>
         <p>租金与空置率按正式季度楼宇记录计入，单项有至少 2 栋有效样本才列作片区代表值。参考值仅覆盖图鉴跟踪片区，写字楼与产业园分别统计。商办混合片区汇总其涵盖的业态。面积为有披露记录的合计。</p>
-        <p>本次记录 {payload.evidence.itemCount} 项 · {payload.evidence.verified ? '来源校验通过' : '来源待核验'} · {payload.evidence.digest}</p>
       </ReportProvenanceAppendix>
     </main>
   </div>;

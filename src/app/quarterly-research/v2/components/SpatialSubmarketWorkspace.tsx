@@ -155,7 +155,6 @@ export function SpatialSubmarketWorkspace({
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '东部四区空置率超过 20%，金融街与中关村相对较低。' : '燕莎空置率达 27.1%，金融街为 9.1%。'}</h2>
-          <p className={styles.sectionLead}>选择图中片区或排行条目，可在租金与空置率对照图中查看该区域。</p>
         </div>
 
         <div className={styles.toolbar}>
@@ -214,7 +213,6 @@ export function SpatialSubmarketWorkspace({
         <div className={styles.panel}>
           <div className={styles.chartLegend}>
             <strong>北京 8 大核心甲级子市场方位热力图</strong>
-            <span>{activeMetric === 'vacancy' ? '环比变动单位为百分点' : '按北京方位排布'}</span>
           </div>
 
           <div className={styles.cartogramStage}>
@@ -231,7 +229,7 @@ export function SpatialSubmarketWorkspace({
                 const isSelected = selectedArea === slot.area;
                 const delta =
                   row && activeMetric === 'vacancy'
-                    ? `环比 ${formatVacancyChange(row.vacancyQoqReported, 'number')}`
+                    ? `环比 ${formatVacancyChange(row.vacancyQoqReported)}`
                     : row && activeMetric === 'rent'
                       ? `环比 ${row.rentQoqReported}`
                       : slot.compass;
@@ -298,7 +296,7 @@ export function SpatialSubmarketWorkspace({
             </strong>
             {cityRow && activeMetric !== 'stock' && (
               <span>
-                全市均值 {formatMetricValue(cityRow, activeMetric)}{activeMetric === 'vacancy' && ' · 环比单位为百分点'}
+                全市均值 {formatMetricValue(cityRow, activeMetric)}
               </span>
             )}
           </div>
@@ -311,7 +309,7 @@ export function SpatialSubmarketWorkspace({
               const isHighVacancy = activeMetric === 'vacancy' && (row.vacancy ?? 0) >= 20;
               const qoqText =
                 activeMetric === 'vacancy'
-                  ? formatVacancyChange(row.vacancyQoqReported, 'number')
+                  ? formatVacancyChange(row.vacancyQoqReported)
                   : activeMetric === 'rent'
                     ? row.rentQoqReported
                     : '';
@@ -348,7 +346,7 @@ export function SpatialSubmarketWorkspace({
           {selectedRow && (
             <div className={styles.focusSummaryCard}>
               <div className={styles.focusSummaryHeader}>
-                <span className={styles.focusSummaryTitle}>当前选中：{selectedRow.area}</span>
+                <span className={styles.focusSummaryTitle}>{selectedRow.area}</span>
                 <span className={styles.sectionLead}>存量 {selectedRow.stockDisplay} 万㎡</span>
               </div>
               <div className={styles.sectionLead}>
@@ -371,10 +369,7 @@ export function SpatialSubmarketWorkspace({
       {/* Expandable Full Metrics & Stock Appendix */}
       <div className={styles.appendixBar}>
         <div>
-          <strong>全量指标底表与存量细分</strong>
-          <span className={styles.sectionLead} style={{ marginLeft: 12 }}>
-            甲级 {payload.metrics.length} 行 · 乙级 {payload.gradeB.rows.length} 行 · 存量构成
-          </span>
+          <strong>市场指标与存量构成</strong>
         </div>
         <button
           type="button"
@@ -472,7 +467,7 @@ export function SpatialSubmarketWorkspace({
                       <td>{row.rentQoqReported}</td>
                       <td>{row.rentYoyReported}</td>
                       <td>{row.vacancyDisplay}</td>
-                      <td>{formatVacancyChange(row.vacancyQoqReported, 'number')}</td>
+                      <td>{formatVacancyChange(row.vacancyQoqReported)}</td>
                       <td>{formatVacancyChange(row.vacancyYoyReported, 'number')}</td>
                     </tr>
                   ))}

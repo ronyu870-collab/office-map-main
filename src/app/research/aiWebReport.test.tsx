@@ -206,12 +206,12 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
 
     render(<ResearchHubPage />);
 
-    expect(await screen.findByText('仅限管理员访问')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /阅读企业洞察/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /阅读本期季报/ })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /查看子市场图鉴/ })).toBeInTheDocument();
   });
 
-  it('renders AiWebReportPage with adaptive chart, view toggle, building dossier links, V2 evidence drawer, and Pitch handoff', async () => {
+  it('renders AiWebReportPage with adaptive chart, view toggle, building dossier links, source navigation, and Pitch handoff', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -242,23 +242,29 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.queryByRole('figure', { name: aiReportFixture.chart.title })).not.toBeInTheDocument();
     expect(screen.getByRole('table')).toBeInTheDocument();
 
-    // Expand V2 evidence provenance appendix
+    // Open the source cited by the report.
     fireEvent.click(screen.getByRole('button', { name: /查看来源 1：CBD/ }));
     expect(screen.getByRole('button', { name: '收起来源' })).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText(/完整性校验通过/)).toBeVisible();
     expect(screen.getByText('CBD 最新季度楼宇指标汇总')).toBeVisible();
 
     // Copy Markdown brief
     fireEvent.click(screen.getByRole('button', { name: '复制研究简报' }));
     expect(await screen.findByRole('button', { name: '已复制简报' })).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0][0]).toContain('ep1-aistage41234567890');
+    expect(writeText.mock.calls[0][0]).toContain('CBD 最新季度楼宇指标汇总');
+    expect(writeText.mock.calls[0][0]).not.toContain(aiReportFixture.evidence.packageId);
+    expect(writeText.mock.calls[0][0]).not.toContain(aiReportFixture.evidence.digest);
   });
 
   it('keeps saved questions and Markdown answers, and reports a clipboard failure', async () => {
     activeReport = {
       ...aiReportFixture, sourceKind: 'v2_conversation',
       question: '这两个候选项目各有哪些约束？',
+      table: {
+        title: '问答引用来源',
+        columns: [{ key: 'table', label: '来源' }],
+        rows: [{ id: 'ev-cbd-avg', cells: { table: 'building_metrics' } }],
+      },
       executiveSummary: '最近一次答复。', sections: [
         { id: 'turn-1', title: '第一轮', question: '第一轮原始提问？', body: '**原始答复**含两点。', evidenceRefs: [] },
         { id: 'turn-2', title: '第二轮', question: '这两个候选项目各有哪些约束？', body: '最近一次答复。', evidenceRefs: ['ev-cbd-avg'] },
@@ -270,6 +276,9 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByText('原始答复').tagName).toBe('STRONG');
     expect(screen.getByText('第一轮原始提问？')).toBeVisible();
     expect(screen.getAllByText('最近一次答复。')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '明细表' }));
+    expect(within(screen.getByRole('table')).getByRole('rowheader', { name: '查询资料 1' })).toBeVisible();
+    expect(screen.queryByText(aiReportFixture.evidence.sources[0].table)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '复制研究简报' }));
     expect(await screen.findByRole('status')).toHaveTextContent('无法访问剪贴板');
     expect(screen.queryByRole('button', { name: '已复制简报' })).not.toBeInTheDocument();
@@ -306,9 +315,8 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
       { label: 'CBD', primaryValue: null, secondaryValue: null },
     ] } };
     const { rerender } = render(<AiWebReportPage reportId="sample" />);
-    expect(await screen.findByText('当前样本未披露可绘图的数值，已列出可查明细。')).toBeVisible();
+    expect(await screen.findByRole('rowheader', { name: '国贸大厦A座' })).toBeVisible();
     expect(screen.queryByRole('figure')).not.toBeInTheDocument();
-    expect(screen.getByRole('rowheader', { name: '国贸大厦A座' })).toBeVisible();
     fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
     ctx.session.user.id = 'other-user';
     rerender(<AiWebReportPage reportId="sample" />);

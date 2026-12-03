@@ -30,7 +30,7 @@ describe('AI management workspace lifecycle and safe states',()=>{
  });
  it('clears cached management data on revocation, and cancels the outstanding scope on unmount',async()=>{
   const view=render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');request.mockRejectedValue(new ManagementError('denied'));
-  fireEvent.click(screen.getByRole('button',{name:'刷新'}));await screen.findByText('当前身份或管理资格已失效，管理数据已清除。');expect(screen.queryByText('AI 请求')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'刷新'}));await screen.findByText('管理权限已失效。');expect(screen.queryByText('AI 请求')).toBeNull();
   const signal=request.mock.calls.at(-1)![2] as AbortSignal;view.unmount();expect(signal.aborted).toBe(true);
  });
  it('navigates to task monitoring and uses server-side filters and bounded paging',async()=>{
@@ -53,7 +53,7 @@ describe('AI management workspace lifecycle and safe states',()=>{
   const pending=new Promise(resolve=>{finish=resolve;});let delayed=false;
   request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='tasks'?(delayed?pending:{allowed:true,asOf:now,items:[],hasMore:false}):input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});
   render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');
-  fireEvent.click(screen.getByRole('button',{name:'任务监控'}));await screen.findByText('当前筛选无投影任务；历史覆盖缺口见总览。');
+  fireEvent.click(screen.getByRole('button',{name:'任务监控'}));await screen.findByText('当前筛选无任务');
   const input=screen.getByLabelText('模型 ID') as HTMLInputElement;input.focus();
   fireEvent.change(input,{target:{value:'deep'}});input.setSelectionRange(2,2);
   delayed=true;fireEvent.click(screen.getByRole('button',{name:'应用筛选'}));

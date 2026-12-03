@@ -123,7 +123,6 @@ export function DemandSupplyProjectsSection({
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <h2 className={styles.sectionTitle}>科技与金融领衔需求，未来三年新增供应集中于通州与丽泽。</h2>
-          <p className={styles.sectionLead}>拆解前三季度成交行业占比、2026–2028 年新增供应预测与三大重点片区项目进展</p>
         </div>
       </div>
 
@@ -152,14 +151,12 @@ export function DemandSupplyProjectsSection({
             ))}
           </div>
 
-          {payload.industry.scopeNote && <span className={styles.sectionLead}>{payload.industry.scopeNote}</span>}
         </div>
 
         <div className={styles.panel} data-report-chart="forecast">
           <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
             <div className={styles.sectionHeadingGroup}>
-              <strong>未来新增供应预测（万平方米）</strong>
-              <span className={styles.sectionLead}>2026F – 2028F 分年度体量与片区分布</span>
+              <strong>未来新增供应预测（万㎡）</strong>
             </div>
             <div className={styles.segmented} role="group" aria-label="未来供应口径切换">
               <button
@@ -194,7 +191,7 @@ export function DemandSupplyProjectsSection({
                 return (
                   <g key={tick}>
                     <line x1="34" y1={y} x2="246" y2={y} stroke="#ece8df" />
-                    <text x="28" y={y + 4} textAnchor="end" fontSize="11" fill="#55616d">
+                    <text x="28" y={y + 4} textAnchor="end" fontSize="12" fill="#55616d">
                       {tick}
                     </text>
                   </g>
@@ -220,7 +217,7 @@ export function DemandSupplyProjectsSection({
             </svg>
 
             <div className={styles.shareList}>
-              <span className={styles.sectionLead}>片区供应占比（轻点高亮）</span>
+              <span className={styles.sectionLead}>片区供应占比</span>
               {forecastShares.map(share => {
                 const active = selectedShareArea === share.area;
                 return (
@@ -251,13 +248,7 @@ export function DemandSupplyProjectsSection({
         <div className={styles.sectionHeader} style={{ alignItems: 'center' }}>
           <div className={styles.sectionHeadingGroup}>
             <strong>重点片区项目名录 · {activeNamedItems.length} 个项目</strong>
-            <span className={styles.sectionLead}>
-              {payload.assetLinkStatus === 'unavailable'
-                ? '楼宇档案暂未载入，以下为季报披露的项目。'
-                : linkedItems.length > 0
-                  ? `${linkedItems.length} 个项目已对应到楼宇目录。`
-                  : '本片区暂无可打开的楼宇档案。'}
-            </span>
+            {payload.assetLinkStatus === 'unavailable' && <span className={styles.sectionLead}>楼宇档案暂不可用</span>}
           </div>
 
           <div className={styles.segmented} role="tablist" aria-label="重点片区切换">
@@ -335,9 +326,6 @@ export function DemandSupplyProjectsSection({
       <div id="scene-appendix" className={styles.appendixBar}>
         <div>
           <strong>宏观背景与指标口径附录</strong>
-          <span className={styles.sectionLead} style={{ marginLeft: 12 }}>
-            宏观经济 {payload.macro.items.length} 项 · 统计范围与数据声明
-          </span>
         </div>
         <button
           type="button"
@@ -368,16 +356,15 @@ export function DemandSupplyProjectsSection({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13.5, color: 'var(--rs-ink-muted)' }}>
-            <strong>指标口径与来源说明</strong>
+            <strong>指标口径与来源</strong>
+            <div>{payload.sourceLabel} · {payload.shortTitle}</div>
+            {payload.industry.scopeNote && <div>{payload.industry.scopeNote}</div>}
             {Object.entries(payload.unitNotes).map(([k, v]) => (
               <div key={k}>• {v}</div>
             ))}
             {payload.limitations.map((lim, i) => (
               <div key={i}>• {lim}</div>
             ))}
-            <div>
-              • 证据摘要：{payload.evidence.packageId.slice(0, 18)}…（正式披露 {payload.evidence.reportedCount} 项）
-            </div>
           </div>
         </div>
       )}
@@ -386,7 +373,6 @@ export function DemandSupplyProjectsSection({
         <div>
           <strong>{payload.shortTitle} 北京写字楼市场季度研究</strong> · 高力国际北京研究部
         </div>
-        {payload.disclaimer && <div>{payload.disclaimer}</div>}
       </footer>
     </section>
   );

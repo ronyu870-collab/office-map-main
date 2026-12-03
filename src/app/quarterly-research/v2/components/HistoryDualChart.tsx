@@ -156,11 +156,6 @@ export function HistoryDualChart({
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
           <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '新增供应集中释放，去化速度未能同步。' : '净吸纳量回升，空置率降至 17.5%。'}</h2>
-          <p className={styles.sectionLead}>
-            {viewMode === 'reported'
-              ? `对照 ${payload.previousShortTitle} 与 ${payload.shortTitle} 的供需、租金和空置率。`
-              : `${payload.history.periods[0]}—${payload.history.historyEnd}。${payload.history.reportedStartPeriod} 起为正式披露，较早数据为示意。`}
-          </p>
         </div>
 
         <div className={styles.toolbar}>
@@ -209,8 +204,7 @@ export function HistoryDualChart({
         <div className={styles.reportedCompareGrid}>
           <div className={styles.panel} data-report-chart="supply">
             <div className={styles.sectionHeadingGroup}>
-              <strong>全市甲级供需与租空对照（{payload.previousShortTitle} → {payload.shortTitle}）</strong>
-              <span className={styles.sectionLead}>新增供应及净吸纳量，单位为万平方米</span>
+              <strong>全市甲级供需（万㎡）与租空对照（{payload.previousShortTitle} → {payload.shortTitle}）</strong>
             </div>
 
             <svg
@@ -291,8 +285,7 @@ export function HistoryDualChart({
 
           <div className={styles.panel} data-report-chart="regional">
             <div className={styles.sectionHeadingGroup}>
-              <strong>8 个子市场的空置率环比变化</strong>
-              <span className={styles.sectionLead}>按当季报告列示的百分点变动。向左为下降，向右为上升。</span>
+              <strong>8 个子市场空置率环比（百分点）</strong>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -363,7 +356,7 @@ export function HistoryDualChart({
 
           <div data-report-chart="supply">
             <div className={styles.chartLegend} style={{ marginBottom: 6 }}>
-              <span>全市新增供应与净吸纳量（万平方米）</span>
+              <span>全市新增供应与净吸纳量（万㎡）</span>
               <div className={styles.legendItems}>
                 <span className={styles.legendItem}>
                   <span className={styles.legendSwatch} style={{ background: '#0b4b85' }} />
@@ -373,7 +366,6 @@ export function HistoryDualChart({
                   <span className={styles.legendSwatch} style={{ background: '#266650' }} />
                   净吸纳量
                 </span>
-                <span style={{ color: '#0b4b85', fontWeight: 600 }}>竖线右侧为正式披露</span>
               </div>
             </div>
 
@@ -404,11 +396,8 @@ export function HistoryDualChart({
                     strokeDasharray="3 3"
                     strokeWidth="1.2"
                   />
-                  <text x={PAD_L + 10} y={PAD_T + 16} fontSize="11.5" fill="#6c7783">
-                    2019—2026Q1 历史趋势参考
-                  </text>
-                  <text x={boundaryX - 8} y={PAD_T - 8} textAnchor="end" fontSize="11.5" fontWeight="600" fill="#0b4b85">
-                    正式披露段 →
+                  <text x={boundaryX - 8} y={PAD_T - 8} textAnchor="end" fontSize="12" fontWeight="600" fill="#0b4b85">
+                    参考数据｜正式披露 →
                   </text>
                 </g>
               )}
@@ -423,7 +412,7 @@ export function HistoryDualChart({
                     stroke={tick === 0 ? '#b7b2a6' : '#e8e4db'}
                     strokeWidth={tick === 0 ? 1.2 : 1}
                   />
-                  <text x={PAD_L - 8} y={ySupply(tick) + 4} textAnchor="end" fontSize="11" fill="#55616d">
+                  <text x={PAD_L - 8} y={ySupply(tick) + 4} textAnchor="end" fontSize="12" fill="#55616d">
                     {tick}
                   </text>
                 </g>
@@ -488,7 +477,7 @@ export function HistoryDualChart({
                 </span>
                 <span className={styles.legendItem}>
                   <span className={styles.legendLine} style={{ background: '#0b4b85' }} />
-                  净有效租金
+                  净有效租金（元/㎡/月）
                 </span>
               </div>
             </div>
@@ -514,13 +503,13 @@ export function HistoryDualChart({
               {[vacRange.min, Math.round((vacRange.min + vacRange.max) / 2), vacRange.max].map(tick => (
                 <g key={`v-${tick}`}>
                   <line x1={PAD_L} y1={yVac(tick)} x2={CHART_W - PAD_R} y2={yVac(tick)} stroke="#ece8df" />
-                  <text x={PAD_L - 8} y={yVac(tick) + 4} textAnchor="end" fontSize="11" fill="#b05337">
+                  <text x={PAD_L - 8} y={yVac(tick) + 4} textAnchor="end" fontSize="12" fill="#b05337">
                     {tick}%
                   </text>
                 </g>
               ))}
               {[rentRange.min, Math.round((rentRange.min + rentRange.max) / 2), rentRange.max].map(tick => (
-                <text key={`r-${tick}`} x={CHART_W - PAD_R + 8} y={yRent(tick) + 4} fontSize="11" fill="#0b4b85">
+                <text key={`r-${tick}`} x={CHART_W - PAD_R + 8} y={yRent(tick) + 4} fontSize="12" fill="#0b4b85">
                   {tick}
                 </text>
               ))}
@@ -563,7 +552,7 @@ export function HistoryDualChart({
                         x={cx}
                         y={BOT_H - 8}
                         textAnchor="middle"
-                        fontSize="11"
+                        fontSize="12"
                         fontWeight={idx === series.length - 1 ? '600' : '400'}
                         fill={idx === series.length - 1 ? '#0b4b85' : '#55616d'}
                       >
@@ -602,7 +591,7 @@ export function HistoryDualChart({
                     onTrackControl('multiples_metric_rent');
                   }}
                 >
-                  净有效租金
+                  净有效租金（元/㎡/月）
                 </button>
               </div>
               <button
@@ -614,7 +603,6 @@ export function HistoryDualChart({
                 {unifiedScale ? '统一纵轴' : '独立纵轴'}
               </button>
             </div>
-            <span>{smMetric === 'rent' ? '租金单位为元/㎡/月。' : ''}选择片区可同步查看下方对比。</span>
           </div>
 
           <div className={styles.smallMultiplesGrid}>
