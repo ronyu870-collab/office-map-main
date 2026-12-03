@@ -100,7 +100,7 @@ try {
   await sql.query("update buildings set submarket='CBD' where id=$1", [id]);
 
   // An audit failure in the import must roll back profiles and snapshots.
-  await sql.query("alter table public.audit_logs add constraint fixture_fail check (action_type <> 'ADMIN_DATA_OPERATION')");
+  await sql.query("alter table public.audit_logs add constraint fixture_fail check (action_type <> 'ADMIN_DATA_OPERATION') not valid");
   await assert.rejects(sql.query(editionImportSql(edition, true)), { code: '23514' });
   await sql.query('rollback');
   assert.equal((await one('select count(research)::int as n from map_submarket_profiles')).n, 0);
