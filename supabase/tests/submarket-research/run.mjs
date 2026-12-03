@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { ADMIN, createLeaseTestDatabase } from '../lease-change-history/database.mjs';
 import { readEdition } from '../../../scripts/submarket-research/edition.mjs';
@@ -111,6 +113,23 @@ try {
     await Promise.all([tx1.end(), tx2.end()]);
   }
   if (process.argv.includes('--http')) await verifySubmarketHttp(db, edition, source);
+  await sql.query(await source('20261203103000_map_submarket_guide_v2.sql'));
+  const guide = JSON.parse(await readFile(new URL('../../../data/submarket-research/2026-12-03/cbd.json', import.meta.url), 'utf8'));
+  const guideSql = execFileSync(process.execPath, [fileURLToPath(new URL('../../../scripts/submarket-research/import-guide-v2.mjs', import.meta.url)), '--apply'], { encoding: 'utf8' });
+  for (const project of guide.projects) {
+    await sql.query("insert into buildings(id,submarket) values ($1,'CBD') on conflict do nothing", [project.buildingId]);
+  }
+  await sql.query(guideSql);
+  assert.equal((await one("select research from map_submarket_profiles where submarket='CBD'")).research, null);
+  await sql.query("update map_submarket_profiles set research=$1 where submarket='CBD'", [cbd]);
+  const archiveCount = () => one("select count(*)::int as n from map_submarket_research_versions where submarket='CBD'");
+  const beforeGuide = (await archiveCount()).n;
+  await sql.query(guideSql);
+  await sql.query(guideSql);
+  assert.deepEqual((await one("select research from map_submarket_profiles where submarket='CBD'")).research, guide);
+  assert.equal((await archiveCount()).n, beforeGuide + 1);
+  assert.deepEqual((await sql.query("select user_id, request_source, old_values->'research' as previous from audit_logs where details->>'operation'='auto_publish_submarket_guide'")).rows,
+    [{ user_id: 'tool:chatgpt_submarket_research', request_source: 'server', previous: cbd }]);
   console.log(`${db.version}: structured import, audit rollback, denied roles, concurrency, version restore and idempotency passed`);
 } finally {
   await db.close();

@@ -1,4 +1,3 @@
-import { SubmarketIntelligenceBrief } from './SubmarketIntelligenceBrief';
 import type { SubmarketProfile } from '../model/submarketProfile';
 
 export function hasSubmarketProfileContent(profile: SubmarketProfile | null): boolean {
@@ -8,20 +7,18 @@ export function hasSubmarketProfileContent(profile: SubmarketProfile | null): bo
 
 const textSections = [['overview', '区域定位'], ['industries', '产业及办公需求'], ['transport', '交通与配套']] as const;
 
-export function SubmarketResearchProfile({ profile, state, onRetry, leadShown }: {
+export function SubmarketResearchProfile({ profile, state, onRetry }: {
   profile: SubmarketProfile | null;
   state: 'loading' | 'error' | 'ready';
   onRetry?: () => void;
-  leadShown?: boolean;
 }) {
   const hasBody = profile && (textSections.some(([id]) => profile[id]) || profile.demographics.length || profile.policies.length || profile.insights.length);
   return <section className="submarket-research-chapter submarket-profile" aria-labelledby="submarket-profile-heading">
-    <h3 id="submarket-profile-heading">{profile?.research ? '区域研究' : '区域画像'}</h3>
+    <h3 id="submarket-profile-heading">区域特点与动态</h3>
     {state === 'loading' ? <p role="status">正在读取区域画像…</p>
       : state === 'error' ? <div className="submarket-read-status"><p role="status">区域画像暂不可用。</p>
         {onRetry ? <button type="button" className="submarket-quiet-action" onClick={onRetry}>重试区域画像</button> : null}
       </div>
-        : profile?.research ? <SubmarketIntelligenceBrief research={profile.research} leadShown={leadShown} />
         : !profile || !hasBody ? <p className="submarket-profile-meta">{profile?.headline ? '已发布区域定位见标题下方，暂无其他区域资料。' : '暂无已发布的区域画像。'}</p>
           : <div className="submarket-profile-groups">
             {textSections.map(([id, label]) => profile[id] ? <section key={id} className="submarket-profile-group">
@@ -31,8 +28,9 @@ export function SubmarketResearchProfile({ profile, state, onRetry, leadShown }:
               <h4>人口与就业参考</h4>
               <dl className="submarket-profile-facts">
                 {profile.demographics.map(fact => <div key={JSON.stringify(fact)}>
-                  <dt>{fact.label} · {fact.scope} · {fact.asOf}</dt>
+                  <dt>{fact.label}</dt>
                   <dd><strong>{fact.value}</strong> {fact.unit}</dd>
+                  {(fact.scope || fact.asOf) && <dd className="submarket-profile-meta">{[fact.scope, fact.asOf].filter(Boolean).join(' · ')}</dd>}
                 </div>)}
               </dl>
             </section> : null}
@@ -40,7 +38,8 @@ export function SubmarketResearchProfile({ profile, state, onRetry, leadShown }:
               <h4>政策与规划</h4>
               <ul className="submarket-profile-records">
                 {profile.policies.map(item => <li key={JSON.stringify(item)}>
-                  <strong>{item.title} · {item.asOf}</strong>
+                  <strong>{item.title}</strong>
+                  {item.asOf && <p className="submarket-profile-meta">{item.asOf}</p>}
                   <p className="submarket-profile-copy">{item.summary}</p>
                   {item.applicability && item.applicability.trim() !== '以原文为准' ? <p>{item.applicability}</p> : null}
                 </li>)}

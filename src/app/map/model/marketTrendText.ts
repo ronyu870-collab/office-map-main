@@ -18,6 +18,6 @@ export function marketTrendChangeText(change: MarketTrendChange, metric: MarketT
 export function sameSampleChangeText(change: MarketTrendChange, metric: MarketTrendMetric) {
   const value = metric === 'rent' ? change.sameSample?.rentPct : change.sameSample?.vacancyPp;
   if (value == null) return null;
-  const unit = metric === 'rent' ? '%' : ' 个百分点';
+  const unit = metric === 'rent' ? '%' : ` ${marketTrendLabels[metric].changeUnit}`;
   return `同样本${change.label} ${signedResearchNumber(value)}${unit}（${change.sameSample!.samples} 个共同样本）`;
 }

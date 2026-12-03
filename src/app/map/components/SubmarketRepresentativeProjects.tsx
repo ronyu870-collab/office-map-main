@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { ChevronRight } from 'lucide-react';
-import { photoSummaries, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
-import { bindBuildingPhotoGallery, buildPhotoGallery, buildPhotoTrigger } from '@/src/services/map/buildingPhotoGallery';
+import { ArrowUpRight, ChevronRight } from 'lucide-react';
+import { photoSummaries, publicPhotoUrl, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
+import { createReadingContext } from '@/src/utils/readingAuditContext';
+import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import { hasMarketCoordinates, normalizeMapSubmarket, officeGrade } from '../model/marketIdentity';
 import type { MarketBuilding } from '../model/marketStatistics';
 import { latestFormalMetric, quarterKey } from '../model/quarterlyFacts';
@@ -10,12 +11,11 @@ import { mapOptionalNumber } from '../model/vacancyMetrics';
 import { formalAssetMetric, latestAssetQuarter, RESEARCH_PRODUCTS } from '../model/marketAssetAnalytics';
 import { formalQuarterRentEligible, formalQuarterVacancyEligible } from '@/src/lib/marketSamplePolicy';
 import { leedDisplayValue } from '@/src/lib/leed-display';
+import { useMapObjectReadingState } from '../workspace/continuity';
 import { MarketAssetAnalytics } from './MarketAssetAnalytics';
 import { RepresentativeBrochureMatrix } from './RepresentativeBrochureMatrix';
 import type { ResearchMarketType } from '../model/submarketResearchPresentation';
-import styles from './MarketAssetAnalytics.module.css';
 
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 const gradeNames = { a: '甲级', b: '乙级', park: '产业园', other: '等级未收录' } as const;
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 
@@ -107,36 +107,61 @@ export function selectRepresentativeProjects(buildings: readonly MarketBuilding[
   return examples;
 }
 
-function ProjectPhotos({ id, name, photos, active }: { id: string; name: string; photos: readonly BuildingPhotoSummary[]; active: boolean }) {
+function ProjectPhoto({ id, name, photos, active }: { id: string; name: string; photos: readonly BuildingPhotoSummary[]; active: boolean }) {
   const root = React.useRef<HTMLDivElement>(null);
-  const galleryId = `submarket-project-photo-${React.useId()}`;
-  const markup = React.useMemo(() => ({ __html: buildPhotoTrigger(galleryId, photos.length) + buildPhotoGallery(galleryId, escapeHtml(name), photos) }), [galleryId, name, photos]);
+  const [image, setImage] = React.useState<{ url: string; photoId: string; retry?: () => void } | null>(null);
+  const [context] = React.useState(() => createReadingContext('map_gallery'));
   React.useEffect(() => {
-    const element = root.current;
-    if (!element || !active) return;
-    let stopped = false;
-    let dispose: (() => void) | null = null;
-    let observer: IntersectionObserver | null = null;
-    const connect = () => {
-      if (dispose || stopped || !element.isConnected) return;
-      observer?.disconnect();
-      const label = ({ open }: { open: boolean; index: number }) => {
-        const span = element.querySelector('[data-building-photo-trigger] span');
-        if (span) span.textContent = open ? '收起图片' : '查看图片';
-      };
-      dispose = bindBuildingPhotoGallery(element, id, photos, { initial: { open: true, index: 0 }, onChange: label });
-      if (dispose) label({ open: true, index: 0 });
+    if (!active || !root.current) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    const load = async () => {
+      const { loadStoredBuildingPhoto } = await import('@/src/services/buildingPhotosClient');
+      for (const photo of photos) {
+        if (controller.signal.aborted) return;
+        const access = await loadStoredBuildingPhoto(id, photo.id, controller.signal, 'preview', context);
+        if (controller.signal.aborted) return;
+        // Licensed images that require a visible credit remain in the building gallery.
+        if (access.attribution_text || access.license_url) continue;
+        const url = access.previewBlob ? (objectUrl = URL.createObjectURL(access.previewBlob)) : publicPhotoUrl(access.url);
+        if (!url) continue;
+        const retry = async () => {
+          setImage(null);
+          const original = await loadStoredBuildingPhoto(id, photo.id, controller.signal, 'original', context);
+          if (controller.signal.aborted || original.attribution_text || original.license_url) return;
+          const originalUrl = publicPhotoUrl(original.url);
+          if (originalUrl) setImage({ url: originalUrl, photoId: photo.id });
+        };
+        setImage({ url, photoId: photo.id, retry: () => { void retry().catch(() => {}); } });
+        return;
+      }
     };
-    if (typeof IntersectionObserver !== 'undefined') {
-      observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) connect(); }, { rootMargin: '120px' });
-      observer.observe(element);
-    } else connect();
-    return () => { stopped = true; observer?.disconnect(); dispose?.(); };
-  }, [id, photos, markup, active]);
-  return <div ref={root} className={"workspace-building-photos mt-2 " + styles.photo} dangerouslySetInnerHTML={markup} />;
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer?.disconnect();
+      void load().catch(() => {});
+    }, { rootMargin: '120px' });
+    if (observer) observer.observe(root.current);
+    else void load().catch(() => {});
+    return () => {
+      observer?.disconnect();
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [id, photos, active, context]);
+  return <div ref={root} className="submarket-project-photo">
+    {active && image && (
+      // eslint-disable-next-line @next/next/no-img-element -- The authenticated preview may be a browser-local blob.
+      <img src={image.url} alt={`${name}实景`} width={640} height={400} decoding="async" referrerPolicy="no-referrer"
+        onError={() => image.retry ? image.retry() : setImage(null)}
+        onLoad={() => observeBusinessReading('VIEW_BUILDING_PHOTO', 'map', {
+          target_table: 'building_photos', target_id: image.photoId, building_id: id, photo_id: image.photoId, observation: 'displayed',
+        }, context)} />
+    )}
+  </div>;
 }
 
-export function SubmarketRepresentativeProjects({ buildings, submarket, onOpen, compact = false, curated, active = true, researchIdentity, marketType, authorizedQuarter, showAnalytics = true }: {
+export function SubmarketRepresentativeProjects({ buildings, submarket, onOpen, compact = false, curated, active = true, researchIdentity, marketType, authorizedQuarter, guideProjects = false, analysisExtras, footerActions, showAnalytics = true, headingRef }: {
   buildings: readonly MarketBuilding[];
   submarket: string;
   onOpen: (id: string) => void;
@@ -147,6 +172,10 @@ export function SubmarketRepresentativeProjects({ buildings, submarket, onOpen, 
   researchIdentity?: string;
   marketType?: ResearchMarketType;
   authorizedQuarter?: number | null;
+  guideProjects?: boolean;
+  analysisExtras?: React.ReactNode;
+  footerActions?: React.ReactNode;
+  headingRef?: React.Ref<HTMLHeadingElement>;
 }) {
   const curatedExamples = React.useMemo((): Example[] => {
     const entries = curated?.length ? curated : researchCatalogReferences(submarket, buildings);
@@ -159,44 +188,71 @@ export function SubmarketRepresentativeProjects({ buildings, submarket, onOpen, 
     });
   }, [buildings, submarket, curated]);
   const limit = Math.max(marketResearchArrangement(submarket)?.maxProjects ?? 6, Math.min(curatedExamples.length, 6));
-  const examples = React.useMemo(() => selectRepresentativeProjects(buildings, submarket, curatedExamples, limit), [buildings, submarket, curatedExamples, limit]);
+  const examples = React.useMemo(() => guideProjects && curated?.length && curatedExamples.length > 0 ? curatedExamples
+    : selectRepresentativeProjects(buildings, submarket, curatedExamples, limit), [buildings, submarket, curated, curatedExamples, limit, guideProjects]);
+  const [analysisOpen, setAnalysisOpen] = useMapObjectReadingState('submarketAnalysisExpanded', researchIdentity ?? submarket, false);
+  const hasAnalytics = !compact && showAnalytics;
+  const shown = compact ? examples.slice(0, 3) : examples;
   const heading = React.useId();
   return (
-    <section aria-labelledby={heading} className="submarket-research submarket-projects">
-      <h3 id={heading} className="submarket-project-heading">代表性项目</h3>
-      {!examples.length ? <p className="submarket-project-empty">当前筛选内暂无代表项目。</p> : (
-        <ul className="submarket-project-grid">
-          {examples.map(({ project, role, reason, detailReason }) => (
-            <li key={project.id} className="submarket-project-row">
-              <div className={styles.assetRow + (compact ? " " + styles.assetRowCompact : "")}>
-              <div className={styles.assetText}>
-              <button type="button" onClick={() => onOpen(project.id)} className="submarket-project-link">
-                <span className="min-w-0 break-words">{project.name}</span><ChevronRight size={16} aria-hidden="true" className="shrink-0" />
-              </button>
-              <ProjectMetrics project={project} />
-              <ProjectAssetMeta project={project} />
-              <p className="submarket-project-reason"><span className="submarket-project-role">{role}</span>{role.includes(gradeNames[project.grade]) ? '' : ` · ${gradeNames[project.grade]}`}{compact && ['同级项目租金中位区间','同类产品参照'].includes(reason) ? null : <> · {compact ? reason : detailReason ?? reason}</>}</p>
-              </div>
-              <ApprovedProjectPhotos project={project} active={active} />
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {!compact && <>
-        <RepresentativeBrochureMatrix projects={examples.map(({ project }) => ({ id: project.id, name: project.name }))} identity={researchIdentity ?? submarket} active={active} onOpen={onOpen} />
-        {showAnalytics && <MarketAssetAnalytics key={submarket} buildings={buildings} submarket={submarket} onOpen={onOpen} identity={researchIdentity} active={active} marketType={marketType} authorizedQuarter={authorizedQuarter} />}
-      </>}
-    </section>
+    <>
+      <section aria-labelledby={heading} className="submarket-section-flow submarket-projects">
+        <h3 id={heading} ref={headingRef} tabIndex={-1}>代表性楼宇</h3>
+        {!shown.length ? <p className="submarket-muted">暂无可展示的代表项目。</p> : (
+          <ul role="list" className="submarket-project-grid" data-count={shown.length} data-compact={compact || undefined}>
+            {shown.map(({ project, role, reason }) => (
+              <li key={project.id} className="submarket-project-row">
+                {!compact && <ApprovedProjectPhotos project={project} active={active} />}
+                <div className="submarket-project-copy">
+                  <button type="button" onClick={() => onOpen(project.id)} className="submarket-project-link">
+                    <span>{project.name}</span><ArrowUpRight size={16} aria-hidden="true" />
+                  </button>
+                  <ProjectMarketDetails project={project} role={role} />
+                  <ProjectAssetMeta project={project} />
+                  {reason && <p className="submarket-project-reason">{reason}</p>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {(hasAnalytics || footerActions) && <footer className="submarket-tools">
+        {hasAnalytics && <details className="submarket-tool" open={analysisOpen} onToggle={event => setAnalysisOpen(event.currentTarget.open)}>
+          <summary>市场深度分析与区域比较 <ChevronRight size={14} aria-hidden="true" /></summary>
+          {analysisOpen && <div className="submarket-tool-content">
+            {analysisExtras}
+            <RepresentativeBrochureMatrix projects={examples.map(({ project }) => ({ id: project.id, name: project.name }))} identity={researchIdentity ?? submarket} active={active} onOpen={onOpen} />
+            <MarketAssetAnalytics key={submarket} buildings={buildings} submarket={submarket} onOpen={onOpen} identity={researchIdentity} active={active} marketType={marketType} authorizedQuarter={authorizedQuarter} />
+          </div>}
+        </details>}
+        {footerActions}
+      </footer>}
+    </>
   );
 }
 
-function ProjectMetrics({ project }: { project: Project }) {
+function ProjectMarketDetails({ project, role }: { project: Project; role: string }) {
   const { period, rent, vacancy } = project;
-  const metrics = [period];
-  if (rent >= 0) metrics.push(`净有效租金 ${number.format(rent)} 元/㎡/月`);
-  if (vacancy >= 0 && vacancy <= 1) metrics.push(`空置率 ${number.format(vacancy * 100)}%`);
-  return metrics.length > 1 ? <p className="submarket-project-metrics">{metrics.join(' · ')}</p> : null;
+  const hasRent = rent >= 0;
+  const hasVacancy = vacancy >= 0 && vacancy <= 1;
+  const hasMetrics = hasRent || hasVacancy;
+  return <>
+    <p className="submarket-project-identity">
+      <span className="submarket-project-grade">{project.building.grade === 'P' || project.building.grade === '超甲级' ? '超甲级' : gradeNames[project.grade]}</span>
+      {role && <span className="submarket-role">{role}</span>}
+      {hasMetrics && period && <span className="submarket-project-period">{period}</span>}
+    </p>
+    {hasMetrics && <dl className="submarket-project-market submarket-project-metrics">
+      {hasRent && <div>
+        <dt>净有效租金</dt>
+        <dd><strong>{number.format(rent)}</strong> <span>元/㎡/月</span></dd>
+      </div>}
+      {hasVacancy && <div>
+        <dt>空置率</dt>
+        <dd><strong>{number.format(vacancy * 100)}%</strong></dd>
+      </div>}
+    </dl>}
+  </>;
 }
 
 function ProjectAssetMeta({ project }: { project: Project }) {
@@ -204,10 +260,10 @@ function ProjectAssetMeta({ project }: { project: Project }) {
   const completion = String(building.completion_year ?? '').trim();
   const leed = leedDisplayValue(building.leed_certification);
   const items = [area > 0 ? number.format(area) + ' ㎡' : '', completion && completion !== '未知' && completion !== '-' ? '竣工 ' + completion : '', leed !== '未提供' ? 'LEED ' + leed : ''].filter(Boolean);
-  return items.length ? <div className={styles.assetMeta}>{items.map(item => <span key={item}>{item}</span>)}</div> : null;
+  return items.length ? <p className="submarket-project-meta">{items.join(' · ')}</p> : null;
 }
 
 function ApprovedProjectPhotos({ project, active }: { project: Project; active: boolean }) {
   const photos = React.useMemo(() => photoSummaries(project.building.photos), [project.building.photos]);
-  return photos.length ? <ProjectPhotos id={project.id} name={project.name} photos={photos} active={active} /> : null;
+  return photos.length ? <ProjectPhoto key={JSON.stringify([project.id, active, photos])} id={project.id} name={project.name} photos={photos} active={active} /> : null;
 }

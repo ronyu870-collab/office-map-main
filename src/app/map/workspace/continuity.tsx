@@ -23,7 +23,12 @@ const readingSchema = z.object({
   previousSheetModes: z.record(z.string().max(30), z.enum(['compact', 'reading', 'full'])).optional(),
   filterSections: z.record(z.string().max(40), z.boolean()).optional(), filterScroll: scrollPosition.optional(),
   supplyExpanded: z.record(z.string().max(80), z.boolean()).optional(), supplyScroll: scrollPosition.optional(),
-  submarkets: z.record(z.string().max(256), z.object({ section: z.enum(['overview', 'trend', 'profile', 'buildings']), grade: z.enum(['all', 'a', 'b', 'park']), scrollTop: scrollPosition, trendRange: z.enum(['default', 'history']).optional() })).optional(),
+  submarkets: z.record(z.string().max(256), z.object({
+    grade: z.enum(['all', 'a', 'b', 'park']), trendRange: z.enum(['default', 'history']).optional(),
+    // Earlier return snapshots stored per-tab state here.
+    section: z.enum(['overview', 'trend', 'profile', 'buildings']).optional(), scrollTop: scrollPosition.optional(),
+  })).optional(),
+  submarketAnalysisExpanded: z.record(z.string().max(256), z.boolean()).optional(),
   submarketScrolls: z.record(z.string().max(320), scrollPosition).optional(),
   marketAnalysis: z.record(z.string().max(256), z.object({ opened: z.boolean(), period: z.number().int().min(7600).max(8803).nullable(),
     others: z.array(z.string().max(60)).max(2), product: z.enum(['office', 'a', 'b', 'park']) })).optional(),

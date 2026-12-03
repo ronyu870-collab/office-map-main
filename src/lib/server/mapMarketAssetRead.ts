@@ -8,7 +8,6 @@ import type { MarketMetric } from '@/src/app/map/model/marketStatistics';
 import { readSubmarketProfileRow } from '@/src/app/map/model/submarketProfile';
 import { visibleSubmarketProfile } from '@/src/app/map/model/submarketPublication';
 import { buildResearchPresentation } from '@/src/app/map/model/submarketResearchPresentation';
-import { classifyResearchMarket } from '@/src/app/map/model/submarketProductResearch';
 
 type AssetInventoryRow = Omit<ResearchAsset, 'metrics'> & { building_metrics?: MarketMetric[] | null };
 
@@ -93,7 +92,7 @@ export async function readMarketAssetResearch(admin: SupabaseClient, input: NonN
       if (!profile.research) continue;
       const members = assets.filter(asset => asset.submarket === name);
       const validIds = new Set(members.map(asset => asset.id));
-      const presentation = buildResearchPresentation(profile.research, classifyResearchMarket(name, members).type);
+      const presentation = buildResearchPresentation(profile.research);
       contexts[name] = { positioning: presentation.positioning,
         projects: presentation.projects.filter(project => validIds.has(project.buildingId))
           .map(({ buildingId, role, reason }) => ({ buildingId, role, reason })) };

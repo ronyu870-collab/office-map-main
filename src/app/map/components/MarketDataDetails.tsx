@@ -61,7 +61,7 @@ export function SubmarketMarketDataDetails(props: ResearchDetailsProps) {
   </MapDisclosure>;
 }
 
-function ResearchMethodology({ name, summary, buildings, benchmarkBuildings, parkOnly }: ResearchDetailsProps) {
+export function ResearchMethodology({ name, summary, buildings, benchmarkBuildings, parkOnly }: ResearchDetailsProps) {
   const current = parkOnly ? null : describeCurrentResearchMarket(name, buildings, benchmarkBuildings);
   return <div className={styles.methodology}>
     <section>
@@ -88,7 +88,6 @@ function ResearchMethodology({ name, summary, buildings, benchmarkBuildings, par
       <h3>完整子市场的季度行情</h3>
       <p>按所选等级读取完整授权子市场，当年及前四个日历年各季度独立计算。历史按当前楼宇归属及等级统计。仅纳入有效正面积，租金须大于零，空置率使用当季记录的有效空置面积。缺失季度留空。</p>
       <p>环比、同比相隔一季和四季，每期至少两个有效样本。同样本变化以至少两个两期均有效的共同项目重新加权。面积覆盖相差至少 10 个百分点时提示。空置率变化用百分点表示。</p>
-      <p>{formalSource}</p>
     </section>
   </div>;
 }

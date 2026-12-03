@@ -1,4 +1,4 @@
-import type { SubmarketIntelligence } from './submarketIntelligence';
+import type { SubmarketIntelligenceV1 } from './submarketIntelligence';
 import type { SubmarketTrendSeries } from './submarketMarketTrend';
 
 type ResearchSignal = { title: string; text: string; scope: string };
@@ -6,7 +6,7 @@ const value = (number: number) => new Intl.NumberFormat('zh-CN', { maximumFracti
 const signed = (number: number) => (number > 0 ? '+' : '') + value(number);
 
 export function submarketResearchSignal(
-  focus: SubmarketIntelligence['focus'],
+  focus: SubmarketIntelligenceV1['focus'],
   trends: SubmarketTrendSeries | undefined,
   state: 'loading' | 'ready' | 'error',
 ): ResearchSignal | null {

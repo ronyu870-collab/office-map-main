@@ -18,14 +18,14 @@ function setChartGroup(chart: echarts.ECharts, group: string) {
   if (group) echarts.connect(group);
 }
 
-export function MarketChartCanvas({ presentation, label, active, group = '' }: {
-  presentation: MarketTrendPresentation; label: string; active: boolean; group?: string;
+export function MarketChartCanvas({ presentation, label, active, group = '', brief = false }: {
+  presentation: MarketTrendPresentation; label: string; active: boolean; group?: string; brief?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<echarts.ECharts | null>(null);
   const lastDraw = useRef<{
     width: number; height: number; density: ReturnType<typeof marketTrendAxisDensity>;
-    presentation: MarketTrendPresentation;
+    presentation: MarketTrendPresentation; brief: boolean;
   } | null>(null);
 
   const draw = useEffectEvent((element: HTMLDivElement) => {
@@ -42,7 +42,7 @@ export function MarketChartCanvas({ presentation, label, active, group = '' }: {
     const previous = lastDraw.current;
     const mustResize = previous?.width !== width || previous.height !== height;
     const density = marketTrendAxisDensity(width, presentation.axis.length);
-    const mustUpdate = previous?.presentation !== presentation
+    const mustUpdate = previous?.presentation !== presentation || previous.brief !== brief
       || previous.density.left !== density.left || previous.density.interval !== density.interval;
     let chart = instance.current;
     if (!chart) {
@@ -55,10 +55,10 @@ export function MarketChartCanvas({ presentation, label, active, group = '' }: {
     }
     if (mustUpdate) {
       const theme = marketTrendTheme(window.getComputedStyle(element), presentation.metric);
-      chart.setOption(buildMarketTrendChartOptions(presentation, width, theme), { notMerge: true });
+      chart.setOption(buildMarketTrendChartOptions(presentation, width, theme, brief), { notMerge: true });
     }
     setChartGroup(chart, group);
-    lastDraw.current = { width, height, density, presentation };
+    lastDraw.current = { width, height, density, presentation, brief };
   });
 
   useLayoutEffect(() => {
@@ -83,7 +83,7 @@ export function MarketChartCanvas({ presentation, label, active, group = '' }: {
 
   useLayoutEffect(() => {
     if (host.current) draw(host.current);
-  }, [presentation, active, group]);
+  }, [presentation, active, group, brief]);
 
   return <div ref={host} className={styles.chartCanvas} role="img" aria-label={label} />;
 }

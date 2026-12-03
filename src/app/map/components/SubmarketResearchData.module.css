@@ -1,108 +1,130 @@
 .research {
-  /* Full-width panel and split brief sections each respond to their own reading width. */
-  container: submarket-research / inline-size;
   display: grid;
-  gap: var(--cd-space-5);
+  gap: 8px;
   min-width: 0;
-  color: var(--cd-color-text-primary);
-  font-size: var(--cd-font-size-md);
-  line-height: var(--cd-line-height-normal);
 }
 
-.research :where(h3, h4, p, dl, dt, dd) { margin: 0; }
-.research :where(h3, h4) { font-size: inherit; font-weight: 600; }
-.secondary, .scope, .metricDetail { color: var(--cd-color-text-secondary); }
-.scope { margin-bottom: var(--cd-space-2); }
-
-.metrics {
-  display: grid;
-  border-block: 1px solid var(--cd-color-border);
+.secondary, .chartRange, .changeNotes, .quarterData :is(td, th) span {
+  color: var(--sm-ink-muted, var(--cd-color-text-secondary));
 }
 
-.metric {
+.charts {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: baseline;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--sm-rule, var(--cd-color-border));
+  border-radius: 10px;
+  background: var(--sm-surface, var(--cd-color-surface));
+}
+.chartFigure {
+  display: grid;
   align-content: start;
-  column-gap: var(--cd-space-2);
-  row-gap: var(--cd-space-1);
+  gap: 6px;
   min-width: 0;
-  padding-block: var(--cd-space-2);
+  margin: 0;
+  padding: clamp(12px, 1.3vw, 18px);
 }
-
-.metric + .metric { border-top: 1px solid var(--cd-color-border); }
-.metricDetail { grid-column: 1 / -1; }
-.metricValue { display: flex; align-items: baseline; gap: var(--cd-space-1); font-variant-numeric: tabular-nums; }
-.metricValue strong { font-weight: 600; }
-.metricValue span { color: var(--cd-color-text-secondary); white-space: nowrap; }
-
-.block { display: grid; gap: var(--cd-space-2); }
-.facts, .supplement { font-variant-numeric: tabular-nums; }
-.supplement > div, .facts > div {
-  display: flex;
+.chartFigure + .chartFigure { border-block-start: 1px solid var(--sm-rule, var(--cd-color-border)); }
+.chartCaption { display: grid; gap: 6px; }
+.chartTitle { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.chartTitle h4 { margin: 0; font-size: var(--sm-subheading-size, 18px); font-weight: 600; }
+.latestValues { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.quarterValue {
+  display: inline-flex;
   flex-wrap: wrap;
-  column-gap: var(--cd-space-4);
-  row-gap: var(--cd-space-1);
   align-items: baseline;
+  gap: 2px 8px;
+  font-variant-numeric: tabular-nums;
 }
-.facts { display: grid; gap: var(--cd-space-1); }
-.facts > div, .supplement > div { justify-content: space-between; }
-.facts dd { white-space: nowrap; }
-.supplement dd { overflow-wrap: anywhere; }
-.supplement {
-  display: grid;
-  gap: var(--cd-space-1);
-  padding-top: var(--cd-space-2);
-  border-top: 1px solid var(--cd-color-border);
-  color: var(--cd-color-text-secondary);
+.quarterValue strong { font-size: 26px; font-weight: 600; line-height: 1.18; }
+.chartFigure[data-metric="rent"] .quarterValue strong { color: var(--sm-brand, var(--cd-color-brand)); }
+.chartFigure[data-metric="vacancyPct"] .quarterValue strong { color: var(--sm-teal, var(--cd-color-market-vacancy)); }
+.chartCanvas { width: 100%; height: 11rem; min-width: 0; }
+.chartRange, .changeNotes, .quarterValue .secondary {
+  font-size: var(--sm-detail-size, 14px);
+  font-variant-numeric: tabular-nums;
 }
 
-.source, .quarterData { color: var(--cd-color-text-secondary); }
-.source { border-top: 1px solid var(--cd-color-border); }
-.source summary, .quarterData summary {
+.rangeAction, .retry, .source summary {
   width: fit-content;
-  min-height: var(--cd-control-height-md);
-  padding-block: var(--cd-space-2);
-  color: var(--cd-color-brand);
+  min-height: 44px;
+  color: var(--sm-brand, var(--cd-color-brand));
   cursor: pointer;
 }
-.source summary:focus-visible, .quarterData summary:focus-visible, .retry:focus-visible {
-  outline: 2px solid var(--cd-color-brand);
+.rangeAction:hover, .source summary:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+.rangeAction:focus-visible, .retry:focus-visible, .source summary:focus-visible {
+  outline: 2px solid var(--sm-brand, var(--cd-color-brand));
   outline-offset: 2px;
 }
-.source summary:hover, .quarterData summary:hover { text-decoration: underline; }
-.source > p { margin: 0 0 var(--cd-space-2); }
+.chartStatus { color: var(--sm-ink-muted, var(--cd-color-text-secondary)); }
+.retry {
+  margin-top: 8px;
+  padding-inline: 12px;
+  border: 1px solid var(--sm-rule, var(--cd-color-border));
+  border-radius: 6px;
+  background: var(--sm-surface, var(--cd-color-surface));
+}
+.retry:hover { background: var(--cd-color-brand-soft, #edf3fa); }
 
-.methodology, .methodology section, .methodologySamples { display: grid; gap: var(--cd-space-2); }
-.methodology { gap: var(--cd-space-4); }
-.methodology :is(h3, p, dl, dd) { margin: 0; }
+.methodology, .methodology section, .methodologySamples, .quarterData, .quarterData > section, .block, .facts {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.methodology, .quarterData { gap: 12px; }
+.quarterData { font-size: var(--sm-detail-size, 14px); }
+.methodology { font-size: 14px; line-height: 1.65; }
+.methodology :is(h3, p, dl, dd), .facts { margin: 0; }
 .methodology :is(h3, dt) { font-size: inherit; font-weight: 600; }
 .methodology p, .methodology dd { color: var(--cd-color-text-secondary); }
 .methodologySamples dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.source { border-top: 1px solid var(--cd-color-border, #e2e8f0); }
+.source summary { align-content: center; }
 
-.trendSection { display: grid; gap: var(--cd-space-2); min-width: 0; }
-.charts { display: grid; gap: var(--cd-space-4); align-items: start; }
-.chartFigure { margin: 0; min-width: 0; border-top: 1px solid var(--cd-color-border); padding-top: var(--cd-space-2); }
-.chartCaption { display: grid; gap: var(--cd-space-1); }
-.latestValues { display: flex; flex-wrap: wrap; gap: var(--cd-space-2) var(--cd-space-4); }
-.quarterValue { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: var(--cd-space-2); font-variant-numeric: tabular-nums; }
-.quarterValue strong, .summaryTrend strong { font-weight: 600; }
-.chartRange { color: var(--cd-color-text-secondary); }
-.chartCanvas { height: 11rem; width: 100%; min-width: 0; }
-.rangeAction {
-  justify-self: start;
-  min-height: var(--cd-control-height-md);
-  color: var(--cd-color-brand);
-  text-underline-offset: 0.2em;
+.facts > div { display: flex; justify-content: space-between; gap: 4px 12px; }
+.facts dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.compositionBar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--sm-surface-tone, var(--cd-color-border));
 }
-.rangeAction:is(:hover, :focus-visible) { text-decoration: underline; }
-.rangeAction:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 2px; }
-.changeNotes {
-  list-style: none;
-  margin: var(--cd-space-1) 0 0;
-  padding: 0;
+.compositionBar i { display: block; height: 100%; border-radius: inherit; background: var(--sm-brand, var(--cd-color-brand)); }
+.compositionBar:not([data-metric]) { height: 8px; }
+.compositionBar:not([data-metric]) i { flex-basis: 0; border-radius: 0; }
+.compositionBar i:nth-child(2) { background: var(--sm-teal, var(--cd-color-market-vacancy, #326a78)); }
+.compositionBar i:nth-child(3) { background: var(--sm-stone, var(--cd-color-border-strong)); }
+.compositionBar[data-metric] { margin-block: 4px; }
+.compositionBar[data-metric="vacancyPct"] i { background: var(--sm-teal, var(--cd-color-market-vacancy, #326a78)); }
+
+.quarterData table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
+.quarterData :is(th, td) {
+  padding: 8px 6px;
+  border-top: 1px solid var(--sm-rule, var(--cd-color-border));
+  text-align: right;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.quarterData :is(th, td):first-child { width: 38%; padding-inline-start: 0; text-align: left; }
+.quarterData :is(th, td):last-child { padding-inline-end: 0; }
+.quarterData :is(th, td) span { display: block; font-weight: 400; }
+.quarterData th { color: var(--sm-ink, var(--cd-color-text-primary)); font-weight: 600; }
+
+@container submarket-research (min-width: 860px) {
+  .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chartFigure + .chartFigure {
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--sm-rule, var(--cd-color-border));
+  }
+  .chartCanvas { height: 14rem; }
+}
+
 .summaryTrends { display: grid; gap: var(--cd-space-2); margin: 0; }
 .summaryTrend {
   display: grid;
@@ -129,50 +151,3 @@
   color: var(--cd-color-brand);
 }
 .trendStrip[data-metric="vacancyPct"] { color: var(--cd-color-market-vacancy, #326A78); }
-.compositionBar {
-  display: flex;
-  width: 100%;
-  height: 0.375rem;
-  background: var(--cd-color-surface-alt);
-}
-.compositionBar i { flex-basis: 0; background: var(--cd-color-brand); }
-.compositionBar i:nth-child(2) { background: var(--cd-color-market-vacancy, #326A78); }
-.compositionBar i:nth-child(3) { background: var(--cd-color-border-strong); }
-.chartStatus { min-height: 4rem; padding-block: var(--cd-space-3); color: var(--cd-color-text-secondary); }
-.chartStatus .retry {
-  min-width: 44px;
-  min-height: var(--cd-control-height-md);
-  padding-inline: var(--cd-space-3);
-  margin-top: var(--cd-space-2);
-  border: 1px solid var(--cd-color-border);
-  border-radius: var(--cd-radius-md);
-  background: var(--cd-color-surface);
-  color: var(--cd-color-brand);
-}
-.chartStatus .retry:hover { background: var(--cd-color-surface-alt); }
-.quarterData table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.quarterData :is(th, td) { padding: var(--cd-space-2); border-top: 1px solid var(--cd-color-border); text-align: right; }
-.quarterData :is(th, td):first-child { padding-left: 0; text-align: left; }
-.quarterData :is(th, td):last-child { padding-right: 0; }
-.quarterData :is(td, th) span { display: block; font-weight: 400; }
-.quarterData :is(th, td) { vertical-align: top; }
-.quarterData th { color: var(--cd-color-text-primary); font-weight: 600; }
-
-@container submarket-research (min-width: 36rem) {
-  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .metric { grid-template-columns: minmax(0, 1fr); padding: var(--cd-space-3) var(--cd-space-4); }
-  .metric:first-child { padding-left: 0; }
-  .metric + .metric { border-top: 0; border-left: 1px solid var(--cd-color-border); }
-  .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--cd-space-4); }
-  .facts > div { justify-content: flex-start; }
-  .supplement > div { justify-content: flex-start; }
-}
-
-@container submarket-research (min-width: 46rem) {
-  .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cd-space-6); }
-  .chartCanvas { height: 14rem; }
-}
-
-@media (pointer: coarse), (max-width: 639px) {
-  .source summary, .quarterData summary, .chartStatus .retry, .rangeAction { min-height: 44px; }
-}

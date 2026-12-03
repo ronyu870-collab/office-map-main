@@ -5,7 +5,7 @@ import { clickWorkspaceAction } from './workspace-actions.mjs';
 export async function verifySubmarketReading(page,{width,base,evidencePrefix='map-submarket'}) {
   const points=[['2025Q4',180,10],['2026Q1',0,0],['2026Q2',null,null],['2026Q3',170,13],['2026Q4',165,10],['2027Q1',160,9]].map(([period,rent,vacancyPct])=>({period,year:Number(period.slice(0,4)),quarter:Number(period.at(-1)),rent,vacancyPct,rentSamples:rent==null?0:2,vacancySamples:vacancyPct==null?0:3,rentArea:100,vacancyArea:100}));
   let withTrend=true, withStructured=false;
-  const cbdEdition=JSON.parse(await readFile(new URL('../../data/submarket-research/2026-11-27/cbd.json',import.meta.url),'utf8'));
+  const cbdEdition=JSON.parse(await readFile(new URL('../../data/submarket-research/2026-12-03/cbd.json',import.meta.url),'utf8'));
   await page.route('**/api/map/submarket?*',route=>{
     const market=new URL(route.request().url()).searchParams.get('submarket');
     if(['上地','望京-酒仙桥','四季青'].includes(market)){
@@ -42,7 +42,6 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   const panel=page.getByRole('region',{name:'CBD',exact:true});
   const primary=panel.getByRole('button',{name:'查看全部项目',exact:true});
   const scroller=panel.locator('.workspace-scroll');
-  const standard=page.locator('[data-map-submarket-panel][data-submarket-layout="standard"]');
   const expanded=page.locator('[data-map-submarket-panel][data-submarket-layout="expanded"]');
   const readyLayout=()=>page.locator('.map-workspace-layout[data-map-layout-ready="true"]').waitFor();
   const exactAnalysisSelect=async(analysis,label)=>{
@@ -61,15 +60,17 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
     await panel.waitFor();
     await readyLayout();
   };
-  const openTabbedReading=async()=>{
-    if(await panel.getAttribute('data-submarket-layout')==='quick'){
-      const read=panel.getByRole('button',{name:'阅读完整研究',exact:true});
-      if(await read.isVisible())await read.click();
-      else await clickWorkspaceAction(page,'展开到阅读高度');
+  const openHandbook=async(target=panel)=>{
+    if(await target.getAttribute('data-submarket-layout')==='expanded')return;
+    if(await target.getAttribute('data-submarket-layout')==='quick'){
+      const read=target.getByRole('button',{name:/查看完整商圈手册/});
+      if(await read.isVisible()) await read.click();
+      else await clickWorkspaceAction(page,'展开全屏');
+    } else {
+      await target.getByRole('button',{name:/展开完整商圈手册/}).click();
     }
-    await standard.waitFor();
+    await expanded.waitFor();
     await readyLayout();
-    await panel.getByRole('tablist',{name:'子市场研究内容',exact:true}).waitFor();
   };
   const assertMapReady=async()=>{
     await page.locator('.map-live-stats[aria-busy="false"]').waitFor({state:'attached'});
@@ -100,23 +101,9 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   });
   assert.ok(titleActionOffset!==null && titleActionOffset<2,`project action shares title row (offset ${titleActionOffset})`);
   if(identityOnly)await visitAllProjects();
-  await openTabbedReading();
-
-  const overviewTab=panel.getByRole('tab',{name:'市场概览',exact:true});
-  const trendTab=panel.getByRole('tab',{name:'行情趋势',exact:true});
-  const projectsTab=panel.getByRole('tab',{name:'代表项目',exact:true});
-  await overviewTab.click();
-  const overview=panel.getByRole('tabpanel',{name:'市场概览',exact:true});
-  const metrics=overview.getByRole('region',{name:'市场核心指标',exact:true});
-  const composition=overview.getByRole('region',{name:'楼宇构成',exact:true});
+  assert.equal(await panel.getByRole('tablist').count(),0);
   await panel.getByText('国际商务集聚区',{exact:true}).waitFor();
-  await panel.getByRole('tab',{name:'区域画像',exact:true}).click();
-  await panel.getByRole('tabpanel',{name:'区域画像',exact:true}).getByText('区域介绍与已收录办公项目。',{exact:true}).waitFor();
-  await overviewTab.click();
-  await composition.getByText('甲级写字楼',{exact:true}).waitFor();
-  await composition.getByText('乙级写字楼',{exact:true}).waitFor();
-  assert.equal(await overview.locator('canvas').count(),0,'overview does not duplicate the trend charts');
-  assert.ok((await metrics.boundingBox()).y<(await composition.boundingBox()).y,'core metrics precede the composition');
+  const surface=await page.evaluateHandle(()=>({map:window.__workspaceMap,container:document.querySelector('#map-container')}));
   const splitGeometry=()=>layout.evaluate(el=>{
     const research=el.querySelector('.map-workspace-right[data-open]');
     const left=el.querySelector('.map-workspace-left[data-open]');
@@ -135,14 +122,14 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
     assert.ok(adaptiveMapBudget.mapWidth>=adaptiveMapBudget.stageWidth*.56-1,'even the widest desktop research split keeps the map budget');
   }
 
-  await trendTab.click();
-  const trend=panel.getByRole('region',{name:'租金与空置率趋势',exact:true});
+  await openHandbook();
+  const trend=panel.getByRole('region',{name:'租金与空置率行情',exact:true});
   const grades=trend.getByRole('group',{name:'楼宇等级',exact:true});
   const grade=label=>grades.getByRole('button',{name:label,exact:true});
   const canvasLabels=['净有效租金季度趋势图','空置率季度趋势图'];
   const waitForCharts=async()=>{
     for(const [index,label] of canvasLabels.entries()){
-      const rgb=index===0 ? [0,62,126] : [50,106,120];
+      const rgb=index===0 ? [11,75,133] : [39,99,110];
       await page.waitForFunction(({label,rgb})=>{
         const canvas=document.querySelector(`[aria-label="${label}"] canvas`);
         if(!canvas?.width || !canvas.height)return false;
@@ -160,35 +147,23 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   const rentCanvas=trend.getByRole('img',{name:'净有效租金季度趋势图',exact:true}).locator('canvas').first();
   const originalCanvas=await rentCanvas.elementHandle();
   await trend.getByRole('button',{name:'查看完整历史',exact:true}).click();
-  assert.equal(await trend.getByText('2025Q4 至 2027Q1 · 离散观测',{exact:true}).count(),2);
+  assert.equal(await trend.getByText('2025Q4 至 2027Q1',{exact:true}).count(),2);
   await waitForCharts();
   assert.ok(await rentCanvas.evaluate((next,original)=>next===original,originalCanvas),'history updates the existing chart canvas');
   await originalCanvas.dispose();
   await trend.getByRole('button',{name:'返回默认区间',exact:true}).click();
-  assert.equal(await trend.getByText('2026Q3 至 2027Q1 · 另有早期观测',{exact:true}).count(),2);
+  assert.equal(await trend.getByText('2026Q3 至 2027Q1',{exact:true}).count(),2);
 
   await grade('甲级').click();
   assert.equal(await grade('甲级').getAttribute('aria-pressed'),'true');
   await grade('乙级').click();
   await trend.getByText('当前等级暂无已发布的有效季度观测。',{exact:true}).waitFor();
   assert.equal(await trend.locator('canvas').count(),0,'empty grade does not render charts');
-  await overviewTab.click();
-  await composition.waitFor();
-  await trendTab.click();
-  assert.equal(await grade('乙级').getAttribute('aria-pressed'),'true','overview does not reset the trend grade');
   await grade('甲乙级').click();
   await waitForCharts();
-
-  const surface=await page.evaluateHandle(()=>({map:window.__workspaceMap,container:document.querySelector('#map-container')}));
-  if(width===1536)await trend.getByRole('button',{name:'展开图表',exact:true}).click();
-  else await clickWorkspaceAction(page,'全屏阅读工作区');
-  await expanded.waitFor();
-  await page.waitForFunction(()=>Boolean(document.querySelector('#map-container')?.closest('[inert],[aria-hidden="true"],[hidden]')));
-  await waitForCharts();
-
   if(identityOnly){
     const fullMetrics=panel.getByRole('region',{name:'市场核心指标',exact:true});
-    for(const label of ['平均净有效租金','平均空置率','甲乙级项目']){
+    for(const label of ['平均净有效租金','平均空置率','在统存量']){
       const metric=fullMetrics.getByText(label,{exact:true}).locator('..');
       await metric.scrollIntoViewIfNeeded();
       const box=await metric.boundingBox(), reading=await scroller.boundingBox();
@@ -196,8 +171,8 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
     }
   }
 
-  const summary=trend.locator('summary').filter({hasText:'查看季度数据'});
-  const table=trend.getByRole('table',{name:'季度租金与空置率',exact:true});
+  const summary=panel.locator('summary').filter({hasText:'查看季度明细'});
+  const table=panel.getByRole('table',{name:'季度租金与空置率',exact:true});
   await summary.focus();await page.keyboard.press('Enter');
   await table.waitFor();
   const rows=table.getByRole('row');assert.equal(await rows.count(),7);
@@ -211,7 +186,7 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   await table.waitFor({state:'hidden'});
 
   await clickWorkspaceAction(page,'返回地图分屏');
-  await standard.waitFor();
+  await panel.locator('.submarket-kpis').waitFor({state:'attached'});
   await readyLayout();
   await page.waitForFunction(()=>{
     const current=document.querySelector('#map-container');
@@ -220,27 +195,25 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   assert.ok(await surface.evaluate(({map,container})=>window.__workspaceMap===map && document.querySelector('#map-container')===container),'full reading keeps the map container and SDK instance mounted');
   await surface.dispose();
   await assertMapReady();
-  assert.equal(await trendTab.getAttribute('aria-selected'),'true','returning to split preserves the trend tab');
   if(adaptiveMapBudget){
     const restored=await splitGeometry();
     assert.ok(Math.abs(restored.researchWidth-adaptiveMapBudget.researchWidth)<=1,'split restores the desktop research width');
     assert.ok(Math.abs(restored.mapWidth-adaptiveMapBudget.mapWidth)<=1,'split restores the exposed desktop map width');
   }
 
-  await projectsTab.click();
-  const projects=panel.getByRole('tabpanel',{name:'代表项目',exact:true}).getByRole('region',{name:'代表性项目',exact:true});
+  await openHandbook();
+  const projects=panel.getByRole('region',{name:'代表性楼宇',exact:true});
   // The host fixture has three identical same-quarter rents, two with unusable
   // coordinates. The actual representative must prefer its locatable equivalent,
   // rather than relying on Chinese/Latin name collation or a synthetic open event.
   const representative=projects.getByRole('button',{name:'CBD甲楼',exact:true});
-  await projects.getByRole('heading',{name:'代表性项目',exact:true}).waitFor();
+  await projects.getByRole('heading',{name:'代表性楼宇',exact:true}).waitFor();
   await representative.waitFor({state:'visible'});
   await representative.click();
   const building=page.getByRole('region',{name:'CBD甲楼楼宇详情',exact:true});
   await building.waitFor();
   await building.getByRole('button',{name:'返回子市场研究',exact:true}).click();
   await projects.waitFor();
-  assert.equal(await projectsTab.getAttribute('aria-selected'),'true','building round trip preserves the representative projects tab');
 
   assert.equal(await panel.locator('.map-methodology-trigger').count(),0,'customer submarket reading does not expose statistical methodology');
   // The shared photo viewer pre-renders three anchors, including hidden license
@@ -255,10 +228,10 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
 
   await visitAllProjects();
   await projects.waitFor();
-  assert.equal(await projectsTab.getAttribute('aria-selected'),'true','all-projects action still returns to the selected research tab');
   if(width===1536){
     assert.equal(assetReads,0,'market analysis does not read on map startup or ordinary project reading');
-    const analysis=projects.getByRole('region',{name:'市场深度分析',exact:true});
+    await panel.locator('summary').filter({hasText:'市场深度分析与区域比较'}).click();
+    const analysis=panel.getByRole('region',{name:'市场深度分析',exact:true});
     await analysis.getByRole('button',{name:'市场深度分析与区域比较',exact:true}).click();
     const distribution=analysis.getByRole('region',{name:'租金价格分布',exact:true});
     await distribution.waitFor();
@@ -291,62 +264,42 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   withTrend=false;
   await page.reload();await page.waitForFunction(()=>window.__workspaceMap?.getCenter());
   await openResearch();
-  await openTabbedReading();
-  await trendTab.click();
+  await openHandbook();
   const empty=trend.getByText('当前等级暂无已发布的有效季度观测。',{exact:true});
   await empty.waitFor();
   assert.ok((await empty.boundingBox()).height<=120,'settled empty trend uses content height');
   assert.equal(await trend.locator('canvas').count(),0);
+  await clickWorkspaceAction(page,'返回地图分屏');
   await assertMapReady();
   // Exercise the actual published CBD edition separately from the legacy fixture.
   withStructured=true;withTrend=true;
   await page.reload();await page.waitForFunction(()=>window.__workspaceMap?.getCenter());
-  await openResearch();await openTabbedReading();await overviewTab.click();
-  await page.locator('[data-map-submarket-panel][data-submarket-featured="true"]').waitFor();
-  const lead=overview.getByRole('region',{name:'市场观察',exact:true});
-  await lead.getByRole('heading',{name:cbdEdition.observations[0].title,exact:true}).waitFor();
-  assert.ok((await metrics.boundingBox()).y<(await lead.boundingBox()).y,'CBD core metrics precede the single lead');
-  assert.equal(await lead.getByRole('heading',{level:3}).count(),1,'CBD overview is not four research paragraphs');
-  assert.equal(await overview.locator('canvas').count(),0,'CBD overview remains independent of chart runtime');
-  assert.equal(await panel.locator('.workspace-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'CBD overview fits its reading width');
-  await clickWorkspaceAction(page,'全屏阅读工作区');await expanded.waitFor();
-  const fullMetrics=panel.getByRole('region',{name:'市场核心指标',exact:true});
-  const fullSupply=panel.getByRole('region',{name:'供应与竞争格局',exact:true});
-  await fullSupply.waitFor();
-  assert.ok((await fullMetrics.boundingBox()).y<(await fullSupply.boundingBox()).y,'full CBD research starts with market data');
-  assert.ok((await panel.getByRole('region',{name:'产业及租赁需求',exact:true}).boundingBox()).y>(await fullSupply.boundingBox()).y,'research chapters use successive thematic rows');
-  assert.equal(await panel.locator('.workspace-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'full CBD research has no horizontal overflow');
-  for(const source of cbdEdition.sources.filter(item=>item.scopeType==='external_market')){
-    assert.ok(!(await panel.innerText()).includes(source.publisher),'client research excludes provider names');
+  await openResearch();
+  await openHandbook();
+  await panel.getByRole('region',{name:'市场核心指标',exact:true}).waitFor();
+  await panel.getByText(cbdEdition.summary,{exact:true}).waitFor();
+  await panel.getByRole('heading',{name:'认识这个商圈'}).waitFor();
+  assert.equal(await scroller.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  for(const source of cbdEdition.sources){
+    assert.ok(!(await panel.innerText()).includes(source.publisher),'client research excludes provider credits');
   }
-  await clickWorkspaceAction(page,'返回地图分屏');await standard.waitFor();await assertMapReady();
+  await clickWorkspaceAction(page,'返回地图分屏');await assertMapReady();
   // The synthetic API is the regression fixture, not published market data.
   if(width===1536){
     for(const market of ['上地','望京-酒仙桥','四季青']){
       await page.evaluate(name=>window.dispatchEvent(new CustomEvent('map-submarket-open',{detail:{name}})),market);
       const productPanel=page.getByRole('region',{name:market,exact:true});
       await productPanel.waitFor();
-      if(await productPanel.getAttribute('data-submarket-layout')==='quick'){
-        const read=productPanel.getByRole('button',{name:'阅读完整研究',exact:true});
-        if(await read.isVisible())await read.click();else await clickWorkspaceAction(page,'展开到阅读高度');
-      }
-      await productPanel.getByRole('tab',{name:'市场概览',exact:true}).click();
+      await openHandbook(productPanel);
       const type=market==='望京-酒仙桥'?'mixed':'park';
-      await productPanel.getByText('完整子市场 · 产业园',{exact:true}).waitFor();
       assert.equal(await productPanel.getAttribute('data-submarket-market-type'),type);
-      if(type==='mixed')await productPanel.getByRole('region',{name:'同季度产品比较'}).waitFor();
-      if(market==='四季青')await productPanel.getByText(/暂不形成区域行情/).waitFor();
-      else await productPanel.locator('[data-research-product="park"]').getByText('101.0',{exact:true}).waitFor();
-      await productPanel.getByRole('tab',{name:'行情趋势',exact:true}).click();
-      if(type==='mixed')await productPanel.getByRole('group',{name:'研究产品类型'}).getByRole('button',{name:'产业园',exact:true}).click();
+      if(type==='mixed') await productPanel.getByRole('group',{name:'产品类型'}).getByRole('button',{name:'产业园',exact:true}).click();
       else assert.equal(await productPanel.getByRole('group',{name:'楼宇等级'}).count(),0);
       if(market==='四季青'){
-        await productPanel.getByText('暂无具代表性的季度行情。',{exact:true}).waitFor();
+        await productPanel.getByText('当前等级暂无已发布的有效季度观测。',{exact:true}).waitFor();
         assert.equal(await productPanel.locator('canvas').count(),0);
-      }
-      await productPanel.getByText('完整子市场 · 产业园',{exact:true}).waitFor();
-      if(market!=='四季青'){
-        await productPanel.getByRole('tab',{name:'代表项目',exact:true}).click();
+      } else {
+        await productPanel.locator('summary').filter({hasText:'市场深度分析与区域比较'}).click();
         const analysis=productPanel.getByRole('region',{name:'市场深度分析',exact:true});
         await analysis.getByRole('button',{name:'市场深度分析与区域比较',exact:true}).click();
         await exactAnalysisSelect(analysis,'查询季度');
@@ -358,13 +311,11 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
         assert.equal(await product.inputValue(),'park');
         await analysis.getByRole('button',{name:'收起市场深度分析',exact:true}).click();
       }
+      await clickWorkspaceAction(page,'返回地图分屏');
       await assertMapReady();
     }
-    await openResearch();await openTabbedReading();
+    await openResearch();
   }
-  return {width,height:page.viewportSize().height,identityOnlyExpandedForReading:identityOnly,coreMetricsFirst:true,primaryActionInTitleRow:true,
-    structuredCbdCoreFirst:true,structuredCbdThematicRows:true,structuredCbdNoHorizontalOverflow:true,
-    overviewCompositionAndPublishedIntro:true,adaptiveMapBudget,fullReadingPreservesMapCanvas:true,trendTabPreserved:true,
-    canvasRendered:true,gradeNavigation:true,keyboardQuarterTable:true,zeroAndMissingRemainDistinct:true,tableFitsPanel:true,
-    representativeProjectRoundTripPreservesTab:true,listRoundTripPreservesRegion:true,settledEmptyTrendUsesContentHeight:true};
+  return {width,height:page.viewportSize().height,adaptiveMapBudget,canvasRendered:true,gradeNavigation:true,
+    keyboardQuarterTable:true,representativeProjectRoundTrip:true,structuredGuide:true};
 }

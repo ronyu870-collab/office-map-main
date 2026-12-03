@@ -1,5 +1,5 @@
 import { emptySubmarketProfile, type SubmarketProfile, type SubmarketProfileDraft } from './submarketProfile';
-import { internalResearchMarkers, structuredResearchCopy } from './submarketIntelligence';
+import { internalResearchMarkers, structuredResearchReviewError } from './submarketIntelligence';
 
 /**
  * Customer-facing content hygiene only, not a factual-review or approval workflow.
@@ -8,10 +8,8 @@ import { internalResearchMarkers, structuredResearchCopy } from './submarketInte
 export function publicBriefReviewErrors(draft: SubmarketProfileDraft): string[] {
   const errors: string[] = [];
   if (draft.research) {
-    if (structuredResearchCopy(draft.research).some(value => internalResearchMarkers.test(value))) {
-      errors.push('研究资料包含草案或内部说明');
-    }
-    return errors;
+    const error = structuredResearchReviewError(draft.research);
+    return error ? [error] : [];
   }
   for (const [field, label] of [
     ['headline', '市场定位'], ['overview', '区域概况'],
@@ -39,8 +37,13 @@ export function visibleSubmarketProfile(profile: SubmarketProfile, published: bo
   if (published && publicBriefReviewErrors(profile).length === 0) {
     if (profile.research) {
       // The structured edition is reviewed as one unit. Legacy editor copy is not part of it.
+      const research = { ...profile.research };
+      if (research.version === 2) {
+        delete research.sources;
+        research.projects = research.projects.map(({ buildingId, role, reason }) => ({ buildingId, role, reason }));
+      }
       return { ...emptySubmarketProfile(), submarket: profile.submarket, updatedAt: profile.updatedAt,
-        updatedBy: null, headline: profile.research.positioning, research: profile.research };
+        updatedBy: null, headline: profile.research.positioning, research };
     }
     return profile;
   }

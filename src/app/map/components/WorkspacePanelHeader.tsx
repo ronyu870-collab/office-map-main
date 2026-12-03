@@ -11,9 +11,9 @@ export const WorkspacePanelContext = React.createContext<{
 } | null>(null);
 
 /** Shared navigation belongs in the content title group, never in another toolbar above it. */
-export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, closeLabel, actions, primaryAction, titleId, titleRef }: {
+export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, closeLabel, actions, primaryAction, titleId, titleRef, expandLabel }: {
   title: React.ReactNode; subtitle?: React.ReactNode; metadata?: React.ReactNode; onClose: () => void; closeLabel: string;
-  actions?: React.ReactNode; primaryAction?: React.ReactNode; titleId?: string; titleRef?: React.Ref<HTMLHeadingElement>;
+  actions?: React.ReactNode; primaryAction?: React.ReactNode; titleId?: string; titleRef?: React.Ref<HTMLHeadingElement>; expandLabel?: string;
 }) {
   const context = React.useContext(WorkspacePanelContext);
   const [expandedTitle, setExpandedTitle] = React.useState<string | null>(null);
@@ -37,7 +37,7 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
         <div className="workspace-mobile-tool-options">
           <button type="button" aria-pressed={context.mode === 'reading'}
             onClick={() => context.setMode(context.mode === 'reading' ? 'compact' : 'reading')}>{context.mode === 'reading' ? '收起为摘要' : '展开到阅读高度'}</button>
-          <button type="button" onClick={() => fullscreen ? restore() : context.setMode('full')}>{fullscreen ? '返回地图分屏' : '全屏阅读工作区'}</button>
+          <button type="button" onClick={() => fullscreen ? restore() : context.setMode('full')}>{fullscreen ? '返回地图分屏' : expandLabel ?? '全屏阅读工作区'}</button>
           {React.Children.map(actions, child => {
             if (!React.isValidElement<{ children?: React.ReactNode; 'aria-label'?: string }>(child)) return child;
             const label = child.props['aria-label'];
@@ -48,7 +48,7 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
       <div className="workspace-panel-actions">
         {!context?.compact ? actions : null}
         {context && !context.compact ? <IconButton variant="ghost" size="sm" className="workspace-icon"
-          label={context.mode === 'full' ? '返回地图分屏' : '全屏阅读工作区'} title={context.mode === 'full' ? '返回地图分屏' : '展开阅读'}
+          label={fullscreen ? '返回地图分屏' : expandLabel ?? '全屏阅读工作区'} title={fullscreen ? '返回地图分屏' : expandLabel ?? '展开阅读'}
           onClick={() => {
             if (context.mode !== 'full') context.setMode('full');
             else if (context.restore) context.restore();
