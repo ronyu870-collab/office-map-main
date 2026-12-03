@@ -63,7 +63,7 @@ export function browserScopes(changes) {
   const knowledgeMigration = /^supabase\/migrations\/\d+_ai_(?:hybrid_knowledge|knowledge_citations)/;
   const aiV2Browser = paths.some(path => knowledgeMigration.test(path)) || paths.some(path => /^(?:src\/(?:app\/(?:ai\/|api\/v2\/ai\/)|features\/colliers-ai\/|lib\/(?:business-core\/|shared-intelligence\/|intelligence\/query\/(?:charts|presentation)\.ts$))|scripts\/verification\/colliers-ai-v2-(?:browser|e2e|knowledge-e2e)\.mjs$|scripts\/sales-materials\/sync-knowledge-index\.mjs$)/.test(path));
   const aiV2Scenarios = [
-    ['home', /^(?:src\/(?:app\/(?:page\.tsx$|map\/|api\/intelligence\/query\/)|components\/home\/)|scripts\/verification\/colliers-ai-(?:home|pitch)-scenarios\.mjs$|supabase\/migrations\/\d+_ai_query_own_history\.sql$)/],
+    ['home', /^(?:src\/(?:app\/(?:page\.tsx$|map\/|api\/intelligence\/query\/)|components\/home\/|lib\/intelligence\/query\/capabilities\.ts$|services\/trustedQueryClient\.ts$)|scripts\/verification\/colliers-ai-(?:home|pitch)-scenarios\.mjs$|supabase\/migrations\/\d+_ai_query_own_history\.sql$)/],
     ['pitch', /^(?:src\/(?:app\/(?:api\/)?intelligence\/pitch\/|(?:lib|components|features)\/pitch\/)|scripts\/verification\/colliers-ai-pitch-scenarios\.mjs$|supabase\/(?:tests\/pitch-studio\/|migrations\/\d+_pitch_))/],
     ['operations', /^(?:trigger\/ai-operations\.ts$|scripts\/(?:operations\/|verification\/operations\/)|supabase\/migrations\/\d+_ai_operations_)/],
   ].filter(([, pattern]) => aiV2Browser || paths.some(path => pattern.test(path))).map(([scenario]) => scenario);

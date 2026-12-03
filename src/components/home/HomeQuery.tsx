@@ -459,15 +459,16 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     if (navigationConsumed.current === search) return;
     navigationConsumed.current = search;
     const params = new URLSearchParams(search);
-    const incoming = readMapQueryContext(params);
-    // Consume this external URL once, after the server-confirmed capability check.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (params.get('aiLegacy') === '1') setLegacyComposer(true);
-    if (incoming && !params.has('aiRequest') && access.newSessionV2 && params.get('aiLegacy') !== '1') {
+    const incoming = params.has('aiRequest') ? null : readMapQueryContext(params);
+    const legacyRequested = params.get('aiLegacy') === '1';
+    if (incoming && access.newSessionV2 && access.v2ModelAvailable && !legacyRequested) {
       window.location.replace(newAiConversationHref(incoming.selection));
       return;
     }
-    if (incoming && !params.has('aiRequest')) { setBuildingSelection(incoming.selection); setDraft(incoming.question); input.current?.focus(); return; }
+    // Consume this external URL once, after the server-confirmed capability check.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (legacyRequested || incoming) setLegacyComposer(true);
+    if (incoming) { setBuildingSelection(incoming.selection); setDraft(incoming.question); input.current?.focus(); return; }
     const requestId = params.get('aiRequest');
     if (!requestId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId) || current.current) return;
     const controller = new AbortController(), ticket = ++generation.current;
@@ -485,7 +486,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         if (current.current === controller) current.current = null;
         if (alive.current && ticket === generation.current) { setBusy(false); setHistoryWork(false); }
       });
-  }, [access.enabled, access.newSessionV2, run, openHistory, scope, setDraft]);
+  }, [access.enabled, access.newSessionV2, access.v2ModelAvailable, run, openHistory, scope, setDraft]);
   const activeTurn: Turn | null = attempt ? { attempt, reply, message, confirmedFailure } : null;
   const activeBusy = busy && !historyWork;
   function recoveryActions(turn: Turn, historical?: Turn) {

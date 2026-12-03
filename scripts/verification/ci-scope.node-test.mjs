@@ -33,6 +33,9 @@ test('V2 AI browser scope includes shared charts and data presentation alongside
 test('V2 scenarios cover isolated home, pitch and operations changes', () => {
   for (const [path, expected] of [
     ['src/app/page.tsx', ['home']],
+    ['src/app/api/intelligence/query/capabilities/route.ts', ['home']],
+    ['src/lib/intelligence/query/capabilities.ts', ['home']],
+    ['src/services/trustedQueryClient.ts', ['home']],
     ['scripts/verification/colliers-ai-home-scenarios.mjs', ['home']],
     ['src/app/intelligence/pitch/page.tsx', ['pitch']],
     ['src/lib/pitch/workspace/handoff.ts', ['pitch']],
@@ -40,6 +43,7 @@ test('V2 scenarios cover isolated home, pitch and operations changes', () => {
     ['scripts/operations/enqueue-daily.mjs', ['operations']],
     ['trigger/ai-operations.ts', ['operations']],
     ['scripts/verification/operations/scenarios.mjs', ['operations']],
+    ['scripts/verification/operations/promptfooconfig.yaml', ['operations']],
     ['supabase/migrations/20261203010000_ai_operations_rollup.sql', ['operations']],
   ]) {
     const scope = browserScopes([{ path }]);
