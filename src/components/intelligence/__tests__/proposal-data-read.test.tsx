@@ -205,3 +205,13 @@ it('keeps old drafts but refuses to silently assign the current quarter to them'
   expect(fixture.read).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: '打印 / 导出 PDF' })).toBeDisabled();
 });
+
+it('keeps the client name input focused across draft updates', async () => {
+  setDraft(draft);
+  render(<ProposalWorkspace />);
+  const input = await screen.findByLabelText('客户 / 项目名称') as HTMLInputElement;
+  input.focus();
+  fireEvent.change(input, { target: { value: '星辰科技' } });
+  expect(input).toHaveFocus();
+  expect(input.value).toBe('星辰科技');
+});

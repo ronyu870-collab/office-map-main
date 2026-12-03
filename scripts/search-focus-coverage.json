@@ -470,6 +470,16 @@
     ]
   },
   {
+    "id": "proposal-workspace-client-input-focus",
+    "roots": [
+      "src/components/intelligence/ProposalWorkspace.tsx"
+    ],
+    "file": "src/components/intelligence/__tests__/proposal-data-read.test.tsx",
+    "cases": [
+      "keeps the client name input focused across draft updates"
+    ]
+  },
+  {
     "id": "stacking-plan-admin-focus",
     "roots": [
       "src/components/stacking-plan/StackingPlanWorkspace.tsx"
