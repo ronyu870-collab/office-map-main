@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { randomUUID, createHash } from 'node:crypto';
+import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyEvidence } from '@/src/lib/business-core';
 import { getColliersAiV2Status, isColliersAiV2EnabledForActor } from './featureFlag';
 import { inheritBusinessState } from './memory';
 import { createBusinessTools, type ToolReceipt } from './tools';
-import { buildingId, dataAuthority, fixture, identity, requestFor, viewerId } from './testFixture';
+import { buildingId, dataAuthority, fixture, identity, requestFor, sessionId, viewerId } from './testFixture';
 import { toolSchemas, type ToolName } from './tools/schemas';
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
@@ -35,10 +36,10 @@ describe('V2 rollout', () => {
   });
 });
 
-function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile') {
+function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal) {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
-  const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools'), actor: identity() },
+  const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools', undefined, { signal }), actor: identity() },
     mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
     onResult: receipt => { receipts.push(receipt); }, maxCalls: 20 });
@@ -48,6 +49,52 @@ function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = '
     return result;
   };
   return { ...db, tools, receipts, call };
+}
+
+async function pendingKnowledgeFixture({ mode, signal, onPending }: {
+  mode?: 'denied' | 'revoked' | 'refresh-denied' | 'temporary' | 'unparseable' | 'restricted';
+  signal?: AbortSignal; onPending?: () => void;
+} = {}) {
+  const db = toolsFixture(undefined, 'profile', signal);
+  const { client, knowledge } = db;
+  const [passage] = knowledge.passages.splice(0);
+  const excerpt = 'HVAC system uses four pipes';
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText(excerpt);
+  const bytes = mode === 'unparseable' ? Buffer.from('invalid PDF') : Buffer.from(await pdf.save());
+  passage.sourceSha256 = createHash('sha256').update(bytes).digest('hex');
+  knowledge.unindexedAuthorizedCount = 1;
+  const document = { id: passage.documentId, buildingId, title: passage.title, version: passage.sourceVersion,
+    sha256: passage.sourceSha256, mime: passage.documentType, size: bytes.length, date: null,
+    updatedAt: '2026-11-20T00:00:00Z', online: true, indexed: false, storagePath: knowledge.storagePath };
+  const items = [{ documentId: document.id, expectedSourceSha256: document.sha256, expectedSourceVersion: document.version }];
+  const download = vi.fn(async () => ({ data: new Blob([new Uint8Array(bytes)]), error: null }));
+  const from = client.storage.from.bind(client.storage);
+  vi.spyOn(client.storage, 'from').mockImplementation(bucket => ({ ...from(bucket), download }) as unknown as ReturnType<typeof from>);
+
+  const rpc = vi.mocked(client.rpc);
+  const send = rpc.getMockImplementation()!;
+  const response = (data: unknown, error: unknown = null) => ({ abortSignal: async () => ({ data, error }) }) as unknown as ReturnType<typeof send>;
+  rpc.mockImplementation((name, args = {}) => {
+    if (name === 'ai_knowledge_pending_sync_documents') {
+      onPending?.();
+      if (mode === 'temporary') return response(null, { message: 'temporary failure' });
+      return response(mode === 'denied' ? { allowed: false } : { allowed: true, documents: items });
+    }
+    if (name === 'ai_knowledge_access') return response({ allowed: true, revision: knowledge.revision, documents: [document] });
+    if (name === 'ai_knowledge_upsert_chunk_embeddings') {
+      if (mode === 'revoked') return response({ allowed: false });
+      const classification = mode === 'restricted' ? 'restricted' : passage.classification;
+      if (!Array.isArray(args.p_chunks)) return response({ allowed: true, permission_revision: knowledge.revision, classification });
+      const [chunk] = args.p_chunks as { text: string; chunkSha256: string }[];
+      knowledge.passages.push({ ...passage, excerpt: chunk.text, chunkSha256: chunk.chunkSha256 });
+      knowledge.unindexedAuthorizedCount = 0;
+      if (mode === 'refresh-denied') knowledge.allowed = false;
+      return response({ allowed: true, permission_revision: knowledge.revision, count: args.p_chunks.length });
+    }
+    return send(name, args);
+  });
+  return { ...db, rpc, download, passage, excerpt };
 }
 
 const q2 = { year: 2026, quarter: 2 };
@@ -159,6 +206,65 @@ it('binds a custom map question to the chosen IDs and withholds the selected tab
 });
 
 describe('shared knowledge tools', () => {
+  it('returns newly indexed citations in the same tool call with the updated count and disclosure policy', async () => {
+    const { call, calls, rpc, download, tools, passage, excerpt } = await pendingKnowledgeFixture();
+    const input = { query: 'HVAC system', buildingIds: [buildingId], documentTypes: ['application/pdf'], limit: 2 };
+    const output = await call('search_knowledge_base', input);
+    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, modelAllowed: false,
+      citations: [{ documentId: passage.documentId, passages: [expect.objectContaining({ excerpt, modelAllowed: false })] }] });
+    expect(rpc.mock.calls.filter(([name]) => name === 'ai_knowledge_pending_sync_documents')).toEqual([
+      ['ai_knowledge_pending_sync_documents', { p_actor: buildingId, p_effective: buildingId, p_session: sessionId,
+        p_parser_version: 'local-text/1', p_embedding_model: 'local-deterministic-1024',
+        p_filters: { buildingIds: input.buildingIds, documentTypes: input.documentTypes }, p_limit: 5 }],
+    ]);
+    const searches = calls.filter(({ name }) => name === 'ai_knowledge_hybrid_search');
+    expect(searches).toHaveLength(2);
+    expect(searches[0]).toEqual(searches[1]);
+    expect(download).toHaveBeenCalledOnce();
+    const model = await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' });
+    expect(JSON.stringify(model)).not.toContain(excerpt);
+  });
+
+  it.each(['denied', 'revoked', 'refresh-denied'] as const)('fails closed when knowledge authority is %s', async mode => {
+    const { call, receipts, download } = await pendingKnowledgeFixture({ mode });
+    await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+    if (mode !== 'refresh-denied') expect(download).not.toHaveBeenCalled();
+    expect(receipts).toHaveLength(0);
+  });
+
+  it.each(['temporary', 'unparseable', 'restricted'] as const)('preserves the pending count when a document is %s', async mode => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ data: [{ index: 0, embedding: [1, ...Array(1023).fill(0)] }] }));
+    if (mode === 'restricted') {
+      vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', 'https://bge.example.test/v1');
+      vi.stubGlobal('fetch', fetcher);
+    }
+    const { call, rpc } = await pendingKnowledgeFixture({ mode });
+    await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'no_data', unindexedAuthorizedCount: 1 });
+    expect(rpc.mock.calls.some(([name, args]) => name === 'ai_knowledge_upsert_chunk_embeddings' && Array.isArray(args?.p_chunks))).toBe(false);
+    if (mode === 'restricted') expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('does not substitute the initial result when the caller cancels synchronization', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled');
+    const { call, receipts } = await pendingKnowledgeFixture({ signal: controller.signal, onPending: () => controller.abort(reason) });
+    await expect(call('search_knowledge_base', { query: 'HVAC' })).rejects.toBe(reason);
+    expect(receipts).toHaveLength(0);
+  });
+
+  it('keeps the initial result when the synchronization timer expires', async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+    try {
+      const { call, download } = await pendingKnowledgeFixture({ onPending: () => controller.abort(new DOMException('Timed out', 'TimeoutError')) });
+      await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'no_data', unindexedAuthorizedCount: 1 });
+      expect(timeout).toHaveBeenCalledWith(20_000);
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('registers 14 strict schemas and rejects forged disclosure or storage arguments', () => {
     const { tools } = toolsFixture();
     expect(Object.keys(tools).sort()).toEqual(Object.keys(toolSchemas).sort());
@@ -184,9 +290,10 @@ describe('shared knowledge tools', () => {
     expect(calls).toContainEqual({ name: 'ai_knowledge_hybrid_search', args: expect.objectContaining({
       p_embedding_model: 'local-deterministic-1024', p_limit: 2, p_filters: { buildingIds: input.buildingIds, submarkets: input.submarkets, documentTypes: input.documentTypes },
     }) });
-    expect(output).toMatchObject({ status: 'ok', modelAllowed: false, citations: [{ documentId: p.documentId, sourceSha256: p.sourceSha256,
+    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, modelAllowed: false, citations: [{ documentId: p.documentId, sourceSha256: p.sourceSha256,
       sourceVersion: p.sourceVersion, passages: [expect.objectContaining({ pageNumber: 3, sectionLabel: p.sectionLabel, lineStart: 4,
         lineEnd: 7, locator: p.locator, excerpt: p.excerpt }), expect.objectContaining({ pageNumber: 4 })] }] });
+    expect(calls.map(({ name }) => name)).not.toContain('ai_knowledge_pending_sync_documents');
     expect(receipts[0].evidence.every(item => Object.isFrozen(item) && Object.isFrozen(item.scope) && verifyEvidence(item))).toBe(true);
     const model = await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' });
     expect(model).toMatchObject({ type: 'text', value: expect.stringContaining('通过界面直接交付') });

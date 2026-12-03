@@ -7,7 +7,7 @@ import * as XLSX from 'xlsx';
 import { describe, expect, it, vi } from 'vitest';
 import { bytesDigest } from '../../intelligence/knowledge/parser';
 import { createBgeM3EmbeddingProvider, createDeterministicLocalEmbeddingProvider } from './embeddings';
-import { prepareKnowledgeChunks, synchronizeAuthorizedKnowledge, synchronizeKnowledgeDocument } from './indexing';
+import { prepareKnowledgeChunks, synchronizeAuthorizedKnowledge, synchronizeKnowledgeDocument, synchronizePendingKnowledge } from './indexing';
 
 vi.mock('server-only', () => ({}));
 
@@ -46,7 +46,7 @@ async function batchFixture(originals: Original[], revokeAfterDownload = false) 
       let data: unknown;
       if (!granted && name !== 'ai_knowledge_access') {
         data = { allowed: false };
-      } else if (name === 'ai_knowledge_sync_documents') {
+      } else if (name === 'ai_knowledge_sync_documents' || name === 'ai_knowledge_pending_sync_documents') {
         data = { allowed: true, documents: inputs };
       } else if (name === 'ai_knowledge_access') {
         const { documentIds } = args.p_input as { documentIds: string[] };
@@ -66,7 +66,7 @@ async function batchFixture(originals: Original[], revokeAfterDownload = false) 
   const context = { client, signal: new AbortController().signal, identity: {
     actorId, effectiveUserId: actorId, sessionId: randomUUID(), expiresAt: Date.now() + 60_000,
   } };
-  return { context, inputs, rpc, policy, downloads };
+  return { context, inputs, rpc, policy, downloads, revoke: () => { granted = false; } };
 }
 
 async function fixture(text = '示例楼宇空调采用四管制', revokeAfterDownload = false) {
@@ -78,6 +78,45 @@ const image = { bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC
   mime: 'image/png', extension: 'png' };
 
 describe('knowledge indexing', () => {
+  it('syncs only the pending scope with the current identity, model, filters and default limit', async () => {
+    const { context, inputs, rpc, downloads } = await batchFixture([
+      image, { bytes: await word('受限技术资料'), mime: docx, extension: 'docx', classification: 'restricted' },
+      { bytes: await word('可索引技术资料'), mime: docx, extension: 'docx' },
+    ]);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [{ index: 0, embedding: Array(1024).fill(1) }] }));
+    const provider = createBgeM3EmbeddingProvider({ baseUrl: 'https://bge.example.test', endpointTrust: 'compliant-internal', fetcher });
+    const filters = { documentIds: inputs.map(input => input.documentId) };
+    const onSkip = vi.fn();
+    await expect(synchronizePendingKnowledge(context, provider, { filters, onSkip })).resolves.toBe(1);
+    expect(rpc).toHaveBeenNthCalledWith(1, 'ai_knowledge_pending_sync_documents', {
+      p_actor: context.identity.actorId, p_effective: context.identity.effectiveUserId, p_session: context.identity.sessionId,
+      p_parser_version: 'local-text/1', p_embedding_model: provider.modelId, p_filters: filters, p_limit: 5,
+    });
+    expect(onSkip.mock.calls).toEqual([
+      [{ documentId: inputs[0].documentId, reason: 'KNOWLEDGE_FORMAT_UNSUPPORTED' }],
+      [{ documentId: inputs[1].documentId, reason: 'KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED' }],
+    ]);
+    expect(downloads).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).input).toEqual(['可索引技术资料']);
+    const writes = rpc.mock.calls.filter(([name, args]) => name === 'ai_knowledge_upsert_chunk_embeddings' && Array.isArray(args.p_chunks));
+    expect(writes.map(([, args]) => args.p_document_id)).toEqual([inputs[2].documentId]);
+  });
+
+  it.each([0, 21, 1.5])('rejects invalid pending batch size %s before any RPC', async maxDocuments => {
+    const { context, rpc } = await batchFixture([]);
+    await expect(synchronizePendingKnowledge(context, createDeterministicLocalEmbeddingProvider(), { maxDocuments })).rejects.toThrow();
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('rejects revocation in the pending batch (after download: %s)', async afterDownload => {
+    const { context, downloads, revoke } = await fixture(undefined, afterDownload);
+    if (!afterDownload) revoke();
+    await expect(synchronizePendingKnowledge(context, createDeterministicLocalEmbeddingProvider()))
+      .rejects.toThrow(afterDownload ? 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED' : 'QUERY_DENIED');
+    expect(downloads).toHaveBeenCalledTimes(afterDownload ? 1 : 0);
+  });
+
   it('skips images and no-text scans and publishes the later workbook', async () => {
     const pdf = await PDFDocument.create();
     pdf.addPage().drawImage(await pdf.embedPng(image.bytes));

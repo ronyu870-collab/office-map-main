@@ -1,5 +1,5 @@
 /**
- * Run from a current Next production build with PG17, PostgREST, Chrome and
+ * Run from a current Next production build with PG17 + pgvector, PostgREST, Chrome and
  * playwright-core installed (or set PERF_PLAYWRIGHT_MODULE). Use a build
  * without public Supabase variables; its example.supabase.co fallback is
  * routed to the fixture gateway. COLLIERS_AI_V2_E2E_REPORT is repository-local.
@@ -326,7 +326,8 @@ async function seed(db) {
   await installBusinessFixture(sql);
   await installKnowledgeFixture(sql);
   for (const migration of ['20261105153236_building_photos.sql', '20261125152942_ai_control_center.sql',
-    '20261201182000_ai_phase_one_operations.sql']) await apply(migration);
+    '20261201182000_ai_phase_one_operations.sql', '20261202190000_ai_hybrid_knowledge_base.sql',
+    '20261203143500_ai_knowledge_pending_sync.sql']) await apply(migration);
 
   await sql.query("update public.buildings set submarket='金融街' where id=$1", [BUILDINGS[1]]);
   await sql.query(`insert into public.building_metrics
