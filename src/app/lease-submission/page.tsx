@@ -8,7 +8,7 @@ import dynamic from 'next/dynamic';
 import { formatLeaseRent } from '@/src/utils/formatLeaseRent';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Building2, CheckCircle2, CircleAlert, Edit2, Gift, Plus, RotateCcw } from 'lucide-react';
+import { Building2, Edit2, Gift, Plus, RotateCcw } from 'lucide-react';
 
 import { getSessionFast } from '@/src/services/Auth';
 import { getAllBrokers, getAllSubmissions, getMySubmissions, getWeeklyProgress, readOwnLeaseForRecovery } from '@/src/services/leaseTransactionSubmitService';
@@ -81,11 +81,11 @@ function MySubmissionTable({ items, pending, userName, canWrite, onEdit, onTrans
       <div className={`flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5 ${items?.length ? 'border-b border-slate-200/80' : ''}`}>
         <div>
           <h2 className="text-[13px] font-semibold text-slate-900">我的提交记录</h2>
-          <p className="mt-0.5 text-[10px] text-slate-400">{userName || '用户'}{items ? ` · 共 ${items.length} 条成交记录` : ''}</p>
+          <p className="mt-0.5 text-xs text-slate-400">{userName || '用户'}{items ? ` · 共 ${items.length} 条成交记录` : ''}</p>
         </div>
         {items?.length === 0 && <p className="text-xs text-slate-500">暂无提交记录</p>}
         {totalPages > 1 && (
-          <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <button type="button" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page === 1} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">上一页</button>
             <span className="min-w-9 text-center tabular-nums">{page}/{totalPages}</span>
             <button type="button" onClick={() => setPage((value) => Math.min(totalPages, value + 1))} disabled={page === totalPages} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">下一页</button>
@@ -96,8 +96,8 @@ function MySubmissionTable({ items, pending, userName, canWrite, onEdit, onTrans
         <div className="px-4 py-4 text-xs text-slate-500">{pending ? '正在加载提交记录…' : '暂时无法显示提交记录'}</div>
       ) : items.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] text-[11px]">
-            <thead className="bg-slate-50/90 text-[10px] text-slate-500">
+          <table className="w-full min-w-[900px] text-[13px]">
+            <thead className="bg-slate-50/90 text-xs text-slate-500">
               <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
             </thead>
             <tbody>{current.map((item, index) => (
@@ -115,7 +115,7 @@ function MySubmissionTable({ items, pending, userName, canWrite, onEdit, onTrans
                       <Button variant="ghost" size="sm" onClick={() => onEdit(item)}><Edit2 size={16} aria-hidden="true" />编辑</Button>
                       <Button variant="ghost" size="sm" onClick={() => onTransfer(item)}><Gift size={16} aria-hidden="true" />转交</Button>
                     </div>
-                  ) : <span className="text-[10px] font-medium text-slate-400">只读</span>}
+                  ) : <span className="text-xs font-medium text-slate-400">只读</span>}
                 </td>
               </tr>
             ))}</tbody>
@@ -140,7 +140,6 @@ export default function LeaseSubmissionPage() {
   const [teamError, setTeamError] = React.useState<string | null>(null);
   const [showForm, setShowForm] = React.useState(false);
   const [editingRecord, setEditingRecord] = React.useState<LeaseTransaction | null>(null);
-  const [lastSubmissionAt, setLastSubmissionAt] = React.useState<Date | null>(null);
   const [transferringRecord, setTransferringRecord] = React.useState<LeaseTransferRecord | null>(null);
   const [brokers, setBrokers] = React.useState<Array<{ user_id: string; name: string }>>([]);
   const [selectedBrokerId, setSelectedBrokerId] = React.useState('');
@@ -155,7 +154,6 @@ export default function LeaseSubmissionPage() {
   const activeUserRef = React.useRef(userId);
   const [buildingSelection, setBuildingSelection] = React.useState<{ record: LeaseTransaction; trigger: HTMLButtonElement } | null>(null);
   const canWrite = canWriteBusinessData(userRole);
-  const coreLoading = progressPending || submissionsPending;
 
   const syncPendingTransfers = React.useCallback((uid: string) => {
     try {
@@ -265,7 +263,6 @@ export default function LeaseSubmissionPage() {
 
   const refreshData = React.useCallback(async () => {
     if (!userId) return;
-    setLastSubmissionAt(new Date());
     void loadTeamData(userRole);
     await loadCoreData(userId);
   }, [loadCoreData, loadTeamData, userId, userRole]);
@@ -372,7 +369,6 @@ export default function LeaseSubmissionPage() {
   const complete = Boolean(progress && progress.submittedCount >= progress.targetCount);
   const progressLabel = progress ? complete ? '本周已完成' : '本周进行中' : progressPending ? '周进度加载中' : '周进度暂不可用';
   const admin = isUserAdmin(userRole);
-  const coreReadFailed = Boolean(progressError || submissionsError);
   const monitoringLinkClass = 'items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]';
 
   return (
@@ -390,16 +386,16 @@ export default function LeaseSubmissionPage() {
             <>
               {admin && <Link href="/lease-submission/monitoring" className={`hidden min-h-8 sm:inline-flex ${monitoringLinkClass}`}>团队监控</Link>}
               {admin && !getImpersonationTargetUserId() && <LeaseExpiryLink variant="compact" />}
-              {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[11px] font-medium text-slate-400">只读模式</span>}
+              {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[13px] font-medium text-slate-400">只读模式</span>}
             </>
           )}
         />
         {admin && <div className="flex justify-end px-3 sm:hidden"><Link href="/lease-submission/monitoring" className={`inline-flex min-h-11 ${monitoringLinkClass}`}>团队监控</Link></div>}
       </header>
 
-      <main className="mx-auto max-w-[1500px] space-y-3 p-3 sm:p-5">
-        <section className="overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] sm:flex sm:items-center sm:justify-between sm:gap-4 sm:px-5" aria-label="租赁成交填报状态">
-          <dl className="grid grid-cols-2 px-3 py-3 sm:w-1/2 sm:max-w-[22rem] sm:shrink-0 sm:px-0 sm:py-2">
+      <main className="mx-auto max-w-[1800px] space-y-3 px-4 py-3 sm:p-6">
+        <section className="overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] sm:px-5" aria-label="租赁成交填报状态">
+          <dl className="grid grid-cols-2 px-3 py-3 sm:max-w-md sm:px-0">
             <div className="min-w-0 pr-3">
               <dt className="text-[13px] font-medium">本周目标</dt>
               {progress ? (
@@ -427,20 +423,6 @@ export default function LeaseSubmissionPage() {
               ) : <dd className="mt-1 text-xs text-[var(--cd-color-text-secondary)]">{submissionsPending ? '读取中…' : '暂不可用'}</dd>}
             </div>
           </dl>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--cd-color-border)]/55 px-3 py-2 text-xs text-[var(--cd-color-text-secondary)] sm:justify-end sm:border-t-0 sm:px-0">
-            <p role="status" className="inline-flex items-center gap-1.5">
-              {coreLoading ? <RotateCcw aria-hidden="true" size={13} className="shrink-0 text-[var(--cd-color-brand)] motion-safe:animate-spin" />
-                : coreReadFailed ? <CircleAlert aria-hidden="true" size={13} className="shrink-0 text-[var(--cd-color-warning)]" />
-                : <CheckCircle2 aria-hidden="true" size={13} className="shrink-0 text-[var(--cd-color-success)]" />}
-              {coreLoading ? '正在刷新数据' : coreReadFailed ? '数据未完整读取' : '数据已就绪'}
-            </p>
-            <p className="flex flex-wrap items-baseline gap-x-1.5 border-l border-[var(--cd-color-border)] pl-3 tabular-nums">
-              <span>最近写入</span>
-              {lastSubmissionAt
-                ? <time dateTime={lastSubmissionAt.toISOString()}>{lastSubmissionAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</time>
-                : <span>本次会话暂无</span>}
-            </p>
-          </div>
         </section>
 
         {resumeError && <p role="status" className="flex items-center gap-2 text-sm text-amber-800">{resumeError}
@@ -479,10 +461,10 @@ export default function LeaseSubmissionPage() {
             </>
           )}
         >
-              <div className="mb-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600"><div className="font-semibold text-slate-900">{transferringRecord.company || '待确认成交记录'}</div><div className="mt-1 flex items-center gap-1"><Building2 size={11} /> {transferringRecord.new_building || '-'} · {transferringRecord.area_sqm?.toLocaleString('zh-CN') || '-'} ㎡</div></div>
+              <div className="mb-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] text-slate-600"><div className="font-semibold text-slate-900">{transferringRecord.company || '待确认成交记录'}</div><div className="mt-1 flex items-center gap-1"><Building2 size={11} /> {transferringRecord.new_building || '-'} · {transferringRecord.area_sqm?.toLocaleString('zh-CN') || '-'} ㎡</div></div>
               {transferPending?.state === 'unknown' && <div className="mb-3"><ValidationMessage severity="warning">原转交结果尚未确认，接收人已锁定。请确认原操作后再进行新的转交。</ValidationMessage></div>}
               {transferError && <div className="mb-3"><ValidationMessage severity="error">{transferError}</ValidationMessage></div>}
-              <label htmlFor="transfer-target" className="mb-1 block text-[11px] font-medium text-slate-600">选择接收人</label>
+              <label htmlFor="transfer-target" className="mb-1 block text-[13px] font-medium text-slate-600">选择接收人</label>
               <select id="transfer-target" value={selectedBrokerId} disabled={transferring || Boolean(transferPending)} onChange={(event) => setSelectedBrokerId(event.target.value)} className="min-h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs outline-none focus:border-[#003e7e]"><option value="">请选择…</option>{transferPending && !brokers.some((broker) => broker.user_id === transferPending.targetUserId) && <option value={transferPending.targetUserId}>原操作接收人（待确认）</option>}{brokers.map((broker) => <option key={broker.user_id} value={broker.user_id}>{broker.name}</option>)}</select>
         </Dialog>
       )}

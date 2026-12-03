@@ -25,14 +25,6 @@ describe('lease history workbench presentation contract', () => {
     expect(source).toContain('成交记录');
   });
 
-  it('keeps identity semantics available without dedicating noisy table columns to them', () => {
-    expect(source).toContain("if (scope === 'exact') return '精确到楼宇';");
-    expect(source).toContain("if (scope === 'project') return '项目级';");
-    expect(source).toContain("return '未关联';");
-    expect(source).toContain('仅确认到项目，未指定具体塔楼');
-    expect(source).not.toContain("'来源', '楼宇关联'");
-  });
-
   it('keeps row detail pivots while removing the duplicate floating back action on the database route', () => {
     expect(source).toContain('成交详情');
     expect(source).toContain('查看同名企业成交');

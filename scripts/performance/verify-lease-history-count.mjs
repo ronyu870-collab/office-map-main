@@ -60,7 +60,8 @@ try {
       const initial = page.waitForRequest(request => new URL(request.url()).pathname === '/api/lease-transactions/read');
       await page.goto(new URL('/lease-submission/history', base).href);
       await initial;
-      const row = page.locator('tbody tr').filter({ hasText: /Alpha Fixture 0/ });
+      const firstRecord = records[0];
+      const row = page.locator('tbody tr').filter({ has: page.getByText(firstRecord.company, { exact: true }) });
       const next = page.getByRole('button', { name: '下一页' });
       if (baseline) {
         await page.waitForTimeout(250);
@@ -74,12 +75,15 @@ try {
         if (process.env.PERF_HISTORY_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.PERF_HISTORY_SCREENSHOT_DIR}/history-${width}${hasTouch && width >= 640 ? '-touch' : ''}.png` });
         assert.ok(dimensions.table <= dimensions.available + 1 && dimensions.page <= width + 1,
           `all primary fields and the detail trigger must fit ${width}px: ${JSON.stringify(dimensions)}`);
-        await page.getByText('正在统计总数…', { exact: true }).waitFor();
         assert.equal(await page.getByText('0 条', { exact: true }).count(), 0);
+        assert.equal(await page.getByText('53 条', { exact: true }).count(), 0);
         assert.equal(await next.isDisabled(), true);
         await (hasTouch ? row.tap() : row.click());
         const drawer = page.getByRole('dialog', { name: '成交详情' });
-        await drawer.getByText(/仅确认到项目，未指定具体塔楼/).waitFor();
+        await drawer.getByText(firstRecord.company, { exact: true }).waitFor();
+        await drawer.getByText(firstRecord.new_building, { exact: true }).waitFor();
+        await drawer.getByText(`${firstRecord.area_sqm} ㎡`, { exact: true }).waitFor();
+        assert.doesNotMatch(await drawer.innerText(), /仅确认到项目|项目级记录|building_match_scope/);
         if (hasTouch) await drawer.getByRole('button', { name: '关闭', exact: true }).tap();
         else await page.keyboard.press('Escape');
         await drawer.waitFor({ state: 'hidden' });

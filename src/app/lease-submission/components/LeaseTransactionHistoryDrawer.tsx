@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ChevronDown, History, Loader2, Search, ShieldCheck, X } from 'lucide-react';
+import { ChevronDown, History, Loader2, Search, X } from 'lucide-react';
 
 import { supabase } from '@/src/services/supabaseClient';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
@@ -182,7 +182,6 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
                 <History size={16} className="shrink-0 text-[#003e7e]" />
                 <h2 className="truncate text-sm font-semibold text-zinc-900">{title}</h2>
               </div>
-              <p className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400"><ShieldCheck size={12} />仅管理员可见 · 数据库自动留痕</p>
             </div>
             <button type="button" onClick={onClose} className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700" aria-label="关闭变更记录"><X size={17} /></button>
           </div>
@@ -229,19 +228,19 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-semibold text-zinc-800">{operatorName}</span>
-                          <span className="text-[11px] text-zinc-400">{formatTime(row.occurred_at || row.created_at)}</span>
-                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-[#003e7e]">{changes.length > 0 ? `修改 ${changes.length} 项` : '系统字段变更'}</span>
+                          <span className="text-[13px] text-zinc-600">{formatTime(row.occurred_at || row.created_at)}</span>
+                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[13px] font-medium text-[#003e7e]">{changes.length > 0 ? `修改 ${changes.length} 项` : '其他修改'}</span>
                         </div>
-                        <p className="mt-1 truncate text-[11px] text-zinc-500">{row.target_name || [row.new_values?.company, row.new_values?.new_building].filter(Boolean).join(' · ') || row.target_id || '成交记录'}</p>
+                        <p className="mt-1 truncate text-[13px] text-zinc-500">{row.target_name || [row.new_values?.company, row.new_values?.new_building].filter(Boolean).join(' · ') || '成交记录'}</p>
                       </div>
                     </button>
                     {expanded && (
                       <div className="border-t border-zinc-100 bg-zinc-50/60 px-5 py-3">
                         {changes.length > 0 ? (
                           <div className="overflow-hidden rounded-md border border-zinc-200 bg-white">
-                            <div className="grid grid-cols-[minmax(90px,.8fr)_1fr_1fr] border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-[10px] font-semibold text-zinc-400"><span>字段</span><span>修改前</span><span>修改后</span></div>
+                            <div className="grid grid-cols-[minmax(90px,.8fr)_1fr_1fr] border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-[13px] font-semibold text-zinc-400"><span>字段</span><span>修改前</span><span>修改后</span></div>
                             {changes.map((change) => (
-                              <div key={change.key} className="grid grid-cols-[minmax(90px,.8fr)_1fr_1fr] border-b border-zinc-100 px-3 py-2 text-[11px] last:border-b-0">
+                              <div key={change.key} className="grid grid-cols-[minmax(90px,.8fr)_1fr_1fr] border-b border-zinc-100 px-3 py-2 text-[13px] last:border-b-0">
                                 <span className="font-medium text-zinc-600">{change.label}</span>
                                 <span className="break-words pr-3 text-zinc-500">{change.beforeText}</span>
                                 <span className="break-words font-medium text-zinc-800">{change.afterText}</span>
@@ -249,7 +248,7 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
                             ))}
                           </div>
                         ) : (
-                          <p className="rounded-md border border-zinc-200 bg-white px-3 py-3 text-[11px] text-zinc-500">本次只涉及记录归属或系统字段变化，业务字段未发生变化。</p>
+                          <p className="rounded-md border border-zinc-200 bg-white px-3 py-3 text-[13px] text-zinc-500">成交内容无变动。</p>
                         )}
                       </div>
                     )}
@@ -260,7 +259,7 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
           )}
         </div>
 
-        <footer className="flex shrink-0 items-center justify-between border-t border-zinc-200 bg-white px-5 py-3 text-[10px] text-zinc-400">
+        <footer className="flex shrink-0 items-center justify-between border-t border-zinc-200 bg-white px-5 py-3 text-[13px] text-zinc-600">
           <span>当前显示 {filteredRows.length} 条</span>
           {!record && rows.length >= MAX_HISTORY_ROWS && <span>最多加载最近 {MAX_HISTORY_ROWS} 条，可通过筛选缩小范围</span>}
         </footer>

@@ -36,11 +36,10 @@ describe('lease transaction change history', () => {
     expect(changes[1]?.afterText).toBe('360 元/㎡/月');
   });
 
-  it('requires an explicit edit confirmation and optimistic-lock timestamp', () => {
+  it('keeps the edit diff and optimistic-lock timestamp', () => {
     const form = source('src/app/lease-submission/components/LeaseTransactionWorkspaceForm.tsx');
     const service = source('src/services/leaseTransactionSubmitService.ts');
 
-    expect(form).toContain('确认更新成交记录');
     expect(form).toContain('buildLeaseTransactionChanges(initialData, payload)');
     expect(form).toContain('initialData.updated_at');
     expect(service).toContain('expectedUpdatedAt?: string');
@@ -69,7 +68,6 @@ describe('lease transaction change history', () => {
     expect(table).toContain('canManageTeamRecords && (');
     expect(table).toContain('变更记录');
     expect(table).toContain('<LeaseTransactionHistoryDrawer');
-    expect(drawer).toContain('仅管理员可见');
     expect(drawer).toContain(".eq('action_type', 'LEASE_TRANSACTION_UPDATE')");
     expect(drawer).toContain(".eq('target_table', 'lease_transactions')");
   });

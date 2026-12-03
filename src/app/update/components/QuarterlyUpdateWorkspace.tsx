@@ -552,9 +552,13 @@ export function QuarterlyUpdateWorkspace() {
   };
   const draftData = draftSnapshot.payload.regular;
   const futureSupplyDrafts = draftSnapshot.payload.future;
-  const saveState = submitting ? 'submitting' : draftSnapshot.error ? 'error' : draftSnapshot.saving ? 'saving' : draftSnapshot.dirty ? 'unsaved' : draftSnapshot.updatedAt ? 'saved' : 'idle';
-  const saveMessage = draftSnapshot.error ?? (draftSnapshot.dirty ? (draftSnapshot.localError ? '修改仍在本页，云端尚未确认' : '本机恢复副本已更新，等待云端确认') : draftSnapshot.loaded ? '云端版本已核验' : '正在读取云端草稿');
-  const lastSavedAt = draftSnapshot.updatedAt;
+  const needsEditingConfirmation = !editingAcknowledged && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
+  const confirmEditing = () => {
+    if (!clientAckKey || referencePending || !window.confirm('如有其他填报页面，请先保存并关闭。确认开始填写？')) return;
+    try { storage?.setItem(clientAckKey, 'saved-closed-legacy-pages'); } catch { /* Keep the confirmation for this page. */ }
+    setAcknowledgedEditorKey(clientAckKey);
+  };
+  const saveState = submitting ? 'submitting' : draftSnapshot.error ? 'error' : draftSnapshot.saving ? 'saving' : draftSnapshot.dirty ? (draftSnapshot.locallyPersisted ? 'staged' : 'unsaved') : draftSnapshot.loaded && draftSnapshot.updatedAt ? 'saved' : 'idle';
 
   React.useEffect(() => {
     if (!draftUserId || !periodReady || !scopeReady) return;
@@ -647,13 +651,13 @@ export function QuarterlyUpdateWorkspace() {
           seen.add(key); return true;
         });
         if (!cancelled) setFormalRows(latest);
-      } catch { if (!cancelled) setFormalError('本季度正式提交记录读取失败；不代表没有提交，草稿未受影响。'); }
+      } catch { if (!cancelled) setFormalError('提交记录加载失败，请重试。'); }
       finally { if (!cancelled) setFormalLoading(false); }
     })();
     void readQuarterlyPages<Record<string, string>>((from, to) => supabase.from('quarterly_submission_provenance')
       .select('submission_id,entity_kind,source').eq('user_id', draftUserId).eq('record_year', submitYear).eq('record_quarter', submitQuarter).order('submission_id').range(from, to))
       .then((rows) => { if (!cancelled) setFormalProvenance(Object.fromEntries(rows.map((row) => [`${row.entity_kind}:${row.submission_id}`, row.source]))); })
-      .catch(() => { if (!cancelled) setProvenanceError('提交来源暂不可读；不能据此判断记录是否经新流程确认。'); });
+      .catch(() => { if (!cancelled) setProvenanceError('提交来源暂不可用。'); });
     return () => { cancelled = true; };
   }, [draftUserId, formalRefresh, periodReady, submitQuarter, submitYear]);
 
@@ -730,11 +734,16 @@ export function QuarterlyUpdateWorkspace() {
   const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
 
   const projectLabel = (building: any) => String(building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '未命名项目');
-  const referenceLabel = (reference: any) => {
-    if (!reference) return '上季暂无可用数据';
-    const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
-    const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
-    return `${Number(reference.record_year) === lastYear && Number(reference.record_quarter) === lastQuarter ? '上季度' : '上季缺失 · 参考'} ${reference.record_year} Q${reference.record_quarter}`;
+  const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
+  const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
+  const previousPeriod = `${lastYear} Q${lastQuarter}`;
+  const referencePeriod = (reference: { record_year: number | string; record_quarter: number | string }) => `${reference.record_year} Q${reference.record_quarter}`;
+  const sharedReferencePeriod = referenceStatus === 'ready' && filteredBuildings.length > 0
+    && filteredBuildings.every(building => !building._isFutureSupply && building._referenceData && referencePeriod(building._referenceData) === previousPeriod)
+    ? previousPeriod : null;
+  const referenceLabel = (reference: { record_year: number | string; record_quarter: number | string } | null | undefined) => {
+    if (!reference) return referenceStatus === 'ready' ? '无上季数据' : null;
+    return sharedReferencePeriod ? null : `参考 ${referencePeriod(reference)}`;
   };
   const applyBatch = (changes: ReturnType<typeof planQuarterlyBatch>) => {
     if (readOnly || submissionLock.current || batch?.scope !== mobileScope) return '当前范围不可写，请重新打开批量填写。';
@@ -937,7 +946,7 @@ export function QuarterlyUpdateWorkspace() {
           title={<span className="flex items-center gap-2 max-sm:flex-wrap max-sm:gap-y-0">季度数据填报<Badge tone="brand">{submitYear} Q{submitQuarter}</Badge>{readOnly ? <Badge tone="warning">只读</Badge> : null}</span>}
           status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `管理员预览 · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
           homeHref="/"
-          actions={<SaveStatus state={saveState} message={saveMessage} savedAt={lastSavedAt} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
+          actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
@@ -964,14 +973,14 @@ export function QuarterlyUpdateWorkspace() {
         </div>
       </Dialog>}
 
-      <div className="flex shrink-0 items-center gap-1 border-b border-zinc-200 bg-white px-3 py-2 sm:px-5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3 py-2 sm:px-5">
         {(['GradeA', 'GradeB', 'BP'] as const).map((tab) => (
           <button
             key={tab}
             type="button"
             onClick={() => { void switchTab(tab); }}
             disabled={submitting}
-            className={`rounded-[4px] border px-3 py-1.5 text-[13px] font-semibold transition ${currentTab === tab ? 'border-[#003e7e] bg-[#003e7e] text-white' : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'}`}
+            className={`rounded-md border px-2.5 py-1.5 text-[13px] sm:px-3 font-semibold transition ${currentTab === tab ? 'border-[#003e7e] bg-[#003e7e] text-white' : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'}`}
           >
             {TAB_LABELS[tab]}
           </button>
@@ -1003,15 +1012,6 @@ export function QuarterlyUpdateWorkspace() {
         {referencePending ? '正在读取历史参考，暂时只读。' : '历史参考暂不可用，按已有楼宇资料显示。'}
       </p>}
 
-      {!editingAcknowledged && canWriteBusinessData(userRole) && !isPreview && !isImpersonating && <section className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-950 sm:px-5" aria-label="新版编辑安全确认">
-        <p className="min-w-0 flex-1 basis-52 leading-relaxed">请先保存并关闭其他设备或标签页中的旧版填报页面。</p>
-        <button type="button" disabled={referencePending} className="min-h-9 shrink-0 rounded border border-amber-400 bg-white px-3 py-1.5 font-semibold disabled:opacity-50" onClick={() => {
-          if (!clientAckKey) return;
-          try { storage?.setItem(clientAckKey, 'saved-closed-legacy-pages'); } catch { /* The current page can still record the explicit acknowledgement. */ }
-          setAcknowledgedEditorKey(clientAckKey);
-        }}>开始填写</button>
-      </section>}
-
       {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || attemptState.attempt?.hasPending()) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px]" aria-label="填报提示">
         {draftSnapshot.error && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.error}</div>}
         {draftSnapshot.localError && !isPreview && !isImpersonating && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.localError}</div>}
@@ -1024,14 +1024,13 @@ export function QuarterlyUpdateWorkspace() {
         {submitError && <p role="alert" className="mb-2 text-rose-700">{submitError}</p>}
         {legacyReference && !referenceChoice && <div className="mt-2 rounded border border-zinc-200 bg-zinc-50 p-2 text-zinc-700" role="status" aria-label="原草稿参考提示">
           <strong>历史草稿</strong> · {historicalProjects.length} 个项目
-          <p className="mt-1">载入后请核对季度和数据，再保存或提交。</p>
+          <p className="mt-1">恢复前请核对季度。</p>
           <div className="mt-1 text-[13px]">{historicalProjects.slice(0, 3).map(({ building, row }) => <div key={projectKey(building)}>{projectLabel(building)}：报价 {row.qQuote ?? '未填'}，表面租金 {row.qFace ?? '未填'}，空置面积 {row.qVacArea ?? '未填'}</div>)}</div>
-          <div className="mt-2 flex flex-wrap items-center gap-3">{!readOnly && <button type="button" className="min-h-9 rounded border border-zinc-300 bg-white px-3 py-1 font-semibold" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}<button type="button" className="min-h-9 px-2 text-zinc-500" disabled={!referenceDisplayKey || submitting} onClick={() => rememberReferenceChoice('ignored')}>{canRememberReferenceChoice ? '暂不使用' : '收起提示'}</button></div>
-          <p className="mt-1 text-[13px] text-zinc-500">暂不使用会保留草稿，当前填写不变。</p>
+          <div className="mt-2 flex flex-wrap items-center gap-3">{!readOnly && <button type="button" className="min-h-9 rounded border border-zinc-300 bg-white px-3 py-1 font-semibold" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}<button type="button" className="min-h-9 px-2 text-zinc-500" disabled={!referenceDisplayKey || submitting} onClick={() => rememberReferenceChoice('ignored')}>{canRememberReferenceChoice ? '暂不恢复' : '收起提示'}</button></div>
         </div>}
         <div className="mt-2">
           {referenceChoice && referenceDisplayKey && referenceChoiceStorageFailed[referenceDisplayKey] && <p role="status" className="mb-2 text-amber-800">仅在本页收起，浏览器未能记住选择</p>}
-          <p className="mb-2">{submitYear} Q{submitQuarter} · {TAB_LABELS[currentTab]}。使用历史数据前请核对季度。</p>{provenanceError && <p role="alert" className="mb-2 text-amber-800">{provenanceError}</p>}
+          <p className="mb-2">{submitYear} Q{submitQuarter} · {TAB_LABELS[currentTab]}</p>{provenanceError && <p role="alert" className="mb-2 text-amber-800">{provenanceError}</p>}
           {formalLoading && <p role="status" className="mb-2 text-zinc-500">正在加载记录…</p>}
           {formalError && <div role="alert" className="mb-2 text-rose-700">{formalError} <button type="button" className="underline" onClick={() => setFormalRefresh((value) => value + 1)}>重试</button></div>}
           {!readOnly && <button type="button" className="mb-2 min-h-9 rounded border px-3 py-1" disabled={!draftSnapshot.loaded || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing) || !categoryFormalRows.length} onClick={restoreFormalRows}>载入已提交数据</button>}
@@ -1047,17 +1046,16 @@ export function QuarterlyUpdateWorkspace() {
                       <span className="mr-2 text-slate-500 md:hidden">{label}</span>{row[field] ?? '未填'}
                     </td>
                   ))}
-                  <td className="col-span-2 p-1"><span className="mr-2 text-slate-500 md:hidden">来源</span>{formalProvenance[`${row.building_id ? 'regular' : 'future'}:${row.id}`] === 'user_confirmed_submission' ? '新流程用户提交（非独立核验）' : '来源未确认'}</td>
+                  <td className="col-span-2 p-1"><span className="mr-2 text-slate-500 md:hidden">来源</span>{formalProvenance[`${row.building_id ? 'regular' : 'future'}:${row.id}`] === 'user_confirmed_submission' ? '顾问提交' : '—'}</td>
                 </tr>
               ))}</tbody>
             </table>
           </div>
-          {draftSnapshot.quarantined && <details open className="mt-3"><summary>格式异常的原始草稿（已隔离，未覆盖）</summary><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.quarantined.raw, null, 2)}</pre></details>}
-          {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">原稿保存时间：{draftSnapshot.historical.updatedAt}。保存时间不代表数据所属季度。</p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不使用</button>}<pre className="whitespace-pre-wrap break-all text-[13px]">{JSON.stringify(packDraft(historicalPayload), null, 2)}</pre></details>}
-          {!isPreview && !isImpersonating && <p className="mt-3 text-zinc-500">清理本机备份前，请先保存草稿或导出备份。</p>}
+          {draftSnapshot.quarantined && <details open className="mt-3"><summary>草稿无法读取</summary><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.quarantined.raw, null, 2)}</pre></details>}
+          {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">保存于 <time dateTime={draftSnapshot.historical.updatedAt}>{new Date(draftSnapshot.historical.updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' })}</time></p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不恢复</button>}<pre className="whitespace-pre-wrap break-all text-[13px]">{JSON.stringify(packDraft(historicalPayload), null, 2)}</pre></details>}
           {!readOnly && <button type="button" className="mt-2 underline" disabled={draftSnapshot.dirty || draftSnapshot.saving || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)} onClick={() => {
-            if (window.confirm('仅清除此分类已同步的本机当前副本；云端草稿与恢复历史不受影响。继续？')) draftStore.clearAcknowledgedLocalCopy();
-          }}>清除已同步的本机当前副本</button>}
+            if (window.confirm('清除此分类已保存的本机备份？')) draftStore.clearAcknowledgedLocalCopy();
+          }}>清除此分类的本机备份</button>}
           {!readOnly && <button type="button" className="ml-3 mt-2 underline" onClick={() => {
             if (Array.from(stores.current.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving)) { setSubmitError('仍有未同步修改，请先保存或导出，不能清除恢复副本。'); return; }
             try {
@@ -1065,13 +1063,13 @@ export function QuarterlyUpdateWorkspace() {
               if (inspection.status === 'invalid') { setSubmitError('无法确认本机恢复副本状态，未执行清除。请先导出并检查异常副本。'); return; }
               if (inspection.status === 'pending') { setSubmitError('有其他季度/分类的未同步修改或未确认提交，请先导出并处理，不能清除。'); return; }
               const keys = inspection.keys;
-              if (!window.confirm('将删除此账号在本机的当前副本及全部冲突恢复历史（不可撤销）。云端记录不受影响。请先导出，确定清除？')) return;
+              if (!window.confirm('清除此账号的全部本机备份？清除后无法恢复，建议先导出。')) return;
               // A different window can create a pending request while confirmation is open.
               const confirmed = inspectAccountRecovery(window.localStorage, draftUserId);
               if (confirmed.status !== 'safe') { setSubmitError('本机恢复副本状态已变化，未执行清除；请重新检查并导出。'); return; }
               keys.filter((key) => confirmed.keys.includes(key)).forEach((key) => window.localStorage.removeItem(key));
             } catch { setSubmitError('无法确认本机恢复副本状态，未执行清除。'); }
-          }}>清除此账号本机恢复历史</button>}
+          }}>清除此账号的全部本机备份</button>}
         </div>
         </section>
       </Dialog>
@@ -1092,7 +1090,7 @@ export function QuarterlyUpdateWorkspace() {
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-800">
                   <CheckCircle2 size={15} />
                   <strong>提交成功</strong>
-                  <span>已写入 {completionNotice.total} 条（普通楼宇 {completionNotice.regular} / 未来供应 {completionNotice.future}）。云草稿已保留。</span>
+                  <span>{completionNotice.total} 条 · 普通楼宇 {completionNotice.regular} 条 / 未来供应 {completionNotice.future} 条</span>
                   <button onClick={() => setCompletionNotice(null)} className="ml-auto font-semibold underline underline-offset-2">继续录入</button>
                 </div>
               ) : (
@@ -1109,12 +1107,12 @@ export function QuarterlyUpdateWorkspace() {
               <thead className="sticky top-0 z-20 bg-white">
                 <tr className="border-b border-zinc-200 text-[13px] text-zinc-500">
                   <th colSpan={5} className="border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 text-left">项目概况</th>
-                  <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考</th>
+                  <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考{sharedReferencePeriod && ` · ${sharedReferencePeriod}`}</th>
                   <th colSpan={10} className="bg-slate-100 px-2 py-1.5 text-left text-amber-800">本季度填报</th>
                 </tr>
                 <tr className="border-b border-zinc-200 bg-white text-zinc-600">
                   {['序号','项目','子市场','业主 / 物业','总面积','报价','物业费','表面租金','免租期','净有效租金','空置面积','空置率', ...QUARTERLY_ENTRY_COLUMNS.map((column) => column.label)].map((label, index) => (
-                    <th key={`${label}-${index}`} className={`whitespace-nowrap border-r border-zinc-100 px-2 py-2 font-semibold ${index === 1 ? 'sticky left-0 z-30 bg-white text-left' : index >= 12 ? 'bg-slate-50' : 'text-right'}`}>{label}</th>
+                    <th key={`${label}-${index}`} className={`whitespace-nowrap border-r border-zinc-100 px-2 py-2 font-semibold ${index === 1 ? 'sticky left-0 z-30 bg-white text-left' : index === 0 ? 'text-center' : index === 2 || index === 3 ? 'text-left' : index === 21 ? 'bg-slate-50 text-left' : index >= 12 ? 'bg-slate-50 text-right' : 'text-right'}`}>{label}</th>
                   ))}
                 </tr>
               </thead>
@@ -1127,6 +1125,7 @@ export function QuarterlyUpdateWorkspace() {
                   const issues = rowIssuesFor(building);
                   const issueFor = (field: string) => issues.find(issue => issue.field === field && issue.severity === 'error')?.message ?? issues.find(issue => issue.field === field)?.message;
                   const isFuture = building._isFutureSupply === true;
+                  const referenceNote = isFuture ? null : referenceLabel(building._referenceData);
                   const name = isFuture ? building.name : getVal(building, ['写字楼名称', 'Project Name CN', 'name']) || '-';
                   const submarket = isFuture ? building.submarket || '-' : getVal(building, ['子市场', 'SUBMARKET']) || '-';
                   const presentation = quarterlyPresentation(draft, totalArea, building._referenceData, isFuture);
@@ -1137,7 +1136,7 @@ export function QuarterlyUpdateWorkspace() {
                   return (
                     <tr data-batch-row={index} key={`${isFuture ? 'future' : 'building'}-${building.id}`} className={`border-b border-zinc-100 hover:bg-zinc-50/70 ${isFuture ? 'bg-amber-50/40' : ''}`}>
                       <td className="px-2 py-1.5 text-center text-zinc-400">{index + 1}</td>
-                      <td className={`sticky left-0 z-10 min-w-44 border-r border-zinc-200 px-2 py-1.5 font-semibold ${isFuture ? 'bg-amber-50 text-amber-800' : 'bg-white text-[#003e7e]'}`}><div className="truncate" title={String(name)}>{String(name)}</div>{!isFuture && <span className="block text-[13px] font-normal text-zinc-500">{referenceLabel(building._referenceData)}</span>}{issues.length > 0 && <span className="mt-0.5 inline-flex items-center gap-1 text-[13px] font-medium text-amber-700"><AlertTriangle size={10} /> 待检查</span>}</td>
+                      <td className={`sticky left-0 z-10 min-w-44 border-r border-zinc-200 px-2 py-1.5 font-semibold ${isFuture ? 'bg-amber-50 text-amber-800' : 'bg-white text-[#003e7e]'}`}><div className="truncate" title={String(name)}>{String(name)}</div>{referenceNote && <span className="block font-normal text-zinc-600">{referenceNote}</span>}{issues.length > 0 && <span className="mt-0.5 inline-flex items-center gap-1 text-[13px] font-medium text-amber-700"><AlertTriangle size={10} /> 待检查</span>}</td>
                       <td className="px-2 py-1.5 text-zinc-600">{String(submarket)}</td>
                       <td className="min-w-40 px-1 py-1"><div className="grid grid-cols-2 gap-1"><RowField value={draft.qOwner ?? defaultOwner} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline /><RowField value={draft.qPropMan ?? defaultPm} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline /></div></td>
                       <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? Math.round(totalArea).toLocaleString() : '未知'}</td>
@@ -1193,7 +1192,6 @@ export function QuarterlyUpdateWorkspace() {
               return (
                 <section key={projectKey(building)} className="px-3 py-3" aria-label={`${String(name)}填报`}>
                   <p className="mb-2 text-[13px] leading-4 text-slate-500">{String(building.submarket || '')}</p>
-                  {!building._isFutureSupply && <p className="mb-2 text-sm text-slate-600">{referenceLabel(reference)}</p>}
                   <div className="grid grid-cols-2 gap-3">
                     <label><span className="mb-1 block text-[13px] font-medium text-slate-500">业主</span><RowField value={draft.qOwner ?? (building._isFutureSupply ? '' : String(getVal(building, ['业主', 'Landlord']) || ''))} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline appearance="mobile" /></label>
                     <label><span className="mb-1 block text-[13px] font-medium text-slate-500">物业</span><RowField value={draft.qPropMan ?? (building._isFutureSupply ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || ''))} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline appearance="mobile" /></label>
@@ -1205,7 +1203,7 @@ export function QuarterlyUpdateWorkspace() {
                     <thead>
                       <tr className="border-y border-slate-200 text-left">
                         <th scope="col" className="py-2 text-[13px] font-medium text-slate-500">指标</th>
-                        <th scope="col" className="bg-slate-50 px-2 py-2 text-right font-normal"><span className="block text-[13px] leading-4 text-slate-500">历史参考</span><span className="block text-[13px] leading-4 tabular-nums text-slate-600">{rowNeedsReference(building) ? '加载中' : reference ? `${reference.record_year} Q${reference.record_quarter}` : referenceStatus === 'unavailable' && !building._isFutureSupply ? '暂不可用' : '暂无历史数据'}</span></th>
+                        <th scope="col" className="bg-slate-50 px-2 py-2 text-right font-normal"><span className="block text-[13px] leading-4 text-slate-500">历史参考</span><span className="block text-[13px] leading-4 tabular-nums text-slate-600">{rowNeedsReference(building) ? '加载中' : reference ? `${reference.record_year} Q${reference.record_quarter}` : referenceStatus === 'unavailable' && !building._isFutureSupply ? '暂不可用' : building._isFutureSupply ? '—' : '无上季数据'}</span></th>
                         <th scope="col" className="pl-3 py-2 text-right"><span className="block text-[13px] font-medium leading-4 text-[#003e7e]">本季填写</span><span className="block text-[13px] font-medium leading-4 tabular-nums text-[#003e7e]">{submitYear} Q{submitQuarter}</span></th>
                       </tr>
                     </thead>
@@ -1240,10 +1238,11 @@ export function QuarterlyUpdateWorkspace() {
             </div>
           </div>
 
-          <DataEntryToolbar className="shrink-0" leading={<span className="hidden text-[13px] text-zinc-500 md:inline">草稿自动保存</span>}>
+          <DataEntryToolbar className="shrink-0">
             {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"><Save size={13} /> 保存草稿</button>}
             {!readOnly && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
-            {readOnly && <span className="text-[13px] font-medium text-zinc-400">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : !editingAcknowledged ? '点击“开始填写”后可编辑' : '暂时无法编辑'}</span>}
+            {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}
+            {readOnly && (!needsEditingConfirmation || referencePending) && <span className="text-[13px] font-medium text-zinc-600">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : '暂时无法编辑'}</span>}
           </DataEntryToolbar>
         </div>
       </main>
@@ -1252,16 +1251,17 @@ export function QuarterlyUpdateWorkspace() {
         open={Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)}
         onOpenChange={() => {}}
         title="草稿版本冲突"
-        description="本地修改和云端新版本都已保留。请先比较或导出，再选择；不会自动覆盖。"
+        description="其他页面更新了草稿。请核对两份修改后选择要继续使用的版本。"
         footer={<>
           <Button variant="secondary" onClick={exportRecovery}>导出两份版本</Button>
+          {needsEditingConfirmation && <Button onClick={confirmEditing} disabled={referencePending}>开始填写</Button>}
           {!readOnly && <Button variant="secondary" onClick={() => { void draftStore.resolveConflict('remote'); }}>使用云端版本</Button>}
           {!readOnly && <Button onClick={() => { void draftStore.resolveConflict('local'); }}>保留本地版本待保存</Button>}
         </>}
       >
         <div className="grid max-h-72 gap-3 overflow-auto sm:grid-cols-2">
           <div><strong>本地修改</strong><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(packDraft(draftSnapshot.payload), null, 2)}</pre></div>
-          <div><strong>云端版本 {draftSnapshot.conflict?.revision}</strong><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.conflict && packDraft(draftSnapshot.conflict.payload), null, 2)}</pre></div>
+          <div><strong>云端草稿</strong><pre className="whitespace-pre-wrap text-[13px]">{draftSnapshot.conflict ? JSON.stringify(packDraft(draftSnapshot.conflict.payload), null, 2) : '草稿已被删除'}</pre></div>
         </div>
       </Dialog>
 
@@ -1273,7 +1273,7 @@ export function QuarterlyUpdateWorkspace() {
         footer={(
           <>
             <Button variant="secondary" onClick={() => setShowIncompleteDialog(false)}>去补充</Button>
-            <Button onClick={() => { void executeSubmit(); }}>强行提交已填数据</Button>
+            <Button onClick={() => { void executeSubmit(); }}>提交已填数据</Button>
           </>
         )}
       >

@@ -94,6 +94,38 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
+  it('only stages the latest edit after the browser writes it', async () => {
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    const quote = quoteInputs()[0];
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+    fireEvent.change(quote, { target: { value: '315' } });
+    expect(screen.getByText('已暂存')).toBeInTheDocument();
+    const staged = window.localStorage.getItem(key);
+    expect(JSON.parse(staged!).payload.regular['synthetic-a'].qQuote).toBe('315');
+
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+    fireEvent.change(quote, { target: { value: '320' } });
+    expect(screen.getByText('有未保存修改')).toBeInTheDocument();
+    expect(screen.queryByText('已暂存')).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(key)).toBe(staged);
+    write.mockRestore();
+    fireEvent.change(quote, { target: { value: '325' } });
+    expect(screen.getByText('已暂存')).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(key)!).payload.regular['synthetic-a'].qQuote).toBe('325');
+  });
+
+  it('keeps the edit unsaved until cloud acknowledgement when the browser denies local storage', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    fireEvent.click(screen.getByRole('button', { name: '开始填写' }));
+    fireEvent.change(quoteInputs()[0], { target: { value: '315' } });
+    expect(screen.getByText('有未保存修改')).toBeInTheDocument();
+    expect(screen.queryByText('已暂存')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(await screen.findByText('已保存')).toBeInTheDocument();
+  });
+
   it('loads the authoritative period in parallel with assignments and waits for both before opening drafts', async () => {
     let release!: () => void;
     state.assignmentRead.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
@@ -122,7 +154,9 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(screen.queryByRole('button', { name: '提交当前分类' })).not.toBeInTheDocument();
     expect(state.rpc).not.toHaveBeenCalled();
     await act(async () => { release(); });
-    expect(await within(document.querySelector('table')!).findByText('上季度 2026 Q3')).toBeInTheDocument();
+    const table = within(document.querySelector('table')!);
+    expect(table.getByRole('columnheader', { name: /2026 Q3/ })).toBeInTheDocument();
+    expect(table.getByRole('cell', { name: '444' })).toBeInTheDocument();
     expect(quoteInputs()[0].readOnly).toBe(false);
     expect(quoteInputs()[0]).toHaveValue(321);
   });
@@ -201,7 +235,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     const formalRead = state.reads.find((read) => read.table === 'quarterly_submissions');
     expect(formalRead?.filters).toMatchObject({ user_id: 'synthetic-user', record_year: 2026, record_quarter: 4 });
     fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
-    fireEvent.click(await screen.findByRole('button', { name: '强行提交已填数据' }));
+    fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
     await screen.findByText(/当前分类尚未填写数据/);
     expect(state.rpc).not.toHaveBeenCalled();
   });
@@ -312,7 +346,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     openRecovery();
     const banner = (await screen.findByText('历史草稿')).closest('[role="status"]');
     expect(banner).toHaveTextContent('1 个项目');
-    expect(screen.getByText(/原稿保存时间：2026-10-08T00:00:00.000Z/)).toBeInTheDocument();
+    expect(screen.getByRole('dialog').querySelector('time')).toHaveAttribute('datetime', '2026-10-08T00:00:00.000Z');
     expect(banner).toHaveTextContent('报价 876');
     expect(quoteInputs().every((input) => input.value === '')).toBe(true);
     expect(state.rpc).not.toHaveBeenCalled();
@@ -348,7 +382,13 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(state.rpc).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: '保存草稿' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '开始填写' }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const start = screen.getByRole('button', { name: '开始填写' });
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(start);
+    expect(window.localStorage.getItem(ackKey)).toBeNull();
+    expect(quoteInputs().every((input) => input.readOnly)).toBe(true);
+    fireEvent.click(start);
     expect(window.localStorage.getItem(ackKey)).toBe('saved-closed-legacy-pages');
     expect(quoteInputs().every((input) => !input.readOnly)).toBe(true);
     expect(state.rpc).not.toHaveBeenCalled();
@@ -387,8 +427,10 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     if (mode === 'preview') {
       expect(screen.queryByRole('button', { name: '载入草稿' })).not.toBeInTheDocument();
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '开始填写' }));
+      fireEvent.click(screen.getByRole('button', { name: '返回填写' }));
       vi.spyOn(window, 'confirm').mockReturnValue(true);
+      fireEvent.click(screen.getByRole('button', { name: '开始填写' }));
+      openRecovery();
       fireEvent.click(await screen.findByRole('button', { name: '载入草稿' }));
       expect(quoteInputs().every((input) => input.value === '321')).toBe(true);
       fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
@@ -451,7 +493,7 @@ describe('recovery boundary regressions', () => {
     expect(screen.queryByRole('button', { name: '保存草稿' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '载入草稿' })).not.toBeInTheDocument();
     openRecovery();
-    expect(screen.getByText('格式异常的原始草稿（已隔离，未覆盖）').parentElement).toHaveTextContent(JSON.stringify(draft_data, null, 2).replace(/\s+/g, ' '));
+    expect(screen.getByText('草稿无法读取').parentElement).toHaveTextContent(JSON.stringify(draft_data, null, 2).replace(/\s+/g, ' '));
     expect(state.rpc).not.toHaveBeenCalled();
   });
   it.each([null, {}, { 'synthetic-a': { qQuote: 0, qFree: '0', qRemark: null }, __quarterly_meta__: null }, { __futureSupply__: { 'synthetic-future': { qQuote: 0 } } }, { __futureSupply__: null }])('retains compatible legacy empty, metadata and zero shapes %#', async (draft_data) => {
@@ -471,7 +513,7 @@ describe('recovery boundary regressions', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<QuarterlyUpdateWorkspace />); await ready();
     openRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '清除此账号本机恢复历史' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除此账号的全部本机备份' }));
     expect(window.localStorage.getItem(key + ':request:pending')).toBe(JSON.stringify(pending));
     expect(confirm).not.toHaveBeenCalled();
     expect(state.rpc).not.toHaveBeenCalled();
@@ -490,7 +532,7 @@ describe('recovery cleanup confirmation boundaries', () => {
     await waitFor(() => expect(window.localStorage.getItem(current)).not.toBeNull());
     const original = window.localStorage.getItem(current);
     openRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '清除此账号本机恢复历史' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除此账号的全部本机备份' }));
     expect(window.confirm).toHaveBeenCalledOnce();
     expect(window.localStorage.getItem(key)).not.toBeNull();
     expect(window.localStorage.getItem(current)).toBe(original);
@@ -502,7 +544,7 @@ describe('recovery cleanup confirmation boundaries', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<QuarterlyUpdateWorkspace />); await ready();
     openRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '清除此账号本机恢复历史' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除此账号的全部本机备份' }));
     expect(screen.getByText(/无法确认本机恢复副本状态/)).toBeInTheDocument();
     expect(window.confirm).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(key)).toBe('{}');
@@ -518,7 +560,7 @@ function preferenceKey(tab = 'GradeA') {
   return legacyReferencePreferenceKey({ userId: state.userId, year: state.year, quarter: state.quarter, tab }, { payload: { regular: original.draft_data, future: {} }, revision: original.revision, updatedAt: original.updated_at, year: original.record_year, quarter: original.record_quarter })!;
 }
 async function referenceReady() { await ready(); openRecovery(); await screen.findByRole('status', { name: '原草稿参考提示' }); }
-function ignoreReference() { fireEvent.click(screen.getByRole('button', { name: '暂不使用' })); }
+function ignoreReference() { fireEvent.click(screen.getByRole('button', { name: '暂不恢复' })); }
 function expectReferenceRemoved() {
   const back = screen.queryByRole('button', { name: '返回填写' });
   if (back) fireEvent.click(back);
@@ -542,6 +584,14 @@ async function selectReferenceCategory(label: string) {
 
 describe('legacy reference banner choices', () => {
   beforeEach(() => { state.draftRead.mockResolvedValue(legacyDraft()); });
+
+  it('renders the original draft save time in Shanghai time', async () => {
+    const savedAt = '2026-09-30T18:05:00.000Z';
+    state.draftRead.mockResolvedValue({ data: { ...legacyDraft().data, updated_at: savedAt }, error: null });
+    render(<QuarterlyUpdateWorkspace />); await selectReferenceCategory('甲级');
+    openRecovery();
+    expect(await screen.findByText('2026年10月1日 02:05')).toHaveAttribute('datetime', savedAt);
+  });
 
   it.each(referenceCategories.flatMap((category) => [true, false].map((empty) => ({ ...category, empty }))))('keeps $tab filling clear with empty=$empty history and opens recovery only on request', async ({ label, empty }) => {
     if (empty) state.draftRead.mockResolvedValue({ data: { ...legacyDraft().data, draft_data: {} }, error: null });
@@ -610,7 +660,7 @@ describe('legacy reference banner choices', () => {
     expect(quoteInputs().every((input) => input.value === '')).toBe(true);
     const visibleDraft = screen.getByRole('dialog').querySelector('details pre')!;
     expect(JSON.parse(visibleDraft.textContent!)).toEqual({ [id]: { qQuote: quote }, __futureSupply__: {} });
-    expect(screen.getByText(/原稿保存时间：2026-06-12T08:30:00.000Z/)).toHaveTextContent('保存时间不代表数据所属季度');
+    expect(screen.getByRole('dialog').querySelector('time')).toHaveAttribute('datetime', '2026-06-12T08:30:00.000Z');
     expect(screen.getByRole('button', { name: '载入草稿' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '返回填写' }));
     expectReferenceRemoved();
@@ -624,7 +674,6 @@ describe('legacy reference banner choices', () => {
     const before = window.localStorage.getItem(key);
     expect(JSON.parse(before!).dirty).toBe(true);
     const writes = vi.spyOn(Storage.prototype, 'setItem');
-    expect(screen.getByText('暂不使用会保留草稿，当前填写不变。')).toBeInTheDocument();
     ignoreReference();
     expect(quoteInputs().every((input) => input.value === '555')).toBe(true);
     expect(window.localStorage.getItem(key)).toBe(before);
@@ -674,7 +723,7 @@ describe('legacy reference banner choices', () => {
     const before = Object.fromEntries(Object.entries(window.localStorage));
     const setItem = vi.spyOn(Storage.prototype, 'setItem'); const removeItem = vi.spyOn(Storage.prototype, 'removeItem');
     expect(screen.queryByRole('button', { name: '载入草稿' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '暂不使用' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '暂不恢复' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '收起提示' }));
     expectReferenceRemoved();
     openRecovery();
@@ -689,7 +738,7 @@ describe('legacy reference banner choices', () => {
   it('never dismisses or grants the separate old-tab editing acknowledgement', async () => {
     const ackKey = 'quarterly-client-ack:20261008-v2:synthetic-user'; window.localStorage.removeItem(ackKey);
     render(<QuarterlyUpdateWorkspace />); await referenceReady(); ignoreReference();
-    expect(screen.getByRole('region', { name: '新版编辑安全确认' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '开始填写' })).toBeEnabled();
     expect(window.localStorage.getItem(ackKey)).toBeNull();
     expect(quoteInputs().every((input) => input.readOnly)).toBe(true);
     expect(state.rpc).not.toHaveBeenCalled();
@@ -711,7 +760,7 @@ describe('legacy reference banner choices', () => {
     window.localStorage.setItem(preferenceKey(), 'broken');
     render(<QuarterlyUpdateWorkspace />); await referenceReady();
     expect(window.localStorage.getItem(preferenceKey())).toBe('broken');
-    expect(screen.getByText(/原稿保存时间：2026-06-12T08:30:00.000Z/)).toBeInTheDocument();
+    expect(screen.getByRole('dialog').querySelector('time')).toHaveAttribute('datetime', '2026-06-12T08:30:00.000Z');
   });
 
   it('still collapses in memory if preference storage is full and accurately redisplays on reload', async () => {
@@ -738,14 +787,45 @@ describe('legacy reference banner choices', () => {
     state.draftRead.mockResolvedValue({ data: { ...legacyDraft().data, draft_data: { 'synthetic-a': null } }, error: null });
     render(<QuarterlyUpdateWorkspace />); await ready(); await screen.findAllByText(/云端草稿格式异常/);
     expect(screen.queryByRole('status', { name: '原草稿快捷入口' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '暂不使用' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '暂不恢复' })).not.toBeInTheDocument();
     expect(quoteInputs().every((input) => input.readOnly)).toBe(true);
     openRecovery();
-    expect(screen.getByText('格式异常的原始草稿（已隔离，未覆盖）')).toBeInTheDocument();
+    expect(screen.getByText('草稿无法读取')).toBeInTheDocument();
     expect(state.rpc).not.toHaveBeenCalled();
   });
 });
 
+
+describe('desktop reference periods', () => {
+  const current = { building_id: 'synthetic-a', record_year: 2026, record_quarter: 3, asking_rent: 444 };
+  const fallback = { ...current, record_quarter: 2, asking_rent: 333 };
+  const secondBuilding = { ...current, building_id: 'synthetic-a2', asking_rent: 222 };
+  const desktop = () => within(screen.getByRole('table', { name: '' }));
+
+  it.each([
+    { title: 'all rows reference the previous quarter', metrics: [current, secondBuilding], heading: '历史参考 · 2026 Q3', labels: [null, null], rents: ['444', '222'] },
+    { title: 'one building falls back', metrics: [fallback, secondBuilding], heading: '历史参考', labels: ['参考 2026 Q2', '参考 2026 Q3'], rents: ['333', '222'] },
+    { title: 'all buildings fall back to the same quarter', metrics: [fallback, { ...secondBuilding, record_quarter: 2 }], heading: '历史参考', labels: ['参考 2026 Q2', '参考 2026 Q2'], rents: ['333', '222'] },
+    { title: 'one building has no history', metrics: [current], heading: '历史参考', labels: ['参考 2026 Q3', '无上季数据'], rents: ['444', '—'] },
+  ])('labels the history correctly when $title', async ({ metrics, heading, labels, rents }) => {
+    state.metrics = metrics;
+    const extraBuilding = { ...state.buildings[0], id: 'synthetic-a2', name: 'Synthetic Tower A2' };
+    state.buildings.push(extraBuilding);
+    try {
+      render(<QuarterlyUpdateWorkspace />); await ready();
+      const table = desktop();
+      expect(table.getByRole('columnheader', { name: heading })).toBeInTheDocument();
+      for (const [index, name] of ['Synthetic Tower A', extraBuilding.name].entries()) {
+        const row = table.getByText(name, { exact: true }).closest('tr')!;
+        expect(row.cells[5]).toHaveTextContent(rents[index]);
+        if (labels[index]) expect(row.cells[1]).toHaveTextContent(labels[index]!);
+        else expect(row.cells[1]).not.toHaveTextContent(/2026 Q3/);
+      }
+    } finally {
+      state.buildings.pop();
+    }
+  });
+});
 
 describe('mobile history beside current-quarter entry', () => {
   const metric = { building_id: 'synthetic-a', record_year: 2025, record_quarter: 4, asking_rent: 300, management_fee: 30, face_rent: 285, rent_free_period: 3, vacant_area: 125, net_effective_rent: 261.25, vacancy_rate: 0.125, total_area: 1000 };
@@ -814,8 +894,7 @@ describe('mobile history beside current-quarter entry', () => {
     state.metrics = [];
     render(<QuarterlyUpdateWorkspace />); await ready();
     const mobile = mobileCard();
-    expect(mobile.getByText('暂无历史数据')).toBeInTheDocument();
-    expect(mobile.queryByText(/参考 \d{4} Q\d/)).not.toBeInTheDocument();
+    expect(mobile.getByRole('columnheader', { name: /历史参考/ })).not.toHaveTextContent(/\d{4} Q[1-4]/);
     for (const label of ['报价', '物业费', '表面租金', '免租期', '空置面积']) expect(mobile.getByLabelText(new RegExp(`^${label}历史参考`))).toHaveTextContent('—');
     expect(quoteInputs().every((input) => input.value === '')).toBe(true);
     expect(state.rpc).not.toHaveBeenCalled();
