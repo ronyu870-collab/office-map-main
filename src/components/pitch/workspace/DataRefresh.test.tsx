@@ -40,8 +40,7 @@ it("helps replace fixed AI evidence instead of offering a different target quart
       } } }] },
   ] })) as unknown as Call;
   render(<Inspector call={call} detail={workspace} slideId={slideId} suggestedPeriod="2026-Q4" disabled={false} onApplied={vi.fn()} />);
-  expect(await screen.findByText(/此页绑定固定研究证据/)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "前往 Colliers AI 重新查询" })).toHaveAttribute("href", "/ai?new=1");
+  expect(await screen.findByRole("link", { name: "在 Colliers AI 重新查询数据" })).toHaveAttribute("href", "/ai?new=1");
   expect(screen.queryByLabelText("目标季度")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "预览数据更新" })).not.toBeInTheDocument();
 });
@@ -140,7 +139,7 @@ it("shows a formal source revision when the page values are identical", () => {
     period: { year: 2026, quarter: 3 },
     changes: [{ slideId, changed: true, before: { ...data, dataVersion: "reviewed" }, after: { ...data, dataVersion: "corrected" } }],
   }} />);
-  expect(screen.getByText("正式来源版本有更新，页面数值保持一致。")).toBeInTheDocument();
+  expect(screen.getByText("数据已更新，数值无变化。")).toBeInTheDocument();
   expect(screen.queryByText("更新后")).not.toBeInTheDocument();
 });
 
@@ -207,7 +206,7 @@ it("shows cited formal query receipts for reviewed pages without exposing an uns
   render(<Inspector call={call} detail={document} slideId={slideId} disabled={false} onApplied={vi.fn()} />);
   await userEvent.click(await screen.findByText("正式查询依据"));
   expect(screen.getAllByText(source.label)).toHaveLength(1);
-  expect(screen.getByText("数据截至 2026-09-30 · 仅供内部使用")).toBeVisible();
+  expect(screen.getByText("数据截至 2026-09-30")).toBeVisible();
   expect(screen.getByText("净有效租金 · 季度空置面积")).toBeVisible();
   expect(screen.queryByRole("button", { name: "预览数据更新" })).not.toBeInTheDocument();
 });

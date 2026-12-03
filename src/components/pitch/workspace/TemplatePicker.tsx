@@ -133,6 +133,7 @@ export function TemplatePicker({
           <article key={t.id} className={styles.template}>
             <button
               className={styles.templateChoose}
+              type="button"
               disabled={disabled}
               onClick={() => onChoose(t)}
             >
@@ -140,14 +141,15 @@ export function TemplatePicker({
                 <img
                   loading="lazy"
                   src={thumbs[t.id]}
-                  alt={`${t.name} · 模板示例`}
+                  alt=""
                 />
               ) : (
-                <span className={styles.thumbLoading}>示例加载中</span>
+                <span className={styles.thumbLoading} aria-hidden="true">预览</span>
               )}
-              <strong>{t.name}</strong>
-              <span>{t.description}</span>
-              {exampleMode&&<span>复制示例到当前 Pitch</span>}
+              <span className={styles.templateCaption}>
+                <strong>{t.name}</strong>
+                <span>{exampleMode ? "使用示例" : "使用模板"}</span>
+              </span>
             </button>
             {!exampleMode&&<Button
               variant="ghost"

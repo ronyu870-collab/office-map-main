@@ -45,13 +45,24 @@ it('keeps a small aggregate concise and exposes its original controls on demand'
 });
 it('uses source domain and business period instead of a building-directory fallback', () => {
   const result = leaseResult();
-  const { rerender } = render(<SourceOverview result={result} research={null} compact />);
+  const { rerender } = render(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/2026-10-01 至 2026-12-31，获权成交记录/)).toBeVisible();
   expect(screen.queryByText(/楼宇目录/)).not.toBeInTheDocument();
   result.parameters = { dataDomain: 'business-research/1' };
-  rerender(<SourceOverview result={result} research={null} compact />);
+  rerender(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/获权业务资料/)).toBeVisible();
   result.parameters = { domain: 'knowledge-research/1', evidenceKind: 'external_public' };
-  rerender(<SourceOverview result={result} research={null} compact />);
+  rerender(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/公开研究来源/)).toBeVisible();
+});
+it('distinguishes public search snippets from internal document excerpts', () => {
+  const result = leaseResult(true);
+  result.parameters = { domain: 'knowledge-research/1', evidenceKind: 'external_public' };
+  result.table = { id: 'knowledge', columns: [{ key: 'passage', label: '原始标题', unit: null }],
+    rows: [{ entityId: 'excerpt', cells: { passage: { kind: 'text', value: '合成内容', sourceIds: [] } } }] };
+  const props = { internalExport: false, onSource: vi.fn() };
+  const { rerender } = render(<HomeQueryDataTable result={result} {...props} />);
+  expect(screen.getByRole('columnheader', { name: '公开搜索摘要' })).toBeVisible();
+  rerender(<HomeQueryDataTable result={{ ...result, parameters: { ...result.parameters, evidenceKind: 'internal_document' } }} {...props} />);
+  expect(screen.getByRole('columnheader', { name: '原文片段' })).toBeVisible();
 });

@@ -32,7 +32,7 @@ describe('AI answer reading and evidence navigation', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText(/查看数据明细/));
     const table = await screen.findByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' });
-    const source = screen.getByRole('button', { name: '数据依据' });
+    const source = screen.getByRole('button', { name: '候选来源' });
     fireEvent.click(source);
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' }));
@@ -51,7 +51,7 @@ describe('AI answer reading and evidence navigation', () => {
     render(<HomeQueryResearchPanel result={result} onViewSources={onViewSources} />);
     fireEvent.click(screen.getByRole('button', { name: '查看来源明细' }));
     expect(onViewSources).toHaveBeenCalledOnce();
-    expect(screen.getByRole('region', { name: '来源概览' })).toHaveTextContent('未参与计算');
+    expect(screen.getByRole('region', { name: '来源概览' })).toHaveTextContent('季度指标');
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 });

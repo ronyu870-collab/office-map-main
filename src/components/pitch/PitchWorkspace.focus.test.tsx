@@ -614,8 +614,6 @@ describe("Pitch workspace continuous editing", () => {
     expect(screen.getByText("素材来源", { selector: "summary" })).toHaveFocus();
     expect(screen.getByText(`图库登记日 ${date}`)).toBeVisible();
     expect(screen.queryByText("获权历史案例")).not.toBeInTheDocument();
-    await user.click(screen.getByText("版本校验", { selector: "summary" }));
-    expect(screen.getByText(`SHA-256 ${digest}`)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "查看本页全部来源" }));
     expect(screen.getByText("第 8 页 · 原件版本 4")).toBeVisible();
     expect(screen.getByText("业务日期待确认")).toBeVisible();
@@ -1597,7 +1595,8 @@ it("opens client planning for the selected creation scope covered by a separate 
   expect(screen.getByLabelText("提案用途")).toHaveValue("client");
   await user.click(screen.getByRole("button", { name: "创建" }));
   expect(await screen.findByRole("dialog", { name: "核对对客提案" })).toBeVisible();
-  expect(await screen.findByText("未发布、仅内部使用或含测试数据 · 2 份")).toBeVisible();
+  await user.click(await screen.findByText("未纳入的素材", { selector: "summary" }));
+  expect(screen.getByText("素材未获对客许可 · 2 份")).toBeVisible();
   expect(writes.find(action => action.action === "create")).toMatchObject({
     title: "楼宇推介",
     scope: { organizationId: "test", region: "test", city: "test", businessLine: "test" },
@@ -1644,7 +1643,7 @@ it("carries the picked building scope and brief into client planning under a wil
   expect(within(creation).getByLabelText("提案用途")).toHaveValue("client");
   await user.click(within(creation).getByRole("button", { name: "创建" }));
   const review = await screen.findByRole("dialog", { name: "核对对客提案" });
-  await user.click(within(review).getByText("查看策划要求（供选页参考）"));
+  await user.click(within(review).getByText("查看提案需求", { selector: "summary" }));
   expect(within(review).getByText("为所选楼宇制作项目推介")).toBeVisible();
   expect(within(review).queryByText("旧的首页策划")).not.toBeInTheDocument();
   expect(writes.find(action => action.action === "create")).toMatchObject({

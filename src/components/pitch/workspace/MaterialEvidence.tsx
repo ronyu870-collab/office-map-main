@@ -10,9 +10,8 @@ import styles from "./workspace.module.css";
 const verificationLabel = { database_only: "原件未关联", verified_original: "已核验原件", unreviewed: "尚未核验", historical: "历史资料" };
 const labelForVisual = { photo: "楼宇照片", map: "区位图", "stacking-plan": "历史堆叠图" };
 
-export function PageSources({ content, manual, evidence, audit, focus, openRequest, onClear }: {
+export function PageSources({ content, evidence, audit, focus, openRequest, onClear }: {
   content: SlideContent;
-  manual: boolean;
   evidence: Evidence | null;
   audit?: PageAudit;
   focus?: string;
@@ -38,7 +37,6 @@ export function PageSources({ content, manual, evidence, audit, focus, openReque
     <summary ref={summary}>数据与来源</summary>
     {!focus && <>
       <p>{content.dataAsOf ? `数据截至 ${content.dataAsOf}` : "数据截至日未知"}</p>
-      <p>{manual ? "含用户输入，仅供内部使用" : "内容来自已授权素材或业务数据"}</p>
       <ul>{content.sources.map(source => <li key={source.id}>{source.label} · {source.locator} · {source.dataAsOf ?? "数据截至日未知"} {source.quarterly && <a href={quarterlyReadingHref(source.quarterly.edition,source.quarterly.view)} target="_blank" rel="noreferrer">返回原图</a>}</li>)}</ul>
     </>}
     {!focus && audit && (audit.manualUnverified || audit.results.length > 0) && <details>
@@ -63,12 +61,10 @@ function MaterialEvidence({ evidence, focus }: { evidence: Evidence; focus?: str
   const matchingMedia = focus ? media.filter(image => materialMediaKey(image) === focus) : media;
   const matchingVisuals = focus ? visuals.filter(visual => materialMediaKey(visual) === focus) : visuals;
   const matchingDocuments = focus ? documents.filter(document => matchingMedia.some(image => image.document === document)) : documents;
-  const versions = [...matchingVisuals, ...matchingDocuments, ...matchingMedia];
-  return <>
-    <ul className={styles.handoffPages}>
+  return <ul className={styles.handoffPages}>
       {matchingVisuals.map(visual => <li key={visual.sourceId}>
         <strong>{visual.label}</strong>
-        <p>{labelForVisual[visual.kind]} · 版本 {visual.version} · {visual.kind === "stacking-plan" ? "限获权管理员" : "仅供内部使用"}</p>
+        <p>{labelForVisual[visual.kind]}</p>
         <p>{visual.kind === "photo" ? "图库登记日" : visual.kind === "stacking-plan" ? "来源标注日期" : "目录观察日"} {visual.sourceDate}
           {visual.dataAsOf && visual.dataAsOf !== visual.sourceDate && ` · 业务日期 ${visual.dataAsOf}`}
           {visual.kind === "map" && ` · ${visual.buildingIds.length} 栋楼宇`}</p>
@@ -85,12 +81,5 @@ function MaterialEvidence({ evidence, focus }: { evidence: Evidence; focus?: str
         {image.document && <p>{image.document.label} · {image.document.locator}</p>}
         <p>{image.dataAsOf ? `业务日期 ${image.dataAsOf}` : "业务日期待确认"}</p>
       </li>)}
-    </ul>
-    <details key={focus ?? "all"}>
-      <summary>版本校验</summary>
-      <ul className={styles.handoffPages}>{versions.map(item => <li key={"sourceId" in item ? item.sourceId : materialMediaKey(item)}>
-        <span>{item.label}</span><p className={styles.sourceDigest}>SHA-256 {item.sha256}</p>
-      </li>)}</ul>
-    </details>
-  </>;
+  </ul>;
 }

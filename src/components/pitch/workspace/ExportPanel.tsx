@@ -14,7 +14,7 @@ type Eligibility = z.infer<typeof eligibilitySchema>;
 const projectVersionConflictMessage = "项目已在其他窗口更新。请重新打开项目后再导出。";
 const exportReasons: Record<string, string> = {
   restricted: "页面受到披露限制",
-  internal_only: "页面仅供内部使用",
+  internal_only: "仅限内部导出",
   test_data: "页面包含测试数据",
   manual_review_required: "编辑后的页面需要披露审核",
   source_permission: "来源授权已失效或不含此用途",

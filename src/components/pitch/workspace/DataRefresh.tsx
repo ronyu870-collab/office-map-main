@@ -50,16 +50,15 @@ export function DataRefresh({ bindings, ...props }: DataRefreshProps & { binding
       <ul className={styles.handoffPages}>
         {evidence.map(({ key, source, binding, query }) => <li key={key}>
           <strong>{source.label}</strong>
-          <p>{binding.dataAsOf ? `数据截至 ${binding.dataAsOf} · 仅供内部使用` : "资料日期待确认 · 仅供内部使用"}</p>
+          <p>{binding.dataAsOf ? `数据截至 ${binding.dataAsOf}` : "资料日期待确认"}</p>
           {query.fields.length > 0 && <p>{query.fields.map(field =>
             Object.hasOwn(fieldNames, field) ? fieldNames[field].label : field).join(" · ")}</p>}
         </li>)}
       </ul>
     </details>}
     {fixedAiEvidence ? <div>
-      <p>{page?.content.dataAsOf ? `数据截至 ${page.content.dataAsOf}` : "数据截至日未知"}</p>
-      <p>此页绑定固定研究证据。请回到 Colliers AI 重新查询，再引用新结果。</p>
-      <Link href="/ai?new=1">前往 Colliers AI 重新查询</Link>
+      {!evidence.length && page?.content.dataAsOf && <p>数据截至 {page.content.dataAsOf}</p>}
+      <Link href="/ai?new=1">在 Colliers AI 重新查询数据</Link>
     </div> : business && <RefreshActions key={`${slideId}:${suggestedPeriod ?? ""}`} {...props}
       boundPeriod={business.binding?.domain === "quarter" ? business.query?.period : undefined} />}
   </section>;

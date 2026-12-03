@@ -157,7 +157,7 @@ describe('/ai', () => {
     expect((await enter('?new=1')).input).toHaveValue('原新会话问题');
   });
 
-  it('hides V2 on pause and restores the same login draft when re-enabled', async () => {
+  it('hides the assistant on pause and restores the same login draft when re-enabled', async () => {
     let enabled = true;
     mockApi({ existing: true, status: () => Response.json({ ...status, enabled }),
       chat: () => apiError('FEATURE_DISABLED', 403) });
@@ -177,8 +177,8 @@ describe('/ai', () => {
 
   it.each([
     ['未登录', () => apiError('UNAUTHENTICATED', 401), '请登录后使用 Colliers AI'],
-    ['无权限', () => apiError('FORBIDDEN', 403), '当前账号暂无访问权限'],
-    ['灰度关闭', () => Response.json({ ...status, enabled: false, rollout: 'off' }), 'Colliers AI V2 尚未开放'],
+    ['无权限', () => apiError('FORBIDDEN', 403), '暂未开通 AI 助手权限'],
+    ['灰度关闭', () => Response.json({ ...status, enabled: false, rollout: 'off' }), 'AI 助手暂未开放'],
   ])('处理%s状态并提供返回入口', async (label, response, title) => {
     mockApi({ status: response });
     render(<AiPage />);
@@ -230,9 +230,10 @@ describe('/ai', () => {
     const table = within(screen.getByRole('region', { name: '市场趋势数据表' }));
     expect(table.getByRole('columnheader', { name: '净有效租金（元/㎡/月）' })).toBeInTheDocument();
     expect(table.getByRole('cell', { name: '无有效样本' })).toBeInTheDocument();
-    expect(screen.getByText('正式净有效租金以同季有效面积加权。')).toBeVisible();
-    expect(screen.getByText(/正式样本 2 \/ 12 栋 · 覆盖不完整/)).toBeInTheDocument();
-    expect(screen.getByText('1 个样本点缺失，图中留空。')).toBeInTheDocument();
+    const methodology = screen.getByText('查看口径');
+    expect(methodology.parentElement).not.toHaveAttribute('open');
+    fireEvent.click(methodology);
+    expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('2 / 12 栋');
     await waitFor(() => expect(mocks.setOption).toHaveBeenCalledWith(expect.objectContaining({
       series: [expect.objectContaining({ data: [0, null], connectNulls: false })],
       yAxis: expect.objectContaining({ min: 0, max: 100, axisLabel: expect.objectContaining({ formatter: '{value}%' }) }),
@@ -242,10 +243,9 @@ describe('/ai', () => {
     expect(summary.parentElement).not.toHaveAttribute('open');
     fireEvent.click(summary);
     expect(summary.parentElement).toHaveAttribute('open');
-    expect(screen.getByText(reference.digest)).toBeVisible();
     fireEvent.click(screen.getByText('条目依据'));
     fireEvent.click(await screen.findByText('1. CBD'));
-    expect(screen.getByText('quarterly-record-a')).toBeVisible();
+    expect(screen.getByText('1. CBD').parentElement).toHaveAttribute('open');
 
     await sendQuestion('比较金融街呢？');
     expect(await screen.findByText('继续对比。')).toBeInTheDocument();
@@ -324,7 +324,7 @@ describe('/ai', () => {
     } });
     render(<AiPage />);
     await sendQuestion();
-    expect(await screen.findByRole('alert')).toHaveTextContent('本次查询超过模型预算');
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法继续查询');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('重试完成。')).toBeInTheDocument();
     const [first, replay, retry] = chatCalls().map(([, init]) => chatBody(init).message.id);
@@ -445,7 +445,7 @@ describe('/ai', () => {
     view.unmount();
     mockApi({ status: () => apiError(code, statusCode) });
     render(<AiPage />);
-    await screen.findByRole('heading', { name: code === 'FORBIDDEN' ? '当前账号暂无访问权限' : '请登录后使用 Colliers AI' });
+    await screen.findByRole('heading', { name: code === 'FORBIDDEN' ? '暂未开通 AI 助手权限' : '请登录后使用 Colliers AI' });
     expect(persistedDrafts()).toBe('');
   });
 
@@ -581,7 +581,7 @@ describe('/ai', () => {
     mockApi({ existing: true, status: () => Response.json({ ...status, model: { available: !paused, role: 'chat.agent' } }),
       detail: () => Response.json({ conversation, messages: [{ id: 'saved', role: 'assistant', parts: [{ type: 'text', text: '已保存。' }] }], evidence: [] }) });
     render(<AiPage />);
-    expect(await screen.findByText('当前模型服务暂不可用。')).toBeVisible();
+    expect(await screen.findByText('AI 助手暂时无法回答。')).toBeVisible();
     await openHistory();
     expect(screen.getByText('已保存。')).toBeVisible();
     fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '准备追问' } });
@@ -594,7 +594,7 @@ describe('/ai', () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true);
     paused = false;
     fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
-    await waitFor(() => expect(screen.queryByText('当前模型服务暂不可用。')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('AI 助手暂时无法回答。')).not.toBeInTheDocument());
     expect(fetchMock.mock.calls.filter(([path]) => path === `${api}/status`)).toHaveLength(2);
   });
 
@@ -632,10 +632,37 @@ describe('/ai', () => {
     }] }] }) });
     render(<AiPage />);
     await openHistory();
-    expect(screen.getByText(limitation)).toBeVisible();
+    const methodology = screen.getByText('查看口径');
+    expect(methodology.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(methodology);
+    expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent(limitation);
     expect(screen.getByText('1 条来源 · 查看依据与导出').parentElement).not.toHaveAttribute('open');
     const table = within(screen.getByRole('table', { name: '楼层与单元分布' }));
     for (const value of ['受控不披露', '来源冲突', '未核验', '—']) expect(table.getByRole('cell', { name: value })).toBeVisible();
+  });
+
+  it('在单个口径区按指标与范围区分同季度的样本分母', async () => {
+    const { coverage } = output;
+    mockApi({ existing: true, detail: () => Response.json({ conversation, evidence: [], messages: [{
+      id: 'saved', role: 'assistant', parts: [{
+        type: 'tool-check_period_coverage', toolCallId: 'rent', state: 'output-available',
+        input: { metric: 'rent', submarkets: ['CBD'] }, output: { status: 'ok', evidence: [], coverage },
+      }, {
+        type: 'tool-check_period_coverage', toolCallId: 'vacancy', state: 'output-available',
+        input: { inherit: true }, output: { status: 'ok', evidence: [], context: { metric: '空置率', scope: '金融街' },
+          coverage: { ...coverage, formalBuildings: 4, catalogBuildings: 15 } },
+      }],
+    }] }) });
+    render(<AiPage />);
+    await openHistory();
+    const disclosure = screen.getByText('查看口径');
+    expect(disclosure.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(disclosure);
+    const methodology = within(screen.getByRole('region', { name: '统计口径' }));
+    const rent = methodology.getByRole('heading', { name: /净有效租金 · CBD/ }).parentElement;
+    const vacancy = methodology.getByRole('heading', { name: /空置率 · 金融街/ }).parentElement;
+    expect(rent).toHaveTextContent('2026Q3 正式样本 2 / 12 栋');
+    expect(vacancy).toHaveTextContent('2026Q3 正式样本 4 / 15 栋');
   });
 
   it('聊天权限被拒绝时清除会话内容并保留用户原问题', async () => {
@@ -657,8 +684,8 @@ describe('/ai', () => {
     }] }) });
     render(<AiPage />);
     await openHistory();
-    expect(screen.getByText(count ? /部分获权资料尚未完成知识库索引同步/ : /获权范围内暂无匹配记录/)).toBeVisible();
-    expect(screen.queryByText(count ? /获权范围内暂无匹配记录/ : /部分获权资料尚未完成知识库索引同步/)).toBeNull();
+    expect(screen.getByText(count ? /部分资料正在整理中/ : /暂无匹配记录/)).toBeVisible();
+    expect(screen.queryByText(count ? /暂无匹配记录/ : /部分资料正在整理中/)).toBeNull();
   });
 
   it.each([['DOCUMENT_UNAVAILABLE', 404], ['NOT_FOUND', 404], ['FORBIDDEN', 403], ['UNAUTHENTICATED', 401]] as const)(
@@ -669,7 +696,10 @@ describe('/ai', () => {
     const sourceSha256 = 'a'.repeat(64);
     const chunkId = '0b31331c-3e9c-4692-a17a-59c8995369a3';
     const citations = [{ title, documentId, sourceSha256, sourceVersion: 'b'.repeat(64), buildingName: '合成大厦', submarket: '金融街',
-      passages: [{ chunkId, pageNumber: 5, sectionLabel: '技术条件', lineStart: 10, lineEnd: 12, locator: '第 5 页 · 字符 1001', excerpt }] }];
+      passages: [
+        { chunkId, pageNumber: 5, sectionLabel: '技术条件', lineStart: 10, lineEnd: 12, locator: '第 5 页 · 字符 1001', excerpt },
+        { chunkId: '0b31331c-3e9c-4692-a17a-59c8995369a4', pageNumber: 5, locator: '第 5 页 · 字符 2001', excerpt: '同页的另一个片段。' },
+      ] }];
     const messages = ['search_knowledge_base', 'read_knowledge_passage'].map(name => ({ id: name, role: 'assistant', parts: [
       { type: 'text', text: '本轮引用资料。' },
       { type: 'tool-' + name, toolCallId: name, state: 'output-available', input: {}, output: { status: 'ok', evidence: [],
@@ -694,9 +724,9 @@ describe('/ai', () => {
     render(<AiPage />);
     await openHistory();
     expect(screen.getAllByRole('heading', { name: title })).toHaveLength(2);
-    expect(screen.getAllByText('合成大厦 · 金融街')).toHaveLength(2);
-    expect(screen.getAllByText(/源版本 b{12} · SHA-256 a{12}/)).toHaveLength(2);
-    expect(screen.getAllByText(/技术条件.*第 10–12 行.*第 5 页 · 字符 1001/)).toHaveLength(2);
+    expect(screen.getAllByText('第 5 页 · 字符 1001 · 技术条件 · 第 10–12 行')).toHaveLength(2);
+    expect(screen.getAllByText('第 5 页 · 字符 2001')).toHaveLength(2);
+    expect(screen.queryByText(/SHA-256|源版本/)).not.toBeInTheDocument();
     expect(screen.getAllByText(excerpt)).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: '查看原件' })[0]);
     await waitFor(() => expect(requests).toBe(1));
@@ -708,7 +738,7 @@ describe('/ai', () => {
     expect(screen.queryByRole('heading', { name: title })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '查看原件' })).not.toBeInTheDocument();
     if (code === 'FORBIDDEN' || code === 'UNAUTHENTICATED') {
-      expect(screen.getByRole('heading', { name: code === 'FORBIDDEN' ? '当前账号暂无访问权限' : '请登录后使用 Colliers AI' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: code === 'FORBIDDEN' ? '暂未开通 AI 助手权限' : '请登录后使用 Colliers AI' })).toBeVisible();
       expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
       expect(screen.queryByRole('table', { name: '市场趋势' })).not.toBeInTheDocument();
     } else {
@@ -743,7 +773,7 @@ describe('/ai', () => {
     expect(toggle).toHaveFocus();
     fireEvent.click(screen.getByText('1 条来源 · 查看依据与导出'));
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('来源凭据无法验证，可能已过期');
+    expect(await screen.findByRole('alert')).toHaveTextContent('来源已无法确认');
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有导出权限，或来源权限已变化');
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));

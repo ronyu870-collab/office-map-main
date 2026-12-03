@@ -99,7 +99,7 @@ describe("Pitch parameter and search focus", () => {
     expect(field).toHaveFocus();
     await user.clear(field);
     await user.click(
-      screen.getByRole("button", { name: /多人团队.*组合团队成员/ }),
+      screen.getByRole("button", { name: /多人团队.*使用模板/ }),
     );
     expect(choose).toHaveBeenCalledWith(template);
     view.unmount();

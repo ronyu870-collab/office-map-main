@@ -38,6 +38,7 @@ export type ToolOutputPayload =
     buildings?: { buildingId: string; name: string | null }[];
     chart?: ResultChart;
     chartUnavailable?: string;
+    context?: ReturnType<typeof import('../result-context').resultContext>;
     exportableRows?: string[];
     limitations?: string[];
     modelAllowed: boolean;

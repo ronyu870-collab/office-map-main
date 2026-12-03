@@ -43,7 +43,15 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
     const scroller = root.current?.querySelector('[data-table-scroll]');
     if (scroller) { scroller.scrollTop = scrollPosition.current.top; scroller.scrollLeft = scrollPosition.current.left; }
   }, [expanded]);
-  const allColumns = result.table.columns.filter(column => !hiddenColumns.has(column.key));
+  const displayColumns = result.parameters.domain === 'knowledge-research/1'
+    ? result.table.columns.filter(column => column.key !== 'documentId').map(column => ({
+      ...column, label: ({
+        title: '资料名称', passage: '原文片段', location: '资料位置',
+        ...result.parameters.evidenceKind === 'external_public' && { title: '公开来源', passage: '公开搜索摘要', location: '来源网址' },
+      } as Record<string, string>)[column.key] ?? column.label,
+    }))
+    : result.table.columns;
+  const allColumns = displayColumns.filter(column => !hiddenColumns.has(column.key));
   const deferredSearch = React.useDeferredValue(search);
   const indexes = React.useMemo(() => tableRowIndexes(result, deferredSearch, filters, sort), [result, deferredSearch, filters, sort]);
   const mapRows = React.useMemo(() => resultBuildingRows(result), [result]);
@@ -84,7 +92,7 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
   const currentPage = Math.min(page, pageCount - 1);
   const shown = indexes.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
   if (availability) {
-    const rawTable = <div className={styles.scroll}><table><thead><tr>{result.table.columns.map(column => <th key={column.key}>{column.label}</th>)}</tr></thead><tbody>{result.table.rows.map(row => <tr key={row.entityId}>{result.table.columns.map(column => <td key={column.key}><button type="button" className={styles.cell} onClick={event => onSource(row.cells[column.key].sourceIds, column.label, event.currentTarget)}>{tableCellText(row.cells[column.key], column.key, column.unit)}</button></td>)}</tr>)}</tbody></table></div>;
+    const rawTable = <div className={styles.scroll}><table><thead><tr>{displayColumns.map(column => <th key={column.key}>{column.label}</th>)}</tr></thead><tbody>{result.table.rows.map(row => <tr key={row.entityId}>{displayColumns.map(column => <td key={column.key}><button type="button" className={styles.cell} onClick={event => onSource(row.cells[column.key].sourceIds, column.label, event.currentTarget)}>{tableCellText(row.cells[column.key], column.key, column.unit)}</button></td>)}</tr>)}</tbody></table></div>;
     return statusShown ? <div className={styles.root}>{rawTable}</div> : <section aria-label="查询结果状态" className={styles.root}><p>{availability.title}</p><p className={styles.scope}>{availability.description}</p><details><summary>查看原始结果</summary>{rawTable}</details></section>;
   }
 
@@ -101,7 +109,7 @@ function DataTable({ result, requestId, scope, internalExport, onSource, onPage,
       <div className={styles.primaryActions}>
       {detail && !expanded && <button type="button" onClick={event => detail.open(detailId, '数据工作区', event.currentTarget)}>展开表格</button>}
       {!policy.controls && <button type="button" aria-expanded={toolsOpen} onClick={() => setToolsOpen(value => !value)}>表格工具</button>}
-      {fullControls && <HomeQueryMenu label="显示字段">{result.table.columns.map(column => <label key={column.key}>
+      {fullControls && <HomeQueryMenu label="显示字段">{displayColumns.map(column => <label key={column.key}>
         <input type="checkbox" checked={!hiddenColumns.has(column.key)} disabled={!hiddenColumns.has(column.key) && columns.length === 1}
           onChange={() => setHiddenColumns(current => { const next = new Set(current); if (next.has(column.key)) next.delete(column.key); else next.add(column.key); return next; })} />{column.label}</label>)}</HomeQueryMenu>}
       {requestId && (mapEligible || internalExport && canExport) && <span className={styles.scope}>

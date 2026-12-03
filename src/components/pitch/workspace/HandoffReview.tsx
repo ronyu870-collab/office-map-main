@@ -179,7 +179,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         return;
       }
       if (aiEvidence && JSON.stringify(aiEvidence) !== JSON.stringify(response.parameters?.aiEvidence)) {
-        setError('研究结果与所选证据不一致，请重新打开原始结果。');
+        setError('引用内容已变化，请重新打开查询结果。');
         return;
       }
       const archived = response.parameters?.analysisResult;
@@ -342,7 +342,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         </label>}
         <p>{[comparisonPeriods.length > 1 ? undefined : periodRange, review.data.binding.dataAsOf ?? "来源日期待确认",
           review.data.binding.observedOn && `观察日期 ${review.data.binding.observedOn}`,
-          review.data.binding.disclosure === "restricted" ? "受限来源" : "仅供内部使用"].filter(Boolean).join(" · ")}</p>
+          review.data.binding.disclosure === "restricted" && "受限来源"].filter(Boolean).join(" · ")}</p>
         {aiEvidence && review.data.binding.disclosure === 'restricted' && <p>含受限来源的提案仅可在工作区查看和编辑，无法导出文件。</p>}
         <EvidencePages pages={review.data.pages} openFirst={!!aiEvidence} />
       </>}

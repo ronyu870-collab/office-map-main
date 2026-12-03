@@ -49,7 +49,6 @@ type WorkspaceModule = {
   module: string;
   title: string;
   adminOnly?: boolean;
-  note?: string;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 };
 
@@ -65,7 +64,6 @@ const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
   module: 'intelligence',
   title: 'AI 选址',
   icon: ChartNoAxesCombined,
-  note: '内部试用',
 };
 
 const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: '客户提案', icon: FileText };
@@ -341,7 +339,6 @@ function HomeHeader({
 function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceModule; role: UserRole; onActivate: (event: React.MouseEvent<HTMLAnchorElement>, workspace: WorkspaceModule) => void }) {
   const { t } = useLanguage();
   const Icon = workspace.icon;
-  const visibilityNoteId = React.useId();
   const canAccess = canAccessModule(workspace.module, role);
   const accessibilityProps = getAccessibilityProps(workspace.module, t(workspace.title), role);
   if (!canAccess) accessibilityProps['aria-label'] = `${t(workspace.title)} - ${t('当前角色无权访问')}`;
@@ -353,15 +350,11 @@ function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceMo
       onClick={(event) => onActivate(event, workspace)}
       className={`${styles.workspaceLink} ${canAccess ? '' : styles.unavailable}`}
       title={canAccess ? undefined : t('当前账号无访问权限')}
-      aria-label={workspace.adminOnly || workspace.note ? t(workspace.title) : undefined}
-      aria-describedby={workspace.adminOnly ? visibilityNoteId : undefined}
       {...accessibilityProps}
     >
       <span className={styles.workspaceIcon}><Icon size={20} strokeWidth={1.5} aria-hidden="true" /></span>
       <div className={styles.workspaceText}>
         <h3>{t(workspace.title)}</h3>
-        {workspace.adminOnly && <p id={visibilityNoteId} className={styles.workspaceNote}>{t('仅管理员可见')}</p>}
-        {workspace.note && <p className={styles.workspaceNote}>{t(workspace.note ?? '')}</p>}
       </div>
       {canAccess ? <ArrowRight size={16} strokeWidth={1.5} className={styles.linkArrow} aria-hidden="true" />
         : <span>{t('无访问权限')}</span>}

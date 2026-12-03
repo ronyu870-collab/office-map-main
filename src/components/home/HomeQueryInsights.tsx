@@ -53,7 +53,6 @@ export function HomeQueryInsights({ research, primaryFindingId, onSource }: { re
           <Button variant="ghost" disabled={seriesPage === 0} onClick={() => setSeriesPage(value => value - 1)}>上一组分析对象</Button>
           <Button variant="ghost" disabled={(seriesPage + 1) * 10 >= research.series.length} onClick={() => setSeriesPage(value => value + 1)}>下一组分析对象</Button>
         </div>}
-        <ExactEvidence research={research} seriesPage={seriesPage} />
       </>}
     </details>
   </section>;
@@ -70,12 +69,6 @@ function FindingList({ findings, onSource }: { findings: ResearchAnalysis['findi
     </section>)}
     {important.length > 5 && <Button variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起其他分析' : `查看其余 ${important.length - 5} 项分析`}</Button>}
   </>;
-}
-function ExactEvidence({ research, seriesPage }: { research: ResearchAnalysis; seriesPage: number }) {
-  const [open, setOpen] = React.useState(false);
-  return <details className={styles.trace} onToggle={event => setOpen(event.currentTarget.open)}><summary>本组精确计算与检测记录</summary>
-    {open && <pre className={styles.auditJson}>{JSON.stringify({ version: research.version, series: research.series.slice(seriesPage * 10, (seriesPage + 1) * 10), rules: research.rules }, null, 2)}</pre>}
-  </details>;
 }
 function SourceValue({ value, unit, sourceIds, label, onSource }: { value: ResearchPeriod['value']; unit: string; sourceIds: readonly string[]; label: string; onSource: SourceAction }) {
   return <button type="button" className={styles.cell} aria-label={`查看来源：${label}`} onClick={event => onSource(sourceIds, label, event.currentTarget)}>{value ? formatExact(value, unit) : '未知：无有效样本'}</button>;

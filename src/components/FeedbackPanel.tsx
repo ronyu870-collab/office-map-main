@@ -73,6 +73,8 @@ const STATUS_LABEL: Record<FeedbackStatus, string> = {
   duplicate: '重复反馈',
 };
 
+const DESCRIPTION_LIMIT = 4000;
+
 const STATUS_CLASS: Record<FeedbackStatus, string> = {
   open: 'bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-secondary)] ring-[var(--cd-color-border)]',
   in_progress: 'bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)] ring-[var(--cd-color-brand)]/15',
@@ -98,7 +100,7 @@ function formatTime(value: string | null) {
 
 function StatusBadge({ status }: { status: FeedbackStatus }) {
   return (
-    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${STATUS_CLASS[status]}`}>
+    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_CLASS[status]}`}>
       {STATUS_LABEL[status]}
     </span>
   );
@@ -215,7 +217,7 @@ function TimelineItem({ comment }: { comment: FeedbackComment }) {
     return (
       <div className="relative pl-8">
         <span className="absolute left-[9px] top-2 h-2 w-2 rounded-full border-2 border-[var(--cd-color-surface)] bg-[var(--cd-color-border-strong)] ring-1 ring-[var(--cd-color-border)]" />
-        <div className="py-0.5 text-[11px] leading-5 text-[var(--cd-color-text-muted)]">
+        <div className="py-0.5 text-xs leading-5 text-[var(--cd-color-text-muted)]">
           {comment.is_admin ? '管理员' : '你'}将状态从「{from ? STATUS_LABEL[from] : '未知'}」更新为「{to ? STATUS_LABEL[to] : '未知'}」 · {formatTime(comment.created_at)}
         </div>
       </div>
@@ -224,11 +226,11 @@ function TimelineItem({ comment }: { comment: FeedbackComment }) {
 
   return (
     <div className="relative pl-8">
-      <span className={`absolute left-[4px] top-0.5 flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-semibold ring-4 ring-[var(--cd-color-surface)] ${comment.is_admin ? 'bg-[var(--cd-color-brand)] text-white' : 'bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-secondary)] ring-1 ring-[var(--cd-color-border)]'}`}>
+      <span className={`absolute left-[4px] top-0.5 flex h-5 w-5 items-center justify-center rounded-full text-xs font-semibold ring-4 ring-[var(--cd-color-surface)] ${comment.is_admin ? 'bg-[var(--cd-color-brand)] text-white' : 'bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-secondary)] ring-1 ring-[var(--cd-color-border)]'}`}>
         {comment.is_admin ? '管' : '我'}
       </span>
       <div className="pb-1">
-        <div className="flex items-center gap-2 text-[11px]">
+        <div className="flex items-center gap-2 text-xs">
           <span className={`font-medium ${comment.is_admin ? 'text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-secondary)]'}`}>{comment.is_admin ? '管理员' : '我'}</span>
           <span className="text-[var(--cd-color-text-muted)]">{formatTime(comment.created_at)}</span>
         </div>
@@ -475,7 +477,7 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
         </span>
         <span className="min-w-0 flex-1 text-[13px] font-medium text-[var(--cd-color-text-primary)]">问题与建议</span>
         {unreadCount > 0 ? (
-          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cd-color-brand)] px-1.5 text-[10px] font-semibold text-white" aria-label={`${unreadCount} 条新动态`}>
+          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cd-color-brand)] px-1.5 text-xs font-semibold text-white" aria-label={`${unreadCount} 条新动态`}>
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         ) : null}
@@ -509,7 +511,7 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                   className={`flex min-h-8 max-sm:min-h-11 flex-1 items-center justify-center gap-1.5 rounded-[calc(var(--cd-radius-md)-2px)] px-3 text-xs font-medium transition-colors ${tab === value ? 'bg-[var(--cd-color-surface)] text-[var(--cd-color-text-primary)] shadow-sm' : 'text-[var(--cd-color-text-muted)] hover:text-[var(--cd-color-text-primary)]'}`}
                 >
                   {label}
-                  {value === 'mine' && unreadCount > 0 ? <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cd-color-brand)] px-1 text-[9px] font-semibold text-white">{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
+                  {value === 'mine' && unreadCount > 0 ? <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cd-color-brand)] px-1 text-xs font-semibold text-white">{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
                 </button>
               ))}
             </div>
@@ -519,7 +521,7 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                     <div className="min-w-0 flex-1">
-                      <label className="mb-1.5 block text-[11px] font-medium text-[var(--cd-color-text-muted)]">类型</label>
+                      <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-muted)]">类型</label>
                       <div className="flex flex-wrap gap-1.5">
                         {CATEGORY_OPTIONS.map((option) => (
                           <button
@@ -535,7 +537,7 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                       </div>
                     </div>
                     <div className="w-full sm:w-[190px]">
-                      <label htmlFor="feedback-module" className="mb-1.5 block text-[11px] font-medium text-[var(--cd-color-text-muted)]">相关模块</label>
+                      <label htmlFor="feedback-module" className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-muted)]">相关模块</label>
                       <select id="feedback-module" value={module} onChange={(event) => setModule(event.target.value)} disabled={submitting} className="min-h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-secondary)] outline-none focus:border-[var(--cd-color-brand)]">
                         {MODULE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                       </select>
@@ -550,13 +552,13 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                   <div>
                     <div className="mb-1.5 flex items-center justify-between">
                       <label htmlFor="feedback-description" className="text-[13px] font-medium text-[var(--cd-color-text-primary)]">补充说明</label>
-                      <span className="text-[10px] text-[var(--cd-color-text-muted)]">{description.length}/4000</span>
+                      {description.length >= DESCRIPTION_LIMIT * 0.8 && <span className="text-xs tabular-nums text-[var(--cd-color-text-secondary)]">{description.length}/{DESCRIPTION_LIMIT}</span>}
                     </div>
-                    <textarea id="feedback-description" value={description} maxLength={4000} rows={6} disabled={submitting} onChange={(event) => setDescription(event.target.value)} placeholder="描述问题、操作步骤，或你希望怎样改进。" className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none transition-colors placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
+                    <textarea id="feedback-description" value={description} maxLength={DESCRIPTION_LIMIT} rows={6} disabled={submitting} onChange={(event) => setDescription(event.target.value)} placeholder="描述问题、操作步骤，或你希望怎样改进。" className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none transition-colors placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-[11px] font-medium text-[var(--cd-color-text-muted)]">截图（可选）</label>
+                    <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-muted)]">截图（可选）</label>
                     <ImagePicker files={files} onChange={setFiles} disabled={submitting} />
                   </div>
 
@@ -577,13 +579,13 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="break-words text-[16px] font-semibold leading-6 text-[var(--cd-color-text-primary)]">{selectedIssue.title}</h3>
-                      <p className="mt-1 text-[11px] text-[var(--cd-color-text-muted)]">{CATEGORY_LABEL[selectedIssue.category]} · {MODULE_LABEL[selectedIssue.module] ?? selectedIssue.module} · {formatTime(selectedIssue.created_at)}</p>
+                      <p className="mt-1 text-xs text-[var(--cd-color-text-muted)]">{CATEGORY_LABEL[selectedIssue.category]} · {MODULE_LABEL[selectedIssue.module] ?? selectedIssue.module} · {formatTime(selectedIssue.created_at)}</p>
                     </div>
                     <StatusBadge status={selectedIssue.status} />
                   </div>
 
                   <section className="mt-5">
-                    <p className="mb-1.5 text-[11px] font-medium text-[var(--cd-color-text-muted)]">提交内容</p>
+                    <p className="mb-1.5 text-xs font-medium text-[var(--cd-color-text-muted)]">提交内容</p>
                     <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-[var(--cd-color-text-primary)]">{selectedIssue.description}</p>
                     {selectedIssue.images?.length ? (
                       <div className="mt-3 flex flex-wrap gap-2">
@@ -593,10 +595,7 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                   </section>
 
                   <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
-                    <div className="flex items-center justify-between gap-3">
-                      <h4 className="text-[12px] font-semibold text-[var(--cd-color-text-secondary)]">沟通记录</h4>
-                      <span className="text-[10px] text-[var(--cd-color-text-muted)]">处理进度与回复都会保留在这里</span>
-                    </div>
+                    <h4 className="text-xs font-semibold text-[var(--cd-color-text-secondary)]">沟通记录</h4>
                     {commentsError && <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-red-700">
                       <span>{commentsError}</span><button type="button" className="min-h-9 underline" onClick={() => { const selection = thread.current(); if (selection) void loadThread(selectedIssue, selection); }}>重试沟通记录</button>
                     </div>}
@@ -609,14 +608,8 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
 
                   {selectedIssue.status === 'resolved' ? (
                     <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <p className="text-[13px] font-medium text-[var(--cd-color-text-primary)]">问题仍未解决？</p>
-                          <p className="mt-0.5 text-[11px] text-[var(--cd-color-text-muted)]">重新打开即可继续处理，不需要重复提交。</p>
-                        </div>
-                        <RotateCcw size={16} className="shrink-0 text-[var(--cd-color-text-muted)]" />
-                      </div>
-                      <textarea value={reopenMessage} onChange={(event) => setReopenMessage(event.target.value)} rows={2} maxLength={1000} placeholder="可选：说明目前仍存在的问题" className="mt-3 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
+                      <label htmlFor="feedback-reopen" className="text-[13px] font-medium text-[var(--cd-color-text-primary)]">重新打开问题</label>
+                      <textarea id="feedback-reopen" value={reopenMessage} onChange={(event) => setReopenMessage(event.target.value)} rows={2} maxLength={1000} placeholder="可选：说明目前仍存在的问题" className="mt-3 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
                       <div className="mt-2 flex justify-end">
                         <button type="button" onClick={() => void handleReopen()} disabled={reopening} className="inline-flex min-h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-[var(--cd-color-surface)] px-3 text-xs font-medium text-[var(--cd-color-text-secondary)] hover:border-[var(--cd-color-brand)]/40 hover:text-[var(--cd-color-brand)] disabled:opacity-50">
                           <RotateCcw size={13} />{reopening ? '重新打开中…' : '问题仍未解决'}
@@ -664,7 +657,7 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
                               <span className="block min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--cd-color-text-primary)]">{issue.title}</span>
                               <StatusBadge status={issue.status} />
                             </span>
-                            <span className={`mt-1 block truncate text-[11px] ${issue.has_unread_admin_activity ? 'font-medium text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-muted)]'}`}>{issueHint(issue)} · {formatTime(issue.last_activity_at ?? issue.created_at)}</span>
+                            <span className={`mt-1 block truncate text-xs ${issue.has_unread_admin_activity ? 'font-medium text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-muted)]'}`}>{issueHint(issue)} · {formatTime(issue.last_activity_at ?? issue.created_at)}</span>
                           </span>
                           <ArrowRight size={13} className="shrink-0 text-[var(--cd-color-text-muted)] transition-transform group-hover:translate-x-0.5" />
                         </button>

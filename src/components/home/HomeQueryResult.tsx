@@ -1,10 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { z } from 'zod';
 import { cellText, resultScopeText, units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
-import { researchAnalysisSchema, type ResearchAnalysis } from '@/src/lib/intelligence/query/researchAnalysisView';
-import { metricLabels, resultMetrics, resultMetricAnalysis } from '@/src/lib/intelligence/query/multiMetricView';
+import { researchAnalysisSchema } from '@/src/lib/intelligence/query/researchAnalysisView';
 import { resultAvailability } from '@/src/lib/intelligence/query/resultAvailability';
 import { resultBuildingRows } from '@/src/lib/intelligence/query/buildingCards';
 import { Button } from '@/src/components/ui/Button';
@@ -21,7 +19,6 @@ import { HomeQuerySampleSummary } from './HomeQuerySampleSummary';
 import { HomeQuerySampleMembership } from './HomeQuerySampleMembership';
 import { sampleMembershipRequest } from '@/src/lib/intelligence/query/sampleMembership';
 import { HomeQuerySources, SourceOverview } from './HomeQuerySources';
-export { SourceOverview } from './HomeQuerySources';
 import { HomeQueryBoundary, type QueryRecoveryActions } from './HomeQueryBoundary';
 import { useQueryDetail } from './HomeQueryDetailPanel';
 import styles from './HomeQuery.module.css';
@@ -71,14 +68,19 @@ function ResultContent({ result, requestId, scope, delivery, internalExport = fa
     return parsed.data.findings.every(finding => finding.sourceIds.every(id => knownSources.has(id))) ? parsed.data : null;
   }, [result]);
   const { conclusion, context, primaryFinding } = React.useMemo(() => responseResultContent(result, research), [result, research]);
+  const qualifications = [
+    result.table.rows.some(row => Object.values(row.cells).some(cell => cell.kind === 'unknown')) && '缺失或不可用的数值不按零处理。',
+    result.sources.some(source => source.verification === 'unreviewed') && '部分来源尚未核验。',
+    result.sources.some(source => source.verification === 'historical') && '包含历史来源，不能据此确认当前有效性。',
+  ].filter(line => typeof line === 'string');
   const [tableOpen, setTableOpen] = React.useState(false);
   const [insightsOpen, setInsightsOpen] = React.useState(false);
   const sourceMap = React.useMemo(() => new Map(result.sources.map(source => [source.id, source])), [result]);
   const sources = selected ? selected.ids.flatMap(id => sourceMap.has(id) ? [sourceMap.get(id)!] : []) : [];
   useQueryPresentationReceipt(scope, delivery, { surface: 'answer_table', page, pageSize: 25, sourceIds: sources.slice(sourcePage * 10, (sourcePage + 1) * 10).map(source => source.id) }, visible);
-  function showSources(ids: readonly string[], label: string, trigger: HTMLButtonElement) {
+  function showSources(ids: readonly string[], label: string, trigger: HTMLButtonElement, detailTitle = '数据依据') {
     returnFocus.current = trigger; setSelected({ ids: [...new Set(ids)], label }); setSourcePage(0);
-    detail?.open(sourceDetailId, '数据依据', trigger);
+    detail?.open(sourceDetailId, detailTitle, trigger);
   }
   React.useEffect(() => {
     if (!selected) return;
@@ -145,12 +147,11 @@ function ResultContent({ result, requestId, scope, delivery, internalExport = fa
       return <section id={`${sectionId}-table`} tabIndex={-1} className={`${experienceStyles.readingSection} ${result.table.rows.length <= 10 && result.table.columns.length <= 6 ? experienceStyles.readingVisual : ''}`} aria-label="结果明细">
         {decision.details === 'on_demand' ? <details className={experienceStyles.details} open={tableOpen} onToggle={event => setTableOpen(event.currentTarget.open)}>
           <summary>{availability ? '查看已返回记录' : `查看数据明细（${result.table.rows.length} 行）`}</summary><div hidden={!tableOpen}>{content}</div>
-        </details> : <><h3 className={experienceStyles.sectionTitle}>{responseTableTitle(result)}</h3>{content}{research && <HomeQuerySampleSummary research={research} result={result} onSource={showSources} />}</>}
+        </details> : <><h3 className={experienceStyles.sectionTitle}>{responseTableTitle(result)}</h3>{content}</>}
       </section>;
     },
     sources: () => (<section id={`${sectionId}-sources`} tabIndex={-1} className={experienceStyles.sourceSummary} aria-label="数据来源">
-      <button type="button" data-query-all-sources className={experienceStyles.sourceLink} onClick={event => showSources(result.sources.map(source => source.id), '全部获权候选来源（含未参与计算的记录）', event.currentTarget)}>数据依据</button>
-      <SourceOverview result={result} research={research} compact />
+      <button type="button" data-query-all-sources className={experienceStyles.sourceLink} onClick={event => showSources(result.sources.map(source => source.id), '候选来源', event.currentTarget, '候选来源')}>候选来源</button>
     </section>),
   };
   function closeSources() {
@@ -170,34 +171,19 @@ function ResultContent({ result, requestId, scope, delivery, internalExport = fa
     {availability && <section className={styles.emptyState} aria-label="查询数据状态"><h3>{availability.title}</h3><p>{availability.description}</p></section>}
     {blocks.map(block => <div key={`${result.resultId}:${block.type}`} className={block.type === 'file' ? experienceStyles.readingVisual : ['analysis', 'building', 'table', 'research'].includes(block.type) ? experienceStyles.readingSection : undefined}>
       {renderers[block.type]?.()}
-      {!availability && ['summary', 'metrics', 'building'].includes(block.type) && <ResultBoundary result={result} research={research} />}
     </div>)}
     {membershipMode && ['aggregate', 'group_aggregate', 'cross_aggregate', 'trend', 'group_trend', 'cross_trend', 'compare'].includes(result.operation) && result.parameters.dataDomain !== 'lease-research/1' && <HomeQuerySampleMembership key={result.resultId + ':' + membershipMode} result={result} mode={membershipMode} onSource={showSources} />}
+    {blocks.some(block => block.type !== 'location') && <details className={experienceStyles.sourceDisclosure}>
+      <summary>查看口径</summary>
+      <section className={experienceStyles.methodology} aria-label="统计口径">
+        <SourceOverview result={result} research={research} />
+        {research && <HomeQuerySampleSummary research={research} result={result} onSource={showSources} />}
+        {[...new Set([...context, ...qualifications, ...result.limitations])].map(line => <p key={line}>{line}</p>)}
+      </section>
+    </details>}
     {!blocks.some(block => block.type === 'location') && <div ref={setActionContainer} className={experienceStyles.resultActions}>
       {!blocks.some(block => block.type === 'analysis') && requestId && scope && <HomeQueryResultActions result={result} requestId={requestId} scope={scope} internalExport={internalExport} responseActions={responseActions} />}
     </div>}
-    {selected && (!detail || detail.active?.id === sourceDetailId) && <HomeQuerySources detailId={sourceDetailId} result={result} research={research} context={context} selected={selected} sources={sources} sourcePage={sourcePage} setSourcePage={setSourcePage} onClose={closeSources} panelRef={sourcePanel} />}
+    {selected && (!detail || detail.active?.id === sourceDetailId) && <HomeQuerySources detailId={sourceDetailId} selected={selected} sources={sources} sourcePage={sourcePage} setSourcePage={setSourcePage} onClose={closeSources} panelRef={sourcePanel} />}
   </section>;
-}
-
-/** Keep material uncertainty visible; detailed source and method prose can fold.
- * These signals come from typed cells/source metadata, never keyword matching. */
-function ResultBoundary({ result, research }: { result: QueryResultView; research: ResearchAnalysis | null }) {
-  const unknown = result.table.rows.some(row => Object.values(row.cells).some(cell => cell.kind === 'unknown'));
-  const lease = result.parameters.dataDomain === 'lease-research/1';
-  const scope = z.object({ inventoryTime: z.string().optional() }).safeParse(result.parameters.scope).data;
-  const historical = result.sources.some(source => source.verification === 'historical');
-  const limited = research?.resourceUsage && research.resourceUsage.status !== 'complete';
-  const coverageNotes = resultMetrics(result).flatMap(metric => {
-    const coverage = z.object({ coverage: z.object({ total: z.number().int().nonnegative(), valid: z.number().int().nonnegative() }) })
-      .safeParse(resultMetricAnalysis(result, metric)).data?.coverage;
-    return coverage && coverage.valid < coverage.total ? [`${metricLabels[metric]}有效样本 ${coverage.valid}/${coverage.total} 栋。`] : [];
-  });
-  const incompletePeriods = research?.series.some(series => series.periods.some(period => period.coverage.valid < period.coverage.total));
-  const notices = [...coverageNotes, unknown ? '部分结果值暂无可交付数值，不按零处理。' : '',
-    incompletePeriods ? '部分楼宇缺少有效数据，未参与计算。' : '',
-    scope?.inventoryTime === 'current_catalog' && result.sources.some(source => source.period) ? '楼宇分类按当前目录，不代表历史市场全集。' : '',
-    result.sources.some(source => source.verification === 'unreviewed') ? '部分来源尚未核验。' : '',
-    historical && !lease ? '含历史来源，不能确认当前有效性。' : '', limited ? '研究分析受资源范围限制，详见数据依据。' : ''].filter(Boolean);
-  return notices.length ? <p className={experienceStyles.scope} aria-label="重要数据限制">{notices.join(' ')}</p> : null;
 }

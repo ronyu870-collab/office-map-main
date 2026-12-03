@@ -24,6 +24,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('反馈写入回执与沟通记录回读', () => {
+  it('shows the description counter only near the limit', async () => {
+    render(<FeedbackPanel userId="user" userEmail={issue.created_by} userName="隔离用户" />);
+    await screen.findByLabelText('1 条新动态');
+    fireEvent.click(screen.getByRole('button', { name: /问题与建议/ }));
+    fireEvent.click(screen.getByRole('tab', { name: '提交反馈' }));
+    const description = screen.getByRole('textbox', { name: '补充说明' });
+    expect(description).toHaveAttribute('maxlength', '4000');
+    fireEvent.change(description, { target: { value: '字'.repeat(3199) } });
+    expect(screen.queryByText('3199/4000')).not.toBeInTheDocument();
+    fireEvent.change(description, { target: { value: '字'.repeat(3200) } });
+    expect(screen.getByText('3200/4000')).toBeVisible();
+  });
+
   it('retries user reply readback without sending the committed reply again', async () => {
     fixture.open.mockResolvedValueOnce({ comments: [], readAt: receipt }).mockRejectedValueOnce(new Error('隔离回读失败')).mockResolvedValueOnce({ comments: [comment], readAt: receipt });
     render(<FeedbackPanel userId="user" userEmail={issue.created_by} userName="隔离用户" />);

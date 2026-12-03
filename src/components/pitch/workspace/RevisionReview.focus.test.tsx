@@ -19,7 +19,7 @@ it("compares exact source and draft, with no save until explicit confirmation", 
   fireEvent.click(screen.getByText("查看修改前后"));
   expect(await screen.findByText("保留原稿")).toBeInTheDocument();
   expect(screen.getByText("新的提案标题")).toBeInTheDocument();
-  expect(screen.getByText(/来源 v7/)).toBeInTheDocument();
+  expect(screen.getByText(`资料日期 ${receipt.dataAsOf}`)).toBeInTheDocument();
   expect(call).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "暂不采用" }));
   expect(call).toHaveBeenCalledTimes(1);

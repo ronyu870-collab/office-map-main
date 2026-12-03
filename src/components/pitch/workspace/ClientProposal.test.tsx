@@ -17,7 +17,7 @@ it("shows disclosure exclusions and opens the approved child with exact selected
   render(<ClientProposal call={request as unknown as Call} projectId={projectId} onGenerated={onGenerated} question="内部会议需求" />);
 
   const checkbox = await screen.findByRole("checkbox", { name: /已核验案例/ });
-  expect(screen.getByText(/自动排除内部季度和成交快照/)).toBeVisible();
+  await user.click(screen.getByText("未纳入的素材", { selector: "summary" }));
   expect(screen.getByText(/附图未获对客许可/)).toBeVisible();
   expect(screen.getByRole("button", { name: /生成对客副本/ })).toBeDisabled();
   await user.click(checkbox);

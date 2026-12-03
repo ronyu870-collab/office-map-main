@@ -110,7 +110,6 @@
 .helpExamples button { width: 100%; min-height: 44px; height: auto; justify-content: space-between; gap: 12px; white-space: normal; text-align: left; font-size: 14px; font-weight: 400; }
 .helpExamples button span { min-width: 0; overflow-wrap: anywhere; }
 .helpExamples svg { flex-shrink: 0; }
-.helpHint { color: var(--cd-color-text-secondary); margin-top: 24px; font-size: var(--cd-ai-body-size); }
 @media (max-width: 639px) {
   .surface[data-floating="true"][data-mode="focus"] {
     top: var(--query-viewport-top, 0px); left: var(--query-viewport-left, 0px);
