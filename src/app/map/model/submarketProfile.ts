@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isSubmarketCoverPath } from '@/src/lib/submarket-covers/model';
 import { readSubmarketIntelligence, submarketIntelligenceSchema } from './submarketIntelligence';
 
 const limitedText = (limit: number) => z.string().trim().max(limit);
@@ -52,6 +53,7 @@ export type SubmarketProfile = SubmarketProfileDraft & {
   submarket: string;
   updatedAt: string | null;
   updatedBy: string | null;
+  readonly hasCover?: boolean;
 };
 
 export function emptySubmarketProfile(): SubmarketProfileDraft {
@@ -76,6 +78,7 @@ export function readSubmarketProfileRow(row: Record<string, unknown> | null | un
     ...content,
     ...(row && 'research' in row ? { research: readSubmarketIntelligence(row.research, name) } : {}),
     submarket: name,
+    hasCover: isSubmarketCoverPath(row?.cover_storage_path, name),
     updatedAt: typeof row?.updated_at === 'string' ? row.updated_at : null,
     updatedBy: typeof row?.updated_by === 'string' ? row.updated_by : null,
   };

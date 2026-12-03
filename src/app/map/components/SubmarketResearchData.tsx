@@ -32,7 +32,7 @@ const gradeComposition = (summary: SubmarketSummary) => [
   { label: '产业园', count: summary.parkCount },
 ].filter(item => item.count > 0);
 
-export function SubmarketMarketKpis({ summary, buildings, benchmark, parkTrend, parkOnly, inventory, layout, supply }: {
+export function SubmarketMarketKpis({ summary, buildings, benchmark, parkTrend, parkOnly, inventory, layout, withCover, supply }: {
   summary: SubmarketSummary;
   buildings: readonly MarketBuilding[];
   benchmark?: readonly MarketBuilding[];
@@ -40,6 +40,7 @@ export function SubmarketMarketKpis({ summary, buildings, benchmark, parkTrend, 
   parkOnly: boolean;
   inventory: Inventory;
   layout: 'expanded' | 'standard' | 'quick';
+  withCover?: boolean;
   supply: Supply;
 }) {
   const current = useMemo(() => describeCurrentResearchMarket(summary.name, buildings, benchmark), [summary.name, buildings, benchmark]);
@@ -85,7 +86,7 @@ export function SubmarketMarketKpis({ summary, buildings, benchmark, parkTrend, 
         : area != null && !stockArea && (layout !== 'quick' || inventory.areaSamples < stock)
           ? coveredArea(area, inventory.areaSamples, stock) : undefined },
   ];
-  if (expanded && supply.futureState === 'ready' && supply.futureCount > 0) {
+  if ((expanded || (layout === 'standard' && withCover)) && supply.futureState === 'ready' && supply.futureCount > 0) {
     items.push({ key: 'future', label: '未来供应', value: supply.futureCount, precision: 0, unit: '栋',
       context: future != null ? coveredArea(future, supply.futureAreaSamples!, supply.futureCount) : undefined });
   }

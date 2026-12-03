@@ -43,9 +43,9 @@ export function visibleSubmarketProfile(profile: SubmarketProfile, published: bo
         research.projects = research.projects.map(({ buildingId, role, reason }) => ({ buildingId, role, reason }));
       }
       return { ...emptySubmarketProfile(), submarket: profile.submarket, updatedAt: profile.updatedAt,
-        updatedBy: null, headline: profile.research.positioning, research };
+        updatedBy: null, hasCover: profile.hasCover ?? false, headline: profile.research.positioning, research };
     }
     return profile;
   }
-  return { ...emptySubmarketProfile(), submarket: profile.submarket, updatedAt: null, updatedBy: null };
+  return { ...emptySubmarketProfile(), submarket: profile.submarket, updatedAt: null, updatedBy: null, hasCover: false };
 }

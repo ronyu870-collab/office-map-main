@@ -1,0 +1,130 @@
+{
+  "version": 2,
+  "market": "通州",
+  "updatedOn": "2026-12-03",
+  "positioning": "以运河商务区为主要选址节点的副中心办公板块，适合需要就近开展政务协作和本地业务的团队",
+  "tags": [
+    "城市副中心",
+    "运河商务区",
+    "政务协作",
+    "办公商业综合体"
+  ],
+  "summary": "通州的办公选址可从运河商务区看起。远洋乐堤港等综合体兼有写字楼和商业，便于工作日用餐与会客。政务机构迁址带来办公需求，企业是否适合落位，主要看副中心业务联系和员工通勤。",
+  "guide": {
+    "location": {
+      "boundary": "位于北京东部城市副中心，办公选址可重点看北运河沿线的运河商务区及周边综合体。",
+      "metroLines": [
+        "6号线"
+      ],
+      "stations": [
+        "通州北关站",
+        "北运河西站"
+      ],
+      "commute": "6号线串联运河商务区与中心城区。看沿河项目时，可从楼宇入口出发，分别核算到地铁、政务办公地点和主要客户的耗时。"
+    },
+    "industry": {
+      "summary": "副中心的政务办公是区域选址的重要因素。需要频繁办理政务事项、拜访相关机构或服务副中心客户的专业团队，可围绕实际业务往来地点看楼。",
+      "industries": [
+        "政务服务"
+      ],
+      "representativeTenants": []
+    },
+    "amenities": {
+      "summary": "办公与商业结合的项目便于员工用餐和日常采买，北运河沿线也有可步行到达的户外空间。",
+      "highlights": [
+        "集中商业：爱琴海购物公园和大融城一期提供购物与餐饮",
+        "办公会客：远洋乐堤港的集中商业可安排工作餐和简短会面",
+        "滨水休闲：北运河沿岸步道可供午间散步"
+      ]
+    },
+    "selectionAdvice": {
+      "suitableFor": [
+        "需要高频往来副中心政务部门或相关机构的团队",
+        "主要客户在通州、需要安排现场服务的专业机构或区域办事处",
+        "希望办公与用餐、采买和日常会客集中在同一项目的企业"
+      ],
+      "considerations": [
+        "按员工居住分布核算高峰通勤，实走地铁出口至办公入口的路线",
+        "如需频繁接待中心城区客户，测算来访行程并核实访客停车安排",
+        "比较同类楼宇的可交付面积、交付日期和商业实际营业情况"
+      ]
+    }
+  },
+  "highlights": [
+    {
+      "kind": "supply",
+      "title": "办公与商业综合体是运河商务区的主要选项之一",
+      "body": "远洋乐堤港把写字楼和集中商业布置在同一项目，适合看重工作日用餐和接待便利的团队。看楼时可一并核实办公入口、可租楼层和营业时段。"
+    },
+    {
+      "kind": "demand",
+      "title": "政务机构迁址带来实际办公需求",
+      "body": "2026年第三季度，机构迁址为运河商务区甲级写字楼带来租赁需求。常往来副中心机构的企业也可将通州纳入选址范围。"
+    },
+    {
+      "kind": "outlook",
+      "title": "后续租赁取决于企业需求能否接续",
+      "body": "政务机构入驻之后，金融、专业服务和企业区域办公能否持续落位，将影响存量空间的消化。交通和餐饮已经较便利的项目更易满足日常办公需要。"
+    }
+  ],
+  "projects": [
+    {
+      "role": "运河商务区综合体办公",
+      "reason": "远洋乐堤港一座与集中商业同属一个综合体，方便员工用餐、日常采买和客户会面。",
+      "sourceIds": [
+        "ocean"
+      ],
+      "buildingId": "1f528d1b-d8af-46af-b300-1fcd598170e8"
+    }
+  ],
+  "sources": [
+    {
+      "id": "canal",
+      "url": "https://www.beijing.gov.cn/ywdt/zwzt/gjxxfxcs/gjf/xftyq/wlts/202404/t20240410_3615102.html",
+      "basis": "报道记载爱琴海购物公园已运营、新光大中心大融城一期已开业。",
+      "scope": "运河商务区",
+      "title": "运河商务区配套及运营概况",
+      "publisher": "北京市商务局",
+      "scopeType": "functional",
+      "observedAt": "2023年公开资料时点",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2023-09-27"
+    },
+    {
+      "id": "ocean",
+      "url": "https://invest.beijing.gov.cn/tcgz/lqzs/202607/t20260706_4749145.html",
+      "basis": "招商材料将写字楼与集中商业作为同一项目组合介绍。",
+      "scope": "北京远洋乐堤港综合体",
+      "title": "北京远洋乐堤港办公项目",
+      "publisher": "北京市投资促进服务局",
+      "scopeType": "project",
+      "observedAt": "2026-07招商材料",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2026-07-06"
+    },
+    {
+      "id": "q3",
+      "url": "https://www.cbre.com.cn/press-releases/2026q3-beijing-mv",
+      "basis": "第三季度报告将当地政府机构迁址列为通州需求支撑之一。",
+      "scope": "世邦魏理仕通州办公监测范围",
+      "title": "2026年第三季度北京房地产市场回顾",
+      "publisher": "世邦魏理仕",
+      "scopeType": "external_market",
+      "observedAt": "2026Q3",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": "2026-10-12"
+    },
+    {
+      "id": "savills-q3",
+      "url": "https://pdf.savills.asia/asia-pacific-research/china-research/beijing-research/beijing-office/26q3-beijing-office-cn.pdf",
+      "basis": "Q3净吸纳约1.7万平方米，政府机构租赁支撑，空置率环比下降3.7个百分点。",
+      "scope": "通州运河商务区甲级办公",
+      "title": "北京办公楼市场简报（2026Q3）",
+      "publisher": "第一太平戴维斯",
+      "scopeType": "external_market",
+      "observedAt": "2026Q3",
+      "verifiedOn": "2026-11-27",
+      "publishedOn": null
+    }
+  ]
+}
