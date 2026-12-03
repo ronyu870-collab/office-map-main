@@ -17,7 +17,7 @@ const reviewedPageSchema = z.strictObject({
   pageKind: z.string().min(1).max(100),
   title: z.string().min(1).max(160),
   summary: z.string().max(500),
-  sources: z.array(z.strictObject({ label: z.string().min(1).max(300), asOf: z.iso.date() })).max(100),
+  sources: z.array(z.strictObject({ label: z.string().min(1).max(300), asOf: z.iso.date().nullable() })).max(100),
   photos: z.array(z.strictObject({ id: z.uuid(), version: z.number().int().positive(), label: z.string().min(1).max(240),
     preview: photoPreview.optional() })).max(30),
   elements: z.array(z.strictObject({ kind: z.string().min(1).max(24), x: percent, y: percent, width: percent, height: percent })).max(30),

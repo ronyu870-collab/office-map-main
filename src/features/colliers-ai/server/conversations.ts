@@ -12,7 +12,10 @@ export type Conversation = {
   id: string; createdAt: string; actorId: string; effectiveUserId: string; permissionRevision: string;
 };
 export type Turn = { user: UIMessage; assistant: UIMessage; businessState?: BusinessState; evidence: ToolReceipt[] };
-export type ConversationHistory = { conversation: Conversation; turns: Turn[] };
+export type ConversationHistory = { conversation: Conversation; turns: Turn[]; unwrittenFailure?: boolean };
+export class UnwrittenTurnConflict extends ColliersError {
+  constructor() { super('CONFLICT'); }
+}
 export const MAX_TURNS = 20;
 const MAX_OBJECT = 8 * 1024 * 1024;
 const PAGE = 100;
@@ -20,8 +23,9 @@ const PAGE = 100;
 export interface ConversationStore {
   create(permissionRevision: string): Promise<Conversation>;
   list(): Promise<Conversation[]>;
-  read(id: string): Promise<ConversationHistory>;
-  append(id: string, index: number, turn: Turn): Promise<void>;
+  read(id: string, failedRequestId?: string): Promise<ConversationHistory>;
+  append(id: string, index: number, turn: Turn, onUploadStart?: () => void): Promise<void>;
+  markUnwrittenFailure(id: string, requestId: string): Promise<void>;
   remove(id: string): Promise<void>;
 }
 
@@ -36,14 +40,16 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
     return key;
   };
   const path = (id: string) => `${root}/${z.uuid().parse(id)}`;
-  async function write(pathname: string, value: unknown) {
+  async function write(pathname: string, value: unknown, onUploadStart?: () => void) {
     const plain = JSON.stringify(value);
     if (Buffer.byteLength(plain) > MAX_OBJECT) throw new ColliersError('LIMIT_REACHED');
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', cryptoKey(), nonce);
     cipher.setAAD(Buffer.from(pathname));
     const body = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-    const { error } = await storage.upload(pathname, Buffer.concat([nonce, cipher.getAuthTag(), body]), { contentType: 'application/json', upsert: false });
+    const sealed = Buffer.concat([nonce, cipher.getAuthTag(), body]);
+    onUploadStart?.();
+    const { error } = await storage.upload(pathname, sealed, { contentType: 'application/json', upsert: false });
     if (error) {
       if (['409', 'Duplicate', 'ResourceAlreadyExists'].some(value => value === String(error.statusCode) || value === String(error.status))) {
         throw new ColliersError('CONFLICT');
@@ -70,16 +76,20 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
     }
   }
   const turnName = (index: number) => `turn-${String(index).padStart(2, '0')}.json`;
+  const unwrittenName = (requestId: string) => `unwritten-${z.uuid().parse(requestId)}.json`;
   const turnFiles = (entries: Awaited<ReturnType<typeof list>>) => entries.filter(entry => /^turn-\d{2}\.json$/.test(entry.name));
-  const readHeader = async (id: string, entries: Awaited<ReturnType<typeof list>>) => {
-    if (entries.some(entry => entry.name === 'deleted.json') || !entries.some(entry => entry.name === 'conversation.json')) {
-      throw new ColliersError('NOT_FOUND');
-    }
+  const readOwnedHeader = async (id: string) => {
     const conversation = await read<Conversation>(path(id) + '/conversation.json');
     if (conversation.id !== id || conversation.actorId !== actor.actorId || conversation.effectiveUserId !== actor.effectiveUserId) {
       throw new ColliersError('NOT_FOUND');
     }
     return conversation;
+  };
+  const readHeader = (id: string, entries: Awaited<ReturnType<typeof list>>) => {
+    if (entries.some(entry => entry.name === 'deleted.json') || !entries.some(entry => entry.name === 'conversation.json')) {
+      throw new ColliersError('NOT_FOUND');
+    }
+    return readOwnedHeader(id);
   };
   const removeFiles = async (paths: string[]) => {
     if (!paths.length) return;
@@ -106,26 +116,38 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
       }
       return conversations.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     },
-    async read(id) {
+    async read(id, failedRequestId) {
       const entries = await list(path(id));
       const conversation = await readHeader(id, entries);
       const files = turnFiles(entries);
       if (files.some((entry, index) => entry.name !== turnName(index))) throw new ColliersError('SERVICE_UNAVAILABLE');
       const turns = await Promise.all(files.map(entry => read<Turn>(path(id) + '/' + entry.name)));
       if ((await list(path(id))).some(entry => entry.name === 'deleted.json')) throw new ColliersError('NOT_FOUND');
-      return { conversation, turns };
+      return { conversation, turns, ...(failedRequestId ? { unwrittenFailure: entries.some(entry => entry.name === unwrittenName(failedRequestId)) } : {}) };
     },
-    async append(id, index, turn) {
+    async append(id, index, turn, onUploadStart) {
       const prefix = path(id);
       const entries = await list(prefix);
       await readHeader(id, entries);
-      if (index !== turnFiles(entries).length || index >= MAX_TURNS) throw new ColliersError('CONFLICT');
+      if (index !== turnFiles(entries).length || index >= MAX_TURNS) throw new UnwrittenTurnConflict();
       const filename = prefix + '/' + turnName(index);
-      await write(filename, turn);
+      try { await write(filename, turn, onUploadStart); }
+      catch (error) {
+        if (error instanceof ColliersError && error.code === 'CONFLICT') throw new UnwrittenTurnConflict();
+        throw error;
+      }
       if ((await list(prefix)).some(entry => entry.name === 'deleted.json')) {
         await removeFiles([filename]);
         throw new ColliersError('NOT_FOUND');
       }
+    },
+    async markUnwrittenFailure(id, requestId) {
+      const prefix = path(id);
+      // The listing failure itself may be why the turn needs an unwritten marker.
+      await readOwnedHeader(id);
+      const filename = prefix + '/' + unwrittenName(requestId);
+      await write(filename, { requestId });
+      if ((await list(prefix)).some(entry => entry.name === 'deleted.json')) await removeFiles([filename]);
     },
     async remove(id) {
       const prefix = path(id);

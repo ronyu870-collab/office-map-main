@@ -72,6 +72,18 @@ describe('P2 AI, map and original historical snapshot navigation', () => {
     expect(JSON.stringify(sessionStorage)).not.toContain(archived.conversation.resumeToken);
   });
 
+  it.each([false, undefined])('keeps the map selection in legacy queries when V2 model availability is %s', async v2ModelAvailable => {
+    client.capabilities.mockResolvedValue({ enabled: true, examples: [], newSessionV2: true, v2ModelAvailable });
+    window.history.replaceState(null, '', buildingAnalysisHref(ids, 'compare'));
+    client.submit.mockResolvedValue({ status: 'running', requestId: ids[0] });
+    await open();
+    expect(screen.getByRole('textbox')).toHaveValue('比较选中楼宇最新有数据季度的净有效租金和空置面积');
+    expect(screen.getByText('来自地图 · 已选择 2 栋楼宇')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
+    await waitFor(() => expect(client.submit).toHaveBeenCalledWith(scope,
+      expect.objectContaining({ buildingSelection: { ids, intent: 'compare' } }), expect.any(AbortSignal)));
+  });
+
   it('uses the signed historical parent only for the first continuation then follows the new request', async () => {
     client.submit.mockImplementation(async (_scope, input: Submission) => response(input));
     await openArchived(); send('金融街呢');

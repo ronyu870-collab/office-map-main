@@ -1,8 +1,8 @@
-import type { UIMessage } from 'ai';
+import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import type { EvidenceAccessPolicy } from '@/src/lib/business-core';
 import type { ToolInput, ToolName } from './tools/schemas';
 
-export type BusinessState = { tool: ToolName; input: ToolInput };
+export type BusinessState = { tool: ToolName; input: ToolInput; mapBound?: true };
 export type EvidenceReference = {
   evidenceId: string; digest: string; permissionRevision: string; accessPolicy: EvidenceAccessPolicy;
 };
@@ -38,6 +38,9 @@ export function inheritBusinessState(tool: ToolName, input: ToolInput, prior?: B
  * reconstructed from trusted results for the UI and never copied to provider prompts. */
 export function conversationMemory(messages: UIMessage[]) {
   return messages.slice(-8).flatMap(message => {
+    // A prior synthesis may quote a passage approved only for its original destination.
+    if (message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
+      && ['search_knowledge_base', 'read_knowledge_passage'].includes(getToolName(part)))) return [];
     const parts = message.parts.filter(part => part.type === 'text');
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];
   });

@@ -1,3 +1,4 @@
+import { aiEvidenceSourceSchema } from '../contracts/ai-evidence';
 import { researchEditions } from '@/src/config/quarterlyResearch';
 import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { z } from "zod";
@@ -177,12 +178,15 @@ const handoffSchema = z.strictObject({
     z.strictObject({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
     z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions), view: researchViewSchema.optional() }),
     z.strictObject({ kind: z.literal("analysis-result"), id, resultId: id.optional() }),
+    aiEvidenceSourceSchema,
     leaseHandoffSourceSchema,
     stackingHandoffSourceSchema,
   ]),
-  syncCaseCandidates: z.literal(true).optional(), projectId: id.optional(), period: outlineQuarter.optional(), language: z.enum(["zh", "en"]).optional(),
-}).refine(input => !["lease-search", "stacking-plan", "quarterly-research"].includes(input.source.kind) || !input.period,
-  "Dated sources retain their own periods").refine(input => !input.syncCaseCandidates || Boolean(input.projectId && input.source.kind === "buildings" && input.source.comparison));
+  syncCaseCandidates: z.literal(true).optional(),
+  projectId: id.optional(), period: outlineQuarter.optional(), language: z.enum(["zh", "en"]).optional(),
+}).refine(input => !["lease-search", "stacking-plan", "quarterly-research", "ai-evidence"].includes(input.source.kind) || !input.period,
+  "Dated sources retain their own periods")
+  .refine(input => !input.syncCaseCandidates || Boolean(input.projectId && input.source.kind === "buildings" && input.source.comparison));
 export type WorkspaceHandoffInput = z.input<typeof handoffSchema>;
 const handoffTargetSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("append"), expectedVersion: z.number().int().positive() }),

@@ -2,6 +2,7 @@ import { resultAuditSummarySchema } from '@/src/lib/intelligence/query/presentat
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import type { WorkspaceDetail } from "@/src/lib/pitch/workspace/protocol";
+import { aiEvidenceSourceSchema } from "@/src/lib/pitch/contracts/ai-evidence";
 import { WorkspaceError, type Call } from "./client";
 import { dataRefreshPeriodSchema } from "./DataRefreshReview";
 
@@ -30,7 +31,7 @@ const bindingObjectSchema = z.object({
   sourceIds: z.array(z.uuid()),
   valueOrigin: z.enum(["manual", "asset", "business"]),
   binding: z.object({ domain: z.enum(["quarter", "lease", "business"]) }).optional(),
-  query: z.object({ period: dataRefreshPeriodSchema.optional() }).optional(),
+  query: z.object({ period: dataRefreshPeriodSchema.optional(), aiEvidence: aiEvidenceSourceSchema.optional() }).optional(),
   receipts: z.array(queryReceiptSchema).optional(),
   mediaRefs: z.unknown().optional().transform(value => z.array(mediaReferenceSchema).safeParse(value).data),
 });

@@ -39,6 +39,11 @@ describe('trusted query client current identity guard', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { state.actor = 'two'; return Response.json({ enabled: true, examples: [] }); }));
     await expect(trustedQueryClient.capabilities(scope, new AbortController().signal)).rejects.toThrow('身份已变化');
   });
+  it.each([false, true])('preserves V2 model availability %s in parsed capabilities', async v2ModelAvailable => {
+    const access = { enabled: true, examples: [], newSessionV2: true, v2ModelAvailable };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(access)));
+    expect(await trustedQueryClient.capabilities(scope, new AbortController().signal)).toEqual(access);
+  });
   it('keeps one submitted question/nonce and no-store on the authenticated route', async () => {
     const fetch = vi.fn(async () => Response.json({ status: 'already_received', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, { status: 202 })); vi.stubGlobal('fetch', fetch);
     const input = { idempotencyKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', question: 'CBD有哪些楼' };

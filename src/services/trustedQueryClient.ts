@@ -42,7 +42,7 @@ import { queryActionSchema, queryClarificationReasonSchema, queryConversationSch
 
 import { modelModeSchema, type ModelMode } from '@/src/lib/intelligence/agent/modelProtocol';
 
-const capabilitiesSchema = z.object({ modelModes: z.array(modelModeSchema).max(3).optional(), enabled: z.boolean(), examples: z.array(z.string()).max(20), permissionRevision: z.string().optional(), internalExport: z.boolean().optional(), agentEnabled: z.boolean().optional(), agentStreamEnabled: z.boolean().optional() });
+const capabilitiesSchema = z.object({ newSessionV2: z.boolean().optional(), v2ModelAvailable: z.boolean().optional(), modelModes: z.array(modelModeSchema).max(3).optional(), enabled: z.boolean(), examples: z.array(z.string()).max(20), permissionRevision: z.string().optional(), internalExport: z.boolean().optional(), agentEnabled: z.boolean().optional(), agentStreamEnabled: z.boolean().optional() });
 export const queryReplySchema = z.object({ requestId: z.uuid().optional(), status: z.string(), reason: z.union([queryClarificationReasonSchema, z.enum(['scope_limit', 'history_reopen'])]).optional(), error: z.string().optional(), failureCode: agentFailureCodeSchema.optional(), message: z.string().optional(), result: resultViewSchema.optional(), answerSelection: answerSelectionSchema.optional(), historySaved: z.boolean().optional(), isNativeAgent: z.boolean().optional(),
   conversation: queryConversationSchema.optional(), options: z.array(queryActionSchema).max(6).optional(),
   agent: z.object({

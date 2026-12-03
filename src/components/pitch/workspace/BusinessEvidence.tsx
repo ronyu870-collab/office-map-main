@@ -37,7 +37,7 @@ export function BusinessEvidence({ block }: { block: z.infer<typeof evidenceValu
   }
 }
 
-export function EvidencePages({ pages }: { pages: readonly {
+export function EvidencePages({ pages, openFirst = false }: { openFirst?: boolean; pages: readonly {
   title: string; blocks?: z.infer<typeof contentBlockSchema>[]; sources: readonly { label: string }[];
 }[] }) {
   return <ol className={styles.handoffPages}>
@@ -45,7 +45,7 @@ export function EvidencePages({ pages }: { pages: readonly {
       const evidence = page.blocks?.filter(block =>
         block.kind === "table" || block.kind === "chart" || block.kind === "metric" || block.kind === "paragraph") ?? [];
       return <li key={index}>
-        {evidence.length ? <details open={pages.length === 1 ? true : undefined}>
+        {evidence.length ? <details open={pages.length === 1 || (openFirst && index === 0) ? true : undefined}>
           <summary>{page.title}</summary>
           {evidence.map((block, position) => <BusinessEvidence key={position} block={block} />)}
         </details> : <strong>{page.title}</strong>}

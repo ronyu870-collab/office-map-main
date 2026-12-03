@@ -23,6 +23,7 @@ import {
 import { getTrustedDeviceRemainingMs, isTrustedDevice } from '@/src/services/trustedDevice';
 import { isPasswordSignInPending, subscribeToPasswordSignIn } from '@/src/services/passwordSignInTransition';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
+import { clearDrafts as clearColliersAiDrafts } from '@/src/features/colliers-ai/client/drafts';
 import { clearProposalDraftStorage } from '@/src/lib/intelligence/proposalDraftStorage';
 import { isPitchSharePath } from '@/src/lib/pitch/workspace/shareLink';
 
@@ -91,6 +92,7 @@ export function useAppSession(): AppSessionContextValue {
 }
 
 function clearQueryRecoveryReferences() {
+  clearColliersAiDrafts();
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index);

@@ -19,6 +19,14 @@ export function buildingAnalysisHref(ids: string[], intent: BuildingSelection['i
   selected.ids.forEach(id => params.append('aiBuilding', id));
   return `/?${params}#colliers-ai`;
 }
+export function newAiConversationHref(selection?: BuildingSelection) {
+  const params = new URLSearchParams({ new: '1' });
+  if (selection) {
+    params.set('aiIntent', selection.intent);
+    for (const id of selection.ids) params.append('aiBuilding', id);
+  }
+  return '/ai?' + params;
+}
 export function queryMapHref(requestId: string, buildingId?: string, details = false, resultId?: string): string {
   const params = new URLSearchParams({ aiRequest: z.uuid().parse(requestId) });
   if (resultId) params.set('aiResult', z.uuid().parse(resultId));

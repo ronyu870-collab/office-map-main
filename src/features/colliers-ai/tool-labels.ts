@@ -1,0 +1,17 @@
+export const TOOL_LABELS: Readonly<Record<string, string>> = {
+  query_map_selection: '地图所选楼宇',
+  search_knowledge_base: '知识库引用',
+  read_knowledge_passage: '原文片段',
+  resolve_entities: '实体识别',
+  search_buildings: '楼宇筛选',
+  get_building_profile: '楼宇档案',
+  rank_buildings: '楼宇排名',
+  query_market_metrics: '季度行情',
+  query_market_trend: '市场趋势',
+  check_period_coverage: '季度覆盖核查',
+  query_transaction_summary: '租赁成交汇总',
+  query_transaction_records: '单笔租赁成交',
+  query_inventory: '可租房源与销控',
+  query_floor_info: '楼层与单元分布',
+  get_building_assets: '楼宇项目资料',
+};

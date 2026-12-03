@@ -1,10 +1,12 @@
+// @vitest-environment node
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { handleQueryCapabilities } from '../capabilities';
 import { resolveBusinessQuestion } from '../question';
 import type { DataAuthority } from '../serverAuthority';
 
 const state = vi.hoisted(() => ({ authority: vi.fn() }));
+vi.mock('server-only', () => ({}));
 vi.mock('../serverAuthority', () => ({
   verifyQueryIdentity: async () => ({ actorId: 'actor', effectiveUserId: 'actor', sessionId: 'session' }),
   loadDataAuthority: state.authority,
@@ -19,9 +21,13 @@ const authority: DataAuthority = { actorId: 'actor', effectiveUserId: 'actor', s
   allBuildings: false, buildingIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'] };
 const keys = { keyId: 'test', encryptionKey: new Uint8Array(32).fill(1), digestKey: new Uint8Array(32).fill(2) };
 
-function readCapabilities(errors: Record<string, string> = {}) {
-  const rpc = vi.fn((_procedure: string, args: { p_fields: string[] }) => ({
+function readCapabilities(errors: Record<string, string> = {}, paused = false) {
+  const rpc = vi.fn((procedure: string, args: { p_fields: string[] }) => ({
     abortSignal: async () => {
+      if (procedure === 'ai_control_runtime') return { data: {
+        allowed: true, version: null, revision: authority.buildingIds[0], paused,
+        disabledProviders: [], disabledModels: [], config: null, models: null,
+      } };
       const rent = args.p_fields.includes('netEffectiveRent');
       const code = errors[rent ? 'rent' : 'vacancy'];
       return code ? { error: { code } } : { data: {
@@ -37,6 +43,21 @@ function readCapabilities(errors: Record<string, string> = {}) {
 }
 
 beforeEach(() => state.authority.mockReset().mockResolvedValue(authority));
+afterEach(() => vi.unstubAllEnvs());
+
+it.each([
+  { name: 'paused', paused: true, apiKey: 'test-provider-token', available: false },
+  { name: 'unconfigured', paused: false, apiKey: '', available: false },
+  { name: 'available', paused: false, apiKey: 'test-provider-token', available: true },
+])('reports a $name V2 model independently of legacy query access', async ({ paused, apiKey, available }) => {
+  vi.stubEnv('COLLIERS_AI_V2_PAUSED', '');
+  vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'true');
+  vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
+  vi.stubEnv('DEEPSEEK_API_KEY', apiKey);
+  vi.stubEnv('DEEPSEEK_API_BASE_URL', 'https://api.deepseek.com');
+  const { response } = readCapabilities({}, paused);
+  expect(await (await response).json()).toMatchObject({ enabled: true, newSessionV2: true, v2ModelAvailable: available });
+});
 
 it('uses only the latest authorized formal periods with valid metric samples', async () => {
   const { response, rpc } = readCapabilities();

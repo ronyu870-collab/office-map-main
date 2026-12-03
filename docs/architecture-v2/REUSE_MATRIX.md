@@ -8,4 +8,4 @@
 | P4 | ECharts | 复用现有可视化和图表数据绑定，保持结果与样本可追溯。 |
 | P5 | xlsx 和现有导出链路 | 复用授权和 Excel 精确值导出，接收 Evidence 时重验权限。 |
 | P6 | 官方 Vercel AI SDK、AI Elements、已合规模型 API | Batch B 引入 SDK 与所需组件。模型角色层给出端点、模型、能力与预算配置，应用继续处理业务权限。 |
-| P7 | Pitch 业务规则、模板与版本资产 | 接收已授权的 Evidence，保留模板、交付审计和现有导出。Presenton 通过实测后进入接入范围。 |
+| P7 | Pitch 业务规则、模板与版本资产 | 按当前账号重验 Colliers AI 结构化市场与成交结果，沿用模板、交付审计和原生 PPTX。Presenton 暂缓。 |

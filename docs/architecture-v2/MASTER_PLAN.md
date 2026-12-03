@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | 1 · 共享底座与 Colliers AI | A 建台账、Business Core、Evidence 与模型角色层。B 接入官方 Vercel AI SDK、AI Elements 与现有权威工具。C 验证 Colliers AI 主流程、旧入口回归及证据交接 | 阶段 1 验收完成，再扩充知识来源 |
 | 2 · Supabase 混合知识库 | 在现有 Supabase 权限边界内加入 pgvector、关键词与混合排序，保留原件、版本、页码及可撤权引用 | 检索、引用、租户隔离和撤权实测 |
-| 3 · Presenton 与 Pitch Studio | 先用授权样例实测 Presenton 导出的可编辑性、中文、模板与自托管。通过后接入 Pitch Studio，沿用现有业务及交付审计 | 门禁通过、业务链路端到端验收 |
+| 3 · Pitch Studio 原生导出 | `/ai` 转交获权研究结果与证据，Pitch 保留独立生成、编辑和原生 PPTX 导出。Presenton 接入暂缓 | 真库核对转交、撤权、独立生成与导出；原三稿改数、保存重开及分类复验 |
 | 4 · 运维与灰度退役 | 接入 Trigger.dev 异步作业、Langfuse 观测、Promptfoo 回归。按流量切换、回滚演练与验收结果逐项退役旧入口 | 每项退役有证据、可回滚且无未迁移依赖 |
 
 Reuse First。沿用现有权威查询、Supabase、Zod、ECharts、xlsx 和 Pitch 的业务资产，按 [复用矩阵](REUSE_MATRIX.md) 引入必要的新能力。

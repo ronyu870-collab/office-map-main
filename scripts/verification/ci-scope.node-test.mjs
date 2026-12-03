@@ -4,7 +4,55 @@ import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync, symlinkSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkResults, getScope, hasAffectedTestCoverage } from './ci-scope.mjs';
+import { browserScopes, checkResults, getScope, hasAffectedTestCoverage } from './ci-scope.mjs';
+
+const v2Scenarios = ['home', 'pitch', 'operations'];
+
+test('V2 AI browser scope covers the page, modules, API and browser script', () => {
+  const v2Paths = ['src/app/ai/page.tsx', 'src/features/colliers-ai/client/types.ts', 'src/features/colliers-ai/server/http.ts',
+    'src/app/api/v2/ai/chat/route.ts', 'scripts/verification/colliers-ai-v2-browser.mjs', 'scripts/verification/colliers-ai-v2-e2e.mjs',
+    'scripts/verification/colliers-ai-v2-knowledge-e2e.mjs', 'scripts/sales-materials/sync-knowledge-index.mjs',
+    'src/lib/shared-intelligence/knowledge/service.ts', 'src/app/api/v2/ai/knowledge/document/route.ts',
+    'supabase/migrations/20261202200000_ai_knowledge_citations.sql', 'src/lib/business-core/authority/index.ts', 'src/lib/shared-intelligence/models/index.ts'];
+  for (const path of v2Paths) assert.deepEqual(browserScopes([{ path }]), {
+    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: false, mapBrowser: false, aiV2Scenarios: v2Scenarios,
+  });
+  assert.deepEqual(browserScopes([{ path: v2Paths[0] }, { path: 'src/app/intelligence/page.tsx' }]), {
+    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
+  });
+  assert.equal(browserScopes([{ path: '.github/workflows/verify.yml' }]).aiBrowser, false);
+});
+
+test('V2 AI browser scope includes shared charts and data presentation alongside legacy AI', () => {
+  for (const file of ['charts.ts', 'presentation.ts']) assert.deepEqual(browserScopes([{ path: 'src/lib/intelligence/query/' + file }]), {
+    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
+  });
+  assert.equal(browserScopes([{ path: 'src/lib/intelligence/query/chartSpec.ts' }]).aiV2Browser, false);
+});
+
+test('V2 scenarios cover isolated home, pitch and operations changes', () => {
+  for (const [path, expected] of [
+    ['src/app/page.tsx', ['home']],
+    ['src/app/api/intelligence/query/capabilities/route.ts', ['home']],
+    ['src/lib/intelligence/query/capabilities.ts', ['home']],
+    ['src/services/trustedQueryClient.ts', ['home']],
+    ['scripts/verification/colliers-ai-home-scenarios.mjs', ['home']],
+    ['src/app/intelligence/pitch/page.tsx', ['pitch']],
+    ['src/lib/pitch/workspace/handoff.ts', ['pitch']],
+    ['scripts/verification/colliers-ai-pitch-scenarios.mjs', ['home', 'pitch']],
+    ['scripts/operations/enqueue-daily.mjs', ['operations']],
+    ['trigger/ai-operations.ts', ['operations']],
+    ['scripts/verification/operations/scenarios.mjs', ['operations']],
+    ['scripts/verification/operations/promptfooconfig.yaml', ['operations']],
+    ['supabase/migrations/20261203010000_ai_operations_rollup.sql', ['operations']],
+  ]) {
+    const scope = browserScopes([{ path }]);
+    assert.deepEqual(scope.aiV2Scenarios, expected, path);
+    assert.equal(scope.aiBrowser, true, path);
+    assert.equal(scope.aiV2Browser, false, path);
+  }
+  assert.deepEqual(browserScopes([{ path: '.github/workflows/verify.yml' }]).aiV2Scenarios, []);
+});
 
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'ci-scope-'));

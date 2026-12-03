@@ -177,6 +177,7 @@ async function prepareRefresh(ctx: PitchContext, command: RefreshCommand, curren
   const anchor = document.slides.find(page => page.id === command.slideId);
   const original = anchor && captures.get(captureKey(anchor.asset_id, anchor.asset_version));
   if (!original || original.has_research) throw new Error('PITCH_DATA_REFRESH_UNAVAILABLE');
+  if (original.parameters.aiEvidence) throw new Error('PITCH_HANDOFF_CHANGED');
   const target = command.period;
   if (target && original.binding.domain !== 'quarter') throw new Error('PITCH_INVALID');
   const trend = original.parameters.templateId.endsWith('-trend');

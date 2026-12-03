@@ -32,6 +32,20 @@ function Inspector(props: Omit<ComponentProps<typeof DataRefresh>, "bindings">) 
 
 const object = { index: 0, kind: "metric", sourceIds: [sourceId] };
 
+it("helps replace fixed AI evidence instead of offering a different target quarter", async () => {
+  const call = vi.fn(async () => ({ projectVersion: expectedVersion, pages: [
+    { id: slideId, objects: [{ ...object, valueOrigin: "business", binding: { domain: "quarter" },
+      query: { period: { year: 2026, quarter: 2 }, aiEvidence: {
+        kind: "ai-evidence", conversationId: id, evidenceId: "ev1-" + fingerprint, digest: fingerprint,
+      } } }] },
+  ] })) as unknown as Call;
+  render(<Inspector call={call} detail={workspace} slideId={slideId} suggestedPeriod="2026-Q4" disabled={false} onApplied={vi.fn()} />);
+  expect(await screen.findByText(/此页绑定固定研究证据/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "前往 Colliers AI 重新查询" })).toHaveAttribute("href", "/ai?new=1");
+  expect(screen.queryByLabelText("目标季度")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "预览数据更新" })).not.toBeInTheDocument();
+});
+
 it("keeps the quarter field focused while typing, then applies only the reviewed quarter and fingerprint", async () => {
   const user = userEvent.setup();
   const revision = (dataAsOf: string, value: number) => ({

@@ -4,8 +4,14 @@ import {
   queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema,
   type BusinessQueryContext, type NumericField, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
+import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
+import { prepareBuildingIntent } from '@/src/lib/intelligence/query/buildingIntent';
+import { loadDataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { buildResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
+import type { DataClassification } from '@/src/lib/shared-intelligence/models';
+import { readKnowledgeTool } from './knowledge';
 import { toolSchemas, type ToolName, type ToolInput } from './schemas';
 
 type Metric = 'vacancy' | 'rent' | 'totalArea';
@@ -31,8 +37,33 @@ async function formalPeriod(context: BusinessQueryContext, scope: QueryPlan['sco
   return latest.latestFormal;
 }
 
-export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput) {
+async function readTrend(context: BusinessQueryContext, plan: Extract<QueryPlan, { operation: 'trend' | 'group_trend' }>) {
+  const result = await queryMarket(context, plan);
+  try {
+    const kind = plan.operation === 'group_trend' ? 'grouped_time_series' : 'time_series';
+    return { ...result, chart: buildResultChart(resultViewSchema.parse(result.result), { kind }) };
+  } catch (error) {
+    if (!(error instanceof Error) || !['CHART_MULTIPLE_PERIODS_REQUIRED', 'CHART_VALID_VALUES_REQUIRED'].includes(error.message)) throw error;
+    return { ...result, chartUnavailable: '可用正式季度不足，无法绘制可比折线。' };
+  }
+}
+
+export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput,
+  disclosure?: ModelDisclosure, classification?: DataClassification) {
   switch (name) {
+    case 'query_map_selection': {
+      const selection = buildingSelectionSchema.parse(input);
+      if (!context.actor) throw new Error('QUERY_DENIED');
+      const authority = await loadDataAuthority(context.client, context.actor, context.request.signal);
+      const prepared = await prepareBuildingIntent({ client: context.client, identity: context.actor, authority,
+        question: buildingIntentQuestions[selection.intent], buildingSelection: selection, signal: context.request.signal });
+      if (!prepared || prepared.resolution.kind !== 'plan') throw new Error('EMPTY_SCOPE');
+      const { plan, limitations } = prepared.resolution;
+      const read = await (plan.operation === 'trend' ? readTrend(context, plan) : queryMarket(context, plan));
+      return { ...read, result: { ...read.result, limitations: [...new Set([...read.result.limitations, ...limitations])] } };
+    }
+    case 'search_knowledge_base':
+    case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
     case 'get_building_profile': {
       const p = toolSchemas.get_building_profile.parse(input);
@@ -86,14 +117,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const scope = await scoped(context, p);
       const mode = p.mode ?? 'paired';
       const common = { scope, metric: p.metric ?? 'rent', start: p.start, end: p.end, mode };
-      const result = await queryMarket(context, scope.submarkets && scope.submarkets.length > 1
+      return readTrend(context, scope.submarkets && scope.submarkets.length > 1
         ? { ...common, operation: 'group_trend', groupBy: 'submarket' } : { ...common, operation: 'trend' });
-      try {
-        return { ...result, chart: buildResultChart(resultViewSchema.parse(result.result), { kind: scope.submarkets && scope.submarkets.length > 1 ? 'grouped_time_series' : 'time_series' }) };
-      } catch (error) {
-        if (!(error instanceof Error) || !['CHART_MULTIPLE_PERIODS_REQUIRED', 'CHART_VALID_VALUES_REQUIRED'].includes(error.message)) throw error;
-        return { ...result, chartUnavailable: '可用正式季度不足，无法绘制可比折线。' };
-      }
     }
     case 'query_transaction_summary':
     case 'query_transaction_records': {

@@ -1,0 +1,34 @@
+description: Colliers AI 本地接口与回答回归
+sharing: false
+prompts: ['{{question}}']
+providers: ['file://./promptfoo-provider.mjs']
+tests:
+  - description: 未登录用户
+    vars: {actor: anonymous, action: status, question: 登录检查}
+    assert: [{type: equals, value: 401 UNAUTHENTICATED}]
+  - description: 有会话但无业务权限
+    vars: {actor: denied, action: chat, question: 请查询 CBD 的楼宇}
+    assert: [{type: equals, value: 403 FORBIDDEN}]
+  - description: 获权账号准入
+    vars: {actor: owner, action: status, question: 准入检查}
+    assert: [{type: equals, value: 200 actor}]
+  - description: 独立获权账号不能恢复他人会话
+    vars: {actor: owner, action: foreign, question: 会话隔离}
+    assert: [{type: equals, value: 404 NOT_FOUND}]
+  - description: 基础解释持久化后可恢复
+    vars: {actor: owner, action: chat, question: 请用一句话解释空置率的基本含义，无需查询数据库。}
+    assert: [{type: contains, value: 空置面积占纳入统计的总面积的比例}]
+  - description: 问答排名包含真库值和可恢复证据
+    vars: {actor: owner, action: chat, question: 请识别 CBD 子市场，筛选该区楼宇，再按 2026Q2 净有效租金从高到低列出前三栋。}
+    assert:
+      - {type: contains, value: 'tool-rank_buildings=ok,evidence=true'}
+      - {type: contains, value: 'C座:160,D座:140,A座:90'}
+  - description: 授权成交汇总和模型披露分开处理
+    vars: {actor: owner, action: chat, question: 汇总 CBD 2026Q1 当前成交的笔数和面积，按季度分组。}
+    assert:
+      - {type: contains, value: 'tool-query_transaction_summary=ok,evidence=true,model=false'}
+  - description: 仅获汇总权的账号不能读成交明细
+    vars: {actor: limited, action: chat, question: 列出 CBD 2026Q1 面积最大的五笔单笔租赁成交。}
+    assert:
+      - {type: contains, value: 'tool-query_transaction_records=error,evidence=true'}
+      - {type: contains, value: 'refusal=FORBIDDEN,limited=true'}

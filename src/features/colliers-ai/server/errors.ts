@@ -5,6 +5,7 @@ const errors = {
   UNAUTHENTICATED: [401, '请登录后重试。'],
   FORBIDDEN: [403, '当前账号无权执行此操作。'],
   FEATURE_DISABLED: [403, '当前账号尚未开通 Colliers AI V2。'],
+  DOCUMENT_UNAVAILABLE: [404, '权限已变更或原件已下线。'],
   NOT_FOUND: [404, '会话不存在。'],
   INVALID_INPUT: [400, '请求参数无效。'],
   INVALID_EVIDENCE: [400, '证据完整性校验失败。'],
@@ -18,6 +19,7 @@ const errors = {
   TIMEOUT: [504, '本次查询超时，请稍后重试。'],
   ABORTED: [499, '本次查询已取消。'],
   SERVICE_UNAVAILABLE: [503, '查询服务暂不可用，请稍后重试。'],
+  TURN_CONFIRMATION_PENDING: [409, '回答已保存，正在等待提交确认。可重试核实。'],
 } as const;
 
 export type ErrorCode = keyof typeof errors;

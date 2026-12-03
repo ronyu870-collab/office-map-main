@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { leasePlanSchema, profileFieldNames, quarterSchema } from '@/src/lib/business-core';
+import { hybridSearchInputSchema, knowledgeFiltersSchema, passageReadInputSchema } from '@/src/lib/shared-intelligence/knowledge';
 
 const names = z.array(z.string().trim().min(1).max(80)).min(1).max(20);
 const buildingIds = z.array(z.uuid()).min(1).max(20);
@@ -21,6 +22,12 @@ const leases = {
 };
 
 export const toolSchemas = {
+  search_knowledge_base: z.strictObject({
+    query: hybridSearchInputSchema.shape.query, ...knowledgeFiltersSchema.pick({ buildingIds: true, submarkets: true, documentTypes: true }).shape,
+    limit: hybridSearchInputSchema.shape.limit.unwrap().optional(),
+  }),
+  read_knowledge_passage: passageReadInputSchema.pick({ documentId: true, chunkId: true, expectedSourceSha256: true })
+    .partial({ expectedSourceSha256: true }),
   resolve_entities: z.strictObject({ name: z.string().trim().min(1).max(100), kind: z.enum(['building', 'submarket']), submarket: z.string().trim().min(1).max(80).optional() }),
   search_buildings: z.strictObject({ ...scope, ...followup, period: quarterSchema.optional(), limit: limit.optional(),
     minArea: z.number().min(0).max(1e9).optional().describe('同季度总面积下限，平方米'),
@@ -39,5 +46,10 @@ export const toolSchemas = {
   get_building_assets: z.strictObject({ building_id: z.uuid() }),
 };
 
-export type ToolName = keyof typeof toolSchemas;
+export const mapGroupTools = ['search_buildings', 'rank_buildings', 'query_market_metrics', 'query_market_trend',
+  'check_period_coverage', 'query_transaction_summary', 'query_transaction_records'] as const;
+export const mapSingleTools = ['get_building_profile', 'query_inventory', 'query_floor_info', 'get_building_assets'] as const;
+
+export const BUSINESS_TOOL_COUNT = Object.keys(toolSchemas).length;
+export type ToolName = keyof typeof toolSchemas | 'query_map_selection';
 export type ToolInput = Record<string, unknown>;

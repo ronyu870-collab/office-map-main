@@ -1,3 +1,6 @@
+import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
+import type { AiEvidenceSource } from '../contracts/ai-evidence';
+import { dynamicParametersSchema } from './protocol';
 import { randomUUID } from 'node:crypto';
 import { parseQueryPlan, type QueryPlan } from '@/src/lib/intelligence/query/plan';
 import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
@@ -23,7 +26,7 @@ import { DYNAMIC_CAPABILITIES } from './recipes';
 import type { DynamicParameters } from './protocol';
 export type DataBinding = { domain: 'quarter'|'lease'; permissionRevision: string; policyVersion: string };
 export type PitchDataSnapshot = { adapter: 'pitch-data/1'; binding: DataBinding; parameters: DynamicParameters; plans: unknown[];
-  capturedAt: string; dataAsOf: string; dataVersion: string; results: QueryResultView[]; content: SlideContent[] };
+  capturedAt: string; dataAsOf: string | null; dataVersion: string; results: QueryResultView[]; content: SlideContent[] };
 const rejected=(detail:string):never=>{throw new DocumentError('PITCH_DATA_UNAVAILABLE',detail);};
 const hash=(v:unknown)=>digest(new TextEncoder().encode(JSON.stringify(v)));
 export async function searchPitchBuildings(ctx:PitchContext,q:string,offset:number) {
@@ -157,8 +160,56 @@ export function resultContent(r: QueryResultView, p: DynamicParameters, language
       (language === 'en' ? 'Authorized tracked buildings' : '获权跟踪样本')].filter(Boolean).join(' · ') : undefined),dataAsOf:asOf,disclosure:'internal',isTestData:false,sources:[provenance],blocks};
   return slideContentSchema.parse(data);
 }
+export async function aiPitchSnapshot(ctx: PitchContext, ref: AiEvidenceSource, language: 'zh' | 'en') {
+  const { readAiPitchEvidence } = await import('@/src/features/colliers-ai/server/pitchEvidence');
+  const read = await readAiPitchEvidence(ctx, ref);
+  const { result, dataAsOf, binding, domain } = read;
+  // The legacy form requires query dates even for fixed evidence, which does
+  // not run a dynamic query. Only the receipt supplies displayed business dates.
+  const period = read.period ?? { year: 2000, quarter: 1 };
+  const parameters = dynamicParametersSchema.parse({
+    templateId: domain === 'lease' ? 'lease-representatives' : 'quarter-market-summary', aiEvidence: ref,
+    buildingIds: [], submarkets: [], inventory: 'all_authorized', fields: [], period, start: period, end: period,
+    from: read.from ?? '2000-01-01', to: dataAsOf ?? '2000-01-01', chart: 'table', direction: 'asc', leaseSource: 'combined', measure: 'count',
+  });
+  const sources = read.evidence.map(item => ({
+    id: randomUUID(), kind: 'record' as const,
+    label: item.sourceType === 'quarterly-source-coverage' ? '正式样本覆盖依据' : domain === 'lease' ? '成交记录' : '市场研究数据',
+    recordId: item.evidenceId, sha256: item.digest, locator: 'Colliers AI · ' + item.metric,
+    version: item.sourceVersion, dataAsOf, readAt: item.observedAt ?? undefined,
+  }));
+  const sourceIds = sources.map(source => source.id);
+  const content = slideContentSchema.parse({ protocol: 'colliers-pitch/1', locale: language,
+    title: language === 'en' ? 'Research results' : TOOL_LABELS[read.tool],
+    subtitle: read.periodLabel, sources, dataAsOf, disclosure: domain === 'lease' ? 'restricted' : 'internal',
+    isTestData: false, blocks: analysisTables(result.table, result.table.columns, sourceIds),
+  });
+  const notes = slideMethod(result, language === 'en');
+  const pages = [content];
+  if (read.chart) {
+    const chart = read.chart;
+    const groups = chart.facets ?? [{ label: chart.yLabel, points: chart.points }];
+    for (const group of groups) {
+      if (!group.points.some(point => point.y !== null)) continue;
+      pages.push(slideContentSchema.parse({ ...content, title: group.label + ' · ' + content.title,
+        blocks: [{ kind: 'chart', chartType: 'line', categories: group.points.map(point => point.label),
+          series: [{ name: chart.yLabel, unit: units[chart.yUnit] ?? chart.yUnit, values: group.points.map(point => point.y) }], sourceIds }] }));
+    }
+  }
+  if (notes.length) pages.push({ ...content, title: language === 'en' ? 'Methodology' : '数据口径',
+    blocks: [{ kind: 'paragraph', text: notes.join(' '), sourceIds }] });
+  const snapshot: PitchDataSnapshot = { adapter: 'pitch-data/1', parameters, binding, plans: [ref],
+    capturedAt: new Date().toISOString(), dataAsOf, dataVersion: hash([result.dataVersion]), results: [result], content: pages };
+  return { snapshot, periodKey: read.periodKey };
+}
+
 export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,language:'zh'|'en', compareOutline = false,
   verifiedAnalysisPlan?: QueryPlan):Promise<PitchDataSnapshot> {
+  if (p.aiEvidence) {
+    const { snapshot } = await aiPitchSnapshot(ctx, p.aiEvidence, language);
+    if (compareOutline || JSON.stringify(snapshot.parameters) !== JSON.stringify(p)) throw new Error('PITCH_HANDOFF_CHANGED');
+    return snapshot;
+  }
   const capability=DYNAMIC_CAPABILITIES.find(c=>c.id===p.templateId);
   if(capability?.status!=='available')return rejected(capability?.reason??'模板不存在。');
   const results:QueryResultView[]=[],plans:unknown[]=[];let binding:DataBinding;

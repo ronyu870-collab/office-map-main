@@ -6,7 +6,7 @@ export type RevisionPreview = {
   fingerprint: string;
   sourceVersion: number;
   scope: PitchScope;
-  dataAsOf: string;
+  dataAsOf: string | null;
   beforeLanguage: string | null;
   afterLanguage: string;
   redacted: boolean;

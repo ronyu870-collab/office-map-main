@@ -7,7 +7,7 @@ import type { Distribution, Evidence, Field, Metrics, Photo } from './projection
 export interface PageDraft {
   title: string;
   subtitle?: string;
-  dataAsOf?: string;
+  dataAsOf?: string | null;
   composition: LayoutId;
   blocks: BoundBlock[];
 }

@@ -5,6 +5,7 @@ import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
 import { controlConfigSchema, modelSchema } from '@/src/lib/intelligence/control/config';
 import { estimateModelCharge, resolveModelRoute, type DataClassification, type ModelCharge, type ModelUsage } from '@/src/lib/shared-intelligence/models';
 import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
+import { BUSINESS_TOOL_COUNT } from './tools/schemas';
 import { ColliersError } from './errors';
 
 const runtimeSchema = z.object({
@@ -43,6 +44,7 @@ export function modelRoleSummary(control: Control, actorId: string) {
 
 export function controlledSdkModel(input: {
   client: SupabaseClient; identity: VerifiedQueryIdentity; requestId: string; classification: DataClassification;
+  checkKnowledgeDisclosure?: (signal: AbortSignal, destination: { provider: 'deepseek' | 'openai'; modelId: string }) => Promise<void>;
   control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
 }) {
   const { client, identity, control, requestId } = input;
@@ -50,7 +52,7 @@ export function controlledSdkModel(input: {
   const limits = policy && { maxRequestTokens: policy.tokens, maxRequestUsd: policy.usd,
     maxTaskTokens: policy.tokens, maxTaskUsd: policy.usd, maxOutputTokens: policy.outputTokens };
   let attempt = 0;
-  let pending: { attempt: number; reserved: ModelCharge } | undefined;
+  let pending: { attempt: number; reserved: ModelCharge; sent: boolean } | undefined;
   let taskUsed: ModelCharge = { tokens: 0, estimatedUsd: 0 };
   const rpc = async (action: 'reserve' | 'settle', payload: object, signal: AbortSignal) => {
     const { data, error } = await client.rpc('ai_model_budget', { p_actor: identity.actorId, p_session: identity.sessionId,
@@ -75,19 +77,21 @@ export function controlledSdkModel(input: {
     const reserved = admission.route.reservation;
     await rpc('reserve', { attempt: ++attempt, provider: admission.route.provider, modelId: admission.route.registrationId,
       configurationVersion: live.version, reserveUsd: reserved.estimatedUsd }, signal);
-    pending = { attempt, reserved };
+    pending = { attempt, reserved, sent: false };
+    await input.checkKnowledgeDisclosure?.(signal, admission.route);
     signal.throwIfAborted();
+    pending.sent = true;
     return fetch(url, { ...init, signal });
   });
   if (!sdk.ok) throw new ColliersError(sdk.code === 'POLICY_DENIED' || sdk.code === 'BUDGET_EXCEEDED' ? sdk.code : 'SERVICE_UNAVAILABLE');
   return {
     model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens,
     timeout: Math.min(sdk.route.timeoutMs, policy?.timeoutMs ?? Infinity),
-    maxTools: policy?.tools ?? 12,
+    maxTools: policy?.tools ?? BUSINESS_TOOL_COUNT,
     async settle(usage?: ModelUsage) {
       if (!pending) return;
-      const cost = usage ? estimateModelCharge(usage, sdk.route.rates) : pending.reserved;
-      await rpc('settle', { attempt: pending.attempt, usageStatus: usage ? 'provider_reported' : 'unknown_reserved',
+      const cost = !pending.sent ? { tokens: 0, estimatedUsd: 0 } : usage ? estimateModelCharge(usage, sdk.route.rates) : pending.reserved;
+      await rpc('settle', { attempt: pending.attempt, usageStatus: !pending.sent ? 'not_sent' : usage ? 'provider_reported' : 'unknown_reserved',
         estimateUsd: cost.estimatedUsd }, AbortSignal.timeout(5000));
       taskUsed = { tokens: taskUsed.tokens + cost.tokens, estimatedUsd: taskUsed.estimatedUsd + cost.estimatedUsd };
       pending = undefined;

@@ -37,9 +37,9 @@ export function PageSources({ content, manual, evidence, audit, focus, openReque
   return <details ref={container}>
     <summary ref={summary}>数据与来源</summary>
     {!focus && <>
-      <p>数据截至 {content.dataAsOf}</p>
+      <p>{content.dataAsOf ? `数据截至 ${content.dataAsOf}` : "数据截至日未知"}</p>
       <p>{manual ? "含用户输入，仅供内部使用" : "内容来自已授权素材或业务数据"}</p>
-      <ul>{content.sources.map(source => <li key={source.id}>{source.label} · {source.locator} · {source.dataAsOf} {source.quarterly && <a href={quarterlyReadingHref(source.quarterly.edition,source.quarterly.view)} target="_blank" rel="noreferrer">返回原图</a>}</li>)}</ul>
+      <ul>{content.sources.map(source => <li key={source.id}>{source.label} · {source.locator} · {source.dataAsOf ?? "数据截至日未知"} {source.quarterly && <a href={quarterlyReadingHref(source.quarterly.edition,source.quarterly.view)} target="_blank" rel="noreferrer">返回原图</a>}</li>)}</ul>
     </>}
     {!focus && audit && (audit.manualUnverified || audit.results.length > 0) && <details>
       <summary>数据核对详情</summary>

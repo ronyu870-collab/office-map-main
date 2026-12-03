@@ -1,11 +1,13 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { randomUUID, createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyEvidence } from '@/src/lib/business-core';
 import { getColliersAiV2Status, isColliersAiV2EnabledForActor } from './featureFlag';
 import { inheritBusinessState } from './memory';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { buildingId, dataAuthority, fixture, identity, requestFor, viewerId } from './testFixture';
-import type { ToolName } from './tools/schemas';
+import { toolSchemas, type ToolName } from './tools/schemas';
+import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
 vi.mock('server-only', () => ({}));
 
@@ -19,16 +21,29 @@ describe('V2 rollout', () => {
     expect(isColliersAiV2EnabledForActor(actor, { COLLIERS_AI_V2_ENABLED: '1' })).toBe(true);
     expect(isColliersAiV2EnabledForActor(actor, { COLLIERS_AI_V2_ENABLED: 'true' })).toBe(true);
   });
+  it('keeps a stable cohort, rejects invalid percentages, and pauses every enabled cohort', () => {
+    const member = { actorId: '11111111-1111-4111-8111-111111111111' };
+    const outside = { actorId: '33333333-3333-4333-8333-333333333333' };
+    const env = { COLLIERS_AI_V2_ROLLOUT_PERCENT: '20' };
+    expect(getColliersAiV2Status(member, env).rollout).toBe('cohort');
+    expect(getColliersAiV2Status(outside, env).rollout).toBe('off');
+    for (const invalid of ['-1', '1.5', '101', 'NaN']) {
+      expect(getColliersAiV2Status(member, { COLLIERS_AI_V2_ROLLOUT_PERCENT: invalid }).enabled).toBe(false);
+    }
+    expect(getColliersAiV2Status(member, { ...env, COLLIERS_AI_V2_ENABLED: '1',
+      COLLIERS_AI_V2_ACTOR_IDS: member.actorId, COLLIERS_AI_V2_PAUSED: 'true' }).enabled).toBe(false);
+  });
 });
 
-function toolsFixture() {
+function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile') {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools'), actor: identity() },
+    mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
-    onResult: async receipt => { receipts.push(receipt); }, maxCalls: 20 });
+    onResult: receipt => { receipts.push(receipt); }, maxCalls: 20 });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
-    const result = await tools[name].execute!(input, { toolCallId: name, messages: [], context: {} });
+    const result = await tools[name]!.execute!(input, { toolCallId: name, messages: [], context: {} });
     if (Symbol.asyncIterator in result) throw new Error('Unexpected streaming tool fixture');
     return result;
   };
@@ -39,7 +54,9 @@ const q2 = { year: 2026, quarter: 2 };
 const q3 = { year: 2026, quarter: 3 };
 const lease = { from: '2026-01-01', to: '2026-06-30', category: 'office', sort: 'area', direction: 'desc', limit: 10 };
 
-describe('12 native tools use authoritative reads and sign delivered results', () => {
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe('14 native tools use authoritative reads and sign delivered results', () => {
   it.each([
     ['resolve_entities', { name: 'Synthetic Tower', kind: 'building' }, 'entities'],
     ['search_buildings', { period: q2, minArea: 1000, maxRent: 250, districts: ['西城区'], grade: 'a' }, 'buildings'],
@@ -86,6 +103,32 @@ describe('12 native tools use authoritative reads and sign delivered results', (
     });
   });
 
+  it('returns the same gap-aware rent line chart for the map trend shortcut', async () => {
+    const { call } = toolsFixture([buildingId], 'rent_trend');
+    await expect(call('query_map_selection', {})).resolves.toMatchObject({
+      status: 'ok', chart: { kind: 'line', yUnit: 'CNY/m2/month', connectNulls: false, points: Array(4).fill(expect.anything()) },
+    });
+  });
+
+  it('explains insufficient map trend samples while retaining the result table', async () => {
+    const { call, settings } = toolsFixture([buildingId], 'rent_trend');
+    settings.singleMetricPeriod = true;
+    await expect(call('query_map_selection', {})).resolves.toMatchObject({
+      status: 'ok', table: { id: 'quarter_trend' }, chart: undefined,
+      chartUnavailable: '可用正式季度不足，无法绘制可比折线。',
+    });
+  });
+
+  it('explains that the map peers shortcut includes the selected building', async () => {
+    const { call, receipts } = toolsFixture([buildingId], 'peers');
+    const limitation = '同子市场目录包含当前项目，不以名称排除或合并楼座。';
+    await expect(call('query_map_selection', {})).resolves.toMatchObject({
+      status: 'ok', table: { rows: [expect.objectContaining({ entityId: buildingId })] },
+      limitations: expect.arrayContaining([limitation]),
+    });
+    expect(receipts[0].result?.limitations).toContain(limitation);
+  });
+
   it('inherits untouched business state and lets an explicit market or grade override it', async () => {
     const { call, receipts } = toolsFixture();
     await call('query_market_metrics', { period: q2, metric: 'vacancy', submarkets: ['CBD'] });
@@ -102,5 +145,106 @@ describe('12 native tools use authoritative reads and sign delivered results', (
     await expect(call('query_transaction_records', lease)).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN', evidence: [expect.anything()] });
     expect(client.from).not.toHaveBeenCalled();
     expect(receipts).toHaveLength(0);
+  });
+});
+
+it('binds a custom map question to the chosen IDs and withholds the selected table from the model', async () => {
+  const { call, tools, receipts } = toolsFixture([buildingId]);
+  expect(tools.query_map_selection).toBeUndefined();
+  const output = await call('rank_buildings', { buildingIds: [viewerId], field: 'height', limit: 1 });
+  expect(output).toMatchObject({ status: 'ok', modelAllowed: false });
+  expect(receipts[0].input.buildingIds).toEqual([buildingId]);
+  const projected = await tools.rank_buildings.toModelOutput!({ input: {}, output, toolCallId: 'rank' });
+  expect(JSON.stringify(projected)).not.toContain(buildingId);
+});
+
+describe('shared knowledge tools', () => {
+  it('registers 14 strict schemas and rejects forged disclosure or storage arguments', () => {
+    const { tools } = toolsFixture();
+    expect(Object.keys(tools).sort()).toEqual(Object.keys(toolSchemas).sort());
+    expect(Object.keys(tools)).toHaveLength(14);
+    expect(toolSchemas.search_knowledge_base.safeParse({ query: '资料', modelAllowed: true }).success).toBe(false);
+    expect(toolSchemas.read_knowledge_passage.safeParse({ documentId: randomUUID(), chunkId: randomUUID(), storagePath: 'mine' }).success).toBe(false);
+  });
+
+  it('permits fourteen calls and honors the hard ceiling even with a larger caller budget', async () => {
+    const { call } = toolsFixture();
+    for (let i = 0; i < 14; i++) {
+      expect(await call('search_knowledge_base', { query: '参考', documentTypes: ['text/plain'] })).toMatchObject({ status: 'no_data' });
+    }
+    expect(await call('search_knowledge_base', { query: '参考' })).toMatchObject({ status: 'error', code: 'LIMIT_REACHED' });
+  });
+
+  it('groups authorized passages by original and redacts private text and metadata at the model boundary', async () => {
+    const { call, tools, receipts, knowledge, calls } = toolsFixture();
+    const p = knowledge.passages[0];
+    knowledge.passages.push({ ...p, chunkId: randomUUID(), pageNumber: 4 });
+    const input = { query: '技术条款', buildingIds: [p.buildingId], submarkets: ['金融街'], documentTypes: ['application/pdf'], limit: 2 };
+    const output = await call('search_knowledge_base', input);
+    expect(calls).toContainEqual({ name: 'ai_knowledge_hybrid_search', args: expect.objectContaining({
+      p_embedding_model: 'local-deterministic-1024', p_limit: 2, p_filters: { buildingIds: input.buildingIds, submarkets: input.submarkets, documentTypes: input.documentTypes },
+    }) });
+    expect(output).toMatchObject({ status: 'ok', modelAllowed: false, citations: [{ documentId: p.documentId, sourceSha256: p.sourceSha256,
+      sourceVersion: p.sourceVersion, passages: [expect.objectContaining({ pageNumber: 3, sectionLabel: p.sectionLabel, lineStart: 4,
+        lineEnd: 7, locator: p.locator, excerpt: p.excerpt }), expect.objectContaining({ pageNumber: 4 })] }] });
+    expect(receipts[0].evidence.every(item => Object.isFrozen(item) && Object.isFrozen(item.scope) && verifyEvidence(item))).toBe(true);
+    const model = await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' });
+    expect(model).toMatchObject({ type: 'text', value: expect.stringContaining('通过界面直接交付') });
+    expect(JSON.stringify(model)).not.toContain(p.excerpt);
+    expect(JSON.stringify(model)).not.toContain(p.title);
+    if (!output.citations) throw new Error('expected citations');
+    // A changed UI projection must never act as an external-model disclosure grant.
+    output.citations[0].passages[0].modelAllowed = true;
+    expect(await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' })).toEqual(model);
+    const args = { documentId: p.documentId, chunkId: p.chunkId };
+    const read = await call('read_knowledge_passage', args);
+    expect(read).toMatchObject({ status: 'ok', modelAllowed: false, citations: [{ passages: [expect.objectContaining({ excerpt: p.excerpt })] }] });
+    expect(await tools.read_knowledge_passage.toModelOutput!({ output: read, input: args, toolCallId: 'read_knowledge_passage' })).toEqual(model);
+    expect(JSON.stringify(read)).not.toContain('storagePath');
+    expect(await call('read_knowledge_passage', { ...args, expectedSourceSha256: '0'.repeat(64) })).toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+    knowledge.allowed = false;
+    expect(await call('read_knowledge_passage', args)).toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+  });
+
+  it('projects only public or explicitly approved internal passages to the exact model', async () => {
+    const prior = toolsFixture().knowledge;
+    const bound = prior.passages[0];
+    vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', JSON.stringify([{ actorId: buildingId, documentId: bound.documentId,
+      sourceVersion: bound.sourceVersion, permissionRevision: prior.revision, provider: 'deepseek', modelId: 'fixture', role: 'chat.agent',
+      expiresAt: new Date(Date.now() + 60000).toISOString() }]));
+    const { call, knowledge, tools } = toolsFixture();
+    for (const classification of ['public', 'internal', 'restricted'] as const) {
+      const excerpt = '片段-' + classification;
+      knowledge.passages.push({ ...bound, classification, documentId: randomUUID(), chunkId: randomUUID(), excerpt,
+        chunkSha256: createHash('sha256').update(excerpt).digest('hex') });
+    }
+    const input = { query: '条款' };
+    const output = await call('search_knowledge_base', input);
+    const model = JSON.stringify(await tools.search_knowledge_base.toModelOutput!({ input, output, toolCallId: 'search_knowledge_base' }));
+    expect(model).toContain(bound.excerpt);
+    expect(model).toContain('片段-public');
+    expect(model).not.toContain('片段-internal');
+    expect(model).not.toContain('片段-restricted');
+  });
+
+  it.each([0, 2])('distinguishes no matches from an incomplete index (pending %i)', async count => {
+    const { call, knowledge, tools } = toolsFixture();
+    const input = { query: '示例', documentTypes: ['text/plain'] };
+    knowledge.unindexedAuthorizedCount = count;
+    const output = await call('search_knowledge_base', input);
+    expect(output).toMatchObject({ status: 'no_data', unindexedAuthorizedCount: count, citations: [] });
+    const model = await tools.search_knowledge_base.toModelOutput!({ input, output, toolCallId: 'search_knowledge_base' });
+    if (count) expect(model).toEqual({ type: 'text', value: '部分获权资料尚未完成知识库索引同步。' });
+    else expect(model).toEqual({ type: 'json', value: { citations: [] } });
+  });
+
+  it('uses the configured BGE adapter for the query alone', async () => {
+    vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', 'https://bge.example.test/v1');
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ data: [{ index: 0, embedding: [1, ...Array(1023).fill(0)] }] }));
+    vi.stubGlobal('fetch', fetcher);
+    const { call, calls } = toolsFixture();
+    expect(await call('search_knowledge_base', { query: '净高' })).toMatchObject({ status: 'ok' });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ model: 'BAAI/bge-m3', input: ['净高'], encoding_format: 'float' });
+    expect(calls).toContainEqual({ name: 'ai_knowledge_hybrid_search', args: expect.objectContaining({ p_embedding_model: 'BAAI/bge-m3' }) });
   });
 });
