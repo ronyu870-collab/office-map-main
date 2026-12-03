@@ -342,13 +342,8 @@ export function ResearchHubPage() {
                   <div>
                     <h3 className={styles.companionTitle}>北京写字楼市场季度研究</h3>
                     <p className={styles.companionDesc}>
-                      涵盖甲级、乙级与产业园季度核心口径与 8 大片区走势。该刊物当前仅限管理员访问，如需开通请联系管理员授权。
+                      涵盖甲级、乙级、产业园及 8 个子市场。如需阅读，请联系管理员。
                     </p>
-                  </div>
-                  <div className={styles.companionFooter}>
-                    <span className={styles.quietLink} style={{ padding: 0 }}>
-                      仅限管理员访问
-                    </span>
                   </div>
                 </div>
               </article>
@@ -361,9 +356,6 @@ export function ResearchHubPage() {
           <div className={styles.sectionHeader}>
             <div>
               <h2 className={styles.sectionTitle}>专题智能研报</h2>
-              <p className={styles.sectionSub}>
-                比较商圈表现，查看未来供应，或寻找符合条件的楼宇。
-              </p>
             </div>
             <Link href="/intelligence" className={styles.primaryBtn}>
               进入 AI 选址 →
@@ -396,10 +388,7 @@ export function ResearchHubPage() {
           {filteredAiReports.length === 0 ? (
             <div className={styles.emptyPanel}>
               <div>
-                <strong>该分类下暂无个人研究会话</strong>
-                <p className={styles.sectionSub}>
-                  在首页提问后，可以在这里重读保存的研究会话。
-                </p>
+                <strong>该分类暂无研报</strong>
               </div>
               <Link href="/" className={styles.inlineAction}>
                 返回首页提问 →
@@ -434,8 +423,7 @@ export function ResearchHubPage() {
         <section id="hub-submarkets" className={styles.section}>
           <div className={styles.submarketBand}>
             <div>
-              <h2 className={styles.sectionTitle}>重点商圈市场图鉴直达</h2>
-              <p className={styles.sectionSub}>按北京核心办公商圈快速进入对应片区深研与在管楼宇名录</p>
+              <h2 className={styles.sectionTitle}>重点商圈</h2>
             </div>
             <div className={styles.submarketStrip}>
               {payload.quickSubmarkets.map(sub => (
@@ -452,7 +440,6 @@ export function ResearchHubPage() {
 
           <footer className={styles.footer}>
             <span>高力国际北京研究部 · 商业地产研究出版</span>
-            <span>数据口径与原始出处随每篇研报附录同步保留</span>
           </footer>
         </section>
       </main>

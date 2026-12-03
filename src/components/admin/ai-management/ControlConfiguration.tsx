@@ -25,22 +25,22 @@ export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=f
   const unavailable=!m.enabled?'已停用':m.verification==='unverified'||m.verification==='verified'&&!m.verifiedAt?'未验证':needs==='agent'&&(!m.tools||!m.streaming)?'缺少工具或流式能力':needs==='semantic'&&!m.structured?'缺少结构化能力':m.outputLimit!==null&&m.outputLimit<output?'输出限额不足':null;
   return <option key={m.id} value={m.id} disabled={!!unavailable}>{m.id===selected?'已选 · ':''}{m.name} · {m.provider} · {unavailable??labels[m.verification]}</option>;
  });
- if(!config)return <p>先在模型管理中登记现有部署模型，或完成候选模型的协议测试与批准，再建立配置。当前请求继续继承服务端环境配置。</p>;
+ if(!config)return <p>请先在模型管理中登记并启用模型。</p>;
  const edit=(next:ControlConfig)=>{setConfig(next);setPreview(null);setDraftId(null);};
  const canModels=read.capabilities.includes('models:write'),canBudget=read.capabilities.includes('budgets:write');
  const fields=['tokens','usd','outputTokens','timeoutMs','attempts','tools'] as const;
  const names={tokens:'请求 Token 上界',usd:'请求费用上界（USD）',outputTokens:'单次输出 Token',timeoutMs:'供应商超时（毫秒）',attempts:'最多模型尝试',tools:'最多工具调用'};
  const diff=configurationDiff(initial,config);
  return <section aria-label="配置编辑">
-  <p>新请求绑定发布版本；进行中的请求保留原版本。紧急暂停和实时撤权立即生效。所有数值仍受部署硬上限约束。</p>
-  {!budgetOnly&&<details><summary>筛选可选模型</summary><div className="cc-row"><label>模型名称或 ID<input value={modelSearch} maxLength={120} onChange={e=>setModelSearch(e.target.value)}/></label><label>模型供应商<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="">全部供应商</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option></select></label></div><p>已选模型始终保留。停用、未验证或能力不足的模型不可选；发布仍校验当前凭据、披露资格与部署上限。</p></details>}
+  <p>发布后，新请求使用新配置。</p>
+  {!budgetOnly&&<details><summary>筛选可选模型</summary><div className="cc-row"><label>模型名称或 ID<input value={modelSearch} maxLength={120} onChange={e=>setModelSearch(e.target.value)}/></label><label>模型供应商<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="">全部供应商</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option></select></label></div></details>}
   <div className="cc-grid">{(['quick','professional','deep'] as const).map(mode=><fieldset key={mode}><legend>{labels[mode]}</legend>
    {!budgetOnly&&<><label>模型<select disabled={!canModels} value={config.modes[mode].model} onChange={e=>edit({...config,modes:{...config.modes,[mode]:{...config.modes[mode],model:e.target.value}}})}>{options(config.modes[mode].model,'agent',config.modes[mode].limits.outputTokens)}</select></label>
    <label>跨供应商回退<select disabled={!canModels} value={config.modes[mode].fallback??''} onChange={e=>edit({...config,modes:{...config.modes,[mode]:{...config.modes[mode],fallback:e.target.value||null}}})}><option value="">停用</option>{options(config.modes[mode].fallback??'','agent',config.modes[mode].limits.outputTokens,models.find(m=>m.id===config.modes[mode].model)?.provider)}</select></label></>}
    {fields.map(key=><label key={key}>{names[key]}<input disabled={!canBudget} type="number" step={key==='usd'?'0.000001':'1'} value={config.modes[mode].limits[key]} onChange={e=>edit({...config,modes:{...config.modes,[mode]:{...config.modes[mode],limits:{...config.modes[mode].limits,[key]:Number(e.target.value)}}}})} /></label>)}
   </fieldset>)}</div>
   {!budgetOnly&&<><div className="cc-grid">{(['semantic_intent','synthesis'] as const).map(purpose=><label key={purpose}>{purpose==='semantic_intent'?'语义解析模型':'结果总结模型'}<select disabled={!canModels} value={config.purposes[purpose]??''} onChange={e=>edit({...config,purposes:{...config.purposes,[purpose]:e.target.value||null}})}><option value="">继承模式模型</option>{options(config.purposes[purpose]??'',purpose==='semantic_intent'?'semantic':'agent',Math.max(...Object.values(config.modes).map(m=>m.limits.outputTokens)))}</select></label>)}</div>
-   <details><summary>功能工具开关（只限制已获权能力）</summary><div className="cc-grid">{availableTools.map(name=><label key={name}><input type="checkbox" disabled={!canModels} checked={!config.disabledTools.includes(name)} onChange={e=>edit({...config,disabledTools:e.target.checked?config.disabledTools.filter(v=>v!==name):[...config.disabledTools,name]})} />{name}</label>)}</div></details></>}
+   <details><summary>可用工具</summary><div className="cc-grid">{availableTools.map(name=><label key={name}><input type="checkbox" disabled={!canModels} checked={!config.disabledTools.includes(name)} onChange={e=>edit({...config,disabledTools:e.target.checked?config.disabledTools.filter(v=>v!==name):[...config.disabledTools,name]})} />{name}</label>)}</div></details></>}
   <fieldset><legend>跨请求预算</legend><div className="cc-grid">
    <label>控制方式<select disabled={!canBudget} value={config.budget.kind} onChange={e=>edit({...config,budget:{...config.budget,kind:e.target.value as ControlConfig['budget']['kind']}})}><option value="observe">仅观察</option><option value="soft">软提醒</option><option value="hard">硬限制</option></select></label>
    {(['dailyUsd','monthlyUsd','testDailyUsd'] as const).map(key=><label key={key}>{{dailyUsd:'日预算（USD）',monthlyUsd:'月预算（USD）',testDailyUsd:'测试日硬预算（USD）'}[key]}<input disabled={!canBudget} type="number" step="0.001" value={config.budget[key]} onChange={e=>edit({...config,budget:{...config.budget,[key]:Number(e.target.value)}})} /></label>)}
@@ -56,6 +56,6 @@ export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=f
    <button disabled={busy||!preview} onClick={()=>{void (async()=>{const value=await act({action:'draft',config,expectedRevision:baseRevision.current}) as {draft:{id:string}};setDraftId(value.draft.id);})().catch(()=>{});}}>保存草稿</button>
    <button disabled={busy||!draftId||!reason.trim()} onClick={()=>{void (async()=>{const published=await act({action:'publish',draftId:draftId!,expectedRevision:baseRevision.current,reason}) as {state:{revision:string}};baseRevision.current=published.state.revision;setBaseline(JSON.stringify(config));setPreview(null);setDraftId(null);onDirty(false);})().catch(()=>{});}}>发布配置</button>
   </div></>}
-  <details open={!!preview}><summary>变更预览 · {diff.length} 项</summary>{diff.length?<div className="cc-table"><table><thead><tr><th>路径</th><th>原值</th><th>新值</th></tr></thead><tbody>{diff.map(d=><tr key={d.path}><td>{d.path}</td><td>{JSON.stringify(d.before)}</td><td>{JSON.stringify(d.after)}</td></tr>)}</tbody></table></div>:<p>与当前配置相同。</p>}{preview!=null&&<p>服务端校验通过。保存草稿后，仍会在发布时重新核对目录、权限与版本。</p>}</details>
+  <details open={!!preview}><summary>变更预览 · {diff.length} 项</summary>{diff.length?<div className="cc-table"><table><thead><tr><th>路径</th><th>原值</th><th>新值</th></tr></thead><tbody>{diff.map(d=><tr key={d.path}><td>{d.path}</td><td>{JSON.stringify(d.before)}</td><td>{JSON.stringify(d.after)}</td></tr>)}</tbody></table></div>:<p>与当前配置相同。</p>}{preview!=null&&<p>校验通过</p>}</details>
  </section>;
 }

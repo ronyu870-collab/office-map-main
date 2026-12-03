@@ -43,7 +43,7 @@
 .latestAnswer { min-width: 0; max-width: 58em; }
 .latestAnswer h2 { margin-bottom: 12px; }
 .summary { min-width: 0; overflow-wrap: anywhere; }
-.meta, .question, .metricNote, .limitations, .references, .sourceList small, .digest, .buildings p, .missing, .empty {
+.meta, .question, .metricNote, .limitations, .references, .sourceList small, .buildings p, .missing, .empty {
   color: var(--rs-ink-muted);
   font-size: var(--rs-fs-meta);
 }
@@ -150,7 +150,6 @@
 .sourceList { padding-left: 1.5em; }
 .sourceList li { margin-bottom: 8px; }
 .sourceList small { display: block; overflow-wrap: anywhere; }
-.digest { margin-top: 16px; overflow-wrap: anywhere; }
 .printOnly { display: none; }
 .statusPage { min-height: 70svh; display: grid; gap: 12px; align-content: center; justify-items: start; padding: 6vw; background: var(--rs-ground); }
 .desktopOnly { display: inline-flex; color: var(--rs-brand); }

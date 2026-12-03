@@ -115,7 +115,7 @@ describe('research library directory request ordering', () => {
     await act(async () => { old.resolve(response([file('错误的旧目录.pdf')], true)); });
     expect(screen.getAllByText('根目录新资料.pdf').length).toBeGreaterThan(0);
     expect(screen.queryByText('错误的旧目录.pdf')).not.toBeInTheDocument();
-    expect(screen.queryByText(/当前目录超过云端/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/当前仅显示部分资料/)).not.toBeInTheDocument();
   });
 
   it('lets readers load later directory pages and find files without losing their search focus', async () => {

@@ -242,10 +242,10 @@ describe('Stage 3: 16-Submarket Market Atlas & Building Asset Dossier', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '产业园' }));
     expect(screen.getByRole('heading', { name: '亦庄' })).toBeInTheDocument();
-    expect(screen.getByText('该片区研究简报尚未发布。')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '将 CBD 加入 Pitch' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '商办混合' }));
-    expect(screen.getByText('暂无该类型的跟踪片区。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '商办混合' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('combobox', { name: '选择片区' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '阅读CBD片区研究' }));
     expect(screen.getByRole('heading', { name: 'CBD' })).toBeInTheDocument();
   });
@@ -259,10 +259,9 @@ describe('Stage 3: 16-Submarket Market Atlas & Building Asset Dossier', () => {
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ payload: fixture })));
     const { rerender } = render(<SubmarketAtlasPage />);
     expect(await screen.findByRole('heading', { name: '亦庄' })).toBeInTheDocument();
-    expect(screen.getByText('暂无可展示的片区简报正文。')).toBeInTheDocument();
     fireEvent.change(screen.getByRole('combobox', { name: '比较指标' }), { target: { value: 'stock' } });
     expect(screen.getByRole('button', { name: '亦庄，披露面积 0 万㎡' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'CBD，披露面积 未披露' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'CBD，披露面积 —' })).toBeInTheDocument();
     fireEvent.change(screen.getByRole('combobox', { name: '选择片区' }), { target: { value: 'CBD' } });
     expect(screen.getByRole('heading', { name: 'CBD' })).toBeInTheDocument();
     queryString = '';

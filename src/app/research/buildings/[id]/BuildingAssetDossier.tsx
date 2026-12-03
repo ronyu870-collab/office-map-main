@@ -38,7 +38,7 @@ type Fact = readonly [string, string | null];
 function Facts({ rows }: { rows: Fact[] }) {
   const visible = rows.filter(([, value]) => value !== null && value !== '');
   return visible.length ? <dl className={styles.facts}>{visible.map(([label, value]) =>
-    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : <p className={styles.note}>暂无已披露资料。</p>;
+    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : <p className={styles.note}>—</p>;
 }
 
 type Photo = BuildingAssetDossierPayload['photos'][number];
@@ -220,9 +220,8 @@ function DossierReader({ buildingId }: { buildingId: string }) {
   const peak = Math.max(1, ...series.map(p => p[trendMetric] ?? 0));
   const peerRent = peers.submarketAvgRent;
   const peerVacancy = peers.submarketAvgVacancyRate;
-  const diff = (value: number | null, suffix: string) => value === null ? '未披露' : `${value > 0 ? '+' : ''}${format(value, suffix)}`;
+  const diff = (value: number | null, suffix: string) => value === null ? '—' : `${value > 0 ? '+' : ''}${format(value, suffix)}`;
   const grade = formatResearchGrade(building.grade);
-  const location = [building.district, building.submarket].filter(Boolean).join(' · ');
   const assetDetails = [grade, building.completionYear && `${building.completionYear} 年建成`].filter(Boolean).join(' · ');
   const address = building.address || brochure.address;
   const photo = photos[photoIndex];
@@ -243,7 +242,6 @@ function DossierReader({ buildingId }: { buildingId: string }) {
     <main className={styles.main}>
       <section id="asset-overview" className={styles.masthead}>
         <div className={styles.identity}>
-          <p className={styles.eyebrow}>{location || '楼宇资产档案'}</p>
           <div><h1>{building.name}</h1>{building.nameEn && <p className={styles.english}>{building.nameEn}</p>}</div>
           {(assetDetails || address) && <div className={styles.address}>{assetDetails && <strong>{assetDetails}</strong>}{address && <p>{address}</p>}</div>}
           <div className={styles.actions}>
@@ -254,7 +252,7 @@ function DossierReader({ buildingId }: { buildingId: string }) {
         <div className={styles.snapshot}>
           <div className={styles.snapshotTitle}><h2>本楼经营</h2>{latest.period && <span>{latest.period}</span>}</div>
           {latest.rent === null && latest.vacancyRate === null && latest.totalAreaSqm === null && latest.vacantAreaSqm === null
-            ? <p>暂无正式季度经营记录。</p>
+            ? <p>—</p>
             : <>
               <div className={styles.bigMetrics}>
                 {latest.rent !== null && <div><h3>净有效租金</h3><p><b>{format(latest.rent)}</b><span>元/㎡/月</span></p></div>}
@@ -268,28 +266,27 @@ function DossierReader({ buildingId }: { buildingId: string }) {
         </div>
       </section>
       <section id="asset-trend" className={styles.section}>
-        <div className={styles.sectionHead}><h2>经营走势</h2>{history.length > 0 && <small>{history.length === 1 ? history[0].period : `${history[0].period} 至 ${history[history.length - 1].period}`}</small>}</div>
+        <div className={styles.sectionHead}><h2>经营走势</h2>{history.length > 0 && <small>{series.length === 1 ? series[0].period : `${series[0].period} 至 ${series[series.length - 1].period}`}</small>}</div>
         <div className={styles.analysis}>
           <div className={styles.history}>
-            <div className={styles.figureHead}><h3>季度记录</h3><div className={styles.switches} role="group" aria-label="经营走势指标">
+            <div className={styles.figureHead}><h3>{metricName}（{unit}）</h3><div className={styles.switches} role="group" aria-label="经营走势指标">
               <button type="button" aria-pressed={trendMetric === 'rent'} onClick={() => setTrendMetric('rent')}>租金</button>
               <button type="button" aria-pressed={trendMetric === 'vacancyRate'} onClick={() => setTrendMetric('vacancyRate')}>空置率</button>
             </div></div>
             {series.length ? <>
-              <p className={styles.note}>{metricName}（{unit}）{history.length > series.length && ' · 最近 8 期'}</p>
               <ol className={styles.historyRows} aria-label={`季度${metricName}`}>{series.map(p => <li key={p.period}>
                 <span>{p.period}</span><i aria-hidden="true">{p[trendMetric] !== null && <i style={{ width: `${Math.max(0, p[trendMetric]) / peak * 100}%` }} />}</i>
-                <strong>{format(p[trendMetric]) ?? '未披露'}</strong>
+                <strong>{format(p[trendMetric]) ?? '—'}</strong>
               </li>)}</ol>
               <details className={styles.details}><summary>查看完整季度记录（{history.length} 期）</summary>
                 <div className={styles.tableScroll}><table><thead><tr><th>季度</th><th>租金（元/㎡/月）</th><th>空置率</th><th>空置面积（㎡）</th></tr></thead>
-                <tbody>{history.map(p => <tr key={p.period}><th scope="row">{p.period}</th><td>{format(p.rent) ?? '未披露'}</td><td>{format(p.vacancyRate, '%') ?? '未披露'}</td><td>{format(p.vacantAreaSqm) ?? '未披露'}</td></tr>)}</tbody></table></div>
+                <tbody>{history.map(p => <tr key={p.period}><th scope="row">{p.period}</th><td>{format(p.rent) ?? '—'}</td><td>{format(p.vacancyRate, '%') ?? '—'}</td><td>{format(p.vacantAreaSqm) ?? '—'}</td></tr>)}</tbody></table></div>
               </details>
-            </> : <p className={styles.note}>暂无已披露的季度记录。</p>}
+            </> : <p className={styles.note}>—</p>}
           </div>
           <div className={styles.peers}>
             <h3>同片区比较</h3>
-            {peerRent === null && peerVacancy === null ? <p className={styles.note}>暂无同季度、同类型楼宇可供比较。</p>
+            {peerRent === null && peerVacancy === null ? <p className={styles.note}>同类样本不足</p>
             : <><p className={styles.note}>{peers.submarket} · {peers.productLabel} · {peers.peerCount} 栋可比楼宇</p>
               <div className={styles.tableScroll}><table><thead><tr><th>指标</th><th>同类均值</th><th>本楼与均值之差</th></tr></thead><tbody>
                 {peerRent !== null && <tr><th scope="row">净有效租金</th><td>{format(peerRent, ' 元/㎡/月')}</td><td>{diff(peers.rentDiffVsSubmarket, ' 元/㎡/月')}</td></tr>}
@@ -305,7 +302,7 @@ function DossierReader({ buildingId }: { buildingId: string }) {
             ['片区', [building.district, building.submarket].filter(Boolean).join(' · ')], ['等级', grade], ['地址', building.address], ['建成年份', building.completionYear],
             ['可租面积', format(building.leasableAreaSqm, ' ㎡')], ['绿色认证', building.leed], ['曾用名', building.formerNames.join('、')],
           ]} /></article>
-          <article><h3>业主楼书</h3>{!brochure.available ? <p className={styles.note}>尚未收录楼书参数。</p> : <Facts rows={[
+          <article><h3>业主楼书</h3>{!brochure.available ? <p className={styles.note}>—</p> : <Facts rows={[
             ['地址', brochure.address], ['竣工日期', brochure.completionDate], ['总建筑面积', format(brochure.gfaTotalSqm, ' ㎡')], ['办公建筑面积', format(brochure.gfaOfficeSqm, ' ㎡')],
             ['标准层面积', format(brochure.standardFloorAreaSqm, ' ㎡')], ['建筑高度', format(brochure.heightMeters, ' 米')], ['楼层', [format(brochure.floorsAbove, ' 层（地上）'), format(brochure.floorsBelow, ' 层（地下）')].filter(Boolean).join(' · ')],
             ['电梯', format(brochure.elevators, ' 部')], ['停车位', format(brochure.parkingSpaces, ' 个')], ['轨道交通', brochure.metro], ['物业管理', brochure.propertyManagement], ['交付标准', brochure.deliveryStandard],
@@ -320,7 +317,7 @@ function DossierReader({ buildingId }: { buildingId: string }) {
             {photo ? <><PhotoReader key={photo.id} buildingId={building.id} photo={photo} />
               {photos.length > 1 && <label className={styles.photoSelect}>选择照片<select value={photoIndex} onChange={e => setPhotoIndex(Number(e.target.value))}>
                 {photos.map((p, i) => <option key={p.id} value={i}>{i + 1} · {p.caption}</option>)}</select></label>}</>
-              : <p className={styles.note}>尚未收录可查看的照片。</p>}</article>
+              : <p className={styles.note}>—</p>}</article>
           <article><h3>业主资料{materials.length > 0 && <small>{materials.length} 份</small>}</h3>
             {materials.length ? <><ul className={styles.materials}>{Array.from(materialGroups, ([title, records]) => {
               const formats = [...new Set(records.map(record => record.kind).filter(kind => kind && kind !== '资料'))];
@@ -328,13 +325,12 @@ function DossierReader({ buildingId }: { buildingId: string }) {
               return <li key={title}><strong>{title}</strong>{detail && <small>{detail}</small>}</li>;
             })}</ul>
               <Link href={`${mapHref}&section=brochure`} className={styles.actionLink}>在楼宇资料库中查看 ↗</Link></>
-              : <p className={styles.note}>尚未收录可查看的楼书或招租资料。</p>}</article>
+              : <p className={styles.note}>—</p>}</article>
         </div>
       </section>
       <ReportProvenanceAppendix title="资料来源与统计口径" subtitle="楼宇目录、业主楼书与正式季度记录"
         open={appendixOpen} openLabel="查看说明" closeLabel="收起说明" onToggle={() => setAppendixOpen(v => !v)}>
         <p>经营指标取自正式季度记录。同片区比较采用同季度其他同类楼宇的经营数据。建筑参数按目录与业主楼书分别列出。</p>
-        <p>本次记录 {payload.evidence.itemCount} 项 · {payload.evidence.verified ? '来源校验通过' : '来源待核验'} · {payload.evidence.digest}</p>
       </ReportProvenanceAppendix>
     </main>
   </div>;

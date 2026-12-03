@@ -330,7 +330,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
         ...previous, spaces: previous.spaces.map(s => s.id === selected.id ? next.space as Space : s),
       }));
       setIsEditing(false);
-      setFeedback('草稿修改已保存，空间事实仍属待核验来源。');
+      setFeedback('草稿已保存');
     } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); }
     finally { setSaving(false); }
   }
@@ -427,12 +427,12 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   async function uploadOriginal(file: File) {
     if (!source || busy) return;
     if (file.size > 4 * 1024 * 1024) {
-      setError('原始文件超过 4 MB，当前安全上传通道无法接收。请先压缩文件。');
+      setError('文件超过 4 MB，请压缩后上传。');
       if (fileInput.current) fileInput.current.value = '';
       return;
     }
     if (source.evidence_storage_path &&
-        !window.confirm('将保留旧版本审计记录，并把新的文件作为当前原始凭据。确认继续吗？')) return;
+        !window.confirm('确定替换当前原始资料？')) return;
     setBusy('upload'); setError(null); setFeedback(null);
     try {
       const form = new FormData();
@@ -442,7 +442,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || '原件上传失败');
-      setFeedback(result.duplicate ? '该原件已经归档，无需重复上传。' : '原件已归档到私有存储，已记录校验值与审计。');
+      setFeedback(result.duplicate ? '文件已归档' : '文件已上传');
       setRefreshKey(n => n + 1);
     } catch (e) { setError(e instanceof Error ? e.message : '原件上传失败'); }
     finally { setBusy(null); if (fileInput.current) fileInput.current.value = ''; }
@@ -551,7 +551,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                         (scope === 'all' || !isFiltered(filter, search)) && (view === 'overview' || tower) && <PitchHandoffLink
                           source={{ kind: 'stacking-plan', buildingId: payload.building.id,
                             selection: view === 'detail' && tower ? { towerIds: [tower.id] } : {} }} language="zh"
-                          label="将历史堆叠图加入 Pitch" />}
+                          label="加入 Pitch" />}
                       {busy && <span role="status" className={styles.exportProgress}>正在生成{busy === 'xlsx' ? ' Excel' : '图片'}…</span>}
                     </div>
                   </details>
@@ -647,7 +647,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                       <div><small>单元面积</small><strong>{fmt(selected.area_sqm)} ㎡</strong></div>
                     </div>
                     {linked.length > 1 && <div className={styles.linkedTenants}>
-                      <div className={styles.linkedTitle}><Link2 size={15}/> 同名来源标注 · {linked.length} 个单元</div>
+                      <div className={styles.linkedTitle}><Link2 size={15}/> 同名租户 · {linked.length} 个单元</div>
                       <div className={styles.linkedList}>
                         {linked.map(space => {
                           const floor = floors.find(f => f.id === space.floor_id);
@@ -666,7 +666,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                             : '租金未注明'}</strong>
                         <span>{step.start || '日期未知'} — {step.end || '日期未知'}</span>
                         {step.area_sqm != null && <span>阶段面积 {fmt(step.area_sqm)} ㎡</span>}
-                      </div>) : <p className={styles.none}>暂无租金记录</p>}
+                      </div>) : <p className={styles.none}>—</p>}
 
                   {!isEditing ? <>
                     <button type="button" className={styles.editButton} disabled={saving} onClick={() => setIsEditing(true)}>
@@ -678,7 +678,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                     <div className={styles.field}><label htmlFor="sp-tenant">租户 / 用途</label>
                       <input id="sp-tenant" value={edit.tenant_name}
                         onChange={e => setEdit(v => ({ ...v, tenant_name: e.target.value }))}/></div>
-                    <div className={styles.field}><label htmlFor="sp-status">来源标注状态</label>
+                    <div className={styles.field}><label htmlFor="sp-status">租赁状态</label>
                       <select id="sp-status" value={edit.occupancy_status}
                         onChange={e => setEdit(v => ({ ...v, occupancy_status: e.target.value as OccupancyStatus }))}>
                         {Object.entries(OCCUPANCY_LABELS).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
@@ -686,7 +686,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                     <div className={styles.field}><label htmlFor="sp-area">单元面积（㎡）</label>
                       <input id="sp-area" inputMode="decimal" value={edit.area_sqm}
                         onChange={e => setEdit(v => ({ ...v, area_sqm: e.target.value }))}/></div>
-                    <div className={styles.field}><label htmlFor="sp-notes">备注 / 待核验事项</label>
+                    <div className={styles.field}><label htmlFor="sp-notes">备注</label>
                       <textarea id="sp-notes" rows={4} value={edit.notes}
                         onChange={e => setEdit(v => ({ ...v, notes: e.target.value }))}/></div>
                     <button type="button" onClick={() => void save()} disabled={saving} className={styles.save}>

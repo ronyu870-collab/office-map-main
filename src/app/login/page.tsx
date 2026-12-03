@@ -107,8 +107,7 @@ export default function LoginPage() {
             className="h-auto w-[104px] shrink-0"
           />
           <div className="border-l border-[var(--cd-color-border)] pl-4">
-            <p className="text-[var(--cd-font-size-xs)] text-[var(--cd-color-text-secondary)]">{t('北京办公楼市场数据平台')}</p>
-            <h1 className="mt-1 text-[var(--cd-font-size-xl)] font-semibold text-[var(--cd-color-text-primary)]">{t('登录')}</h1>
+            <h1 className="text-[var(--cd-font-size-xl)] font-semibold text-[var(--cd-color-text-primary)]">{t('登录')}</h1>
           </div>
         </div>
 
@@ -218,7 +217,6 @@ export default function LoginPage() {
           </form>
         </div>
 
-        <p className="mt-4 text-center text-[var(--cd-font-size-xs)] text-[var(--cd-color-text-muted)]">{t('高力国际内部系统 · 仅限授权用户访问')}</p>
       </div>
       </div>
     </main>
