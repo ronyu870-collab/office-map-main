@@ -1678,46 +1678,54 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                   <label htmlFor="pitch-brief">你想制作什么？</label>
                   <textarea
                     id="pitch-brief"
-                    rows={2}
+                    rows={4}
                     maxLength={1000}
                     value={brief}
                     onChange={(e) => setBrief(e.target.value)}
                     placeholder="为霄云路33号制作招商代理提案"
                   />
                   <div className={styles.composerActions}>
-                    {grants.some(canPlanClient) && <label className={styles.check}>
-                      <input type="checkbox" checked={homeClient} onChange={event => setHomeClient(event.target.checked)} />
-                      对客使用
-                    </label>}
-                    <Button type="submit" disabled={!canGenerate || !brief.trim()}>
-                      进入提案助手 <ArrowRight size={16} />
+                    <Button variant="secondary" disabled={!canGenerate} onClick={() => {
+                      setChosen(null);
+                      setCreationBrief("");
+                      setCreationEntryScope(undefined);
+                      setCreateAudience("internal");
+                      setName("");
+                      setContext(projectContextSchema.parse({}));
+                      setCreateOpen(true);
+                    }}>
+                      <FilePlus2 size={16} aria-hidden="true" /> 新建空白演示文稿
                     </Button>
+                    <div className={styles.composerSubmit}>
+                      {grants.some(canPlanClient) && <label className={styles.check}>
+                        <input type="checkbox" checked={homeClient} onChange={event => setHomeClient(event.target.checked)} />
+                        对客使用
+                      </label>}
+                      <Button type="submit" disabled={!canGenerate || !brief.trim()}>
+                        进入提案助手 <ArrowRight size={16} aria-hidden="true" />
+                      </Button>
+                    </div>
                   </div>
                 </form>
-                <div className={styles.homeActions}>
-                  <Button variant="ghost" disabled={!canGenerate} onClick={() => {
-                    setChosen(null);
-                    setCreationBrief("");
-                    setCreationEntryScope(undefined);
-                    setCreateAudience("internal");
-                    setName("");
-                    setContext(projectContextSchema.parse({}));
-                    setCreateOpen(true);
-                  }}>
-                    <FilePlus2 size={16} /> 新建空白演示文稿
-                  </Button>
-                </div>
+                <section className={styles.homeScenarios} aria-labelledby="pitch-scenarios-heading">
+                  <h3 id="pitch-scenarios-heading">按业务场景创建</h3>
+                  <ul className={styles.proposalStarts}>
+                    {proposalStarts.map(({ title, question }, index) => {
+                      const questionId = `pitch-scenario-question-${index}`;
+                      return <li key={title}>
+                        <Button variant="ghost" aria-label={title} aria-describedby={questionId}
+                          disabled={!canGenerate} onClick={() => createBrief(question)}>
+                          <span className={styles.scenarioCopy}>
+                            <strong>{title}</strong>
+                            <span id={questionId}>{question}</span>
+                          </span>
+                          <ArrowRight size={16} aria-hidden="true" />
+                        </Button>
+                      </li>;
+                    })}
+                  </ul>
+                </section>
               </section>
-              <details>
-                <summary>按业务场景创建</summary>
-                <ul className={styles.proposalStarts}>
-                  {proposalStarts.map(({ title, question }) => <li key={title}>
-                    <Button variant="ghost" disabled={!canGenerate} onClick={() => createBrief(question)}>
-                      {title} <ArrowRight size={16} />
-                    </Button>
-                  </li>)}
-                </ul>
-              </details>
               <section className={styles.homeRecent} aria-labelledby="pitch-recent-heading">
                 <div className={styles.sectionTitle}>
                   <h2 id="pitch-recent-heading">最近编辑</h2>

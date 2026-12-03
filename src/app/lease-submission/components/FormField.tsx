@@ -9,6 +9,8 @@ import type { LeaseTransactionFormData } from '../schemas/leaseTransactionSchema
 interface FormFieldProps {
   name: keyof LeaseTransactionFormData;
   label: string;
+  labelAction?: React.ReactNode;
+  labelDescription?: React.ReactNode;
   type: 'text' | 'number' | 'date' | 'select' | 'textarea';
   placeholder?: string;
   options?: string[];
@@ -19,15 +21,19 @@ interface FormFieldProps {
   disabled?: boolean;
 }
 
-export function FormField({ name, label, type, placeholder, options, register, control, error, required = false, disabled = false }: FormFieldProps) {
+export function FormField({ name, label, labelAction, labelDescription, type, placeholder, options, register, control, error, required = false, disabled = false }: FormFieldProps) {
   const inputClass = `min-h-9 w-full rounded-md border px-2.5 py-2 text-sm outline-none transition-[border-color,box-shadow,background-color] focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/15 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 ${error ? 'border-rose-400 bg-rose-50/40 text-rose-900 placeholder:text-rose-300' : 'border-slate-300 bg-white text-slate-900 hover:border-slate-400'}`;
   const registered = type === 'number' ? register(name, { valueAsNumber: true }) : register(name);
 
   return (
     <div>
-      <label htmlFor={name} className={`mb-1 block text-sm font-medium ${error ? 'text-rose-700' : 'text-slate-600'}`}>
-        {label}{required && <span className="ml-0.5 text-rose-600">*</span>}
-      </label>
+      <div className="mb-1 flex items-center gap-1">
+        <label htmlFor={name} className={`text-sm font-medium ${error ? 'text-rose-700' : 'text-slate-600'}`}>
+          {label}{required && <span className="ml-0.5 text-rose-600">*</span>}
+        </label>
+        {labelAction}
+      </div>
+      {labelDescription}
       {type === 'select' && control && (
         <Controller
           name={name}

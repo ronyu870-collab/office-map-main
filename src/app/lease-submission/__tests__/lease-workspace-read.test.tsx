@@ -71,7 +71,6 @@ describe('租赁成交工作区独立读取', () => {
     expect(within(history).queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();
     await act(async () => held.resolve(progress));
     expect(screen.getByText('本周已完成')).toBeInTheDocument();
-    expect(screen.getByText('数据已就绪')).toBeInTheDocument();
   });
 
   it('renders weekly progress while history loads, without showing a false empty result', async () => {
@@ -92,7 +91,6 @@ describe('租赁成交工作区独立读取', () => {
     const history = await screen.findByRole('region', { name: '我的提交记录' });
     const retry = await screen.findByRole('button', { name: '重试加载本周进度' }, { timeout: 2200 });
     expect(within(history).getByText(record.company)).toBeInTheDocument();
-    expect(screen.queryByText('数据已就绪')).not.toBeInTheDocument();
     expect(services.progress).toHaveBeenCalledTimes(3);
     services.progress.mockResolvedValue(progress);
     fireEvent.click(retry);
@@ -122,9 +120,8 @@ describe('租赁成交工作区独立读取', () => {
     const held = deferred<[]>();
     services.team.mockReturnValue(held.promise);
     render(<LeaseSubmissionPage />);
-    expect(await screen.findByText('数据已就绪')).toBeInTheDocument();
+    expect(await screen.findByText(record.company)).toBeInTheDocument();
     expect(screen.getByText('正在加载团队成交数据…')).toBeInTheDocument();
-    expect(screen.getByText(record.company)).toBeInTheDocument();
     await act(async () => held.resolve([]));
     expect(screen.getByText('Team rows')).toBeInTheDocument();
   });

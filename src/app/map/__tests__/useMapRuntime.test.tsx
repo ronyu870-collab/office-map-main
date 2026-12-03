@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const controllerMocks = vi.hoisted(() => ({
@@ -62,6 +62,32 @@ describe('useMapRuntime', () => {
 
   afterEach(() => {
     document.body.innerHTML = '';
+  });
+
+  it.each([
+    Object.assign(new Error('Chunk unavailable'), { name: 'ChunkLoadError' }),
+    new TypeError('Failed to fetch dynamically imported module: /map-runtime.js'),
+  ])('requires reload for a failed code chunk ($message)', async error => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      controllerMocks.initMap.mockRejectedValueOnce(error);
+      const onError = vi.fn();
+      const { result } = renderHook(() => useMapRuntime({
+        enabled: true,
+        containerId: 'map-container',
+        userRole: 'viewer',
+        currentUserId: null,
+        onEditBuildingMetrics: vi.fn(),
+        onReady: vi.fn(),
+        onError,
+      }));
+
+      await waitFor(() => expect(result.current.mapStage).toBe('error'));
+      expect(result.current.shouldReloadOnRetry()).toBe(true);
+      expect(onError).toHaveBeenLastCalledWith('地图组件暂时无法加载，请点击重新加载。');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('applies and revokes admin actions independently of a pending SDK initialization',async()=>{
@@ -250,5 +276,35 @@ describe('useMapRuntime', () => {
     await waitFor(() => expect(controllerMocks.initMap).toHaveBeenCalled());
     unmount();
     expect(controllerMocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('detaches the pending tile listener before destroying the controller on retry', async () => {
+    const oldMap = { ...createReadyMapInstance(), on: vi.fn<(_event: string, _handler: () => void) => void>() };
+    controllerMocks.getMapInstance.mockReturnValue(oldMap);
+    const onError = vi.fn();
+    const { result } = renderHook(() => useMapRuntime({
+      enabled: true,
+      containerId: 'map-container',
+      userRole: 'viewer',
+      currentUserId: null,
+      onEditBuildingMetrics: vi.fn(),
+      onReady: vi.fn(),
+      onError,
+    }));
+
+    await waitFor(() => expect(result.current.mapStage).toBe('tiles'));
+    const oldComplete = oldMap.on.mock.calls[0][1];
+    const oldController = result.current.controllerRef.current;
+    controllerMocks.getMapInstance.mockReturnValue(createReadyMapInstance());
+    act(() => result.current.retryMap());
+    expect(result.current.mapStage).toBe('sdk');
+    expect(oldMap.off).toHaveBeenCalledWith('complete', oldComplete);
+    expect(oldMap.off.mock.invocationCallOrder[0]).toBeLessThan(controllerMocks.destroy.mock.invocationCallOrder[0]);
+
+    await act(async () => { oldComplete(); });
+    await waitFor(() => expect(result.current.mapReady).toBe(true));
+    expect(result.current.controllerRef.current).not.toBe(oldController);
+    expect(controllerMocks.initMap).toHaveBeenCalledTimes(2);
+    expect(onError.mock.calls).toEqual([[null], [null]]);
   });
 });

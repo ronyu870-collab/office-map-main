@@ -160,7 +160,6 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
   const setAuthorizationError = useCallback((message: string) => setDenial({ token, message }), [token]);
   const [mobileSelectionOpen, setMobileSelectionOpen] = useState(false);
   const selectionPanelId = React.useId();
-  const differencesHintId = React.useId();
   const rangeErrorId = React.useId();
   const selectionToggleRef = React.useRef<HTMLButtonElement>(null);
 
@@ -312,8 +311,9 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
   };
   const visibleGroups = GROUPS.map(group => ({ ...group, fields: group.fields.filter(visible) })).filter(group => group.fields.length);
   const periods = [...new Set(selectedRows.flatMap(row => row.metricPeriod ? [row.metricPeriod] : []))].sort();
-  const periodNote = periods.length > 1 ? `跨季度对比 · ${periods.join('、')}`
-    : periods.length === 1 ? `已知数据期 · ${periods[0]}` : '';
+  const allPeriodsKnown = !missingDetails && selectedRows.every(row => row.metricPeriod);
+  const commonPeriod = allPeriodsKnown && periods.length === 1 ? periods[0] : null;
+  const showColumnPeriods = !commonPeriod && periods.length > 0;
   const caseProjectId = params.get('caseProject');
   const pitchProject = caseProjectId && BROKER_ID.test(caseProjectId) ? caseProjectId : undefined;
   const focusedFields = [...new Set([...filters.map(filter => filter.key),
@@ -321,7 +321,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
   const hasVisibleMetrics = visibleGroups.some(group => !collapsed.has(group.label));
 
   const format = (raw: unknown, item: Field) => {
-    if (raw === null || raw === undefined || raw === '') return '未提供';
+    if (raw === null || raw === undefined || raw === '') return '—';
     if (item.key === 'grade') return GRADE[String(raw)] || String(raw);
     if (item.kind === 'boolean') return raw === true || raw === 'true' ? '是' : raw === false || raw === 'false' ? '否' : String(raw);
     if (item.kind === 'percent') return `${Number(raw).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`;
@@ -342,22 +342,22 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
           periods: selectedRows.map(row => row.metricPeriod?.replace(' ', '-') ?? null),
         },
       } : undefined}
-      pitchPeriod={selectedRows.every(row => row.metricPeriod) ? periods.at(-1)?.replace(' ', '-') : undefined} />
+      pitchPeriod={allPeriodsKnown ? periods.at(-1)?.replace(' ', '-') : undefined} />
 
     <div className="shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 lg:hidden">
       <button ref={selectionToggleRef} type="button" aria-expanded={mobileSelectionOpen} aria-controls={selectionPanelId} onClick={() => setMobileSelectionOpen((open) => !open)} className="flex min-h-11 w-full items-center gap-2 text-left text-sm font-medium text-[var(--cd-color-brand)]">
         <SlidersHorizontal size={16} aria-hidden="true" />{mobileSelectionOpen ? '收起选择与筛选' : '选择项目与筛选'}
-        <span className="ml-auto text-sm font-normal text-[var(--cd-color-text-secondary)]">{competitorCount} 个竞品{filters.length ? ` · ${filters.length} 项筛选` : ''}</span>
-        <ChevronDown size={16} aria-hidden="true" className={mobileSelectionOpen ? 'rotate-180' : ''} />
+        {filters.length > 0 ? <span className="text-sm font-normal text-[var(--cd-color-text-secondary)]">{filters.length} 项筛选</span> : null}
+        <ChevronDown size={16} aria-hidden="true" className={`ml-auto shrink-0 ${mobileSelectionOpen ? 'rotate-180' : ''}`} />
       </button>
     </div>
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-      <aside id={selectionPanelId} aria-label="项目选择与筛选" className={`${mobileSelectionOpen ? 'flex' : 'hidden'} max-h-[60dvh] w-full shrink-0 flex-col overflow-y-auto border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] lg:flex lg:max-h-none lg:w-[280px] lg:overflow-hidden lg:border-b-0 lg:border-r`}>
-        <div className="shrink-0 border-b border-[var(--cd-color-border)] p-4">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-zinc-700"><SlidersHorizontal size={15} className="text-[var(--cd-color-brand)]" />选择对比项目</div>
+      <aside id={selectionPanelId} aria-label="项目选择与筛选" className={`${mobileSelectionOpen ? 'flex' : 'hidden'} max-h-[60dvh] w-full shrink-0 flex-col overflow-y-auto border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] lg:flex lg:max-h-none lg:w-[clamp(16rem,17vw,22rem)] lg:overflow-hidden lg:border-b-0 lg:border-r`}>
+        <div className="shrink-0 border-b border-[var(--cd-color-border)] px-4 py-4 xl:px-6">
+          <h2 className="mb-3 hidden text-sm font-semibold text-[var(--cd-color-text-primary)] lg:block">选择对比项目</h2>
           <div className="relative"><Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--cd-color-text-secondary)]" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索项目名称" aria-label="搜索对比项目" className="min-h-11 w-full rounded border border-[var(--cd-color-border)] py-1.5 pl-8 pr-2 text-base lg:min-h-0 lg:text-sm outline-none focus:border-[#003e7e]" /></div>
           <div className="mt-3 border-t border-[var(--cd-color-border)] pt-3">
-            <p className="mb-2 text-sm font-medium text-zinc-600">按指标筛选 <span className="font-normal text-[var(--cd-color-text-secondary)]">（条件同时满足）</span></p>
+            <p className="mb-2 text-sm font-medium text-[var(--cd-color-text-primary)]">按指标筛选</p>
             <select aria-label="筛选指标" value={fieldKey} onChange={(e) => { const next = FIELD_MAP.get(e.target.value); setFieldKey(e.target.value); if (next) setOperator(defaultOperator(next)); setRangeError(''); setValue(''); setValueTo(''); }} className="mb-2 w-full rounded border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1.5 min-h-11 text-base lg:min-h-0 lg:text-sm">
               {GROUPS.map((group) => <optgroup key={group.label} label={group.label}>{group.fields.map((item) => <option key={item.key} value={item.key}>{item.label}{item.unit ? ` (${item.unit})` : ''}</option>)}</optgroup>)}
             </select>
@@ -372,26 +372,29 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
           </div>
         </div>
         <p role="status" aria-label="竞品选择提示" className={selectionNotice ? "sticky top-0 z-10 shrink-0 bg-[var(--cd-color-surface-alt)] px-4 py-2 text-sm text-amber-800" : "sr-only"}>{selectionNotice}</p>
-        <div className="p-2 lg:min-h-0 lg:flex-1 lg:overflow-auto">
+        <div className="p-2 lg:min-h-0 lg:flex-1 lg:overflow-auto xl:px-3.5">
           {filters.length > 0 && advanced.loading ? <p role="status" className="p-4 text-center text-sm text-[var(--cd-color-text-secondary)]">正在读取筛选所需的楼宇数据…</p> : null}
           {advanced.error ? <p role="alert" className="p-4 text-sm text-red-700">{advanced.error} <button type="button" className="min-h-11 px-2 underline" onClick={() => setRetry(current => current + 1)}>重试筛选</button></p> : null}
           {candidates.map((row) => { const checked = selected.has(row.id); const target = row.id === targetId; return <button key={row.id} type="button" aria-pressed={checked} disabled={target} onClick={() => toggle(row.id)} className={`mb-1 flex min-h-11 w-full items-start gap-2 rounded px-2.5 py-2 text-left ${checked ? 'bg-[var(--cd-color-brand-soft)]' : 'hover:bg-[var(--cd-color-workspace)]'}`}>
             <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${checked ? 'border-[#003e7e] bg-[var(--cd-color-brand)] text-white' : 'border-zinc-300'}`}>{checked ? <Check size={11} /> : null}</span>
-            <span className="min-w-0"><span className={`block truncate text-sm font-medium ${target ? 'text-[var(--cd-color-brand)]' : 'text-zinc-700'}`}>{row.name}{target ? <span className="ml-1 text-sm">目标楼 · 固定</span> : null}</span><span className="block truncate text-sm text-[var(--cd-color-text-secondary)]">{GRADE[row.grade] || row.grade || '未分级'}{row.submarket ? ` · ${row.submarket}` : ''}</span></span>
+            <span className="min-w-0 flex-1">
+              <span className={`block truncate text-sm font-medium ${target ? 'text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-primary)]'}`}>{row.name}</span>
+              <span className="block truncate text-sm text-[var(--cd-color-text-secondary)]">{GRADE[row.grade] || row.grade || '未分级'}{row.submarket ? ` · ${row.submarket}` : ''}</span>
+            </span>
+            {target ? <span className="shrink-0 text-xs text-[var(--cd-color-brand)]">基准</span> : null}
           </button>; })}
           {!loading && !error && !advanced.loading && !advanced.error && !candidates.length ? <p className="p-4 text-center text-sm text-[var(--cd-color-text-secondary)]">没有匹配项目</p> : null}
         </div>
         <div className="shrink-0 border-t border-[var(--cd-color-border)] p-3 lg:hidden"><button type="button" onClick={() => { setMobileSelectionOpen(false); selectionToggleRef.current?.focus(); }} className="min-h-11 w-full rounded-md bg-[var(--cd-color-brand)] px-3 text-sm font-medium text-white">查看对比结果</button></div>
       </aside>
 
-      <main aria-label="楼宇比较结果" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 py-2 text-sm text-[var(--cd-color-text-secondary)] lg:px-5 lg:py-2.5">
-          <span className="basis-full lg:basis-auto">最多选择 5 个竞品，可横向逐项比较。</span>
-          {refreshing ? <span role="status">当前显示上次结果，联网时自动更新</span> : null}
-          {missingDetails && detail.loading && !error ? <span role="status">正在读取所选楼宇详情…</span> : null}
-          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 lg:min-h-0"><input type="checkbox" disabled={!canCompareDifferences} aria-describedby={!canCompareDifferences ? differencesHintId : undefined} checked={canCompareDifferences && onlyDiff} onChange={(e) => updatePreferences(previous => ({ ...previous, onlyDiff: e.target.checked }))} className="accent-[#003e7e]" />仅看差异</label>
+      <main aria-label="楼宇比较结果" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-surface)]">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0 border-b border-[var(--cd-color-border)] px-4 text-sm text-[var(--cd-color-text-secondary)] lg:px-6 lg:py-3">
+          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 has-[:disabled]:cursor-default lg:min-h-0"><input type="checkbox" disabled={!canCompareDifferences} checked={canCompareDifferences && onlyDiff} onChange={(e) => updatePreferences(previous => ({ ...previous, onlyDiff: e.target.checked }))} className="accent-[#003e7e]" />仅看差异</label>
           <label className="flex min-h-11 cursor-pointer items-center gap-1.5 lg:min-h-0"><input type="checkbox" checked={hideEmpty} onChange={(e) => updatePreferences(previous => ({ ...previous, hideEmpty: e.target.checked }))} className="accent-[#003e7e]" />隐藏空指标</label>
-          {!canCompareDifferences && !loading ? <span id={differencesHintId}>至少选择两栋楼才可比较差异</span> : null}
+          {commonPeriod ? <span className="ml-auto py-1 tabular-nums">数据期 {commonPeriod}</span> : null}
+          {refreshing ? <span role="status" className="basis-full pb-2 lg:pb-0 lg:pt-2">当前显示上次结果，联网时自动更新</span> : null}
+          {missingDetails && detail.loading && !error ? <span role="status" className="basis-full pb-2 lg:pb-0 lg:pt-2">正在读取所选楼宇详情…</span> : null}
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
           {loading ? <div className="flex justify-center py-20"><div className="h-6 w-6 animate-spin rounded-full border-2 border-[#003e7e] border-t-transparent" /></div> : error ? <div role="alert" className="m-4 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error} <button type="button" className="min-h-11 px-3 font-semibold underline" onClick={() => setRetry(current => current + 1)}>重试</button></div> : !selectedRows.length ? <div className="p-12 text-center text-sm text-[var(--cd-color-text-secondary)]">请选择至少一个项目</div> : <>
@@ -402,12 +405,70 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
                 setCollapsed(new Set());
               }}>恢复全部指标</button>
             </div> : null}
-            <table className="min-w-full border-collapse text-sm">
-            <thead className="sticky top-0 z-20 bg-[var(--cd-color-workspace)] shadow-sm"><tr className="border-b-2 border-[var(--cd-color-border)]"><th className="sticky left-0 z-30 min-w-[128px] bg-[var(--cd-color-workspace)] px-3 py-3 lg:min-w-[180px] lg:px-4 text-left font-semibold text-[var(--cd-color-text-secondary)]">对比指标</th>{selectedRows.map((row) => <th key={row.id} className={`min-w-[180px] border-l border-[var(--cd-color-border)] px-4 py-2.5 text-left ${row.id === targetId ? 'bg-[var(--cd-color-brand-soft)]' : 'bg-[var(--cd-color-workspace)]'}`}><div className={`font-semibold ${row.id === targetId ? 'text-[var(--cd-color-brand)]' : 'text-zinc-700'}`}>{row.name}</div><div className="mt-1 font-normal text-sm text-[var(--cd-color-text-secondary)]">{row.id === targetId ? '目标楼 · 固定 · ' : ''}{GRADE[row.grade] || row.grade || '未分级'}{row.submarket ? ` · ${row.submarket}` : ''}</div>
-              {detailById.has(row.id) && <p className="mt-1 font-semibold text-[var(--cd-color-text-primary)]">{row.metricPeriod ? `数据期 ${row.metricPeriod}` : '数据期未提供'}</p>}</th>)}</tr></thead>
-            <tbody>{visibleGroups.map((group) => { const { fields } = group; const closed = collapsed.has(group.label); return <React.Fragment key={group.label}><tr className="border-y border-[var(--cd-color-border)] bg-[var(--cd-color-workspace)]"><td colSpan={selectedRows.length + 1} className="px-3 font-semibold text-[var(--cd-color-brand)]"><button type="button" aria-expanded={!closed} aria-label={`${closed ? '展开' : '收起'}${group.label}`} className="sticky left-0 inline-flex min-h-11 items-center py-2 text-left lg:min-h-0" onClick={() => setCollapsed((current) => { const next = new Set(current); if (next.has(group.label)) next.delete(group.label); else next.add(group.label); return next; })}>{closed ? <ChevronRight size={14} className="mr-1" /> : <ChevronDown size={14} className="mr-1" />}{group.label}<span className="ml-2 text-sm font-normal text-[var(--cd-color-text-secondary)]">{fields.length} 项</span></button>
-              {group.label === '市场经营数据' && periodNote && <span className="inline-block px-3 py-1 text-[var(--cd-color-text-primary)]">{periodNote}</span>}
-            </td></tr>{!closed ? fields.map((item) => <tr key={item.key} className="border-b border-[var(--cd-color-border)] hover:bg-[var(--cd-color-workspace)]"><td className="sticky left-0 z-10 bg-[var(--cd-color-surface-alt)] px-4 py-2.5 font-medium text-zinc-600">{item.label}{item.unit ? <span className="ml-1 text-sm font-normal text-[var(--cd-color-text-secondary)]">({item.unit})</span> : null}</td>{selectedRows.map((row) => { const raw = valueFor(row, item); const missing = raw === null || raw === undefined || raw === ''; return <td key={row.id} className={`border-l border-[var(--cd-color-border)] px-4 py-2.5 ${row.id === targetId ? 'bg-[var(--cd-color-workspace)] font-medium text-[var(--cd-color-brand)]' : 'text-zinc-700'} ${missing ? 'text-[var(--cd-color-text-secondary)]' : ''}`}>{item.source !== 'building' && !detailById.has(row.id) ? detail.loading ? '加载中…' : '项目已不可用' : format(raw, item)}</td>; })}</tr>) : null}</React.Fragment>; })}</tbody>
+            <table
+              className="w-full table-fixed border-separate border-spacing-0 text-sm [--compare-metric-width:7.5rem] [--compare-project-width:10rem] lg:[--compare-metric-width:11.25rem] lg:[--compare-project-width:12rem] xl:[--compare-metric-width:13rem]"
+              style={{ minWidth: `calc(var(--compare-metric-width) + ${selectedRows.length} * var(--compare-project-width))` }}
+            >
+              <thead className="sticky top-0 z-20">
+                <tr>
+                  <th scope="col" className="sticky left-0 z-10 w-[var(--compare-metric-width)] border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 py-3 text-left font-semibold text-[var(--cd-color-text-secondary)] lg:px-6">对比指标</th>
+                  {selectedRows.map(row => {
+                    const isTarget = row.id === targetId;
+                    return (
+                      <th key={row.id} scope="col" className={`border-b border-[var(--cd-color-border)] px-4 py-3 text-left align-top lg:px-6 lg:py-4 ${isTarget ? 'bg-[var(--cd-color-brand-soft)]' : 'bg-[var(--cd-color-surface-alt)]'}`}>
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                          <span className={`font-semibold [overflow-wrap:anywhere] ${isTarget ? 'text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-primary)]'}`}>{row.name}</span>
+                          {isTarget ? <span className="rounded-full bg-[var(--cd-color-surface)] px-2 py-0.5 text-xs font-normal text-[var(--cd-color-brand)]">基准</span> : null}
+                        </div>
+                        <div className="mt-1 font-normal text-[var(--cd-color-text-secondary)] [overflow-wrap:anywhere]">{GRADE[row.grade] || row.grade || '未分级'}{row.submarket ? ` · ${row.submarket}` : ''}</div>
+                        {showColumnPeriods && detailById.has(row.id) ? <p className="mt-1 font-normal tabular-nums text-[var(--cd-color-text-secondary)]">数据期 {row.metricPeriod ?? '—'}</p> : null}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleGroups.map(group => {
+                  const closed = collapsed.has(group.label);
+                  return (
+                    <React.Fragment key={group.label}>
+                      <tr className="bg-[var(--cd-color-workspace)]">
+                        <td colSpan={selectedRows.length + 1} className="px-4 font-semibold text-[var(--cd-color-brand)] lg:px-6">
+                          <button type="button" aria-expanded={!closed} aria-label={`${closed ? '展开' : '收起'}${group.label}`}
+                            className="sticky left-4 inline-flex min-h-11 items-center gap-1 py-2 text-left lg:left-6 lg:min-h-0"
+                            onClick={() => setCollapsed(current => {
+                              const next = new Set(current);
+                              if (next.has(group.label)) next.delete(group.label);
+                              else next.add(group.label);
+                              return next;
+                            })}>
+                            {closed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                            {group.label}<span className="ml-1 font-normal text-[var(--cd-color-text-secondary)]">{group.fields.length} 项</span>
+                          </button>
+                        </td>
+                      </tr>
+                      {!closed ? group.fields.map(item => {
+                        const isNumeric = item.kind === 'number' || item.kind === 'percent';
+                        return (
+                          <tr key={item.key} className="hover:bg-[var(--cd-color-surface-alt)]">
+                            <th scope="row" className="sticky left-0 z-10 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 py-2.5 text-left font-medium text-[var(--cd-color-text-primary)] [overflow-wrap:anywhere] lg:px-6">
+                              {item.label}{item.unit ? <span className="ml-1 font-normal text-[var(--cd-color-text-secondary)]">({item.unit})</span> : null}
+                            </th>
+                            {selectedRows.map(row => {
+                              const raw = valueFor(row, item);
+                              const missing = raw === null || raw === undefined || raw === '';
+                              const content = item.source !== 'building' && !detailById.has(row.id)
+                                ? detail.loading ? '加载中…' : '项目已不可用'
+                                : format(raw, item);
+                              return <td key={row.id} className={`border-b border-[var(--cd-color-border)] px-4 py-2.5 [overflow-wrap:anywhere] lg:px-6 ${isNumeric ? 'text-right tabular-nums' : ''} ${row.id === targetId ? 'bg-[var(--cd-color-surface-alt)]' : ''} ${missing ? 'text-[var(--cd-color-text-secondary)]' : 'text-[var(--cd-color-text-primary)]'}`}>{content}</td>;
+                            })}
+                          </tr>
+                        );
+                      }) : null}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
             </table>
           </>}
         </div>

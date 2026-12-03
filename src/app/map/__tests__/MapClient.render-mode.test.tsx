@@ -15,6 +15,8 @@ vi.mock('@/src/app/map/MapQuerySelection', () => ({
 
 const controller = vi.hoisted(() => ({
   setWorkspaceDetailHandler: vi.fn(),
+  restoreWorkspaceBuilding: vi.fn(),
+  runWorkspaceBuildingAction: vi.fn(),
   setBaseMapPointsVisible: vi.fn(),
   fetchMapData: vi.fn(),
   fetchFutureSupplies: vi.fn(),
@@ -40,6 +42,11 @@ const controller = vi.hoisted(() => ({
 }));
 
 const controllerRef = vi.hoisted(() => ({ current: controller }));
+let mapReady = true;
+let mapStage: 'sdk' | 'ready' | 'error' = 'ready';
+let controllerGeneration = 0;
+const retryMap = vi.fn();
+const shouldReloadOnRetry = vi.fn();
 
 vi.mock('next/navigation', () => {
   const router = { push: vi.fn(), prefetch: vi.fn() };
@@ -86,7 +93,7 @@ vi.mock('@/src/app/map/runtime/useMapRuntime', () => ({
     React.useEffect(() => {
       void options.onReady(controller as never, () => false);
     }, []);
-    return { controllerRef, mapReady: true };
+    return { controllerRef, mapReady, mapStage, controllerGeneration, retryMap, shouldReloadOnRetry };
   },
 }));
 
@@ -100,7 +107,7 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
     submarketDetailPanel,
     buildingDetailPanel, rightKind, backLabel, onWorkspaceBack,
     onRenderModeChange,
-    onSearch, onOpenList,
+    onSearch, onOpenList, onRetryMap,
     onFilterChange, stats, futureSupplies,
   }: {
     stats: {visibleProjectCount:string; totalArea:string};
@@ -110,6 +117,7 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
     buildingDetailPanel?: React.ReactNode; rightKind?: string; backLabel?: string; onWorkspaceBack?: () => void;
     onRenderModeChange: (mode: 'rent') => void;
     onSearch: (value: string) => void; onOpenList: () => void;
+    onRetryMap: () => void;
     onFilterChange: (state: SidebarFilterState) => void;
   }) => (
     <>
@@ -121,6 +129,7 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
       {rightKind === 'building' ? buildingDetailPanel : null}
       {backLabel ? <button type="button" onClick={onWorkspaceBack}>返回{backLabel}</button> : null}
       <button type="button" onClick={onOpenList}>open-list</button>
+      <button type="button" onClick={onRetryMap}>retry-map</button>
       <button type="button" onClick={() => onRenderModeChange('rent')}>
         switch-to-rent
       </button>
@@ -172,6 +181,11 @@ describe('MapClient render mode synchronization', () => {
   beforeEach(() => {
     window.sessionStorage.clear();
     vi.clearAllMocks();
+    mapReady = true;
+    mapStage = 'ready';
+    controllerGeneration = 0;
+    shouldReloadOnRetry.mockReturnValue(false);
+    controllerRef.current = controller;
     controller.fetchMapData.mockResolvedValue(BUILDINGS);
     controller.fetchFutureSupplies.mockResolvedValue([]);
     controller.getDisplayOverridesCache.mockReturnValue(new Map());
@@ -182,6 +196,41 @@ describe('MapClient render mode synchronization', () => {
       if (building) publish?.({ building, metric: null, photos: [], isDemo: false, canEdit: false, overrides: {} });
     });
     queryBridge.selection = null; queryBridge.publish = undefined;
+  });
+
+  it('retries in place and restores the open building selection and quarterly trend', async () => {
+    const view = render(<MapWorkbenchPage initialIntelligenceHandoff={null} />);
+    await waitFor(() => expect(controller.renderMarkers).toHaveBeenCalled());
+    act(() => controller.openBuildingInfoWindow('building-1'));
+    expect(controller.restoreWorkspaceBuilding).toHaveBeenCalledWith(BUILDINGS[0]);
+    fireEvent.click(screen.getByRole('tab', { name: '行情' }));
+    const originalTrend = screen.getByRole('button', { name: '季度趋势' });
+    fireEvent.click(originalTrend);
+    expect(controller.runWorkspaceBuildingAction).toHaveBeenCalledExactlyOnceWith('trend', BUILDINGS[0], expect.any(Object));
+
+    mapReady = false;
+    mapStage = 'error';
+    view.rerender(<MapWorkbenchPage initialIntelligenceHandoff={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'retry-map' }));
+    expect(shouldReloadOnRetry).toHaveBeenCalledTimes(1);
+    expect(retryMap).toHaveBeenCalledTimes(1);
+
+    const replacement = { ...controller, restoreWorkspaceBuilding: vi.fn(), runWorkspaceBuildingAction: vi.fn() };
+    controllerRef.current = replacement;
+    controllerGeneration = 1;
+    mapStage = 'sdk';
+    view.rerender(<MapWorkbenchPage initialIntelligenceHandoff={null} />);
+    expect(replacement.restoreWorkspaceBuilding).not.toHaveBeenCalled();
+    const restoredTrend = screen.getByRole('button', { name: '季度趋势' });
+    expect(restoredTrend).not.toBe(originalTrend);
+    expect(restoredTrend).toHaveAttribute('aria-expanded', 'true');
+    expect(replacement.runWorkspaceBuildingAction).toHaveBeenCalledExactlyOnceWith('trend', BUILDINGS[0], expect.any(Object));
+
+    mapReady = true;
+    mapStage = 'ready';
+    view.rerender(<MapWorkbenchPage initialIntelligenceHandoff={null} />);
+    expect(replacement.restoreWorkspaceBuilding).toHaveBeenCalledExactlyOnceWith(BUILDINGS[0]);
+    expect(controller.openBuildingInfoWindow).toHaveBeenCalledTimes(1);
   });
 
   it.each(['refresh', 'back'])('re-enters controller mode with the saved comparison on %s', async navigation => {

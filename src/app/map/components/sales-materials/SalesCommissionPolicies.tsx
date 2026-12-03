@@ -5,9 +5,7 @@ import type { CommissionPolicy } from '@/src/lib/sales-materials/model';
 import { shanghaiToday } from '@/src/lib/sales-materials/model';
 import styles from './SalesMaterials.module.css';
 
-export default function SalesCommissionPolicies({ policies, historical = false }: {
-  policies: CommissionPolicy[]; historical?: boolean;
-}) {
+export default function SalesCommissionPolicies({ policies }: { policies: CommissionPolicy[] }) {
   if (!policies.length) return <p className={styles.empty}>本份资料未提供佣金政策</p>;
   const today = shanghaiToday();
   return <div className={styles.policies}>{policies.map(policy=>{
@@ -15,7 +13,6 @@ export default function SalesCommissionPolicies({ policies, historical = false }
     const future = policy.valid_from && policy.valid_from > today;
     return <article key={policy.key} className={styles.policy} aria-label={copy(policy.title)}>
       <header className={styles.policyHeader}><h3>{copy(policy.title)}</h3><span>{copy(policy.scope)}</span></header>
-      {historical ? <p className={styles.caution}>历史佣金参考，非当前政策</p> : null}
       <p className={styles.policySummary}>{copy(policy.summary)}</p>
       <dl className={styles.policyFacts}>
         <div><dt>计算口径</dt><dd>{copy(policy.basis)}</dd></div>

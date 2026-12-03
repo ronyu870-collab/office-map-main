@@ -15,7 +15,7 @@ describe('SaveStatus', () => {
   });
 
   it('renders an explicit submitted state', () => {
-    render(<SaveStatus state="submitted" message="已写入数据库" savedAt="2026-08-25T02:00:00Z" />);
+    render(<SaveStatus state="submitted" savedAt="2026-08-25T02:00:00Z" />);
     expect(screen.getByText('已提交')).toBeInTheDocument();
   });
 });

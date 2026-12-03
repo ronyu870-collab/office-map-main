@@ -41,6 +41,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('lease close protection', () => {
+  it('keeps the demand type keyboard-operable with the new-lease definition open', async () => {
+    openForm(); await ready();
+    const user = userEvent.setup();
+    const help = screen.getByLabelText('新租定义');
+    const demandType = screen.getByRole('combobox', { name: /需求类型/ });
+    help.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByText(/^新租指企业/)).toBeVisible();
+    await user.tab();
+    expect(demandType).toHaveFocus();
+    await user.keyboard('新租{Enter}');
+    expect(demandType).toHaveValue('新租');
+  });
+
   it('restores unsaved fields and form controls only for the same user, and forgets an explicit discard', async () => {
     const form = (userId: string) => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId={userId} userName="Test" />;
     const first = render(form('owner'));
@@ -277,7 +291,7 @@ describe('existing record close protection', () => {
     await waitFor(() => expect(company()).toHaveValue('Saved company'));
     fireEvent.change(company(), { target: { value: 'Pending company' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
-    fireEvent.click(await screen.findByRole('button', { name: '确认更新' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
     fireEvent.click(backdrop());
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -294,9 +308,10 @@ describe('existing lease edit payload', () => {
     state.update.mockResolvedValue({ success: true, data: { ...initialData, remarks: 'Updated note' } });
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Updated note' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
-    const confirmation = await screen.findByRole('dialog', { name: '确认更新成交记录' });
-    fireEvent.click(within(confirmation).getByRole('button', { name: '确认更新' }));
+    const confirmation = await screen.findByRole('dialog', { name: '确认保存修改？' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('heading', { name: '修改已保存' })).toBeInTheDocument();
   }
 
   it('keeps the exact date when only remarks are edited', async () => {
@@ -332,7 +347,7 @@ describe('duplicate confirmation preserves validated values', () => {
     for (const label of ['租期 (月)', '装修期 (月)', '免租期 (月)']) fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认不是同一笔并提交' }));
-    fireEvent.click(await screen.findByRole('button', { name: '确认更新' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
     expect(state.update.mock.calls[0][1]).toEqual(expect.objectContaining({ lease_term_months: null, fit_out_months: null, rent_free_months: null }));
   });
@@ -515,6 +530,7 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   expect(document.getElementById('floor')).toBeDisabled();
   fireEvent.change(company(), { target: { value: '提交后清理' } });
   fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+  expect(await screen.findByRole('heading', { name: '成交已提交' })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));
   expect(state.remove).toHaveBeenCalledWith('synthetic-user', '2026-10-25');
   expect(window.sessionStorage.getItem('lease-transaction:recovery:synthetic-user')).toBeNull();

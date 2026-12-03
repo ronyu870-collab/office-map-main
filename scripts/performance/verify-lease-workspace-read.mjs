@@ -65,6 +65,10 @@ try {
           return route.fulfill({ headers, json: savedDraft ? [savedDraft] : [] });
         }
         if (url.pathname !== '/rest/v1/lease_transactions') return route.fulfill({ headers, json: [] });
+        if (req.method() === 'POST') {
+          violations.push('invalid form submitted a record');
+          return route.fulfill({ status: 400, headers, json: { message: 'Unexpected record submission' } });
+        }
         const resource = req.method() === 'HEAD' ? 'progress' : 'history';
         requests[resource]++;
         if (req.headers().authorization !== `Bearer ${token}` || url.searchParams.get('submitter_id') !== `eq.${user.id}`) violations.push(`${resource} read without current account scope`);
@@ -80,10 +84,13 @@ try {
       const page = await context.newPage();
       const independentResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/lease_transactions'
         && response.request().method() === (delayed === 'progress' ? 'GET' : 'HEAD'));
+      const teamResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/lease-submission/team-submissions');
       await page.goto(new URL('/lease-submission', base).href, { waitUntil: 'domcontentloaded' });
       const history = page.getByRole('region', { name: '我的提交记录' });
-      const record = history.getByText(company);
+      const record = history.getByRole('row').filter({ has: page.getByRole('cell', { name: company, exact: true }) });
       const progress = page.getByText('本周已完成', { exact: true });
+      const create = page.getByRole('button', { name: '新增成交', exact: true });
+      const edit = record.getByRole('button', { name: '编辑', exact: true });
       await independentResponse;
       if (baseline) {
         await history.getByText('暂无提交记录').waitFor();
@@ -95,19 +102,24 @@ try {
         assert.equal(await history.getByRole('button', { name: '编辑' }).count(), 1);
       } else {
         await progress.waitFor({ timeout: 7000 });
-        await history.getByText('正在加载提交记录…').waitFor();
-        assert.equal(await history.getByText('暂无提交记录').count(), 0);
+        await history.and(page.locator('[aria-busy="true"]')).waitFor();
+        assert.equal(await record.count(), 0, 'history response is still held');
       }
       release();
-      await record.waitFor();
+      await record.getByRole('cell', { name: '合成大楼', exact: true }).waitFor();
       await progress.waitFor();
-      await page.getByText('数据已就绪').waitFor();
+      assert.equal((await teamResponse).ok(), true);
+      assert.equal(await page.getByRole('main').getByRole('alert').count(), 0);
       assert.deepEqual(requests, { progress: 1, history: 1, team: 1 });
+      if (role === 'editor') {
+        await create.and(page.locator(':enabled')).waitFor();
+        await edit.and(page.locator(':enabled')).waitFor();
+      }
       let createActions;
       let editActions;
       if (role === 'viewer') {
-        assert.equal(await history.getByRole('button', { name: '编辑' }).count(), 0);
-        assert.equal(await page.getByRole('button', { name: '新增成交' }).count(), 0);
+        assert.equal(await history.getByRole('button', { name: '编辑', exact: true }).count(), 0);
+        assert.equal(await create.count(), 0);
       } else if (!baseline) {
         const activate = (scope, name) => {
           const action = scope.getByRole('button', { name, exact: true });
@@ -125,18 +137,27 @@ try {
         await activate(page, '新增成交');
         const drawer = page.getByRole('dialog', { name: '新增成交记录' });
         const draftField = drawer.getByRole('textbox', { name: /疑似企业全称/ });
+        const submit = drawer.getByRole('button', { name: '提交记录', exact: true });
+        const save = drawer.getByRole('button', { name: '保存草稿', exact: true });
+        const draftResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/lease_transaction_drafts'
+          && response.request().method() === 'GET');
         await draftField.waitFor();
         assert.equal(await draftField.isDisabled(), true, 'non-company fields must wait for cloud draft hydration');
-        const hydratingDraft = drawer.locator('form').getByRole('status').filter({ hasText: '正在读取云端草稿…' });
-        await hydratingDraft.waitFor();
+        assert.equal(await submit.isDisabled(), true);
+        assert.equal(await save.isDisabled(), true);
         if (process.env.PERF_DRAFT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.PERF_DRAFT_SCREENSHOT_DIR}/draft-${suffix}.png` });
         releaseDraft();
-        await hydratingDraft.waitFor({ state: 'hidden' });
+        assert.equal((await draftResponse).ok(), true);
+        await submit.and(page.locator(':enabled')).waitFor();
+        assert.equal(await draftField.isEditable(), true);
+        assert.equal(await save.isEnabled(), true);
+        assert.equal(await drawer.getByRole('alert').count(), 0);
         createActions = await assertLeaseActionTargets(page, drawer, ['取消', '保存草稿', '提交记录'],
           touchTargetsRequired, `create form ${suffix}px`);
         if (process.env.PERF_DRAFT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.PERF_DRAFT_SCREENSHOT_DIR}/footer-${suffix}.png` });
         await activate(drawer, '提交记录');
-        await drawer.getByText('存在未通过校验的字段。错误已显示在对应字段附近。', { exact: true }).waitFor();
+        await drawer.locator('#area_sqm[aria-invalid="true"][aria-describedby="area_sqm-error"]').waitFor();
+        await drawer.getByRole('alert').and(page.locator('#area_sqm-error')).waitFor();
         await draftField.click();
         await draftField.pressSequentially('Draft');
         await draftField.press('ArrowLeft');

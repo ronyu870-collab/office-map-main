@@ -126,5 +126,3 @@
   .policyFacts { padding: 10px; }
   .policyFacts > div { grid-template-columns: minmax(0,1fr); gap: 3px; }
 }
-
-.historyNote { margin: 0 0 16px; padding: 12px 0; border-bottom: 1px solid var(--cd-color-border); font-size: 14px; line-height: 1.7; color: var(--cd-color-text-secondary); }

@@ -616,7 +616,7 @@ export function SubmissionDetailTable({
                               const value = field.render(row);
                               return (
                                 <div key={field.label}>
-                                  <div className="text-[11px] text-zinc-400 mb-0.5">{field.label}</div>
+                                  <div className="text-[13px] text-zinc-600 mb-0.5">{field.label}</div>
                                   <div className="text-[13px] text-zinc-700 lg:[overflow-wrap:anywhere]">{value}</div>
                                 </div>
                               );

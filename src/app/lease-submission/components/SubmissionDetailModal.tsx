@@ -376,7 +376,7 @@ export function SubmissionDetailModal({
 
         {/* ── 底部只读声明 ── */}
         <div className="shrink-0 border-t border-zinc-100 bg-zinc-50/80 px-6 py-2.5">
-          <p className="text-center text-[11px] text-zinc-400">
+          <p className="text-center text-[13px] text-zinc-600">
             🔒 此视图为只读模式，不支持编辑、删除、新增或导出操作
           </p>
         </div>

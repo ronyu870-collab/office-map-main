@@ -26,7 +26,7 @@ async function waitFor(url, accepts, child) {
   throw new Error(`Server failed its readiness check at ${url}`);
 }
 
-export async function verifySubmarketHttp(db, edition, source) {
+export async function verifySubmarketHttp(db, edition, source, covers) {
   const sql = db.setup;
   const receiptMigration = await source('20261121105118_audit_2_query_and_session_governance.sql');
   await sql.query(receiptMigration.slice(receiptMigration.indexOf('create table public.audit_operation_receipts'), receiptMigration.indexOf('-- Auth trigger remains')));
@@ -58,13 +58,20 @@ export async function verifySubmarketHttp(db, edition, source) {
   const base = `http://127.0.0.1:${nextPort}/api/map/submarket`;
   const gatewayBase = `http://127.0.0.1:${gatewayPort}`;
   const serviceKey = sign('service_role', ADMIN);
-  // Only the GoTrue user response is a fixture. PostgREST, SQL, the bundled
-  // Next route, authorization, row effects and audit completion are real.
+  const coverRequests = [];
+  const coverUrls = Object.values(covers).map(path => '/storage/v1/object/building-sales-materials/' + path);
+  // GoTrue user responses and storage bytes are fixtures. PostgREST, SQL, the
+  // bundled Next routes, authorization, row effects and audit completion are real.
   const bridge = createServer((req, res) => {
     if (req.url === '/auth/v1/user') {
       const user = testUsers.get((req.headers.authorization ?? '').replace('Bearer ', ''));
       res.writeHead(user ? 200 : 401, { 'content-type': 'application/json' });
       res.end(JSON.stringify(user ? { id: user, email: 'synthetic@example.org', role: 'authenticated' } : { message: 'Invalid token' }));
+      return;
+    }
+    if (coverUrls.includes(req.url)) {
+      coverRequests.push(req.url);
+      res.writeHead(200, { 'content-type': 'image/webp' }).end('fixture cover bytes');
       return;
     }
     if (!req.url?.startsWith('/rest/v1/')) { res.writeHead(404).end(); return; }
@@ -115,6 +122,27 @@ export async function verifySubmarketHttp(db, edition, source) {
       assert.equal(response.draftProfile, undefined);
       assert.equal(response.trendError, false);
     }
+    const cover = market => fetch(base + '-cover?' + new URLSearchParams({ submarket: market }), {
+      headers: { authorization: 'Bearer ' + viewerToken },
+    });
+    const publicProfile = await read(await call('CBD', viewerToken));
+    assert.equal(publicProfile.profile.hasCover, true);
+    assert.doesNotMatch(JSON.stringify(publicProfile), /cover_storage_path|submarket-covers\/v1/);
+    const publicCover = await cover('CBD');
+    assert.equal(publicCover.status, 200);
+    assert.equal(await publicCover.text(), 'fixture cover bytes');
+
+    await sql.query("update public.map_submarket_profiles set is_published=false where submarket='燕莎'");
+    try {
+      const draftProfile = await read(await call('燕莎', viewerToken));
+      assert.equal(draftProfile.profilePublished, false);
+      assert.notEqual(draftProfile.profile.hasCover, true);
+      assert.doesNotMatch(JSON.stringify(draftProfile), /cover_storage_path|submarket-covers\/v1/);
+      await read(await cover('燕莎'), 404);
+      assert.deepEqual(coverRequests, [coverUrls[0]]);
+    } finally {
+      await sql.query("update public.map_submarket_profiles set is_published=true where submarket='燕莎'");
+    }
     const cbd = edition.find(item => item.market === 'CBD');
     const before = (await read(await call('CBD'))).draftProfile;
     const legacy = { headline: '隔离库区域定位', overview: '区域概况', industries: '产业研究', transport: '轨道与道路', demographics: [], policies: [], insights: [] };
@@ -146,7 +174,7 @@ export async function verifySubmarketHttp(db, edition, source) {
     assert.equal(audit.length, 2);
     assert.equal(audit[0].new_values.research.positioning, cbd.positioning);
     assert.equal(audit[1].new_values.research, null);
-    console.log('Built Next.js HTTP + PostgREST: all 16 reads, role denial, publish, conflict, version restore and durable audit passed');
+    console.log('Built Next.js HTTP + PostgREST: all 16 reads, cover authorization, role denial, publish, conflict, version restore and durable audit passed');
   } finally {
     next?.kill();
     gateway.kill();

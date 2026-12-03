@@ -164,7 +164,7 @@ export function BuildingDealsDrawer({ record, trigger, onClose }: {
     const { signal } = controller;
     async function load() {
       if (!recordId) {
-        setResult({ status: 'unlinked', message: '这条成交没有可用于查询的记录编号。' });
+        setResult({ status: 'unlinked', message: '暂无法查询这条成交的关联记录。' });
         return;
       }
       try {
@@ -234,7 +234,7 @@ export function BuildingDealsDrawer({ record, trigger, onClose }: {
           {result.tower.records.length ? <PaginatedDeals initial={result.tower} scope="tower" loadPage={result.loadPage} />
             : <p className="py-6 text-sm text-[var(--cd-color-text-secondary)]">当前可见范围内暂无本楼成交。</p>}
           {result.project.count > 0 && (
-            <section className="mt-2 border-t border-[var(--cd-color-border)]" aria-label="项目级成交">
+            <section className="mt-2 border-t border-[var(--cd-color-border)]" aria-label="项目内成交">
               <button
                 type="button"
                 aria-expanded={showProject}
@@ -242,7 +242,7 @@ export function BuildingDealsDrawer({ record, trigger, onClose }: {
                 onClick={() => setShowProject(!showProject)}
                 className="flex min-h-11 w-full items-center justify-between gap-3 rounded-sm py-3 text-left text-sm hover:bg-[var(--cd-color-surface-alt)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]"
               >
-                <span><strong className="font-semibold">项目级成交</strong><span className="text-[var(--cd-color-text-secondary)]"> · {result.project.count} 条 · 未确认楼座</span></span>
+                <span><strong className="font-semibold">项目内成交</strong><span className="text-[var(--cd-color-text-secondary)]"> · {result.project.count} 条 · 仅到项目</span></span>
                 <ChevronDown aria-hidden="true" size={16} className={`shrink-0 text-[var(--cd-color-text-secondary)] motion-safe:transition-transform ${showProject ? 'rotate-180' : ''}`} />
               </button>
               <div id={projectId} hidden={!showProject}>

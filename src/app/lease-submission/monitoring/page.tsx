@@ -53,7 +53,7 @@ export default function TeamMonitoringPage() {
         />
       </header>
 
-      <main className="mx-auto w-full max-w-[1500px] p-3 sm:p-5">
+      <main className="mx-auto w-full max-w-[1800px] px-4 py-3 sm:p-6">
         <nav aria-label="成交数据导航" className="mb-2 flex justify-end">
           <Link href="/lease-submission/history" className={navLink}>成交数据库</Link>
         </nav>

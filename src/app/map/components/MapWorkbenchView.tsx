@@ -205,6 +205,7 @@ type LegendItem = {
 function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, onPointsChange, mapReady }: { mode: RenderMode; compareGroups: CompareGroup[]; active: boolean; futureVisible: boolean; pointsVisible: boolean; onPointsChange?: (visible: boolean) => void; mapReady: boolean }) {
   const [tier, setTier] = React.useState<string>();
   const aggregate = tier === 'submarket';
+  const submarketMetrics = aggregate && (mode === 'rent' || mode === 'vacancy');
   const showsSupplyMarkers = tier === 'building';
   React.useEffect(() => {
     if (!active) return;
@@ -259,7 +260,7 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
   };
 
   const neutralSwatch = { className: 'map-legend-swatch--neutral', style: { backgroundColor: SUBMARKET_NEUTRAL } };
-  const config: { title: string; items: LegendItem[] } = aggregate && (mode === 'rent' || mode === 'vacancy') ? {
+  const config: { title: string; items: LegendItem[] } = submarketMetrics ? {
     title: mode === 'rent' ? '子市场净有效租金（元/㎡/月）' : '子市场空置率',
     items: metricConfig[mode].items.map(({ label }, index) => {
       const color = submarketScale(mode)[index];
@@ -298,27 +299,29 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
       <h2>{config.title}</h2>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2">
         {config.items.map(item => (
-          <div key={item.label} className="flex min-w-0 items-center gap-1.5 text-[14px] text-slate-500">
+          <div key={item.label} className="flex min-w-0 items-center gap-1.5 text-sm text-[var(--cd-color-text-secondary)]">
             <span className={`map-legend-swatch rounded-full ${item.className ?? ''}`} style={item.style} aria-hidden="true" />
             {item.label}
           </div>
         ))}
       </div>
-      {aggregate ? <p className="map-legend-note">{mode === 'leed' ? '记录完整时显示认证率，否则仅显示已确认认证数量。' : '甲乙级与园区行情分别统计；纯园区展示园区行情。租金、空置与 LEED 模式按指标区间着色。'}</p> : null}
+      {submarketMetrics ? <p className="map-legend-note">租金与空置率统计甲乙级写字楼，纯园区子市场展示园区行情。</p> : null}
+      {aggregate && mode === 'leed' ? <p className="map-legend-note">记录不全时显示已确认认证的数量。</p> : null}
+      <div className="map-legend-symbols">
+        <h2>点位标记</h2>
+        <div className="map-legend-states">
+          <span><i className="map-legend-selected" aria-hidden="true" />当前项目</span>
+          {futureVisible && showsSupplyMarkers ? <>
+            <span><img data-legend-supply="future" src={futureSupplyImage({ leed_certification: 'Gold' }, mode)} width="24" height="24" alt="" />未来供应</span>
+            <span><img data-legend-supply="pending" src={futureSupplyImage({ status: 'pending', leed_certification: 'Gold' }, mode)} width="24" height="24" alt="" />待核实项目</span>
+          </> : null}
+        </div>
+        {futureVisible && !showsSupplyMarkers ? <p className="map-legend-note">未来供应点位仅在楼宇层级显示。</p> : null}
+      </div>
       <label className="map-legend-places">
         <input type="checkbox" checked={pointsVisible} disabled={!mapReady || !onPointsChange} onChange={event => onPointsChange?.(event.target.checked)} />
         底图地点标注
       </label>
-      <div className="map-legend-states">
-        <span><i className="map-legend-selected" aria-hidden="true" />当前项目</span>
-        {futureVisible && showsSupplyMarkers ? <>
-          <span><img data-legend-supply="future" src={futureSupplyImage({ leed_certification: 'Gold' }, mode)} width="24" height="24" alt="" />未来供应</span>
-          <span><img data-legend-supply="pending" src={futureSupplyImage({ status: 'pending', leed_certification: 'Gold' }, mode)} width="24" height="24" alt="" />待核实项目</span>
-        </> : null}
-      </div>
-      {futureVisible && mapReady && !showsSupplyMarkers ? <p className="map-legend-supply-note">放大至楼宇层级后显示供应点位。</p> : null}
-      {futureVisible && showsSupplyMarkers && mode === 'leed' ? <p className="map-legend-supply-note">供应符号以黄金认证为例，颜色和字母随认证等级变化。</p> : null}
-      {futureVisible && showsSupplyMarkers && (mode === 'rent' || mode === 'vacancy') ? <p className="map-legend-supply-note">供应点位无此项存量指标，以「–」显示。</p> : null}
     </MapDisclosure>
   );
 }

@@ -21,8 +21,10 @@ import { WorkspacePanelContext } from '../components/WorkspacePanelHeader';
 const api = vi.hoisted(() => ({
   audit:vi.fn(),read: vi.fn(),
   save: vi.fn(), history: vi.fn(), demo: vi.fn(),
+  loadCover: vi.fn(),
 }));
 
+vi.mock('@/src/services/submarketCoverClient', () => ({ loadSubmarketCover: api.loadCover }));
 vi.mock('@/src/utils/audit',()=>({logAction:api.audit}));
 vi.mock('@/src/components/demo', async importOriginal => ({
   ...(await importOriginal<typeof import('@/src/components/demo')>()),
@@ -144,6 +146,36 @@ function expectNoAttribution() {
 }
 
 describe('submarket research workspace', () => {
+  it('shows a clean authenticated cover in the drawer and the expanded handout', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, profile: { ...guideProfile, hasCover: true }, trends });
+    api.loadCover.mockResolvedValueOnce(new Blob(['cover'], { type: 'image/webp' }));
+    const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:submarket-cover');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const { unmount } = render(<ReadingWorkspace />);
+    const cover = await screen.findByRole('img', { name: 'CBD建筑风貌' });
+    expect(objectUrl).toHaveBeenCalledTimes(1);
+    expect(cover).toHaveAttribute('src', 'blob:submarket-cover');
+    expect(cover.closest('figure')).toHaveTextContent(/^$/);
+    expect(screen.getByRole('region', { name: '市场核心指标' }).querySelector('dl')).toHaveAttribute('data-count', '4');
+    expectNoAttribution();
+    fireEvent.click(screen.getByRole('button', { name: /展开完整商圈手册/ }));
+    expect(screen.getByRole('img', { name: 'CBD建筑风貌' }).closest('.submarket-hero-spread')).toBeInTheDocument();
+    expect(api.loadCover).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(revoke).toHaveBeenCalledWith('blob:submarket-cover');
+  });
+
+  it('omits a missing cover without interrupting the handout', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, profile: { ...guideProfile, hasCover: true } });
+    api.loadCover.mockResolvedValueOnce(null);
+    render(<ReadingWorkspace mode="full" />);
+    await screen.findByText(guide.summary);
+    await waitFor(() => expect(api.loadCover).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('img', { name: 'CBD建筑风貌' })).not.toBeInTheDocument();
+    expect(document.querySelector('.submarket-cover')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '市场核心指标' })).toBeVisible();
+  });
+
   it('presents the CBD drawer as a single page and opens the complete guide', async () => {
     api.read.mockResolvedValueOnce({ ...payload, profile: guideProfile, trends });
     render(<ReadingWorkspace />);
@@ -151,6 +183,8 @@ describe('submarket research workspace', () => {
     expect(screen.getByText(guide.summary)).toBeVisible();
     expect(screen.getByRole('list', { name: '商圈特点' })).toHaveTextContent(guide.tags[0]);
     expect(screen.getByRole('heading', { name: '认识 CBD' })).toBeVisible();
+    expect(screen.queryByRole('img', { name: 'CBD建筑风貌' })).not.toBeInTheDocument();
+    expect(api.loadCover).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: '代表性楼宇' })).toBeVisible();
     expect(screen.getByRole('region', { name: '市场核心指标' }).querySelector('dl')).toHaveAttribute('data-count', '3');
     expect(screen.getByRole('button', { name: '展开全屏' })).toBeVisible();
@@ -206,7 +240,17 @@ describe('submarket research workspace', () => {
     for (const name of ['区位与交通', '产业与代表企业', '商务氛围与配套', '选址参考']) {
       expect(screen.getByRole('heading', { name })).toBeVisible();
     }
-    expect(screen.getByRole('list', { name: '地铁线路' })).toHaveTextContent(guide.guide.location.metroLines[0]);
+    const lines = screen.getByRole('list', { name: '地铁线路' });
+    const line1 = within(lines).getByText('1号线').closest('li');
+    const line10 = within(lines).getByText('10号线').closest('li');
+    expect(line1?.querySelector('.submarket-metro-dot')).toHaveStyle({ backgroundColor: '#A4343A' });
+    expect(line10?.querySelector('.submarket-metro-dot')).toHaveStyle({ backgroundColor: '#0092BC' });
+    const tenants = screen.getByRole('list', { name: '代表企业' });
+    expect(within(tenants).getAllByRole('listitem')).toHaveLength(guide.guide.industry.representativeTenants.length);
+    expect(tenants.querySelector('.lucide-building')).toHaveAttribute('aria-hidden', 'true');
+    const advice = screen.getByRole('heading', { name: '选址参考' }).closest('article');
+    expect(advice?.querySelector('.lucide-circle-check')).toHaveAttribute('aria-hidden', 'true');
+    expect(advice?.querySelector('.lucide-circle-alert')).toHaveAttribute('aria-hidden', 'true');
     for (const item of guide.highlights) expect(screen.getByRole('heading', { name: item.title })).toBeVisible();
     expect(screen.getByRole('region', { name: '市场核心指标' }).querySelector('dl')).toHaveAttribute('data-count', '4');
     expect(screen.getByText('已知面积约 8.0 万㎡（2/3 栋）')).toBeVisible();

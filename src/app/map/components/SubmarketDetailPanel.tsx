@@ -8,6 +8,7 @@ import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { WorkspacePanelContext, WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { SubmarketProfileEditor } from './SubmarketProfileEditor';
+import { SubmarketCoverFigure } from './SubmarketCoverFigure';
 import { GuideTags, SubmarketGuide, SubmarketHighlights, SubmarketRegionalNotes } from './SubmarketResearchPresentation';
 import { ProductResearchStructure } from './SubmarketProductResearch';
 import { belongsToResearchProduct, configuredResearchMarketType, representativeProductTrend } from '../model/submarketProductResearch';
@@ -100,6 +101,7 @@ function SubmarketWorkspace({
 
   const { payload, profile, trendState, retry } = detail;
   const layout = quick && !editing ? 'quick' : expanded ? 'expanded' : 'standard';
+  const showCover = Boolean(profile?.hasCover && layout !== 'quick' && !suspended);
   const auditGrade = expanded ? grade : parkOnly ? 'park' : 'all';
   const lastReading = React.useRef('');
   React.useEffect(() => {
@@ -161,7 +163,8 @@ function SubmarketWorkspace({
     .map(point => point.year * 4 + point.quarter - 1);
   const authorizedQuarter = formalQuarters.length ? Math.max(...formalQuarters) : null;
   const marketKpis = <SubmarketMarketKpis summary={summary} buildings={buildings} benchmark={beijingBenchmarkBuildings}
-    parkTrend={parkOnly ? parkTrend : emptyTrend} parkOnly={parkOnly} inventory={inventory} layout={layout} supply={supply} />;
+    parkTrend={parkOnly ? parkTrend : emptyTrend} parkOnly={parkOnly} inventory={inventory}
+    layout={layout} withCover={showCover} supply={supply} />;
   const intro = <div className="submarket-intro">
     {expanded && <>
       <p className="submarket-masthead-title" aria-hidden="true">{name}</p>
@@ -230,7 +233,11 @@ function SubmarketWorkspace({
               </div>
             </div> : <>
               <div className={expanded ? 'submarket-hero' : 'submarket-section-flow'}>
-                {(expanded || guide) && intro}{marketKpis}
+                <div className="submarket-hero-spread">
+                  {showCover && <SubmarketCoverFigure name={name} />}
+                  {(expanded || guide) && intro}
+                </div>
+                {marketKpis}
               </div>
               {!expanded && workspace && <button type="button" className="submarket-expand submarket-link-action submarket-primary" onClick={() => workspace.setMode('full')}>
                 <span>展开完整商圈手册<span className="submarket-expand-note">趋势图、交通配套与选址分析</span></span>
