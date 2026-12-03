@@ -39,12 +39,16 @@ export async function verifyListReading(page,{width,base}) {
   const query=list.getByRole('searchbox',{name:'搜索当前项目列表',exact:true});
   await query.fill('规划同ID');
   const group=list.getByRole('region',{name:'比较项目选择',exact:true});
-  await group.getByText('其中 2 栋不在当前结果中。',{exact:true}).waitFor();
+  await group.getByText('已选 2 栋',{exact:true}).waitFor();
   await list.getByText('预计时间',{exact:true}).waitFor();
   assert.equal(await list.getByText('空置率',{exact:true}).count(),0);
+  const remove=group.getByRole('button',{name:/^移除结果外已选项目/});
+  await remove.waitFor();
+  assert.ok(await remove.isEnabled());
   await capture('outside-selection');console.log('list reading',width,'comparison scope');
-  const remove=group.getByRole('button',{name:'移除结果外已选项目',exact:true});await remove.focus();await page.keyboard.press('Enter');
+  await remove.press('Enter');
   await group.getByText('已选 0 栋',{exact:true}).waitFor();
+  await remove.waitFor({state:'detached'});
   const futureChoice=list.getByRole('checkbox',{name:'选择'+future[0].name,exact:true});await futureChoice.focus();await page.keyboard.press('Space');
   await group.getByText('已选 1 栋',{exact:true}).waitFor();
   await query.fill('');
@@ -54,7 +58,7 @@ export async function verifyListReading(page,{width,base}) {
   await page.keyboard.press('Escape');
   const first=list.locator('.workspace-basic-card').filter({hasText:'存量同ID'});await first.waitFor();
   assert.equal(await first.locator('.workspace-rent-metric dd').textContent(),'100.0元/㎡/月');
-  await first.getByText('未提供',{exact:true}).waitFor();
+  await first.locator('dt:text-is("LEED") + dd').filter({hasText:/^未提供$/}).waitFor();
   assert.equal(await first.getByText('楼宇等级',{exact:true}).count(),0);
   await first.scrollIntoViewIfNeeded();await capture('stock-card');console.log('list reading',width,'stock card');
   await query.fill('规划同ID');

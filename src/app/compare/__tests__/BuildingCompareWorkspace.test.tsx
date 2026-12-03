@@ -44,7 +44,7 @@ describe('building comparison mobile selection', () => {
   it('continues typing in comparison search while results change and retains the caret', async () => {
     render(<BuildingCompareWorkspace />);
     const toggle = screen.getByRole('button', { name: /选择项目与筛选/ });
-    await waitFor(() => expect(toggle).toHaveTextContent('3 个竞品'));
+    expect(await screen.findByText('3/5')).toBeVisible();
     fireEvent.click(toggle);
     const panel = within(document.getElementById(toggle.getAttribute('aria-controls')!)!);
     const input = panel.getByRole('textbox', { name: '搜索对比项目' }) as HTMLInputElement;
@@ -68,7 +68,7 @@ describe('building comparison mobile selection', () => {
   it('opens the same selection state, filters candidates and restores focus when returning to results', async () => {
     render(<BuildingCompareWorkspace />);
     const toggle = screen.getByRole('button', { name: /选择项目与筛选/ });
-    await waitFor(() => expect(toggle).toHaveTextContent('3 个竞品'));
+    expect(await screen.findByText('3/5')).toBeVisible();
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -78,7 +78,7 @@ describe('building comparison mobile selection', () => {
     fireEvent.click(within(panel).getByRole('button', { name: /Candidate 6/ }));
     fireEvent.click(screen.getByRole('button', { name: '查看对比结果' }));
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveTextContent('4 个竞品');
+    expect(screen.getByText('4/5')).toBeVisible();
     expect(toggle).toHaveFocus();
     expect(within(screen.getByRole('main')).getByRole('columnheader', { name: /Candidate 6/ })).toBeInTheDocument();
     expect(catalogCalls()).toHaveLength(1);
@@ -87,10 +87,10 @@ describe('building comparison mobile selection', () => {
     render(<BuildingCompareWorkspace />);
     await screen.findByRole('button', { name: /Candidate 6/ });
     for (const i of [3, 4, 5, 6]) fireEvent.click(screen.getByRole('button', { name: new RegExp(`Candidate ${i}`) }));
-    expect(screen.getByText('已选 5 / 5 个竞品')).toBeInTheDocument();
+    expect(screen.getByText('5/5')).toBeInTheDocument();
     const results = within(screen.getByRole('main'));
     expect(results.getAllByRole('columnheader')).toHaveLength(7);
-    fireEvent.click(screen.getByRole('button', { name: /Target.*固定/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Target.*基准/ }));
     expect(results.getByRole('columnheader', { name: /Target/ })).toBeInTheDocument();
     const collapse = results.getByRole('button', { name: '收起项目定位' });
     fireEvent.click(collapse);
@@ -109,7 +109,7 @@ describe('building comparison mobile selection', () => {
     render(<BuildingCompareWorkspace />);
     await screen.findByRole('button', { name: /Candidate 3/ });
     expect(clicked).toBe(true);
-    expect(screen.getByText('已选 4 / 5 个竞品')).toBeInTheDocument();
+    expect(screen.getByText('4/5')).toBeInTheDocument();
     expect(within(screen.getByRole('main')).getAllByRole('columnheader')).toHaveLength(6);
   });
 
@@ -122,7 +122,7 @@ describe('building comparison mobile selection', () => {
     rerender(<BuildingCompareWorkspace />);
     expect(results.getByRole('columnheader', { name: /Candidate 6/ })).toBeInTheDocument();
     expect(results.getByRole('columnheader', { name: /Candidate 4/ })).toBeInTheDocument();
-    expect(screen.getByText('已选 5 / 5 个竞品')).toBeInTheDocument();
+    expect(screen.getByText('5/5')).toBeInTheDocument();
     expect(catalogCalls()).toHaveLength(1);
   });
 
@@ -217,7 +217,7 @@ describe('comparison regressions', () => {
     }));
     const compare = () => <PitchHandoffProvider enabled><BuildingCompareWorkspace /></PitchHandoffProvider>;
     const view = render(compare());
-    expect(await screen.findByText('已选 1 / 5 个竞品')).toBeVisible();
+    expect(await screen.findByText('1/5')).toBeVisible();
     expect(screen.getByRole('link', { name: '返回搜索' })).toHaveAttribute('href', '/search?q=楼宇');
     const main = within(screen.getByRole('main'));
     expect(main.queryByRole('columnheader', { name: /楼宇1/ })).not.toBeInTheDocument();
@@ -233,10 +233,10 @@ describe('comparison regressions', () => {
     view.unmount();
     state.search = window.location.search;
     const refreshed = render(compare());
-    expect(await screen.findByText('已选 2 / 5 个竞品')).toBeVisible();
+    expect(await screen.findByText('2/5')).toBeVisible();
     state.search = `buildingId=${target}&competitors=`;
     refreshed.rerender(compare());
-    expect(screen.getByText('已选 0 / 5 个竞品')).toBeVisible();
+    expect(screen.getByText('0/5')).toBeVisible();
   });
 
   it('restores competitors, filters and display toggles after renewal and refresh within the same scope', async () => {
@@ -288,22 +288,26 @@ describe('comparison regressions', () => {
     expect(screen.getByRole('button', { name: '删除筛选条件' })).toHaveClass('min-h-11', 'min-w-11');
   });
 
-  it('shows each selected column’s quarter and warns only when known quarters differ', async () => {
-    state.search += '&competitors=b0';
+  it('shows one shared quarter and retains column dates when quarters differ or are missing', async () => {
+    state.search += '&competitors=b0,b1';
     state.fetch.mockImplementation(async (slice?: CompareReadSlice) => ({
       buildings: slice?.scope === 'selected' ? buildings.filter(row => slice.ids.includes(row.id)).map(row => ({
-        ...row, building_metrics: [{ record_year: 2026, record_quarter: row.id === 'target' ? 1 : 2 }],
+        ...row, building_metrics: row.id === 'b2' ? [] : [{ record_year: 2026, record_quarter: row.id === 'b0' ? 2 : 1 }],
       })) : buildings,
       brochures: [],
     }));
     render(<BuildingCompareWorkspace />);
-    const warning = await screen.findByText('跨季度对比 · 2026 Q1、2026 Q2');
-    expect(warning.closest('tr')).toHaveTextContent('市场经营数据');
-    expect(screen.getByRole('columnheader', { name: /Target/ })).toHaveTextContent('数据期 2026 Q1');
-    expect(screen.getByRole('columnheader', { name: /Candidate 0/ })).toHaveTextContent('数据期 2026 Q2');
+    const targetColumn = within(await screen.findByRole('columnheader', { name: /Target/ }));
+    await targetColumn.findByText('数据期 2026 Q1');
+    expect(within(screen.getByRole('columnheader', { name: /Candidate 0/ })).getByText('数据期 2026 Q2')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /Candidate 0/ }));
-    await screen.findByText('已知数据期 · 2026 Q1');
-    expect(screen.queryByText(/跨季度对比/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('数据期 2026 Q1')).toHaveLength(1));
+    expect(within(screen.getByRole('table')).queryByText(/数据期/)).not.toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Candidate 1/ })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Candidate 2/ }));
+    const undated = within(screen.getByRole('columnheader', { name: /Candidate 2/ }));
+    expect(await undated.findByText('数据期 —')).toBeVisible();
+    expect(targetColumn.getByText('数据期 2026 Q1')).toBeVisible();
   });
 
   it('explains the competitor limit, keeps the target fixed and restores a table with zero visible metrics', async () => {
@@ -312,8 +316,8 @@ describe('comparison regressions', () => {
     await screen.findByRole('columnheader', { name: /Target/ });
     const diff = screen.getByRole('checkbox', { name: '仅看差异' });
     expect(diff).toBeDisabled();
-    expect(diff).toHaveAccessibleDescription('至少选择两栋楼才可比较差异');
-    expect(screen.getByRole('button', { name: /Target.*固定/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Target.*基准/ })).toBeDisabled();
+    expect(screen.getByRole('status', { name: '竞品选择提示' })).toBeEmptyDOMElement();
     for (let i = 0; i < 6; i++) fireEvent.click(screen.getByRole('button', { name: new RegExp(`Candidate ${i}`) }));
     expect(screen.getByRole('status', { name: '竞品选择提示' })).toHaveTextContent('最多选择 5 个竞品');
     for (let i = 1; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: new RegExp(`Candidate ${i}`) }));

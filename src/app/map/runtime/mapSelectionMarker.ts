@@ -32,7 +32,7 @@ export function leedMarkerVisual(value: unknown): Visual {
 export function futureSupplyImage(supply: { status?: unknown; leed_certification?: unknown; leed?: unknown }, mode: Mode): string {
   let visual: Visual = { background: '#4f7968', border: '#ffffff', textColor: '#ffffff', text: isPendingFutureSupply(supply) ? '?' : 'F', fontSize: 12 };
   if (mode === 'rent' || mode === 'vacancy') {
-    visual = { ...visual, background: '#94a3b8', text: '–', fontSize: 10 };
+    visual = { ...visual, background: '#94a3b8', text: '–' };
   } else if (mode === 'leed') {
     visual = leedMarkerVisual(supply.leed_certification ?? supply.leed);
   }

@@ -91,11 +91,12 @@ export function readPitchHandoff(hash: string): PitchHandoffNavigation | null {
   }
 }
 
-export function PitchHandoffLink({ source, period, language, caseProject, caseSubset, className, label = "加入 Pitch", iconOnly = false, text }: PitchHandoffNavigation & {
+export function PitchHandoffLink({ source, period, language, caseProject, caseSubset, className, label = "加入 Pitch", iconOnly = false, text, 'aria-describedby': describedBy }: PitchHandoffNavigation & {
   className?: string;
   label?: string;
   iconOnly?: boolean;
   text?: string;
+  'aria-describedby'?: string;
 }) {
   const enabled = usePitchHandoffEnabled();
   if (!enabled) return null;
@@ -103,7 +104,7 @@ export function PitchHandoffLink({ source, period, language, caseProject, caseSu
   if (!handoff.success) return null;
   return <Link href={`/intelligence/pitch${caseProject ? '?project=' + caseProject : ''}${prefix}${encodeURIComponent(JSON.stringify(handoff.data))}`}
     target="_blank" rel="noopener noreferrer" prefetch={false} className={className}
-    aria-label={label} title={iconOnly ? label : undefined}>
+    aria-label={label} aria-describedby={describedBy} title={iconOnly ? label : undefined}>
     <FilePlus2 size={16} aria-hidden="true" />
     {!iconOnly && <span>{text ?? (source.kind === "quarterly-research" && source.view ? "引用到 Pitch" : "加入 Pitch")}</span>}
   </Link>;

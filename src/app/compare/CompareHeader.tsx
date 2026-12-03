@@ -30,13 +30,21 @@ export function CompareHeader({ targetName, competitorCount, returnTo, backHref,
     : path === '/intelligence' || path === '/' ? '返回 AI 选址'
       : path === '/lease-submission/history' ? '返回成交记录' : '返回地图';
   return (
-    <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 py-2 shadow-sm lg:px-5 lg:py-3">
-      <Link href={back} prefetch={false} className="flex min-h-11 items-center gap-1.5 text-sm text-[var(--cd-color-text-secondary)] hover:text-zinc-800 lg:min-h-0"><ArrowLeft size={16} />{backLabel}</Link>
-      <h1 className="border-l border-[var(--cd-color-border)] pl-3 text-base font-semibold text-zinc-800">楼宇对比</h1>
-      {targetName ? <span className="truncate text-sm text-[var(--cd-color-text-secondary)]">{targetName}</span> : null}
-      {competitorCount !== undefined ? <span className="ml-auto text-sm text-[var(--cd-color-text-secondary)]">已选 {competitorCount} / {MAX_COMPARE_COMPETITORS} 个竞品</span> : null}
-      {pitchSource ? <PitchHandoffLink source={pitchSource} period={pitchPeriod} caseProject={pitchProject} caseSubset={caseSubset}
-        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--cd-color-border)] px-2.5 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] lg:min-h-8" /> : null}
+    <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-4 py-1 lg:px-6 lg:py-3">
+      <Link href={back} prefetch={false} className="flex min-h-11 items-center gap-1.5 text-sm text-[var(--cd-color-text-secondary)] hover:text-[var(--cd-color-brand)] lg:min-h-8"><ArrowLeft size={16} aria-hidden="true" />{backLabel}</Link>
+      <div className="flex min-w-[4rem] flex-1 items-baseline gap-3">
+        <h1 className="shrink-0 text-base font-semibold text-[var(--cd-color-text-primary)]">楼宇对比</h1>
+        {targetName ? <span className="hidden truncate text-sm text-[var(--cd-color-text-secondary)] sm:block">{targetName}</span> : null}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-2 lg:gap-4">
+        {competitorCount !== undefined ? (
+          <span aria-live="polite" className="text-sm tabular-nums text-[var(--cd-color-text-secondary)]">
+            <span className="sr-only">已选竞品 </span>{`${competitorCount}/${MAX_COMPARE_COMPETITORS}`}
+          </span>
+        ) : null}
+        {pitchSource ? <PitchHandoffLink source={pitchSource} period={pitchPeriod} caseProject={pitchProject} caseSubset={caseSubset}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] lg:min-h-8" /> : null}
+      </div>
     </header>
   );
 }
