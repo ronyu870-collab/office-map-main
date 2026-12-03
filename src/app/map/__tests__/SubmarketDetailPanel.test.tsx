@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MapReadingContext } from '../workspace/continuity';
+import { MapReadingContext, readMapReturn, saveMapReturn, type MapReturnSnapshot } from '../workspace/continuity';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,20 +7,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SubmarketDetailPayload } from '@/src/services/mapDataClient';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import { aggregateMarket } from '../model/marketStatistics';
-import type { SubmarketSummary } from '../model/submarketOverview';
-import { submarketIntelligenceSchema } from '../model/submarketIntelligence';
+import { submarketSummary, type SubmarketSummary } from '../model/submarketOverview';
+import { submarketGuideV2Schema, submarketIntelligenceV1Schema } from '../model/submarketIntelligence';
+import cbdGuide from '../../../../data/submarket-research/2026-12-03/cbd.json';
 import cbdEdition from '../../../../data/submarket-research/2026-11-27/cbd.json';
 import shangdiEdition from '../../../../data/submarket-research/2026-11-27/shangdi.json';
+import yuyuantanEdition from '../../../../data/submarket-research/2026-11-27/yuyuantan.json';
 import { emptySubmarketProfile } from '../model/submarketProfile';
 import { SubmarketDetailPanel } from '../components/SubmarketDetailPanel';
+import type { SheetMode } from '../workspace/workspaceState';
 import { WorkspacePanelContext } from '../components/WorkspacePanelHeader';
 
 const api = vi.hoisted(() => ({
   audit:vi.fn(),read: vi.fn(),
-  save: vi.fn(), history: vi.fn(),
+  save: vi.fn(), history: vi.fn(), demo: vi.fn(),
 }));
 
 vi.mock('@/src/utils/audit',()=>({logAction:api.audit}));
+vi.mock('@/src/components/demo', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/src/components/demo')>()),
+  useIsDemo: api.demo,
+}));
 vi.mock('@/src/services/mapDataClient', () => ({
   fetchSubmarketDetailPayload: api.read,
   saveSubmarketProfile: api.save,
@@ -99,220 +106,324 @@ const props = {
 beforeEach(() => {
   vi.clearAllMocks();
   api.read.mockResolvedValue(payload);
+  api.demo.mockReturnValue(false);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const guide = submarketGuideV2Schema.parse(cbdGuide);
+const guideProfile = { ...profile, research: guide };
+const point = (quarter: number, rent: number | null, vacancyPct: number | null) => ({
+  year: 2026, quarter, period: `2026Q${quarter}`, rent, vacancyPct,
+  rentSamples: rent == null ? 0 : 2, vacancySamples: vacancyPct == null ? 0 : 2,
+  rentArea: rent == null ? 0 : 1000, vacancyArea: vacancyPct == null ? 0 : 1000,
+  rentCoverage: rent == null ? undefined : { count: 0.5, area: 0.5 },
+});
+const latest = {
+  ...point(2, 190, 12),
+  sampleChanged: { rent: true, vacancy: false },
+  sameSampleQoq: { rent: { samples: 2, rentPct: -3, vacancyPp: null }, vacancy: { samples: 0, rentPct: null, vacancyPp: null } },
+};
+const trends = { all: [point(1, 200, 10), latest, point(3, null, null)], a: [point(2, 215, 10)], b: [point(2, 165, 14)] };
+
+function ReadingWorkspace({ mode: initialMode = 'reading', compact = false, ...overrides }: Partial<React.ComponentProps<typeof SubmarketDetailPanel>> & {
+  mode?: SheetMode; compact?: boolean;
+}) {
+  const [mode, setMode] = React.useState(initialMode);
+  return <WorkspacePanelContext.Provider value={{ compact, mode, setMode }}>
+    <SubmarketDetailPanel {...props} {...overrides} />
+  </WorkspacePanelContext.Provider>;
+}
+
+function expectNoAttribution() {
+  const panel = screen.getByRole('region', { name: 'CBD' });
+  expect(panel).not.toHaveTextContent(/公开市场研究|信源|资料来源|独立监测|莱坊|世邦魏理仕/);
+  expect(within(panel).queryByRole('link', { name: /原文|来源/ })).not.toBeInTheDocument();
+}
+
 describe('submarket research workspace', () => {
-  it('adds a filtered stock fact and opens the representative projects tab from quick reading', async () => {
-    function CompactWorkspace({ market }: { market: SubmarketSummary }) {
-      const [mode, setMode] = React.useState<'compact' | 'reading' | 'full'>('compact');
-      return <WorkspacePanelContext.Provider value={{ compact: true, mode, setMode }}>
-        <SubmarketDetailPanel {...props} summary={market} />
-      </WorkspacePanelContext.Provider>;
+  it('presents the CBD drawer as a single page and opens the complete guide', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, profile: guideProfile, trends });
+    render(<ReadingWorkspace />);
+    expect(await screen.findByText(guide.positioning)).toBeVisible();
+    expect(screen.getByText(guide.summary)).toBeVisible();
+    expect(screen.getByRole('list', { name: '商圈特点' })).toHaveTextContent(guide.tags[0]);
+    expect(screen.getByRole('heading', { name: '认识 CBD' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '代表性楼宇' })).toBeVisible();
+    expect(screen.getByRole('region', { name: '市场核心指标' }).querySelector('dl')).toHaveAttribute('data-count', '3');
+    expect(screen.getByRole('button', { name: '展开全屏' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '维护资料' })).toBeVisible();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
+    expect(screen.queryByText('市场深度分析与区域比较')).not.toBeInTheDocument();
+    expect(screen.queryByText('数据口径说明')).not.toBeInTheDocument();
+    expect(screen.queryByText('查看季度明细')).not.toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: '季度租金与空置率' })).not.toBeInTheDocument();
+    expectNoAttribution();
+
+    fireEvent.click(screen.getByRole('button', { name: /展开完整商圈手册/ }));
+    expect(screen.getByRole('region', { name: 'CBD' })).toHaveAttribute('data-submarket-layout', 'expanded');
+    expect(screen.getByRole('heading', { name: '认识这个商圈' })).toBeVisible();
+  });
+
+  it('keeps the mobile camera summary and opens the guide or jumps directly to representative projects', async () => {
+    api.read.mockResolvedValue({ ...payload, profile: guideProfile });
+    const first = render(<ReadingWorkspace compact mode="compact" canEdit={false} />);
+    expect(await screen.findByText(guide.positioning)).toBeVisible();
+    const measured = screen.getByRole('region', { name: '市场核心指标' }).closest('[data-workspace-summary]');
+    expect(measured).toContainElement(screen.getByRole('button', { name: '查看完整商圈手册' }));
+    expect(measured).toContainElement(screen.getByRole('button', { name: '查看代表项目' }));
+    expect(screen.queryByText(guide.summary)).not.toBeInTheDocument();
+    expectNoAttribution();
+    fireEvent.click(screen.getByRole('button', { name: '查看完整商圈手册' }));
+    expect(screen.getByRole('heading', { name: '认识这个商圈' })).toBeVisible();
+    first.unmount();
+
+    render(<ReadingWorkspace compact mode="compact" canEdit={false} />);
+    await screen.findByText(guide.positioning);
+    fireEvent.click(screen.getByRole('button', { name: '查看代表项目' }));
+    expect(screen.getByRole('heading', { name: '代表性楼宇' })).toHaveFocus();
+  });
+
+  it('shows the guide facts and advice, curated buildings and market chapters in reading order', async () => {
+    const curated = guide.projects.slice(0, 2).map((project, index) => ({
+      ...props.buildings[0], id: project.buildingId, name: `指定楼宇 ${index + 1}`,
+    }));
+    api.read.mockResolvedValueOnce({ ...payload, profile: guideProfile, trends });
+    render(<PitchHandoffProvider enabled><ReadingWorkspace mode="full" canEdit={false}
+      buildings={[...props.buildings, ...curated]} futureArea={80_000} futureAreaSamples={2} /></PitchHandoffProvider>);
+    const region = screen.getByRole('region', { name: 'CBD' });
+    await screen.findByText(guide.summary);
+    expect(within(region).getByRole('heading', { name: /^CBD$/ })).toBeVisible();
+    expect(within(region).getByText(guide.positioning)).toBeVisible();
+    expect(within(region).getAllByRole('heading', { level: 3 }).map(heading => heading.textContent)).toEqual([
+      '认识这个商圈', '租金与空置率行情', '近期市场动态', '代表性楼宇',
+    ]);
+    for (const name of ['区位与交通', '产业与代表企业', '商务氛围与配套', '选址参考']) {
+      expect(screen.getByRole('heading', { name })).toBeVisible();
     }
-    const { rerender } = render(<CompactWorkspace market={{ ...aggregateMarket([]), name: 'CBD' }} />);
-    await screen.findByText(profile.headline);
-    const quick = within(screen.getByRole('region', { name: '市场核心指标' }));
-    expect(quick.queryByText(/存量构成/)).not.toBeInTheDocument();
-    rerender(<CompactWorkspace market={summary} />);
-    const fact = quick.getByText('存量构成：甲级 1 个，乙级 1 个。');
-    expect(fact.closest('[data-workspace-summary]')).toBeNull();
-    expect(screen.queryByRole('button', { name: /测试楼宇/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('img')).not.toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: '查看全部项目' })).toHaveLength(1);
-
-    fireEvent.click(quick.getByRole('button', { name: '查看代表项目' }));
-    const tab = screen.getByRole('tab', { name: '代表项目' });
-    expect(tab).toHaveAttribute('aria-selected', 'true');
-    expect(tab).toHaveFocus();
-    expect(within(screen.getByRole('tabpanel')).getByRole('button', { name: /测试楼宇/ })).toBeInTheDocument();
-    expect(props.onShowAll).not.toHaveBeenCalled();
-  });
-
-  it('keeps essential single-project context while confining methodology to the maintenance editor', async () => {
-    render(<SubmarketDetailPanel {...props} summary={{ ...summary, rentSampleCount: 1 }} />);
-    await screen.findByText(profile.headline);
-    const metrics = within(screen.getByRole('region', { name: '市场核心指标' }));
-    expect(metrics.getByText('平均净有效租金').parentElement).toHaveTextContent('单项目样本');
-    expect(metrics.getByText('平均空置率').parentElement).not.toHaveTextContent('有效样本');
-    expect(screen.queryByText('2 个有效样本', { exact: false })).not.toBeInTheDocument();
-    expect(screen.queryByText('数据与统计口径')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '维护资料' }));
-    fireEvent.click(screen.getByText('数据与统计口径'));
-    expect(await screen.findByRole('region', { name: '数据与统计口径' })).toHaveTextContent('2 个有效样本');
-  });
-
-  it('keeps the region profile tab visible while loading and retries an unavailable profile in place', async () => {
-    api.read.mockResolvedValueOnce({ ...payload, profileAvailable: false, profilePublished: false });
-    let finishRetry!: (value: SubmarketDetailPayload) => void;
-    api.read.mockReturnValueOnce(new Promise<SubmarketDetailPayload>(resolve => { finishRetry = resolve; }));
-    render(<SubmarketDetailPanel {...props} />);
-    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['市场概览', '行情趋势', '区域画像', '代表项目']);
-    const tab = screen.getByRole('tab', { name: '区域画像' });
-    fireEvent.click(tab);
-    const active = within(screen.getByRole('tabpanel'));
-    expect(active.getByRole('status')).toHaveTextContent('正在读取区域画像');
-    expect(await active.findByRole('button', { name: '重试区域画像' })).toBeInTheDocument();
-    expect(active.getByRole('status')).toHaveTextContent('区域画像暂不可用');
-    fireEvent.click(active.getByRole('button', { name: '重试区域画像' }));
-    expect(active.getByRole('status')).toHaveTextContent('正在读取区域画像');
-    await act(async () => finishRetry(payload));
-    expect(active.getByText(profile.overview)).toBeInTheDocument();
-    expect(tab).toHaveAttribute('aria-selected', 'true');
-    expect(api.read).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps the visible trend mounted during a profile refresh and removes it on permission denial', async () => {
-    const point = { period: '2026Q3', year: 2026, quarter: 3, rent: 180, vacancyPct: 10, rentSamples: 2, vacancySamples: 2, rentArea: 100, vacancyArea: 100 };
-    api.read.mockResolvedValueOnce({ ...payload, profileAvailable: false, profilePublished: false,
-      trends: { all: [point], a: [], b: [] } });
-    let rejectRefresh!: (error: unknown) => void;
-    api.read.mockReturnValueOnce(new Promise<SubmarketDetailPayload>((_, reject) => { rejectRefresh = reject; }));
-    render(<WorkspacePanelContext.Provider value={{ compact: false, mode: 'full', setMode: vi.fn() }}>
-      <SubmarketDetailPanel {...props} />
-    </WorkspacePanelContext.Provider>);
-    const trend = await screen.findByRole('region', { name: '指标走势' });
-    fireEvent.click(screen.getByRole('button', { name: '重试区域画像' }));
-    expect(screen.getByRole('region', { name: '指标走势' })).toBe(trend);
-    await act(async () => rejectRefresh({ status: 403 }));
-    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
-  });
-
-  it('shows zero future projects only after a successful read and hides unavailable area', async () => {
-    const { rerender } = render(<SubmarketDetailPanel {...props} futureState="loading" futureCount={0} />);
-    await screen.findByText(profile.headline);
-    const composition = () => within(screen.getByRole('region', { name: '楼宇构成' }));
-    const supply = '未来供应（另计）';
-    expect(composition().queryByText(supply)).not.toBeInTheDocument();
-
-    rerender(<SubmarketDetailPanel {...props} futureState="error" futureArea={1000} futureAreaSamples={1} />);
-    expect(composition().getByText(supply).parentElement).toHaveTextContent('暂不可用');
-    expect(composition().queryByText('未来供应已知面积')).not.toBeInTheDocument();
-
-    rerender(<SubmarketDetailPanel {...props} futureState="ready" futureCount={0} />);
-    expect(composition().getByText(supply).parentElement).toHaveTextContent('0 个');
-
-    rerender(<SubmarketDetailPanel {...props} futureState="disabled" />);
-    expect(composition().queryByText(supply)).not.toBeInTheDocument();
-  });
-
-  it('keeps the all-grade overview digest independent of the selected trend grade without rendering a chart', async () => {
-    const point = { period: '2026Q3', year: 2026, quarter: 3, rent: 180, vacancyPct: 10, rentSamples: 1, vacancySamples: 1, rentArea: 100, vacancyArea: 100 };
-    api.read.mockResolvedValueOnce({ ...payload, trends: { all: [point], a: [point], b: [] } });
-    render(<SubmarketDetailPanel {...props} />);
-    await screen.findByText(profile.headline);
-    const overviewDigest = () => within(screen.getByRole('region', { name: '季度变化' }));
-    expect(overviewDigest().getByText('净有效租金', { exact: false })).toHaveTextContent('2026Q3');
-    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: '行情趋势' }));
-    expect(screen.getByRole('region', { name: '指标走势' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
-    expect(screen.getByRole('button', { name: '乙级' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('region', { name: '季度行情' })).toHaveTextContent('当前等级暂无已发布的有效季度观测');
-    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: '市场概览' }));
-    expect(overviewDigest().getByText('净有效租金', { exact: false })).toHaveTextContent('2026Q3');
-    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
-  });
-
-  it('uses the dedicated trend chapter in full reading without duplicating the quarterly overview', async () => {
-    const point = { period: '2026Q3', year: 2026, quarter: 3, rent: 180, vacancyPct: 10, rentSamples: 1, vacancySamples: 1, rentArea: 100, vacancyArea: 100 };
-    api.read.mockResolvedValueOnce({ ...payload, trends: { all: [point], a: [point], b: [] } });
-    render(<WorkspacePanelContext.Provider value={{ compact: false, mode: 'full', setMode: vi.fn() }}>
-      <SubmarketDetailPanel {...props} />
-    </WorkspacePanelContext.Provider>);
-    expect(await screen.findByRole('region', { name: '指标走势' })).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: '季度变化' })).not.toBeInTheDocument();
-    expect(screen.queryByText('数据与统计口径')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: '甲级' }));
-    expect(screen.getByRole('region', { name: '指标走势' })).toHaveTextContent('2026Q3');
-    expect(screen.getByRole('region', { name: '季度行情' })).toHaveTextContent('完整子市场 · 甲级');
-    expect(screen.queryByText('数据与统计口径')).not.toBeInTheDocument();
-  });
-
-  it('falls back to building composition when a published profile has only introduction copy', async () => {
-    api.read.mockResolvedValueOnce({...payload,profile:{...profile,industries:'',transport:''}});
-    render(<SubmarketDetailPanel {...props} />);
-    await screen.findByText(profile.headline);
-    expect(within(screen.getByRole('region', { name: '楼宇构成' })).getByText('甲级写字楼').parentElement).toHaveTextContent('1 个');
-    expect(screen.queryByRole('region',{name:'区域特点'})).not.toBeInTheDocument();
-    expect(screen.getByRole('tab',{name:'区域画像'})).toBeInTheDocument();
-  });
-
-  it('opens a nonmodal workspace with top project action and preserves market metrics and editorial chapters', async () => {
-    const { unmount } = render(<SubmarketDetailPanel {...props} />);
-    const dialog = screen.getByRole('region', { name: 'CBD' });
-    expect(dialog).not.toHaveAttribute('aria-modal');
-    expect(screen.getByRole('button', { name: '查看全部项目' }).closest('[data-map-submarket-panel]')).toBe(dialog);
-    expect(document.querySelector('[data-map-submarket-backdrop]')).toBeNull();
-    await waitFor(() => expect(screen.getByText('金融总部与国际商务服务集聚区')).toBeInTheDocument());
-    expect(screen.getByText('186.8')).toBeInTheDocument();
-    expect(screen.getByText('12.5')).toBeInTheDocument();
-    const composition = within(screen.getByRole('region', { name: '楼宇构成' }));
-    expect(composition.getByText('甲级写字楼').parentElement).toHaveTextContent('1 个');
-    expect(composition.getByText('乙级写字楼').parentElement).toHaveTextContent('1 个');
-    expect(screen.getAllByRole('tab')).toHaveLength(4);
-    expect(screen.queryByText(/AI公开资料研究|研究草案|待业务团队复核/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '区域画像' }));
-    expect(screen.getByRole('heading', { name: '交通与配套' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '人口与就业参考' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '政策与规划' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /政策原文|数据来源/ })).not.toBeInTheDocument();
-    expect(screen.getByText('政策主要内容')).toBeInTheDocument();
-    expect(api.read).toHaveBeenCalledWith('CBD', expect.any(AbortSignal));
-    unmount();
-  });
-
-
-  it('uses the latest quarter containing real observations, not the trailing empty axis cell', async () => {
-    const makePoint = (period: string, rent: number | null, vacancyPct: number | null) => ({
-      period, year: 2026, quarter: Number(period.slice(-1)), rent, vacancyPct,
-      rentSamples: rent == null ? 0 : 3, vacancySamples: vacancyPct == null ? 0 : 3,
-      rentArea: rent == null ? 0 : 100, vacancyArea: vacancyPct == null ? 0 : 100,
-    });
-    const series = [
-      makePoint('2026Q1', 180, 10),
-      makePoint('2026Q2', 170, 12),
-      makePoint('2026Q3', null, null),
-    ];
-    api.read.mockResolvedValueOnce({ ...payload, trends: { all: series, a: [], b: [] } });
-    render(<PitchHandoffProvider enabled><SubmarketDetailPanel {...props} /></PitchHandoffProvider>);
-    const handoff = await screen.findByRole('link', { name: '将子市场行情加入 Pitch' });
+    expect(screen.getByRole('list', { name: '地铁线路' })).toHaveTextContent(guide.guide.location.metroLines[0]);
+    for (const item of guide.highlights) expect(screen.getByRole('heading', { name: item.title })).toBeVisible();
+    expect(screen.getByRole('region', { name: '市场核心指标' }).querySelector('dl')).toHaveAttribute('data-count', '4');
+    expect(screen.getByText('已知面积约 8.0 万㎡（2/3 栋）')).toBeVisible();
+    expect(screen.getByRole('region', { name: '指标走势' }).querySelectorAll('figure')).toHaveLength(2);
+    expect(screen.getByRole('table', { name: '同季度甲乙级比较' }).parentElement?.parentElement).toHaveClass('submarket-research-pair');
+    expect(screen.getByRole('region', { name: '代表性楼宇' }).querySelector('ul')).toHaveAttribute('data-count', '2');
+    expect(screen.queryByRole('button', { name: '测试楼宇' })).not.toBeInTheDocument();
+    const analysis = screen.getByText('市场深度分析与区域比较').closest('details');
+    expect(analysis).not.toHaveAttribute('open');
+    const handoff = screen.getByRole('link', { name: '将子市场行情加入 Pitch' });
+    const tools = handoff.closest('footer');
+    expect(tools).toContainElement(analysis);
+    expect(tools).toContainElement(screen.getByText('查看季度明细'));
     expect(readPitchHandoff(new URL(handoff.getAttribute('href')!, window.location.origin).hash))
       .toEqual({ source: { kind: 'submarket', key: 'CBD' }, period: '2026-Q2' });
-    fireEvent.click(screen.getByRole('tab', { name: '行情趋势' }));
-    const digest = within(await screen.findByRole('region', { name: '指标走势' }));
-    const rent = digest.getByRole('heading', { name: '净有效租金' }).closest('figure');
-    const vacancy = digest.getByRole('heading', { name: '空置率' }).closest('figure');
-    expect(rent).toHaveTextContent('2026Q2');
-    expect(rent).toHaveTextContent(/环比 −10\.0 元\/㎡\/月/);
-    expect(vacancy).toHaveTextContent('2026Q2');
-    expect(vacancy).toHaveTextContent(/环比 \+2\.0 百分点/);
-    expect(digest.queryByText('2026Q3')).not.toBeInTheDocument();
+    expectNoAttribution();
   });
 
+  it('keeps same-sample changes, coverage and raw observations in the bottom disclosure', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, trends });
+    render(<ReadingWorkspace mode="full" futureCount={0} />);
+    const kpis = screen.getByRole('region', { name: '市场核心指标' });
+    expect(kpis.querySelector('dl')).toHaveAttribute('data-count', '3');
+    const method = await screen.findByText('查看季度明细');
+    expect(method.closest('details')).not.toHaveAttribute('open');
+    expect(screen.queryByText(/同样本环比|面积覆盖/)).not.toBeInTheDocument();
+    await userEvent.click(method);
+    const table = await screen.findByRole('table', { name: '季度租金与空置率' });
+    expect(method.closest('details')).toContainElement(table);
+    expect(within(table).getByRole('row', { name: /^2026Q2/ })).toHaveTextContent('面积覆盖 50.0%');
+    expect(within(table).getByRole('row', { name: /^2026Q3/ })).toHaveTextContent('未收录');
+    expect(screen.getByText(/同样本环比 −3\.0%/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    expect(screen.getByRole('button', { name: '乙级' })).toHaveAttribute('aria-pressed', 'true');
+    expect(table).toHaveTextContent('165.0');
+    expect(kpis).toHaveTextContent('186.8');
+    expectNoAttribution();
+  });
+
+  it.each(['demo', 'impersonation'])('hides Pitch handoff for %s sessions', async (session) => {
+    if (session === 'demo') api.demo.mockReturnValue(true);
+    else sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'viewer' }));
+    try {
+      render(<PitchHandoffProvider enabled><ReadingWorkspace canEdit={false} /></PitchHandoffProvider>);
+      await screen.findByText(profile.headline);
+      expect(screen.queryByRole('link', { name: '将子市场行情加入 Pitch' })).not.toBeInTheDocument();
+    } finally {
+      sessionStorage.removeItem('__impersonation_state');
+    }
+  });
+
+  it('uses a single stock card when office comparison is unavailable', async () => {
+    render(<ReadingWorkspace mode="full" futureState="error" />);
+    await screen.findByText(profile.headline);
+    const stock = screen.getByRole('heading', { name: '存量结构与未来供应' }).closest('section')!;
+    expect(stock.parentElement?.children).toHaveLength(1);
+    expect(within(stock).getByText('未来供应暂不可用。')).toBeVisible();
+    expect(screen.queryByRole('table', { name: '同季度甲乙级比较' })).not.toBeInTheDocument();
+  });
+
+  it('keeps quarterly changes separate from filtered KPIs even when periods, counts and values match', async () => {
+    const office = (id: string, net_effective_rent: number, vacant_area: number, submarket = 'CBD') => ({
+      id, submarket, grade: 'A', metrics: [{ record_year: 2026, record_quarter: 2, is_locked: true,
+        total_area: 500, net_effective_rent, vacant_area }],
+    });
+    const buildings = [office('a', 190, 60), office('b', 190, 60)];
+    api.read.mockResolvedValueOnce({ ...payload, trends });
+    render(<ReadingWorkspace mode="full" buildings={buildings} summary={submarketSummary(buildings, 'CBD')}
+      beijingBenchmarkBuildings={[...buildings, office('c', 160, 66, '金融街')]} />);
+    const kpis = screen.getByRole('region', { name: '市场核心指标' });
+    const trend = within(screen.getByRole('region', { name: '租金与空置率行情' }));
+    expect(await trend.findByText('较上季 −5.0% · 样本有变动')).toBeVisible();
+    expect(trend.getByText('较上季 +2.0 百分点')).toBeVisible();
+    expect(trend.getByText('完整子市场季度行情 · 不随地图筛选变化')).toBeVisible();
+    expect(kpis).toHaveTextContent('当前地图筛选');
+    expect(kpis).toHaveTextContent('190.0');
+    expect(kpis).toHaveTextContent('12.0');
+    expect(within(kpis).getByText('高于北京 10.0 元')).toBeVisible();
+    expect(within(kpis).getByText('低于北京 0.4 百分点')).toBeVisible();
+    expect(kpis).not.toHaveTextContent(/较上季|环比|上季持平/);
+  });
+
+  it('keeps v1 regional notes and evidence in the permissioned editor', async () => {
+    const research = submarketIntelligenceV1Schema.parse(cbdEdition);
+    api.read.mockResolvedValueOnce({ ...payload, profile: { ...profile, research }, draftProfile: { ...profile, research } });
+    render(<ReadingWorkspace />);
+    await screen.findByText(research.positioning.split('；')[0]);
+    const notes = screen.getByRole('heading', { name: '区域特点与动态' });
+    expect(notes.closest('section')?.querySelectorAll('article')).toHaveLength(2);
+    expect(screen.queryByText(guide.summary)).not.toBeInTheDocument();
+    expectNoAttribution();
+    fireEvent.click(screen.getByRole('button', { name: '维护资料' }));
+    fireEvent.click(screen.getByText(`来源（${research.sources.length}）`));
+    expect(screen.getByDisplayValue(research.sources[0].url)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(research.sources[0].basis)).toBeInTheDocument();
+  });
+
+  it('retains the legacy profile and retries a profile failure without disturbing the chart', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, profileAvailable: false, profilePublished: false, trends });
+    let finish!: (payload: SubmarketDetailPayload) => void;
+    api.read.mockReturnValueOnce(new Promise<SubmarketDetailPayload>(resolve => { finish = resolve; }));
+    render(<ReadingWorkspace mode="full" />);
+    expect(screen.getByText('正在读取区域画像…')).toBeVisible();
+    const chart = await screen.findByRole('region', { name: '指标走势' });
+    fireEvent.click(screen.getByRole('button', { name: '重试区域画像' }));
+    expect(screen.getByRole('region', { name: '指标走势' })).toBe(chart);
+    await act(async () => finish(payload));
+    expect(screen.getByRole('heading', { name: '交通与配套' })).toBeVisible();
+    expect(screen.getByText(profile.overview)).toBeVisible();
+    expect(screen.getByText('政策主要内容')).toBeVisible();
+    const demographics = within(screen.getByRole('heading', { name: '人口与就业参考' }).closest('section')!);
+    const policies = within(screen.getByRole('heading', { name: '政策与规划' }).closest('section')!);
+    expect(demographics.getByText('朝阳区 · 2025年')).toBeVisible();
+    expect(policies.getByText('2025年')).toBeVisible();
+    expect(screen.getByRole('region', { name: 'CBD' })).not.toHaveTextContent('https://example.org');
+    expectNoAttribution();
+  });
+
+  it('clears a displayed chart when a refresh is denied', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, profileAvailable: false, profilePublished: false, trends });
+    api.read.mockRejectedValueOnce({ status: 403 });
+    render(<ReadingWorkspace mode="full" />);
+    await screen.findByRole('region', { name: '指标走势' });
+    fireEvent.click(screen.getByRole('button', { name: '重试区域画像' }));
+    await screen.findByText('子市场资料暂不可用。');
+    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
+  });
 
   it('distinguishes temporarily unavailable trend data from genuine missing observations', async () => {
-    api.read.mockResolvedValueOnce({ ...payload, trendError: true, trends: emptyTrend });
-    render(<PitchHandoffProvider enabled><SubmarketDetailPanel {...props} /></PitchHandoffProvider>);
-    const handoff = await screen.findByRole('link', { name: '将子市场行情加入 Pitch' });
-    expect(readPitchHandoff(new URL(handoff.getAttribute('href')!, window.location.origin).hash))
-      .toEqual({ source: { kind: 'submarket', key: 'CBD' } });
-    fireEvent.click(screen.getByRole('tab', { name: '行情趋势' }));
-    const trend = within(screen.getByRole('region', { name: '季度行情' }));
-    await waitFor(() => expect(trend.getByRole('status')).toHaveTextContent('历史行情暂不可用'));
+    api.read.mockResolvedValueOnce({ ...payload, trendError: true });
+    render(<ReadingWorkspace mode="full" />);
+    const trend = within(screen.getByRole('region', { name: '租金与空置率行情' }));
+    expect(await trend.findByText('历史行情暂不可用。')).toBeVisible();
     expect(trend.queryByText(/暂无已发布的有效季度观测/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
     fireEvent.click(trend.getByRole('button', { name: '重新加载' }));
-    await waitFor(() => expect(trend.getByText(/暂无已发布的有效季度观测/)).toBeInTheDocument());
-    expect(trend.queryByText(/历史行情暂不可用/)).not.toBeInTheDocument();
-    expect(api.read).toHaveBeenCalledTimes(2);
+    expect(await trend.findByText(/暂无已发布的有效季度观测/)).toBeVisible();
+  });
+
+  it('limits park stock area to the selected submarket even with a wider building list', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, trends: { ...trends, park: [point(2, 97, 28)] } });
+    const buildings = ['上地', '四季青'].map((submarket, index) => ({
+      id: submarket, submarket, grade: 'BP',
+      metrics: [{ record_year: 2026, record_quarter: 2, is_locked: true, total_area: (index + 1) * 10000 }],
+    }));
+    render(<ReadingWorkspace mode="full" name="上地" buildings={buildings} summary={{ ...summary, name: '上地', officeCount: 0, parkCount: 1 }} />);
+    const kpis = screen.getByRole('region', { name: '市场核心指标' });
+    await waitFor(() => expect(kpis).toHaveTextContent('2026Q2 园区季度'));
+    expect(kpis).toHaveTextContent(/园区存量.*1\.0/);
+    expect(kpis).not.toHaveTextContent('3.0');
+  });
+
+  it('uses park observations separately from office trends and comparisons', async () => {
+    const park = [{ ...point(2, 97, 28), rentSamples: 1 }];
+    api.read.mockResolvedValueOnce({ ...payload, trends: { ...trends, park } });
+    const first = render(<ReadingWorkspace mode="full" name="上地" canEdit={false} />);
+    const kpis = screen.getByRole('region', { name: '市场核心指标' });
+    expect(await screen.findByText('单项目观测不构成区域行情。')).toBeVisible();
+    expect(kpis).toHaveTextContent('园区存量');
+    expect(kpis).not.toHaveTextContent('97.0');
+    expect(screen.queryByRole('group', { name: '楼宇等级' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: '同季度甲乙级比较' })).not.toBeInTheDocument();
+    first.unmount();
+
+    api.read.mockResolvedValueOnce({ ...payload, trends: { ...trends, park: [point(2, 97, 28)] } });
+    render(<ReadingWorkspace mode="full" name="望京-酒仙桥" canEdit={false} />);
+    await screen.findByRole('table', { name: '同季度甲乙级比较' });
+    const selector = within(screen.getByRole('group', { name: '产品类型' }));
+    fireEvent.click(selector.getByRole('button', { name: '产业园' }));
+    expect(selector.getByRole('button', { name: '产业园' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region', { name: '指标走势' })).toHaveTextContent('97.0');
+    expect(screen.queryByRole('table', { name: '同季度甲乙级比较' })).not.toBeInTheDocument();
+  });
+
+  it('reports a sparse latest park KPI without using the prior quarter, while preserving the other metric', async () => {
+    const park = [point(2, 97, 28), { ...point(3, 111, 29), rentSamples: 1 }];
+    api.read.mockResolvedValueOnce({ ...payload, trends: { ...emptyTrend, park } });
+    render(<ReadingWorkspace mode="full" name="上地" canEdit={false} />);
+    const kpis = within(screen.getByRole('region', { name: '市场核心指标' }));
+    expect(await kpis.findByText(/2026Q3 园区季度 · 完整子市场 · 样本不足（1 个有效样本）/)).toBeVisible();
+    const rent = kpis.getByText('平均净有效租金').closest('div');
+    expect(rent).toHaveTextContent('未收录');
+    expect(rent).not.toHaveTextContent(/97\.0|111\.0|2026Q2/);
+    expect(kpis.getByText('29.0')).toBeVisible();
+    await userEvent.click(screen.getByText('查看季度明细'));
+    const table = await screen.findByRole('table', { name: '季度租金与空置率' });
+    expect(within(table).getByRole('row', { name: /^2026Q3/ })).toHaveTextContent(/111\.0.*1 个样本/);
+  });
+
+  it.each([false, true])('requires two representative quarters per metric for sparse office trends (rent qualifies: %s)', async rentQualifies => {
+    const research = submarketIntelligenceV1Schema.parse(yuyuantanEdition);
+    const sparse = [
+      { ...point(1, 151, 15), rentSamples: rentQualifies ? 2 : 1, vacancySamples: 1 },
+      point(2, 155, null),
+      { ...point(3, 161, 18), rentSamples: 1 },
+    ];
+    const link = vi.fn();
+    api.read.mockResolvedValueOnce({ ...payload, profile: { ...profile, research }, trends: { ...emptyTrend, all: sparse } });
+    const buildings = [{ ...props.buildings[0], submarket: '玉渊潭',
+      metrics: [{ record_year: 2026, record_quarter: 3, is_locked: true, total_area: 1000, net_effective_rent: 161 }] }];
+    render(<ReadingWorkspace mode="full" name="玉渊潭" canEdit={false} buildings={buildings}
+      summary={submarketSummary(buildings, '玉渊潭')} onOpenBuilding={link} />);
+    if (rentQualifies) {
+      const chart = await screen.findByRole('region', { name: '指标走势' });
+      expect(chart).toHaveTextContent(/151\.0.*155\.0/);
+      expect(chart).not.toHaveTextContent(/161\.0|18\.0%/);
+      expect(screen.getByText('部分指标或季度样本不足，请参考具体项目的正式行情。')).toBeVisible();
+    } else {
+      expect(await screen.findByText('有效季度样本不足以形成区域趋势，请参考具体项目的正式行情。')).toBeVisible();
+      expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
+    }
+    await userEvent.click(screen.getByText('查看季度明细'));
+    const table = await screen.findByRole('table', { name: '季度租金与空置率' });
+    expect(within(table).getByRole('row', { name: /^2026Q3/ })).toHaveTextContent(/161\.0.*1 个样本.*18\.0/);
+    const projects = screen.getByRole('region', { name: '代表性楼宇' });
+    expect(projects).toHaveTextContent('161');
+    fireEvent.click(within(projects).getByRole('button', { name: '测试楼宇' }));
+    expect(link).toHaveBeenCalledWith('office-a');
   });
 
   it('supports explicit close and Escape while allowing map interactions', async () => {
@@ -343,7 +454,6 @@ describe('submarket research workspace', () => {
     expect(onClose).not.toHaveBeenCalled();
     rerender(<SubmarketDetailPanel {...props} onClose={onClose} onOpenBuilding={onOpenBuilding} />);
     expect(screen.getByRole('region', { name: 'CBD' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '代表项目' }));
     fireEvent.click(screen.getByRole('button', { name: '查看全部项目' }));
     expect(props.onShowAll).toHaveBeenCalledOnce();
   });
@@ -361,10 +471,8 @@ describe('submarket research workspace', () => {
     render(<SubmarketDetailPanel {...props} />);
     const edit = await screen.findByRole('button', { name: '维护资料' });
     expect(screen.getByRole('heading', { name: /^CBD$/ })).toBeInTheDocument();
-    expect(screen.getAllByRole('tab')).toHaveLength(4);
     expect(screen.getByText('186.8')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '区域画像' }));
-    expect(screen.getByRole('tabpanel')).toHaveTextContent('暂无已发布的区域画像。');
+    expect(screen.getByText('暂无已发布的区域画像。')).toBeInTheDocument();
     expect(screen.queryByText(/研究草案|待业务团队复核|只供内部讨论/)).not.toBeInTheDocument();
     fireEvent.click(edit);
     expect(screen.getByDisplayValue('客户研究（研究草案）')).toBeInTheDocument();
@@ -404,143 +512,11 @@ describe('submarket research workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存并展示' }));
     await waitFor(() => expect(api.save).toHaveBeenCalledWith('CBD', expect.objectContaining({ headline: profile.headline }), true, profile.updatedAt));
     expect(confirm).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByRole('tab', { name: '区域画像' })).toBeInTheDocument());
-  });
-
-  it('shows a clean park edition and opens a curated park in the normal map path', async () => {
-    const research = submarketIntelligenceSchema.parse(shangdiEdition);
-    const parkBuilding = { id: research.projects[0].buildingId, name: '软件园实测项目', grade: 'BP', submarket: '上地' };
-    const onOpenBuilding = vi.fn();
-    api.read.mockResolvedValue({ ...payload, submarket: '上地', stockCount: 0,
-      marketProducts: { type: 'park', officeCount: 0, parkCount: 1 },
-      trends: { all: [], a: [], b: [], park: [{ period: '2026Q2', year: 2026, quarter: 2, rent: 100, vacancyPct: 10, rentSamples: 1, vacancySamples: 1, rentArea: 50000, vacancyArea: 50000, stockArea: 50000, stockSamples: 1 }] },
-      profile: { ...profile, submarket: '上地', research, headline: research.positioning } });
-    render(<SubmarketDetailPanel {...props} name="上地" canEdit={false} buildings={[parkBuilding]} onOpenBuilding={onOpenBuilding}
-      summary={{ ...aggregateMarket([parkBuilding], 'filtered_market', true), name: '上地' }} />);
-    await screen.findByText('完整子市场 · 产业园');
-    expect(screen.getByText('产业园项目')).toBeInTheDocument();
-    expect(screen.getByText(/仅 1 个有效样本/)).toBeInTheDocument();
-    expect(screen.queryByText('100.0')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '行情趋势' }));
-    expect(screen.queryByRole('group', { name: '楼宇等级' })).not.toBeInTheDocument();
-    expect(screen.getByText('单项目观测不构成区域行情。')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '市场概览' }));
-    expect(screen.queryByText('甲乙级项目')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: parkBuilding.name }));
-    expect(onOpenBuilding).toHaveBeenCalledWith(parkBuilding.id);
-    fireEvent.click(screen.getByRole('tab', { name: '代表项目' }));
-    const projectPanel = within(screen.getByRole('tabpanel'));
-    expect(projectPanel.getByRole('button', { name: parkBuilding.name })).toBeInTheDocument();
-    expect(projectPanel.queryByRole('link')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '区域研究' }));
-    const profilePanel = within(screen.getByRole('tabpanel'));
-    expect(profilePanel.getByText('18号线', { exact: true })).toBeInTheDocument();
-    expect(profilePanel.queryByText(/来源与口径|研究依据与口径/)).not.toBeInTheDocument();
-    expect(profilePanel.queryByText(research.sources[1].basis)).not.toBeInTheDocument();
-    expect(profilePanel.queryByRole('link')).not.toBeInTheDocument();
-    expect(screen.queryByText('数据与统计口径')).not.toBeInTheDocument();
-  });
-
-
-  it('keeps mixed market products separate even when the visible map list has only offices', async () => {
-    const base = { period: '2026Q2', year: 2026, quarter: 2, rentSamples: 3, vacancySamples: 3, rentArea: 100000, vacancyArea: 100000, stockArea: 100000, stockSamples: 3 };
-    api.read.mockResolvedValue({ ...payload, submarket: '望京-酒仙桥', stockCount: 3,
-      marketProducts: { type: 'mixed', officeCount: 3, parkCount: 4 },
-      trends: { all: [{ ...base, rent: 123, vacancyPct: 15 }], a: [], b: [], park: [{ ...base, rent: 97, vacancyPct: 28 }] } });
-    render(<PitchHandoffProvider enabled><SubmarketDetailPanel {...props} name="望京-酒仙桥" canEdit={false} /></PitchHandoffProvider>);
-    const office = await screen.findByRole('region', { name: '甲乙级办公核心指标' });
-    const park = screen.getByRole('region', { name: '产业园核心指标' });
-    await within(office).findByText('123.0');
-    expect(within(park).getByText('97.0')).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: '同季度产品比较' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '将子市场行情加入 Pitch' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '行情趋势' }));
-    const group = screen.getByRole('group', { name: '研究产品类型' });
-    fireEvent.click(within(group).getByRole('button', { name: '产业园' }));
-    expect(within(group).getByRole('button', { name: '产业园' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('完整子市场 · 产业园')).toBeInTheDocument();
-  });
-
-  it('keeps the structured research signal and adaptive trend details in the same workspace', async () => {
-    const research = submarketIntelligenceSchema.parse(cbdEdition);
-    const early = { period: '2025Q4', year: 2025, quarter: 4, rent: 180, vacancyPct: 0,
-      rentSamples: 2, vacancySamples: 2, rentArea: 100, vacancyArea: 100 };
-    const latest = { ...early, period: '2026Q2', year: 2026, quarter: 2, rent: 190, vacancyPct: 10 };
-    api.read.mockResolvedValue({ ...payload, profile: { ...profile, research, headline: research.positioning },
-      trends: { all: [early, latest], a: [{ ...latest, rent: 210 }], b: [{ ...latest, rent: 170 }] } });
-    render(<PitchHandoffProvider enabled><SubmarketDetailPanel {...props} /></PitchHandoffProvider>);
-    await screen.findByRole('heading', { name: research.observations[0].title });
-    const handoff = screen.getByRole('link', { name: '将子市场行情加入 Pitch' });
-    expect(readPitchHandoff(new URL(handoff.getAttribute('href')!, window.location.origin).hash))
-      .toEqual({ source: { kind: 'submarket', key: 'CBD' }, period: '2026-Q2' });
-    const lead = screen.getByRole('region', { name: '市场观察' });
-    const metrics = screen.getByRole('region', { name: '市场核心指标' });
-    expect(metrics.compareDocumentPosition(lead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(lead).getByRole('heading', { name: research.observations[0].title })).toBeVisible();
-    expect(within(lead).getByText('33.2')).toBeVisible();
-    expect(within(lead).getByText('125')).toBeVisible();
-    expect(within(lead).getAllByText('2026Q3 · 公开市场研究').length).toBeGreaterThan(0);
-    for (const item of research.observations) {
-      expect(screen.queryByText(item.body, { exact: true })).not.toBeInTheDocument();
-      expect(screen.queryByText(item.limitation, { exact: true })).not.toBeInTheDocument();
-    }
-    expect(within(lead).queryByRole('link')).not.toBeInTheDocument();
-    expect(screen.queryByText('已发布季度记录 · 授权子市场 · 按面积加权')).not.toBeInTheDocument();
-    const changes = within(screen.getByRole('region', { name: '季度变化' }));
-    expect(changes.getByText('完整子市场 · 甲乙级 · 2026Q2')).toBeVisible();
-    expect(changes.getByText('190.0 元/㎡/月')).toBeVisible();
-    expect(changes.getByText('10.0%')).toBeVisible();
-
-    fireEvent.click(screen.getByRole('tab', { name: '行情趋势' }));
-    const trend = within(screen.getByRole('region', { name: '季度行情' }));
-    expect(trend.getByText('2025Q4 至 2026Q2变化 +10.0 元/㎡/月（+5.6%）')).toBeVisible();
-    fireEvent.click(trend.getByText('比较甲级与乙级'));
-    expect(trend.getByRole('table', { name: '同季度甲乙级比较' })).toHaveTextContent('+40.0');
-    fireEvent.click(trend.getByText('查看季度数据'));
-    const table = within(trend.getByRole('table', { name: '季度租金与空置率' }));
-    expect(table.getByRole('row', { name: /^2026Q1/ })).toHaveTextContent('未收录');
-  });
-
-  it('keeps all customer reading modes citation-free but retains evidence in the authorized editor', async () => {
-    const research = submarketIntelligenceSchema.parse(cbdEdition);
-    const current = { ...profile, research, headline: research.positioning };
-    api.read.mockResolvedValue({ ...payload, profile: current, draftProfile: current });
-    const { rerender } = render(<WorkspacePanelContext.Provider value={{ compact: false, mode: 'full', setMode: vi.fn() }}>
-      <SubmarketDetailPanel {...props} />
-    </WorkspacePanelContext.Provider>);
-    await screen.findByText(research.positioning.split('；')[0]);
-    expect(screen.queryByText(/研究依据与口径|来源与口径|数据与统计口径/)).not.toBeInTheDocument();
-    const panel = screen.getByRole('region', { name: 'CBD' });
-    expect(panel).toHaveAttribute('data-submarket-featured', 'true');
-    for (const item of research.observations) {
-      expect(screen.getAllByRole('heading', { name: item.title })).toHaveLength(1);
-      expect(screen.queryByText(item.limitation, { exact: true })).not.toBeInTheDocument();
-    }
-    for (const source of research.sources.filter(item => item.scopeType === 'external_market')) {
-      expect(panel).not.toHaveTextContent(source.publisher);
-    }
-    const metrics = screen.getByRole('region', { name: '市场核心指标' });
-    const trend = screen.getByRole('region', { name: '租金与空置率趋势' });
-    const supply = screen.getByRole('region', { name: '供应与竞争格局' });
-    expect(metrics.compareDocumentPosition(trend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(trend.compareDocumentPosition(supply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByRole('link', { name: research.sources[0].title })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '维护资料' }));
-    fireEvent.click(screen.getByText(`来源（${research.sources.length}）`));
-    expect(screen.getByDisplayValue(research.sources[0].url)).toBeInTheDocument();
-    expect(screen.getByDisplayValue(research.sources[0].basis)).toBeInTheDocument();
-    expect(screen.getByText('数据与统计口径')).toBeInTheDocument();
-    expect(api.save).not.toHaveBeenCalled();
-    rerender(<WorkspacePanelContext.Provider value={{ compact: false, mode: 'full', setMode: vi.fn() }}>
-      <SubmarketDetailPanel {...props} canEdit={false} />
-    </WorkspacePanelContext.Provider>);
-    await waitFor(() => expect(screen.queryByDisplayValue(research.sources[0].url)).not.toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: '维护资料' })).not.toBeInTheDocument();
-    expect(screen.queryByText(/研究依据与口径|来源与口径|数据与统计口径/)).not.toBeInTheDocument();
+    expect(await screen.findByText(profile.headline)).toBeInTheDocument();
   });
 
   it('loads an earlier structured edition into the form, then publishes using the current version token', async () => {
-    const research = submarketIntelligenceSchema.parse(shangdiEdition);
+    const research = submarketIntelligenceV1Schema.parse(shangdiEdition);
     const earlier = { ...research, positioning: '软件园历史市场定位' };
     const current = { ...profile, submarket: '上地', headline: research.positioning, research };
     api.read.mockResolvedValue({ ...payload, submarket: '上地', profile: current, draftProfile: current });
@@ -616,29 +592,48 @@ it('registers the editorial exit guard for external navigation and retains draft
   expect(register.mock.lastCall?.[0]).toBeNull();
 });
 
-it('observes displayed research sections and suppresses hidden retained views',async()=>{
- const view=render(<SubmarketDetailPanel {...props}/>);
- await waitFor(()=>expect(api.audit).toHaveBeenCalledWith(undefined,'VIEW_SUBMARKET',expect.objectContaining({section:'overview',submarket:'CBD'})));
- fireEvent.click(screen.getByRole('tab',{name:'行情趋势'}));
- expect(api.audit).toHaveBeenLastCalledWith(undefined,'VIEW_SUBMARKET',expect.objectContaining({section:'trend'}));
- api.audit.mockClear();view.rerender(<SubmarketDetailPanel {...props} suspended/>);expect(api.audit).not.toHaveBeenCalled();
+it('audits the visible grade and suppresses hidden retained views', async () => {
+  const view = render(<ReadingWorkspace mode="full" />);
+  await waitFor(() => expect(api.audit).toHaveBeenCalledWith(undefined, 'VIEW_SUBMARKET',
+    expect.objectContaining({ section: 'overview', submarket: 'CBD', grade: 'all' })));
+  fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+  await waitFor(() => expect(api.audit).toHaveBeenLastCalledWith(undefined, 'VIEW_SUBMARKET',
+    expect.objectContaining({ grade: 'b' })));
+  api.audit.mockClear();
+  view.rerender(<ReadingWorkspace mode="full" suspended />);
+  expect(api.audit).not.toHaveBeenCalled();
 });
 
-it('restores submarket section, grade and reading position independently after remount', async () => {
-  const store = { submarkets: { CBD: { section: 'trend', grade: 'a', scrollTop: 120 } } };
-  const first = render(<MapReadingContext.Provider value={store}><SubmarketDetailPanel {...props} /></MapReadingContext.Provider>);
-  await waitFor(() => expect(api.read).toHaveBeenCalledWith('CBD', expect.any(AbortSignal)));
-  expect(screen.getByRole('tab', { name: '行情趋势' })).toHaveAttribute('aria-selected', 'true');
-  expect(screen.getByRole('button', { name: /^甲级$/ })).toHaveAttribute('aria-pressed', 'true');
-  const scroll = screen.getByRole('tabpanel');
+it('restores the selected grade and full-screen reading position independently of the drawer', async () => {
+  const store: MapReturnSnapshot['reading'] = {
+    submarkets: { CBD: { grade: 'a' } },
+    submarketScrolls: { [JSON.stringify(['CBD', 'expanded'])]: 120 },
+  };
+  const full = <MapReadingContext.Provider value={store}><ReadingWorkspace mode="full" /></MapReadingContext.Provider>;
+  const first = render(full);
+  await screen.findByText(profile.headline);
+  expect(screen.getByRole('button', { name: '甲级' })).toHaveAttribute('aria-pressed', 'true');
+  const scroll = screen.getByRole('region', { name: '商圈概况' });
   expect(scroll.scrollTop).toBe(120);
   fireEvent.wheel(scroll, { deltaY: 95 });
   scroll.scrollTop = 215;
   fireEvent.scroll(scroll);
   first.unmount();
-  render(<MapReadingContext.Provider value={store}><SubmarketDetailPanel {...props} /></MapReadingContext.Provider>);
-  expect(screen.getByRole('tabpanel').scrollTop).toBe(215);
-  expect(screen.getByRole('tab', { name: '行情趋势' })).toHaveAttribute('aria-selected', 'true');
+  const snapshot: MapReturnSnapshot = {
+    savedAt: Date.now(), selected: 'CBD', camera: null, mode: 'rent', input: 'CBD', filters: null,
+    right: { kind: 'submarket', name: 'CBD' }, history: [], leftOpen: false, widths: {},
+    reading: store, comparison: [], groups: [], research: null,
+  };
+  const scope = 'submarket-test';
+  const token = 'submarket-reading';
+  saveMapReturn(scope, token, snapshot);
+  const restored = readMapReturn(scope, token);
+  sessionStorage.removeItem('map-workspace-return:v1:' + scope + ':' + token);
+  expect(restored?.reading).toEqual(store);
+  render(<MapReadingContext.Provider value={restored?.reading ?? null}><ReadingWorkspace mode="full" /></MapReadingContext.Provider>);
+  await screen.findByText(profile.headline);
+  expect(screen.getByRole('region', { name: '商圈概况' }).scrollTop).toBe(215);
+  expect(screen.getByRole('button', { name: '甲级' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 it('protects a changed research form on browser unload, then clears the guard on revert and unmount', async () => {

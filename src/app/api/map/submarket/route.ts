@@ -239,7 +239,7 @@ export async function PUT(request: NextRequest) {
       const problems = publicBriefReviewErrors({ ...parsed.data, research });
       if (problems.length) return json({ error: '内容无法直接展示：' + problems.join('；') }, 422);
     }
-    if (parsed.data.research && !(await validateResearchProjects(client, parsed.data.research))) {
+    if (research && (publish || parsed.data.research) && !(await validateResearchProjects(client, research))) {
       return json({ error: '代表项目必须是当前子市场的有效存量楼宇' }, 422);
     }
 

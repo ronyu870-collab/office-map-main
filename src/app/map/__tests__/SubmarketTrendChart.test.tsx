@@ -3,7 +3,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarketChartCanvas } from '../components/MarketChartCanvas';
-import { MarketGradeComparison, SubmarketTrendChart } from '../components/SubmarketTrendChart';
+import { MarketGradeComparison, SubmarketQuarterData, SubmarketTrendChart } from '../components/SubmarketTrendChart';
 import { buildTrendTimeline, designMarketTrends } from '../model/marketTrendPresentation';
 import type { SubmarketTrendPoint } from '../model/submarketMarketTrend';
 
@@ -55,15 +55,16 @@ describe('submarket trend reading', () => {
     expect(api.init).not.toHaveBeenCalled();
   });
 
-  it('uses an explicit two-period comparison across a gap and preserves all quarters in the details', async () => {
-    const user = userEvent.setup();
-    render(<SubmarketTrendChart data={[point('2026Q1', 0, 0), point('2026Q3', 150)]} />);
+  it('compares two observed periods and leaves their detail table to the separate component', () => {
+    const data = [point('2026Q1', 0, 0), point('2026Q3', 150)];
+    const view = render(<SubmarketTrendChart data={data} />);
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
-    expect(screen.getByText('2026Q1 至 2026Q3变化 +150.0 元/㎡/月')).toBeVisible();
+    const rent = screen.getByRole('heading', { name: '净有效租金' }).closest('figure')!;
+    expect(rent).toHaveTextContent('2026Q1');
+    expect(rent).toHaveTextContent('2026Q3');
     expect(screen.queryByText(/环比/)).not.toBeInTheDocument();
-    await user.tab();
-    expect(document.activeElement).toHaveTextContent('查看季度数据');
-    await user.click(screen.getByText('查看季度数据'));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    view.rerender(<SubmarketQuarterData data={data} />);
     const table = screen.getByRole('table', { name: '季度租金与空置率' });
     const [, observed, missing] = within(table).getAllByRole('row');
     expect(observed).toHaveTextContent('2026Q1');
@@ -82,32 +83,41 @@ describe('submarket trend reading', () => {
       return <SubmarketTrendChart data={history} range={range} onRangeChange={setRange} />;
     }
     render(<Reading />);
-    expect(screen.getAllByText('2026Q1 至 2026Q3 · 另有早期观测')).toHaveLength(2);
+    expect(screen.getAllByText('2026Q1 至 2026Q3')).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: '查看完整历史' }));
-    expect(screen.getAllByText('2025Q2 至 2026Q3 · 离散观测')).toHaveLength(2);
+    expect(screen.getAllByText('2025Q2 至 2026Q3')).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: '返回默认区间' }));
-    expect(screen.getAllByText('2026Q1 至 2026Q3 · 另有早期观测')).toHaveLength(2);
+    expect(screen.getAllByText('2026Q1 至 2026Q3')).toHaveLength(2);
   });
 
   it('separates the observed market move from the same-sample move', () => {
     const data = [point('2026Q1', 170, 0), point('2026Q2', 190, 14, {
       sampleChanged: { rent: true, vacancy: false },
-      sameSampleQoq: { rent: { samples: 2, rentPct: -3, vacancyPp: null }, vacancy: { samples: 0, rentPct: null, vacancyPp: null } },
+      sameSampleQoq: { rent: { samples: 2, rentPct: -3, vacancyPp: null }, vacancy: { samples: 2, rentPct: null, vacancyPp: -0.2 } },
     })];
-    render(<SubmarketTrendChart data={data} />);
+    const view = render(<SubmarketTrendChart data={data} />);
+    expect(screen.getByText('较上季 +11.8% · 样本有变动')).toBeVisible();
+    expect(screen.getByText('较上季 +14.0 百分点')).toBeVisible();
+    expect(screen.queryByText(/同样本环比/)).not.toBeInTheDocument();
+    view.rerender(<SubmarketQuarterData data={data} />);
     expect(screen.getByText(/市场样本环比 \+20.0 元\/㎡\/月/)).toBeVisible();
-    expect(screen.getByText('同样本环比 −3.0%（2 个共同样本）')).toBeVisible();
+    expect(screen.getByText(/同样本环比 −3.0%（2 个共同样本）/)).toBeVisible();
+    expect(screen.getByText(/同样本环比 −0.2 百分点（2 个共同样本）/)).toBeVisible();
     expect(screen.getByText('样本构成或覆盖有变')).toBeVisible();
   });
 
-  it('provides accessible A/B values, sample counts and dates only for comparable quarters', async () => {
-    const user = userEvent.setup();
-    render(<MarketGradeComparison series={{ a: continuous, b: [point('2026Q1', 140, 0), point('2026Q2', 142, null, { rentSamples: 1 })] }} />);
-    await user.click(screen.getByText('比较甲级与乙级'));
+  it('provides accessible A/B values and dates only for comparable quarters', () => {
+    render(<MarketGradeComparison series={{ a: continuous, b: [point('2026Q1', 140, 4), point('2026Q2', 142, null, { rentSamples: 1 })] }} />);
     const table = screen.getByRole('table', { name: '同季度甲乙级比较' });
     expect(table).toHaveTextContent('甲级较乙级 +30.0 元/㎡/月');
-    expect(table).toHaveTextContent('甲级较乙级 0.0 百分点');
+    expect(table).toHaveTextContent('甲级较乙级 −4.0 百分点');
     expect(table).not.toHaveTextContent('2026Q2');
+    const rent = within(table).getByRole('row', { name: /净有效租金/ });
+    expect(rent.querySelector('i')).toHaveStyle({ width: '100%' });
+    const vacancy = within(table).getByRole('row', { name: /空置率/ });
+    const [a, b] = within(vacancy).getAllByRole('cell');
+    expect(a.querySelector('i')).toHaveStyle({ width: '0%' });
+    expect(b.querySelector('i')).toHaveStyle({ width: '4%' });
   });
 
   it('does not render any axes or table for completely unavailable observations', () => {

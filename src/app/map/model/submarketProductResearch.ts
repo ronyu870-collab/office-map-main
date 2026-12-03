@@ -5,6 +5,7 @@ import type { MarketBuilding } from './marketStatistics';
 import type { SubmarketIntelligence } from './submarketIntelligence';
 import type { ResearchMarketType } from './submarketResearchPresentation';
 import { mapOptionalNumber } from './vacancyMetrics';
+import { pointKey } from './submarketTrendDigest';
 
 export type ResearchProduct = 'office' | 'park';
 export type MarketProducts = { type: ResearchMarketType; officeCount: number; parkCount: number };
@@ -42,9 +43,18 @@ export function representativeResearchMetric(point: SubmarketTrendPoint | undefi
 }
 
 /** Mask sparse market points only in research presentation; preserve original observations and periods. */
-export function representativeProductTrend(data: readonly SubmarketTrendPoint[]): SubmarketTrendPoint[] {
-  return data.map(point => ({ ...point, rent: representativeResearchMetric(point, 'rent'),
-    vacancyPct: representativeResearchMetric(point, 'vacancyPct') }));
+export function representativeProductTrend(data: readonly SubmarketTrendPoint[], multiplePeriods = false): SubmarketTrendPoint[] {
+  const countPeriods = (metric: 'rent' | 'vacancyPct') => new Set(data.flatMap(point => {
+    const key = pointKey(point);
+    return key != null && representativeResearchMetric(point, metric) != null ? [key] : [];
+  })).size;
+  const allowRent = !multiplePeriods || countPeriods('rent') >= 2;
+  const allowVacancy = !multiplePeriods || countPeriods('vacancyPct') >= 2;
+  return data.map(point => ({
+    ...point,
+    rent: allowRent ? representativeResearchMetric(point, 'rent') : null,
+    vacancyPct: allowVacancy ? representativeResearchMetric(point, 'vacancyPct') : null,
+  }));
 }
 
 export function latestProductObservation(data: readonly SubmarketTrendPoint[], metric: 'rent' | 'vacancyPct') {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { internalResearchMarkers, structuredResearchCopy, submarketIntelligenceSchema } from '../../src/app/map/model/submarketIntelligence.ts';
+import { internalResearchMarkers, structuredResearchCopy, submarketIntelligenceV1Schema } from '../../src/app/map/model/submarketIntelligence.ts';
 
 export const version = '2026-11-27';
 const directory = new URL(`../../data/submarket-research/${version}/`, import.meta.url);
@@ -16,7 +16,7 @@ export function readEdition() {
   const markets = new Set();
   const signatures = [];
   return entries.map(file => {
-    const result = submarketIntelligenceSchema.safeParse(JSON.parse(readFileSync(new URL(file, directory), 'utf8')));
+    const result = submarketIntelligenceV1Schema.safeParse(JSON.parse(readFileSync(new URL(file, directory), 'utf8')));
     assert.ok(result.success, `${file}: ${JSON.stringify(result.error?.issues)}`);
     const data = result.data;
     assert.ok(!markets.has(data.market), `重复子市场 ${data.market}`);

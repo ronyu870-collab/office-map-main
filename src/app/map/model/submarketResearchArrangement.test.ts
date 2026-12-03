@@ -16,15 +16,14 @@ import feng from '../../../../data/submarket-research/2026-11-27/fengtai-park.js
 import yi from '../../../../data/submarket-research/2026-11-27/yizhuang.json';
 import media from '../../../../data/submarket-research/2026-11-27/tonghuihe.json';
 import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY } from './mapDomain';
-import { submarketIntelligenceSchema } from './submarketIntelligence';
+import { submarketIntelligenceV1Schema } from './submarketIntelligence';
 import { buildResearchPresentation } from './submarketResearchPresentation';
-import { configuredResearchMarketType } from './submarketProductResearch';
 import { MARKET_RESEARCH_ARRANGEMENTS, marketResearchArrangement, researchFullModules, researchAnalysisModules,
   visibleResearchFullModules, hasRepresentativeResearchTrend, researchCatalogReferences } from './submarketResearchArrangement';
 import type { SubmarketTrendPoint } from './submarketMarketTrend';
 import type { MarketBuilding } from './marketStatistics';
 
-const editions = [cbd, finance, zhong, lize, wang, yansha, yayao, dong, yu, tong, shang, bei, siji, feng, yi, media].map(edition => submarketIntelligenceSchema.parse(edition));
+const editions = [cbd, finance, zhong, lize, wang, yansha, yayao, dong, yu, tong, shang, bei, siji, feng, yi, media].map(edition => submarketIntelligenceV1Schema.parse(edition));
 const point = (quarter: number, samples: number): SubmarketTrendPoint => ({
   period: '2026Q' + quarter, year: 2026, quarter, rent: 90, vacancyPct: 18,
   rentSamples: samples, vacancySamples: samples, rentArea: 1000, vacancyArea: 1000,
@@ -51,17 +50,16 @@ describe('sixteen market research arrangements', () => {
     expect(plan.full).toContain('projects');
     expect(plan.full).toContain('profile');
     const snapshot = JSON.stringify(edition);
-    const projected = buildResearchPresentation(edition, configuredResearchMarketType(edition.market));
-    expect(projected.chapters.flatMap(chapter => chapter.facts.map(fact => fact.key)).sort()).toEqual(edition.facts.map(fact => fact.title).sort());
-    expect(projected.chapters.flatMap(chapter => chapter.observations.map(item => item.key)).sort()).toEqual(edition.observations.map(item => item.title).sort());
+    const projected = buildResearchPresentation(edition);
+    expect(projected.guide).toBeNull();
+    expect(projected.regionalNotes.every(note => Boolean(note.title && note.body))).toBe(true);
+    expect(projected.regionalNotes).not.toContainEqual(expect.objectContaining({ sourceIds: expect.anything() }));
     expect(projected.projects.map(item => item.buildingId)).toEqual(edition.projects.map(item => item.buildingId));
     if (plan.leadTitle) {
       expect(edition.observations.some(item => item.kind === 'inference' && item.title === plan.leadTitle)).toBe(true);
-      expect(projected.lead?.key).toBe(plan.leadTitle);
     }
     expect(JSON.stringify(edition)).toBe(snapshot);
-    expect(JSON.stringify(projected.chapters)).not.toContain('https://');
-    expect(JSON.stringify(projected.chapters)).not.toContain('"sourceIds"');
+    expect(JSON.stringify(projected)).not.toMatch(/https?:\/\/|公开市场研究|"sourceIds"/);
   });
   it('uses real availability rather than fixed chart counts', () => {
     for (const market of ['玉渊潭', '四季青']) {
@@ -90,6 +88,6 @@ describe('sixteen market research arrangements', () => {
   it('does not overwrite a newly edited positioning', () => {
     const edition = editions.find(item => item.market === '金融街')!;
     const positioning = '管理员维护的新市场定位';
-    expect(buildResearchPresentation({ ...edition, positioning }, 'office').positioning).toBe(positioning);
+    expect(buildResearchPresentation({ ...edition, positioning }).positioning).toBe(positioning);
   });
 });

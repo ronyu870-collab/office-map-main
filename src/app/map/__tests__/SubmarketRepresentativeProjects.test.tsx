@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { MarketBuilding, MarketMetric } from '../model/marketStatistics';
 import { selectRepresentativeProjects, SubmarketRepresentativeProjects } from '../components/SubmarketRepresentativeProjects';
@@ -71,17 +71,43 @@ describe('SubmarketRepresentativeProjects', () => {
       building('园区项目', 'BP', [metric(90_000, 440, { vacancy_rate: '0.1234' })]),
     ] };
     const { rerender } = render(<SubmarketRepresentativeProjects {...props} compact />);
-    expect(screen.getByText('2026Q2 · 净有效租金 300 元/㎡/月 · 空置率 10%')).toBeTruthy();
-    expect(screen.getByText('2026Q2 · 净有效租金 0 元/㎡/月 · 空置率 0%')).toBeTruthy();
-    expect(screen.getByText('2026Q2 · 净有效租金 440 元/㎡/月 · 空置率 12.34%')).toBeTruthy();
-    expect(screen.queryByText(/净有效租金 800/)).toBeNull();
-    expect(screen.queryByRole('button', { name: /市场深度分析/ })).toBeNull();
+    function expectProjectMetrics() {
+      for (const [name, rent, vacancy] of [
+        ['指定项目', '300', '10%'], ['乙级项目', '0', '0%'], ['园区项目', '440', '12.34%'],
+      ]) {
+        const card = within(screen.getByRole('button', { name }).closest('li')!);
+        expect(card.getByText('2026Q2')).toBeVisible();
+        expect(card.getByText('净有效租金').nextElementSibling).toHaveTextContent(new RegExp(`^${rent} 元/㎡/月$`));
+        expect(card.getByText('空置率').nextElementSibling).toHaveTextContent(new RegExp(`^${vacancy}$`));
+        expect(card.queryByText('800')).not.toBeInTheDocument();
+      }
+    }
+    expectProjectMetrics();
+    expect(screen.queryByText('市场深度分析与区域比较')).not.toBeInTheDocument();
     rerender(<SubmarketRepresentativeProjects {...props} />);
-    expect(screen.getByRole('button', { name: /市场深度分析/ })).toBeTruthy();
+    expectProjectMetrics();
+    expect(screen.getByText('市场深度分析与区域比较').closest('details')).not.toHaveAttribute('open');
     const curated = [{ ...selectRepresentativeProjects(props.buildings, props.submarket)[0], role: '研究指定' }];
     const supplemented = selectRepresentativeProjects(props.buildings, props.submarket, curated);
     expect(supplemented[0].role).toBe('研究指定');
     expect(supplemented.map(({ project }) => project.id)).toEqual(['指定项目', '乙级项目', '园区项目']);
+  });
+
+  it('falls back to eligible visible projects when filters exclude every guide pick', () => {
+    const onOpen = vi.fn();
+    const stock = { submarket: 'CBD' };
+    const picks = ['精选一号', '精选二号', '精选三号'].map(name => building(name, 'A', [metric(1000, 250)], stock));
+    const other = building('可见乙级楼宇', 'B', [metric(1000, 165)], stock);
+    const curated = picks.map(({ id }) => ({ buildingId: id!, role: '精选', reason: '研究项目' }));
+    const props = { submarket: 'CBD', guideProjects: true, curated, onOpen };
+    const { rerender } = render(<SubmarketRepresentativeProjects {...props} buildings={[...picks, other]} />);
+    expect(screen.getByRole('button', { name: '精选一号' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '可见乙级楼宇' })).not.toBeInTheDocument();
+    rerender(<SubmarketRepresentativeProjects {...props} buildings={[other, visible[0]]} />);
+    expect(screen.queryByRole('button', { name: /精选/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: visible[0].name! })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '可见乙级楼宇' }));
+    expect(onOpen).toHaveBeenCalledWith(other.id);
   });
 
   it('opens real projects by ID and loads only authorized photo metadata when visible', async () => {
@@ -89,12 +115,27 @@ describe('SubmarketRepresentativeProjects', () => {
     const withPhoto = { ...visible[0], photos: [{ id: photoId, caption: '大楼外立面' }] };
     const other = { ...visible[4], photos: [{ id: 'placeholder', caption: '假图' }] };
     const onOpen = vi.fn();
-    loadPhoto.mockImplementation(() => new Promise(() => {}));
-    render(<SubmarketRepresentativeProjects buildings={[withPhoto, other]} submarket="望京-酒仙桥" onOpen={onOpen} compact />);
+    loadPhoto.mockResolvedValue({ url: 'https://example.com/building.jpg' });
+    const projects = { buildings: [withPhoto, other], submarket: '望京-酒仙桥', onOpen };
+    const { container, rerender } = render(<SubmarketRepresentativeProjects {...projects} compact />);
     fireEvent.click(screen.getByRole('button', { name: '规模项目' }));
     expect(onOpen).toHaveBeenCalledWith('规模项目');
+    expect(container.querySelector('.submarket-project-grid')).toHaveAttribute('data-compact');
+    expect(loadPhoto).not.toHaveBeenCalled();
+    rerender(<SubmarketRepresentativeProjects {...projects} />);
     await waitFor(() => expect(loadPhoto).toHaveBeenCalledWith('规模项目', photoId, expect.any(AbortSignal), 'preview', expect.anything()));
-    expect(screen.getAllByRole('button', { name: '收起图片' })).toHaveLength(1);
-    expect(loadPhoto).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('img', { name: '规模项目实景' })).toBeVisible();
+    const preview = screen.getByRole('img', { name: '规模项目实景' });
+    const readingContext = loadPhoto.mock.calls[0][4];
+    loadPhoto.mockResolvedValueOnce({ url: 'https://example.com/original.jpg' });
+    fireEvent.error(preview);
+    await waitFor(() => expect(loadPhoto).toHaveBeenCalledWith('规模项目', photoId, expect.any(AbortSignal), 'original', readingContext));
+    const original = await screen.findByRole('img', { name: '规模项目实景' });
+    expect(original).toHaveAttribute('src', 'https://example.com/original.jpg');
+    fireEvent.error(original);
+    expect(screen.queryByRole('img', { name: '规模项目实景' })).not.toBeInTheDocument();
+    expect(container.querySelectorAll('.submarket-project-photo')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '收起图片' })).not.toBeInTheDocument();
+    expect(loadPhoto).toHaveBeenCalledTimes(2);
   });
 });

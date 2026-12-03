@@ -1,14 +1,15 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY } from './mapDomain';
-import { readSubmarketIntelligence, submarketIntelligenceSchema, type SubmarketIntelligence } from './submarketIntelligence';
+import cbdGuide from '../../../../data/submarket-research/2026-12-03/cbd.json';
+import { readSubmarketIntelligence, submarketGuideV2Schema, submarketIntelligenceV1Schema, type SubmarketIntelligenceV1 } from './submarketIntelligence';
 import { readSubmarketProfileRow } from './submarketProfile';
 import { publicBriefReviewErrors, visibleSubmarketProfile } from './submarketPublication';
 import { computeSubmarketTrends } from './submarketMarketTrend';
 import { submarketResearchSignal } from './submarketResearchSignal';
 
 const edition = Object.values(import.meta.glob('../../../../data/submarket-research/2026-11-27/*.json',
-  { eager: true, import: 'default' })).map(entry => submarketIntelligenceSchema.parse(entry));
+  { eager: true, import: 'default' })).map(entry => submarketIntelligenceV1Schema.parse(entry));
 const cbd = edition.find(item => item.market === 'CBD')!;
 const lize = edition.find(item => item.market === '丽泽')!;
 
@@ -24,7 +25,7 @@ describe('structured submarket research edition', () => {
   });
 
   it('rejects dangling citations, unsupported figures, future verification and invalid links', () => {
-    const invalid = (patch: Partial<SubmarketIntelligence>) => submarketIntelligenceSchema.safeParse({ ...cbd, ...patch }).success;
+    const invalid = (patch: Partial<SubmarketIntelligenceV1>) => submarketIntelligenceV1Schema.safeParse({ ...cbd, ...patch }).success;
     const [head, ...rest] = cbd.facts;
     expect(invalid({ facts: [{ ...head, sourceIds: ['wrong'] }, ...rest] })).toBe(false);
     expect(invalid({ facts: [{ ...head, measure: { value: '987654', unit: '家' } }, ...rest] })).toBe(false);
@@ -36,7 +37,28 @@ describe('structured submarket research edition', () => {
     const profile = readSubmarketProfileRow({ research: { ...cbd, positioning: '客户草稿' } }, 'CBD');
     expect(publicBriefReviewErrors(profile)).toHaveLength(1);
     expect(visibleSubmarketProfile(profile, true).research).toBeUndefined();
-    expect(submarketIntelligenceSchema.safeParse(lize).success).toBe(true);
+    expect(submarketIntelligenceV1Schema.safeParse(lize).success).toBe(true);
+  });
+
+  it('publishes the CBD guide without exposing citation fields and rejects evidence copy', () => {
+    const guide = submarketGuideV2Schema.parse(cbdGuide);
+    const profile = readSubmarketProfileRow({ research: guide }, 'CBD');
+    expect(publicBriefReviewErrors(profile)).toEqual([]);
+    expect(guide.guide.industry.summary).toContain('据 2026 年 6 月官方统计，北京 CBD 功能区汇集全市约半数跨国公司地区总部');
+    expect(publicBriefReviewErrors({ ...profile, research: { ...guide, summary: '北京CBD功能区汇集跨国公司地区总部。' } })).toEqual([]);
+    const visible = visibleSubmarketProfile(profile, true).research;
+    expect(visible).toMatchObject({ version: 2, summary: guide.summary, guide: guide.guide, highlights: guide.highlights });
+    expect(visible).not.toHaveProperty('sources');
+    expect(visible?.projects).toEqual(guide.projects.map(({ buildingId, role, reason }) => ({ buildingId, role, reason })));
+    expect(profile.research?.sources).toEqual(guide.sources);
+
+    for (const summary of ['研究报告指出需求回升。', '监测数据显示需求回升。', '据某机构报告，需求回升。']) {
+      expect(publicBriefReviewErrors({ ...profile, research: { ...guide, summary } })).toHaveLength(1);
+    }
+    expect(publicBriefReviewErrors({ ...profile, research: { ...guide, summary: '汇丰银行和正大集团在此办公。' } })).toHaveLength(0);
+    const attributed = { ...profile, research: { ...guide, summary: '公开市场研究显示租金上涨。' } };
+    expect(publicBriefReviewErrors(attributed)).toHaveLength(1);
+    expect(visibleSubmarketProfile(attributed, true).research).toBeUndefined();
   });
 });
 

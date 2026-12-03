@@ -2,12 +2,13 @@ import * as React from 'react';
 import { fetchSubmarketResearchHistory } from '@/src/services/mapDataClient';
 import { normalizeMapSubmarket } from '../model/marketIdentity';
 import type { MarketBuilding } from '../model/marketStatistics';
-import { researchFocus, type SubmarketIntelligence, type SubmarketResearchVersion } from '../model/submarketIntelligence';
+import { researchFocus, type SubmarketGuideV2, type SubmarketIntelligenceV1, type SubmarketIntelligence, type SubmarketResearchVersion } from '../model/submarketIntelligence';
 import { SubmarketEditorField as Field } from './SubmarketEditorField';
 
 const focusLabels = ['甲乙级租金差', '同样本租金变化', '同样本空置率变化', '存量项目构成'];
 const factLabels = { place: '区位与载体', industry: '产业', policy: '政策', transit: '交通', supply: '供应' } as const;
 const scopeLabels = { administrative: '行政区', functional: '功能区', project: '项目', network: '交通网络', external_market: '外部报告口径' } as const;
+const highlightLabels = [['supply', '供应'], ['demand', '需求'], ['outlook', '展望']] as const;
 const observationLabels = { inference: '研究推断', outlook: '未来判断' } as const;
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 
@@ -52,8 +53,11 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
   const projects = buildings.flatMap(building => building.id && normalizeMapSubmarket(building.submarket) === name
     ? [[building.id, building.name ?? building.id] as const] : []);
   const emptyProject = { buildingId: projects[0]?.[0] ?? '', role: '', reason: '', sourceIds: [] };
-  const update = (patch: Partial<SubmarketIntelligence>) => {
-    if (research) onChange({ ...research, ...patch });
+  const updateV1 = (patch: Partial<SubmarketIntelligenceV1>) => {
+    if (research?.version === 1) onChange({ ...research, ...patch });
+  };
+  const updateV2 = (patch: Partial<SubmarketGuideV2>) => {
+    if (research?.version === 2) onChange({ ...research, ...patch });
   };
 
   const entries = <T,>(label: string, rows: T[], limit: number, empty: T, change: (rows: T[]) => void,
@@ -69,7 +73,7 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
 
   const sourceChoices = (ids: string[], save: (ids: string[]) => void) => <fieldset className="submarket-intelligence-source-choices">
     <legend>引用来源</legend>
-    {research?.sources.length ? research.sources.map((source, index) => <label key={index}>
+    {research?.sources?.length ? research.sources.map((source, index) => <label key={index}>
       <input type="checkbox" checked={ids.includes(source.id)}
         onChange={event => save(event.currentTarget.checked ? [...ids, source.id] : ids.filter(id => id !== source.id))} />
       {source.title || source.id || '未命名来源'}
@@ -79,20 +83,50 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
   return <fieldset className="submarket-intelligence-editor" disabled={disabled}>
     <legend>结构化研究</legend>
     {research ? <>
-      <Field label="市场定位" value={research.positioning} onChange={positioning => update({ positioning })} />
-      <Field label="研究更新日期" value={research.updatedOn} onChange={updatedOn => update({ updatedOn })} />
-      <Choice label="行情观察" value={research.focus} values={researchFocus.map((key, index) => [key, focusLabels[index]])}
-        onChange={focus => update({ focus })} />
-      {entries('来源', research.sources, 20, {
+      <Field label="市场定位" value={research.positioning} onChange={positioning => onChange({ ...research, positioning })} />
+      <Field label="研究更新日期" value={research.updatedOn} onChange={updatedOn => onChange({ ...research, updatedOn })} />
+      {research.version === 1 ? <Choice label="行情观察" value={research.focus} values={researchFocus.map((key, index) => [key, focusLabels[index]])}
+        onChange={focus => updateV1({ focus })} /> : <>
+        {entries('商圈标签', research.tags, 5, '', tags => updateV2({ tags }),
+          (tag, set) => <Field label="标签" value={tag} onChange={set} />)}
+        <Field label="商圈总览" value={research.summary} multi onChange={summary => updateV2({ summary })} />
+        {([
+          ['location', '区位与交通', { boundary: '区位边界', metroLines: '地铁线路', stations: '核心站点', commute: '通勤信息' }],
+          ['industry', '产业与代表企业', { summary: '产业概况', industries: '核心产业', representativeTenants: '代表企业' }],
+          ['amenities', '商务氛围与配套', { summary: '配套概况', highlights: '配套亮点' }],
+          ['selectionAdvice', '选址参考', { suitableFor: '适合入驻', considerations: '选址注意' }],
+        ] as const).map(([key, label, fields]) => <details className="submarket-intelligence-editor-group" key={key}>
+          <summary>{label}</summary>
+          {Object.entries(research.guide[key]).map(([field, value]) => {
+            const labels: Record<string, string> = fields;
+            const save = (next: string | string[]) => updateV2({ guide: { ...research.guide, [key]: { ...research.guide[key], [field]: next } } });
+            return Array.isArray(value) ? <React.Fragment key={field}>
+              {entries(labels[field], value, field === 'representativeTenants' ? 30 : field === 'stations' ? 20 : 12,
+                '', save, (item, set) => <Field label={labels[field]} value={item} onChange={set} />)}
+            </React.Fragment> : <Field key={field} label={labels[field]} value={value} multi onChange={save} />;
+          })}
+        </details>)}
+        {entries('近期动态', research.highlights, 4, { title: '', body: '', kind: 'supply' as const }, highlights => updateV2({ highlights }),
+          (row, set) => <>
+            <Choice label="主题" value={row.kind} values={highlightLabels} onChange={kind => set({ ...row, kind })} />
+            <Field label="动态标题" value={row.title} onChange={title => set({ ...row, title })} />
+            <Field label="动态正文" value={row.body} multi onChange={body => set({ ...row, body })} />
+          </>)}
+      </>}
+      {entries('来源', research.sources ?? [], 20, {
         id: '', title: '', publisher: '', url: '', publishedOn: null, observedAt: '', verifiedOn: today(),
         scope: '', scopeType: 'functional', basis: '',
-      }, sources => update({ sources }), (row, set) => <>
+      }, sources => onChange({ ...research, sources }), (row, set) => <>
         <Field label="引用编号（英文字母、数字和连字符）" value={row.id} onChange={id => {
           const rewrite = <T extends { sourceIds: string[] }>(items: T[]) => items.map(item => ({
             ...item, sourceIds: item.sourceIds.map(sourceId => sourceId === row.id ? id : sourceId),
           }));
-          update({ sources: research.sources.map(source => source === row ? { ...row, id } : source),
-            facts: rewrite(research.facts), observations: rewrite(research.observations), projects: rewrite(research.projects) });
+          const sources = (research.sources ?? []).map(source => source === row ? { ...row, id } : source);
+          if (research.version === 1) {
+            updateV1({ sources, facts: rewrite(research.facts), observations: rewrite(research.observations), projects: rewrite(research.projects) });
+          } else {
+            updateV2({ sources, projects: research.projects.map(project => project.sourceIds ? rewrite([{ ...project, sourceIds: project.sourceIds }])[0] : project) });
+          }
         }} />
         <Field label="来源标题" value={row.title} onChange={title => set({ ...row, title })} />
         <Field label="发布机构" value={row.publisher} onChange={publisher => set({ ...row, publisher })} />
@@ -105,8 +139,8 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
         <Field label="适用范围" value={row.scope} onChange={scope => set({ ...row, scope })} />
         <Field label="证据摘要" value={row.basis} multi onChange={basis => set({ ...row, basis })} />
       </>)}
-      {entries('事实', research.facts, 16, { title: '', body: '', kind: 'place', status: 'observed', sourceIds: [] },
-        facts => update({ facts }), (row, set) => <>
+      {research.version === 1 && entries('事实', research.facts, 16, { title: '', body: '', kind: 'place', status: 'observed', sourceIds: [] },
+        facts => updateV1({ facts }), (row, set) => <>
           <Field label="事实标题" value={row.title} onChange={title => set({ ...row, title })} />
           <Field label="事实内容" value={row.body} multi onChange={body => set({ ...row, body })} />
           <Choice label="事实类型" value={row.kind} values={Object.entries(factLabels) as [typeof row.kind, string][]}
@@ -121,8 +155,8 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
             onChange={lines => set({ ...row, lines: lines ? lines.split(/[,，]/) : undefined })} /> : null}
           {sourceChoices(row.sourceIds, sourceIds => set({ ...row, sourceIds }))}
         </>)}
-      {entries('观点', research.observations, 8, { title: '', body: '', kind: 'inference', asOf: today(), scope: name, limitation: '', sourceIds: [] },
-        observations => update({ observations }), (row, set) => <>
+      {research.version === 1 && entries('观点', research.observations, 8, { title: '', body: '', kind: 'inference', asOf: today(), scope: name, limitation: '', sourceIds: [] },
+        observations => updateV1({ observations }), (row, set) => <>
           <Field label="观点标题" value={row.title} onChange={title => set({ ...row, title })} />
           <Field label="观点正文" value={row.body} multi onChange={body => set({ ...row, body })} />
           <Choice label="观点类型" value={row.kind} values={Object.entries(observationLabels) as [typeof row.kind, string][]}
@@ -132,13 +166,16 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
           <Field label="证据边界" value={row.limitation} onChange={limitation => set({ ...row, limitation })} />
           {sourceChoices(row.sourceIds, sourceIds => set({ ...row, sourceIds }))}
         </>)}
-      {entries('代表项目', research.projects, projects.length ? 8 : research.projects.length, emptyProject,
-        rows => update({ projects: rows }), (row, set) => <>
+      {entries('代表项目', research.projects, projects.length ? 8 : research.projects.length,
+        research.version === 1 ? emptyProject : { ...emptyProject, sourceIds: undefined },
+        rows => research.version === 1
+          ? updateV1({ projects: rows.map(row => ({ ...row, sourceIds: row.sourceIds ?? [] })) })
+          : updateV2({ projects: rows }), (row, set) => <>
           <Choice label="楼宇" value={row.buildingId} values={projects.some(([id]) => id === row.buildingId)
             ? projects : [[row.buildingId, '当前名录未找到该项目'], ...projects]} onChange={buildingId => set({ ...row, buildingId })} />
           <Field label="代表性" value={row.role} onChange={role => set({ ...row, role })} />
           <Field label="选择依据" value={row.reason} multi onChange={reason => set({ ...row, reason })} />
-          {sourceChoices(row.sourceIds, sourceIds => set({ ...row, sourceIds }))}
+          {sourceChoices(row.sourceIds ?? [], sourceIds => set({ ...row, sourceIds: sourceIds.length || research.version === 1 ? sourceIds : undefined }))}
         </>)}
     </> : <button type="button" className="submarket-quiet-action" onClick={() => onChange({
       version: 1, market: name, positioning: '', updatedOn: today(), focus: 'stock', sources: [], facts: [], observations: [], projects: [],
