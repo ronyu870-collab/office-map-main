@@ -1,7 +1,7 @@
 'use client';
 
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -18,8 +18,8 @@ import {
   type ReportDocumentDescriptor,
 } from '@/src/lib/research-studio/contract';
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
-import { describeResearchView, historyModes, quadrantAreas, researchView, sectionNames } from '@/src/lib/quarterly-research/readingView';
-import { useReadingParam, useReadingSearch } from '../useReadingParam';
+import { describeResearchView, historyModes, quadrantAreas, quarterlyReadingHref, researchView, sectionNames } from '@/src/lib/quarterly-research/readingView';
+import { ResearchReadingScope, useReadingParam, useReadingSearch } from '../useReadingParam';
 import { HistoryDualChart } from './components/HistoryDualChart';
 import { SpatialSubmarketWorkspace, type SpatialMetricKey } from './components/SpatialSubmarketWorkspace';
 import { RentVacancyMatrix } from './components/RentVacancyMatrix';
@@ -61,10 +61,21 @@ function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescr
   };
 }
 
-export function QuarterlyResearchFlagship() {
+type FlagshipOptions = {
+  embedded?: boolean;
+  visible?: boolean;
+  edition?: ResearchEdition;
+  scrollRoot?: RefObject<HTMLDivElement | null>;
+  onReadingHrefChange?: (href: string) => void;
+  onAccessRevoked?: () => void;
+};
+
+export function QuarterlyResearchFlagship(options: FlagshipOptions = {}) {
   const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
+  const outerSearch = useReadingSearch();
+  const embedded = options.embedded || new URLSearchParams(outerSearch).get('embed') === '1';
 
   const allowed =
     status === 'authenticated'
@@ -73,29 +84,41 @@ export function QuarterlyResearchFlagship() {
   const token = allowed ? session?.session.access_token : undefined;
   const owner = allowed ? session?.user.id : undefined;
   if (!allowed || !token || !owner) {
+    const Content = options.scrollRoot ? 'div' : 'main';
+    const Heading = options.scrollRoot ? 'h3' : 'h1';
     return (
-      <main className={styles.statusPage}>
-        <h1>北京写字楼季度研究</h1>
+      <Content className={styles.statusPage}>
+        <Heading>北京写字楼季度研究</Heading>
         <p>{status === 'loading' ? '正在确认登录状态…' : '此报告仅限管理员访问。'}</p>
-        <div className={styles.statusActions}>
+        {!embedded && <div className={styles.statusActions}>
           <Link href={status === 'unauthenticated' ? '/login' : origin.href} className={styles.statusLink}>
             {status === 'unauthenticated' ? '前往登录' : origin.label}
           </Link>
-        </div>
-      </main>
+        </div>}
+      </Content>
     );
   }
 
-  return <FlagshipReader key={owner} owner={owner} token={token} />;
+  const reader = <FlagshipReader key={owner} {...options} owner={owner} token={token} embedded={embedded} />;
+  return embedded ? (
+    <ResearchReadingScope key={owner} initialSearch={options.embedded ? '' : outerSearch}>{reader}</ResearchReadingScope>
+  ) : reader;
 }
 
-function FlagshipReader({ owner, token }: { owner: string; token: string }) {
+function FlagshipReader({
+  owner, token, embedded, visible = true, edition: controlledEdition, scrollRoot, onReadingHrefChange, onAccessRevoked,
+}: FlagshipOptions & { owner: string; token: string }) {
+  const Content = scrollRoot ? 'div' : 'main';
+  const Heading = scrollRoot ? 'h3' : 'h1';
   const origin = useWorkspaceOrigin();
   const pitchEnabled = usePitchHandoffEnabled();
   const tokenRef = useRef(token);
   useLayoutEffect(() => { tokenRef.current = token; }, [token]);
 
-  const [edition, setEdition] = useReadingParam<ResearchEdition>('edition','2026Q3',researchEditions);
+  const [urlEdition, setEdition] = useReadingParam<ResearchEdition>('edition', researchEditions[0], researchEditions);
+  const edition = controlledEdition ?? urlEdition;
+  const legacyHref = `/quarterly-research?edition=${edition}`;
+  const compareHref = `/quarterly-research/compare?edition=${edition}`;
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
     owner: string;
@@ -130,8 +153,12 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
     if (mode && panel) setHistoryMode(mode);
     setChart(panel?.dataset.reportChart ?? null);
   }
-  const citation = researchView('flagship', search);
+  const citation = useMemo(() => researchView('flagship', search), [search]);
+  const readingHref = quarterlyReadingHref(edition, citation);
+  useLayoutEffect(() => { onReadingHrefChange?.(readingHref); }, [readingHref, onReadingHrefChange]);
+
   useEffect(() => {
+    if (scrollRoot) return;
     const beforePrint = () => {
       const main = document.querySelector<HTMLElement>('main[data-print-section]');
       const section = document.getElementById(activeScene);
@@ -143,10 +170,10 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
     };
     window.addEventListener('beforeprint',beforePrint);
     return () => window.removeEventListener('beforeprint',beforePrint);
-  }, [activeScene,chart]);
+  }, [activeScene, chart, scrollRoot]);
   const [offline, setOffline] = useState(false);
   useLayoutEffect(() => {
-    if (!payload) return;
+    if (!payload || scrollRoot) return;
     const restore = () => {
       const id = new URLSearchParams(window.location.search).get('section');
       if (id && flagshipSections.includes(id)) {
@@ -158,11 +185,12 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
     restore();
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
-  }, [payload]);
-  useActiveReportScene(flagshipSections, setActiveScene, Boolean(payload));
-  const lastLoggedRef = useRef<string | null>(null);
+  }, [payload, scrollRoot]);
+  useActiveReportScene(flagshipSections, setActiveScene, visible && Boolean(payload), scrollRoot);
+  const shouldLoad = visible || Boolean(payload);
 
   useEffect(() => {
+    if (!shouldLoad) return;
     const controller = new AbortController();
     let stopped = false;
     const endpoint = `/api/quarterly-research/v2?edition=${edition}`;
@@ -172,6 +200,12 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
       controller.abort();
       setLoaded(null);
       setLoadingEdition(false);
+    };
+
+    const revokeAccess = () => {
+      clearProtected();
+      setFailure({ key: requestKey, message: ACCESS_CHANGED });
+      onAccessRevoked?.();
     };
 
     async function request(method?: 'HEAD') {
@@ -188,8 +222,7 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
         const response = await request();
         if (stopped) return;
         if (response.status === 401 || response.status === 403) {
-          clearProtected();
-          setFailure({ key: requestKey, message: ACCESS_CHANGED });
+          revokeAccess();
           return;
         }
         if (!response.ok) throw new Error(TEMP_UNAVAILABLE);
@@ -204,12 +237,6 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
         setCompareArea(prev =>
           prev === '全市' || nextPayload.coreAreas.includes(prev) ? prev : '全市',
         );
-
-        const auditKey = `${owner}:${nextPayload.edition}`;
-        if (lastLoggedRef.current !== auditKey) {
-          lastLoggedRef.current = auditKey;
-          trackReportDisplayed(buildDescriptor(nextPayload), true, 'v2_flagship');
-        }
       } catch {
         if (!stopped) setFailure({ key: requestKey, message: TEMP_UNAVAILABLE });
       } finally {
@@ -223,8 +250,7 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
         const response = await request('HEAD');
         if (stopped) return;
         if ([401,403].includes(response.status)) {
-          clearProtected();
-          setFailure({ key: requestKey, message: ACCESS_CHANGED });
+          revokeAccess();
         } else setOffline(!response.ok);
       } catch {
         if (!stopped) setOffline(true);
@@ -257,9 +283,15 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [owner, edition, attempt, requestKey, setSelectedArea, setCompareArea]);
+  }, [owner, edition, attempt, requestKey, setSelectedArea, setCompareArea, shouldLoad, onAccessRevoked]);
 
   const descriptor = useMemo(() => (payload ? buildDescriptor(payload) : null), [payload]);
+  const loggedEditions = useRef(new Set<string>());
+  useEffect(() => {
+    if (!visible || !descriptor || loggedEditions.current.has(descriptor.edition)) return;
+    loggedEditions.current.add(descriptor.edition);
+    trackReportDisplayed(descriptor, true, 'v2_flagship');
+  }, [descriptor, visible]);
 
   const trackControl = useCallback(
     (section: string, control: string) => {
@@ -290,10 +322,10 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
 
   if (!payload) {
     return (
-      <main className={styles.statusPage}>
-        <h1>北京写字楼季度研究</h1>
-        <div className={styles.segmented} role="group" aria-label="季度版本切换">{researchEditions.map(value =>
-          <button key={value} className={styles.segmentBtn} aria-pressed={value === edition} onClick={() => setEdition(value)}>{value.replace('Q',' Q')}</button>)}</div>
+      <Content className={embedded ? `${styles.statusPage} ${styles.embedded}` : styles.statusPage}>
+        <Heading>北京写字楼季度研究</Heading>
+        {!embedded && <div className={styles.segmented} role="group" aria-label="季度版本切换">{researchEditions.map(value =>
+          <button key={value} className={styles.segmentBtn} aria-pressed={value === edition} onClick={() => setEdition(value)}>{value.replace('Q',' Q')}</button>)}</div>}
         <p role="status">{error || '正在载入季度报告…'}</p>
         <div className={styles.statusActions}>
           {error && (
@@ -301,21 +333,19 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
               重新加载
             </button>
           )}
-          <Link href="/quarterly-research" className={styles.statusLink}>
-            返回旧版报告
-          </Link>
-          <Link href={origin.href} className={styles.statusLink}>
-            {origin.label}
-          </Link>
+          {!embedded && <>
+            {error !== ACCESS_CHANGED && <Link href={legacyHref} className={styles.statusLink}>老版本</Link>}
+            <Link href={origin.href} className={styles.statusLink}>{origin.label}</Link>
+          </>}
         </div>
-      </main>
+      </Content>
     );
   }
 
   return (
-    <div className={styles.page}>
+    <div className={embedded ? `${styles.page} ${styles.embedded}` : styles.page}>
       {offline && <p className={styles.connection} role="status">连接暂时中断，当前报告可继续阅读。</p>}
-      <ReportTopBar
+      {!embedded && <ReportTopBar
         title="北京写字楼研究"
         homeHref={origin.href}
         homeLabel={origin.label}
@@ -346,6 +376,11 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
               ))}
             </div>
 
+            <nav className={styles.versionActions} aria-label="报告版本">
+              <Link href={legacyHref} className={styles.subtleLink}>老版本</Link>
+              <Link href={compareHref} className={styles.subtleLink}>新老对照</Link>
+            </nav>
+
             {pitchEnabled && (
               <span className={styles.desktopOnly}>
                 <PitchHandoffLink
@@ -359,9 +394,9 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
             <button type="button" className={`${styles.subtleLink} ${styles.desktopOnly}`} onClick={() => window.print()}>打印当前视图</button>
           </>
         }
-      />
+      />}
 
-      <ReportTocDrawer
+      {!embedded && <ReportTocDrawer
         open={drawerOpen}
         title={`报告目录 · ${payload.shortTitle}`}
         scenes={SCENE_ANCHORS}
@@ -382,17 +417,18 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
             <Link href="/research" className={styles.subtleLink}>
               返回研究报告中心
             </Link>
-            <Link href="/quarterly-research" className={styles.subtleLink}>
-              返回旧版研究报告
+            <Link href={legacyHref} className={styles.subtleLink}>
+              查看 {edition.replace('Q', ' Q')} 老版本
             </Link>
+            <Link href={compareHref} className={styles.subtleLink}>新老版本对照</Link>
             <Link href={origin.href} className={styles.subtleLink}>
               {origin.label}
             </Link>
           </>
         }
-      />
+      />}
 
-      <main className={styles.main} data-print-section={activeScene} onPointerDownCapture={event=>selectChart(event.target)} onFocusCapture={event=>selectChart(event.target)}>
+      <Content className={styles.main} data-print-section={activeScene} onPointerDownCapture={event=>selectChart(event.target)} onFocusCapture={event=>selectChart(event.target)}>
         <div className={styles.printHeading}>{payload.shortTitle} · {sectionNames[activeScene]}<br />来源：{payload.sourceLabel} · {payload.scope}<br />{describeResearchView(citation)}</div>
         {/* Editorial Magazine Cover + Key Figures Shelf */}
         <section id="scene-overview" className={styles.section}>
@@ -403,9 +439,9 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
                   <span className={styles.heroEditionTag}>{payload.shortTitle} · 季度研究</span>
                   <span>{payload.scope}</span>
                 </div>
-                <h1 className={styles.heroTitle} aria-label={payload.headline}>
+                <Heading className={styles.heroTitle} aria-label={payload.headline}>
                   {payload.headline.split(/(?<=，)/).map((clause, index) => <span key={index}>{clause}</span>)}
-                </h1>
+                </Heading>
                 <p className={styles.heroSubtitle}>{payload.intro}</p>
               </div>
 
@@ -424,7 +460,7 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
                   </button>
                 )}
                 {pitchEnabled && (
-                  <span className={styles.mobileOnly}>
+                  <span className={embedded ? undefined : styles.mobileOnly}>
                     <PitchHandoffLink
                       source={{ kind: 'quarterly-research', edition: payload.edition, view: citation }}
                       className={styles.toggleButton}
@@ -560,7 +596,7 @@ function FlagshipReader({ owner, token }: { owner: string; token: string }) {
           payload={payload}
           onTrackControl={control => trackControl('scene-outlook', control)}
         />
-      </main>
+      </Content>
     </div>
   );
 }

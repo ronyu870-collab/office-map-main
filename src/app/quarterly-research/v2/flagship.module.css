@@ -23,7 +23,7 @@
   padding: clamp(24px, 6vw, 80px);
 }
 
-.statusPage h1 {
+.statusPage :is(h1, h3) {
   font-size: var(--rs-fs-hero);
   font-weight: 600;
   margin: 0;
@@ -1228,4 +1228,89 @@
   .main { print-color-adjust: exact; }
   .main svg { max-width: 100%; }
   .printHeading { display: block; margin-bottom: 8mm; font-size: 11pt; }
+}
+
+.embedded {
+  min-height: 100%;
+}
+
+.embedded .main {
+  padding-top: clamp(14px, 2cqi, 28px);
+}
+
+@container flagship-reader (width > 1080px) {
+  .heroTitle { font-size: clamp(32px, 2.7cqi, 55px); }
+}
+
+@container flagship-reader (width <= 1080px) {
+  .heroCover,
+  .reportedCompareGrid,
+  .twoColSpatial,
+  .twoColMatrix,
+  .twoColBalanced,
+  .forecastGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .heroCopyCol { padding: 0 0 20px; }
+  .heroTitle { font-size: clamp(28px, 4.4cqi, 44px); }
+
+  .heroPhotoCol {
+    min-height: 0;
+    height: clamp(160px, 30cqi, 265px);
+  }
+
+  .kpiShelf { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .smallMultiplesGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpiValueRow { flex-wrap: wrap; }
+}
+
+@container flagship-reader (width <= 680px) {
+  .kpiShelf { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  .qoqStatList,
+  .conclusionGrid,
+  .macroGrid,
+  .comparePickers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .smallMultipleHead { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .smallMultipleCard { gap: 4px; }
+  .cartogramGrid { gap: 6px; grid-template-rows: repeat(3, minmax(84px, auto)); }
+  .cartogramStage { padding: 8px; min-height: 0; gap: 8px; }
+  .cartogramTile { padding: 8px 4px; gap: 5px; }
+  .cartogramValue { font-size: 16px; }
+  .compassHint { display: none; }
+  .cartogramBenchmark { padding: 6px 3px; }
+  .panel { padding: 16px; }
+  .rankRow { grid-template-columns: 80px minmax(0, 1fr) 64px 48px; }
+}
+
+.versionActions {
+  display: flex;
+  align-items: center;
+}
+
+.versionActions .subtleLink {
+  border-radius: var(--rs-radius-pill);
+  color: var(--rs-brand);
+}
+
+@media (width < 1600px) {
+  .desktopOnly {
+    display: none;
+  }
+}
+
+@media (width < 1280px) {
+  .versionActions {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .versionActions .subtleLink {
+    min-height: 44px;
+  }
 }

@@ -10,6 +10,7 @@ const destinations = new Map(Object.entries({
   '/': '首页', '/map': '地图', '/oss': '资料库', '/search': '搜索', '/research': '研究报告中心',
   '/compare': '楼宇对比', '/intelligence': 'AI 选址', '/intelligence/pitch': '客户提案',
   '/lease-submission/history': '成交记录', '/quarterly-research': '季度研报', '/quarterly-research/v2': '季度研报',
+  '/quarterly-research/compare': '新老季报对照',
   '/occupier-insights': '企业选址洞察', '/occupier-insights/v2': '企业选址洞察', '/research/submarkets': '商圈研究',
 }));
 const workspaceKeys = new Set([

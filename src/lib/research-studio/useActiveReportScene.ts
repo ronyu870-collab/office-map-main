@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, type RefObject } from 'react';
 
 /**
  * Passive scroll-spy hook for Research Studio reports.
@@ -10,6 +10,7 @@ export function useActiveReportScene(
   sceneIds: readonly string[],
   onActiveChange: (id: string) => void,
   enabled = true,
+  rootRef?: RefObject<HTMLElement | null>,
 ): void {
   const key = sceneIds.join(',');
 
@@ -18,10 +19,11 @@ export function useActiveReportScene(
       return;
     }
 
+    const root = rootRef?.current ?? null;
     const ids = key.split(',').filter(Boolean);
     const elements = ids
       .map(id => document.getElementById(id))
-      .filter((el): el is HTMLElement => el !== null);
+      .filter((el): el is HTMLElement => el !== null && (!root || root.contains(el)));
     if (elements.length === 0) return;
 
     const observer = new IntersectionObserver(
@@ -33,10 +35,10 @@ export function useActiveReportScene(
           onActiveChange(visible[0].target.id);
         }
       },
-      { rootMargin: '-18% 0px -58% 0px', threshold: 0.01 },
+      { root, rootMargin: '-18% 0px -58% 0px', threshold: 0.01 },
     );
 
     elements.forEach(el => observer.observe(el));
     return () => observer.disconnect();
-  }, [key, onActiveChange, enabled]);
+  }, [key, onActiveChange, enabled, rootRef]);
 }
