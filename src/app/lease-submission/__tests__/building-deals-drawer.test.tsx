@@ -70,7 +70,7 @@ describe('楼宇成交抽屉', () => {
     expect(panel.queryByText('B 座企业')).not.toBeInTheDocument();
     expect(panel.getByText('仅项目企业')).not.toBeVisible();
     const close = panel.getByRole('button', { name: '关闭楼宇成交' });
-    const project = panel.getByRole('button', { name: /项目级成交/ });
+    const project = panel.getByRole('button', { name: /项目内成交/ });
     await waitFor(() => expect(close).toHaveFocus());
     await user.tab();
     expect(project).toHaveFocus();

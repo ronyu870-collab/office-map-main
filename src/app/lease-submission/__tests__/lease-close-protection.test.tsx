@@ -277,7 +277,7 @@ describe('existing record close protection', () => {
     await waitFor(() => expect(company()).toHaveValue('Saved company'));
     fireEvent.change(company(), { target: { value: 'Pending company' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
-    fireEvent.click(await screen.findByRole('button', { name: '确认更新' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
     fireEvent.click(backdrop());
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -294,8 +294,8 @@ describe('existing lease edit payload', () => {
     state.update.mockResolvedValue({ success: true, data: { ...initialData, remarks: 'Updated note' } });
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Updated note' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
-    const confirmation = await screen.findByRole('dialog', { name: '确认更新成交记录' });
-    fireEvent.click(within(confirmation).getByRole('button', { name: '确认更新' }));
+    const confirmation = await screen.findByRole('dialog', { name: '确认保存修改？' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
   }
 
@@ -332,7 +332,7 @@ describe('duplicate confirmation preserves validated values', () => {
     for (const label of ['租期 (月)', '装修期 (月)', '免租期 (月)']) fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认不是同一笔并提交' }));
-    fireEvent.click(await screen.findByRole('button', { name: '确认更新' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
     expect(state.update.mock.calls[0][1]).toEqual(expect.objectContaining({ lease_term_months: null, fit_out_months: null, rent_free_months: null }));
   });

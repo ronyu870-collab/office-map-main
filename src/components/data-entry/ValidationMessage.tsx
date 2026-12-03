@@ -20,7 +20,7 @@ const meta: Record<ValidationSeverity, { className: string; Icon: typeof AlertCi
 export function ValidationMessage({ severity, children, className = '' }: ValidationMessageProps) {
   const { className: tone, Icon } = meta[severity];
   return (
-    <div className={`flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[11px] leading-4 ${tone} ${className}`} role={severity === 'error' ? 'alert' : 'status'}>
+    <div className={`flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[13px] leading-5 ${tone} ${className}`} role={severity === 'error' ? 'alert' : 'status'}>
       <Icon size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
       <span>{children}</span>
     </div>

@@ -93,13 +93,6 @@ function sourceLabel(source: SourceFilter | LeaseReadRecord['record_source']) {
   return '实时 + 历史';
 }
 
-function associationLabel(scope: LeaseReadRecord['building_match_scope']) {
-  if (scope === 'exact') return '精确到楼宇';
-  if (scope === 'project') return '项目级';
-  if (scope === 'reference') return '历史参考实体';
-  return '未关联';
-}
-
 function periodLabel(row: LeaseReadRecord) {
   const year = row.transaction_year ?? '—';
   const quarter = row.transaction_quarter || '';
@@ -109,23 +102,8 @@ function periodLabel(row: LeaseReadRecord) {
 function DetailItem({ label, value, numeric = false }: { label: string; value: React.ReactNode; numeric?: boolean }) {
   return (
     <div className="border-b border-[var(--cd-color-border)]/70 py-3 last:border-b-0">
-      <div className="text-[11px] text-[var(--cd-color-text-muted)]">{label}</div>
+      <div className="text-[13px] text-[var(--cd-color-text-secondary)]">{label}</div>
       <div className={`mt-1 text-[13px] font-medium text-[var(--cd-color-text-primary)] ${numeric ? 'tabular-nums' : ''}`}>{value || '—'}</div>
-    </div>
-  );
-}
-
-function BuildingMeta({ row }: { row: LeaseReadRecord }) {
-  return (
-    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] text-[var(--cd-color-text-muted)]">
-      <span className="truncate">{row.sub_market || row.district || '区域未标注'}</span>
-      {row.building_match_scope === 'project' ? (
-        <span className="shrink-0 text-[var(--cd-color-brand)]">· 项目级</span>
-      ) : row.building_match_scope === 'reference' ? (
-        <span className="shrink-0 text-[var(--cd-color-text-secondary)]">· 历史参考</span>
-      ) : row.building_match_scope === 'unmapped' ? (
-        <span className="shrink-0 text-[var(--cd-color-warning)]">· 未关联</span>
-      ) : null}
     </div>
   );
 }
@@ -432,20 +410,20 @@ export default function LeaseHistoryPage() {
   return (
     <div className="min-h-screen bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]">
       <header className="sticky top-0 z-30 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]/96 backdrop-blur-sm">
-        <div className="mx-auto max-w-[1520px]">
+        <div className="mx-auto max-w-[1800px]">
           <AppHeader
             title="成交数据库"
             actions={<BrokerSearchLink />}
             leading={<Database className="h-[17px] w-[17px] text-[var(--cd-color-brand)]" aria-hidden="true" />}
             homeHref="/lease-submission"
             homeLabel="成交填报"
-            status={<span className={`text-[11px] ${error ? 'text-[var(--cd-color-danger)]' : 'text-[var(--cd-color-text-muted)]'}`}>{headerStatus}</span>}
+            status={<span className={`text-[13px] ${error ? 'text-[var(--cd-color-danger)]' : 'text-[var(--cd-color-text-secondary)]'}`}>{headerStatus}</span>}
           />
         </div>
         {back && <a href={back} className="inline-flex min-h-11 items-center px-4 text-sm text-[var(--cd-color-brand)] underline">返回来源</a>}
       </header>
 
-      <main className="mx-auto max-w-[1520px] px-4 py-4 sm:px-6 sm:py-5">
+      <main className="mx-auto max-w-[1800px] px-4 py-4 sm:px-6 sm:py-5">
         {canReadHistory === true && !getImpersonationTargetUserId() && <div className="mb-2 flex flex-wrap items-center gap-3">
           <LeaseExpiryLink />
           <Button type="button" variant="secondary" disabled={loading || Boolean(error) || !count || count > EXPORT_LIMIT}
@@ -454,7 +432,7 @@ export default function LeaseHistoryPage() {
           {count !== null && count > EXPORT_LIMIT && <span className="text-sm">请缩小到 {EXPORT_LIMIT} 笔以内。</span>}
         </div>}
         {exportReview && <ExportReview title="核对成交导出" scope={exportScope}
-          contents="Excel 包含成交查询字段、数值原始精度和独立的筛选范围页。列宽按字段设置。"
+          contents="包含成交明细和筛选范围。"
           confirmLabel="下载 Excel" busy={exportBusy} error={exportError} onClose={() => setExportReview(false)} onConfirm={() => { void exportFiltered(); }} />}
 
         {preferenceKey && <details className="mb-3 rounded-md border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-sm">
@@ -478,23 +456,23 @@ export default function LeaseHistoryPage() {
           >
             <div className="flex flex-col gap-2.5 p-3 lg:flex-row lg:items-center">
               <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cd-color-text-muted)]" aria-hidden="true" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cd-color-text-secondary)]" aria-hidden="true" />
                 <input
                   value={filters.company}
                   onChange={(event) => updateFilter('company', event.target.value)}
                   placeholder="公司"
                   aria-label="搜索公司名称"
-                  className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-8 pr-3 text-[12px] outline-none transition-colors placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                  className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-8 pr-3 text-[13px] outline-none transition-colors placeholder:text-[var(--cd-color-text-secondary)] focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                 />
               </div>
               <div className="relative min-w-0 flex-1">
-                <Building2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cd-color-text-muted)]" aria-hidden="true" />
+                <Building2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cd-color-text-secondary)]" aria-hidden="true" />
                 <input
                   value={filters.building}
                   onChange={(event) => updateFilter('building', event.target.value)}
                   placeholder="楼宇"
                   aria-label="搜索楼宇名称"
-                  className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-8 pr-3 text-[12px] outline-none transition-colors placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                  className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-8 pr-3 text-[13px] outline-none transition-colors placeholder:text-[var(--cd-color-text-secondary)] focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                 />
               </div>
 
@@ -509,10 +487,10 @@ export default function LeaseHistoryPage() {
                       key={label}
                       type="button"
                       onClick={() => updateFilter('source', value)}
-                      className={`h-7 rounded-[5px] px-3 text-[11px] font-medium transition-colors ${touchTarget} ${
+                      className={`h-7 rounded-[5px] px-3 text-[13px] font-medium transition-colors ${touchTarget} ${
                         filters.source === value
                           ? 'bg-white text-[var(--cd-color-text-primary)] shadow-[var(--cd-shadow-sm)]'
-                          : 'text-[var(--cd-color-text-muted)] hover:text-[var(--cd-color-text-primary)]'
+                          : 'text-[var(--cd-color-text-secondary)] hover:text-[var(--cd-color-text-primary)]'
                       }`}
                     >
                       {label}
@@ -520,7 +498,7 @@ export default function LeaseHistoryPage() {
                   ))}
                 </div>
               ) : canReadHistory === false ? (
-                <div className="flex h-8 shrink-0 items-center rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-3 text-[11px] font-medium text-[var(--cd-color-text-secondary)]">
+                <div className="flex h-8 shrink-0 items-center rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-3 text-[13px] font-medium text-[var(--cd-color-text-secondary)]">
                   实时
                 </div>
               ) : null}
@@ -537,43 +515,43 @@ export default function LeaseHistoryPage() {
             {advancedOpen ? (
               <div className="grid gap-3 border-t border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)]/60 px-3 py-3 sm:grid-cols-2 lg:grid-cols-4">
                 <label className="block">
-                  <span className="mb-1 block text-[10px] font-medium text-[var(--cd-color-text-muted)]">起始年份</span>
+                  <span className="mb-1 block text-[13px] font-medium text-[var(--cd-color-text-secondary)]">起始年份</span>
                   <input
                     value={filters.yearFrom}
                     onChange={(event) => updateFilter('yearFrom', event.target.value)}
                     inputMode="numeric"
                     placeholder="2015"
-                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[11px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[13px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                   />
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-[10px] font-medium text-[var(--cd-color-text-muted)]">结束年份</span>
+                  <span className="mb-1 block text-[13px] font-medium text-[var(--cd-color-text-secondary)]">结束年份</span>
                   <input
                     value={filters.yearTo}
                     onChange={(event) => updateFilter('yearTo', event.target.value)}
                     inputMode="numeric"
                     placeholder={String(CURRENT_YEAR)}
-                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[11px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[13px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                   />
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-[10px] font-medium text-[var(--cd-color-text-muted)]">最小面积（㎡）</span>
+                  <span className="mb-1 block text-[13px] font-medium text-[var(--cd-color-text-secondary)]">最小面积（㎡）</span>
                   <input
                     value={filters.areaMin}
                     onChange={(event) => updateFilter('areaMin', event.target.value)}
                     inputMode="decimal"
                     placeholder="不限"
-                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[11px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[13px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                   />
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-[10px] font-medium text-[var(--cd-color-text-muted)]">最大面积（㎡）</span>
+                  <span className="mb-1 block text-[13px] font-medium text-[var(--cd-color-text-secondary)]">最大面积（㎡）</span>
                   <input
                     value={filters.areaMax}
                     onChange={(event) => updateFilter('areaMax', event.target.value)}
                     inputMode="decimal"
                     placeholder="不限"
-                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[11px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                    className="h-8 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-[13px] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                   />
                 </label>
               </div>
@@ -587,7 +565,7 @@ export default function LeaseHistoryPage() {
                   key={`${item.key}-${item.label}`}
                   type="button"
                   onClick={() => removeAppliedFilter(item.key)}
-                  className="inline-flex h-6 items-center gap-1 rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] px-2 text-[10px] text-[var(--cd-color-text-secondary)] transition-colors hover:text-[var(--cd-color-text-primary)]"
+                  className="inline-flex h-6 items-center gap-1 rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] px-2 text-[13px] text-[var(--cd-color-text-secondary)] transition-colors hover:text-[var(--cd-color-text-primary)]"
                   title="移除此筛选"
                 >
                   {item.label}
@@ -597,7 +575,7 @@ export default function LeaseHistoryPage() {
               <button
                 type="button"
                 onClick={clearFilters}
-                className="ml-auto inline-flex h-6 items-center gap-1 px-1.5 text-[10px] text-[var(--cd-color-text-muted)] transition-colors hover:text-[var(--cd-color-brand)]"
+                className="ml-auto inline-flex h-6 items-center gap-1 px-1.5 text-[13px] text-[var(--cd-color-text-secondary)] transition-colors hover:text-[var(--cd-color-brand)]"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 清除
@@ -609,14 +587,14 @@ export default function LeaseHistoryPage() {
             <div className="flex min-w-0 items-baseline gap-2">
               <h2 className="text-[13px] font-semibold text-[var(--cd-color-text-primary)]">成交记录</h2>
               {count !== null ? (
-                <span className="text-[11px] tabular-nums text-[var(--cd-color-text-muted)]">{count.toLocaleString('zh-CN')} 条</span>
+                <span className="text-[13px] tabular-nums text-[var(--cd-color-text-secondary)]">{count.toLocaleString('zh-CN')} 条</span>
               ) : !loading && !error && countStatus === 'loading' ? (
-                <span className="text-[11px] text-[var(--cd-color-text-muted)]">正在统计总数…</span>
+                <span className="text-[13px] text-[var(--cd-color-text-secondary)]">正在统计总数…</span>
               ) : !loading && !error && countStatus === 'error' ? (
                 <Button size="sm" variant="ghost" onClick={() => { if (pendingCount.current) void loadCount(pendingCount.current); }}>重试总数</Button>
               ) : null}
             </div>
-            <div className="text-[10px] tabular-nums text-[var(--cd-color-text-muted)]">
+            <div className="text-[13px] tabular-nums text-[var(--cd-color-text-secondary)]">
               {!loading && !error && (count === null ? `当前 ${visibleRange}` : `${visibleRange} / ${count.toLocaleString('zh-CN')}`)}
             </div>
           </div>
@@ -626,29 +604,29 @@ export default function LeaseHistoryPage() {
           ) : error ? (
             <div className="flex min-h-64 flex-col items-center justify-center gap-3 p-8 text-center">
               <div className="text-[13px] font-medium text-[var(--cd-color-danger)]">成交数据暂时无法读取</div>
-              <div className="max-w-lg text-[12px] leading-5 text-[var(--cd-color-text-secondary)]">{error}</div>
+              <div className="max-w-lg text-[13px] leading-5 text-[var(--cd-color-text-secondary)]">{error}</div>
               <Button size="sm" variant="secondary" onClick={() => void load(page, appliedFilters)}>重新加载</Button>
             </div>
           ) : records.length === 0 ? (
             <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center">
-              <Database className="mb-3 h-7 w-7 text-[var(--cd-color-text-muted)]" aria-hidden="true" />
+              <Database className="mb-3 h-7 w-7 text-[var(--cd-color-text-secondary)]" aria-hidden="true" />
               <div className="text-[13px] font-medium">没有符合条件的成交记录</div>
-              <div className="mt-1 text-[11px] text-[var(--cd-color-text-muted)]">尝试放宽年份、面积或实体名称筛选。</div>
+              <div className="mt-1 text-[13px] text-[var(--cd-color-text-secondary)]">可调整年份、面积、公司或楼宇条件。</div>
               <Button className="mt-4" size="sm" variant="secondary" onClick={clearFilters}>恢复默认条件</Button>
             </div>
           ) : (
             <div className="min-w-0">
-              <table className="block w-full border-collapse text-[12px] md:table md:table-fixed">
+              <table className="block w-full border-collapse text-[13px] md:table md:table-fixed">
                 <colgroup className="hidden md:table-column-group">
                   <col className="w-[14%]" /><col className="w-[23%]" /><col className="w-[23%]" />
                   <col className="w-[14%]" /><col className="w-[11%]" /><col className="w-[15%]" />
                 </colgroup>
-                <thead className="hidden bg-[var(--cd-color-surface-alt)] text-[12px] text-[var(--cd-color-text-muted)] md:table-header-group">
+                <thead className="hidden bg-[var(--cd-color-surface-alt)] text-[13px] text-[var(--cd-color-text-secondary)] md:table-header-group">
                   <tr>
-                    {['成交时间', '公司', '楼宇 / 商圈', '行业', '面积', '租金'].map((label, index) => (
+                    {['成交时间', '公司', '楼宇 / 商圈', '行业', '面积', '表面租金'].map((label, index) => (
                       <th
                         key={label}
-                        className={`border-b border-[var(--cd-color-border)] px-3.5 py-2 text-left font-medium ${index >= 4 ? 'text-right' : ''}`}
+                        className={`border-b border-[var(--cd-color-border)] px-3.5 py-2.5 font-medium ${index >= 4 ? 'text-right' : 'text-left'}`}
                       >
                         {label}
                       </th>
@@ -668,31 +646,30 @@ export default function LeaseHistoryPage() {
                           openAuditedRecord(row);
                         }
                       }}
-                      className="grid cursor-pointer grid-cols-2 gap-x-3 gap-y-1 border-b border-[var(--cd-color-border)]/60 px-3.5 py-3 outline-none transition-colors last:border-b-0 hover:bg-[#f8fafc] focus-visible:bg-[var(--cd-color-brand-soft)] md:table-row"
+                      className="grid cursor-pointer grid-cols-2 gap-x-3 gap-y-1.5 border-b border-[var(--cd-color-border)]/60 px-3.5 py-3 outline-none transition-colors last:border-b-0 hover:bg-[#f8fafc] focus-visible:bg-[var(--cd-color-brand-soft)] md:table-row"
                     >
-                      <td className="order-2 min-w-0 text-right align-top md:px-3.5 md:py-3 md:text-left">
-                        <div className="font-medium tabular-nums text-[var(--cd-color-text-primary)]">{periodLabel(row)}</div>
-                        <div className="mt-0.5 text-[10px] text-[var(--cd-color-text-muted)]">{sourceLabel(row.record_source)}</div>
+                      <td className="order-2 min-w-0 text-right align-top md:px-3.5 md:py-3.5 md:text-left">
+                        <div className="flex flex-wrap items-baseline justify-end gap-x-2 tabular-nums md:justify-start">
+                          <span>{periodLabel(row)}</span>
+                          {!effectiveSource && <span className="text-[var(--cd-color-text-secondary)]">{sourceLabel(row.record_source)}</span>}
+                        </div>
                       </td>
-                      <td className="order-1 min-w-0 align-top md:px-3.5 md:py-3">
+                      <td className="order-1 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] font-semibold text-[var(--cd-color-text-primary)]">{row.company || '—'}</div>
-                        {row.demand_type ? <div className="mt-0.5 truncate text-[10px] text-[var(--cd-color-text-muted)]">{row.demand_type}</div> : null}
                       </td>
-                      <td className="order-3 col-span-2 min-w-0 align-top md:px-3.5 md:py-3">
+                      <td className="order-3 col-span-2 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] text-[var(--cd-color-text-primary)]">{row.new_building || '—'}</div>
-                        <BuildingMeta row={row} />
+                        {(row.sub_market || row.district) && <div className="text-[var(--cd-color-text-secondary)]">{row.sub_market || row.district}</div>}
                       </td>
-                      <td className="order-6 col-span-2 min-w-0 align-top md:px-3.5 md:py-3">
+                      <td className="order-6 col-span-2 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] text-[var(--cd-color-text-secondary)]">{row.industry || '—'}</div>
-                        {row.sub_industry ? <div className="mt-0.5 truncate text-[10px] text-[var(--cd-color-text-muted)]">{row.sub_industry}</div> : null}
                       </td>
-                      <td className="order-4 min-w-0 align-top tabular-nums md:px-3.5 md:py-3 md:text-right">
+                      <td className="order-4 min-w-0 align-top tabular-nums md:px-3.5 md:py-3.5 md:text-right">
                         <span className="font-medium text-[var(--cd-color-text-primary)]">{fmtNumber(row.area_sqm, 0)}</span>
-                        <span className="ml-1 text-[10px] text-[var(--cd-color-text-muted)]">㎡</span>
+                        <span className="ml-1 text-[13px] text-[var(--cd-color-text-secondary)]">㎡</span>
                       </td>
-                      <td className="order-5 min-w-0 [overflow-wrap:anywhere] text-right align-top tabular-nums md:px-3.5 md:py-3">
-                        <div className="font-medium text-[var(--cd-color-text-primary)]"><span className="font-normal text-[var(--cd-color-text-secondary)] md:hidden">租金 </span>{formatLeaseRent(row.face_rent)}</div>
-                        {row.effective_rent != null ? <div className="mt-0.5 text-[10px] text-[var(--cd-color-text-muted)]">有效 {formatLeaseRent(row.effective_rent)}</div> : null}
+                      <td className="order-5 min-w-0 [overflow-wrap:anywhere] text-right align-top tabular-nums md:px-3.5 md:py-3.5">
+                        <div className="font-medium text-[var(--cd-color-text-primary)]"><span className="font-normal text-[var(--cd-color-text-secondary)] md:hidden">表面租金 </span>{formatLeaseRent(row.face_rent)}</div>
                       </td>
                     </tr>
                   ))}
@@ -702,7 +679,7 @@ export default function LeaseHistoryPage() {
           )}
 
           <div className="flex min-h-12 items-center justify-between border-t border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)]/35 px-3.5 py-2">
-            <div className="text-[10px] text-[var(--cd-color-text-muted)]">每页 {PAGE_SIZE} 条 · {totalPages === null ? `第 ${page + 1} 页` : `第 ${Math.min(page + 1, totalPages)} / ${totalPages} 页`}</div>
+            <div className="text-[13px] text-[var(--cd-color-text-secondary)]">每页 {PAGE_SIZE} 条 · {totalPages === null ? `第 ${page + 1} 页` : `第 ${Math.min(page + 1, totalPages)} / ${totalPages} 页`}</div>
             <div className="flex items-center gap-1">
               <Button
                 size="sm"
@@ -746,13 +723,13 @@ export default function LeaseHistoryPage() {
             <div className="flex h-[var(--cd-header-height)] items-center justify-between border-b border-[var(--cd-color-border)] px-5">
               <div>
                 <div className="text-[13px] font-semibold text-[var(--cd-color-text-primary)]">成交详情</div>
-                <div className="mt-0.5 text-[10px] text-[var(--cd-color-text-muted)]">{periodLabel(selectedRecord)} · {sourceLabel(selectedRecord.record_source)}</div>
+                <div className="mt-0.5 text-[13px] text-[var(--cd-color-text-secondary)]">{periodLabel(selectedRecord)} · {sourceLabel(selectedRecord.record_source)}</div>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedRecord(null)}
                 aria-label="关闭"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-secondary)] transition-colors hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)]"
+                className="inline-flex size-11 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-secondary)] transition-colors hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -761,14 +738,10 @@ export default function LeaseHistoryPage() {
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="border-b border-[var(--cd-color-border)] px-5 py-5">
                 <div className="text-[17px] font-semibold tracking-[-0.02em]">{selectedRecord.company || '未标注公司'}</div>
-                <div className="mt-1 text-[13px] text-[var(--cd-color-text-secondary)]">{selectedRecord.new_building || '未标注楼宇'}</div>
-                <div className={`mt-1 text-[10px] ${selectedRecord.building_match_scope === 'unmapped' ? 'text-[var(--cd-color-warning)]' : 'text-[var(--cd-color-text-muted)]'}`}>
-                  {associationLabel(selectedRecord.building_match_scope)}
-                  {selectedRecord.building_match_scope === 'project'
-                    ? ' · 仅确认到项目，未指定具体塔楼'
-                    : selectedRecord.building_match_scope === 'reference'
-                      ? ' · 已确认实体，仅用于历史成交关联，不参与当前运营跟踪'
-                      : ''}
+                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[13px] text-[var(--cd-color-text-secondary)]">
+                  <span>{selectedRecord.new_building || '未标注楼宇'}</span>
+                  {selectedRecord.building_match_scope === 'project' && <span>仅到项目</span>}
+                  {selectedRecord.building_match_scope === 'reference' && <span>历史楼宇</span>}
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-x-4 border-t border-[var(--cd-color-border)]">
                   <DetailItem label="成交面积" value={`${fmtNumber(selectedRecord.area_sqm, 0)} ㎡`} numeric />
@@ -779,7 +752,7 @@ export default function LeaseHistoryPage() {
               </div>
 
               <div className="px-5 py-5">
-                <div className="mb-1 text-[11px] font-semibold text-[var(--cd-color-text-primary)]">市场与需求</div>
+                <div className="mb-1 text-[13px] font-semibold text-[var(--cd-color-text-primary)]">市场与需求</div>
                 <DetailItem label="商圈 / 行政区" value={[selectedRecord.sub_market, selectedRecord.district].filter(Boolean).join(' · ') || '—'} />
                 <DetailItem label="行业 / 子行业" value={[selectedRecord.industry, selectedRecord.sub_industry].filter(Boolean).join(' · ') || '—'} />
                 <DetailItem label="需求类型" value={selectedRecord.demand_type || '—'} />
@@ -794,7 +767,6 @@ export default function LeaseHistoryPage() {
               {selectedRecord.company && <a className="inline-flex min-h-11 items-center underline" href={dealHistoryHref({ company: selectedRecord.company }, currentContext(selectedRecord.read_id))}>查看同名企业成交</a>}
               {openBuildingHref(selectedRecord) && <a className="inline-flex min-h-11 items-center underline" href={openBuildingHref(selectedRecord)!}>打开地图楼宇</a>}
               {selectedRecord.building_match_scope === 'exact' && selectedRecord.building_id && <a className="inline-flex min-h-11 items-center underline" href={dealHistoryHref({ id: selectedRecord.building_id, name: selectedRecord.new_building || '当前楼宇' }, currentContext(selectedRecord.read_id))}>查看楼宇成交</a>}
-              {selectedRecord.building_match_scope === 'project' && <span className="self-center">项目级记录，未归到单一楼座</span>}
             </div>
           </aside>
         </>
