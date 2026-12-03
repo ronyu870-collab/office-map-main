@@ -1,0 +1,245 @@
+.host,
+.accessStatus {
+  background: var(--rs-ground);
+  color: var(--rs-ink);
+  font-size: var(--rs-fs-meta);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.host {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 100svh;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px clamp(12px, 2vw, 32px);
+  padding: max(8px, env(safe-area-inset-top)) clamp(12px, 2vw, 32px) 8px;
+  border-bottom: 1px solid var(--rs-border);
+}
+
+.identity,
+.controls,
+.segmented {
+  display: flex;
+  align-items: center;
+}
+
+.identity {
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.identity h1 {
+  margin: 0;
+  font-size: var(--rs-fs-body);
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.divider {
+  flex: 0 0 1px;
+  height: 16px;
+  background: var(--rs-border-strong);
+}
+
+.controls {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.segmented {
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--rs-radius-pill);
+  background: var(--rs-surface-subtle);
+}
+
+.segmented button,
+.quietAction,
+.swap,
+.retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--rs-radius-pill);
+  background: transparent;
+  color: var(--rs-ink-muted);
+  font: inherit;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.identity .quietAction {
+  padding-inline: 0;
+}
+
+.segmented button:hover,
+.quietAction:hover,
+.swap:hover {
+  color: var(--rs-brand);
+}
+
+.quietAction:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.segmented button[aria-pressed="true"],
+.retry {
+  background: var(--rs-surface);
+  color: var(--rs-brand);
+  font-weight: 600;
+}
+
+.retry:hover {
+  background: var(--rs-brand-soft);
+}
+
+.host :is(a, button):focus-visible,
+.accessStatus a:focus-visible {
+  outline: 2px solid var(--rs-brand);
+  outline-offset: -2px;
+}
+
+.panes {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.panes[data-split="true"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 1px;
+  background: var(--rs-border-strong);
+  reading-flow: grid-columns;
+}
+
+.panes[data-split="true"][data-swapped="true"] .pane:last-child {
+  order: -1;
+}
+
+.pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--rs-ground);
+}
+
+.pane[hidden] {
+  display: none;
+}
+
+.paneBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-inline: clamp(12px, 2vw, 24px);
+  background: var(--rs-surface);
+  box-shadow: inset 0 -1px var(--rs-border);
+}
+
+.paneBar h2 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+
+.paneBar .quietAction {
+  color: var(--rs-brand);
+  margin-inline-end: -10px;
+}
+
+.frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.panelStatus {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  color: var(--rs-ink-muted);
+  text-align: center;
+}
+
+.panelStatus p,
+.connection {
+  margin: 0;
+}
+
+.connection {
+  padding: 6px 12px;
+  background: var(--rs-surface-subtle);
+  color: var(--rs-ink-muted);
+}
+
+.accessStatus {
+  min-height: 100svh;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 12px;
+  padding: clamp(24px, 6vw, 80px);
+}
+
+.accessStatus h1 {
+  margin: 0;
+  font-size: var(--rs-fs-heading);
+  font-weight: 600;
+}
+
+@media (max-width: 1023px) {
+  .identity {
+    flex-basis: 100%;
+  }
+
+  .segmented button,
+  .quietAction,
+  .retry {
+    min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) {
+  .segmented button,
+  .quietAction,
+  .swap,
+  .retry {
+    min-height: 44px;
+  }
+}
+
+.newReader {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: flagship-reader / inline-size;
+}

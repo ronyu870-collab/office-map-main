@@ -184,6 +184,15 @@ describe('MapWorkbenchView', () => {
     });
   });
 
+  it('opens the matching list including unlocated buildings without clearing the filter', () => {
+    const callbacks = renderWorkbench({ isFilterPanelOpen: true, canOpenList: true,
+      combinedBuildingList: [{ id: 'located', name: '甲楼' }, { id: 'unlocated', name: '乙楼', location_lng: null, location_lat: null }] });
+    fireEvent.click(screen.getByRole('button', { name: '查看 2 个项目' }));
+    expect(callbacks.onFilterPanelOpenChange).toHaveBeenCalledWith(false);
+    expect(callbacks.onOpenList).toHaveBeenCalledOnce();
+    expect(callbacks.onResetFilters).not.toHaveBeenCalled();
+  });
+
   it('keeps supply and project-list surfaces in the visual layer', () => {
     renderWorkbench({ isSupplyOpen: true, isListVisible: true, rightKind: 'list', canOpenList: true });
 

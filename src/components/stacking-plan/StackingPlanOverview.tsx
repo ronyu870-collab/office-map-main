@@ -51,12 +51,13 @@ export function StackingPlanOverview<S extends PlanSpace>({
           <div className={styles.towerOverviewHead}>
             <div>
               <h3>{t.display_name}</h3>
-              <p>{towerFloors.filter(f => f.use_type === 'office').length} 层 · {units.length} 个单元</p>
+              <p>{towerFloors.filter(f => f.use_type === 'office').length} 个办公楼层 · {units.length} 个单元</p>
             </div>
             <button type="button" onClick={() => onOpenTower(t.code)}>
               展开 <ChevronRight size={16}/>
             </button>
           </div>
+          <div className={styles.miniColumns} aria-hidden="true"><span>楼层</span><span>租户 / 单元</span><span>楼层面积</span></div>
           <div className={styles.miniBuilding}>
             {towerFloors.map(floor => {
               const floorUnits = units.filter(s => s.floor_id === floor.id);
@@ -72,11 +73,12 @@ export function StackingPlanOverview<S extends PlanSpace>({
                       className={[styles.miniUnit, styles[unit.occupancy_status],
                         filtered && !matchingIds.has(unit.id) ? styles.miniMuted : ''].filter(Boolean).join(' ')}
                       style={{ flexGrow: weight, flexBasis: 0 }}
-                      title={displayName(unit) + ' · ' + fmt(unit.area_sqm) + '㎡'}
+                      title={displayName(unit) + ' · ' + (areaNumber(unit.area_sqm) === null ? '面积未注明' : fmt(unit.area_sqm) + '㎡')}
                       aria-label={t.display_name + ' ' + floor.floor_code + '层 ' + displayName(unit)}
                       onClick={() => onOpen(unit, t.code)}>
                       <span>{displayName(unit)}</span>
-                      <small>{areaNumber(unit.area_sqm) === null ? '—' : fmt(unit.area_sqm) + '㎡'}</small>
+                      {(floorUnits.length > 1 || areaNumber(unit.area_sqm) !== areaNumber(floor.floor_area_sqm)) &&
+                        <small>{areaNumber(unit.area_sqm) === null ? '—' : fmt(unit.area_sqm) + '㎡'}</small>}
                     </button>;
                   })}
                   {layout.residual > 0.1 && <div className={styles.miniRemainder}
@@ -84,18 +86,12 @@ export function StackingPlanOverview<S extends PlanSpace>({
                     title={layout.residualLabel ?? '面积未覆盖'} />}
                   {!floorUnits.length && <span className={styles.miniEmpty} aria-label="暂无记录"/>}
                 </div>
-                <span className={styles.miniArea}>{fmt(floor.floor_area_sqm)}㎡</span>
+                <span className={styles.miniArea}>{fmt(floor.floor_area_sqm)}{areaNumber(floor.floor_area_sqm) !== null ? '㎡' : ''}</span>
               </div>;
             })}
           </div>
         </article>;
       })}
-    </div>
-    <div className={styles.overviewLegend}>
-      <span><i className={styles.occupied}/>已租</span>
-      <span><i className={styles.vacant}/>空置</span>
-      <span><i className={styles.other}/>其他用途</span>
-      <span><i className={styles.unknown}/>待确认</span>
     </div>
   </section>;
 }

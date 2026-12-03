@@ -1,6 +1,9 @@
 'use client';
 
-import { useCallback, useSyncExternalStore, type SetStateAction } from 'react';
+import {
+  createContext, createElement, useCallback, useContext, useMemo, useState, useSyncExternalStore,
+  type Dispatch, type ReactNode, type SetStateAction,
+} from 'react';
 
 const eventName = 'quarterly-reading-change';
 const subscribe = (listener: () => void) => {
@@ -14,12 +17,25 @@ const subscribe = (listener: () => void) => {
 export function notifyReadingChange() {
   window.dispatchEvent(new Event(eventName));
 }
-export const useReadingSearch = () =>
-  useSyncExternalStore(
-    subscribe,
-    () => window.location.search,
-    () => '',
+const emptySearch = () => '';
+const noopSubscribe = () => () => {};
+const ReadingScope = createContext<{ search: string; setSearch: Dispatch<SetStateAction<string>> } | null>(null);
+
+export function ResearchReadingScope({ children, initialSearch = '' }: { children: ReactNode; initialSearch?: string }) {
+  const [search, setSearch] = useState(initialSearch);
+  const value = useMemo(() => ({ search, setSearch }), [search]);
+  return createElement(ReadingScope.Provider, { value }, children);
+}
+
+export function useReadingSearch() {
+  const scope = useContext(ReadingScope);
+  const urlSearch = useSyncExternalStore(
+    scope ? noopSubscribe : subscribe,
+    scope ? emptySearch : () => window.location.search,
+    emptySearch,
   );
+  return scope?.search ?? urlSearch;
+}
 type Param = string | boolean | null;
 export function useReadingParam<T extends Param>(
   key: string,
@@ -27,6 +43,7 @@ export function useReadingParam<T extends Param>(
   choices?: readonly string[],
 ): [T, (next: SetStateAction<T>) => void] {
   const search = useReadingSearch();
+  const setLocalSearch = useContext(ReadingScope)?.setSearch;
   const parse = useCallback(
     (value: string | null): T => {
       if (value == null || value.length > 64 || (choices && !choices.includes(value))) return fallback;
@@ -38,16 +55,27 @@ export function useReadingParam<T extends Param>(
   );
   const set = useCallback(
     (next: SetStateAction<T>) => {
+      function update(params: URLSearchParams) {
+        const value = typeof next === 'function' ? next(parse(params.get(key))) : next;
+        const raw = value == null ? null : typeof value === 'boolean' ? (value ? '1' : '0') : String(value);
+        if (params.get(key) === raw) return false;
+        if (raw === null) params.delete(key);
+        else params.set(key, raw);
+        return true;
+      }
+      if (setLocalSearch) {
+        setLocalSearch(previous => {
+          const params = new URLSearchParams(previous);
+          return update(params) ? params.toString() : previous;
+        });
+        return;
+      }
       const url = new URL(window.location.href);
-      const value = typeof next === 'function' ? next(parse(url.searchParams.get(key))) : next;
-      const raw = value == null ? null : typeof value === 'boolean' ? (value ? '1' : '0') : String(value);
-      if (url.searchParams.get(key) === raw) return;
-      if (raw === null) url.searchParams.delete(key);
-      else url.searchParams.set(key, raw);
+      if (!update(url.searchParams)) return;
       window.history.replaceState(window.history.state, '', url);
       notifyReadingChange();
     },
-    [key, parse],
+    [key, parse, setLocalSearch],
   );
   return [parse(new URLSearchParams(search).get(key)), set];
 }

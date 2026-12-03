@@ -73,7 +73,7 @@ import { AssetPicker, pitchAssetDragType, readAssetTransfer } from "./workspace/
 import { PagePreview, usePagePreviews } from "./workspace/Preview";
 import { Projects } from "./workspace/Projects";
 import { PanelSeparator } from "./workspace/PanelSeparator";
-import { SlideNavigator } from "./workspace/SlideNavigator";
+import { SlideFilmstrip, SlideNavigator } from "./workspace/SlideNavigator";
 import { Presentation } from "./workspace/Presentation";
 import { buildingProposalPresets, ProposalPreview, proposalScenarioForBuildings,
   type BuildingProposalScenario, type ProposalProjectInput } from "./workspace/ProposalPreview";
@@ -1034,6 +1034,9 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       section: (p.layoutId ?? source?.scene.layoutId) === "section-divider",
     };
   }) ?? [];
+  const currentIndex = slidesForDisplay.findIndex(slide => slide.id === active);
+  const leftOpen = left && !focusedCanvas;
+  const rightOpen = right && !focusedCanvas;
   function createBrief(question: string) {
     const request = question.trim();
     if (!request || !canGenerate) return;
@@ -1540,7 +1543,13 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
   const saveLabel = conflict ? "版本冲突" : saving ? "正在保存…" : saveFailed ? "保存失败"
     : dirty || objectSelection.dirty ? "待保存" : "已保存";
   return (
-    <div className={styles.studio}>
+    <div className={styles.studio} data-workbench={panel === "quick" && !!detail || undefined}
+      style={{
+        "--pitch-left": `${leftOpen ? leftWidth : 0}px`,
+        "--pitch-right": `${rightOpen ? rightWidth : 0}px`,
+        "--pitch-left-size": `${leftWidth}px`,
+        "--pitch-right-size": `${rightWidth}px`,
+      } as React.CSSProperties}>
       {panel !== "quick" && <nav className={styles.nav} aria-label="Pitch Studio 板块">
         {availableTabs.map((t) => (
             <button
@@ -1943,15 +1952,19 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                   {left && !focusedCanvas ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
                 </IconButton>
                 <div className={styles.canvasActions}>
+                  {currentIndex >= 0 && <div className={styles.currentPage} aria-label="当前页面">
+                    <span>第 {currentIndex + 1} / {slidesForDisplay.length} 页</span>
+                    <strong title={slidesForDisplay[currentIndex].title}>{slidesForDisplay[currentIndex].title}</strong>
+                  </div>}
                   {canEditCanvas && <Button size="sm" variant="ghost"
                     disabled={busy || conflict || rendering || (!canvasEditing && (saving || !!pageEdit?.images || (dirty && !objectEdits)))}
                     onClick={canvasEditing ? returnToPreview : () => { setImageTarget(undefined); setObjectPage(active); setMobile("preview"); }}>
                     {canvasEditing ? "返回预览" : "调整画布对象"}
                   </Button>}
-                  <IconButton size="sm" variant="ghost" label="撤销已保存的调整"
+                  <IconButton size="sm" variant="ghost" className={styles.historyTool} label="撤销已保存的调整"
                     disabled={busy || dirty || saving || conflict || rendering || !savedCanvas?.undo.length}
                     onClick={() => void restoreCanvas("undo")}><Undo2 size={16} /></IconButton>
-                  <IconButton size="sm" variant="ghost" label="重做已保存的调整"
+                  <IconButton size="sm" variant="ghost" className={styles.historyTool} label="重做已保存的调整"
                     disabled={busy || dirty || saving || conflict || rendering || !savedCanvas?.redo.length}
                     onClick={() => void restoreCanvas("redo")}><Redo2 size={16} /></IconButton>
                 <IconButton size="sm" variant="ghost" label={focusedCanvas ? "退出专注画布" : "专注画布"}
@@ -1967,10 +1980,6 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               </div>
               <div
                 className={styles.editor}
-                style={{
-                  "--pitch-left": `${left && !focusedCanvas ? leftWidth : 0}px`,
-                  "--pitch-right": `${right && !focusedCanvas ? rightWidth : 0}px`,
-                } as React.CSSProperties}
                 data-mobile={focusedCanvas ? "preview" : mobile}
               >
                 {left && !focusedCanvas && <PanelSeparator side="left" width={leftWidth} min={176} max={288} onResize={setLeftWidth} />}
@@ -1978,6 +1987,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                 <aside id="pitch-navigation" aria-label="页面与模板"
                   className={`${styles.left} ${!left ? styles.collapsed : ""} ${focusedCanvas ? styles.focusedAside : ""}`}
                 >
+                  <div className={styles.panelBody}>
                   <div className={styles.modeTabs}>
                     {[
                       ["pages", "页面"],
@@ -2048,6 +2058,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       onFavorite={(id) => void run(() => updatePreference(id))}
                     />
                   )}
+                  </div>
                 </aside>
                 <div id="pitch-canvas" className={styles.center}
                   onDragOver={(event) => {
@@ -2111,6 +2122,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                   ) : page ? (
                     <>
                       <PagePreview
+                        slideId={active ?? page.id}
                         src={previews.images[page.id]}
                         error={previews.errors[page.id]}
                         title={pageEdit?.title ?? page.content.title}
@@ -2118,6 +2130,9 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                         beforeFullscreen={() => flush()}
                         onRetry={previews.retry}
                       />
+                      {slidesForDisplay.length > 1 && !focusedCanvas && (
+                        <SlideFilmstrip slides={slidesForDisplay} active={active} onOpen={selectSlide} />
+                      )}
                     </>
                   ) : (
                     <div className={styles.empty}>
@@ -2138,6 +2153,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                 <aside id="pitch-inspector" aria-label="页面检查器"
                   className={`${styles.right} ${!right ? styles.collapsed : ""} ${focusedCanvas ? styles.focusedAside : ""}`}
                 >
+                  <div className={styles.panelBody}>
                   <div className={styles.modeTabs} role="group" aria-label="检查器">
                     {inspectorTabs.map(({ id, label }) => (
                       <button type="button" key={id} aria-pressed={!chosen && inspector === id}
@@ -2446,6 +2462,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                           </label>
                     </div>
                   ) : null}
+                  </div>
                 </aside>
               </div>
             </>

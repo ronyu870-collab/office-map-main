@@ -1,4 +1,9 @@
-/** Trusted bundled report only. Observe explicit chapter / view selections, never hover or scroll. */
+// SessionManager observes window scroll, including reading activity forwarded by our report.
+export function notifyResearchActivity() {
+  window.dispatchEvent(new Event('scroll'));
+}
+
+/** Trusted bundled report only. Audit explicit chapter and view selections. */
 export function instrumentResearchHtml(html:string):string {
   const script=`<style>
   @media(min-width:901px) and (min-height:601px) {
@@ -25,6 +30,17 @@ export function instrumentResearchHtml(html:string):string {
     svg{print-color-adjust:exact}
   }</style><script>
   (()=>{
+    let lastActivity = -Infinity;
+    const notifyActivity = event => {
+      if (!event.isTrusted || parent === window) return;
+      const now = performance.now();
+      if (now - lastActivity < 5000) return;
+      lastActivity = now;
+      parent.postMessage({type:'research-activity'},'*');
+    };
+    for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+      window.addEventListener(type, notifyActivity, {capture:true, passive:true});
+    }
     const publication = document.getElementById('publication');
     if (publication) publication.style.display = 'none';
     const validSection = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value);

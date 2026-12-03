@@ -77,6 +77,7 @@ export function usePagePreviews(
   return { images: matching(images), errors: matching(errors), retry: () => setRetry((v) => v + 1) };
 }
 export function PagePreview({
+  slideId,
   src,
   error,
   title,
@@ -84,6 +85,7 @@ export function PagePreview({
   pending,
   beforeFullscreen,
 }: {
+  slideId?: string;
   src?: string;
   error?: string;
   title: string;
@@ -95,9 +97,9 @@ export function PagePreview({
     [full, setFull] = React.useState(false),
     [failedImage, setFailedImage] = React.useState<string>();
   const picture = (
-    <div className={styles.page} style={{ width: `${zoom}%` }}>
+    <div className={styles.page} style={{ "--pitch-zoom": zoom / 100 } as React.CSSProperties}>
       {src ? (
-        <img
+        <img key={slideId} className={styles.slideImage}
           src={src}
           alt={title}
           onError={() => setFailedImage(src)}
@@ -155,7 +157,7 @@ export function PagePreview({
         title={title}
         presentation="fullscreen"
       >
-        {picture}
+        <div className={styles.fullSheet}>{picture}</div>
       </Dialog>
     </section>
   );

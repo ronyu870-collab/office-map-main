@@ -182,7 +182,7 @@ export default function FloatingBuildingList({ buildings, active = true, display
     const isTarget = isCurrent(building);
 
     return (
-      <div key={comparisonKey(building)}>
+      <div key={comparisonKey(building)} className="workspace-result-record">
       <div className={selectionMode ? 'flex items-stretch border-b border-[#e7ebf0]' : ''}>
         {selectionMode ? selectionCheckbox(building) : null}
       <div
@@ -205,10 +205,10 @@ export default function FloatingBuildingList({ buildings, active = true, display
         {coordinateNotice(building) ? <p className="workspace-list-meta">{coordinateNotice(building)}</p> : null}
         <dl className={`workspace-list-metrics ${isFuture ? 'workspace-list-metrics-future' : ''}`}>
           {isFuture ? <div><dt>预计时间</dt><dd>{futureSupplyDate(building)}</dd></div> : <>
-          <div><dt>净有效租金 · <span className="whitespace-nowrap">元/㎡/月</span></dt><dd>{rent}</dd></div>
+          <div><dt>净有效租金</dt><dd>{rent}<span className="workspace-result-unit">元/㎡/月</span></dd></div>
           <div><dt>空置率</dt><dd>{vacancy}</dd></div>
           </>}
-          <div><dt>{isFuture ? '规划总体量' : '统计面积'} · ㎡</dt><dd>{area}</dd></div>
+          <div><dt>{isFuture ? '规划总体量' : '统计面积'}</dt><dd>{area}<span className="workspace-result-unit">㎡</span></dd></div>
         </dl>
       </div>
       </div>

@@ -24,7 +24,7 @@ import { animateWorkspace, WORKSPACE_MOTION } from '../runtime/workspaceMotion';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 import { hasMapEscapeDialog } from '../workspace/escape';
 import { contentPanelWidth, type PanelWidths, type WorkspaceKind } from '../workspace/workspaceState';
-import { Maximize2, Minimize2, ChevronDown, ChevronLeft, Info, MoreHorizontal, Home, List, ListFilter, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
+import { Maximize2, Minimize2, ChevronDown, ChevronLeft, Info, MoreHorizontal, Home, List, ListFilter, ArrowRight, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
 import { FullBuildingList } from './FullBuildingList';
 import { type FullListBuilding } from '../model/fullBuildingList';
 import { describeMapSearchMatch, rankMapSearchCandidates } from '../model/mapSearchCandidates';
@@ -646,7 +646,18 @@ export function MapWorkbenchView({
           inert={!filterPanelOpen || undefined}
           className="map-workspace-filter"
         >
-          <WorkspacePanelHeader title={isFullListVisible ? '更多筛选' : '市场筛选'} onClose={isFullListVisible ? closeListMore : () => onFilterPanelOpenChange(false)} closeLabel="关闭筛选" />
+          <WorkspacePanelHeader
+            title={isFullListVisible ? '更多筛选' : '市场筛选'}
+            onClose={isFullListVisible ? closeListMore : () => onFilterPanelOpenChange(false)}
+            closeLabel="关闭筛选"
+            primaryAction={!isFullListVisible && (
+              <button type="button" className="map-filter-results" disabled={!canOpenList || fullListBusy}
+                onClick={() => { onFilterPanelOpenChange(false); openBuildingList(); }}>
+                {fullListBusy ? '正在更新…' : !canOpenList || listError ? '查看项目列表' : `查看 ${combinedBuildingList.length} 个项目`}
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>
+            )}
+          />
           <div ref={filterScroll} className="workspace-scroll min-h-0 flex-1 overflow-y-auto p-3">
             <SidebarFilter
               embedded
@@ -869,7 +880,7 @@ export function MapWorkbenchView({
             </button>
           </div>
             {showFilterSummary ? (
-              <div className="map-filter-summary flex min-h-9 items-center gap-2 overflow-x-auto rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 py-1 shadow-[var(--cd-shadow-sm)]" role="group" aria-label="已生效筛选条件">
+              <div className="map-filter-summary" role="group" aria-label="已生效筛选条件">
                 {intelligenceContext ? (
                   <>
                     <span className="shrink-0 text-[14px] font-semibold text-[var(--cd-color-brand)]">
@@ -878,44 +889,46 @@ export function MapWorkbenchView({
                     <Link href={intelligenceContext.caseProject ? '/intelligence/pitch?project=' + intelligenceContext.caseProject : '/intelligence'} className="shrink-0 text-[14px] text-slate-600 transition hover:text-[var(--cd-color-brand)]">{intelligenceContext.caseProject ? '返回客户提案' : '返回需求'}</Link>
                   </>
                 ) : (
-                  <span className="shrink-0 text-[14px] font-normal text-slate-600">筛选</span>
+                  <span className="map-filter-prefix">已选</span>
                 )}
-                {searchTerm ? (
-                  <button
-                    type="button"
-                    onClick={() => { void onSearch(''); }}
-                    className="group flex max-w-[220px] shrink-0 items-center gap-1 rounded-[var(--cd-radius-sm)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] px-2 py-1 text-[14px] text-[var(--cd-color-brand)] transition-colors hover:border-[var(--cd-color-brand)]"
-                    title={`清除搜索：${searchTerm}`}
-                  >
-                    <span className="truncate">搜索：{searchTerm}</span>
-                    <span aria-hidden="true">×</span>
-                  </button>
-                ) : null}
-                {activeFilterChips.slice(0, 2).map(chip => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => removeFilterChip(chip.patch)}
-                    className="group flex max-w-[230px] shrink-0 items-center gap-1 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-[14px] text-[var(--cd-color-text-secondary)] transition-colors hover:border-[var(--cd-color-border-strong)] hover:bg-white hover:text-[var(--cd-color-brand)]"
-                    title={`移除条件：${chip.label}`}
-                  >
-                    <span className="truncate">{chip.label}</span>
-                    <span aria-hidden="true">×</span>
-                  </button>
-                ))}
-                {activeFilterChips.length > 2 || activeFilterChips.some(chip => chip.label.length > 18) ? <MapDisclosure width={304} active={!isFullListVisible} label={`全部 ${activeFilterChips.length} 项条件`} heading="生效条件 · 点选移除" dismissLabel="关闭条件列表">
-                  <div className="workspace-filter-overflow">{activeFilterChips.map(chip => <button type="button" key={chip.id} onClick={() => removeFilterChip(chip.patch)} aria-label={`移除条件：${chip.label}`}>{chip.label}<span aria-hidden="true"> ×</span></button>)}</div>
-                </MapDisclosure> : null}
-                {compareGroups.length > 0 ? (
-                  <span className="flex max-w-[230px] shrink-0 items-center gap-1.5 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-[14px] text-[var(--cd-color-text-secondary)]">
-                    <span className="flex -space-x-1">
-                      {compareGroups.map(group => <span key={group.id} className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: group.color }} />)}
+                <div className="map-filter-values">
+                  {searchTerm ? (
+                    <button
+                      type="button"
+                      onClick={() => { void onSearch(''); }}
+                      className="group flex max-w-[220px] shrink-0 items-center gap-1 rounded-[var(--cd-radius-sm)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] px-2 py-1 text-[14px] text-[var(--cd-color-brand)] transition-colors hover:border-[var(--cd-color-brand)]"
+                      title={`清除搜索：${searchTerm}`}
+                    >
+                      <span className="truncate">搜索：{searchTerm}</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  ) : null}
+                  {activeFilterChips.slice(0, 2).map(chip => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => removeFilterChip(chip.patch)}
+                      className="group flex max-w-[230px] shrink-0 items-center gap-1 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-[14px] text-[var(--cd-color-text-secondary)] transition-colors hover:border-[var(--cd-color-border-strong)] hover:bg-white hover:text-[var(--cd-color-brand)]"
+                      aria-label={`移除条件：${chip.label}`} title={`移除条件：${chip.label}`}
+                    >
+                      <span className="truncate">{chip.label}</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  ))}
+                  {activeFilterChips.length > 2 || activeFilterChips.some(chip => chip.label.length > 18) ? <MapDisclosure width={304} active={!isFullListVisible} label={`全部 ${activeFilterChips.length} 项条件`} heading="生效条件 · 点选移除" dismissLabel="关闭条件列表">
+                    <div className="workspace-filter-overflow">{activeFilterChips.map(chip => <button type="button" key={chip.id} onClick={() => removeFilterChip(chip.patch)} aria-label={`移除条件：${chip.label}`}>{chip.label}<span aria-hidden="true"> ×</span></button>)}</div>
+                  </MapDisclosure> : null}
+                  {compareGroups.length > 0 ? (
+                    <span className="flex max-w-[230px] shrink-0 items-center gap-1.5 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-[14px] text-[var(--cd-color-text-secondary)]">
+                      <span className="flex -space-x-1">
+                        {compareGroups.map(group => <span key={group.id} className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: group.color }} />)}
+                      </span>
+                      <span>项目对比组 {compareGroups.length}</span>
                     </span>
-                    <span>项目对比组 {compareGroups.length}</span>
-                  </span>
-                ) : null}
+                  ) : null}
+                </div>
                 {hasActiveFilters ? (
-                  <button type="button" onClick={resetFilters} className="shrink-0 px-1.5 text-[14px] font-normal text-slate-600 transition hover:text-[#003e7e]">清空</button>
+                  <button type="button" onClick={resetFilters} className="map-filter-clear">清空</button>
                 ) : null}
               </div>
             ) : null}

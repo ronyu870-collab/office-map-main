@@ -1,0 +1,48 @@
+.fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 180ms var(--cd-ease-out), opacity 140ms ease-out;
+}
+.fold[data-open="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition-duration: 145ms, 100ms;
+}
+.clip { overflow: clip; min-height: 0; }
+@starting-style {
+  .fold[data-open="true"] { grid-template-rows: 0fr; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold, .fold[data-open="false"] { transition-property: opacity; transition-duration: 60ms; }
+}
+.root .selection {
+  min-width: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+  color: var(--cd-color-brand);
+  font-size: 14px;
+  font-weight: 600;
+}
+.root :global(.sidebar-filter-toggle) { gap: 6px; }
+.root section:has(> button > .selection) > button {
+  color: var(--cd-color-brand);
+  background: var(--cd-color-brand-soft);
+}
+.root section:has(> button > .selection) label:has(input:checked:not(:indeterminate)) {
+  color: var(--cd-color-brand);
+  background: var(--cd-color-brand-soft);
+}
+.root section:has(> button > .selection) label:has(input:checked) > span { color: inherit; }
+
+:global(.map-workspace-layout[data-compact]) .root section > button[aria-expanded="true"] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.root section > button[aria-expanded="true"]:not(:has(.selection)) {
+  background-color: var(--cd-color-surface);
+}
