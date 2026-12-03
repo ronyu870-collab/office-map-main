@@ -380,3 +380,25 @@ export function buildActiveFilterChips(filterState: SidebarFilterState | null): 
 
   return chips;
 }
+
+export function formatCompactFilterChipLabel({ id, label }: ActiveFilterChip): string {
+  switch (id) {
+    case 'submarkets': {
+      const value = label.replace(/^子市场：/, '');
+      if (value === '其他' || value === '未选择') return label;
+      return value.replace(/^(.+?)、.+ 等 (\d+) 项$/, '$1等$2个子市场');
+    }
+    case 'districts':
+      return label === '行政区：未选择' ? label : label.replace(/^行政区：/, '');
+    case 'projectTypes':
+      return label === '项目类型：未选择' ? '类型：未选择' : label.replace(/^项目类型：/, '');
+    case 'leeds':
+      return label.replace(/^LEED：/, 'LEED ');
+    case 'subway':
+      return label.replace(/^地铁：(地铁)?/, '');
+    default:
+      return id.startsWith('numeric-')
+        ? label.replace(/^净有效租金 /, '租金 ').replace(/^项目业主 含 /, '业主含 ').replace(/^物业公司 含 /, '物业含 ')
+        : label;
+  }
+}
