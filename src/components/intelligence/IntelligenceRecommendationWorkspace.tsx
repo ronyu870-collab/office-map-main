@@ -13,7 +13,6 @@ import {
   ChevronUp,
   FileChartColumn,
   MapPinned,
-  Search,
   Sparkles,
 } from 'lucide-react';
 
@@ -31,9 +30,9 @@ import { beginProposalDraft, getProposalDraftScope, type ProposalDraftScope } fr
 import { recommendIntelligenceBuildings } from '@/src/services/intelligenceApi';
 
 const EXAMPLES = [
-  '望京或酒仙桥，800–1200㎡，预算7元以内，11月入住，优先甲级项目、地铁便利',
-  'CBD，预算9元以内，只考虑甲级写字楼，地铁方便，优先LEED认证',
-  '中关村，500–800㎡，控制成本，优先交通便利和成熟物业管理',
+  { label: '望京／酒仙桥 · 地铁便利', text: '望京或酒仙桥，800–1200㎡，预算7元以内，11月入住，优先甲级项目、地铁便利' },
+  { label: 'CBD 甲级 · 预算控制', text: 'CBD，预算9元以内，只考虑甲级写字楼，地铁方便，优先LEED认证' },
+  { label: '中关村 · 成本与物业', text: '中关村，500–800㎡，控制成本，优先交通便利和成熟物业管理' },
 ];
 
 function formatGrade(grade: string) {
@@ -73,15 +72,6 @@ function PreviewUnavailable() {
   );
 }
 
-function CriterionPill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: 'neutral' | 'brand' | 'warning' }) {
-  const className = tone === 'brand'
-    ? 'border-blue-100 bg-blue-50 text-blue-700'
-    : tone === 'warning'
-      ? 'border-amber-200 bg-amber-50 text-amber-700'
-      : 'border-slate-200 bg-slate-50 text-slate-600';
-  return <span className={`rounded-full border px-2.5 py-1 text-[11px] ${className}`}>{children}</span>;
-}
-
 function RecommendationCard({
   building,
   rank,
@@ -100,10 +90,16 @@ function RecommendationCard({
   onToggleExpanded: () => void;
 }) {
   const visibleReasons = expanded ? building.reasons : building.reasons.slice(0, 2);
+  // Availability and move-in limits already appear once in the plan's 待确认 section.
+  const projectCautions = building.cautions.filter(caution => !(
+    caution.includes('不代表当前有对应可租单元')
+    || caution.startsWith('当前无实时可租单元面积')
+    || caution.includes('入住需核验实时销控')
+  ));
   return (
-    <article className={`rounded-[var(--cd-radius-lg)] border bg-white text-sm transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)] shadow-[0_4px_18px_rgb(15_23_42_/_0.05)]' : 'border-[var(--cd-color-border)]'}`}>
-      <div className="p-4 sm:p-5 lg:grid lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-x-7 lg:gap-y-3">
-        <div className="flex items-start justify-between gap-3 lg:justify-start lg:flex-wrap">
+    <article className={`rounded-[var(--cd-radius-lg)] border bg-white text-sm transition ${selected ? 'border-[color:rgb(0_62_126_/_0.35)]' : 'border-[var(--cd-color-border)]'}`}>
+      <div className="p-4 sm:p-5 lg:grid lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.25fr)] lg:items-start lg:gap-x-7 lg:gap-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3 lg:justify-start">
           <div className="min-w-0">
             <h3 className="break-words text-base font-semibold text-slate-900">{building.name}</h3>
             <p className="mt-1 text-slate-600">第 {rank} 名 · {formatGrade(building.grade)} · {building.district || '—'} · {building.submarket || '—'}</p>
@@ -114,7 +110,7 @@ function RecommendationCard({
               type="button"
               onClick={onToggleSelected}
               aria-pressed={selected}
-              className={`inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-md)] border px-2.5 transition ${selected ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]'}`}
+              className={`inline-flex min-h-11 items-center gap-1 sm:min-h-9 rounded-[var(--cd-radius-md)] border px-2.5 transition ${selected ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand)] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[var(--cd-color-brand)] hover:text-[var(--cd-color-brand)]'}`}
             >
               {selected ? <Check size={13} aria-hidden="true" /> : null}
               {selected ? (aiPreselected ? 'AI 预选' : '已确认') : '加入方案'}
@@ -125,8 +121,8 @@ function RecommendationCard({
         <div className="mt-3 space-y-1 border-y border-slate-100 py-3 text-slate-700 lg:row-span-2 lg:mt-0 lg:border-y-0 lg:border-l lg:py-0 lg:pl-5">
           <p>租金 · {building.rentDaily === null ? '—' : building.rentDaily.toFixed(1)} 元/㎡/天 · {building.rentBasisLabel || '—'}</p>
           <p>数据期间 · {building.metricPeriod || '—'} · 空置率 {formatVacancy(building.metrics.vacancyRate ?? null)}</p>
-          <p>标准层面积 · {building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}（非实时可租面积）</p>
-          <p>地铁（楼书通达信息） · {building.brochure?.metroAccess || '—'}</p>
+          <p>标准层面积 · {building.brochure?.standardFloorArea == null ? '—' : `${building.brochure.standardFloorArea.toLocaleString('zh-CN')}㎡`}</p>
+          <p>地铁通达 · {building.brochure?.metroAccess || '—'}</p>
         </div>
 
         <div className="mt-4 lg:row-span-2 lg:mt-0">
@@ -158,28 +154,30 @@ function RecommendationCard({
                 )) : <div className="text-slate-600">没有额外排序因子；仅按硬条件筛选和数据覆盖排序。</div>}
               </div>
             </div>
-            <div>
-              <div className="font-semibold text-slate-600">需业务人员确认 / 权衡</div>
-              <div className="mt-2 space-y-1.5">
-                {building.cautions.length > 0 ? building.cautions.map(caution => (
-                  <div key={caution} className="flex items-start gap-2 leading-5 text-slate-500">
-                    <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-500" aria-hidden="true" />
-                    <span>{caution}</span>
-                  </div>
-                )) : <div className="text-slate-600">当前没有额外待确认项。</div>}
+            {projectCautions.length > 0 && (
+              <div>
+                <div className="font-semibold text-slate-700">项目待确认事项</div>
+                <div className="mt-2 space-y-1.5">
+                  {projectCautions.map(caution => (
+                    <div key={caution} className="flex items-start gap-2 leading-5 text-slate-700">
+                      <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+                      <span>{caution.replaceAll('Broker', '顾问')}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         ) : null}
 
         <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 pt-3 lg:col-start-1 lg:row-start-2 lg:mt-0 lg:border-0 lg:pt-0">
-          <button type="button" aria-expanded={expanded} onClick={onToggleExpanded} className="inline-flex items-center gap-1 text-slate-500 transition hover:text-[var(--cd-color-brand)]">
+          <button type="button" aria-expanded={expanded} onClick={onToggleExpanded} className="inline-flex min-h-11 items-center gap-1 text-slate-600 transition sm:min-h-8 hover:text-[var(--cd-color-brand)]">
             {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
             {expanded ? '收起分析' : '展开分析'}
           </button>
           <Link
             href={`/compare?buildingId=${encodeURIComponent(building.id)}&name=${encodeURIComponent(building.name)}&returnTo=${encodeURIComponent('/intelligence')}`}
-            className="text-[var(--cd-color-brand)] hover:underline"
+            className="inline-flex min-h-11 items-center text-[var(--cd-color-brand)] hover:underline sm:min-h-8"
           >
             查看详细参数 →
           </Link>
@@ -362,27 +360,17 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
         />
       }
     >
-      <main className="h-full overflow-y-auto overscroll-contain pb-8">
-        <div className="mx-auto w-full max-w-[1680px] px-4 py-6 sm:px-6 lg:px-8">
-          <section className="mb-5">
-            <div className="flex items-center gap-2">
-              <Sparkles size={18} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
-              <h1 className="text-xl font-semibold text-slate-900">AI 选址顾问</h1>
-            </div>
-            <p className="mt-1.5 max-w-3xl text-sm leading-6 text-slate-500">
-              输入客户对区域、面积和租金的要求，再从匹配的楼宇中挑选方案候选。
-            </p>
-          </section>
+      <div className="h-full overflow-y-auto overscroll-contain">
+        <div className={`mx-auto w-full px-4 pb-8 sm:px-6 ${plan ? 'max-w-[1200px] pt-6' : 'max-w-[800px] pt-12 sm:pt-[clamp(4rem,20dvh,18rem)]'}`}>
+          <h1 className={`mb-4 flex items-center gap-2 font-semibold text-slate-900 ${plan ? 'text-xl' : 'text-2xl sm:mb-5 sm:justify-center'}`}>
+            <Sparkles size={20} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
+            AI 选址顾问
+          </h1>
 
-          <section className="rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border-strong)] bg-white p-4 sm:p-5">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Search size={16} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
-                <h2 className="text-[15px] font-semibold text-slate-900">客户需求</h2>
-              </div>
-            </div>
+          <section className="rounded-[var(--cd-radius-ai-composer)] border border-[var(--cd-color-border)] bg-white p-4 text-sm sm:p-5">
+            <label htmlFor="site-requirement" className="font-semibold text-slate-900">客户需求</label>
             <textarea
-              aria-label="客户需求"
+              id="site-requirement"
               value={requirement}
               onChange={event => {
                 setRequirement(event.target.value);
@@ -394,24 +382,23 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                   void handleRecommend();
                 }
               }}
-              rows={3}
+              rows={plan ? 2 : 3}
               maxLength={1200}
               placeholder="例如：望京或酒仙桥，800–1200㎡，预算7元以内，11月入住，优先甲级项目、地铁便利。"
-              className="mt-3 min-h-[92px] w-full resize-none rounded-[var(--cd-radius-md)] border border-slate-200 bg-white px-3 py-2.5 text-sm leading-6 text-slate-900 outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[color:rgb(0_62_126_/_0.08)]"
+              className="mt-2 block w-full resize-y rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)] px-3 py-2.5 leading-6 text-slate-900 placeholder:text-slate-600 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]"
             />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap gap-1.5">
-                {EXAMPLES.map((example, index) => (
+                {EXAMPLES.map(example => (
                   <button
-                    key={example}
+                    key={example.label}
                     type="button"
-                    onClick={() => setRequirement(example)}
-                    className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-500 transition hover:border-blue-200 hover:text-blue-700"
+                    onClick={() => { setRequirement(example.text); setError(null); }}
+                    className="min-h-11 rounded-full bg-[var(--cd-color-brand-soft)] px-3 text-[var(--cd-color-brand)] hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] sm:min-h-9"
                   >
-                    示例 {index + 1}
+                    {example.label}
                   </button>
                 ))}
-                <span className="self-center text-[10px] text-slate-400">⌘/Ctrl + Enter 快速推荐</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {loading && <Button variant="secondary" className="min-h-11 sm:min-h-0" onClick={cancelRecommendation}>取消推荐</Button>}
@@ -420,9 +407,9 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                 </Button>
               </div>
             </div>
-            {isDirty ? (
+            {isDirty && !loading ? (
               <div className="mt-3 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-700">
-                需求已修改。下方结果仍基于上一轮需求，点击“重新推荐”后才会更新，不会因为编辑文字而丢失当前候选结果。
+                需求已修改，下方仍是上一轮结果。
               </div>
             ) : null}
             {error ? <div className="mt-3 rounded-md border border-red-100 bg-red-50 px-3 py-2.5 text-sm text-red-600" role="alert">{error}</div> : null}
@@ -437,58 +424,46 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
           ) : null}
 
           {plan && response ? (
-            <section className="mt-5" aria-live="polite">
-              <div className="rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-white p-4 sm:p-5">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Building2 size={17} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
-                      <h2 className="text-base font-semibold text-slate-900">AI 推荐候选</h2>
-                    </div>
-                    <p className="mt-1.5 text-sm text-slate-500">
-                      找到 <strong className="font-semibold text-slate-800">{plan.candidateCount}</strong> 个满足硬条件的项目。系统已预选排名前 {Math.min(5, plan.candidateCount)} 个，你可以逐项保留、取消或替换后生成客户方案。
-                    </p>
+            <section className="mt-6 text-sm" aria-live="polite">
+              <div className="border-b border-[var(--cd-color-border)] pb-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                  <div className="flex items-center gap-2">
+                    <Building2 size={17} className="text-[var(--cd-color-brand)]" aria-hidden="true" />
+                    <h2 className="text-xl font-semibold text-slate-900">AI 推荐候选</h2>
                   </div>
-                  <div className="text-right text-[11px] leading-5 text-slate-500">
-                    <div>数据截至 {response.meta.latestMetricPeriod || '—'} · 覆盖 {response.meta.universeCount} 个真实项目</div>
-                    <details className="mt-1 text-[10px] text-slate-400">
-                      <summary className="cursor-pointer select-none hover:text-slate-600">查看技术信息</summary>
-                      <div className="mt-1">规则 {response.meta.rankingVersion} · 模型 {plan.effectiveResult.meta.model}</div>
-                    </details>
-                  </div>
+                  <p className="text-slate-600">
+                    {response.meta.latestMetricPeriod && `数据截至 ${response.meta.latestMetricPeriod} · `}覆盖 {response.meta.universeCount} 个项目
+                  </p>
                 </div>
 
-                <div className="mt-4 grid gap-3 lg:grid-cols-3">
-                  <div className="rounded-md border border-slate-200 p-3">
-                    <div className="text-[11px] font-semibold text-slate-600">硬条件 · 必须满足</div>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {plan.hardCriteria.length ? plan.hardCriteria.map(item => <CriterionPill key={item} tone="brand">{item}</CriterionPill>) : <span className="text-xs text-slate-400">未识别到硬筛选条件</span>}
-                    </div>
+                {(plan.hardCriteria.length > 0 || plan.preferenceCriteria.length > 0 || plan.verificationRequired.length > 0) && (
+                  <div className="mt-4 grid gap-x-8 gap-y-3 rounded-[var(--cd-radius-lg)] bg-white p-4 sm:p-5 lg:grid-cols-[repeat(auto-fit,minmax(0,1fr))]">
+                    {[
+                      { title: '筛选条件', items: plan.hardCriteria },
+                      { title: '排序偏好', items: plan.preferenceCriteria },
+                      { title: '待确认', items: plan.verificationRequired },
+                    ].map(({ title, items }) => items.length > 0 && (
+                      <section key={title}>
+                        <h3 className="font-semibold text-slate-900">{title}</h3>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-5 text-slate-700">
+                          {items.map(item => <li key={item}>{item}</li>)}
+                        </ul>
+                      </section>
+                    ))}
                   </div>
-                  <div className="rounded-md border border-slate-200 p-3">
-                    <div className="text-[11px] font-semibold text-slate-600">偏好条件 · 用于排序</div>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {plan.preferenceCriteria.length ? plan.preferenceCriteria.map(item => <CriterionPill key={item}>{item}</CriterionPill>) : <span className="text-xs text-slate-400">未识别到额外偏好</span>}
-                    </div>
-                  </div>
-                  <div className="rounded-md border border-amber-200 bg-amber-50/40 p-3">
-                    <div className="text-[11px] font-semibold text-amber-700">待核验 {plan.verificationRequired.length} 项 · 不作为自动判断依据</div>
-                    <div className="mt-2 space-y-1 text-[11px] leading-5 text-amber-700">
-                      {plan.verificationRequired.length ? plan.verificationRequired.map(item => <div key={item}>• {item}</div>) : <div>当前没有额外待确认项</div>}
-                    </div>
-                  </div>
-                </div>
+                )}
 
                 {plan.assumptions.length ? (
-                  <div className="mt-3 rounded-md bg-blue-50 px-3 py-2 text-[11px] leading-5 text-blue-700">
-                    <strong className="font-semibold">系统采用的默认口径：</strong> {plan.assumptions.join(' ')}
-                  </div>
+                  <details className="mt-3 leading-6 text-slate-700">
+                    <summary className="w-fit cursor-pointer font-medium hover:text-[var(--cd-color-brand)]">口径说明</summary>
+                    <p className="mt-1">{plan.assumptions.join(' ')}</p>
+                  </details>
                 ) : null}
 
                 {plan.candidateCount === 0 ? (
                   <div className="mt-5 rounded-md border border-dashed border-slate-200 p-8 text-center">
-                    <div className="text-sm font-semibold text-slate-800">当前没有项目同时满足硬条件</div>
-                    <p className="mt-1 text-xs leading-5 text-slate-500">系统不会为了凑数把不满足条件的项目塞进结果。</p>
+                    <div className="text-sm font-semibold text-slate-800">暂无完全符合条件的楼宇</div>
+                    {!plan.relaxationHints.length && <p className="mt-1 text-xs leading-5 text-slate-600">可放宽区域或预算重试。</p>}
                     {plan.relaxationHints.length ? (
                       <div className="mx-auto mt-4 max-w-2xl space-y-1.5 text-left text-xs leading-5 text-amber-700">
                         {plan.relaxationHints.map(item => <div key={item} className="rounded-md bg-amber-50 px-3 py-2">建议：{item}</div>)}
@@ -527,22 +502,10 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
             </section>
           ) : null}
 
-          {!plan ? (
-            <section className="mt-5 rounded-[var(--cd-radius-lg)] border border-dashed border-slate-200 bg-white/70 p-5 text-sm leading-6 text-slate-500">
-              <div className="flex items-start gap-2">
-                <AlertTriangle size={15} className="mt-1 shrink-0 text-amber-500" aria-hidden="true" />
-                <p>当前尚未接入正式实时销控，因此面积和明确入住月份会保留为业务核验项；系统不会把标准层面积、季度空置率等字段冒充实时可租房源。</p>
-              </div>
-            </section>
-          ) : null}
-        </div>
-
-        {plan && plan.candidateCount > 0 ? (
-          <div className="mx-auto mt-5 w-full max-w-[1680px] px-4 pb-6 sm:px-6 lg:px-8">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-slate-200 bg-white px-4 py-3 sm:px-5">
+          {plan && plan.candidateCount > 0 ? (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] bg-[var(--cd-color-brand-soft)] px-4 py-3 sm:px-5">
               <div>
                 <div className="text-sm font-semibold text-slate-900">方案候选 {selectedIds.length} / 5</div>
-                <p className="mt-0.5 break-words text-xs text-slate-600">当前候选对应需求：{submittedRequirement}</p>
                 {stale && <p role="status" className="mt-1 text-xs text-amber-700">
                   {loading ? '正在测算新需求，完成后可继续核验或生成方案。' : '需求已修改，重新推荐后可核验或生成方案。'}
                 </p>}
@@ -551,6 +514,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                 <Button
                   type="button"
                   size="sm"
+                  className="min-h-11 sm:min-h-9"
                   variant="secondary"
                   disabled={stale || !mapHref}
                   onClick={() => {
@@ -564,6 +528,7 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                 <Button
                   type="button"
                   size="sm"
+                  className="min-h-11 sm:min-h-9"
                   variant="primary"
                   disabled={stale || selectedBuildings.length === 0 || !mapHandoff}
                   onClick={() => {
@@ -575,9 +540,9 @@ function RecommendationForm({ accessToken, draftScope, storageKey }: {
                 </Button>
               </div>
             </div>
-          </div>
-        ) : null}
-      </main>
+          ) : null}
+        </div>
+      </div>
     </WorkspaceShell>
   );
 }

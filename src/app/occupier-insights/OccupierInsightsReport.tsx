@@ -10,11 +10,10 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight } from 'lucide-react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { mountReportNavigation } from './reportNavigation';
 import {
-  surveyPlots, industryDrivers, strategyPaths,
+  surveyPlots, surveySource, industryDrivers, strategyPaths,
   futureCriteria, costItems, visits,
   type SurveyPlot,
 } from './reportContent';
-import { surveyCaption } from './reportContent';
 import styles from './report.module.css';
 import { isEditorialVisualPreview } from '@/src/utils/visualPreview';
 
@@ -30,7 +29,7 @@ type Chapter = 'factors' | 'industry' | 'checklist';
 type ChartScene = {
   id: string; chapter: Chapter; number: string; eyebrow: string;
   title: string; first: string; second: string; takeaway: string;
-  chartTitle: string; chartKey: ChartKey; note: string; tone?: 'muted' | 'skyline' | 'interior';
+  chartTitle: string; chartKey: ChartKey; tone?: 'muted' | 'skyline' | 'interior';
 };
 const chartScenes: ChartScene[] = [
   {
@@ -40,7 +39,6 @@ const chartScenes: ChartScene[] = [
     second:'金融、科技和专业服务企业构成了受访群体的重要部分，因此解读区位、人才与办公体验时，需要注意行业需求的差异。',
     takeaway:'理解受访企业的行业构成，才能把调查结论用于适合的业务场景。',
     chartTitle:'受访企业行业分布',chartKey:'sectors',
-    note:'行业分布以受访企业归类，分类占比合计可能略有尾差。',
   },
   {
     id:'stages',chapter:'factors',number:'03',eyebrow:'发展阶段',
@@ -49,7 +47,6 @@ const chartScenes: ChartScene[] = [
     second:'这不表示企业停止增长。增长同样可以来自业务整合、流程优化、组织协作和更灵活的空间布局。',
     takeaway:'衡量办公室的指标，应同时覆盖成本、组织效率与未来调整空间。',
     chartTitle:'受访企业所处发展阶段',chartKey:'stages',tone:'muted',
-    note:'企业对当前发展阶段的自我归类；不代表北京全部企业的发展阶段。',
   },
   {
     id:'priorities',chapter:'factors',number:'04',eyebrow:'增长优先事项',
@@ -58,7 +55,6 @@ const chartScenes: ChartScene[] = [
     second:'企业房地产决策因此不能只问还需要多少工位，更应问空间是否能降低协作摩擦、减少闲置，并支持业务结构变化。',
     takeaway:'地产策略正在从“匹配人数”演进为“服务经营目标”。',
     chartTitle:'企业增长优先级',chartKey:'priorities',
-    note:'五类增长优先事项；调查回答反映偏好，不等于已实施的扩张或搬迁。',
   },
   {
     id:'location',chapter:'industry',number:'05',eyebrow:'区位决策',
@@ -66,8 +62,7 @@ const chartScenes: ChartScene[] = [
     first:'成本与租金被86.4%的受访者选中；接近客户及合作伙伴为69.1%，获取人才及员工偏好为60.5%，政策支持为54.3%。',
     second:'企业实际比较的不是单一报价，而是“租金—客户连接—员工通勤—产业环境—政策支持”的组合。这些因素可能相互制约，也可能彼此强化。',
     takeaway:'区位评估需要同一口径的租期成本和真实的客户、员工及业务网络数据。',
-    chartTitle:'办公选址的主要考虑因素',chartKey:'location',tone:'muted',
-    note:'多选题，比例不应相加；行业调研结果不代表实际租赁成交。',
+    chartTitle:'办公选址的主要考虑因素（多选）',chartKey:'location',tone:'muted',
   },
   {
     id:'ecosystem',chapter:'industry',number:'06',eyebrow:'产业生态',
@@ -76,7 +71,6 @@ const chartScenes: ChartScene[] = [
     second:'共享人才池、上下游协作、专业服务与政策资源，可能共同构成一个区位的价值。这些连接无法仅用单栋楼宇的租金衡量。',
     takeaway:'选址不仅要考察大楼，还要考察企业能够连接的产业与商业网络。',
     chartTitle:'办公地点与产业集群匹配程度',chartKey:'clusters',tone:'skyline',
-    note:'受访者对现有办公地点的主观评价；不是实地测量的产业集群评分。',
   },
   {
     id:'portfolio',chapter:'industry',number:'08',eyebrow:'投资组合布局',
@@ -85,7 +79,6 @@ const chartScenes: ChartScene[] = [
     second:'分点办公可能扩大客户覆盖与人才触达，但也会带来多场所管理成本。企业应把信息系统、岗位协作与人员流动纳入评估。',
     takeaway:'最好的布局不是办公点越多越好，而是让组织结构、业务节奏与空间供给相匹配。',
     chartTitle:'当前企业办公布局',chartKey:'portfolio',tone:'muted',
-    note:'五种布局类型；分类概括来自用户提供的现场资料。',
   },
   {
     id:'checklist',chapter:'checklist',number:'09',eyebrow:'租约与经营风险',
@@ -93,8 +86,7 @@ const chartScenes: ChartScene[] = [
     first:'高于市场的成本、过早锁定长期租约，以及在业务变化中失去面积弹性，是受访决策者最关注的三类风险。',
     second:'因此，应在比较租金前核实免租期、提前退出、扩缩租条件、转租限制、交付日期与未来运营成本。合同细节可能改变整体选择。',
     takeaway:'一份看似便宜的长期租约，可能因灵活性不足而产生更高经营成本。',
-    chartTitle:'办公选址时最担心的风险',chartKey:'lease',
-    note:'受访者对风险的关注程度；多选口径，不代表风险实际发生概率。',
+    chartTitle:'办公选址时最担心的风险（多选）',chartKey:'lease',
   },
   {
     id:'workplace',chapter:'checklist',number:'10',eyebrow:'工作场所体验',
@@ -103,7 +95,6 @@ const chartScenes: ChartScene[] = [
     second:'好的工作空间应当将安静专注、协作交流、数字化工具、员工健康和企业文化相结合，而不只是装修升级。',
     takeaway:'看楼时不仅要看面积与朝向，还应在真实办公场景中测试空间如何被使用。',
     chartTitle:'办公环境对吸引和留存人才的支撑',chartKey:'workplace',tone:'interior',
-    note:'受访者的主观判断；不应作为某栋楼宇的人才吸引力评分。',
   },
   {
     id:'sustainability',chapter:'checklist',number:'11',eyebrow:'可持续运营',
@@ -112,7 +103,6 @@ const chartScenes: ChartScene[] = [
     second:'绿色认证只是起点。企业还应核验能源费用、设备效率、实际运营表现、认证范围和相关合规资料。',
     takeaway:'不把“绿色”作为口号，而是用能耗、费用、员工体验和长期风险检验其价值。',
     chartTitle:'可持续发展对房地产决策的驱动因素',chartKey:'sustainability',tone:'muted',
-    note:'各驱动因素占比来自现场演示资料，属于受访者的主观选择结果。',
   },
   {
     id:'readiness',chapter:'checklist',number:'12',eyebrow:'战略准备度',
@@ -121,7 +111,6 @@ const chartScenes: ChartScene[] = [
     second:'续租节点、业务重组或重大租赁承诺之前，应定期评估面积利用率、合同期限、员工需求与市场条件。',
     takeaway:'持续优化不是必须搬迁，而是让管理层能够在关键节点做出有准备的选择。',
     chartTitle:'优化现有办公空间策略的预期作用',chartKey:'readiness',
-    note:'企业自评；不能据此推断未来必然扩张或将实际发生租赁交易。',
   },
   {
     id:'advisor',chapter:'checklist',number:'13',eyebrow:'研究与咨询价值',
@@ -129,8 +118,7 @@ const chartScenes: ChartScene[] = [
     first:'市场情报收集占92.6%，风险与成本控制占88.9%，执行与谈判占72.8%。这些是受访企业重视的主要房地产咨询能力。',
     second:'从租赁报价、合同条款到现场尽调和部门协调，研究应推动实际选择，而不仅停留在市场趋势展示。',
     takeaway:'顾问的价值在于把分散信息转化成可核验、可比较、可执行的方案。',
-    chartTitle:'使用外部房地产咨询团队的主要原因',chartKey:'advisors',tone:'muted',
-    note:'企业对专业支持需求的调查结果，不代表本平台已经提供这些服务。',
+    chartTitle:'使用外部房地产咨询团队的主要原因（多选）',chartKey:'advisors',tone:'muted',
   },
 ];
 
@@ -154,10 +142,10 @@ function PortfolioSketch() {
     <g className={styles.networkNodes} fill="currentColor"><circle cx="65" cy="54" r="14"/><circle cx="250" cy="54" r="18"/><circle cx="420" cy="22" r="10"/><circle cx="420" cy="86" r="10"/></g>
   </svg>;
 }
-function DataPlot({ title, note, data, chartKey }: { title: string; note: string; data: SurveyPlot; chartKey: ChartKey }) {
+function DataPlot({ title, data, chartKey }: { title: string; data: SurveyPlot; chartKey: ChartKey }) {
   const mode = plotModes[chartKey];
   const total = data.reduce((sum, [,value])=>sum+value,0);
-  return <figure className={styles.dataPlot} aria-labelledby={chartKey + '-plot-title'} aria-describedby={chartKey + '-note'} data-study data-reveal data-plot={mode}>
+  return <figure className={styles.dataPlot} aria-labelledby={chartKey + '-plot-title'} data-study data-reveal data-plot={mode}>
     <h3 id={chartKey + '-plot-title'}>{title}</h3>
     {mode === 'portfolio' && <PortfolioSketch />}
     {mode === 'composition' && <div className={styles.composition} aria-hidden="true">
@@ -171,7 +159,6 @@ function DataPlot({ title, note, data, chartKey }: { title: string; note: string
         <dd className={styles.barTrack} aria-hidden="true"><span /></dd>
       </div>)}
     </dl>
-    <figcaption id={chartKey + '-note'}>{surveyCaption(chartKey)}{note}</figcaption>
   </figure>;
 }
 function SurveyScene({ scene }: { scene: ChartScene }) {
@@ -188,7 +175,7 @@ function SurveyScene({ scene }: { scene: ChartScene }) {
       </div>
       <div className={styles.visual}>
         {image && <div className={styles.scenePhoto} data-reveal><Background src={'/occupier-insights/'+image+'.webp'} /></div>}
-        <DataPlot note={scene.note} title={scene.chartTitle} data={surveyPlots[scene.chartKey]} chartKey={scene.chartKey} />
+        <DataPlot title={scene.chartTitle} data={surveyPlots[scene.chartKey]} chartKey={scene.chartKey} />
       </div>
     </div>
   </section>;
@@ -334,6 +321,11 @@ export function OccupierInsightsReport() {
             </li>)}
           </ol>
           {canNavigateInternally && <Link href={origin.mapHref} className={styles.mapLink}>打开北京办公楼市场地图 <ArrowRight size={18} aria-hidden="true" /></Link>}
+          <aside className={styles.sectionIntro} aria-labelledby="sources">
+            <h3 id="sources">调研样本与统计口径</h3>
+            <p>{surveySource}</p>
+            <p>调查结果仅反映受访企业，不代表北京全部企业。11 项议题记录本次受访企业的选择与自评，比例四舍五入至一位小数。选址因素、租赁风险及顾问价值为多选题，每项为受访者选择占比。租赁风险比例反映受访者的担忧。</p>
+          </aside>
           <footer className={styles.footer}>
             {canNavigateInternally && <Link href={origin.href}><ArrowLeft size={16} aria-hidden="true" />{origin.label}</Link>}
             <a href="#report-top">回到报告开头 <ArrowUpRight size={16} aria-hidden="true" /></a>

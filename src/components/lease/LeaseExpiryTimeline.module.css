@@ -5,7 +5,7 @@
 .heading h2 { margin:0;font-size:20px;line-height:1.5;font-weight:600; }
 .heading>span,.note,.footer,.company>span { color:var(--cd-color-text-secondary); }
 .timeline { background:var(--cd-color-surface-alt);border:1px solid var(--cd-color-border);border-radius:8px;overflow:hidden; }
-.tableHead,.row { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(40%,460px));gap:32px;padding:0 24px; }
+.tableHead,.row { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(44%,560px));gap:32px;padding:0 24px; }
 .tableHead { min-height:56px;align-items:center;border-bottom:1px solid var(--cd-color-border);color:var(--cd-color-text-secondary); }
 .months { height:30px;position:relative; }
 .months>span { position:absolute;top:5px;white-space:nowrap;transform:translateX(-50%); }

@@ -83,7 +83,7 @@ describe('read-only expiry under leasing', () => {
     render(<LeaseExpiryTimeline />); await screen.findByText('合成验证企业');
     fireEvent.click(screen.getByRole('button', { name: '下一页' })); await screen.findByText('第二页企业');
     expect(screen.queryByText('合成验证企业')).toBeNull();
-    expect(screen.getByText('共 26 条成交记录 · 日期为估算')).toBeVisible();
+    expect(screen.getByText('共 26 条成交记录')).toBeVisible();
     expect(state.list).toHaveBeenLastCalledWith('synthetic-token', 2, expect.any(AbortSignal));
   });
   it('removes displayed data immediately when the active role changes', async () => {
@@ -104,5 +104,5 @@ it('groups original period, term, area, industry and deal-building submarket', a
 });
 it('keeps missing details unknown and marks an inferred deal period', async () => {
   state.list.mockResolvedValue({...data,items:[{...item,source:{...item.source,period_source:'info_date_inferred_same_year'},details:{area_sqm:null,industry:null,sub_industry:null,sub_market:null}}]});
-  render(<LeaseExpiryTimeline />);await screen.findByText('合成验证企业');expect(screen.getByText('成交期间（推定）')).toBeVisible();expect(screen.getAllByText('未记录')).toHaveLength(3);
+  render(<LeaseExpiryTimeline />);await screen.findByText('合成验证企业');expect(screen.getByText('成交期间（推定）')).toBeVisible();expect(screen.getAllByText('—')).toHaveLength(3);
 });

@@ -34,7 +34,7 @@ describe('F6 administrator review workspace', () => {
     state.list.mockResolvedValue({ ...page, items: [{ ...item, review: { ...saved, status: 'source_conflict', notes: '原件与录入租期不一致' } }] });
     render(<LeaseExpiryWorkspace />);
     await open();
-    expect(screen.getByText('存在来源差异，当前仍按系统录入值估算。')).toBeVisible();
+    expect(screen.getByText(/待核对：来源有差异/)).toBeVisible();
     expect(screen.getByText('预计到期区间：2026-10-01 — 2026-12-31')).toBeVisible();
     expect(screen.getByLabelText('补充备注')).toHaveValue('原件与录入租期不一致');
     expect(state.save).not.toHaveBeenCalled();
@@ -48,7 +48,7 @@ describe('F6 administrator review workspace', () => {
     fireEvent.click(screen.getByText('补充资料或标记问题（可选）'));
     fireEvent.change(screen.getByLabelText('补充备注'), { target: { value: '仅日常填报备注' } });
     fireEvent.click(screen.getByRole('button', { name: '保存补充记录' }));
-    await screen.findByText('补充记录已保存，预计到期区间仍按成交数据计算。');
+    await screen.findByText('补充记录已保存。');
     expect(state.save).toHaveBeenCalledWith('synthetic-token', expect.objectContaining({ source_kind: 'live', source_id: item.source.id }));
     fireEvent.click(screen.getByRole('button', { name: '返回清单' }));
     fireEvent.click(screen.getByRole('button', { name: /历史导入/ }));
@@ -58,7 +58,7 @@ describe('F6 administrator review workspace', () => {
   it('preserves deleted daily source notes as read-only without inventing an expiry', async () => {
     state.list.mockResolvedValue({ ...page, items: [{ ...item, source_kind: 'live', source_available: false, proxy_start: null, proxy_end: null, review: { ...saved, source_kind: 'live' } }] });
     render(<LeaseExpiryWorkspace />); await open();
-    expect(screen.getByText('原成交已删除，以下为已存补充记录，不再参与预计到期计算。')).toBeVisible();
+    expect(screen.getByText(/原成交已删除，补充记录仅供查看/)).toBeVisible();
     expect(screen.getByRole('button', { name: '保存补充记录' })).toBeDisabled();
     expect(screen.getByLabelText('补充备注')).toBeDisabled();
     expect(screen.getByLabelText('补充备注')).toHaveValue(saved.notes);
@@ -84,7 +84,7 @@ describe('F6 administrator review workspace', () => {
     fireEvent.click(screen.getByRole('button',{name:'保存补充记录'})); await screen.findByText('网络中断');
     expect(screen.getByLabelText('补充备注')).toHaveValue('缺起租日');
     fireEvent.click(screen.getByRole('button',{name:'返回清单'})); expect(screen.getByLabelText('补充备注')).toHaveValue('缺起租日');
-    fireEvent.click(screen.getByRole('button',{name:'保存补充记录'})); await screen.findByText('补充记录已保存，预计到期区间仍按成交数据计算。');
+    fireEvent.click(screen.getByRole('button',{name:'保存补充记录'})); await screen.findByText('补充记录已保存。');
     expect(state.save.mock.calls[0][1].request_id).toBe(state.save.mock.calls[1][1].request_id);
   });
   it('keeps evidence on conflict and never silently overwrites a newer draft', async () => {
@@ -108,7 +108,7 @@ describe('F6 administrator review workspace', () => {
     let resolve!: (data: CandidatePage) => void;
     state.list.mockReturnValueOnce(new Promise<CandidatePage>(done=>{resolve=done;}));
     const view=render(<LeaseExpiryWorkspace />); state.user='new-admin'; state.list.mockResolvedValue({...page,items:[],total:0}); view.rerender(<LeaseExpiryWorkspace />);
-    await screen.findByText(/当前范围没有匹配记录/); await act(async()=>resolve(page)); expect(screen.queryByRole('button',{name:/合成核实企业/})).toBeNull();
+    await screen.findByText(/当前范围暂无匹配记录/); await act(async()=>resolve(page)); expect(screen.queryByRole('button',{name:/合成核实企业/})).toBeNull();
     state.impersonating=true; view.rerender(<LeaseExpiryWorkspace />); expect(screen.queryByLabelText('企业或楼宇')).toBeNull();
     state.impersonating=false; state.role='viewer'; view.rerender(<LeaseExpiryWorkspace />); expect(screen.queryByLabelText('企业或楼宇')).toBeNull();
   });

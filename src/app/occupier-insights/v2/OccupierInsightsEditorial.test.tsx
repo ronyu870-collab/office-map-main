@@ -33,8 +33,6 @@ describe('OccupierInsightsEditorial v2 second flagship benchmark', () => {
 
     expect(screen.getByRole('heading', { name: '优化与整合，比单纯扩张更常见。' })).toBeInTheDocument();
     expect(screen.getByText('71.6%')).toBeInTheDocument();
-    // Sample boundary disclosure explicitly visible
-    expect(screen.getAllByText(/不代表北京全部企业/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole('link', { name: /打开北京办公楼市场地图/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /返回平台/ })).not.toBeInTheDocument();
 
@@ -83,7 +81,9 @@ describe('OccupierInsightsEditorial v2 second flagship benchmark', () => {
 
     // Expand full 62-observation provenance appendix and verify every survey value is preserved
     fireEvent.click(screen.getByRole('button', { name: /展开样本口径与全量 62 项数据/ }));
-    const bodyText = document.body.textContent || '';
+    const appendix = document.getElementById('scene-appendix');
+    expect(appendix).toContainElement(screen.getByText(/来源：中国内地企业租户独立调查/));
+    const bodyText = appendix?.textContent || '';
     for (const rows of Object.values(surveyPlots)) {
       for (const [label, pct] of rows) {
         expect(bodyText).toContain(label);
