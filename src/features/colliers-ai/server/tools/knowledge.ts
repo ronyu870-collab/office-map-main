@@ -4,7 +4,7 @@ import type { BusinessQueryContext, Evidence } from '@/src/lib/business-core';
 import {
   configuredKnowledgeEmbeddingProvider, originalAccessInputSchema,
   readKnowledgePassage, resolveKnowledgeReference, searchHybridKnowledge, sha256Schema,
-  type KnowledgePassage, type ModelDisclosure,
+  synchronizePendingKnowledge, type KnowledgePassage, type ModelDisclosure,
 } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import { ColliersError } from '../errors';
@@ -64,9 +64,25 @@ export async function readKnowledgeTool(context: BusinessQueryContext, name: 'se
   const current = knowledgeContext(context);
   if (name === 'search_knowledge_base') {
     const { query, limit, ...filters } = toolSchemas[name].parse(input);
-    const result = await searchHybridKnowledge(current, { query, filters, limit }, {
-      embeddingProvider: configuredKnowledgeEmbeddingProvider(), modelDisclosure: disclosure, queryClassification,
+    const embeddingProvider = configuredKnowledgeEmbeddingProvider();
+    const search = () => searchHybridKnowledge(current, { query, filters, limit }, {
+      embeddingProvider, modelDisclosure: disclosure, queryClassification,
     });
+    let result = await search();
+    if (result.allowed && result.unindexedAuthorizedCount > 0) {
+      const syncSignal = AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]);
+      let indexed = 0;
+      try {
+        indexed = await synchronizePendingKnowledge({ ...current, signal: syncSignal }, embeddingProvider, { filters, maxDocuments: 5 });
+      } catch (error) {
+        if (current.signal.aborted) throw error;
+        if (error instanceof Error && ['QUERY_DENIED', 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED'].includes(error.message)) {
+          throw new ColliersError('FORBIDDEN');
+        }
+        // Keep the initial search and its pending count when synchronization is unavailable.
+      }
+      if (indexed > 0) result = await search();
+    }
     if (!result.allowed) throw new ColliersError('FORBIDDEN');
     return { knowledgeRevision: result.permissionRevision, unindexedAuthorizedCount: result.unindexedAuthorizedCount,
       evidence: { evidence: result.citations.map(item => item.evidence) } };

@@ -43,7 +43,7 @@ export async function readDocumentBytes(client: SupabaseClient, identity: Verifi
     const prefix = doc.buildingId + '/' + doc.id + '/original.';
     if (!stored.storagePath.startsWith(prefix) || !/^[-\w/.]+$/.test(stored.storagePath) || stored.storagePath.includes('..'))
         throw new Error('QUERY_DENIED');
-    const { data, error } = await client.storage.from(SALES_MATERIAL_BUCKET).download(stored.storagePath);
+    const { data, error } = await client.storage.from(SALES_MATERIAL_BUCKET).download(stored.storagePath, {}, { signal });
     signal.throwIfAborted();
     if (error || !data)
         throw new Error('KNOWLEDGE_ORIGINAL_UNAVAILABLE');

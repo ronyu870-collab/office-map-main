@@ -250,7 +250,7 @@ async function seed(db) {
   await installKnowledgeFixture(sql);
   for (const migration of ['20261105153236_building_photos.sql', '20261125152942_ai_control_center.sql',
     '20261201182000_ai_phase_one_operations.sql', '20261202190000_ai_hybrid_knowledge_base.sql',
-    '20261202200000_ai_knowledge_citations.sql']) await apply(migration);
+    '20261202200000_ai_knowledge_citations.sql', '20261203143500_ai_knowledge_pending_sync.sql']) await apply(migration);
 
   await sql.query("alter role service_role bypassrls; update private.ai_query_control set enabled=true");
   await sql.query("insert into storage.buckets(id,name,public) values($1,$1,false)", [bucket]);
@@ -270,6 +270,12 @@ async function seed(db) {
   const [major, minor] = report.extensions.vector.split('.').map(Number);
   assert.ok(major > 0 || major === 0 && minor >= 8, 'pgvector 0.8+ required for iterative HNSW scans');
   assert.ok(report.extensions.pg_trgm);
+  for (const schema of ['private', 'public']) {
+    const signature = schema + '.ai_knowledge_pending_sync_documents(uuid,uuid,uuid,text,text,jsonb,int)';
+    const { rows } = await sql.query(`select role,has_function_privilege(role,$1,'EXECUTE') allowed
+      from unnest(array['anon','authenticated','service_role']) as roles(role)`, [signature]);
+    assert.deepEqual(rows.map(row => row.allowed), [false, false, true]);
+  }
   const indexes = await sql.query(`select am.amname, pg_get_indexdef(i.indexrelid) ddl from pg_index i
     join pg_class c on c.oid=i.indexrelid join pg_am am on am.oid=c.relam
     where i.indrelid='private.ai_knowledge_chunk_embeddings'::regclass and i.indisvalid and i.indisready`);
@@ -632,7 +638,18 @@ async function indexCorpus(ctx) {
     const pending = await search(ctx, indexer, doc.title, { documentIds: [doc.id] });
     assert.equal(pending.unindexedAuthorizedCount, 1);
     assert.deepEqual(pending.candidates, []);
+    const scope = { p_parser_version: 'local-text/1', p_embedding_model: ctx.provider.modelId,
+      p_filters: { documentIds: [doc.id], documentTypes: [doc.mime] }, p_limit: 1 };
+    const list = (account, overrides) => rpc(ctx, account, 'ai_knowledge_pending_sync_documents', { ...scope, ...overrides });
+    const { rows: [{ version }] } = await ctx.sql.query(`select private.ai_document_version(m) version
+      from public.building_sales_materials m where m.id=$1`, [doc.id]);
+    const expected = { allowed: true, documents: [{ documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }] };
+    assert.deepEqual(await list(indexer), expected);
+    assert.deepEqual(await list(denied), { allowed: false });
+    assert.deepEqual(await list(indexer, { p_filters: { documentIds: [doc.id], documentTypes: ['text/plain'] } }), { allowed: true, documents: [] });
     await indexDocument(ctx, doc);
+    assert.deepEqual(await list(indexer), { allowed: true, documents: [] });
+    assert.deepEqual(await list(indexer, { p_embedding_model: 'other-test-model' }), expected);
     assert.equal((await search(ctx, indexer, doc.title, { documentIds: [doc.id] })).unindexedAuthorizedCount, 0);
   }
   const state = async () => (await ctx.sql.query(`select c.id,c.document_id,c.ordinal,e.embedding_model,e.chunk_sha256,

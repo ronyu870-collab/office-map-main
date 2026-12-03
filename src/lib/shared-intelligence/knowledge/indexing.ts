@@ -5,7 +5,7 @@ import { bytesDigest, documentTokens, parseDocument, PARSER_VERSION } from '../.
 import { documentMetadata, readDocumentBytes } from '../../intelligence/knowledge/research';
 import { assertKnowledgeTextSafe, validateEmbeddingVector } from './embeddings';
 import { hasCurrentKnowledgeIdentity, knowledgeRpc } from './service';
-import { classificationSchema, EMBEDDING_BATCH_SIZE, embeddingModelSchema, knowledgeDeniedSchema, sha256Schema,
+import { classificationSchema, EMBEDDING_BATCH_SIZE, embeddingModelSchema, knowledgeDeniedSchema, knowledgeFiltersSchema, sha256Schema,
   type EmbeddingProvider, type KnowledgeContext } from './types';
 
 const denied = { allowed: false } as const;
@@ -16,6 +16,7 @@ const sourceBindingSchema = z.strictObject({
 });
 type DocumentSourceBinding = z.infer<typeof sourceBindingSchema>;
 type IndexContext = KnowledgeContext & Readonly<{ client: SupabaseClient }>;
+type KnowledgeSearchFilters = z.input<typeof knowledgeFiltersSchema>;
 const preflightSchema = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
   allowed: z.literal(true), permission_revision: sha256Schema, classification: classificationSchema,
 })]);
@@ -27,6 +28,7 @@ const parserSkipReasons = ['KNOWLEDGE_FORMAT_UNSUPPORTED', 'KNOWLEDGE_NO_EXTRACT
   'KNOWLEDGE_UNSAFE_DOCUMENT', 'KNOWLEDGE_PDF_UNREADABLE'] as const;
 type SkipReason = typeof parserSkipReasons[number];
 const embeddingDisclosureDenied = 'KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED';
+type OnSkip = (entry: { documentId: string; reason: SkipReason | typeof embeddingDisclosureDenied }) => void;
 class UnindexableKnowledgeDocument extends Error {
   constructor(readonly reason: SkipReason) { super(reason); }
 }
@@ -116,10 +118,26 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
 }
 
 export async function synchronizeAuthorizedKnowledge(context: IndexContext, provider: EmbeddingProvider,
-  onSkip?: (entry: { documentId: string; reason: SkipReason | typeof embeddingDisclosureDenied }) => void) {
+  onSkip?: OnSkip) {
+  const scope = await knowledgeRpc(context, 'ai_knowledge_sync_documents', {});
+  return synchronizeKnowledgeBatch(context, provider, scope, 100, onSkip);
+}
+
+export async function synchronizePendingKnowledge(context: IndexContext, provider: EmbeddingProvider,
+  { filters = {}, maxDocuments = 5, onSkip }: { filters?: KnowledgeSearchFilters; maxDocuments?: number; onSkip?: OnSkip } = {}) {
+  const limit = z.number().int().min(1).max(20).parse(maxDocuments);
+  const scope = await knowledgeRpc(context, 'ai_knowledge_pending_sync_documents', {
+    p_parser_version: PARSER_VERSION, p_embedding_model: embeddingModelSchema.parse(provider.modelId),
+    p_filters: knowledgeFiltersSchema.parse(filters), p_limit: limit,
+  });
+  return synchronizeKnowledgeBatch(context, provider, scope, limit, onSkip);
+}
+
+async function synchronizeKnowledgeBatch(context: IndexContext, provider: EmbeddingProvider,
+  response: unknown, limit: number, onSkip?: OnSkip) {
   const scope = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
-    allowed: z.literal(true), documents: z.array(sourceBindingSchema).max(100),
-  })]).parse(await knowledgeRpc(context, 'ai_knowledge_sync_documents', {}));
+    allowed: z.literal(true), documents: z.array(sourceBindingSchema).max(limit),
+  })]).parse(response);
   if (!scope.allowed) throw new Error('QUERY_DENIED');
   let indexed = 0;
   for (const document of scope.documents) {
