@@ -26,6 +26,7 @@ const writeSchema = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.st
 const parserSkipReasons = ['KNOWLEDGE_FORMAT_UNSUPPORTED', 'KNOWLEDGE_NO_EXTRACTABLE_TEXT', 'KNOWLEDGE_DOCUMENT_LIMIT',
   'KNOWLEDGE_UNSAFE_DOCUMENT', 'KNOWLEDGE_PDF_UNREADABLE'] as const;
 type SkipReason = typeof parserSkipReasons[number];
+const embeddingDisclosureDenied = 'KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED';
 class UnindexableKnowledgeDocument extends Error {
   constructor(readonly reason: SkipReason) { super(reason); }
 }
@@ -115,7 +116,7 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
 }
 
 export async function synchronizeAuthorizedKnowledge(context: IndexContext, provider: EmbeddingProvider,
-  onSkip?: (entry: { documentId: string; reason: SkipReason }) => void) {
+  onSkip?: (entry: { documentId: string; reason: SkipReason | typeof embeddingDisclosureDenied }) => void) {
   const scope = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
     allowed: z.literal(true), documents: z.array(sourceBindingSchema).max(100),
   })]).parse(await knowledgeRpc(context, 'ai_knowledge_sync_documents', {}));
@@ -127,8 +128,10 @@ export async function synchronizeAuthorizedKnowledge(context: IndexContext, prov
       if (!result.allowed) throw new Error('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
       indexed++;
     } catch (error) {
-      if (!(error instanceof UnindexableKnowledgeDocument)) throw error;
-      onSkip?.({ documentId: document.documentId, reason: error.reason });
+      const reason = error instanceof UnindexableKnowledgeDocument ? error.reason
+        : error instanceof Error && error.message === embeddingDisclosureDenied ? embeddingDisclosureDenied : undefined;
+      if (!reason) throw error;
+      onSkip?.({ documentId: document.documentId, reason });
     }
   }
   return indexed;

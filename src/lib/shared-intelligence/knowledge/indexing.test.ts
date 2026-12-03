@@ -21,7 +21,7 @@ async function word(text: string) {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-type Original = { bytes: Uint8Array; mime: string; extension: string; size?: number };
+type Original = { bytes: Uint8Array; mime: string; extension: string; size?: number; classification?: 'restricted' };
 async function batchFixture(originals: Original[], revokeAfterDownload = false) {
   const buildingId = randomUUID(), actorId = randomUUID(), revision = hash('grant');
   const documents = originals.map(({ bytes, mime, extension, size = bytes.length }) => {
@@ -42,6 +42,7 @@ async function batchFixture(originals: Original[], revokeAfterDownload = false) 
   });
   const rpc = vi.fn((name: string, args: Record<string, unknown>) => ({
     abortSignal: async () => {
+      const classification = originals[documents.findIndex(doc => doc.id === args.p_document_id)]?.classification ?? policy.classification;
       let data: unknown;
       if (!granted && name !== 'ai_knowledge_access') {
         data = { allowed: false };
@@ -51,12 +52,12 @@ async function batchFixture(originals: Original[], revokeAfterDownload = false) 
         const { documentIds } = args.p_input as { documentIds: string[] };
         data = { allowed: true, revision, documents: documents.filter(doc => documentIds.includes(doc.id)) };
       } else if (Array.isArray(args.p_chunks)) {
-        if (args.p_expected_permission_revision !== policy.revision || args.p_expected_classification !== policy.classification) {
+        if (args.p_expected_permission_revision !== policy.revision || args.p_expected_classification !== classification) {
           return { data: null, error: { message: 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED' } };
         }
         data = { allowed: true, permission_revision: policy.revision, count: args.p_chunks.length };
       } else {
-        data = { allowed: true, permission_revision: policy.revision, classification: policy.classification };
+        data = { allowed: true, permission_revision: policy.revision, classification };
       }
       return { data, error: null };
     },
@@ -105,6 +106,24 @@ describe('knowledge indexing', () => {
     await expect(synchronizeAuthorizedKnowledge(context, createDeterministicLocalEmbeddingProvider(), onSkip)).resolves.toBe(0);
     expect(onSkip).toHaveBeenCalledExactlyOnceWith({ documentId: inputs[0].documentId, reason: 'KNOWLEDGE_DOCUMENT_LIMIT' });
     expect(downloads).not.toHaveBeenCalled();
+  });
+
+  it('skips a restricted original and sends only the later eligible original to the remote embedder', async () => {
+    const { context, inputs, rpc } = await batchFixture([
+      { bytes: await word('受限原件内容'), mime: docx, extension: 'docx', classification: 'restricted' },
+      { bytes: await word('普通楼宇技术参数'), mime: docx, extension: 'docx' },
+    ]);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      data: [{ index: 0, embedding: Array(1024).fill(1) }],
+    }));
+    const provider = createBgeM3EmbeddingProvider({ baseUrl: 'https://bge.example.test', endpointTrust: 'compliant-internal', fetcher });
+    const onSkip = vi.fn();
+    await expect(synchronizeAuthorizedKnowledge(context, provider, onSkip)).resolves.toBe(1);
+    expect(onSkip).toHaveBeenCalledExactlyOnceWith({ documentId: inputs[0].documentId, reason: 'KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED' });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).input).toEqual(['普通楼宇技术参数']);
+    const writes = rpc.mock.calls.filter(([name, args]) => name === 'ai_knowledge_upsert_chunk_embeddings' && args.p_chunks !== null);
+    expect(writes.map(([, args]) => args.p_document_id)).toEqual([inputs[1].documentId]);
   });
 
   it('aborts the whole batch on authorization loss even if the first file cannot be indexed', async () => {

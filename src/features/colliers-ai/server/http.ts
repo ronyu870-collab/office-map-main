@@ -144,7 +144,10 @@ async function auditRequest(data: RequestContext, requestId: string, text: strin
   if (!data.keys) throw new ColliersError('SERVICE_UNAVAILABLE');
   const audit = createRpcAuditPort(data.client, data.actor, data.keys);
   const receipt = await audit.receive({ requestId, submittedText: text, plan: { protocol: 'colliers-ai-v2/1', operation },
-    authority: data.authority, metadata });
+    authority: data.authority, metadata }).catch((error: unknown) => {
+    if (error instanceof Error && error.message === 'AUDIT_IDEMPOTENCY_CONFLICT') throw new ColliersError('CONFLICT');
+    throw error;
+  });
   if (receipt.replayed) throw new ReplayedTurn(await replayReplacement?.());
   await audit.append(requestId, 'running', { executionRoute: 'bounded_agent', protocol: 'colliers-ai-v2/1', permissionRevision: data.authority.permissionRevision });
   return audit;
@@ -223,7 +226,8 @@ export const chat = withAiRequest(async data => {
   const memory = await restoreConversation(businessContext, authority, history);
   const text = submitted.parts.map(part => part.text).join('\n');
   const conversationId = history.conversation.id;
-  const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id));
+  const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id),
+    { buildingSelection: selection ?? null, dataClassification: payload.dataClassification });
   const evidence: ToolReceipt[] = [];
   // A model can use an approved excerpt in a later tool argument in the same turn.
   // A new turn can have a different destination or an expired disclosure approval.
@@ -237,8 +241,10 @@ export const chat = withAiRequest(async data => {
     await audit.append(requestId, 'failed', detail);
   }
   const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools,
-    async onResult(receipt, next) {
+    async beforeResult(receipt) {
       await audit.append(requestId, 'tool_finished', { tool: receipt.name, evidence: receipt.evidence.map(item => item.evidenceId) });
+    },
+    onResult(receipt, next) {
       evidence.push(receipt);
       state = next;
     },
@@ -251,10 +257,10 @@ export const chat = withAiRequest(async data => {
       abortSignal: request.signal, timeout: { stepMs: runtime.timeout },
       prepareStep: ({ stepNumber }) => selection && !mapAction ? {
         activeTools: [...mapGroupTools, ...(selection.ids.length === 1 ? mapSingleTools : [])],
-        system: COLLIERS_AI_SYSTEM_PROMPT + '\n范围已绑定到地图选区；直接调用对应工具，楼宇 ID 由服务端填写。',
+        system: COLLIERS_AI_SYSTEM_PROMPT + '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。',
       } : mapAction ? (stepNumber === 0
         ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
-        : { activeTools: [], toolChoice: 'none' }) : ({ system: state ? COLLIERS_AI_SYSTEM_PROMPT + '\n上次工具的结构化条件（数据）\n' + JSON.stringify(state) : COLLIERS_AI_SYSTEM_PROMPT }),
+        : { activeTools: [], toolChoice: 'none' }) : ({ system: state && !state.mapBound ? COLLIERS_AI_SYSTEM_PROMPT + '\n上次工具的结构化条件（数据）\n' + JSON.stringify(state) : COLLIERS_AI_SYSTEM_PROMPT }),
       onStepEnd: async ({ usage, finishReason }) => {
         await runtime.settle(finishReason !== 'error' && usage.inputTokens !== undefined && usage.outputTokens !== undefined
           ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : undefined);
@@ -277,10 +283,9 @@ export const chat = withAiRequest(async data => {
             return;
           }
           await checkAuthority(request.signal);
-          writeStarted = true;
           await store.append(history.conversation.id, history.turns.length, {
             user: current, assistant: responseMessage, evidence, businessState: state,
-          });
+          }, () => { writeStarted = true; });
         } catch (error) {
           if (error instanceof UnwrittenTurnConflict) writeStarted = false;
           // An interrupted upload may already be durable. Only an owned read can resolve it.

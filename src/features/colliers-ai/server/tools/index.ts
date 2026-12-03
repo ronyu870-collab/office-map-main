@@ -8,7 +8,7 @@ import {
 import { mayDiscloseToModel, type DataClassification, type ModelProvider } from '@/src/lib/shared-intelligence/models';
 import { errorDetails } from '../errors';
 import { inheritBusinessState, type BusinessState } from '../memory';
-import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations } from './knowledge';
+import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
 import { readBusinessTool } from './read';
 import { BUSINESS_TOOL_COUNT, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
@@ -46,7 +46,8 @@ export function createBusinessTools(input: {
   mapSelection?: BuildingSelection;
   mapAction?: boolean;
   classification?: DataClassification;
-  onResult: (receipt: ToolReceipt, state: BusinessState) => Promise<void>;
+  beforeResult?: (receipt: ToolReceipt) => Promise<void>;
+  onResult: (receipt: ToolReceipt, state: BusinessState) => void;
   onKnowledgeDisclosed?: (item: Evidence) => void;
   maxCalls?: number;
 }) {
@@ -78,13 +79,21 @@ export function createBusinessTools(input: {
             else if (mapGroupTools.some(tool => tool === name)) effective = { ...effective, buildingIds: ids };
             else throw new Error('QUERY_DENIED');
           }
-          const data = await readBusinessTool({ ...context, request }, name, effective, disclosure, input.classification);
+          const toolContext = { ...context, request };
+          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification);
           if (!('evidence' in data)) return { status: 'clarification' as const, reason: data.reason, detail: data.explicitFilter };
           const evidence = [...data.evidence.evidence, ...('additionalEvidence' in data ? data.additionalEvidence : [])];
-          await mayReadBusinessEvidence({ ...context, request }, authority.permissionRevision);
+          await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
           const result = 'result' in data ? data.result : undefined;
           const coverage = 'assessment' in data ? data.assessment : 'coverage' in data ? data.coverage : undefined;
-          const next: BusinessState = { tool: name, input: input.mapSelection ? {} : { ...effective } };
+          const next: BusinessState = { tool: name, input: { ...effective } };
+          if (input.mapSelection) {
+            next.mapBound = true;
+            // Receipts keep the executed scope. New requests bind the map IDs independently.
+            delete next.input.buildingIds;
+            delete next.input.building_id;
+            delete next.input.ids;
+          }
           if (name === 'query_market_metrics' || name === 'check_period_coverage' || name === 'rank_buildings' || name === 'search_buildings') {
             const quarter = evidence[0].period;
             if (quarter && !Array.isArray(quarter) && typeof quarter === 'object' && 'quarter' in quarter) next.input.period = quarter;
@@ -99,16 +108,19 @@ export function createBusinessTools(input: {
             const row = result.table.rows[0];
             if (row && result.parameters.resolution === 'exact' && effective.kind === 'building') next.input = { ...effective, buildingIds: [row.entityId] };
           }
-          const receipt = { name, input: effective, evidence, result, ...('citations' in data && {
-            toolCallId: options.toolCallId, knowledgeRevision: data.permissionRevision, unindexedAuthorizedCount: data.unindexedAuthorizedCount,
+          const knowledge = 'knowledgeRevision' in data ? data : undefined;
+          const receipt = { name, input: effective, evidence, result, ...(knowledge && {
+            toolCallId: options.toolCallId, knowledgeRevision: knowledge.knowledgeRevision, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount,
           }) };
-          await input.onResult(receipt, next);
+          await input.beforeResult?.(receipt);
+          const citations = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, disclosure);
+          input.onResult(receipt, next);
           state = next;
-          if ('citations' in data) {
+          if (knowledge && citations) {
             knowledgeReceipts.set(options.toolCallId, receipt);
-            return { status: data.citations.length ? 'ok' as const : 'no_data' as const,
-              citations: data.citations, unindexedAuthorizedCount: data.unindexedAuthorizedCount, evidence: evidence.map(summarizeEvidence),
-              modelAllowed: data.citations.length > 0 && evidence.every(item => item.accessPolicy.externalModel !== 'prohibited') };
+            return { status: citations.length ? 'ok' as const : 'no_data' as const,
+              citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: evidence.map(summarizeEvidence),
+              modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const table = result?.table;
           const buildings = (name === 'search_buildings' || name === 'rank_buildings' || (name === 'resolve_entities' && effective.kind === 'building'))

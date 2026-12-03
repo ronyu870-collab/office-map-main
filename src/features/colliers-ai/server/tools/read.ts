@@ -58,8 +58,9 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const prepared = await prepareBuildingIntent({ client: context.client, identity: context.actor, authority,
         question: buildingIntentQuestions[selection.intent], buildingSelection: selection, signal: context.request.signal });
       if (!prepared || prepared.resolution.kind !== 'plan') throw new Error('EMPTY_SCOPE');
-      const { plan } = prepared.resolution;
-      return plan.operation === 'trend' ? readTrend(context, plan) : queryMarket(context, plan);
+      const { plan, limitations } = prepared.resolution;
+      const read = await (plan.operation === 'trend' ? readTrend(context, plan) : queryMarket(context, plan));
+      return { ...read, result: { ...read.result, limitations: [...new Set([...read.result.limitations, ...limitations])] } };
     }
     case 'search_knowledge_base':
     case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);

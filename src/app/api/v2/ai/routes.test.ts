@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,6 +8,7 @@ import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import * as XLSX from 'xlsx';
 import { decryptAuditContent } from '@/src/lib/intelligence/query/auditCrypto';
+import { buildingIntentQuestions } from '@/src/lib/intelligence/query/buildingNavigation';
 import { createEvidence } from '@/src/lib/business-core';
 import { aiPitchSnapshot, runPitchDataAdapter } from '@/src/lib/pitch/business/adapter';
 import { sourceCaption } from '@/src/lib/pitch/layout/source-caption';
@@ -34,6 +36,7 @@ const routes = (id: string) => ({ params: Promise.resolve({ id }) });
 const usage = { inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 2, text: 2, reasoning: 0 } };
 const rank = { field: 'height', submarkets: ['Financial Street'] };
+const cbdBuildingId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000009';
 const firstStep = (toolName = 'rank_buildings', input: Record<string, unknown> = rank) => ({ stream: simulateReadableStream({ chunks: [
   { type: 'stream-start' as const, warnings: [] },
   { type: 'tool-call' as const, toolCallId: 'rank-1', toolName, input: JSON.stringify(input) },
@@ -220,6 +223,38 @@ describe('V2 authenticated routes', () => {
     expect(model.doStreamCalls).toHaveLength(2);
   });
 
+  it.each(['allowed', 'online', 'revision', 'sourceVersion', 'chunkSha256'] as const)(
+    'withholds live knowledge citations when %s changes during the tool audit', async field => {
+      const first = db.knowledge.passages[0];
+      const p = field === 'chunkSha256' ? { ...first, chunkId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000102',
+        excerpt: '第二段技术摘录', chunkSha256: createHash('sha256').update('第二段技术摘录').digest('hex') } : first;
+      if (p !== first) db.knowledge.passages.push(p);
+      const originalExcerpt = p.excerpt;
+      const rpc = vi.mocked(db.client.rpc);
+      const run = rpc.getMockImplementation()!;
+      rpc.mockImplementation((...args) => {
+        const result = run(...args);
+        if (args[0].startsWith('ai_query_audit_append') && args[1]?.p_kind === 'tool_finished') {
+          if (field === 'allowed' || field === 'online') db.knowledge[field] = false;
+          else if (field === 'revision') db.knowledge.revision = '0'.repeat(64);
+          else if (field === 'sourceVersion') p.sourceVersion = '0'.repeat(64);
+          else {
+            p.excerpt = '替换后的技术摘录';
+            p.chunkSha256 = createHash('sha256').update(p.excerpt).digest('hex');
+          }
+        }
+        return result;
+      });
+      installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+      const response = await chat(requestFor(endpoint, { message: userMessage('live-source', '查看资料') }));
+      const wire = await response.text();
+      expect(wire).toContain('FORBIDDEN');
+      for (const secret of [first.excerpt, originalExcerpt, p.excerpt, p.title, p.documentId, 'citations']) expect(wire).not.toContain(secret);
+      const id = response.headers.get('x-colliers-conversation-id')!;
+      expect((await open(requestFor(endpoint), routes(id))).status).toBe(200);
+    },
+  );
+
   it('keeps prior knowledge queries out of the next model destination and restores an authorized empty search', async () => {
     const query = '合成上轮限定资料中的检索词';
     installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query, documentTypes: ['text/plain'] }), secondStep()] }));
@@ -384,6 +419,104 @@ describe('V2 authenticated routes', () => {
     const duplicate = await chat(requestFor(endpoint + '/chat', { conversationId, message: userMessage('storage', '查询楼宇') }));
     expect(duplicate.status).toBe(409);
     expect((await duplicate.json()).error.retryNewAttempt).toBeUndefined();
+    expect([...db.auditStates.values()]).toEqual(['running']);
+    expect([...db.files.keys()].some(path => path.includes('/unwritten-'))).toBe(false);
+  });
+
+  it('certifies a turn as unwritten after its pre-upload storage list fails', async () => {
+    let failList = false;
+    const from = db.client.storage.from.bind(db.client.storage);
+    vi.spyOn(db.client.storage, 'from').mockImplementation(bucket => {
+      const storage = from(bucket);
+      const readList = storage.list.bind(storage);
+      vi.spyOn(storage, 'list').mockImplementation(async (...args) => {
+        if (failList) throw new Error('synthetic storage list failure');
+        return readList(...args);
+      });
+      return storage;
+    });
+    const { conversation: { id } } = await (await create(requestFor(endpoint, {}))).json();
+    installMockModel(new MockLanguageModelV3({ doStream: async () => {
+      failList = true;
+      return secondStep();
+    } }));
+    const payload = { conversationId: id, message: userMessage('unwritten', '查询楼宇') };
+    const wire = await (await chat(requestFor(endpoint, payload))).text();
+    failList = false;
+    expect(wire).toContain('SERVICE_UNAVAILABLE');
+    expect(wire).not.toContain('data-turn-persisted');
+    const [[requestId, state]] = [...db.auditStates];
+    expect(state).toBe('failed');
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    expect(await store.read(id, requestId)).toMatchObject({ turns: [], unwrittenFailure: true });
+    const retry = await chat(requestFor(endpoint, payload));
+    expect(retry.status).toBe(409);
+    const { error } = await retry.json();
+    expect(error).toMatchObject({ retryNewAttempt: true, retryMessageId: expect.any(String) });
+    installMockModel(new MockLanguageModelV3({ doStream: [secondStep()] }));
+    const replacement = await chat(requestFor(endpoint, { ...payload, message: { ...payload.message, id: error.retryMessageId } }));
+    expect(await replacement.text()).toContain('data-turn-persisted');
+    expect((await store.read(id)).turns.map(turn => turn.user.id)).toEqual([error.retryMessageId]);
+  });
+
+  it('binds the validated map selection, action and classification to encrypted submission identity', async () => {
+    const { conversation: { id } } = await (await create(requestFor(endpoint, {}))).json();
+    installMockModel(new MockLanguageModelV3({ doStream: async () => { throw new Error('synthetic generation failure'); } }));
+    const rpc = vi.mocked(db.client.rpc);
+    const run = rpc.getMockImplementation()!;
+    const attempts: Record<string, unknown>[] = [];
+    rpc.mockImplementation((...args) => {
+      const [name, params] = args;
+      const result = run(...args);
+      if (name.startsWith('ai_query_audit_receive') && params) {
+        attempts.push(params);
+        if (params.p_payload_digest !== attempts[0].p_payload_digest) return Object.assign(result, {
+          abortSignal: async () => ({ data: null, error: { code: '22023', message: 'audit idempotency conflict' } }),
+        });
+      }
+      return result;
+    });
+    const initial = { conversationId: id, message: userMessage('map-audit', buildingIntentQuestions.profile),
+      buildingSelection: { ids: [buildingId], intent: 'profile' }, dataClassification: 'confidential' };
+    await (await chat(requestFor(endpoint, initial))).text();
+    for (const changed of [
+      { buildingSelection: { ids: [cbdBuildingId], intent: 'profile' } },
+      { buildingSelection: { ids: [buildingId], intent: 'peers' } },
+      { dataClassification: 'restricted' },
+    ]) {
+      const response = await chat(requestFor(endpoint, { ...initial, ...changed }));
+      expect(response.status).toBe(409);
+      expect((await response.json()).error).toEqual({ code: 'CONFLICT', message: expect.any(String) });
+    }
+    expect(new Set(attempts.map(args => args.p_request_id)).size).toBe(1);
+    expect(new Set(attempts.map(args => args.p_payload_digest)).size).toBe(4);
+    const content = JSON.parse(decryptAuditContent(attempts[0].p_cipher,
+      { requestId: String(attempts[0].p_request_id), eventId: String(attempts[0].p_event_id), actorId: buildingId, effectiveUserId: buildingId },
+      new Map([['fixture', Buffer.from(encryptionKey, 'hex')]]))).content;
+    expect(content.metadata).toEqual({ buildingSelection: initial.buildingSelection, dataClassification: initial.dataClassification });
+  });
+
+  it('continues a map vacancy query across turns while keeping the selected IDs bound on the server', async () => {
+    const chatWithSelection = { buildingSelection: { ids: [buildingId], intent: 'profile' } };
+    const first = new MockLanguageModelV3({ doStream: [
+      firstStep('query_market_metrics', { metric: 'vacancy', period: { year: 2026, quarter: 2 }, buildingIds: [cbdBuildingId] }), secondStep(),
+    ] });
+    installMockModel(first);
+    const started = await chat(requestFor(endpoint, { ...chatWithSelection, message: userMessage('map-vacancy', '查所选楼宇空置率') }));
+    expect(await started.text()).toContain('data-turn-persisted');
+    const id = started.headers.get('x-colliers-conversation-id')!;
+    const second = new MockLanguageModelV3({ doStream: [
+      firstStep('query_market_metrics', { inherit: true, period: { year: 2026, quarter: 3 } }), secondStep(),
+    ] });
+    installMockModel(second);
+    const next = await chat(requestFor(endpoint, { ...chatWithSelection, conversationId: id,
+      message: userMessage('map-followup', '那第三季度呢？') }));
+    expect(await next.text()).toContain('data-turn-persisted');
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    expect((await store.read(id)).turns[1].evidence[0].input).toEqual({
+      metric: 'vacancy', period: { year: 2026, quarter: 3 }, buildingIds: [buildingId],
+    });
+    expect(JSON.stringify(second.doStreamCalls.map(call => call.prompt))).not.toContain(buildingId);
   });
 
   it('routes a second turn with server-owned memory and ignores client-supplied assistant history', async () => {

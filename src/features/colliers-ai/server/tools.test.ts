@@ -7,6 +7,7 @@ import { inheritBusinessState } from './memory';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { buildingId, dataAuthority, fixture, identity, requestFor, viewerId } from './testFixture';
 import { toolSchemas, type ToolName } from './tools/schemas';
+import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
 vi.mock('server-only', () => ({}));
 
@@ -34,13 +35,13 @@ describe('V2 rollout', () => {
   });
 });
 
-function toolsFixture(mapIds?: string[], intent: 'profile' | 'rent_trend' = 'profile') {
+function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile') {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools'), actor: identity() },
-    mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent === 'rent_trend',
+    mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
-    onResult: async receipt => { receipts.push(receipt); }, maxCalls: 20 });
+    onResult: receipt => { receipts.push(receipt); }, maxCalls: 20 });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
     const result = await tools[name]!.execute!(input, { toolCallId: name, messages: [], context: {} });
     if (Symbol.asyncIterator in result) throw new Error('Unexpected streaming tool fixture');
@@ -116,6 +117,16 @@ describe('14 native tools use authoritative reads and sign delivered results', (
       status: 'ok', table: { id: 'quarter_trend' }, chart: undefined,
       chartUnavailable: '可用正式季度不足，无法绘制可比折线。',
     });
+  });
+
+  it('explains that the map peers shortcut includes the selected building', async () => {
+    const { call, receipts } = toolsFixture([buildingId], 'peers');
+    const limitation = '同子市场目录包含当前项目，不以名称排除或合并楼座。';
+    await expect(call('query_map_selection', {})).resolves.toMatchObject({
+      status: 'ok', table: { rows: [expect.objectContaining({ entityId: buildingId })] },
+      limitations: expect.arrayContaining([limitation]),
+    });
+    expect(receipts[0].result?.limitations).toContain(limitation);
   });
 
   it('inherits untouched business state and lets an explicit market or grade override it', async () => {

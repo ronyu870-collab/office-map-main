@@ -2,7 +2,7 @@ import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import type { EvidenceAccessPolicy } from '@/src/lib/business-core';
 import type { ToolInput, ToolName } from './tools/schemas';
 
-export type BusinessState = { tool: ToolName; input: ToolInput };
+export type BusinessState = { tool: ToolName; input: ToolInput; mapBound?: true };
 export type EvidenceReference = {
   evidenceId: string; digest: string; permissionRevision: string; accessPolicy: EvidenceAccessPolicy;
 };

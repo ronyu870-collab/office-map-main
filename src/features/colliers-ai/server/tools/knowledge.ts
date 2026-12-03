@@ -44,7 +44,7 @@ export type KnowledgeExcerpt = Pick<BoundPassage, 'chunkId' | 'chunkSha256' | 'l
 export type KnowledgeCitation = Pick<KnowledgePassage, 'documentId' | 'title' | 'buildingId' | 'buildingName' | 'submarket'
   | 'documentType' | 'sourceVersion' | 'sourceSha256' | 'parserVersion'> & { passages: KnowledgeExcerpt[] };
 
-function deliver(passages: readonly BoundPassage[], permissionRevision: string, unindexedAuthorizedCount = 0) {
+function groupCitations(passages: readonly BoundPassage[]) {
   const documents = new Map<string, KnowledgeCitation>();
   for (const passage of passages) {
     const { documentId, title, buildingId, buildingName, submarket, documentType, sourceVersion, sourceSha256, parserVersion,
@@ -56,7 +56,7 @@ function deliver(passages: readonly BoundPassage[], permissionRevision: string, 
     }
     group.passages.push({ chunkId, chunkSha256, locator, pageNumber, sectionLabel, lineStart, lineEnd, excerpt, modelAllowed });
   }
-  return { permissionRevision, unindexedAuthorizedCount, citations: [...documents.values()], evidence: { evidence: passages.map(item => item.evidence) } };
+  return [...documents.values()];
 }
 
 export async function readKnowledgeTool(context: BusinessQueryContext, name: 'search_knowledge_base' | 'read_knowledge_passage',
@@ -68,7 +68,8 @@ export async function readKnowledgeTool(context: BusinessQueryContext, name: 'se
       embeddingProvider: configuredKnowledgeEmbeddingProvider(), modelDisclosure: disclosure, queryClassification,
     });
     if (!result.allowed) throw new ColliersError('FORBIDDEN');
-    return deliver(result.citations, result.permissionRevision, result.unindexedAuthorizedCount);
+    return { knowledgeRevision: result.permissionRevision, unindexedAuthorizedCount: result.unindexedAuthorizedCount,
+      evidence: { evidence: result.citations.map(item => item.evidence) } };
   }
   const args = toolSchemas[name].parse(input);
   let bound;
@@ -80,7 +81,7 @@ export async function readKnowledgeTool(context: BusinessQueryContext, name: 'se
   }
   const result = await readKnowledgePassage(current, bound, disclosure);
   if (!result.allowed) throw new ColliersError('FORBIDDEN');
-  return deliver([{ ...result.passage, evidence: result.evidence, modelAllowed: result.modelAllowed }], result.permissionRevision);
+  return { knowledgeRevision: result.permissionRevision, unindexedAuthorizedCount: 0, evidence: { evidence: [result.evidence] } };
 }
 
 async function recheckKnowledgeEvidence(context: BusinessQueryContext, prior: Evidence, disclosure?: ModelDisclosure) {
@@ -100,16 +101,21 @@ async function recheckKnowledgeEvidence(context: BusinessQueryContext, prior: Ev
   return { ...current.passage, evidence: current.evidence, modelAllowed: current.modelAllowed };
 }
 
-export async function restoreKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], revision?: string) {
+export async function restoreKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], revision?: string,
+  disclosure?: ModelDisclosure) {
   if (!revision) throw new ColliersError('INVALID_EVIDENCE');
   const passages: BoundPassage[] = [];
-  for (const prior of evidence) passages.push(await recheckKnowledgeEvidence(context, prior));
+  for (const prior of evidence) {
+    if (prior.accessPolicy.permissionRevision !== revision) throw new ColliersError('FORBIDDEN');
+    const destination = prior.accessPolicy.externalModel === 'prohibited' ? undefined : disclosure;
+    passages.push(await recheckKnowledgeEvidence(context, prior, destination));
+  }
   if (!evidence.length) {
     // An empty search still binds to a grant. Check it without re-embedding the previous question.
     const access = await searchHybridKnowledge(knowledgeContext(context), { query: '资料', limit: 1 });
     if (!access.allowed || access.permissionRevision !== revision) throw new ColliersError('FORBIDDEN');
   }
-  return deliver(passages, revision).citations;
+  return groupCitations(passages);
 }
 
 export async function modelKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], disclosure: ModelDisclosure,
