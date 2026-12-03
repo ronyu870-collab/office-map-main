@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import { createUIMessageStreamResponse, type UIMessageChunk } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import type { ToolOutputPayload } from '@/src/features/colliers-ai/client/types';
+import { createQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
+import { STARTER_PROMPTS, type ConversationSummary, type ToolOutputPayload } from '@/src/features/colliers-ai/client/types';
 import AiPage from './page';
 
 const mocks = vi.hoisted(() => ({
@@ -21,6 +23,7 @@ vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 const api = '/api/v2/ai';
 const conversation = { id: 'd1f4d1e0-a662-4fc5-9555-0f08354dffaf', createdAt: '2026-12-02T02:04:05.000Z' };
+const emptyHistoryLabel = '10:04 新对话';
 const reference = { evidenceId: `ev1-${'a'.repeat(64)}`, digest: 'b'.repeat(64) };
 const status = { enabled: true, rollout: 'actor', model: { role: 'chat.agent', available: true, provider: 'deepseek' } };
 const fetchMock = vi.fn<typeof fetch>();
@@ -39,13 +42,13 @@ function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
 
 function mockApi(options: {
   status?: () => Response; chat?: (init?: RequestInit) => Response; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: () => Response;
-  document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean;
+  document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[];
 } = {}) {
   fetchMock.mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === `${api}/status`) return options.status?.() ?? Response.json(status);
     if (path === `${api}/conversations` && init?.method === 'POST') return Response.json({ conversation }, { status: 201 });
-    if (path === `${api}/conversations`) return Response.json({ conversations: options.existing ? [conversation] : [] });
+    if (path === `${api}/conversations`) return Response.json({ conversations: options.conversations ?? (options.existing ? [conversation] : []) });
     if (path === `${api}/conversations/${conversation.id}` && init?.method === 'DELETE') return new Response(null, { status: 204 });
     if (path === `${api}/conversations/${conversation.id}`) return options.detail?.(init) ?? Response.json({ conversation, messages: [], evidence: [] });
     if (path === `${api}/chat` && options.chat) return options.chat(init);
@@ -66,9 +69,9 @@ function sendText(writer: ReadableStreamDefaultController<UIMessageChunk>, text:
   writer.enqueue({ type: 'text-end', id: 'text' });
 }
 
-function finishTurn(writer: ReadableStreamDefaultController<UIMessageChunk>, messageId: string) {
+function finishTurn(writer: ReadableStreamDefaultController<UIMessageChunk>, messageId: string, title?: string) {
   writer.enqueue({ type: 'finish', finishReason: 'stop' });
-  writer.enqueue({ type: 'data-turn-persisted', data: { conversationId: conversation.id, messageId }, transient: true });
+  writer.enqueue({ type: 'data-turn-persisted', data: { conversationId: conversation.id, messageId, title }, transient: true });
   writer.close();
 }
 
@@ -79,7 +82,7 @@ function persistedDrafts() {
 
 async function openHistory() {
   fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
-  fireEvent.click(await within(screen.getByRole('dialog')).findByRole('button', { name: /^2026/ }));
+  fireEvent.click(await within(screen.getByRole('dialog')).findByRole('button', { name: emptyHistoryLabel }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 }
 
@@ -129,9 +132,144 @@ beforeEach(() => {
     disconnect() {}
   });
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+describe('首页问题交接', () => {
+  const question = '比较 CBD 与金融街的净有效租金';
+  const identity = { actorId: 'fixture-user', effectiveId: 'fixture-user' };
+
+  function openHandoff(owner = identity) {
+    const href = createQuestionHandoff(question, owner)!;
+    window.history.replaceState(null, '', href + '&view=research#composer');
+    return 'colliers-ai-v2:handoff:' + new URLSearchParams(window.location.search).get('handoff');
+  }
+
+  afterEach(() => window.history.replaceState(null, '', '/ai'));
+
+  it('在 StrictMode 下只创建一次会话并发送一次', async () => {
+    mockApi({ chat: init => stream(writer => {
+      sendText(writer, '已收到首页问题。');
+      finishTurn(writer, chatBody(init).message.id);
+    }) });
+    const key = openHandoff();
+
+    render(<StrictMode><AiPage /></StrictMode>);
+    expect(await screen.findByText('已收到首页问题。')).toBeVisible();
+    expect(fetchMock.mock.calls.filter(([path, init]) => path === `${api}/conversations` && init?.method === 'POST')).toHaveLength(1);
+    expect(chatCalls()).toHaveLength(1);
+    expect(chatBody(chatCalls()[0][1]).message.parts).toEqual([{ type: 'text', text: question }]);
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(window.location.search).toBe('?view=research');
+    expect(window.location.hash).toBe('#composer');
+  });
+
+  it('模型不可用时保留草稿，重新检查成功后等待手动发送', async () => {
+    let available = false;
+    mockApi({ status: () => Response.json({ ...status, model: { ...status.model, available } }) });
+    const key = openHandoff();
+
+    render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    expect(input).toHaveValue(question);
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+    await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
+    expect(persistedDrafts()).toContain(question);
+
+    available = true;
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled());
+    expect(input).toHaveValue(question);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it.each(['actorId', 'effectiveId', 'expired'] as const)('拒绝无效交接（%s）', async reason => {
+    mockApi();
+    const key = openHandoff(reason === 'expired' ? identity : { ...identity, [reason]: 'other-user' });
+    if (reason === 'expired') vi.setSystemTime(Date.now() + 60_000);
+
+    render(<AiPage />);
+    expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(persistedDrafts()).not.toContain(question);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+});
 
 describe('/ai', () => {
+  it('桌面历史与主区并列，按上海日期展示语义标题，收起后可键盘重新展开', async () => {
+    vi.setSystemTime(new Date('2026-12-02T16:05:00Z'));
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    const titled = { ...conversation, title: '比较 CBD 与金融街的空置率', createdAt: '2026-12-02T16:00:00Z' };
+    mockApi({ conversations: [titled,
+      { id: 'yesterday', title: '金融街写字楼租金排行', createdAt: '2026-12-02T15:59:59Z' },
+      { id: 'week', title: '核查季度有效样本', createdAt: '2026-11-27T16:00:00Z' },
+      { id: 'earlier', createdAt: '2026-11-26T06:26:00Z' },
+    ], detail: () => Response.json({ conversation: titled, messages: [
+      { id: 'saved', role: 'user', parts: [{ type: 'text', text: titled.title + '？' }] },
+    ], evidence: [] }) });
+    render(<AiPage />);
+    const history = await screen.findByRole('complementary', { name: '会话历史' });
+    const today = await within(history).findByRole('heading', { name: '今天' });
+    const topbar = screen.getByRole('link', { name: '返回主页' }).closest('header');
+    expect(topbar?.parentElement?.previousElementSibling).toBe(history);
+    expect(screen.queryByRole('button', { name: '会话历史' })).not.toBeInTheDocument();
+    const row = within(today.parentElement!).getByRole('button', { name: titled.title });
+    expect(row).toHaveAttribute('title', titled.title);
+    for (const [group, name] of [['昨天', '金融街写字楼租金排行'], ['近 7 天', '核查季度有效样本'], ['更早', '14:26 新对话']]) {
+      const heading = within(history).getByRole('heading', { name: group });
+      expect(within(heading.parentElement!).getByRole('button', { name })).toBeVisible();
+    }
+    fireEvent.click(row);
+    expect(await screen.findByRole('heading', { name: titled.title })).toBeInTheDocument();
+    expect(row).toHaveAttribute('aria-current', 'true');
+    fireEvent.click(within(history).getByRole('button', { name: '关闭会话历史' }));
+    const toggle = screen.getByRole('button', { name: '会话历史' });
+    expect(toggle).toHaveFocus();
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: '关闭会话历史' })).toHaveFocus();
+  });
+
+  it('空状态先提供两行输入和原生分级，四个示例只填入问题并将焦点交给输入框', async () => {
+    mockApi();
+    render(<AiPage />);
+    expect(await screen.findByRole('heading', { name: '今天想研究什么？' })).toBeVisible();
+    const form = screen.getByRole('form', { name: '提问' });
+    const input = within(form).getByRole('textbox', { name: '输入问题' });
+    const examples = screen.getByRole('region', { name: '查询示例' });
+    expect(form.compareDocumentPosition(examples) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input).toHaveAttribute('rows', '2');
+    const send = within(form).getByRole('button', { name: '发送' });
+    expect(send).toBeDisabled();
+    const select = within(form).getByRole('combobox', { name: '提问数据分级' });
+    expect(select).toHaveValue('internal');
+    expect(within(select).getAllByRole('option').map(option => option.textContent)).toEqual(['内部数据', '机密数据', '受限数据']);
+    const cards = within(examples).getAllByRole('button');
+    expect(cards).toHaveLength(4);
+    for (const [index, label] of ['楼宇排行', '子市场对比', '样本核查', '成交追踪'].entries()) {
+      expect(cards[index]).toHaveAccessibleName(`${label} ${STARTER_PROMPTS[index]}`);
+    }
+    fireEvent.click(cards[0]);
+    expect(input).toHaveValue(STARTER_PROMPTS[0]);
+    expect(input).toHaveFocus();
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(chatCalls()).toHaveLength(0);
+  });
+
+  it('首轮保存确认后即时更新会话标题，无需重取列表', async () => {
+    const title = '金融街租金走势';
+    mockApi({ chat: init => stream(writer => {
+      writer.enqueue({ type: 'start', messageId: 'answer' });
+      sendText(writer, '以下是最近四个季度的走势。');
+      finishTurn(writer, chatBody(init).message.id, title);
+    }) });
+    render(<AiPage />);
+    await sendQuestion('金融街租金走势？');
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: title })).toHaveAttribute('aria-current', 'true');
+    expect(fetchMock.mock.calls.filter(([path, init]) => path === `${api}/conversations` && !init?.method)).toHaveLength(1);
+  });
+
   it('keeps general and map selection drafts separate across navigation', async () => {
     mockApi();
     const enter = async (search: string) => {
@@ -206,9 +344,9 @@ describe('/ai', () => {
       controller.enqueue({ type: 'tool-input-available', toolName: 'query_market_trend', toolCallId: 'trend', input: { metric: 'rent' } });
     }) });
     render(<AiPage />);
-    const example = await screen.findByRole('button', { name: '核查 2026Q3 的正式样本覆盖，判断能否与 Q2 比较' });
+    const example = await screen.findByRole('button', { name: /核查 2026Q3 的正式样本覆盖/ });
     fireEvent.click(example);
-    expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(example.textContent);
+    expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(STARTER_PROMPTS[2]);
     fireEvent.change(screen.getByRole('combobox', { name: '提问数据分级' }), { target: { value: 'confidential' } });
     await sendQuestion();
     expect(await screen.findByText('正在查询 · 市场趋势')).toBeInTheDocument();
@@ -239,13 +377,21 @@ describe('/ai', () => {
       yAxis: expect.objectContaining({ min: 0, max: 100, axisLabel: expect.objectContaining({ formatter: '{value}%' }) }),
     })));
     expect(mocks.resize).toHaveBeenCalled();
-    const summary = await screen.findByText('1 条来源 · 查看依据与导出');
-    expect(summary.parentElement).not.toHaveAttribute('open');
+    const summary = screen.getByRole('button', { name: '查看依据' });
+    expect(summary).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('region', { name: '市场趋势依据' })).not.toBeInTheDocument();
     fireEvent.click(summary);
-    expect(summary.parentElement).toHaveAttribute('open');
-    fireEvent.click(screen.getByText('条目依据'));
-    fireEvent.click(await screen.findByText('1. CBD'));
-    expect(screen.getByText('1. CBD').parentElement).toHaveAttribute('open');
+    expect(summary).toHaveAttribute('aria-expanded', 'true');
+    const evidence = screen.getByRole('region', { name: '市场趋势依据' });
+    expect(evidence).toHaveTextContent('1 条来源，涉及 1 条结果');
+    expect(evidence).toHaveTextContent('2026Q3');
+    expect(evidence).not.toHaveTextContent(/证据编号|完整性摘要|来源版本|metrics-v2|quarterly-v1/);
+    expect(evidence).not.toHaveTextContent(reference.digest);
+    expect(evidence).not.toHaveTextContent(reference.evidenceId);
+    fireEvent.click(within(evidence).getByText('条目依据'));
+    fireEvent.click(await within(evidence).findByText('1. CBD'));
+    expect(within(evidence).getByText('1. CBD').parentElement).toHaveAttribute('open');
+    expect(evidence).not.toHaveTextContent('quarterly-record-a');
 
     await sendQuestion('比较金融街呢？');
     expect(await screen.findByText('继续对比。')).toBeInTheDocument();
@@ -496,7 +642,7 @@ describe('/ai', () => {
     expect(await screen.findByText('已回答新示例。')).toBeInTheDocument();
     const [first, second] = chatCalls().map(([, init]) => chatBody(init));
     expect(second.message.id).not.toBe(first.message.id);
-    expect(second.message.parts[0].text).toBe(example.textContent);
+    expect(second.message.parts[0].text).toBe(STARTER_PROMPTS[0]);
     expect(fetchMock.mock.calls.some(([path]) => path === `${api}/conversations/${conversation.id}`)).toBe(false);
   });
 
@@ -509,8 +655,7 @@ describe('/ai', () => {
       id: 'saved-example', role: 'assistant', parts: [{ type: 'text', text: '已经保存的示例答案。' }],
     }], evidence: [] }) });
     render(<AiPage />);
-    const example = await screen.findByRole('button', { name: /筛选 CBD 甲级写字楼/ });
-    await sendQuestion(example.textContent ?? '');
+    await sendQuestion(STARTER_PROMPTS[0]);
     await screen.findByRole('button', { name: '重试' });
     fireEvent.click(screen.getByRole('button', { name: /筛选 CBD 甲级写字楼/ }));
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
@@ -526,13 +671,13 @@ describe('/ai', () => {
     await openHistory();
     fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '原会话的待查内容' } });
     fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '新建会话' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '新建对话' }));
     fail = true;
     await openHistory();
     fireEvent.click(screen.getByText('无法打开的会话草稿（1）'));
     expect(screen.getByRole('textbox', { name: '原会话草稿' })).toHaveValue('原会话的待查内容');
     fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
-    expect(within(screen.getByRole('dialog')).getByRole('button', { name: /^2026/ })).toBeVisible();
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: emptyHistoryLabel })).toBeVisible();
   });
 
   it('新建会话中止自动回读，旧详情迟到也不会切回', async () => {
@@ -547,7 +692,7 @@ describe('/ai', () => {
     render(<AiPage />);
     await waitFor(() => expect(signal).toBeDefined());
     fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '新建会话' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '新建对话' }));
     expect(signal?.aborted).toBe(true);
     await act(async () => { delayed.resolve(Response.json({ conversation, messages: [{ id: 'late', role: 'assistant',
       parts: [{ type: 'text', text: '迟到的旧会话。' }] }], evidence: [] })); });
@@ -590,7 +735,7 @@ describe('/ai', () => {
     fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^删除/ }));
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
-    await screen.findByRole('heading', { name: '想查什么？' });
+    await screen.findByRole('heading', { name: '今天想研究什么？' });
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true);
     paused = false;
     fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
@@ -636,7 +781,7 @@ describe('/ai', () => {
     expect(methodology.closest('details')).not.toHaveAttribute('open');
     fireEvent.click(methodology);
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent(limitation);
-    expect(screen.getByText('1 条来源 · 查看依据与导出').parentElement).not.toHaveAttribute('open');
+    expect(screen.getByRole('button', { name: '查看依据' })).toHaveAttribute('aria-expanded', 'false');
     const table = within(screen.getByRole('table', { name: '楼层与单元分布' }));
     for (const value of ['受控不披露', '来源冲突', '未核验', '—']) expect(table.getByRole('cell', { name: value })).toBeVisible();
   });
@@ -767,11 +912,10 @@ describe('/ai', () => {
     const toggle = await screen.findByRole('button', { name: '会话历史' });
     fireEvent.click(toggle);
     const drawer = screen.getByRole('dialog', { name: '会话历史' });
-    fireEvent.click(await within(drawer).findByRole('button', { name: /^2026/ }));
+    fireEvent.click(await within(drawer).findByRole('button', { name: emptyHistoryLabel }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('table', { name: '市场趋势' })).toBeInTheDocument();
     expect(toggle).toHaveFocus();
-    fireEvent.click(screen.getByText('1 条来源 · 查看依据与导出'));
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('来源已无法确认');
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
@@ -783,9 +927,19 @@ describe('/ai', () => {
     expect(mocks.createUrl).toHaveBeenCalledWith(expect.any(Blob));
 
     fireEvent.click(toggle);
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^删除/ }));
+    const deleteButton = within(screen.getByRole('dialog')).getByRole('button', { name: `删除 ${emptyHistoryLabel} 的会话` });
+    expect(deleteButton).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: '确认删除' })).not.toBeInTheDocument();
+    fireEvent.click(deleteButton);
+    expect(deleteButton).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(deleteButton).toHaveAttribute('aria-expanded', 'false');
+    expect(deleteButton).toHaveFocus();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(deleteButton);
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
-    expect(await screen.findByRole('heading', { name: '想查什么？' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: '今天想研究什么？' })).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([path, init]) => path === `${api}/conversations/${conversation.id}` && init?.method === 'DELETE')).toBe(true);
   });
 
@@ -797,8 +951,8 @@ describe('/ai', () => {
     fireEvent.click(within(history).getByRole('button', { name: '关闭会话历史' }));
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
-    fireEvent.click(await screen.findByRole('button', { name: /^2026/ }));
+    fireEvent.click(await screen.findByRole('button', { name: emptyHistoryLabel }));
     expect(await screen.findByRole('alert')).toHaveTextContent('当前账号已无法查看此会话');
-    expect(screen.queryByRole('button', { name: /^2026/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: emptyHistoryLabel })).not.toBeInTheDocument();
   });
 });

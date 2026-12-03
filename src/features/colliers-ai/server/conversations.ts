@@ -1,15 +1,16 @@
 import 'server-only';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { UIMessage } from 'ai';
+import { isTextUIPart, type UIMessage } from 'ai';
 import { z } from 'zod';
 import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
 import { ColliersError } from './errors';
 import type { BusinessState } from './memory';
 import type { ToolReceipt } from './tools';
 
-export type Conversation = {
-  id: string; createdAt: string; actorId: string; effectiveUserId: string; permissionRevision: string;
+export type ConversationSummary = { id: string; createdAt: string; title?: string };
+export type Conversation = ConversationSummary & {
+  actorId: string; effectiveUserId: string; permissionRevision: string;
 };
 export type Turn = { user: UIMessage; assistant: UIMessage; businessState?: BusinessState; evidence: ToolReceipt[] };
 export type ConversationHistory = { conversation: Conversation; turns: Turn[]; unwrittenFailure?: boolean };
@@ -19,10 +20,22 @@ export class UnwrittenTurnConflict extends ColliersError {
 export const MAX_TURNS = 20;
 const MAX_OBJECT = 8 * 1024 * 1024;
 const PAGE = 100;
+const TITLE_FILE = 'title.json';
+const TITLE_TIME = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+export function firstTurnTitle(user: UIMessage, createdAt: string) {
+  const trim = (text: string) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+  const text = trim(user.parts.filter(isTextUIPart).map(part => part.text).join(' ').replace(/\s+/g, ' '));
+  const characters = Array.from(text);
+  if (!characters.length) return TITLE_TIME.format(new Date(createdAt));
+  return characters.length > 28 ? trim(characters.slice(0, 27).join('')) + '…' : text;
+}
 
 export interface ConversationStore {
   create(permissionRevision: string): Promise<Conversation>;
-  list(): Promise<Conversation[]>;
+  list(permissionRevision?: string): Promise<ConversationSummary[]>;
   read(id: string, failedRequestId?: string): Promise<ConversationHistory>;
   append(id: string, index: number, turn: Turn, onUploadStart?: () => void): Promise<void>;
   markUnwrittenFailure(id: string, requestId: string): Promise<void>;
@@ -91,6 +104,16 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
     }
     return readOwnedHeader(id);
   };
+  async function readTitle(prefix: string, entries: Awaited<ReturnType<typeof list>>, createdAt: string, firstTurn?: Turn) {
+    if (!entries.some(entry => entry.name === turnName(0))) return;
+    if (entries.some(entry => entry.name === TITLE_FILE)) {
+      // The title is a cache. A missing or unusable cache cannot mask a saved turn.
+      const cached = await read<{ title: string }>(`${prefix}/${TITLE_FILE}`).catch(() => undefined);
+      if (typeof cached?.title === 'string' && cached.title.trim()) return cached.title;
+    }
+    const turn = firstTurn ?? await read<Turn>(`${prefix}/${turnName(0)}`);
+    return firstTurnTitle(turn.user, createdAt);
+  }
   const removeFiles = async (paths: string[]) => {
     if (!paths.length) return;
     const { error } = await storage.remove(paths);
@@ -103,13 +126,20 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
       await write(path(conversation.id) + '/conversation.json', conversation);
       return conversation;
     },
-    async list() {
+    async list(permissionRevision) {
       const items = await list(root);
-      const conversations: Conversation[] = [];
+      const conversations: ConversationSummary[] = [];
       const ids = items.flatMap(item => z.uuid().safeParse(item.name).success ? [item.name] : []);
       for (let offset = 0; offset < ids.length; offset += 10) {
         const page = await Promise.all(ids.slice(offset, offset + 10).map(async id => {
-          try { return await readHeader(id, await list(path(id))); }
+          try {
+            const prefix = path(id);
+            const entries = await list(prefix);
+            const { createdAt, permissionRevision: revision } = await readHeader(id, entries);
+            if (permissionRevision !== undefined && revision !== permissionRevision) return null;
+            const title = await readTitle(prefix, entries, createdAt).catch(() => undefined);
+            return { id, createdAt, title };
+          }
           catch (error) { if (error instanceof ColliersError && error.code === 'NOT_FOUND') return null; throw error; }
         }));
         conversations.push(...page.filter(conversation => conversation !== null));
@@ -122,13 +152,14 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
       const files = turnFiles(entries);
       if (files.some((entry, index) => entry.name !== turnName(index))) throw new ColliersError('SERVICE_UNAVAILABLE');
       const turns = await Promise.all(files.map(entry => read<Turn>(path(id) + '/' + entry.name)));
+      const title = await readTitle(path(id), entries, conversation.createdAt, turns[0]);
       if ((await list(path(id))).some(entry => entry.name === 'deleted.json')) throw new ColliersError('NOT_FOUND');
-      return { conversation, turns, ...(failedRequestId ? { unwrittenFailure: entries.some(entry => entry.name === unwrittenName(failedRequestId)) } : {}) };
+      return { conversation: { ...conversation, title }, turns, ...(failedRequestId ? { unwrittenFailure: entries.some(entry => entry.name === unwrittenName(failedRequestId)) } : {}) };
     },
     async append(id, index, turn, onUploadStart) {
       const prefix = path(id);
       const entries = await list(prefix);
-      await readHeader(id, entries);
+      const { createdAt } = await readHeader(id, entries);
       if (index !== turnFiles(entries).length || index >= MAX_TURNS) throw new UnwrittenTurnConflict();
       const filename = prefix + '/' + turnName(index);
       try { await write(filename, turn, onUploadStart); }
@@ -136,8 +167,13 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
         if (error instanceof ColliersError && error.code === 'CONFLICT') throw new UnwrittenTurnConflict();
         throw error;
       }
+      const titlePath = `${prefix}/${TITLE_FILE}`;
+      if (index === 0) {
+        // Save only after the immutable first turn wins. A cache failure leaves that turn readable.
+        await write(titlePath, { title: firstTurnTitle(turn.user, createdAt) }).catch(() => undefined);
+      }
       if ((await list(prefix)).some(entry => entry.name === 'deleted.json')) {
-        await removeFiles([filename]);
+        await removeFiles(index === 0 ? [filename, titlePath] : [filename]);
         throw new ColliersError('NOT_FOUND');
       }
     },

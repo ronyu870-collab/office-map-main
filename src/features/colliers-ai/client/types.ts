@@ -3,16 +3,16 @@ import type { Evidence } from '@/src/lib/business-core';
 import type { assessPeriodCoverage } from '@/src/lib/business-core/semantics';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 import { cellText, units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
+import type { ConversationSummary } from '../server/conversations';
 import type { KnowledgeCitation } from '../server/tools/knowledge';
 import type { BusinessState } from '../server/memory';
 
-export type { KnowledgeCitation };
+export type { ConversationSummary, KnowledgeCitation };
 
 export type ColliersAiStatus = ({ enabled: false; rollout: 'off' } | { enabled: true; rollout: 'actor' | 'cohort' | 'global' }) & {
   model: { role: string } & ({ available: true; provider: string } | { available: false; reason: string });
 };
 
-export type ConversationSummary = { id: string; createdAt: string };
 export type RestoredConversation = {
   conversation: ConversationSummary;
   messages: UIMessage[];
@@ -45,9 +45,9 @@ export type ToolOutputPayload =
   };
 
 export const promptClassifications = [
-  { value: 'internal', label: '内部' },
-  { value: 'confidential', label: '机密' },
-  { value: 'restricted', label: '受限' },
+  { value: 'internal', label: '内部数据' },
+  { value: 'confidential', label: '机密数据' },
+  { value: 'restricted', label: '受限数据' },
 ] as const;
 export type PromptClassification = typeof promptClassifications[number]['value'];
 export type Draft = { text: string; classification: PromptClassification };
@@ -81,6 +81,7 @@ export function formatPeriodLabel(period: Evidence['period']): string {
   return '—';
 }
 
+export const STARTER_PROMPT_LABELS = ['楼宇排行', '子市场对比', '样本核查', '成交追踪'] as const;
 export const STARTER_PROMPTS = [
   '筛选 CBD 甲级写字楼，按净有效租金列出前 10 栋',
   '比较 CBD 与金融街最新正式季度的净有效租金和空置率',

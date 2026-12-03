@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { STARTER_PROMPTS } from '@/src/features/colliers-ai/client/types';
 const client = vi.hoisted(() => ({ capabilities: vi.fn(), submit: vi.fn(), recover: vi.fn(), reportDelivery: vi.fn() }));
+const push = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client, queryScopeKey: (s: { actorId: string }) => s.actorId }));
 import { HomeQuery } from '../HomeQuery';
 const scope = { actorId: 'experience-user', effectiveId: 'experience-user', sessionId: 'session', targetId: null };
@@ -22,6 +25,59 @@ function send(input: HTMLElement, text: string) {
 }
 beforeEach(() => { sessionStorage.clear(); vi.resetAllMocks(); client.capabilities.mockResolvedValue(access); client.reportDelivery.mockResolvedValue(true); });
 afterEach(cleanup);
+describe('首页 Colliers AI 工作台入口', () => {
+  beforeEach(() => { client.capabilities.mockResolvedValue({ ...access, newSessionV2: true }); });
+
+  it('填入示例并聚焦，保护中文输入法，提交只带身份绑定的交接编号', async () => {
+    render(page('Ron Yu'));
+    const input = await screen.findByRole('textbox', { name: '输入研究问题' });
+    expect(screen.getByRole('heading', { name: '你好，Ron Yu。' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '进入工作台' })).toHaveAttribute('href', '/ai?new=1');
+    expect(screen.getByRole('button', { name: '历史记录' })).toHaveTextContent('历史记录');
+    expect(screen.queryByRole('button', { name: '能力与范围' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '展开 Colliers AI 工作空间' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+
+    const examples = within(screen.getByRole('region', { name: '示例问题' })).getAllByRole('button');
+    expect(examples).toHaveLength(3);
+    fireEvent.click(examples[0]);
+    await waitFor(() => expect(input).toHaveValue(STARTER_PROMPTS[0]));
+    expect(input).toHaveFocus();
+    const question = '比较北京写字楼租金 & 空置率';
+    fireEvent.change(input, { target: { value: question } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(push).not.toHaveBeenCalled();
+    expect(client.submit).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(push).toHaveBeenCalledOnce();
+    const href = String(push.mock.calls[0][0]);
+    expect(href).toMatch(/^\/ai\?new=1&handoff=[a-f0-9-]{36}$/);
+    expect(decodeURIComponent(href)).not.toContain(question);
+    const id = new URL(href, window.location.origin).searchParams.get('handoff');
+    expect(JSON.parse(sessionStorage.getItem(`colliers-ai-v2:handoff:${id}`)!)).toEqual({
+      text: question, actorId: scope.actorId, effectiveId: scope.effectiveId, createdAt: expect.any(Number),
+    });
+  });
+
+  it('恢复完整旧版查询并保留输入', async () => {
+    render(page());
+    const input = await screen.findByRole('textbox', { name: '输入研究问题' });
+    await waitFor(() => expect(screen.getByRole('button', { name: '使用旧版查询' })).toBeVisible());
+    fireEvent.change(input, { target: { value: '北京写字楼租金' } });
+    fireEvent.click(screen.getByRole('button', { name: '使用旧版查询' }));
+    expect(screen.getByRole('textbox', { name: '向 Colliers AI 提问' })).toHaveValue('北京写字楼租金');
+    expect(screen.getByRole('button', { name: '能力与范围' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '展开 Colliers AI 工作空间' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: '进入工作台' })).not.toBeInTheDocument();
+  });
+});
+
 describe('experience 2.0 P0', () => {
   it('greets the verified name, keeps three authorized starters and explains identity on demand without submitting', async () => {
     const { input } = await open('Ron');

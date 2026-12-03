@@ -107,13 +107,14 @@ const transport = new DefaultChatTransport<UIMessage>({
 });
 
 export function createConversationChat(id: string, messages?: UIMessage[]) {
-  let pendingId: string | undefined;
-  let persisted = false;
+  let pending: { id: string; confirmation?: { title?: string } } | undefined;
   const chat = new Chat({ id, messages, transport, onData(part) {
     const receipt = part.data;
     if (part.type === 'data-turn-persisted' && receipt && typeof receipt === 'object'
       && 'conversationId' in receipt && receipt.conversationId === id
-      && 'messageId' in receipt && receipt.messageId === pendingId) persisted = true;
+      && pending && 'messageId' in receipt && receipt.messageId === pending.id) {
+      pending.confirmation = { title: 'title' in receipt && typeof receipt.title === 'string' ? receipt.title : undefined };
+    }
   } });
   return {
     chat,
@@ -123,13 +124,13 @@ export function createConversationChat(id: string, messages?: UIMessage[]) {
     },
     async send(message: UIMessage, classification: PromptClassification, buildingSelection?: BuildingSelection) {
       const previous = chat.messages;
-      pendingId = message.id;
-      persisted = false;
+      const turn: NonNullable<typeof pending> = { id: message.id };
+      pending = turn;
       try {
         await chat.sendMessage(message, { body: { dataClassification: classification, buildingSelection } });
-        return persisted;
+        return turn.confirmation;
       } finally {
-        if (!persisted) chat.messages = previous;
+        if (!turn.confirmation) chat.messages = previous;
       }
     },
   };

@@ -6,7 +6,7 @@ import { verifyMapPitchHandoff } from './colliers-ai-pitch-scenarios.mjs';
 const sizes = [[2560,1440],[1920,1080],[1440,900],[390,844]];
 const question = '介绍选中的楼宇';
 const oldInput = page => page.getByRole('textbox', {name:'向 Colliers AI 提问'});
-const start = page => page.getByRole('link',{name:'开始新对话'});
+const start = page => page.getByRole('link',{name:'进入工作台'});
 const v2Input = page => page.getByRole('textbox',{name:'输入问题'});
 
 async function capture(page,state) {
@@ -59,7 +59,7 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     current = '灰度与旧历史';
     await page.goto(home);
     await start(page).waitFor();
-    await page.getByText(/暂无|还没有/).first().waitFor();
+    await page.getByRole('textbox',{name:'输入研究问题'}).waitFor();
     await capture(page,'home');
     await start(page).click();
     await v2Input(page).waitFor();

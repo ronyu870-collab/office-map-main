@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { clearImpersonationCache } from '@/src/services/Auth';
+import { clearDrafts as clearColliersAiDrafts } from '@/src/features/colliers-ai/client/drafts';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { isAdminRole } from '@/src/utils/adminAccess';
 
@@ -60,6 +61,7 @@ function getStoredState(): ImpersonationStoredState | null {
 
 function setStoredState(state: ImpersonationStoredState | null) {
   if (typeof window === 'undefined') return;
+  clearColliersAiDrafts();
   try {
     if (state) {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));

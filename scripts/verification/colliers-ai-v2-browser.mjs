@@ -9,8 +9,8 @@ const { chromium } = createRequire(import.meta.url)(process.env.PERF_PLAYWRIGHT_
 const out = process.env.COLLIERS_AI_V2_PREVIEW_DIR;
 if (out) await mkdir(out, { recursive: true });
 const id = 'd1f4d1e0-a662-4fc5-9555-0f08354dffaf';
-const conversation = { id, createdAt: '2026-12-02T02:04:05.000Z' };
-const other = { id: '90d717ff-e6b2-462e-99f4-89d600916acd', createdAt: '2026-12-01T02:04:05.000Z' };
+const conversation = { id, title: '查看 CBD 空置率趋势与示例楼宇单元', createdAt: '2026-12-02T02:04:05.000Z' };
+const other = { id: '90d717ff-e6b2-462e-99f4-89d600916acd', title: '比较季度租金', createdAt: '2026-12-01T02:04:05.000Z' };
 const evidence = [{ evidenceId: `ev1-${'a'.repeat(64)}`, digest: 'b'.repeat(64), sourceVersion: 'synthetic-quarter-2026Q3', period: { year: 2026, quarter: 3 }, quality: {} }];
 const limitation = '楼层面积在各单元行重复，不可逐行相加。';
 const text = value => ({ kind: 'text', value, sourceIds: ['synthetic/source'] });
@@ -96,10 +96,10 @@ try {
       const historyToggle = page.getByRole('button', { name: '会话历史', exact: true });
       const history = mobile ? page.getByRole('dialog', { name: '会话历史' }) : page.getByRole('complementary');
       if (mobile) await historyToggle.click();
-      await history.getByRole('button', { name: /^2026年12月1日/ }).click();
+      await history.getByRole('button', { name: other.title, exact: true }).click();
       await page.getByText('这是另一条历史会话。').waitFor();
       if (mobile) { await history.waitFor({ state: 'hidden' }); await historyToggle.click(); }
-      await history.getByRole('button', { name: /^2026年12月2日/ }).click();
+      await history.getByRole('button', { name: conversation.title, exact: true }).click();
       if (mobile) await history.waitFor({ state: 'hidden' });
 
       const original = page.getByRole('region', { name: originalTitle, exact: true });
@@ -135,7 +135,8 @@ try {
         }));
         await tableRegion.scrollIntoViewIfNeeded();
       } else {
-        await page.getByText('1 条来源 · 查看依据与导出').click();
+        await page.getByRole('button', { name: '查看依据', exact: true }).click();
+        await page.getByRole('region', { name: '楼层与单元分布依据' }).getByText('2026Q3', { exact: true }).waitFor();
         await page.getByText('条目依据', { exact: true }).click();
         await page.getByText('1. 示例国贸广场', { exact: true }).waitFor();
         assert.equal(await page.getByText(evidence[0].digest, { exact: true }).count(), 0);
@@ -145,7 +146,7 @@ try {
       if (out) await page.screenshot({ path: join(out, mobile ? 'mobile-390.png' : 'desktop-1280.png') });
       if (mobile) {
         await historyToggle.click();
-        await history.getByRole('button', { name: /^2026年12月2日/ }).waitFor();
+        await history.getByRole('button', { name: conversation.title, exact: true }).waitFor();
         if (out) await page.screenshot({ path: join(out, 'mobile-390-drawer.png') });
       }
       assert.deepEqual(errors, []);
