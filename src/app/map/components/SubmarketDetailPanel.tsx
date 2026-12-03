@@ -191,7 +191,9 @@ function SubmarketWorkspace({
       className="map-submarket-workspace-panel submarket-research-panel">
       <WorkspacePanelHeader title={name} titleId="submarket-dialog-heading" onClose={closePanel} closeLabel="关闭子市场介绍"
         expandLabel="展开全屏"
-        metadata={!editing && !expanded && positioning ? <p className="submarket-headline" title={quick ? positioning : undefined}>{positioning}</p> : null}
+        metadata={!editing && quick
+          ? <div className="submarket-header-context">{positioning ? <p className="submarket-headline" title={positioning}>{positioning}</p> : null}</div>
+          : !editing && !expanded && positioning ? <p className="submarket-headline">{positioning}</p> : null}
         primaryAction={!editing ? <button type="button" className="workspace-panel-primary-action" aria-label="查看全部项目" onClick={onShowAll}>全部项目</button> : null}
         actions={canEdit && payload?.profileAvailable && !editing && !detail.loading && !detail.error
           ? <button type="button" aria-label="维护资料" title="维护资料" className="workspace-icon" onClick={() => {

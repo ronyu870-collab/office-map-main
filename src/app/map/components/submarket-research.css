@@ -75,11 +75,18 @@
   overflow-wrap: anywhere;
 }
 
+/* The compact sheet is used to fit the map camera before the profile loads. */
+.submarket-research-panel[data-submarket-layout="quick"] .submarket-header-context {
+  display: block;
+  min-block-size: 1.65em;
+  margin-top: 4px;
+}
+
 .submarket-research-panel[data-submarket-layout="quick"] .submarket-headline {
-  display: -webkit-box;
+  margin: 0;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .submarket-research-panel > .submarket-research-scroll {
