@@ -135,6 +135,8 @@ export function LeaseTransactionForm(props: LeaseTransactionFormProps) {
 }
 
 function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, userName, mode = 'create', initialData }: LeaseTransactionFormProps) {
+  const [showNewLeaseDefinition, setShowNewLeaseDefinition] = React.useState(false);
+  const newLeaseDefinitionId = React.useId();
   const { buildings, isLoading: buildingsLoading } = useBuildings({ revalidateOnMount: true, scope: userId });
   const [industryMap, setIndustryMap] = React.useState<Record<string, string[]>>({});
   const [isCustomSubIndustry, setIsCustomSubIndustry] = React.useState(false);
@@ -324,6 +326,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     restoredLocal.current = false;
     savedDraftSignatureRef.current = null;
     setShowLeaveConfirmation(false);
+    setShowNewLeaseDefinition(false);
     setSubmittedRecord(null);
     setSubmitErrorMessage(null);
     setSubmitState('idle');
@@ -857,7 +860,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         <div className="fixed inset-0 z-[45] bg-slate-950/35" aria-hidden="true" />
         <aside className="fixed inset-y-0 right-0 z-[var(--cd-z-drawer)] flex w-full max-w-xl flex-col border-l border-[#d9e0e8] bg-[#eef2f6] shadow-2xl" aria-label="租赁成交填报结果">
           <div className="flex items-center justify-between border-b border-slate-200 bg-[#f8fafc] px-4 py-3 sm:px-5">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><CheckCircle2 size={17} className="text-emerald-700" aria-hidden="true" />已保存</h2>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><CheckCircle2 size={17} className="text-emerald-700" aria-hidden="true" />{mode === 'edit' ? '修改已保存' : '成交已提交'}</h2>
             <button type="button" onClick={onClose} className="rounded-[var(--cd-radius-md)] p-2 text-[var(--cd-color-text-muted)] transition hover:bg-[var(--cd-color-surface-alt)]" aria-label="返回记录列表"><X size={17} /></button>
           </div>
           <div className="flex flex-1 items-center justify-center p-4">
@@ -952,14 +955,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 <FormField name="industry" label="所属行业" type="select" options={industryOptions} register={register} control={control} error={errors.industry} required />
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">所属子行业 *</label><SearchableSelect value={isCustomSubIndustry ? '其他' : (watch('sub_industry') || '')} onChange={(value) => { setValue('sub_industry', value, { shouldDirty: true, shouldValidate: true }); setIsCustomSubIndustry(value === '其他'); if (value !== '其他') setCustomSubIndustryText(''); }} options={subIndustryOptions} placeholder={selectedIndustry ? '请选择' : '先选择行业'} disabled={!selectedIndustry} />{isCustomSubIndustry && <input type="text" value={customSubIndustryText} onChange={(event) => setCustomSubIndustryText(event.target.value)} placeholder="填写具体子行业（可留空）" className="mt-1.5 min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" />}{errors.sub_industry && <p className="mt-1 text-sm text-rose-600">{errors.sub_industry.message}</p>}</div>
                 <FormField name="demand_type" label="需求类型" labelAction={
-                  <details>
-                    <summary aria-label="新租定义" className="flex size-6 cursor-pointer list-none items-center justify-center rounded text-slate-600 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-[#003e7e] pointer-coarse:size-11 [&::-webkit-details-marker]:hidden">
-                      <CircleHelp size={15} aria-hidden="true" />
-                    </summary>
-                    <p className="absolute inset-x-0 top-full z-30 rounded-md border border-slate-200 bg-white p-3 text-sm text-slate-700 shadow-sm">
-                      新租指企业此前的办公项目未出现在高力监测的甲乙级写字楼和产业园项目中。
-                    </p>
-                  </details>
+                  <button type="button" aria-label="新租定义" aria-expanded={showNewLeaseDefinition} aria-controls={newLeaseDefinitionId} onClick={() => setShowNewLeaseDefinition(open => !open)} className="flex size-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-[#003e7e] pointer-coarse:size-11">
+                    <CircleHelp size={15} aria-hidden="true" />
+                  </button>
+                } labelDescription={
+                  <p id={newLeaseDefinitionId} hidden={!showNewLeaseDefinition} className="mb-2 text-sm text-slate-700">
+                    新租指企业此前的办公项目未出现在高力监测的甲乙级写字楼和产业园项目中。
+                  </p>
                 } type="select" options={['新租','搬迁','扩租','续租','未知']} register={register} control={control} error={errors.demand_type} required />
                 {demandType === '搬迁' && <FormField name="relocation_area_change" label="搬迁面积变化" type="select" options={['缩减面积','扩大面积','面积不变','未知']} register={register} control={control} error={errors.relocation_area_change} required />}
               </div>

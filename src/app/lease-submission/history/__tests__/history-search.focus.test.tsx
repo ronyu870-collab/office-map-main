@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const readingAudit=vi.hoisted(()=>vi.fn());
@@ -23,7 +23,7 @@ import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/P
 const access = { canReadHistory: true, effectiveRole: 'admin', effectiveSource: 'all', impersonating: false };
 const records = [
   { read_id: 'syn-1', company: '合成甲企业', record_source: 'live', building_match_scope: 'exact', new_building: '甲楼', transaction_year: 2026, transaction_quarter: 'Q3', area_sqm: 120 },
-  { read_id: 'syn-2', company: '合成乙企业', record_source: 'live', building_match_scope: 'exact', new_building: '乙楼', transaction_year: 2026, transaction_quarter: 'Q3', area_sqm: 180 },
+  { read_id: 'syn-2', company: '合成乙企业', record_source: 'live', building_match_scope: 'unmapped', new_building: '乙楼', transaction_year: 2026, transaction_quarter: 'Q3', area_sqm: 180 },
 ];
 
 beforeEach(() => {
@@ -56,6 +56,19 @@ describe('lease history search and focus', () => {
     expect(input).toHaveFocus();
     expect(input.value).toBe('合成乙');
     expect(input.selectionStart).toBe(3);
+  });
+
+  it('marks unconfirmed buildings only in the selected record details', async () => {
+    render(<LeaseHistoryPage />);
+    const unconfirmed = await screen.findByText('合成乙企业');
+    const label = '楼宇归属待确认';
+    expect(screen.queryByText(label)).not.toBeInTheDocument();
+    fireEvent.click(unconfirmed);
+    const drawer = within(screen.getByRole('dialog', { name: '成交详情' }));
+    expect(drawer.getByText('乙楼', { exact: true }).parentElement).toContainElement(drawer.getByText(label));
+    fireEvent.click(drawer.getByRole('button', { name: '关闭' }));
+    fireEvent.click(screen.getByText('合成甲企业'));
+    expect(screen.queryByText(label)).not.toBeInTheDocument();
   });
 });
 

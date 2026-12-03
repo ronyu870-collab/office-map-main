@@ -94,6 +94,38 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
+  it('only stages the latest edit after the browser writes it', async () => {
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    const quote = quoteInputs()[0];
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+    fireEvent.change(quote, { target: { value: '315' } });
+    expect(screen.getByText('已暂存')).toBeInTheDocument();
+    const staged = window.localStorage.getItem(key);
+    expect(JSON.parse(staged!).payload.regular['synthetic-a'].qQuote).toBe('315');
+
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+    fireEvent.change(quote, { target: { value: '320' } });
+    expect(screen.getByText('有未保存修改')).toBeInTheDocument();
+    expect(screen.queryByText('已暂存')).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(key)).toBe(staged);
+    write.mockRestore();
+    fireEvent.change(quote, { target: { value: '325' } });
+    expect(screen.getByText('已暂存')).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(key)!).payload.regular['synthetic-a'].qQuote).toBe('325');
+  });
+
+  it('keeps the edit unsaved until cloud acknowledgement when the browser denies local storage', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    fireEvent.click(screen.getByRole('button', { name: '开始填写' }));
+    fireEvent.change(quoteInputs()[0], { target: { value: '315' } });
+    expect(screen.getByText('有未保存修改')).toBeInTheDocument();
+    expect(screen.queryByText('已暂存')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(await screen.findByText('已保存')).toBeInTheDocument();
+  });
+
   it('loads the authoritative period in parallel with assignments and waits for both before opening drafts', async () => {
     let release!: () => void;
     state.assignmentRead.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
@@ -553,6 +585,14 @@ async function selectReferenceCategory(label: string) {
 describe('legacy reference banner choices', () => {
   beforeEach(() => { state.draftRead.mockResolvedValue(legacyDraft()); });
 
+  it('renders the original draft save time in Shanghai time', async () => {
+    const savedAt = '2026-09-30T18:05:00.000Z';
+    state.draftRead.mockResolvedValue({ data: { ...legacyDraft().data, updated_at: savedAt }, error: null });
+    render(<QuarterlyUpdateWorkspace />); await selectReferenceCategory('甲级');
+    openRecovery();
+    expect(await screen.findByText('2026年10月1日 02:05')).toHaveAttribute('datetime', savedAt);
+  });
+
   it.each(referenceCategories.flatMap((category) => [true, false].map((empty) => ({ ...category, empty }))))('keeps $tab filling clear with empty=$empty history and opens recovery only on request', async ({ label, empty }) => {
     if (empty) state.draftRead.mockResolvedValue({ data: { ...legacyDraft().data, draft_data: {} }, error: null });
     render(<QuarterlyUpdateWorkspace />); await selectReferenceCategory(label);
@@ -755,6 +795,37 @@ describe('legacy reference banner choices', () => {
   });
 });
 
+
+describe('desktop reference periods', () => {
+  const current = { building_id: 'synthetic-a', record_year: 2026, record_quarter: 3, asking_rent: 444 };
+  const fallback = { ...current, record_quarter: 2, asking_rent: 333 };
+  const secondBuilding = { ...current, building_id: 'synthetic-a2', asking_rent: 222 };
+  const desktop = () => within(screen.getByRole('table', { name: '' }));
+
+  it.each([
+    { title: 'all rows reference the previous quarter', metrics: [current, secondBuilding], heading: '历史参考 · 2026 Q3', labels: [null, null], rents: ['444', '222'] },
+    { title: 'one building falls back', metrics: [fallback, secondBuilding], heading: '历史参考', labels: ['参考 2026 Q2', '参考 2026 Q3'], rents: ['333', '222'] },
+    { title: 'all buildings fall back to the same quarter', metrics: [fallback, { ...secondBuilding, record_quarter: 2 }], heading: '历史参考', labels: ['参考 2026 Q2', '参考 2026 Q2'], rents: ['333', '222'] },
+    { title: 'one building has no history', metrics: [current], heading: '历史参考', labels: ['参考 2026 Q3', '无上季数据'], rents: ['444', '—'] },
+  ])('labels the history correctly when $title', async ({ metrics, heading, labels, rents }) => {
+    state.metrics = metrics;
+    const extraBuilding = { ...state.buildings[0], id: 'synthetic-a2', name: 'Synthetic Tower A2' };
+    state.buildings.push(extraBuilding);
+    try {
+      render(<QuarterlyUpdateWorkspace />); await ready();
+      const table = desktop();
+      expect(table.getByRole('columnheader', { name: heading })).toBeInTheDocument();
+      for (const [index, name] of ['Synthetic Tower A', extraBuilding.name].entries()) {
+        const row = table.getByText(name, { exact: true }).closest('tr')!;
+        expect(row.cells[5]).toHaveTextContent(rents[index]);
+        if (labels[index]) expect(row.cells[1]).toHaveTextContent(labels[index]!);
+        else expect(row.cells[1]).not.toHaveTextContent(/2026 Q3/);
+      }
+    } finally {
+      state.buildings.pop();
+    }
+  });
+});
 
 describe('mobile history beside current-quarter entry', () => {
   const metric = { building_id: 'synthetic-a', record_year: 2025, record_quarter: 4, asking_rent: 300, management_fee: 30, face_rent: 285, rent_free_period: 3, vacant_area: 125, net_effective_rent: 261.25, vacancy_rate: 0.125, total_area: 1000 };

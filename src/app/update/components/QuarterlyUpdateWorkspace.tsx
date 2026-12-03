@@ -558,7 +558,7 @@ export function QuarterlyUpdateWorkspace() {
     try { storage?.setItem(clientAckKey, 'saved-closed-legacy-pages'); } catch { /* Keep the confirmation for this page. */ }
     setAcknowledgedEditorKey(clientAckKey);
   };
-  const saveState = submitting ? 'submitting' : draftSnapshot.error ? 'error' : draftSnapshot.saving ? 'saving' : draftSnapshot.dirty ? (draftSnapshot.localError ? 'unsaved' : 'staged') : draftSnapshot.loaded && draftSnapshot.updatedAt ? 'saved' : 'idle';
+  const saveState = submitting ? 'submitting' : draftSnapshot.error ? 'error' : draftSnapshot.saving ? 'saving' : draftSnapshot.dirty ? (draftSnapshot.locallyPersisted ? 'staged' : 'unsaved') : draftSnapshot.loaded && draftSnapshot.updatedAt ? 'saved' : 'idle';
 
   React.useEffect(() => {
     if (!draftUserId || !periodReady || !scopeReady) return;
@@ -736,10 +736,14 @@ export function QuarterlyUpdateWorkspace() {
   const projectLabel = (building: any) => String(building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '未命名项目');
   const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
   const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
+  const previousPeriod = `${lastYear} Q${lastQuarter}`;
+  const referencePeriod = (reference: { record_year: number | string; record_quarter: number | string }) => `${reference.record_year} Q${reference.record_quarter}`;
+  const sharedReferencePeriod = referenceStatus === 'ready' && filteredBuildings.length > 0
+    && filteredBuildings.every(building => !building._isFutureSupply && building._referenceData && referencePeriod(building._referenceData) === previousPeriod)
+    ? previousPeriod : null;
   const referenceLabel = (reference: { record_year: number | string; record_quarter: number | string } | null | undefined) => {
     if (!reference) return referenceStatus === 'ready' ? '无上季数据' : null;
-    if (Number(reference.record_year) === lastYear && Number(reference.record_quarter) === lastQuarter) return null;
-    return `参考 ${reference.record_year} Q${reference.record_quarter}`;
+    return sharedReferencePeriod ? null : `参考 ${referencePeriod(reference)}`;
   };
   const applyBatch = (changes: ReturnType<typeof planQuarterlyBatch>) => {
     if (readOnly || submissionLock.current || batch?.scope !== mobileScope) return '当前范围不可写，请重新打开批量填写。';
@@ -1048,7 +1052,7 @@ export function QuarterlyUpdateWorkspace() {
             </table>
           </div>
           {draftSnapshot.quarantined && <details open className="mt-3"><summary>草稿无法读取</summary><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.quarantined.raw, null, 2)}</pre></details>}
-          {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">保存于 <time dateTime={draftSnapshot.historical.updatedAt}>{new Date(draftSnapshot.historical.updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</time></p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不恢复</button>}<pre className="whitespace-pre-wrap break-all text-[13px]">{JSON.stringify(packDraft(historicalPayload), null, 2)}</pre></details>}
+          {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">保存于 <time dateTime={draftSnapshot.historical.updatedAt}>{new Date(draftSnapshot.historical.updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' })}</time></p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不恢复</button>}<pre className="whitespace-pre-wrap break-all text-[13px]">{JSON.stringify(packDraft(historicalPayload), null, 2)}</pre></details>}
           {!readOnly && <button type="button" className="mt-2 underline" disabled={draftSnapshot.dirty || draftSnapshot.saving || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)} onClick={() => {
             if (window.confirm('清除此分类已保存的本机备份？')) draftStore.clearAcknowledgedLocalCopy();
           }}>清除此分类的本机备份</button>}
@@ -1103,7 +1107,7 @@ export function QuarterlyUpdateWorkspace() {
               <thead className="sticky top-0 z-20 bg-white">
                 <tr className="border-b border-zinc-200 text-[13px] text-zinc-500">
                   <th colSpan={5} className="border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 text-left">项目概况</th>
-                  <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考{referenceStatus === 'ready' && ` · ${lastYear} Q${lastQuarter}`}</th>
+                  <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考{sharedReferencePeriod && ` · ${sharedReferencePeriod}`}</th>
                   <th colSpan={10} className="bg-slate-100 px-2 py-1.5 text-left text-amber-800">本季度填报</th>
                 </tr>
                 <tr className="border-b border-zinc-200 bg-white text-zinc-600">

@@ -9,6 +9,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PERF_PLAYWRIGHT_
 const browser = await chromium.launch({ ...(process.env.PERF_BROWSER_CHANNEL === 'chromium' ? {} : { channel: 'chrome' }), headless: true });
 const user = { id: '12345678-1111-4111-8111-111111111111', email: 'quarterly@example.test', app_metadata: {}, user_metadata: { full_name: '合成编辑者' } };
 const building = { id: '23456789-1111-4111-8111-111111111111', name: '合成季度楼宇', grade: 'A', submarket: 'CBD', leasable_area: 1000 };
+const fallbackBuilding = { ...building, id: '23456789-1111-4111-8111-111111111112', name: '合成季度楼宇二期', sort_order: 1 };
 const expires_at = Math.floor(Date.now() / 1000) + 3600;
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const token = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub: user.id, exp: expires_at, aud: 'authenticated', session_id: user.id })}.fixture`;
@@ -17,6 +18,8 @@ const observations = [];
 
 try {
   for (const width of [1280, 390]) {
+    const mixedReferencePeriods = !baseline && width !== 390;
+    const buildings = mixedReferencePeriods ? [building, fallbackBuilding] : [building];
     const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: width === 390, hasTouch: width === 390, serviceWorkers: 'block' });
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -52,12 +55,13 @@ try {
         } else if (table === 'app_settings') {
           data = [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: '4' }];
         } else if (table === 'building_assignments' && offset === 0) {
-          data = [{ building_id: building.id }];
+          data = buildings.map(({ id }) => ({ building_id: id }));
         } else if (table === 'buildings') {
-          data = [building];
+          data = buildings;
         } else if (table === 'building_metrics' && offset === 0) {
           await gate;
           data = [{ building_id: building.id, record_year: 2026, record_quarter: 3, asking_rent: 444, total_area: 1100 }];
+          if (mixedReferencePeriods) data.push({ building_id: fallbackBuilding.id, record_year: 2026, record_quarter: 2, asking_rent: 333, total_area: 1000 });
         } else if (table === 'update_drafts') {
           draftReads++;
           if (url.searchParams.get('user_id') !== `eq.${user.id}`) violations.push('draft owner');
@@ -77,7 +81,8 @@ try {
       const metricPending = page.waitForRequest(req => new URL(req.url()).pathname === '/rest/v1/building_metrics' && req.method() === 'GET');
       await page.goto(new URL('/update', base).href, { waitUntil: 'domcontentloaded' });
       await metricPending;
-      const quote = page.locator('input[data-quarterly-field="qQuote"]:visible');
+      const buildingRow = name => page.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+      const quote = (mixedReferencePeriods ? buildingRow(building.name) : page).locator('input[data-quarterly-field="qQuote"]:visible');
       const save = page.getByRole('button', { name: '保存草稿', exact: true });
       if (baseline) {
         await page.getByText('正在加载季度填报任务').first().waitFor();
@@ -99,7 +104,7 @@ try {
       assert.equal(await quote.isEditable(), true);
       const historicalPeriod = baseline && width !== 390
         ? page.getByText('参考期 2026 Q3').filter({ visible: true })
-        : page.getByRole('columnheader', { name: /^历史参考\s*(?:·\s*)?2026 Q3$/ });
+        : page.getByRole('columnheader', { name: mixedReferencePeriods ? /^历史参考$/ : /^历史参考\s*(?:·\s*)?2026 Q3$/ });
       await historicalPeriod.waitFor();
       assert.equal(writes, 0);
       if (!baseline) {
@@ -108,6 +113,12 @@ try {
           ? quoteRow.getByLabel('报价历史参考：444', { exact: true })
           : quoteRow.getByRole('cell', { name: '444', exact: true });
         await historicalQuote.waitFor();
+        if (mixedReferencePeriods) {
+          await quoteRow.getByText('参考 2026 Q3', { exact: true }).waitFor();
+          const fallbackRow = buildingRow(fallbackBuilding.name);
+          await fallbackRow.getByText('参考 2026 Q2', { exact: true }).waitFor();
+          await fallbackRow.getByRole('cell', { name: '333', exact: true }).waitFor();
+        }
         await page.getByRole('button', { name: '批量填写 / 复制' }).click();
         const pasted = page.getByLabel('粘贴表格内容');
         await pasted.fill('120\t30\t110\t2\t0\t合成行备注');

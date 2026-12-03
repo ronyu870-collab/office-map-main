@@ -29,8 +29,9 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
   const quarter = 'Q' + Math.ceil(Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', month: 'numeric' }).format(now)) / 3);
   const personalRecord = page.getByRole('region', { name: '我的提交记录', exact: true }).getByRole('row')
     .filter({ has: page.getByRole('cell', { name: company, exact: true }) });
-  const verifyReceiptAndReturn = async () => {
+  const verifyReceiptAndReturn = async (title) => {
     const receipt = page.getByRole('complementary', { name: '租赁成交填报结果', exact: true });
+    await receipt.getByRole('heading', { name: title, exact: true }).waitFor();
     await receipt.getByText(company, { exact: true }).waitFor();
     await receipt.getByText(building, { exact: true }).waitFor();
     await receipt.getByText('100 ㎡', { exact: true }).waitFor();
@@ -80,7 +81,14 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     await select(page.locator('#industry'), industry);
     await select(page.locator('label').filter({ hasText: /^所属子行业/ }).locator('..').getByRole('combobox'), '合成验收子行业');
     await select(page.getByPlaceholder('搜索楼宇名称…'), building);
-    await select(page.locator('#demand_type'), '新租');
+    const demandType = page.locator('#demand_type');
+    const newLeaseDefinition = page.getByRole('button', { name: '新租定义', exact: true });
+    await newLeaseDefinition.focus();
+    await newLeaseDefinition.press('Enter');
+    await page.getByText(/^新租指企业/).waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await demandType.evaluate(input => input === document.activeElement), true);
+    await select(demandType, '新租');
     for (const [field, value] of Object.entries({ floor_info: '合成A座', floor: '8', area_sqm: '100', face_rent: '100', effective_rent: '90', lease_term_months: '3' })) await page.locator('#' + field).fill(value);
     // Explicitly clear optional numbers: duplicate confirmation must preserve schema normalization.
     for (const field of ['fit_out_months', 'rent_free_months']) { await page.locator('#' + field).fill('1'); await page.locator('#' + field).fill(''); }
@@ -88,7 +96,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     await select(page.getByPlaceholder('季度'), quarter);
     await page.getByRole('button', { name: '提交记录', exact: true }).click();
     await page.getByRole('button', { name: '确认不是同一笔并提交', exact: true }).click();
-    await verifyReceiptAndReturn();
+    await verifyReceiptAndReturn('成交已提交');
     const records = (await db.query('select id,lease_term_months,fit_out_months,rent_free_months from public.lease_transactions where company=$1', [company])).rows;
     assert.equal(records.length, 1); recordId = records[0].id;
     assert.equal(Number(records[0].lease_term_months), 3);
@@ -103,7 +111,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     await page.getByRole('button', { name: '确认不是同一笔并提交', exact: true }).click();
     const confirmEdit = page.getByRole('dialog', { name: '确认保存修改？', exact: true });
     await confirmEdit.getByRole('button', { name: '保存修改', exact: true }).click();
-    await verifyReceiptAndReturn();
+    await verifyReceiptAndReturn('修改已保存');
     const editedRecords = (await db.query('select id,lease_term_months from public.lease_transactions where company=$1', [company])).rows;
     assert.deepEqual(editedRecords.map(record => [record.id, Number(record.lease_term_months)]), [[recordId, 4]]);
     await page.goto(app + '/lease-submission/expiry'); await candidate().waitFor();

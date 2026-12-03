@@ -41,6 +41,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('lease close protection', () => {
+  it('keeps the demand type keyboard-operable with the new-lease definition open', async () => {
+    openForm(); await ready();
+    const user = userEvent.setup();
+    const help = screen.getByLabelText('新租定义');
+    const demandType = screen.getByRole('combobox', { name: /需求类型/ });
+    help.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByText(/^新租指企业/)).toBeVisible();
+    await user.tab();
+    expect(demandType).toHaveFocus();
+    await user.keyboard('新租{Enter}');
+    expect(demandType).toHaveValue('新租');
+  });
+
   it('restores unsaved fields and form controls only for the same user, and forgets an explicit discard', async () => {
     const form = (userId: string) => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId={userId} userName="Test" />;
     const first = render(form('owner'));
@@ -297,6 +311,7 @@ describe('existing lease edit payload', () => {
     const confirmation = await screen.findByRole('dialog', { name: '确认保存修改？' });
     fireEvent.click(within(confirmation).getByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('heading', { name: '修改已保存' })).toBeInTheDocument();
   }
 
   it('keeps the exact date when only remarks are edited', async () => {
@@ -515,6 +530,7 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   expect(document.getElementById('floor')).toBeDisabled();
   fireEvent.change(company(), { target: { value: '提交后清理' } });
   fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+  expect(await screen.findByRole('heading', { name: '成交已提交' })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));
   expect(state.remove).toHaveBeenCalledWith('synthetic-user', '2026-10-25');
   expect(window.sessionStorage.getItem('lease-transaction:recovery:synthetic-user')).toBeNull();

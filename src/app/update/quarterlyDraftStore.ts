@@ -18,6 +18,7 @@ export interface DraftSnapshot {
   historical: RemoteDraft | null;
   error: string | null;
   localError: string | null;
+  locallyPersisted: boolean;
   updatedAt: string | null;
   retryCount: number;
   quarantined?: { raw: unknown };
@@ -34,6 +35,7 @@ interface CachedDraft {
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'key' | 'length'>>;
 const EMPTY = (): DraftPayload => ({ regular: {}, future: {} });
 const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const LOCAL_SAVE_FAILED = '浏览器暂存失败，请先保存草稿或导出备份。';
 export const payloadEqual = (a: DraftPayload, b: DraftPayload) => JSON.stringify(a) === JSON.stringify(b);
 export const draftCacheKey = (id: DraftIdentity) => `quarterly-draft:v1:${encodeURIComponent(id.userId)}:${id.year}:Q${id.quarter}:${id.tab}`;
 
@@ -78,7 +80,7 @@ export const packDraft = (payload: DraftPayload) => ({ ...payload.regular, __fut
 
 /** One controller per account/quarter/category. No auth tokens are persisted. */
 export class QuarterlyDraftStore {
-  private snapshot: DraftSnapshot = { payload: EMPTY(), revision: 0, dirty: false, loaded: false, saving: false, conflict: null, remoteMissing: false, historical: null, error: null, localError: null, updatedAt: null, retryCount: 0 };
+  private snapshot: DraftSnapshot = { payload: EMPTY(), revision: 0, dirty: false, loaded: false, saving: false, conflict: null, remoteMissing: false, historical: null, error: null, localError: null, locallyPersisted: false, updatedAt: null, retryCount: 0 };
   private listeners = new Set<() => void>();
   private editVersion = 0;
   private loading: Promise<void> | null = null;
@@ -91,7 +93,7 @@ export class QuarterlyDraftStore {
   constructor(readonly identity: DraftIdentity, private transport: DraftTransport, storage: DraftStorage | null) {
     this.key = draftCacheKey(identity);
     this.storage = storage;
-    if (!storage) this.snapshot.localError = '本机恢复存储不可用，请勿关闭页面，先保存云端草稿。';
+    if (!storage) this.snapshot.localError = '此浏览器无法暂存，请先保存草稿再关闭页面。';
     try {
       const raw = storage?.getItem(this.key);
       this.lastPersisted = raw ?? null;
@@ -100,7 +102,7 @@ export class QuarterlyDraftStore {
         if (cached.version !== 1 || draftCacheKey(cached.identity) !== this.key || !validRows(cached.payload?.regular) || !validRows(cached.payload?.future) || !Number.isSafeInteger(cached.revision)) throw new Error('invalid_cache');
         // Only acknowledged copies expire. Unsynced work never expires silently.
         if (!cached.dirty && Date.now() - cached.cachedAt > 30 * 86400_000) storage?.removeItem(this.key);
-        else this.snapshot = { ...this.snapshot, payload: cached.payload, revision: cached.revision, dirty: cached.dirty, updatedAt: cached.updatedAt };
+        else this.snapshot = { ...this.snapshot, payload: cached.payload, revision: cached.revision, dirty: cached.dirty, locallyPersisted: true, updatedAt: cached.updatedAt };
       }
     } catch {
       this.snapshot.localError = '本机恢复副本读取失败；原始副本未删除，请先导出或检查浏览器存储。';
@@ -126,13 +128,17 @@ export class QuarterlyDraftStore {
       const previous = this.storage.getItem(this.key);
       // Another browser tab may have unsynced work under the same identity.
       // Archive it before replacing the shared recovery pointer.
-      if (previous && previous !== this.lastPersisted && !this.preserveVersion('other-window', JSON.parse(previous))) return;
+      if (previous && previous !== this.lastPersisted && !this.preserveVersion('other-window', JSON.parse(previous))) {
+        if (this.snapshot.locallyPersisted) this.publish({ locallyPersisted: false });
+        return;
+      }
       const serialized = JSON.stringify(cached);
       this.storage.setItem(this.key, serialized);
       this.lastPersisted = serialized;
-      if (this.snapshot.localError?.startsWith('本机恢复副本保存失败')) this.publish({ localError: null });
+      const localError = this.snapshot.localError === LOCAL_SAVE_FAILED ? null : this.snapshot.localError;
+      if (!this.snapshot.locallyPersisted || localError !== this.snapshot.localError) this.publish({ locallyPersisted: true, localError });
     } catch {
-      this.publish({ localError: '本机恢复副本保存失败（空间不足或隐私限制）。修改仍在本页，请先保存云端或导出。' });
+      this.publish({ locallyPersisted: false, localError: LOCAL_SAVE_FAILED });
     }
   }
   private preserveVersion(label: string, value: unknown): boolean {
@@ -159,7 +165,7 @@ export class QuarterlyDraftStore {
       if (legacyId && legacyId !== id) delete rows[legacyId];
     }
     this.editVersion++;
-    this.publish({ payload: next, dirty: true });
+    this.publish({ payload: next, dirty: true, locallyPersisted: false });
     // Persist the entire paste as one edit so reload cannot see a partial range.
     this.persist();
   }
@@ -167,7 +173,7 @@ export class QuarterlyDraftStore {
     if (this.snapshot.quarantined) return false;
     if (!this.preserveVersion('before-formal-restore', this.snapshot.payload)) return false;
     this.editVersion++;
-    this.publish({ payload: copy(payload), dirty: true });
+    this.publish({ payload: copy(payload), dirty: true, locallyPersisted: false });
     this.persist();
     return true;
   }
@@ -193,7 +199,7 @@ export class QuarterlyDraftStore {
             this.publish({ loaded: true, conflict: remote, remoteMissing: remote === null, error: '云端草稿版本已变化；本地修改已保留，请核对后选择版本。' });
             return;
           }
-          this.publish({ payload: edited ? this.snapshot.payload : EMPTY(), revision: remote.revision, loaded: true, error: null });
+          this.publish({ payload: edited ? this.snapshot.payload : EMPTY(), locallyPersisted: edited && this.snapshot.locallyPersisted, revision: remote.revision, loaded: true, error: null });
         } else if (edited) {
           if (remote && payloadEqual(remote.payload, this.snapshot.payload)) {
             this.publish({ revision: remote.revision, dirty: false, loaded: true, conflict: null, remoteMissing: false, error: null, updatedAt: remote.updatedAt });
@@ -201,7 +207,7 @@ export class QuarterlyDraftStore {
             this.publish({ loaded: true, conflict: remote, remoteMissing: remote === null, error: '云端草稿版本已变化；本地修改已保留，请核对后选择版本。' });
           } else this.publish({ loaded: true, error: null });
         } else {
-          this.publish({ payload: remote?.payload ?? EMPTY(), revision: remote?.revision ?? 0, loaded: true, conflict: null, remoteMissing: false, error: null, updatedAt: remote?.updatedAt ?? null });
+          this.publish({ payload: remote?.payload ?? EMPTY(), locallyPersisted: false, revision: remote?.revision ?? 0, loaded: true, conflict: null, remoteMissing: false, error: null, updatedAt: remote?.updatedAt ?? null });
         }
         this.persist();
       } catch (error) {
@@ -275,13 +281,15 @@ export class QuarterlyDraftStore {
     }
     if (!this.preserveVersion('conflict-local', this.snapshot.payload) || !this.preserveVersion('conflict-server', remote)) return false;
     this.editVersion++;
-    this.publish({ payload: choice === 'remote' ? (remote && isCurrentDraft(remote, this.identity) ? remote.payload : EMPTY()) : this.snapshot.payload, revision: remote?.revision ?? 0, dirty: choice === 'local', conflict: null, remoteMissing: false, error: null, loaded: true });
+    this.publish({ payload: choice === 'remote' ? (remote && isCurrentDraft(remote, this.identity) ? remote.payload : EMPTY()) : this.snapshot.payload, revision: remote?.revision ?? 0, dirty: choice === 'local', locallyPersisted: false, conflict: null, remoteMissing: false, error: null, loaded: true });
     this.persist();
     return true;
   }
   clearAcknowledgedLocalCopy(): boolean {
     if (this.snapshot.quarantined || this.snapshot.dirty || this.snapshot.saving || this.snapshot.conflict || this.snapshot.remoteMissing) return false;
-    try { this.storage?.removeItem(this.key); return true; } catch { return false; }
+    try { this.storage?.removeItem(this.key); } catch { return false; }
+    if (this.snapshot.locallyPersisted) this.publish({ locallyPersisted: false });
+    return true;
   }
 }
 

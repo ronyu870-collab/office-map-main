@@ -740,6 +740,7 @@ export default function LeaseHistoryPage() {
                 <div className="text-[17px] font-semibold tracking-[-0.02em]">{selectedRecord.company || '未标注公司'}</div>
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[13px] text-[var(--cd-color-text-secondary)]">
                   <span>{selectedRecord.new_building || '未标注楼宇'}</span>
+                  {selectedRecord.building_match_scope === 'unmapped' && <span>楼宇归属待确认</span>}
                   {selectedRecord.building_match_scope === 'project' && <span>仅到项目</span>}
                   {selectedRecord.building_match_scope === 'reference' && <span>历史楼宇</span>}
                 </div>
