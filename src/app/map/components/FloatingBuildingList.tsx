@@ -1,7 +1,6 @@
 'use client';
 import { MAX_PITCH_BUILDINGS, PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
-import { coordinateNotice } from '@/src/lib/map-coordinates';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 
 import * as React from 'react';
@@ -59,6 +58,7 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const [layout, setLayout] = React.useState<ComparisonLayout>('rows');
   const [exportBusy, setExportBusy] = React.useState(false);
   const [exportError, setExportError] = React.useState<string | null>(null);
+  const [selectionFeedback, setSelectionFeedback] = React.useState<'export' | 'pitch' | null>(null);
   const comparisonKey = (building: any) => (building._dataType === 'future' ? 'future:' : 'existing:') + building.id;
   const isCurrent = (building: any) => targetBuildingId === building.id && (building._dataType === 'future' ? 'future' : 'existing') === targetBuildingType;
   const selectedKeys = new Set(selectedComparisonBuildings.map(comparisonKey));
@@ -68,10 +68,15 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const comparisonTarget = stockSelection.find(isCurrent) ?? stockSelection[0];
   const sendToPitch = pitchEnabled && !isDemo && !getImpersonationTargetUserId() && selectedComparisonBuildings.length > 0;
   const pitchBuildings = stockSelection.slice(0, MAX_PITCH_BUILDINGS);
-  const futureSelected = stockSelection.length < selectedComparisonBuildings.length;
-  const pitchOverflow = stockSelection.length > MAX_PITCH_BUILDINGS;
+  const pitchSelectionPartial = pitchBuildings.length < selectedComparisonBuildings.length;
   const selectedPeriods = selectionMode && sendToPitch ? new Set(pitchBuildings.map(building => listBuildingValues(building).period)) : null;
   const commonPeriod = selectedPeriods?.size === 1 ? selectedPeriods.values().next().value : null;
+
+  React.useEffect(() => {
+    if (!selectionFeedback) return;
+    const timer = window.setTimeout(() => setSelectionFeedback(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [selectionFeedback]);
 
   React.useEffect(() => {
     if (!active) onBuildingHover?.(null);
@@ -202,7 +207,6 @@ export default function FloatingBuildingList({ buildings, active = true, display
       >
         <div className="workspace-list-name">{building.name || '未命名项目'}</div>
         <div className="workspace-list-meta">{[displayOverrides?.get(building.id)?.get('submarket')?.display_value ?? building.submarket, displayOverrides?.get(building.id)?.get('grade')?.display_value ?? displayListGrade(building.grade)].filter(Boolean).join(' · ') || '—'}{isFuture ? ' · ' + (isPendingFutureSupply(building) ? '待核实供应' : '未来供应') : ''}</div>
-        {coordinateNotice(building) ? <p className="workspace-list-meta">{coordinateNotice(building)}</p> : null}
         <dl className={`workspace-list-metrics ${isFuture ? 'workspace-list-metrics-future' : ''}`}>
           {isFuture ? <div><dt>预计时间</dt><dd>{futureSupplyDate(building)}</dd></div> : <>
           <div><dt>净有效租金</dt><dd>{rent}<span className="workspace-result-unit">元/㎡/月</span></dd></div>
@@ -229,7 +233,10 @@ export default function FloatingBuildingList({ buildings, active = true, display
           </select>
         </div>
         <div className="workspace-list-options">
-          {onComparisonSelectionChange ? <button type="button" aria-pressed={selectionMode} onClick={() => setSelectionMode(current => !current)}>{selectionMode ? '完成选择' : '选择项目' + (selectedComparisonBuildings.length ? '（' + selectedComparisonBuildings.length + '）' : '')}</button> : <span>当前地图范围</span>}
+          {onComparisonSelectionChange ? <button type="button" aria-pressed={selectionMode} onClick={() => {
+            setSelectionFeedback(null);
+            setSelectionMode(current => !current);
+          }}>{selectionMode ? '完成选择' : '选择项目' + (selectedComparisonBuildings.length ? '（' + selectedComparisonBuildings.length + '）' : '')}</button> : <span>当前地图范围</span>}
           <MapDisclosure width={264} label="更多" active={active}>
             <p className="workspace-note">现有 {existingCount} · 未来供应 {futureCount}</p>
             <div role="group" aria-label="项目列表查看方式" className="workspace-view-options">
@@ -258,21 +265,28 @@ export default function FloatingBuildingList({ buildings, active = true, display
                   competitorIds: stockSelection.filter(building => building.id !== comparisonTarget.id).map(building => building.id),
                 });
               }}>楼宇对比</button>
-            <button type="button" className="workspace-business-action" disabled={!selectedComparisonBuildings.length || isDemo}
-              onClick={() => { setExportError(null); setExportOpen(true); }}>导出对比图 PNG</button>
+            <button type="button" className="workspace-business-action" disabled={!selectedComparisonBuildings.length}
+              onClick={() => {
+                if (isDemo) {
+                  setSelectionFeedback('export');
+                  return;
+                }
+                setExportError(null);
+                setExportOpen(true);
+              }}>导出对比图 PNG</button>
             {sendToPitch && (pitchBuildings.length > 0
               ? <PitchHandoffLink source={{ kind: 'buildings', buildingIds: pitchBuildings.map(building => building.id) }}
                 period={commonPeriod?.replace('Q', '-Q')}
-                className="workspace-business-action workspace-resource-action" label="将所选楼宇加入 Pitch" />
-              : <button type="button" className="workspace-business-action" disabled>加入 Pitch</button>)}
+                text={pitchSelectionPartial ? `加入 Pitch（${pitchBuildings.length} 栋）` : undefined}
+                label={pitchSelectionPartial ? `加入 Pitch（${pitchBuildings.length} 栋存量楼宇）` : '将所选楼宇加入 Pitch'}
+                className="workspace-business-action workspace-resource-action" />
+              : <button type="button" className="workspace-business-action" onClick={() => setSelectionFeedback('pitch')}>加入 Pitch</button>)}
           </div>
-          {sendToPitch && (futureSelected || pitchOverflow) ? <p className="workspace-note" role="status">
-            {futureSelected ? 'Pitch 暂不支持未来供应。' : ''}
-            {!pitchBuildings.length ? '请选择存量楼宇。'
-              : pitchOverflow ? `单次上限为 ${MAX_PITCH_BUILDINGS} 栋，将交接前 ${MAX_PITCH_BUILDINGS} 栋存量楼宇。` : `将交接 ${pitchBuildings.length} 栋已选存量楼宇。`}
-          </p> : null}
-          {hiddenSelection.length ? <div className="workspace-comparison-outside"><p className="workspace-note">其中 {hiddenSelection.length} 栋不在当前结果中。</p><button type="button" className="workspace-business-action" onClick={() => onComparisonSelectionChange(hiddenSelection, false)}>移除结果外已选项目</button></div> : null}
-          {isDemo ? <p className="workspace-note">演示账号不提供未脱敏数据导出。</p> : null}
+          <p className="workspace-comparison-feedback" role="status">
+            {selectionFeedback === 'export' && isDemo && selectedComparisonBuildings.length ? '演示账号暂不支持导出。' : null}
+            {selectionFeedback === 'pitch' && sendToPitch && !pitchBuildings.length ? '请选择存量楼宇加入 Pitch。' : null}
+          </p>
+          {hiddenSelection.length ? <div className="workspace-comparison-outside"><button type="button" className="workspace-business-action" onClick={() => onComparisonSelectionChange(hiddenSelection, false)}>移除结果外已选项目（{hiddenSelection.length}）</button></div> : null}
         </section>
       ) : null}
 
@@ -292,7 +306,6 @@ export default function FloatingBuildingList({ buildings, active = true, display
                   {selectionMode ? selectionCheckbox(building) : null}
                   <div className="min-w-0 flex-1">
                     <BuildingBasicCard building={building} current={isCurrent(building)} displayOverrides={displayOverrides} onClick={() => onBuildingClick?.(building)} />
-                    {coordinateNotice(building) ? <p className="workspace-list-meta">{coordinateNotice(building)}</p> : null}
                     {materialAction(building)}
                   </div>
                 </div>
@@ -327,18 +340,16 @@ export default function FloatingBuildingList({ buildings, active = true, display
                 disabled={exportBusy} onClick={() => setExportOpen(false)}>×</button>
             </div>
             <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4">
-              <p className="text-[14px] text-[#667085]">仅导出已勾选的 {selectedComparisonBuildings.length} 栋楼宇，按所选顺序排列。</p>
               <div role="group" aria-label="对比图片布局" className="grid grid-cols-2 gap-2">
                 <button type="button" aria-pressed={layout === 'rows'} onClick={() => setLayout('rows')}
                   className={'min-h-11 rounded-[6px] border px-3 text-left text-[14px] ' + (layout === 'rows' ? 'border-[#003e7e] bg-[#edf4fb] text-[#003e7e]' : 'border-[#d9e0e8] text-[#172033]')}>
-                  A · 每栋楼一行
+                  每栋楼一行
                 </button>
                 <button type="button" aria-pressed={layout === 'columns'} onClick={() => setLayout('columns')}
                   className={'min-h-11 rounded-[6px] border px-3 text-left text-[14px] ' + (layout === 'columns' ? 'border-[#003e7e] bg-[#edf4fb] text-[#003e7e]' : 'border-[#d9e0e8] text-[#172033]')}>
-                  B · 每栋楼一列
+                  每栋楼一列
                 </button>
               </div>
-              <p className="text-[14px] text-[#667085]">{layout === 'rows' ? '适合多项目纵向列表，一张长图展示经营指标。' : '适合重点项目逐项比较，超过 5 栋自动纵向分组。'}</p>
               <details className="rounded-[6px] border border-[#d9e0e8] px-3 py-2">
                 <summary className="cursor-pointer py-1 text-[14px] font-normal text-[#172033]">查看已选项目（{selectedComparisonBuildings.length}）</summary>
                 <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">

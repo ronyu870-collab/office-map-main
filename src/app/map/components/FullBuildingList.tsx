@@ -1,5 +1,4 @@
 'use client';
-import { coordinateNotice, coordinateIssue } from '@/src/lib/map-coordinates';
 import { futureSupplyDate } from '@/src/lib/future-supply-status';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 
@@ -10,7 +9,7 @@ import { ChevronDown, X } from 'lucide-react';
 import { futureSupplyDisplayLabel, type ActiveFilterChip } from '../model/mapDomain';
 import type { SidebarFilterState } from '@/src/components/SidebarFilter';
 import { MaskedText } from '@/src/components/demo';
-import { displayListGrade, hasBuildingLocation, listBuildingValues, listVacancyPercent, sortFullList, type FullListBuilding, type FullListSort } from '../model/fullBuildingList';
+import { displayListGrade, listBuildingValues, listVacancyPercent, sortFullList, type FullListBuilding, type FullListSort } from '../model/fullBuildingList';
 import { FULL_LIST_QUICK_FILTER_KEYS, FullListQuickFilters } from './FullListQuickFilters';
 import styles from './FullBuildingList.module.css';
 
@@ -143,7 +142,6 @@ export function FullBuildingList({ active, searchContextKey, buildings, queryKey
                 const grade = displayOverrides.get(building.id)?.get('grade')?.display_value ?? displayListGrade(building.grade);
                 const submarket = displayOverrides.get(building.id)?.get('submarket')?.display_value ?? building.submarket;
                 const vacancy = listVacancyPercent(values.vacancy);
-                const locationAvailable = hasBuildingLocation(building);
                 const year = future ? building.launch_year : building.completion_year;
                 return <article className={styles.row} key={`${building._dataType ?? 'existing'}:${building.id}`} data-building-id={building.id} aria-current={current ? 'true' : undefined}>
                   <div className={styles.identity}>
@@ -166,7 +164,6 @@ export function FullBuildingList({ active, searchContextKey, buildings, queryKey
                     {!future ? <><div><dt>净有效租金</dt><dd>{format(values.rent, 1, '元/㎡/月')}</dd></div>
                     <div><dt>空置率</dt><dd>{vacancy === null ? '—' : `${vacancy.toFixed(1)}%`}</dd></div></> : null}
                   </dl>
-                  {!locationAvailable ? <p className={styles.locationNote}>{coordinateIssue(building) === 'missing' ? '位置待完善，可查看项目资料' : coordinateNotice(building)}</p> : null}
                 </article>;
               })}
               {!loading && !buildings.length ? <div className={styles.status}><h2>未找到符合条件的楼宇</h2><Button variant="secondary" onClick={onResetFilters}>清空条件</Button></div> : null}

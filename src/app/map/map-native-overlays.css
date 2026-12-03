@@ -232,7 +232,7 @@ body:has(#map-container) .amap-info-sharp { filter: drop-shadow(0 1px 1px rgba(2
 body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map-action] {
   min-height: 30px;
   border-radius: 6px !important;
-  font-size: 10px !important;
+  font-size: 12px !important;
   line-height: 1.15;
   letter-spacing: .01em;
   transition: transform 120ms ease-out, box-shadow 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out !important;
@@ -275,7 +275,7 @@ body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map
 
 @media (max-width: 640px) {
   body:has(#map-container) .map-submarket-bubble__metrics { gap: 2px; }
-  body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map-action] { min-height: 34px; font-size: 11px !important; }
+  body:has(#map-container) .amap-info-content:not(:has(.building-popup)) [data-map-action] { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

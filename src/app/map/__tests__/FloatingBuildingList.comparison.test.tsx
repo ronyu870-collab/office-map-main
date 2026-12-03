@@ -6,7 +6,11 @@ import { SearchBar } from '@/src/components/SearchBar';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import FloatingBuildingList from '../components/FloatingBuildingList';
 
-const exports = vi.hoisted(() => ({ download: vi.fn() }));
+const exports = vi.hoisted(() => ({ download: vi.fn(), isDemo: false }));
+vi.mock('@/src/components/demo', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/src/components/demo')>(),
+  useIsDemo: () => exports.isDemo,
+}));
 vi.mock('../components/buildingComparisonExport', () => ({
   downloadBuildingComparisonPng: exports.download,
 }));
@@ -47,6 +51,7 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   exports.download.mockReset();
   exports.download.mockResolvedValue(undefined);
+  exports.isDemo = false;
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -83,8 +88,7 @@ describe('floating map building list comparison', () => {
     fireEvent.change(search, { target: { value: '项目59' } });
     expect(screen.getByText('已选 60 栋')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: '选择项目59' })).toBeChecked();
-    expect(screen.getByText('其中 59 栋不在当前结果中。')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '移除结果外已选项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '移除结果外已选项目（59）' }));
     expect(screen.getByText('已选 1 栋')).toBeVisible();
     expect(screen.getByRole('checkbox', { name: '选择项目59' })).toBeChecked();
   });
@@ -94,9 +98,21 @@ describe('floating map building list comparison', () => {
     fireEvent.click(screen.getByRole('button', { name: '选择项目' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '选择项目00' }));
     fireEvent.click(screen.getByRole('button', { name: '导出对比图 PNG' }));
-    fireEvent.click(screen.getByRole('button', { name: 'B · 每栋楼一列' }));
+    fireEvent.click(screen.getByRole('button', { name: '每栋楼一列' }));
     fireEvent.click(screen.getByRole('button', { name: '下载 PNG' }));
     await waitFor(() => expect(exports.download).toHaveBeenCalledWith([ALL[0]], 'columns', undefined));
+  });
+
+  it('explains the demo export limit only when requested without opening the export dialog', () => {
+    exports.isDemo = true;
+    render(<Fixture />);
+    fireEvent.click(screen.getByRole('button', { name: '选择项目' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择项目00' }));
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole('button', { name: '导出对比图 PNG' }));
+    expect(screen.getByRole('status')).toHaveTextContent('演示账号暂不支持导出');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(exports.download).not.toHaveBeenCalled();
   });
 
   it('carries an agreed formal quarter with the real selection and leaves mixed periods for review', () => {
@@ -145,7 +161,7 @@ it('opens comparison with the active stock project and the other checked stock p
   }
 });
 
-it('explains omissions and hands off the first 20 stock projects or guides a future-only selection', () => {
+it('counts the first 20 stock projects for handoff and responds to a future-only attempt', () => {
   const stock = ALL.slice(0, 21).map((building, i) => ({
     ...building, id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
   }));
@@ -156,12 +172,15 @@ it('explains omissions and hands off the first 20 stock projects or guides a fut
   </PitchHandoffProvider>;
   const { rerender } = render(view([future, ...stock]));
   fireEvent.click(screen.getByRole('button', { name: '选择项目（22）' }));
-  expect(screen.getByText(/未来供应.*前 20 栋存量楼宇/)).toBeVisible();
-  const href = screen.getByRole('link', { name: /加入 Pitch/ }).getAttribute('href')!;
+  const pitchLink = screen.getByRole('link', { name: '加入 Pitch（20 栋存量楼宇）' });
+  expect(pitchLink).toHaveTextContent('加入 Pitch（20 栋）');
+  const href = pitchLink.getAttribute('href')!;
   expect(readPitchHandoff(new URL(href, window.location.origin).hash)?.source).toEqual({
     kind: 'buildings', buildingIds: stock.slice(0, 20).map(building => building.id),
   });
   rerender(view([future]));
-  expect(screen.getByText(/请选择存量楼宇/)).toBeVisible();
-  expect(screen.getByRole('button', { name: '加入 Pitch' })).toBeDisabled();
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  fireEvent.click(screen.getByRole('button', { name: '加入 Pitch' }));
+  expect(screen.getByRole('status')).toHaveTextContent('请选择存量楼宇加入 Pitch');
+  expect(screen.queryByRole('link', { name: /加入 Pitch/ })).not.toBeInTheDocument();
 });

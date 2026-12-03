@@ -369,7 +369,7 @@ it('uses the current marker tier and mode for future and pending legend symbols'
   const map = document.getElementById('map-container')!;
   map.dataset.markerTier = 'dot';
   fireEvent.click(screen.getByText('图例'));
-  expect(await screen.findByText('放大至楼宇层级后显示供应点位。')).toBeVisible();
+  expect(screen.getByRole('heading', { name: '点位标记' })).toBeVisible();
   expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(0);
 
   map.dataset.markerTier = 'building';
@@ -384,7 +384,7 @@ it('uses the current marker tier and mode for future and pending legend symbols'
   }
   view.update({ renderMode: 'leed' });
   expect(readIcon('future')).toMatch(/fill="#eadfbd".*>G<\/text>/);
-  expect(screen.getByText('供应符号以黄金认证为例，颜色和字母随认证等级变化。')).toBeVisible();
+  expect(screen.getByText('未来供应', { selector: '.map-legend-states span' })).toBeVisible();
   view.update({ futureMarkersEnabled: false });
   expect(document.querySelectorAll('[data-legend-supply]')).toHaveLength(0);
 });
