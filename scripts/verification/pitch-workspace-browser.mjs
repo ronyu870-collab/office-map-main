@@ -765,7 +765,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
         const [planHttp] = await Promise.all([
           waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_plan"),
           (async () => {
-            await page.getByText("按业务场景创建", { selector: "summary" }).click();
+            await page.getByRole("heading", { name: "按业务场景创建", level: 3 }).waitFor({ state: "visible" });
             await button(scenario.button).click();
           })(),
         ]);
