@@ -73,10 +73,10 @@ function installMockModel(model: MockLanguageModelV3) {
   return settle;
 }
 
-async function runRank() {
+async function runRank(question = '金融街最高的楼多高？') {
   const model = new MockLanguageModelV3({ doStream: [firstStep(), secondStep()] });
   installMockModel(model);
-  const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('rank-user', '金融街最高的楼多高？') }));
+  const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('rank-user', question) }));
   const text = await response.text();
   const chunks = text.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
   const id = response.headers.get('x-colliers-conversation-id')!;
@@ -274,16 +274,40 @@ describe('V2 authenticated routes', () => {
   it('creates, lists and removes private conversations, isolates other accounts, and revalidates revisions', async () => {
     const added = await create(requestFor(endpoint + '/conversations', {}));
     expect(added.status).toBe(201);
-    const { conversation: { id } } = await added.json();
+    const { conversation: empty } = await added.json();
+    const { id, createdAt } = empty;
+    expect(empty).toEqual({ id, createdAt });
     expect((await open(requestFor(endpoint, undefined, { actor: viewerId }), routes(id))).status).toBe(404);
     expect((await remove(requestFor(endpoint, undefined, { actor: viewerId, method: 'DELETE' }), routes(id))).status).toBe(404);
-    expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id }] });
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [{ id, createdAt }] });
+    const detail = await (await open(requestFor(endpoint), routes(id))).json();
+    expect(detail.conversation).toEqual({ id, createdAt });
+    expect(detail.messages).toEqual([]);
+    expect([...db.files.keys()]).not.toContainEqual(expect.stringMatching(/\/title\.json$/));
     db.settings.revision = 'c'.repeat(64);
     expect((await open(requestFor(endpoint), routes(id))).status).toBe(403);
     expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [] });
     expect((await remove(requestFor(endpoint, undefined, { method: 'DELETE' }), routes(id))).status).toBe(204);
     expect((await open(requestFor(endpoint), routes(id))).status).toBe(404);
     expect([...db.files.keys()]).toEqual([expect.stringMatching(/deleted\.json$/)]);
+  });
+
+  it.each([
+    ['  「\n 金融街  最高的楼\t多高？」\n', '金融街 最高的楼 多高'],
+    ['比较'.repeat(13) + '楼宇租金排行？', '比较'.repeat(13) + '楼…'],
+  ])('encrypts the first question title and restores it for histories without a title object', async (question, title) => {
+    const { id, chunks } = await runRank(question);
+    expect(chunks.at(-1)?.data).toEqual({ conversationId: id, messageId: 'rank-user', title });
+    const titlePath = [...db.files.keys()].find(path => path.endsWith(`/${id}/title.json`));
+    expect(titlePath).toBeDefined();
+    expect(Buffer.from(db.files.get(titlePath!)!).toString('utf8')).not.toContain(title);
+    const summary = { id, createdAt: expect.any(String), title };
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [summary] });
+    expect(db.files.delete(titlePath!)).toBe(true);
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [summary] });
+    const restored = await (await open(requestFor(endpoint), routes(id))).json();
+    expect(restored.conversation).toEqual(summary);
+    expect(restored.messages[0].parts[0].text).toBe(question);
   });
 
   it('uses a native multi-step UI stream, persists trusted memory and denies read after revocation', async () => {
@@ -295,7 +319,7 @@ describe('V2 authenticated routes', () => {
       expect.objectContaining({ type: 'text-delta', delta: '合成金融大厦高 210 米。' }),
     ]));
     expect(result.chunks.at(-1)).toEqual({ type: 'data-turn-persisted', transient: true,
-      data: { conversationId: result.id, messageId: 'rank-user' } });
+      data: { conversationId: result.id, messageId: 'rank-user', title: '金融街最高的楼多高' } });
     expect(result.model.doStreamCalls).toHaveLength(2);
     expect(JSON.stringify(result.model.doStreamCalls[1].prompt)).toContain('210');
     const detail = await open(requestFor(endpoint), routes(result.id));
@@ -533,6 +557,7 @@ describe('V2 authenticated routes', () => {
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('malicious spoofed history');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('金融街最高的楼多高');
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
+      conversation: { id, title: '金融街最高的楼多高' },
       businessState: { tool: 'rank_buildings', input: { field: 'height', submarkets: ['CBD'] } },
     });
   });

@@ -1175,10 +1175,9 @@ async function browserTurn(ctx, browser, mobile) {
       const card = cards.nth(i);
       await card.getByRole('heading', { name: c.title, exact: true }).waitFor();
       await card.getByText(c.buildingName + ' · ' + c.submarket, { exact: true }).waitFor();
-      await card.getByText('源版本 ' + c.sourceVersion.slice(0, 12) + ' · SHA-256 ' + c.sourceSha256.slice(0, 12),
-        { exact: true }).waitFor();
+      assert.doesNotMatch(await card.innerText(), /源版本|SHA-256/);
       for (const [j, passage] of c.passages.entries()) {
-        await card.getByText(passage.locator, { exact: true }).waitFor();
+        await card.getByText(passage.locator, { exact: false }).first().waitFor();
         const quote = card.locator('blockquote').nth(j);
         await quote.waitFor();
         assert.equal(await quote.textContent(), passage.excerpt);

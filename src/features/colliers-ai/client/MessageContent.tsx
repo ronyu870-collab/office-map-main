@@ -1,15 +1,15 @@
 import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai';
 import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
 import { pitchEvidenceDomain } from '@/src/lib/pitch/contracts/ai-evidence';
-import { Download } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, Download } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { documentUnavailableMessage, downloadEvidenceExcel, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
 import { ColliersAiChart } from './ColliersAiChart';
 import {
   formatPeriodLabel, formatToolCell, formatUnitLabel, TOOL_LABELS,
-  type KnowledgeCitation, type EvidenceReference, type EvidenceSummaryItem, type ToolOutputPayload, type ToolTablePayload,
+  type KnowledgeCitation, type EvidenceReference, type ToolOutputPayload, type ToolTablePayload,
 } from './types';
 import styles from './workspace.module.css';
 
@@ -58,10 +58,6 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
   }
   const hasRevokedCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
     && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
-  const withEvidence = results.filter(({ output }) => output.status !== 'clarification' && output.evidence.length > 0
-    && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId))));
-  const evidenceCount = new Set(withEvidence.flatMap(({ output }) => output.status === 'clarification' ? [] : output.evidence.map(item => item.evidenceId))).size;
-  const canExport = !streaming && withEvidence.some(({ output }) => exportRef(output));
   return <article className={styles.answer} aria-label="Colliers AI 回答">
     {text && !hasRevokedCitation && <div className={styles.markdown}>
       <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]} components={{
@@ -70,22 +66,21 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
     </div>}
     {results.map(({ id, name, label, output }) => {
       const reference = !streaming && pitchEvidenceDomain(name) ? exportRef(output) : undefined;
-      const action = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
+      const handoff = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
         source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
-      return <ToolResult key={id} label={label} output={output} action={action}
+      const showEvidence = output.status !== 'clarification' && output.evidence.length > 0
+        && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
+      const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff}
+        conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} />;
+      return <ToolResult key={id} label={label} output={output} actions={actions}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
     })}
     {failed.length > 0 && <p className={styles.muted}>部分工具没有返回结果（{[...new Set(failed)].join('、')}），可缩小查询范围后再试。</p>}
-    {evidenceCount > 0 && <details className={styles.evidence}>
-      <summary>{evidenceCount} 条来源{canExport ? ' · 查看依据与导出' : ' · 查看依据'}</summary>
-      {withEvidence.map(result => <EvidenceDetails key={result.id} result={result} conversationId={conversationId}
-        streaming={streaming} onAccessError={onAccessError} />)}
-    </details>}
   </article>;
 }
 
-function ToolResult({ label, output, action, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & { label: string; output: ToolOutputPayload; action?: ReactNode }) {
-  if (output.status === 'error') return <p className={styles.muted}>{label} · {output.message}</p>;
+function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & { label: string; output: ToolOutputPayload; actions?: ReactNode }) {
+  if (output.status === 'error') return <section className={styles.result} aria-label={label}><p className={styles.muted}>{label} · {output.message}</p>{actions}</section>;
   if (output.status === 'clarification') return <p className={styles.muted}>{label}需要补充查询条件，请根据回答继续说明。</p>;
   const { table, chart, chartUnavailable, coverage, status } = output;
   const limitations = [...new Set([...output.limitations ?? [], ...chart?.limitations ?? []])];
@@ -93,7 +88,8 @@ function ToolResult({ label, output, action, revokedDocuments, revokeDocument, o
     {output.citations?.map(citation => revokedDocuments.has(citation.documentId)
       ? <p key={citation.documentId} className={styles.muted} role="alert">{documentUnavailableMessage}</p>
       : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />)}
-    {table?.rows.length ? <ResultTable table={table} title={label} action={action} /> : null}
+    {table?.rows.length ? <ResultTable table={table} title={label} /> : null}
+    {actions}
     {status === 'no_data' && <p className={styles.muted}>{label} · {output.unindexedAuthorizedCount ? '部分获权资料尚未完成知识库索引同步。' : '获权范围内暂无匹配记录。'}</p>}
     {coverage && <p className={styles.muted}>
       {formatPeriodLabel(coverage.period)} 正式样本 {coverage.formalBuildings} / {coverage.catalogBuildings} 栋
@@ -131,8 +127,7 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   }
   return <section className={styles.citation} aria-label={citation.title}>
     <h3>{citation.title}</h3>
-    <p className={styles.muted}>{[citation.buildingName, citation.submarket].filter(Boolean).join(' · ')}</p>
-    <p className={styles.muted}>源版本 {citation.sourceVersion.slice(0, 12)} · SHA-256 {citation.sourceSha256.slice(0, 12)}</p>
+    {(citation.buildingName || citation.submarket) && <p className={styles.muted}>{[citation.buildingName, citation.submarket].filter(Boolean).join(' · ')}</p>}
     {citation.passages.map(({ chunkId, pageNumber, sectionLabel, lineStart, lineEnd, locator, excerpt }) => {
       const positions = [pageNumber && `第 ${pageNumber} 页`, sectionLabel,
         lineStart && (lineEnd === lineStart ? `第 ${lineStart} 行` : `第 ${lineStart}–${lineEnd} 行`)]
@@ -149,19 +144,21 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   </section>;
 }
 
-function ResultTable({ table, title, action }: { table: ToolTablePayload; title: string; action?: ReactNode }) {
+function ResultTable({ table, title }: { table: ToolTablePayload; title: string }) {
   const [page, setPage] = useState(0);
+  const numericColumns = new Set(table.columns.filter(column =>
+    table.rows.some(row => row.cells[column.key]?.kind === 'number')).map(column => column.key));
   return <div className={styles.result}>
-    <div className={styles.resultHeading}><h3>{title}</h3>{action}</div>
+    <h3>{title}</h3>
     <div className={styles.tableScroll} role="region" aria-label={`${title}数据表`} tabIndex={0}>
       <table aria-label={title}>
-        <thead><tr>{table.columns.map(column => <th key={column.key} scope="col">
+        <thead><tr>{table.columns.map(column => <th key={column.key} scope="col" className={numericColumns.has(column.key) ? styles.numeric : undefined}>
           {column.label}{column.unit && `（${formatUnitLabel(column.unit)}）`}
         </th>)}</tr></thead>
         <tbody>{table.rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(row => <tr key={row.entityId}>
           {table.columns.map(column => {
             const cell = row.cells[column.key];
-            return <td key={column.key} className={cell?.kind === 'number' ? styles.numeric : undefined}>
+            return <td key={column.key} className={numericColumns.has(column.key) ? styles.numeric : undefined}>
               {formatToolCell(cell, column.unit)}
             </td>;
           })}
@@ -186,33 +183,35 @@ function exportRef(output: ToolOutputPayload): EvidenceReference | undefined {
   return output.status === 'ok' && output.exportableRows?.length ? output.evidence[0] : undefined;
 }
 
-function EvidenceDetails({ result, conversationId, streaming, onAccessError }: {
-  result: Result; conversationId: string; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
+function EvidenceActions({ output, label, handoff, conversationId, streaming, onAccessError }: {
+  output: Exclude<ToolOutputPayload, { status: 'clarification' }>; label: string; handoff?: ReactNode;
+  conversationId: string; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 }) {
-  const { label, output } = result;
-  if (output.status === 'clarification') return null;
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   const reference = exportRef(output);
   const coverage = output.status !== 'error' ? output.coverage : undefined;
   const table = output.status !== 'error' ? output.table : undefined;
-  return <section className={styles.evidenceBlock}>
-    <h3>{label}</h3>
-    {coverage && <p>提交参考 {coverage.reference.buildings} 栋，其中字段齐全 {coverage.reference.latestFieldComplete} 栋。冲突 {coverage.conflictingBuildings} 栋，最新正式期 {formatPeriodLabel(coverage.latestFormal)}。</p>}
-    <ul className={styles.evidenceList}>{output.evidence.map(item => <li key={item.evidenceId}><EvidenceMetadata item={item} /></li>)}</ul>
-    {!!table?.rows.length && <RowEvidence table={table} />}
-    {reference && <EvidenceDownload conversationId={conversationId} reference={reference} disabled={streaming} onAccessError={onAccessError} />}
-  </section>;
-}
-
-function EvidenceMetadata({ item }: { item: EvidenceSummaryItem }) {
-  const quality = item.quality;
-  return <dl className={styles.metadata}>
-    <dt>数据期间</dt><dd>{formatPeriodLabel(item.period)}</dd>
-    <dt>来源版本</dt><dd>{item.sourceVersion}</dd>
-    {quality && typeof quality === 'object' && 'registryVersion' in quality && typeof quality.registryVersion === 'string'
-      && <><dt>指标口径版本</dt><dd>{quality.registryVersion}</dd></>}
-    <dt>证据编号</dt><dd>{item.evidenceId}</dd>
-    <dt>完整性摘要</dt><dd>{item.digest}</dd>
-  </dl>;
+  const periods = [...new Set(output.evidence.map(item => formatPeriodLabel(item.period)))].filter(period => period !== '—');
+  const sourceCount = new Set(output.evidence.map(item => item.evidenceId)).size;
+  return <div className={styles.evidence}>
+    <div className={styles.actions}>
+      <button type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(value => !value)}>
+        <ChevronDown aria-hidden />查看依据
+      </button>
+      {reference && <EvidenceDownload conversationId={conversationId} reference={reference} disabled={streaming} onAccessError={onAccessError} />}
+      {handoff}
+    </div>
+    <section id={panelId} aria-label={label + '依据'} className={styles.evidenceBlock} hidden={!expanded}>
+      <dl className={styles.metadata}>
+        <dt>数据范围</dt><dd>{label}</dd>
+        {periods.length > 0 && <><dt>数据期间</dt><dd>{periods.join('、')}</dd></>}
+        <dt>来源摘要</dt><dd>{sourceCount} 条来源{table?.rows.length ? `，涉及 ${table.rows.length} 条结果` : ''}</dd>
+      </dl>
+      {coverage && <p>提交参考 {coverage.reference.buildings} 栋，其中字段齐全 {coverage.reference.latestFieldComplete} 栋。冲突 {coverage.conflictingBuildings} 栋，最新正式期 {formatPeriodLabel(coverage.latestFormal)}。</p>}
+      {!!table?.rows.length && <RowEvidence table={table} />}
+    </section>
+  </div>;
 }
 
 function RowEvidence({ table }: { table: ToolTablePayload }) {
@@ -226,10 +225,13 @@ function RowEvidence({ table }: { table: ToolTablePayload }) {
           const title = table.columns.map(column => row.cells[column.key]).find(cell => cell?.kind === 'text' && cell.value);
           return <li key={row.entityId}>
             <details>
-              <summary>{page * PAGE_SIZE + index + 1}. {title?.kind === 'text' ? title.value : row.entityId}</summary>
-              <dl className={styles.metadata}>{table.columns.map(column => <div key={column.key}>
-                <dt>{column.label}</dt><dd>{row.cells[column.key]?.sourceIds.join('、') || '—'}</dd>
-              </div>)}</dl>
+              <summary>{page * PAGE_SIZE + index + 1}. {title?.kind === 'text' ? title.value : '查询结果'}</summary>
+              <dl className={styles.metadata}>{table.columns.map(column => {
+                const sources = row.cells[column.key]?.sourceIds.length;
+                return <div key={column.key}>
+                  <dt>{column.label}</dt><dd>{sources ? `${sources} 条来源记录` : '—'}</dd>
+                </div>;
+              })}</dl>
             </details>
           </li>;
         })}

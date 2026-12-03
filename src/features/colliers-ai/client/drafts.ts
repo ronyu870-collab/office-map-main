@@ -1,15 +1,47 @@
-import { buildingSelectionSchema, readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import { buildingSelectionSchema, newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { Draft } from './types';
 
 export type PendingTurn = { id: string };
 export type DraftSlot = Draft & { pending?: PendingTurn; buildingSelection?: BuildingSelection };
 export type Drafts = { slots: Record<string, DraftSlot>; selected?: string };
 const prefix = 'colliers-ai-v2:drafts:';
+const handoffPrefix = 'colliers-ai-v2:handoff:';
+const handoffTtl = 60_000;
+export type HandoffIdentity = { actorId: string; effectiveId: string };
+type Handoff = HandoffIdentity & { text: string; createdAt: number };
 const uuid = '[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}';
 const mapSlotId = new RegExp(`^map:(profile|rent_trend|peers|compare):${uuid}(,${uuid}){0,19}$`, 'i');
 const conversationSlotId = new RegExp(`^${uuid}$`, 'i');
 export const isNewDraftSlot = (id: string) => id === 'new' || mapSlotId.test(id);
 const selectionSlot = (selection: BuildingSelection) => `map:${selection.intent}:${[...selection.ids].sort().join(',')}`;
+
+export function createQuestionHandoff(question: string, { actorId, effectiveId }: HandoffIdentity): string | null {
+  const text = question.trim();
+  if (!text || text.length > 8000 || !actorId || !effectiveId) return null;
+  try {
+    const id = crypto.randomUUID();
+    const handoff: Handoff = { text, actorId, effectiveId, createdAt: Date.now() };
+    sessionStorage.setItem(handoffPrefix + id, JSON.stringify(handoff));
+    return `${newAiConversationHref()}&handoff=${id}`;
+  } catch { return null; }
+}
+
+export function readQuestionHandoff(id: string | null, identity: HandoffIdentity | null): string | null {
+  if (!id || !conversationSlotId.test(id) || !identity) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(handoffPrefix + id) ?? 'null') as Handoff | null;
+    if (!saved || saved.actorId !== identity.actorId || saved.effectiveId !== identity.effectiveId
+      || typeof saved.text !== 'string' || saved.text.length > 8000
+      || !Number.isFinite(saved.createdAt)) return null;
+    const age = Date.now() - saved.createdAt;
+    return age >= 0 && age < handoffTtl ? saved.text.trim() || null : null;
+  } catch { return null; }
+}
+
+export function removeQuestionHandoff(id: string) {
+  if (!conversationSlotId.test(id)) return;
+  try { sessionStorage.removeItem(handoffPrefix + id); } catch { /* Storage is optional. */ }
+}
 
 export function readDrafts(scope: string | null): Drafts {
   if (scope) try {
@@ -56,10 +88,10 @@ export function writeDrafts(scope: string | null, drafts: Drafts, excluded?: Rea
 
 export function clearDrafts(scope?: string) {
   try {
-    if (scope !== undefined) { sessionStorage.removeItem(prefix + scope); return; }
+    if (scope !== undefined) sessionStorage.removeItem(prefix + scope);
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index);
-      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+      if (key && (key.startsWith(handoffPrefix) || (scope === undefined && key.startsWith(prefix)))) sessionStorage.removeItem(key);
     }
   } catch { /* Storage is optional. */ }
 }

@@ -10,6 +10,7 @@ import type { HistoryOpened } from '@/src/lib/intelligence/query/historyProtocol
 
 const client = vi.hoisted(() => ({ capabilities: vi.fn(), submit: vi.fn(), recover: vi.fn(), reportDelivery: vi.fn() }));
 const historyClient = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client,
   queryScopeKey: (scope: { actorId: string; effectiveId: string; sessionId: string }) => JSON.stringify(scope) }));
 vi.mock('@/src/services/trustedQueryHistoryClient', () => ({ trustedQueryHistoryClient: historyClient }));

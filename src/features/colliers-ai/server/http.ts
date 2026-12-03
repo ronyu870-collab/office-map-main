@@ -13,7 +13,7 @@ import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifac
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
-import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type Turn } from './conversations';
+import { MAX_TURNS, UnwrittenTurnConflict, firstTurnTitle, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
 import { recheckToolReceipt, restoreConversation } from './history';
@@ -114,12 +114,12 @@ export const status = withAiRequest(async ({ client, request, actor, feature }) 
 
 export const listConversations = withAiRequest(async data => {
   const { authority, actor, client, request } = data;
-  const items = await account(data, actor).list();
+  const items = await account(data, actor).list(authority.permissionRevision);
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
-  return json({ conversations: items.filter(item => item.permissionRevision === authority.permissionRevision).map(conversationRef) });
+  return json({ conversations: items.map(conversationRef) });
 });
 
-const conversationRef = ({ id, createdAt }: { id: string; createdAt: string }) => ({ id, createdAt });
+const conversationRef = ({ id, createdAt, title }: ConversationSummary) => ({ id, createdAt, title });
 
 export const createConversation = withAiRequest(async data => json({
   conversation: conversationRef(await account(data, data.actor).create(data.authority.permissionRevision)),
@@ -302,7 +302,10 @@ export const chat = withAiRequest(async data => {
     });
     return createUIMessageStreamResponse({
       stream: withTurnReceipt(stream, () => confirmed ? {
-        type: 'data-turn-persisted', transient: true, data: { conversationId: history.conversation.id, messageId: current.id },
+        type: 'data-turn-persisted', transient: true, data: {
+          conversationId: history.conversation.id, messageId: current.id,
+          title: history.turns.length === 0 ? firstTurnTitle(current, history.conversation.createdAt) : undefined,
+        },
       } : undefined),
       headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },
     });

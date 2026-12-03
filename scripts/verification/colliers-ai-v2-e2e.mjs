@@ -827,21 +827,23 @@ function loadTurn(app, account, submitted) {
 async function selectHistory(page, conversation, mobile = false) {
   const list = mobile ? page.getByRole('dialog', { name: '会话历史' }) : page.getByRole('complementary');
   if (mobile) await historyToggle(page).click();
-  const selector = 'button:has(time[datetime="' + conversation.createdAt + '"])';
-  await list.locator(selector).click();
+  assert.ok(conversation.title, '已保存的首轮问题应生成标题');
+  await list.locator(`li[data-conversation-id="${conversation.id}"]`)
+    .getByRole('button', { name: conversation.title, exact: true }).click();
   if (mobile) await list.waitFor({ state: 'hidden' });
 }
 async function newChat(page) {
-  await page.getByRole('complementary').getByRole('button', { name: '新建会话', exact: true }).click();
+  await page.getByRole('complementary').getByRole('button', { name: '新建对话', exact: true }).click();
 }
 
 async function download(page, answer, toolLabel, expectedRow, directory) {
-  const details = answer.locator('details').filter({ has: page.getByText(/条来源 · 查看依据与导出/) }).first();
-  await details.locator('summary').first().click();
-  const section = details.locator('section').filter({ has: page.getByRole('heading', { name: toolLabel, exact: true }) });
-  await section.getByText('完整性摘要', { exact: true }).waitFor();
-  await section.getByText('条目依据', { exact: true }).click();
-  await section.getByText(/^[a-f0-9]{64}$/).first().waitFor();
+  const section = answer.getByRole('region', { name: toolLabel, exact: true });
+  await section.getByRole('button', { name: '查看依据' }).click();
+  const evidence = section.getByRole('region', { name: toolLabel + '依据' });
+  await evidence.getByText(/\d+ 条来源，涉及 \d+ 条结果/).waitFor();
+  await evidence.getByText('条目依据', { exact: true }).click();
+  await evidence.getByRole('listitem').first().locator('summary').click();
+  await evidence.getByText(/^[1-9]\d* 条来源记录$/).first().waitFor();
   const [file, response] = await Promise.all([
     page.waitForEvent('download'),
     page.waitForResponse(reply => new URL(reply.url()).pathname === api + '/export' && reply.request().method() === 'POST'),
