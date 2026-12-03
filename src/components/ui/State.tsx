@@ -3,16 +3,19 @@ import type { ReactNode } from "react";
 export function LoadingState({
   label = "正在加载",
   rows = 4,
+  role,
   className = "",
 }: {
   label?: string;
   rows?: number;
+  role?: "status";
   className?: string;
 }) {
   if (rows === 0) {
     return (
       <div
         className={`flex items-center justify-center gap-2 text-[var(--cd-font-size-sm)] text-[var(--cd-color-text-secondary)] ${className}`}
+        role={role}
         aria-live="polite"
         aria-busy="true"
       >
@@ -23,13 +26,13 @@ export function LoadingState({
   }
 
   return (
-    <div className={`space-y-3 ${className}`} aria-live="polite" aria-busy="true">
-      <div className="h-8 w-44 animate-pulse motion-reduce:animate-none rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)]" />
+    <div className={`space-y-3 ${className}`} role={role} aria-live="polite" aria-busy="true">
+      <div className="h-8 w-44 cd-shimmer rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)]" />
       <div className="space-y-2">
         {Array.from({ length: rows }).map((_, index) => (
           <div
             key={index}
-            className="h-10 animate-pulse motion-reduce:animate-none rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"
+            className="h-10 cd-shimmer rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"
           />
         ))}
       </div>

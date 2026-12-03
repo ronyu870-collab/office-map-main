@@ -2,6 +2,8 @@
 import { leedFilterLabel } from '@/src/lib/leed-display';
 
 import * as React from 'react';
+import { useExitPresence } from '@/src/hooks/useExitPresence';
+import styles from './SidebarFilter.module.css';
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
 
 export interface NumericCondition {
@@ -67,6 +69,21 @@ function sameStringList(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
+function FilterFold({ open, id, className, children }: { open: boolean; id: string; className?: string; children: React.ReactNode }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const present = useExitPresence(open, ref);
+  if (!present) return null;
+  return <div id={id} ref={ref} className={styles.fold} data-open={open} inert={!open || undefined} aria-hidden={!open || undefined}>
+    <div className={styles.clip}><div className={className}>{children}</div></div>
+  </div>;
+}
+
+function selectionSummary(values: string[], total: number) {
+  if (values.length === total) return '';
+  if (!values.length) return '未选择';
+  return values.length === 1 ? values[0] : `已选 ${values.length} 项`;
+}
+
 const ChevronIcon = ({ isOpen }: { isOpen: boolean }) => (
   <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className={`transition-transform duration-[var(--cd-motion-fast)] motion-reduce:transition-none ${isOpen ? 'rotate-180 text-[var(--cd-color-text-primary)]' : 'text-[var(--cd-color-text-secondary)]'}`} />
 );
@@ -127,7 +144,23 @@ export function SidebarFilter(props: SidebarFilterProps) {
     restoreCompareFocus.current = false; addCompareRef.current?.focus();
   }, [compareGroups]);
 
-  const toggleSection = (key: string) => { const next = { ...openSections, [key]: !openSections[key] }; setOpenSections(next); props.onExpandedSectionsChange?.(next); };
+  const toggleSection = (key: string, trigger: HTMLButtonElement) => {
+    const next = { ...openSections, [key]: !openSections[key] };
+    setOpenSections(next);
+    props.onExpandedSectionsChange?.(next);
+    if (!next[key] || !trigger.closest('.map-workspace-layout[data-compact]')) return;
+    const scroller = trigger.closest<HTMLElement>('.workspace-scroll');
+    if (!scroller?.clientHeight) return;
+    const box = trigger.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    if (box.top - viewport.top < 56 || viewport.bottom - box.bottom >= 240) return;
+    const targetTop = scroller.scrollTop + box.top - viewport.top - 4;
+    requestAnimationFrame(() => {
+      if (trigger.getAttribute('aria-expanded') !== 'true') return;
+      scroller.scrollTo({ top: targetTop,
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    });
+  };
 
   const [state, setState] = React.useState<SidebarFilterState>(() => ({
     districts: uniqStrings(props.initialState?.districts ?? districts),
@@ -198,6 +231,18 @@ export function SidebarFilter(props: SidebarFilterProps) {
   const partiallySubmarketsSelected = currentSubmarkets.length > 0 && currentSubmarkets.length < allSubmarkets.length;
   const allLeedsSelected = currentLeeds.length === leeds.length && leeds.length > 0;
   const partiallyLeedsSelected = currentLeeds.length > 0 && currentLeeds.length < leeds.length;
+
+  const supplyRestricted = state.futureSupplyGrades.length < 5 || state.futureSupplyYears.length < 5;
+  const projectSummary = selectionSummary(state.projectTypes, 3);
+  const conditionsCount = state.numericFilters.filter(filter => filter.value !== '').length;
+  const summaries: Record<string, string> = {
+    projectTypes: [!listMore && projectSummary, !state.showFutureSupply ? '不含未来供应' : supplyRestricted ? '部分未来供应' : ''].filter(Boolean).join(' · '),
+    districts: [selectionSummary(currentDistricts, districts.length), state.showBoundaries && '显示边界'].filter(Boolean).join(' · '),
+    submarkets: selectionSummary(currentSubmarkets, allSubmarkets.length),
+    leeds: selectionSummary(currentLeeds.map(leedFilterLabel), leeds.length),
+    subway: state.subwayStation?.name || state.subwayLine || '',
+    numeric: conditionsCount ? `${conditionsCount} 项` : '',
+  };
 
   function toggleAllDistricts(next: boolean) { setState(prev => ({ ...prev, districts: next ? districts : [] })); }
   function toggleDistrict(d: string) { setState(prev => { const set = new Set(prev.districts || []); set.has(d) ? set.delete(d) : set.add(d); return { ...prev, districts: Array.from(set) }; }); }
@@ -329,7 +374,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
   }
 
   return (
-    <aside className="w-full">
+    <aside className={`w-full ${styles.root}`}>
       <div className={`${props.embedded ? 'hidden' : 'flex'} items-center justify-between gap-3 rounded-md border border-zinc-200/60 bg-white px-3 py-2 sm:hidden`}>
         <div className="min-w-0"><div className="text-[12px] font-semibold tracking-wide text-zinc-900">{title}</div></div>
         <button type="button" onClick={() => setIsMobileOpen(v => !v)} className="shrink-0 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[12px] font-medium text-zinc-700">{isMobileOpen ? '收起' : '展开筛选'}</button>
@@ -344,16 +389,15 @@ export function SidebarFilter(props: SidebarFilterProps) {
             {!listMore && <button type="button" onClick={reset} className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 transition-colors">重置</button>}
           </div>
 
-          {globalFilterOpen && (
-          <div id={panelId('global')} className="animate-in slide-in-from-top-1 fade-in duration-200">
+          <FilterFold open={globalFilterOpen} id={panelId('global')}>
           {/* ================= 🌟 项目类型大调整 ================= */}
           <section className="mb-1">
-            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.projectTypes)} aria-controls={panelId('projectTypes')} onClick={() => toggleSection('projectTypes')}>
+            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.projectTypes)} aria-describedby={summaries.projectTypes ? panelId('summary-projectTypes') : undefined} aria-controls={panelId('projectTypes')} onClick={event => toggleSection('projectTypes', event.currentTarget)}>
                 <span className="text-[12px] font-semibold text-zinc-800">{listMore ? '未来供应' : '项目类型'}</span>
+                {summaries.projectTypes && <span id={panelId('summary-projectTypes')} aria-hidden="true" className={styles.selection} title={summaries.projectTypes}>{summaries.projectTypes}</span>}
                 <ChevronIcon isOpen={openSections.projectTypes} />
               </button>
-            {openSections.projectTypes && (
-              <div id={panelId('projectTypes')} className="mt-1 mb-3 px-1">
+            <FilterFold open={Boolean(openSections.projectTypes)} id={panelId('projectTypes')} className="mt-1 mb-3 px-1">
                 
                 {/* 第一部分：现有项目 */}
                 {!listMore && <div className="mb-3">
@@ -459,17 +503,16 @@ export function SidebarFilter(props: SidebarFilterProps) {
                   )}
                 </div>
 
-              </div>
-            )}
+              </FilterFold>
           </section>
 
           {!listMore && <section className="mb-1 border-t border-zinc-100 pt-1">
-            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.districts)} aria-controls={panelId('districts')} onClick={() => toggleSection('districts')}>
+            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.districts)} aria-describedby={summaries.districts ? panelId('summary-districts') : undefined} aria-controls={panelId('districts')} onClick={event => toggleSection('districts', event.currentTarget)}>
                 <span className="text-[12px] font-semibold text-zinc-800">行政区划</span>
+                {summaries.districts && <span id={panelId('summary-districts')} aria-hidden="true" className={styles.selection} title={summaries.districts}>{summaries.districts}</span>}
                 <ChevronIcon isOpen={openSections.districts} />
               </button>
-            {openSections.districts && (
-              <div id={panelId('districts')} className="mt-1 mb-3 px-1">
+            <FilterFold open={Boolean(openSections.districts)} id={panelId('districts')} className="mt-1 mb-3 px-1">
                 <label className="flex items-center gap-2 mb-3 mt-1 text-[11px] font-bold text-blue-700 bg-blue-50 p-1.5 rounded-md cursor-pointer border border-blue-100">
                   <input type="checkbox" checked={state.showBoundaries} onChange={e => setState(p => ({ ...p, showBoundaries: e.target.checked }))} className="h-4 w-4 rounded border-blue-300 text-blue-700" /> 
                   开启行政区边界线 (地图高亮)
@@ -485,18 +528,17 @@ export function SidebarFilter(props: SidebarFilterProps) {
                     </label>
                   ))}
                 </div>
-              </div>
-            )}
+              </FilterFold>
           </section>}
 
           {!listMore && allSubmarkets.length > 0 && (
             <section className="mb-1 border-t border-zinc-100 pt-1">
-              <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.submarkets)} aria-controls={panelId('submarkets')} onClick={() => toggleSection('submarkets')}>
+              <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.submarkets)} aria-describedby={summaries.submarkets ? panelId('summary-submarkets') : undefined} aria-controls={panelId('submarkets')} onClick={event => toggleSection('submarkets', event.currentTarget)}>
                 <span className="text-[12px] font-semibold text-zinc-800">子市场</span>
+                {summaries.submarkets && <span id={panelId('summary-submarkets')} aria-hidden="true" className={styles.selection} title={summaries.submarkets}>{summaries.submarkets}</span>}
                 <ChevronIcon isOpen={openSections.submarkets} />
               </button>
-              {openSections.submarkets && (
-                <div id={panelId('submarkets')} className="mt-1 mb-3 px-1">
+              <FilterFold open={Boolean(openSections.submarkets)} id={panelId('submarkets')} className="mt-1 mb-3 px-1">
                   <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
                     <input type="checkbox" checked={allSubmarketsSelected} ref={el => { if (el) el.indeterminate = partiallySubmarketsSelected; }} onChange={e => toggleAllSubmarkets(e.target.checked)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" /> 全选
                   </label>
@@ -521,19 +563,18 @@ export function SidebarFilter(props: SidebarFilterProps) {
                       </div>
                     </>
                   )}
-                </div>
-              )}
+                </FilterFold>
             </section>
           )}
 
           {leeds.length > 0 && (
             <section className="mb-1 border-t border-zinc-100 pt-1">
-              <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.leeds)} aria-controls={panelId('leeds')} onClick={() => toggleSection('leeds')}>
+              <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.leeds)} aria-describedby={summaries.leeds ? panelId('summary-leeds') : undefined} aria-controls={panelId('leeds')} onClick={event => toggleSection('leeds', event.currentTarget)}>
                 <span className="text-[12px] font-semibold text-zinc-800">LEED 认证</span>
+                {summaries.leeds && <span id={panelId('summary-leeds')} aria-hidden="true" className={styles.selection} title={summaries.leeds}>{summaries.leeds}</span>}
                 <ChevronIcon isOpen={openSections.leeds} />
               </button>
-              {openSections.leeds && (
-                <div id={panelId('leeds')} className="mt-1 mb-3 px-1">
+              <FilterFold open={Boolean(openSections.leeds)} id={panelId('leeds')} className="mt-1 mb-3 px-1">
                   <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
                     <input type="checkbox" checked={allLeedsSelected} ref={el => { if (el) el.indeterminate = partiallyLeedsSelected; }} onChange={e => toggleAllLeeds(e.target.checked)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" /> 全选
                   </label>
@@ -545,18 +586,17 @@ export function SidebarFilter(props: SidebarFilterProps) {
                       </label>
                     ))}
                   </div>
-                </div>
-              )}
+                </FilterFold>
             </section>
           )}
 
           <section className="mb-1 border-t border-zinc-100 pt-1">
-            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.subway)} aria-controls={panelId('subway')} onClick={() => toggleSection('subway')}>
+            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.subway)} aria-describedby={summaries.subway ? panelId('summary-subway') : undefined} aria-controls={panelId('subway')} onClick={event => toggleSection('subway', event.currentTarget)}>
                 <span className="text-[12px] font-semibold text-zinc-800">地铁通勤辐射圈</span>
+                {summaries.subway && <span id={panelId('summary-subway')} aria-hidden="true" className={styles.selection} title={summaries.subway}>{summaries.subway}</span>}
                 <ChevronIcon isOpen={openSections.subway} />
               </button>
-            {openSections.subway && (
-              <div id={panelId('subway')} className="mt-1 mb-3 px-1">
+            <FilterFold open={Boolean(openSections.subway)} id={panelId('subway')} className="mt-1 mb-3 px-1">
                 <div className="mb-2">
                   <select aria-label="地铁线路" className="w-full text-[11px] p-1.5 border border-zinc-200 rounded-md bg-zinc-50 text-zinc-700 outline-none transition-colors focus:border-primary focus:bg-white" value={state.subwayLine || ''} onChange={e => { const val = e.target.value; setState(p => ({ ...p, subwayLine: val || null, subwayStation: null })); }}>
                     <option value="">-- 先选择地铁线 --</option>
@@ -583,18 +623,17 @@ export function SidebarFilter(props: SidebarFilterProps) {
                     </div>
                   </div>
                 )}
-              </div>
-            )}
+              </FilterFold>
           </section>
 
           <section className="mb-1 border-t border-zinc-100 pt-1">
-            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.numeric)} aria-controls={panelId('numeric')} onClick={() => toggleSection('numeric')}>
+            <button type="button" className="sidebar-filter-toggle w-full text-left flex items-center justify-between cursor-pointer py-2 px-1 rounded-md hover:bg-zinc-50 transition-colors group" aria-expanded={Boolean(openSections.numeric)} aria-describedby={summaries.numeric ? panelId('summary-numeric') : undefined} aria-controls={panelId('numeric')} onClick={event => toggleSection('numeric', event.currentTarget)}>
                 <span className="text-[12px] font-semibold text-zinc-800">多重筛选</span>
+                {summaries.numeric && <span id={panelId('summary-numeric')} aria-hidden="true" className={styles.selection} title={summaries.numeric}>{summaries.numeric}</span>}
                 <ChevronIcon isOpen={openSections.numeric} />
               </button>
             
-            {openSections.numeric && (
-              <div id={panelId('numeric')} className="mt-1 mb-2 px-1">
+            <FilterFold open={Boolean(openSections.numeric)} id={panelId('numeric')} className="mt-1 mb-2 px-1">
                 <p className="mb-2 text-text-secondary">统一筛选存量与未来供应；缺少对应字段时不匹配。面积按存量统计面积、未来规划总体量匹配。</p>
                 <div className="flex flex-col gap-2 mb-2">
                   {state.numericFilters && state.numericFilters.map((filter, index) => {
@@ -665,11 +704,9 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 >
                   <PlusIcon /> 添加条件
                 </button>
-              </div>
-            )}
+              </FilterFold>
           </section>
-          </div>
-          )}
+          </FilterFold>
         </div>
       </div>
 
@@ -679,8 +716,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
           <span className="text-[13px] font-bold text-zinc-900">项目对比筛选</span><ChevronIcon isOpen={compareSectionOpen} />
         </button>
 
-        {compareSectionOpen && (
-          <div id={panelId('compare')} className="mt-2">
+        <FilterFold open={compareSectionOpen} id={panelId('compare')} className="mt-2">
             {compareGroups.map(group => (
               <div key={group.id} className="mb-2 rounded-md border border-zinc-100 bg-zinc-50/50">
                 <div className="flex items-center gap-1 px-2">
@@ -691,8 +727,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                   <button type="button" onClick={() => removeCompareGroup(group.id)} aria-label={`移除${group.name}`} className="sidebar-filter-remove flex items-center justify-center rounded p-1 hover:bg-red-50" title="删除此组"><TrashIcon /></button>
                 </div>
 
-                {openCompareGroups[group.id] && (
-                  <div id={panelId(`group-${group.id}`)} className="px-2 pb-2">
+                <FilterFold open={Boolean(openCompareGroups[group.id])} id={panelId(`group-${group.id}`)} className="px-2 pb-2">
                     {/* 子市场 */}
                     <div className="mb-2">
                       <div className="text-[10px] font-bold text-zinc-400 mb-1">子市场</div>
@@ -753,8 +788,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                         ))}
                       </div>
                     </div>
-                  </div>
-                )}
+                  </FilterFold>
               </div>
             ))}
 
@@ -772,8 +806,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
             {compareGroups.length >= 5 && (
               <div className="text-[10px] text-zinc-400 text-center py-1">最多支持 5 个筛选组</div>
             )}
-          </div>
-        )}
+          </FilterFold>
       </div>
     </aside>
   );

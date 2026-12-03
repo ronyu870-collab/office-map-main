@@ -103,6 +103,28 @@ describe('Stacking Plan detail modality', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('returns to the last floor chosen from related units when the drawer closes', async () => {
+    viewport(390);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({
+      ...fixture,
+      spaces: fixture.spaces.map(space => ({ ...space, tenant_name: '奥迪', occupancy_status: 'occupied' })),
+    }) })));
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'A 座 5层 奥迪' }));
+    const related = screen.getByRole('button', { name: /4F/ });
+    related.focus();
+    fireEvent.click(related);
+    fireEvent.click(screen.getByRole('button', { name: '关闭详情' }));
+
+    const floor = screen.getByRole('group', { name: '4 层单元' });
+    const trigger = floor.querySelector('button')!;
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    const reopened = screen.getByRole('dialog', { name: '租赁单元详情' });
+    expect(reopened).toBeVisible();
+    expect(reopened).toHaveTextContent('4F');
+  });
+
   it('moves the open mobile drawer in-page and restores scrolling at 640px', async () => {
     const resize = viewport(639);
     const overflow = document.body.style.overflow;

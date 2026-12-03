@@ -8,10 +8,13 @@
 .chevron svg { transition: transform var(--cd-motion-fast) var(--cd-ease-out); }
 .chevron[data-open="true"] svg { transform: rotate(180deg); }
 .list { box-sizing: border-box; inset: auto; margin: 4px 0 0; max-height: 240px; width: 100%; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-lg); padding: 4px; background: var(--cd-color-surface); color: var(--cd-color-text-primary); font-size: var(--cd-font-size-md); }
+.list { transition: opacity var(--cd-motion-normal) var(--cd-ease-out), transform var(--cd-motion-normal) var(--cd-ease-out); }
+@starting-style { .list { opacity: 0; transform: translateY(var(--list-offset, -4px)); } }
+.list[data-open="false"] { opacity: 0; transform: translateY(var(--list-offset, -4px)); pointer-events: none; transition-duration: var(--cd-motion-fast); }
 .list[hidden] { display: none; }
 .overlay { position: absolute; z-index: var(--cd-z-dropdown); box-shadow: var(--cd-shadow-popover); }
 .inline { position: relative; }
-.option { display: block; width: 100%; min-height: 36px; padding: 8px; text-align: left; border: 0; border-radius: var(--cd-radius-sm); color: inherit; font: inherit; overflow-wrap: anywhere; cursor: pointer; }
+.option { transition: background-color var(--cd-motion-fast) var(--cd-ease-state), color var(--cd-motion-fast) var(--cd-ease-state); display: block; width: 100%; min-height: 36px; padding: 8px; text-align: left; border: 0; border-radius: var(--cd-radius-sm); color: inherit; font: inherit; overflow-wrap: anywhere; cursor: pointer; }
 .option[data-active="true"] { background: var(--cd-color-control-hover); }
 .option[aria-selected="true"] { background: var(--cd-color-brand-soft); color: var(--cd-color-brand); }
 .option:focus-visible, .clear:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: -2px; }
@@ -24,4 +27,4 @@
 .clear:disabled { opacity: .55; cursor: not-allowed; }
 @media (hover: hover) { .input:enabled:not([aria-invalid="true"]):hover { border-color: var(--cd-color-border-strong); } .option:hover, .clear:enabled:hover { background: var(--cd-color-control-hover); color: var(--cd-color-text-primary); } }
 @media (max-width: 639px), (pointer: coarse) { .input, .option, .locked, .clear { min-height: 44px; } .input { font-size: 16px; } .clear { min-width: 44px; } .chevron { top: 14px; } }
-@media (prefers-reduced-motion: reduce) { .input, .chevron svg { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .chevron svg { transition: none; } .list { --list-offset: 0px; } }

@@ -49,7 +49,7 @@ export function Presentation({
     <Dialog open={opened} onOpenChange={setOpened} title="演示文稿" closeLabel="退出演示" presentation="fullscreen">
       <div className={styles.presentation}>
         <div className={styles.presentationStage} role="region" aria-label="演示画布">
-          {slide?.image ? <img src={slide.image} alt={slide.title} />
+          {slide?.image ? <img key={slide.id} className={styles.slideImage} src={slide.image} alt={slide.title} />
             : slide?.error ? <div role="alert"><p>{slide.error}</p><Button variant="secondary" onClick={onRetry}>重试预览</Button></div>
             : <p role="status">{slide ? "正在载入页面…" : "没有可演示的页面。"}</p>}
         </div>

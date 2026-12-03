@@ -295,10 +295,10 @@ function formatSupplyYearLabel(year: string): string {
   return `${year}年`;
 }
 
-function compactListLabel(items: string[], total: number, emptyLabel: string): string {
+function compactListLabel(items: string[], emptyLabel: string): string {
   if (items.length === 0) return emptyLabel;
   const visible = items.slice(0, 2).join('、');
-  return items.length > 2 || items.length < total ? `${visible} 等${items.length}项` : visible;
+  return items.length > 2 ? `${visible} 等 ${items.length} 项` : visible;
 }
 
 export function buildActiveFilterChips(filterState: SidebarFilterState | null): ActiveFilterChip[] {
@@ -311,7 +311,7 @@ export function buildActiveFilterChips(filterState: SidebarFilterState | null): 
   if (filterState.projectTypes.length < allProjectTypes.length) {
     chips.push({
       id: 'projectTypes',
-      label: `项目类型：${compactListLabel(filterState.projectTypes, allProjectTypes.length, '未选择')}`,
+      label: `项目类型：${compactListLabel(filterState.projectTypes, '未选择')}`,
       patch: { projectTypes: allProjectTypes },
     });
   }
@@ -319,7 +319,7 @@ export function buildActiveFilterChips(filterState: SidebarFilterState | null): 
   if (filterState.districts.length < MAP_DISTRICTS.length) {
     chips.push({
       id: 'districts',
-      label: `行政区：${compactListLabel(filterState.districts, MAP_DISTRICTS.length, '未选择')}`,
+      label: `行政区：${compactListLabel(filterState.districts, '未选择')}`,
       patch: { districts: [...MAP_DISTRICTS] },
     });
   }
@@ -327,7 +327,7 @@ export function buildActiveFilterChips(filterState: SidebarFilterState | null): 
   if (filterState.submarkets.length < allSubmarkets.length) {
     chips.push({
       id: 'submarkets',
-      label: `子市场：${compactListLabel(filterState.submarkets, allSubmarkets.length, '未选择')}`,
+      label: `子市场：${compactListLabel(filterState.submarkets, '未选择')}`,
       patch: { submarkets: allSubmarkets },
     });
   }
@@ -335,7 +335,7 @@ export function buildActiveFilterChips(filterState: SidebarFilterState | null): 
   if (filterState.leeds.length < MAP_LEEDS.length) {
     chips.push({
       id: 'leeds',
-      label: `LEED：${compactListLabel(filterState.leeds.map(leedFilterLabel), MAP_LEEDS.length, '未选择')}`,
+      label: `LEED：${compactListLabel(filterState.leeds.map(leedFilterLabel), '未选择')}`,
       patch: { leeds: [...MAP_LEEDS] },
     });
   }
@@ -366,14 +366,14 @@ export function buildActiveFilterChips(filterState: SidebarFilterState | null): 
     chips.push({ id: 'boundaries', label: '行政区边界', patch: { showBoundaries: false } });
   }
 
-  if (filterState.showFutureSupply && !hasDefaultFutureSupply(filterState)) {
+  if (!hasDefaultFutureSupply(filterState)) {
     const grades = filterState.futureSupplyGrades.length === FUTURE_SUPPLY_TYPES.length ? '全部类型' : filterState.futureSupplyGrades.map(type => type === 'commercial' ? '商业' : type === 'pending' ? '待核实' : type).join('、');
     const years = filterState.futureSupplyYears.length === 5
       ? '全部年份'
       : filterState.futureSupplyYears.map(formatSupplyYearLabel).join('、') || '未选择';
     chips.push({
       id: 'futureSupply',
-      label: `未来供应：${grades} · ${years}`,
+      label: filterState.showFutureSupply ? `未来供应：${grades || '未选择'} · ${years}` : '不含未来供应',
       patch: { showFutureSupply: true, futureSupplyGrades: [...FUTURE_SUPPLY_TYPES], futureSupplyYears: [...SUPPLY_CALENDAR_CATEGORIES] },
     });
   }

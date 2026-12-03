@@ -1,10 +1,31 @@
-.backdrop { opacity: 1; transition: opacity var(--cd-motion-normal) var(--cd-ease-out); }
-.panel { opacity: 1; transform: translateY(0); transition: opacity var(--cd-motion-normal) var(--cd-ease-out), transform var(--cd-motion-normal) var(--cd-ease-out); }
-.panel[data-presentation="drawer"] { transform: translateX(0); transition-duration: var(--cd-motion-spatial); }
-@starting-style {
-  .backdrop { opacity: 0; }
-  .panel { opacity: 0; transform: translateY(6px); }
-  .panel[data-presentation="drawer"] { transform: translateX(16px); }
-  .panel[data-presentation="fullscreen"] { transform: none; }
+.backdrop {
+  --duration: var(--cd-motion-normal);
+  --easing: var(--cd-ease-out);
+  opacity: 1;
+  transition: opacity var(--duration) var(--easing);
 }
-@media (prefers-reduced-motion: reduce) { .backdrop, .panel { transition: none; } }
+.backdrop[data-presentation="drawer"] { --duration: var(--cd-motion-spatial); }
+.panel {
+  opacity: 1;
+  transform: none;
+  transition: opacity var(--duration) var(--easing), transform var(--duration) var(--easing);
+}
+@starting-style {
+  .backdrop, .panel { opacity: 0; }
+  .panel[data-presentation="dialog"] { transform: translateY(8px) scale(0.985); }
+  .panel[data-presentation="drawer"] { transform: translateX(28px); }
+}
+.backdrop[data-state="closing"] {
+  --duration: 140ms;
+  --easing: var(--cd-ease-exit);
+  opacity: 0;
+  pointer-events: none;
+}
+.backdrop[data-state="closing"][data-presentation="drawer"] { --duration: 180ms; }
+.backdrop[data-state="closing"] .panel { opacity: 0; }
+.backdrop[data-state="closing"] .panel[data-presentation="dialog"] { transform: translateY(4px) scale(0.99); }
+.backdrop[data-state="closing"] .panel[data-presentation="drawer"] { transform: translateX(24px); }
+@media (prefers-reduced-motion: reduce) {
+  .backdrop, .panel { transition-duration: 80ms; }
+  .panel { transition-property: opacity; transform: none !important; }
+}
