@@ -813,7 +813,7 @@ body:has(#map-container) #map-container [data-building-id].map-marker-linked {
   border-radius: var(--cd-radius-md);
   background: var(--cd-color-brand-soft);
   color: var(--cd-color-brand);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -827,7 +827,7 @@ body:has(#map-container) #map-container [data-building-id].map-marker-linked {
   min-height: 36px;
   background: transparent;
 }
-.map-filter-prefix { flex: none; color: var(--cd-color-text-secondary); font-size: 13px; }
+.map-filter-prefix { flex: none; color: var(--cd-color-text-secondary); font-size: 14px; }
 .map-filter-values { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
 .map-filter-values > button { max-width: min(230px, 48vw); }
 .map-filter-values > button[title^="移除条件"] {
@@ -835,19 +835,19 @@ body:has(#map-container) #map-container [data-building-id].map-marker-linked {
   color: var(--cd-color-brand);
   border-color: transparent;
 }
-.map-filter-clear { flex: none; padding: 3px 7px; color: var(--cd-color-text-secondary); font-size: 13px; }
+.map-filter-clear { flex: none; padding: 3px 7px; color: var(--cd-color-text-secondary); font-size: 14px; }
 .map-filter-clear:hover { color: var(--cd-color-brand); }
 .workspace-result-record { background: var(--cd-color-surface); border-bottom: 1px solid var(--cd-color-border); }
 .workspace-result-record .workspace-list-row { padding: 12px 14px 6px; background: transparent; border: 0; }
 .workspace-result-record .workspace-list-row:is(:hover, [aria-current="true"]) { background: var(--cd-color-brand-soft); }
-.workspace-result-record .workspace-list-name { font-size: 15px; line-height: 1.45; }
-.workspace-result-record .workspace-list-meta { color: var(--cd-color-text-secondary); font-size: 13px; }
+.workspace-result-record .workspace-list-name { font-size: 16px; line-height: 1.45; }
+.workspace-result-record .workspace-list-meta { color: var(--cd-color-text-secondary); font-size: 14px; }
 .workspace-result-record .workspace-list-metrics { margin-top: 10px; grid-template-rows: auto; gap: 8px; }
 .workspace-result-record .workspace-list-metrics > div { display: block; min-width: 0; grid-row: auto; }
-.workspace-result-record .workspace-list-metrics dt { min-height: 0; font-size: 13px; }
-.workspace-result-record .workspace-list-metrics dd { font-size: 15px; font-weight: 600; }
-.workspace-result-unit { display: inline-block; font-size: 12px; font-weight: 400; color: var(--cd-color-text-secondary); margin-left: 3px; white-space: nowrap; }
-.workspace-result-record .workspace-list-material { padding-inline: 14px; border: 0; color: var(--cd-color-text-secondary); font-size: 13px; }
+.workspace-result-record .workspace-list-metrics dt { min-height: 0; font-size: 14px; }
+.workspace-result-record .workspace-list-metrics dd { font-size: 16px; font-weight: 600; }
+.workspace-result-unit { display: inline-block; font-size: 14px; font-weight: 400; color: var(--cd-color-text-secondary); margin-left: 3px; white-space: nowrap; }
+.workspace-result-record .workspace-list-material { padding-inline: 14px; border: 0; color: var(--cd-color-text-secondary); font-size: 14px; }
 .workspace-result-record .workspace-list-material:hover { color: var(--cd-color-brand); }
 @media (max-width: 639px), (pointer: coarse) {
   .map-workspace-filter .map-filter-results, .map-filter-summary .map-filter-clear { min-height: 44px; }

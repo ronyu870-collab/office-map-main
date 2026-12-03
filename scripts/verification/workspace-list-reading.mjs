@@ -25,7 +25,7 @@ export async function verifyListReading(page,{width,base}) {
   await page.waitForFunction(count=>document.querySelectorAll('.map-live-stats .map-metric-number')[2]?.textContent===String(count),stock.length+future.length);
   assert.equal(await list.getByText(outside.name,{exact:true}).count(),0,'all projects keeps the current regional scope');
   await list.locator('.workspace-list-name').filter({hasText:'存量同ID'}).waitFor();
-  assert.equal(await list.locator('.workspace-list-row').filter({hasText:stock[0].name}).locator('dd').first().textContent(),'100.0');
+  assert.equal(await list.locator('.workspace-list-row').filter({hasText:stock[0].name}).locator('dd').first().textContent(),'100.0元/㎡/月');
   const expanded=width<640||width===844;
   if(expanded)await clickWorkspaceAction(page,'全屏阅读工作区');
   const capture=async name=>{

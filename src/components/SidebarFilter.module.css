@@ -24,8 +24,8 @@
   white-space: nowrap;
   margin-left: auto;
   color: var(--cd-color-brand);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
 }
 .root :global(.sidebar-filter-toggle) { gap: 6px; }
 .root section:has(> button > .selection) > button {
