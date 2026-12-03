@@ -23,7 +23,18 @@ export type MapRuntimeHandle = {
   controllerRef: React.MutableRefObject<any>;
   mapReady: boolean;
   mapStage: 'sdk' | 'tiles' | 'ready' | 'error';
+  controllerGeneration: number;
+  shouldReloadOnRetry: () => boolean;
+  retryMap: () => void;
 };
+
+type RetryReloadReason = 'sdk_timeout' | 'chunk' | null;
+
+const MAP_SURFACE_HIDDEN_ATTRIBUTES = ['inert', 'aria-hidden', 'hidden'];
+const MAP_SURFACE_HIDDEN_SELECTOR = '[inert], [aria-hidden="true"], [hidden]';
+const INITIAL_TILES_GRACE_MS = 4000;
+const INITIAL_TILES_POLL_MS = 500;
+const CANVAS_PROBE_SIZE = 32;
 
 type AMapInstanceLike = {
   on?: (eventName: string, handler: () => void) => void;
@@ -126,6 +137,73 @@ function snapshotLooksHealthy(snapshot: MapVisualSnapshot): boolean {
     snapshot.layerCount !== 0;
 }
 
+function inspectCanvasSurface(canvas: HTMLCanvasElement): 'painted' | 'blank' | 'empty' | 'unreadable' {
+  const size = CANVAS_PROBE_SIZE;
+  let ctx: CanvasRenderingContext2D | null;
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = size;
+    probe.height = size;
+    ctx = probe.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 'unreadable';
+    ctx.clearRect(0, 0, size, size);
+  } catch {
+    return 'unreadable';
+  }
+
+  let pixels: ImageData;
+  try {
+    ctx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, size, size);
+    pixels = ctx.getImageData(0, 0, size, size);
+  } catch {
+    return 'unreadable';
+  }
+
+  const { data } = pixels;
+  let firstVisible = -1;
+  let variedCount = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] <= 16) continue;
+    if (firstVisible === -1) {
+      firstVisible = i;
+      continue;
+    }
+    const colorDelta = Math.abs(data[i] - data[firstVisible]) +
+      Math.abs(data[i + 1] - data[firstVisible + 1]) +
+      Math.abs(data[i + 2] - data[firstVisible + 2]);
+    if (colorDelta >= 12 || Math.abs(data[i + 3] - data[firstVisible + 3]) >= 16) {
+      variedCount++;
+      if (variedCount >= 4) return 'painted';
+    }
+  }
+  return firstVisible === -1 ? 'empty' : 'blank';
+}
+
+function snapshotHasRenderedSurface(snapshot: MapVisualSnapshot, container: HTMLElement): boolean {
+  if (!snapshotLooksHealthy(snapshot)) return false;
+  const containerRect = container.getBoundingClientRect();
+
+  const isVisible = (element: HTMLElement) => {
+    if (element.closest(MAP_SURFACE_HIDDEN_SELECTOR)) return false;
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const intersectsContainer = rect.right > containerRect.left && rect.left < containerRect.right &&
+      rect.bottom > containerRect.top && rect.top < containerRect.bottom;
+    if (!intersectsContainer) return false;
+    for (let node: HTMLElement | null = element; node && node !== container; node = node.parentElement) {
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') <= 0) return false;
+    }
+    return true;
+  };
+
+  return Array.from(container.querySelectorAll<HTMLImageElement>('img.amap-tile, .amap-tile img')).some(tile => (
+    tile.complete && tile.naturalWidth > 0 && tile.naturalHeight > 0 && isVisible(tile)
+  )) || Array.from(container.querySelectorAll('canvas')).some(canvas => (
+    canvas.width > 0 && canvas.height > 0 && isVisible(canvas) && inspectCanvasSurface(canvas) === 'painted'
+  ));
+}
+
 function formatVisualSnapshot(snapshot: MapVisualSnapshot): string {
   return [
     `容器 ${snapshot.width}×${snapshot.height}`,
@@ -140,13 +218,13 @@ function formatVisualSnapshot(snapshot: MapVisualSnapshot): string {
 
 /** A full reading surface intentionally makes the canvas inert/hidden. */
 async function waitForMapSurfaceVisibility(containerId: string, signal: AbortSignal): Promise<void> {
-  const hidden = () => document.getElementById(containerId)?.closest('[inert], [aria-hidden="true"], [hidden]');
+  const hidden = () => document.getElementById(containerId)?.closest(MAP_SURFACE_HIDDEN_SELECTOR);
   if (signal.aborted || !hidden()) return;
   await new Promise<void>(resolve => {
     const finish = () => { observer.disconnect(); signal.removeEventListener('abort', finish); resolve(); };
     const check = () => { if (signal.aborted || !hidden()) finish(); };
     const observer = new MutationObserver(check);
-    observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['inert', 'aria-hidden', 'hidden'] });
+    observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: MAP_SURFACE_HIDDEN_ATTRIBUTES });
     signal.addEventListener('abort', finish, { once: true });
     check();
   });
@@ -172,10 +250,8 @@ async function repairAndVerifyMapVisuals(
     console.warn('[MapRuntime] AMap resize failed', error);
   }
 
-  // The AMap `complete` event has already fired before this function runs.
-  // Check immediately on the healthy path instead of imposing a fixed 250 ms
-  // delay on every navigation. Keep the grace period only for a transiently
-  // incomplete visual tree before attempting the heavier recovery path.
+  // Check immediately after the tile wait. Give a transiently incomplete
+  // visual tree 250 ms before attempting the heavier recovery path.
   let snapshot = readVisualSnapshot(controller, containerId);
   if (snapshotLooksHealthy(snapshot)) return;
 
@@ -228,40 +304,86 @@ async function repairAndVerifyMapVisuals(
 
 async function waitForInitialMapTiles(
   controller: MapController,
-  isCancelled: () => boolean,
+  containerId: string,
+  signal: AbortSignal,
   timeoutMs = 15000,
 ): Promise<void> {
   const map = getControllerMap(controller);
-  if (!map?.on || controller.areInitialTilesReady()) return;
+  if (!map || signal.aborted || controller.areInitialTilesReady()) return;
+  const container = document.getElementById(containerId);
+  const hasRenderedSurface = () => container && snapshotHasRenderedSurface(readVisualSnapshot(controller, containerId), container);
 
   await new Promise<void>((resolve, reject) => {
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (timer) clearTimeout(timer);
-      map.off?.('complete', handleComplete);
-    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let visibleSince: number | null = null;
+    let visibleMs = 0;
+    let nextCheckAt = INITIAL_TILES_GRACE_MS;
+    let triedResize = false;
 
     const settle = (callback: () => void) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      clearTimeout(timer);
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
+      signal.removeEventListener('abort', handleComplete);
+      map.off?.('complete', handleComplete);
       callback();
     };
 
-    const handleComplete = () => {
-      settle(() => resolve());
-    };
+    const handleComplete = () => settle(resolve);
 
-    map.on?.('complete', handleComplete);
-    timer = setTimeout(() => {
-      if (isCancelled()) {
-        settle(() => resolve());
+    const update = () => {
+      if (settled) return;
+      clearTimeout(timer);
+      const now = performance.now();
+      if (visibleSince !== null) visibleMs += now - visibleSince;
+      visibleSince = null;
+      if (document.visibilityState === 'hidden' || container?.closest(MAP_SURFACE_HIDDEN_SELECTOR)) return;
+      visibleSince = now;
+
+      if (visibleMs >= nextCheckAt || visibleMs >= timeoutMs) {
+        nextCheckAt = visibleMs + INITIAL_TILES_POLL_MS;
+        if (hasRenderedSurface()) {
+          if (!triedResize) {
+            triedResize = true;
+            try {
+              map.resize?.();
+            } catch (error) {
+              console.warn('[MapRuntime] AMap resize failed', error);
+            }
+          }
+          // resize can also deliver complete synchronously.
+          if (settled) return;
+          if (hasRenderedSurface()) {
+            console.warn('[MapRuntime] AMap complete event delayed; proceeding with healthy visual surface');
+            handleComplete();
+            return;
+          }
+        }
+      }
+
+      if (visibleMs >= timeoutMs) {
+        settle(() => reject(new Error(`高德地图初始化超时。${buildAmapConfigHint()}`)));
         return;
       }
-      settle(() => reject(new Error(`高德地图初始化超时。${buildAmapConfigHint()}`)));
-    }, timeoutMs);
+      timer = setTimeout(update, Math.min(nextCheckAt, timeoutMs) - visibleMs);
+    };
+
+    const observer = new MutationObserver(update);
+    map.on?.('complete', handleComplete);
+    if (settled) return;
+    if (signal.aborted) {
+      handleComplete();
+      return;
+    }
+    for (let node = container; node; node = node.parentElement) {
+      observer.observe(node, { attributes: true, attributeFilter: MAP_SURFACE_HIDDEN_ATTRIBUTES });
+    }
+    document.addEventListener('visibilitychange', update);
+    signal.addEventListener('abort', handleComplete, { once: true });
+    update();
   });
 }
 
@@ -278,6 +400,14 @@ export function useMapRuntime({
   const controllerRef = React.useRef<any>(null);
   const [mapReady, setMapReady] = React.useState(false);
   const [mapStage, setMapStage] = React.useState<MapRuntimeHandle['mapStage']>('sdk');
+  const [retryReloadReason, setRetryReloadReason] = React.useState<RetryReloadReason>(null);
+  const [retryNonce, setRetryNonce] = React.useState(0);
+  const [controllerGeneration, setControllerGeneration] = React.useState(0);
+  const sdkReadyCheck = React.useRef<(() => boolean) | null>(null);
+  const retryMap = React.useCallback(() => setRetryNonce(nonce => nonce + 1), []);
+  const shouldReloadOnRetry = React.useCallback(() => (
+    retryReloadReason === 'chunk' || (retryReloadReason === 'sdk_timeout' && !sdkReadyCheck.current?.())
+  ), [retryReloadReason]);
 
   const roleRef = React.useRef(userRole);
   const userIdRef = React.useRef(currentUserId);
@@ -307,6 +437,7 @@ export function useMapRuntime({
   }, []);
 
   React.useEffect(() => {
+    setRetryReloadReason(null);
     if (!enabled) {
       setMapReady(false);
       return;
@@ -318,20 +449,24 @@ export function useMapRuntime({
     let hardeningCleanup: (() => void) | null = null;
     let startupOptimizationCleanup: (() => void) | null = null;
 
+    errorRef.current(null);
+    setMapReady(false);
+    setMapStage('sdk');
+
     void (async () => {
       try {
         recordMapStartup('authorized');
         const mapControllerModule = await import('@/src/services/MapController');
         if (cancelled) return;
 
+        sdkReadyCheck.current = () => mapControllerModule.isAmapSdkReady();
         const controller = new mapControllerModule.MapController();
         recordMapStartup('controller_ready');
         ownedController = controller;
         controllerRef.current = controller;
+        if (retryNonce > 0) setControllerGeneration(generation => generation + 1);
         // Authorized business actions do not depend on SDK visibility/readiness.
         applyAdminMode(controller);
-        errorRef.current(null);
-        setMapReady(false); setMapStage('sdk');
         startupOptimizationCleanup = installMapStartupOptimization(controller);
 
         // Start Supabase/business-data work as soon as the controller exists.
@@ -356,7 +491,7 @@ export function useMapRuntime({
 
         assertMapInstanceCreated(controller);
         setMapStage('tiles');
-        await waitForInitialMapTiles(controller, () => cancelled);
+        await waitForInitialMapTiles(controller, containerId, visibilityAbort.signal);
         if (cancelled) return;
 
         await repairAndVerifyMapVisuals(controller, containerId, () => cancelled, visibilityAbort.signal);
@@ -371,7 +506,18 @@ export function useMapRuntime({
       } catch (error) {
         if (!cancelled) {
           console.error('[MapRuntime] map initialization failed', error);
-          errorRef.current(error instanceof Error ? error.message : '地图初始化失败');
+          let reloadReason: RetryReloadReason = null;
+          let message = error instanceof Error ? error.message : '地图初始化失败';
+          if (error instanceof Error) {
+            if (error.name === 'AmapSdkLoadTimeoutError') reloadReason = 'sdk_timeout';
+            else if (error.name === 'ChunkLoadError' ||
+              /Loading chunk .* failed|Failed to fetch dynamically imported module|Importing a module script failed/i.test(error.message)) {
+              reloadReason = 'chunk';
+              message = '地图组件暂时无法加载，请点击重新加载。';
+            }
+          }
+          setRetryReloadReason(reloadReason);
+          errorRef.current(message);
           setMapReady(false); setMapStage('error');
         }
       }
@@ -388,12 +534,12 @@ export function useMapRuntime({
       if (controllerRef.current === ownedController) controllerRef.current = null;
       ownedController?.destroy();
     };
-  }, [applyAdminMode, containerId, enabled]);
+  }, [applyAdminMode, containerId, enabled, retryNonce]);
 
   React.useEffect(() => {
     if (!controllerRef.current) return;
     applyAdminMode(controllerRef.current as MapController);
   }, [applyAdminMode, currentUserId, mapReady, userRole]);
 
-  return { controllerRef, mapReady, mapStage };
+  return { controllerRef, mapReady, mapStage, controllerGeneration, shouldReloadOnRetry, retryMap };
 }

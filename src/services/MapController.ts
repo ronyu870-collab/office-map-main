@@ -97,7 +97,20 @@ function getSafeAmapSecurityCode(): string {
   );
 }
 
+const AMAP_SDK_LOAD_TIMEOUT_MS = 15000;
 let _amapLoadPromise: Promise<any> | null = null;
+let _amapSdkLoaded = false;
+
+export function isAmapSdkReady(): boolean {
+  return _amapSdkLoaded || Boolean(isBrowser() && (window as Window & { AMap?: { Map?: unknown } }).AMap?.Map);
+}
+
+class AmapSdkLoadTimeoutError extends Error {
+  constructor() {
+    super("高德地图脚本加载超时");
+    this.name = 'AmapSdkLoadTimeoutError';
+  }
+}
 
 function toFiniteNumber(input: unknown): number {
   const n =
@@ -446,6 +459,13 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   disposeWorkspaceTrend(): void { this.clearBuildingPopupTrend(); }
   closeWorkspaceBuilding(): void { this.workspaceBuilding = null; this.setWorkspaceSelection(null); this.clearBuildingPopupTrend(); }
 
+  restoreWorkspaceBuilding(building: WorkspaceBuilding): void {
+    const keepMarker = this.workspaceBuilding?.id === building.id &&
+      this.workspaceBuilding?._dataType === building._dataType && this.workspaceSelectionMarker;
+    this.workspaceBuilding = building;
+    if (!keepMarker) this.setWorkspaceSelection(building);
+  }
+
   private publishWorkspaceBuilding(building: WorkspaceBuilding): boolean {
     if (!this.workspaceDetailHandler) return false;
     this.hideHoverTooltip();
@@ -770,23 +790,45 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
       recordMapStartup('sdk_start');
       if (!_amapLoadPromise) {
         _amapLoadPromise = (async () => {
-          const mod = await import("@amap/amap-jsapi-loader");
-          const loader = (mod as any).default ?? mod;
-          return loader.load({
-            key: amapKey,
-            version: "2.0",
-            // 移除 DistrictSearch 和 LineSearch，不再需要
-            plugins: [
-              "AMap.Scale",
-              "AMap.ToolBar",
-              "AMap.InfoWindow",
-              "AMap.GeometryUtil",
-            ],
+          const mod = await import("@amap/amap-jsapi-loader").catch((cause: unknown) => {
+            const error = new Error('地图组件暂时无法加载，请点击重新加载。', { cause });
+            error.name = 'ChunkLoadError';
+            throw error;
           });
-        })();
+          const loader = (mod as any).default ?? mod;
+          const hadAmap = Boolean((window as Window & { AMap?: unknown }).AMap);
+          try {
+            return await loader.load({
+              key: amapKey,
+              version: "2.0",
+              plugins: ["AMap.InfoWindow", "AMap.GeometryUtil"],
+            });
+          } catch (error) {
+            // The loader also caches failed cold starts in its own state.
+            if (!hadAmap) loader.reset?.();
+            throw error;
+          }
+        })().then(AMap => {
+          _amapSdkLoaded = true;
+          return AMap;
+        }).catch((error) => {
+          _amapSdkLoaded = false;
+          _amapLoadPromise = null;
+          throw error;
+        });
       }
 
-      const AMap = await _amapLoadPromise;
+      // The timeout bounds this caller's wait. The script may still invoke the
+      // loader's global callback, which needs the original loader state.
+      const sdkLoad = _amapLoadPromise;
+      void sdkLoad.catch(() => {});
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const AMap = await Promise.race([
+        sdkLoad,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new AmapSdkLoadTimeoutError()), AMAP_SDK_LOAD_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timeout));
       if (this._destroyed) return;
       recordMapStartup('sdk_ready');
       this.AMap = AMap;
@@ -800,6 +842,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
         viewMode: options?.viewMode ?? "2D",
         mapStyle: options?.mapStyle ?? "amap://styles/whitesmoke",
         features: this.baseMapFeatures(),
+        WebGLParams: { preserveDrawingBuffer: true },
       });
       const initialMap = this.map;
       // A warm map can complete before the runtime resumes after awaiting initMap.
@@ -844,6 +887,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
       // MapClient owns data loading, role filtering and the first marker render.
       // Do not render here as well: it duplicates the complete marker construction path.
     } catch (err) {
+      if (err instanceof Error && (err.name === 'AmapSdkLoadTimeoutError' || err.name === 'ChunkLoadError')) throw err;
       console.error("高德地图初始化失败:", err);
     }
   }
