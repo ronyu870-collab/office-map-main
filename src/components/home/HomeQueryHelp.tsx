@@ -15,7 +15,6 @@ export function HomeQueryHelp({ examples, onSelect, onClose }: { examples: strin
       {examples.length > 0 && <section aria-label="更多示例问题"><h3>试着这样提问</h3><div className={styles.helpExamples}>{examples.map(question => <Button key={question} variant="ghost" onClick={() => onSelect(question)}><span>{question}</span><ArrowUpRight size={16} aria-hidden="true" /></Button>)}</div></section>}
       <h3>数据范围</h3>
       <p>楼宇目录按当前授权范围查询；季度指标采用实际跟踪样本。未收录、未授权或尚未开放的能力会明确说明，缺失信息不会按零计算。示例年份不代表该期已有数据。</p>
-      <p className={styles.helpHint}>Enter 发送 · Shift+Enter 换行</p>
     </div>
   </>;
 }

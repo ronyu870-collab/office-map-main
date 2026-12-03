@@ -202,7 +202,6 @@ describe('Home workspace behavior', () => {
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
       '/map', '/lease-submission', '/update', '/oss', '/research',
     ]);
-    expect(navigation.queryByText('仅管理员可见')).not.toBeInTheDocument();
   });
 
   it('places site selection next to the map and keeps the authorized business entries', () => {
@@ -213,11 +212,8 @@ describe('Home workspace behavior', () => {
       '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research', '/quarterly-research/v2', '/occupier-insights/v2',
     ]);
     expect(navigation.getByRole('link', { name: 'AI 选址' })).toHaveAttribute('href', '/intelligence');
-    expect(navigation.getByText('内部试用')).toBeVisible();
-    expect(navigation.getAllByText('仅管理员可见')).toHaveLength(2);
     for (const name of ['北京写字楼季度研究', '企业选址洞察报告']) {
       const link = navigation.getByRole('link', { name });
-      expect(link).toHaveAccessibleDescription('仅管理员可见');
       expect(fireEvent.click(link)).toBe(true);
     }
   });

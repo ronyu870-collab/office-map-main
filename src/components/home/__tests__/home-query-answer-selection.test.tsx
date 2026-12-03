@@ -24,7 +24,7 @@ it('renders the selected Q3 alternative and keeps a Q4 unknown check secondary w
     notice: '当前结果为成交汇总，无法确认最新一笔成交。', results: [{ role: 'alternative', result: q3 }, { role: 'supporting', result: q4 }] };
   const { container } = render(<HomeQueryResponse result={q3} answerSelection={selection} scope={scope} internalExport={false} presentation="expanded" onExpand={() => {}} />);
   expect(screen.getByRole('status')).toHaveTextContent('无法确认最新一笔');
-  expect(screen.getByText('替代信息 · 成交汇总')).toBeVisible();
+  expect(screen.getByText('相关成交汇总')).toBeVisible();
   expect(screen.getByRole('region', { name: '关键结果' })).toHaveTextContent('23,456');
   expect(container.querySelector(`[data-result-id="${q3.resultId}"]`)).toBeVisible();
   expect(container.querySelector(`[data-result-id="${q4.resultId}"]`)).not.toBeVisible();

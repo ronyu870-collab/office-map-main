@@ -51,7 +51,7 @@ describe('AI answer reading and evidence navigation', () => {
     render(<HomeQueryResearchPanel result={result} onViewSources={onViewSources} />);
     fireEvent.click(screen.getByRole('button', { name: '查看来源明细' }));
     expect(onViewSources).toHaveBeenCalledOnce();
-    expect(screen.getByRole('region', { name: '来源概览' })).toHaveTextContent('未参与计算');
+    expect(screen.getByRole('region', { name: '来源概览' })).toHaveTextContent('季度指标');
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 });

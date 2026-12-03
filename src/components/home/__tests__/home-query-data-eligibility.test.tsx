@@ -45,13 +45,13 @@ it('keeps a small aggregate concise and exposes its original controls on demand'
 });
 it('uses source domain and business period instead of a building-directory fallback', () => {
   const result = leaseResult();
-  const { rerender } = render(<SourceOverview result={result} research={null} compact />);
+  const { rerender } = render(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/2026-10-01 至 2026-12-31，获权成交记录/)).toBeVisible();
   expect(screen.queryByText(/楼宇目录/)).not.toBeInTheDocument();
   result.parameters = { dataDomain: 'business-research/1' };
-  rerender(<SourceOverview result={result} research={null} compact />);
+  rerender(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/获权业务资料/)).toBeVisible();
   result.parameters = { domain: 'knowledge-research/1', evidenceKind: 'external_public' };
-  rerender(<SourceOverview result={result} research={null} compact />);
+  rerender(<SourceOverview result={result} research={null} />);
   expect(screen.getByText(/公开研究来源/)).toBeVisible();
 });

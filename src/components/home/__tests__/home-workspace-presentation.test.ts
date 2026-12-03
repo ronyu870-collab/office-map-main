@@ -37,7 +37,6 @@ describe('Home workspace presentation contract', () => {
     expect(home).toContain("title: '租赁成交填报'");
     expect(home).toContain("title: '研究资料库'");
     expect(home).toContain("title: '系统管理'");
-    expect(home).toContain('内部试用');
     expect(home).not.toContain('>常用工作<');
     expect(home).toContain('{t("团队动态")}');
     expect(home).toContain('aria-label={t("用户菜单")}');

@@ -9,12 +9,13 @@ import { documentUnavailableMessage, downloadEvidenceExcel, downloadKnowledgeDoc
 import { ColliersAiChart } from './ColliersAiChart';
 import {
   formatPeriodLabel, formatToolCell, formatUnitLabel, TOOL_LABELS,
-  type KnowledgeCitation, type EvidenceReference, type EvidenceSummaryItem, type ToolOutputPayload, type ToolTablePayload,
+  type KnowledgeCitation, type EvidenceReference, type ToolOutputPayload, type ToolTablePayload,
 } from './types';
 import styles from './workspace.module.css';
 
 const toolLabel = (name: string) => TOOL_LABELS[name] ?? '业务查询';
 const PAGE_SIZE = 20;
+const preparingDocuments = '部分资料正在整理中，稍后再试。';
 const COMPARABILITY = { no_formal_sample: '缺少正式样本', paired_sample_only: '仅配对样本可比', unverified: '跨期可比性待核验' };
 
 function asToolOutput(value: unknown): ToolOutputPayload | undefined {
@@ -61,12 +62,25 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
   const withEvidence = results.filter(({ output }) => output.status !== 'clarification' && output.evidence.length > 0
     && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId))));
   const evidenceCount = new Set(withEvidence.flatMap(({ output }) => output.status === 'clarification' ? [] : output.evidence.map(item => item.evidenceId))).size;
+  const coverageNotes = new Set<string>();
+  const limitations = new Set<string>();
+  for (const { output } of results) {
+    if (output.status !== 'ok' && output.status !== 'no_data') continue;
+    if (output.citations?.some(citation => revokedDocuments.has(citation.documentId))) continue;
+    const { coverage } = output;
+    if (coverage) {
+      coverageNotes.add(`${formatPeriodLabel(coverage.period)} 正式样本 ${coverage.formalBuildings} / ${coverage.catalogBuildings} 栋`
+        + (coverage.formalStatus === 'insufficient_coverage' ? ' · 覆盖不完整' : '') + ` · ${COMPARABILITY[coverage.comparability]}`);
+      coverageNotes.add(`提交参考 ${coverage.reference.buildings} 栋（字段齐全 ${coverage.reference.latestFieldComplete} 栋） · 记录冲突 ${coverage.conflictingBuildings} 栋 · 最新正式期 ${formatPeriodLabel(coverage.latestFormal)}`);
+    }
+    for (const line of [...output.limitations ?? [], ...output.chart?.limitations ?? []]) limitations.add(line);
+  }
   const canExport = !streaming && withEvidence.some(({ output }) => exportRef(output));
   return <article className={styles.answer} aria-label="Colliers AI 回答">
     {text && !hasRevokedCitation && <div className={styles.markdown}>
       <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]} components={{
         table: ({ children }) => <div className={styles.tableScroll} role="region" aria-label="回答中的表格" tabIndex={0}><table>{children}</table></div>,
-      }}>{text}</ReactMarkdown>
+      }}>{text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments)}</ReactMarkdown>
     </div>}
     {results.map(({ id, name, label, output }) => {
       const reference = !streaming && pitchEvidenceDomain(name) ? exportRef(output) : undefined;
@@ -75,7 +89,13 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
       return <ToolResult key={id} label={label} output={output} action={action}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
     })}
-    {failed.length > 0 && <p className={styles.muted}>部分工具没有返回结果（{[...new Set(failed)].join('、')}），可缩小查询范围后再试。</p>}
+    {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
+    {(coverageNotes.size > 0 || limitations.size > 0) && <details className={styles.methodology}>
+      <summary>查看口径</summary>
+      <section className={styles.methodologyContent} aria-label="统计口径">
+        {[...coverageNotes, ...limitations].map(line => <p key={line}>{line}</p>)}
+      </section>
+    </details>}
     {evidenceCount > 0 && <details className={styles.evidence}>
       <summary>{evidenceCount} 条来源{canExport ? ' · 查看依据与导出' : ' · 查看依据'}</summary>
       {withEvidence.map(result => <EvidenceDetails key={result.id} result={result} conversationId={conversationId}
@@ -87,20 +107,13 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
 function ToolResult({ label, output, action, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & { label: string; output: ToolOutputPayload; action?: ReactNode }) {
   if (output.status === 'error') return <p className={styles.muted}>{label} · {output.message}</p>;
   if (output.status === 'clarification') return <p className={styles.muted}>{label}需要补充查询条件，请根据回答继续说明。</p>;
-  const { table, chart, chartUnavailable, coverage, status } = output;
-  const limitations = [...new Set([...output.limitations ?? [], ...chart?.limitations ?? []])];
+  const { table, chart, chartUnavailable, status } = output;
   return <section className={styles.result} aria-label={label}>
     {output.citations?.map(citation => revokedDocuments.has(citation.documentId)
       ? <p key={citation.documentId} className={styles.muted} role="alert">{documentUnavailableMessage}</p>
       : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />)}
     {table?.rows.length ? <ResultTable table={table} title={label} action={action} /> : null}
-    {status === 'no_data' && <p className={styles.muted}>{label} · {output.unindexedAuthorizedCount ? '部分获权资料尚未完成知识库索引同步。' : '获权范围内暂无匹配记录。'}</p>}
-    {coverage && <p className={styles.muted}>
-      {formatPeriodLabel(coverage.period)} 正式样本 {coverage.formalBuildings} / {coverage.catalogBuildings} 栋
-      {coverage.formalStatus === 'insufficient_coverage' && ' · 覆盖不完整'} · {COMPARABILITY[coverage.comparability]}
-    </p>}
-    {limitations.length === 1 ? <p className={styles.muted}>{limitations[0]}</p> : limitations.length > 1 &&
-      <ul className={`${styles.limitations} ${styles.muted}`}>{limitations.map(line => <li key={line}>{line}</li>)}</ul>}
+    {status === 'no_data' && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
     {chart && <ColliersAiChart chart={chart} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
   </section>;
@@ -131,14 +144,12 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   }
   return <section className={styles.citation} aria-label={citation.title}>
     <h3>{citation.title}</h3>
-    <p className={styles.muted}>{[citation.buildingName, citation.submarket].filter(Boolean).join(' · ')}</p>
-    <p className={styles.muted}>源版本 {citation.sourceVersion.slice(0, 12)} · SHA-256 {citation.sourceSha256.slice(0, 12)}</p>
-    {citation.passages.map(({ chunkId, pageNumber, sectionLabel, lineStart, lineEnd, locator, excerpt }) => {
-      const positions = [pageNumber && `第 ${pageNumber} 页`, sectionLabel,
-        lineStart && (lineEnd === lineStart ? `第 ${lineStart} 行` : `第 ${lineStart}–${lineEnd} 行`)]
-        .filter((value): value is string => typeof value === 'string' && !locator.includes(value));
+    {citation.passages.map(({ chunkId, pageNumber, sectionLabel, lineStart, lineEnd, excerpt }) => {
+      const position = [pageNumber && `第 ${pageNumber} 页`, sectionLabel,
+        lineStart && (lineEnd && lineEnd !== lineStart ? `第 ${lineStart}–${lineEnd} 行` : `第 ${lineStart} 行`)]
+        .filter(Boolean).join(' · ');
       return <div className={styles.passage} key={chunkId}>
-        <p className={styles.muted}>{[...positions, locator].join(' · ')}</p>
+        {position && <p className={styles.citationLocation}>{position}</p>}
         <blockquote>{excerpt}</blockquote>
       </div>;
     })}
@@ -192,27 +203,14 @@ function EvidenceDetails({ result, conversationId, streaming, onAccessError }: {
   const { label, output } = result;
   if (output.status === 'clarification') return null;
   const reference = exportRef(output);
-  const coverage = output.status !== 'error' ? output.coverage : undefined;
+  const periods = [...new Set(output.evidence.flatMap(item => item.period ? [formatPeriodLabel(item.period)] : []))];
   const table = output.status !== 'error' ? output.table : undefined;
   return <section className={styles.evidenceBlock}>
     <h3>{label}</h3>
-    {coverage && <p>提交参考 {coverage.reference.buildings} 栋，其中字段齐全 {coverage.reference.latestFieldComplete} 栋。冲突 {coverage.conflictingBuildings} 栋，最新正式期 {formatPeriodLabel(coverage.latestFormal)}。</p>}
-    <ul className={styles.evidenceList}>{output.evidence.map(item => <li key={item.evidenceId}><EvidenceMetadata item={item} /></li>)}</ul>
+    {periods.length > 0 && <p className={styles.muted}>{periods.join('、')}</p>}
     {!!table?.rows.length && <RowEvidence table={table} />}
     {reference && <EvidenceDownload conversationId={conversationId} reference={reference} disabled={streaming} onAccessError={onAccessError} />}
   </section>;
-}
-
-function EvidenceMetadata({ item }: { item: EvidenceSummaryItem }) {
-  const quality = item.quality;
-  return <dl className={styles.metadata}>
-    <dt>数据期间</dt><dd>{formatPeriodLabel(item.period)}</dd>
-    <dt>来源版本</dt><dd>{item.sourceVersion}</dd>
-    {quality && typeof quality === 'object' && 'registryVersion' in quality && typeof quality.registryVersion === 'string'
-      && <><dt>指标口径版本</dt><dd>{quality.registryVersion}</dd></>}
-    <dt>证据编号</dt><dd>{item.evidenceId}</dd>
-    <dt>完整性摘要</dt><dd>{item.digest}</dd>
-  </dl>;
 }
 
 function RowEvidence({ table }: { table: ToolTablePayload }) {
@@ -226,9 +224,9 @@ function RowEvidence({ table }: { table: ToolTablePayload }) {
           const title = table.columns.map(column => row.cells[column.key]).find(cell => cell?.kind === 'text' && cell.value);
           return <li key={row.entityId}>
             <details>
-              <summary>{page * PAGE_SIZE + index + 1}. {title?.kind === 'text' ? title.value : row.entityId}</summary>
-              <dl className={styles.metadata}>{table.columns.map(column => <div key={column.key}>
-                <dt>{column.label}</dt><dd>{row.cells[column.key]?.sourceIds.join('、') || '—'}</dd>
+              <summary>{page * PAGE_SIZE + index + 1}. {title?.kind === 'text' ? title.value : '记录'}</summary>
+              <dl className={styles.metadata}>{table.columns.filter(column => row.cells[column.key]?.sourceIds.length).map(column => <div key={column.key}>
+                <dt>{column.label}</dt><dd>{formatToolCell(row.cells[column.key], column.unit)}</dd>
               </div>)}</dl>
             </details>
           </li>;

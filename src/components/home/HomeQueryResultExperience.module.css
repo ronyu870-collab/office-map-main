@@ -1,7 +1,6 @@
 .result { overflow-wrap: anywhere; font-size: var(--cd-ai-body-size); line-height: var(--cd-ai-body-leading); }
 .answer { display: grid; gap: var(--cd-space-2); min-width: 0; }
 .conclusion { max-width: 68ch; font-size: var(--cd-ai-body-size); font-weight: 400; line-height: var(--cd-ai-body-leading); color: var(--cd-color-text-primary); }
-.scope { width: 100%; max-width: var(--cd-ai-reading-width); margin-inline: auto; color: var(--cd-color-text-secondary); font-size: var(--cd-ai-body-size); line-height: 1.7; }
 
 /* Values share one reading band. The unit is separate from the exact value,
    and every value keeps its original source action. */
@@ -52,10 +51,7 @@
 
 .sourceSummary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--cd-space-2) var(--cd-space-4); margin-top: var(--cd-space-4); padding-top: 0; border-top: 0; font-size: var(--cd-ai-body-size); scroll-margin-block: var(--cd-space-5); }
 .sourceSummary h3, .limitations h3 { margin: 0; color: var(--cd-color-text-primary); font-size: var(--cd-ai-body-size); font-weight: 600; }
-.sourceSummary p { flex-basis: auto; color: var(--cd-color-text-secondary); font-size: var(--cd-ai-body-size); line-height: 1.7; }
 .result .limitations { gap: var(--cd-space-2); font-size: var(--cd-ai-body-size); line-height: 1.7; }
-.result .provenance { margin-top: var(--cd-space-3); color: var(--cd-color-text-secondary); font-size: var(--cd-ai-body-size); }
-.provenance > summary { min-height: 44px; color: var(--cd-color-text-secondary); }
 .resultActions { margin-top: var(--cd-space-3); }
 .resultActions:empty { display: none; }
 .result .sources { padding: var(--cd-space-4); background: var(--cd-color-surface-alt); border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-lg); font-size: var(--cd-ai-body-size); line-height: 1.7; }
@@ -71,8 +67,9 @@
   .findingAction, .sourceLink, .citation, .metricReading button, .directory button { min-height: 44px; min-width: 44px; }
 }
 
-.answer, .limitations, .sourceDisclosure, .provenance { max-width: var(--cd-ai-reading-width); }
-.sourceDisclosure { width: 100%; }
+.answer, .limitations, .sourceDisclosure { max-width: var(--cd-ai-reading-width); }
+.sourceDisclosure { width: 100%; margin-inline: auto; }
+.methodology { display: grid; gap: var(--cd-space-2); padding-block-end: var(--cd-space-3); color: var(--cd-color-text-secondary); line-height: 1.7; }
 .sourceDisclosure > summary { min-height: 44px; padding-block: var(--cd-space-2); cursor: pointer; color: var(--cd-color-text-secondary); }
 .sourceDisclosure > summary:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 2px; }
 .sourceDisclosure[open] > summary { color: var(--cd-color-text-primary); }
@@ -107,7 +104,6 @@
 
 /* Clear reading axis; full data tables can extend beyond it. */
 .answer .conclusion { max-width: none; font-size: var(--cd-ai-body-size); line-height: 1.75; margin: 0; }
-.scope { margin-top: var(--cd-space-2); }
 .readingSection { margin-block: var(--cd-space-4); }
 .readingSection + .readingSection { margin-top: var(--cd-space-4); }
 .details { margin-block: var(--cd-space-1); }

@@ -27,8 +27,8 @@ describe('homepage trusted query actual input and result lifecycle', () => {
     fireEvent.click(await screen.findByRole('button',{name:'查看直方图'}));
     expect(await screen.findByRole('img',{name:'净有效租金直方图，3栋有效样本'})).toBeInTheDocument();
     const table=screen.getByRole('table',{name:'分箱边界与数量'});expect(table.querySelectorAll('tbody tr')).toHaveLength(3);
-    fireEvent.click(screen.getByText('分位数与箱线数值'));expect(screen.getByRole('table',{name:/分位算法Type 7/})).toHaveTextContent('简单平均');
-    const source=screen.getAllByRole('button',{name:'1 栋'})[0];fireEvent.click(source);expect(screen.getByRole('region',{name:'来源详情'})).toHaveTextContent('net_effective_rent');fireEvent.click(screen.getByRole('button',{name:'关闭来源'}));expect(source).toHaveFocus();
+    fireEvent.click(screen.getByText('分位数与箱线数值'));expect(screen.getByRole('table',{name:/分布统计/})).toHaveTextContent('简单平均');
+    const source=screen.getAllByRole('button',{name:'1 栋'})[0];fireEvent.click(source);expect(screen.getByRole('region',{name:'来源详情'})).toHaveTextContent('净有效租金');fireEvent.click(screen.getByRole('button',{name:'关闭来源'}));expect(source).toHaveFocus();
     fireEvent.click(screen.getByRole('button',{name:'查看箱线图'}));const box=await screen.findByRole('img',{name:'净有效租金箱线图，3栋有效样本'});expect(box).toHaveAttribute('width','100%');
     // A fixed 640px box hid every observation beyond the initial 324px mobile scrollport.
     expect(box.querySelector('rect')).toHaveAttribute('x','62.6953125%');expect(box.querySelector('rect')).toHaveAttribute('width','20.703125%');
@@ -52,7 +52,7 @@ describe('homepage trusted query actual input and result lifecycle', () => {
     expect(ticks('纵轴刻度')).not.toContain('100%');
     fireEvent.click(screen.getByText(`查看数据明细（${result.table.rows.length} 行）`));
     const sourceButton=await screen.findByRole('button',{name:'查看来源：楼宇空置率 10'});fireEvent.click(sourceButton);
-    expect(screen.getByRole('region',{name:'来源详情'})).toHaveTextContent('vacant_area');expect(screen.getByRole('region',{name:'来源详情'})).toHaveTextContent('total_area');
+    expect(screen.getByRole('region',{name:'来源详情'})).toHaveTextContent('空置面积');expect(screen.getByRole('region',{name:'来源详情'})).toHaveTextContent('总面积');
     fireEvent.click(screen.getByRole('button',{name:'关闭来源'}));expect(sourceButton).toHaveFocus();
     await waitFor(()=>expect(client.reportDelivery.mock.calls.some(call=>call[3]?.layout==='scatter_all')).toBe(true));
     expect(client.submit).toHaveBeenCalledOnce();
@@ -71,8 +71,8 @@ describe('homepage trusted query actual input and result lifecycle', () => {
     fireEvent.click(await screen.findByRole('button', { name: '查看热力表' }));
     const table = await screen.findByRole('table', { name: /各子市场 × 等级/ }); expect(table.querySelectorAll('td')).toHaveLength(4);
     const sourceButton = screen.getByRole('button', { name: '查看来源：CBD / A，100，有效 1 栋' });
-    fireEvent.click(sourceButton); expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('grade');
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('submarket');
+    fireEvent.click(sourceButton); expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('等级');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('子市场');
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' })); expect(sourceButton).toHaveFocus();
     await waitFor(() => expect(client.reportDelivery.mock.calls.some(call => call[3]?.layout === 'heatmap_all')).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: '查看柱状图' }));
@@ -97,13 +97,12 @@ describe('homepage trusted query actual input and result lifecycle', () => {
     const figure = await screen.findByRole('figure', { name: '同源查询图表' });
     expect(figure.querySelectorAll('svg')).toHaveLength(2);
     fireEvent.click(screen.getByText('图表设置'));
-    expect(screen.getByText(/各组共用同一纵轴/)).toBeVisible();
     expect(screen.getByRole('img', { name: /^CBD，面积加权净有效租金季度趋势/ })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /^金融街，面积加权净有效租金季度趋势/ })).toBeInTheDocument();
     await waitFor(() => expect(client.reportDelivery.mock.calls.some(call => call[3]?.layout === 'faceted_line_all')).toBe(true));
     fireEvent.click(screen.getByText(`查看数据明细（${result.table.rows.length} 行）`));
     fireEvent.click((await screen.findAllByRole('button', { name: '查看来源：子市场 CBD' }))[0]);
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('submarket');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('子市场');
     client.capabilities.mockResolvedValue({ enabled: false, examples: [] }); fireEvent.focus(window);
     await waitFor(() => expect(screen.queryByRole('figure')).not.toBeInTheDocument());
     expect(screen.queryByRole('region', { name: '来源详情' })).not.toBeInTheDocument();
@@ -166,7 +165,7 @@ describe('homepage trusted query actual input and result lifecycle', () => {
     expect(client.recover).toHaveBeenCalledExactlyOnceWith(expect.anything(), requestId, expect.any(AbortSignal));
     expect(screen.getByText('A座 · 建筑高度')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查看来源：A座 · 建筑高度 210' }));
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('building_height');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('建筑高度');
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' }));
     expect(screen.getByRole('button', { name: '查看来源：A座 · 建筑高度 210' })).toHaveFocus();

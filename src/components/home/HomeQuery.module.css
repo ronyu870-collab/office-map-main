@@ -31,9 +31,9 @@
 .limitations { display: grid; gap: var(--cd-space-2); margin-top: var(--cd-space-4); font-size: var(--cd-ai-body-size); line-height: var(--cd-line-height-relaxed); }
 .trace { margin-top: var(--cd-space-3); font-size: var(--cd-ai-body-size); line-height: var(--cd-line-height-relaxed); }
 .trace p { max-width: 80ch; }
-.trace dl, .source { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px 16px; margin-block: 12px; }
-.trace dt, .source dt { color: var(--cd-color-text-secondary); }
-.trace dd, .source dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.source dl { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px 16px; margin-block: 12px; }
+.source dt { color: var(--cd-color-text-secondary); }
+.source dd { overflow-wrap: anywhere; white-space: pre-wrap; }
 .sources { border-top: 1px solid var(--cd-color-border); margin-top: var(--cd-space-4); padding-top: var(--cd-space-3); font-size: var(--cd-ai-body-size); line-height: var(--cd-line-height-relaxed); }
 .sourceHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .sourceHeading h3 { font-size: inherit; font-weight: 600; overflow-wrap: anywhere; }
@@ -45,8 +45,8 @@
 }
 @media (max-width: 639px) {
   .composerFooter { align-items: flex-end; gap: 8px; }
-  .trace dl, .source { grid-template-columns: 1fr; gap: 4px; }
-  .trace dd, .source dd { margin-bottom: 8px; }
+  .source dl { grid-template-columns: 1fr; gap: 4px; }
+  .source dd { margin-bottom: 8px; }
 }
 .artifacts { margin-top: var(--cd-space-6); }
 .chartSelect { display: flex; align-items: center; gap: 8px; }
@@ -113,7 +113,6 @@
 .composer:not(.enabled) .composerFooter { justify-content: space-between; }
 .composer textarea { width: 100%; min-width: 0; min-height: 44px; max-height: 200px; padding: 8px 0; border: 0; background: transparent; font: inherit; font-size: 16px; line-height: 28px; overflow-y: auto; }
 .composer textarea::placeholder { color: var(--cd-color-text-secondary); }
-.keyboardHint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .composerFooter p { font-size: var(--cd-ai-body-size); line-height: 1.6; }
 .followUps { margin-block: 16px; }
 .followUps > p { margin-bottom: 8px; color: var(--cd-color-text-secondary); }
@@ -124,7 +123,6 @@
 .finding > p { overflow-wrap: anywhere; }
 .analysisSeries { margin-block: 16px; min-width: 0; }
 .analysisSeries caption { text-align: left; padding-block: 8px; }
-.auditJson { max-height: 360px; max-width: 100%; overflow: auto; background: var(--cd-color-surface-alt); padding: 12px; font-size: var(--cd-ai-body-size); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .metric { padding-block: 12px; }
 .metric h3 { font-size: 14px; font-weight: 600; color: var(--cd-color-text-secondary); margin-bottom: 8px; }
 .metricValue { display: inline-block; max-width: 100%; font-size: var(--cd-font-size-2xl); font-weight: 600; line-height: var(--cd-line-height-tight); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--cd-color-text-primary); text-align: left; overflow-wrap: anywhere; }
@@ -170,7 +168,6 @@
 .conversation[data-mode="compact"] .composer:focus-within { border-color: var(--cd-color-border-strong); }
 .conversation[data-mode="compact"] .composer textarea { min-height: 28px; max-height: 200px; padding-block: 0; line-height: 28px; }
 .conversation[data-mode="compact"] .composerFooter { min-height: 44px; margin: 0; align-self: end; justify-content: flex-end; }
-.conversation[data-mode="compact"] .keyboardHint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .conversation[data-mode="compact"] .selectionContext { grid-column: 1 / -1; margin-block: 4px 8px; }
 .conversation[data-mode="compact"] .composer:not(.enabled) textarea,
 .conversation[data-mode="compact"] .composer:not(.enabled) .composerFooter { grid-column: 1 / -1; }
@@ -191,7 +188,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .workingIndicator i { animation: none; }
-  .composer, .suggestions button, .sendButton, .keyboardHint { transition: none; }
+  .composer, .suggestions button, .sendButton { transition: none; }
 }
 
 /* Two text sizes throughout the active research surface. Paragraphs retain a
@@ -235,4 +232,3 @@
 }
 .modelMode:hover { background: var(--cd-color-surface-alt); }
 .modelMode:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 1px; }
-.basicQuery { color: var(--cd-color-text-secondary); font-size: var(--cd-ai-body-size); align-self: center; }

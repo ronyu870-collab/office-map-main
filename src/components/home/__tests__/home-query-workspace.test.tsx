@@ -278,7 +278,6 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
     client.submit.mockImplementation(async (_scope, body: Submission) => help(body));
     const { input } = await open();
     expect(screen.queryByRole('combobox', { name: '回答模式' })).toBeNull();
-    expect(screen.getByText('当前支持基础查数')).toBeInTheDocument();
     send(input, '查询具体季度和指标');
     await waitFor(() => expect(client.submit).toHaveBeenCalledOnce());
     expect(client.submitAgentStream).not.toHaveBeenCalled();

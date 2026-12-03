@@ -47,33 +47,29 @@ describe('progressive research result in one retained workspace', () => {
     expect(screen.queryByRole('button', { name: '展开完整分析' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /查看来源：面积加权净有效租金/ }));
     expect(screen.getByRole('region', { name: '来源详情' })).toHaveFocus();
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('net_effective_rent');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('净有效租金');
   });
   it('keeps material unknown values visible while source details start folded', () => {
     const result = resultViewSchema.parse(buildAggregateResult(fixture(), 'rent'));
     render(<HomeQueryResult result={result} presentation="compact" />);
-    expect(screen.getByLabelText('重要数据限制')).toHaveTextContent('有效样本');
+    expect(screen.getByText('查看口径').closest('details')).not.toHaveAttribute('open');
     expect(screen.queryByRole('region', { name: '来源详情' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '数据依据' })).toBeEnabled();
   });
   it('opens nearby source metadata, returns focus, and keeps full sample exclusions visible', () => {
     const result = resultViewSchema.parse(buildAggregateResult(fixture(), 'rent'));
     render(<HomeQueryResult result={result} />);
-    const summary = screen.getByRole('region', { name: '数据依据摘要' });
-    expect(summary).toHaveTextContent('季度数据');
     const source = screen.getByRole('button', { name: '数据依据' });
     fireEvent.click(source);
     const panel = screen.getByRole('region', { name: '来源详情' });
     expect(panel).toHaveFocus();
-    expect(panel).toHaveTextContent('building_metrics');
-    expect(panel).toHaveTextContent('记录版本');
+    expect(panel).toHaveTextContent('2026 年第 3 季度');
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' }));
     expect(source).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-    fireEvent.click(screen.getByText('统计口径与限制'));
-    const limitations = screen.getByRole('region', { name: '统计口径与限制' });
-    expect(limitations).toHaveTextContent('缺失');
-    expect(limitations).toHaveTextContent('未核验');
+    fireEvent.click(screen.getByText('查看口径'));
+    const limitations = screen.getByRole('region', { name: '统计口径' });
+    expect(limitations).toHaveTextContent('3 / 4 栋');
     expect(limitations.closest('details')).toBeInTheDocument();
   });
   it('keeps results, evidence and the footer actions available when chart generation fails', async () => {
@@ -85,8 +81,8 @@ describe('progressive research result in one retained workspace', () => {
     await waitFor(() => expect(screen.getByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' })).toBeVisible());
     const sources = screen.getByRole('region', { name: '数据来源' });
     fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-    fireEvent.click(screen.getByText('统计口径与限制'));
-    const limitations = screen.getByRole('region', { name: '统计口径与限制' });
+    fireEvent.click(screen.getByText('查看口径'));
+    const limitations = screen.getByRole('region', { name: '统计口径' });
     const copy = screen.getByRole('button', { name: '复制结论' });
     expect(copy).toBeEnabled();
     expect(sources.compareDocumentPosition(limitations) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -182,7 +178,7 @@ describe('progressive research result in one retained workspace', () => {
   it('offers all source details from a compact preview without generating or querying results again', () => {
     const result = longResult(); render(<HomeQueryResult result={result} presentation="compact" />);
     fireEvent.click(within(screen.getByRole('region', { name: '数据来源' })).getByRole('button', { name: '数据依据' }));
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('全部获权候选来源');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('相关数据来源');
     expect(client.chart).not.toHaveBeenCalled(); expect(client.download).not.toHaveBeenCalled();
   });
   it('shows authorized context in a companion without presenting historical values as current data', () => {
@@ -190,8 +186,7 @@ describe('progressive research result in one retained workspace', () => {
     const onClose = vi.fn(); render(<HomeQueryResearchPanel result={result} onClose={onClose} />);
     expect(screen.getByRole('complementary', { name: '研究资料与口径' })).toHaveTextContent('季度指标');
     expect(screen.getByRole('region', { name: '当前分析范围' })).toHaveTextContent('2026 Q3');
-    expect(screen.getByRole('region', { name: '结果时间' })).toHaveTextContent('不代表最新市场数据');
-    expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('按有效总面积加权');
+    expect(screen.getByRole('region', { name: '结果时间' }).querySelector('time')).toHaveAttribute('datetime', result.createdAt);
     expect(screen.queryByText(result.resultId)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭研究资料' })); expect(onClose).toHaveBeenCalledOnce();
     expect(client.chart).not.toHaveBeenCalled(); expect(client.reportDelivery).not.toHaveBeenCalled();

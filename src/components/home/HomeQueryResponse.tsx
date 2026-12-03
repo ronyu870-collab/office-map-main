@@ -40,7 +40,7 @@ function ResponseContent({ message, result, executionStatus, collapsed = false, 
     {main && <>
       {collapsed && <Button variant="ghost" onClick={onReveal ?? props.onExpand}>展开本次结果</Button>}
       <div hidden={collapsed}>
-        {primary?.role === 'alternative' && <p className={styles.resultRole}>替代信息 · 成交汇总</p>}
+        {primary?.role === 'alternative' && <p className={styles.resultRole}>相关成交汇总</p>}
         <HomeQueryResult key={main.resultId} result={main} {...props} answerTask={answerSelection?.task} visible={!collapsed} />
         {companions.map(item => <CompanionResult key={item.result.resultId} item={item} {...props} collapsed={collapsed} />)}
       </div>

@@ -16,13 +16,15 @@ export function HomeQueryKnowledge({ result, requestId, scope, visible }: {
     const active = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => active.current?.abort(), []);
     const docs = result.sources.filter((s, i, a) => s.original && a.findIndex(x => x.original?.documentId === s.original?.documentId) === i);
+    const titles = new Map(result.table.rows.flatMap(({ cells: { title } }) =>
+        title?.kind === 'text' ? title.sourceIds.map(id => [id, title.value] as const) : []));
     const open = async (sourceId: string) => {
         if (active.current)
             return;
         const controller = new AbortController();
         active.current = controller;
         setBusy(true);
-        setMessage('正在复核身份、原件权限和版本…');
+        setMessage('正在读取原件…');
         try {
             const file = await trustedQueryClient.originalDocument(scope, { requestId, resultId: result.resultId, sourceId, action: 'original' }, controller.signal);
             if (controller.signal.aborted)
@@ -35,7 +37,7 @@ export function HomeQueryKnowledge({ result, requestId, scope, visible }: {
             anchor.remove();
             void trustedQueryClient.reportDelivery(scope, file, 'browser_download_dispatched');
             window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-            setMessage('原件已交给浏览器下载，请按结果中的页码／位置核对；尚未确认本机保存完成。');
+            setMessage('已发起原件下载。');
         }
         catch (error) {
             if (!controller.signal.aborted)
@@ -48,7 +50,7 @@ export function HomeQueryKnowledge({ result, requestId, scope, visible }: {
         }
     };
     return <div hidden={!visible} className={styles.actions}>
-  {docs.map((s, i) => <Button key={s.id} variant="ghost" disabled={busy} onClick={() => void open(s.id)}>下载资料 {i + 1} 原件{s.original?.page ? `（第 ${s.original.page} 页）` : ''}</Button>)}
+  {docs.map((s, i) => <Button key={s.id} variant="ghost" disabled={busy} onClick={() => void open(s.id)}>查看原件：{titles.get(s.id) ?? `资料 ${i + 1}`}{s.original?.page ? `（第 ${s.original.page} 页）` : ''}</Button>)}
   {result.sources.filter(s => s.table === 'external_public_web').map(s => { let u: URL; try {
         u = new URL(s.recordId);
     }

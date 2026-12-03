@@ -83,9 +83,8 @@ function AccessGate({ draftScope }: { draftScope: string | null }) {
   switch (access) {
     case 'loading': return <WorkspaceState title="正在检查访问权限" loading />;
     case 'login': return <WorkspaceState title="请登录后使用 Colliers AI" action={<Link href="/login">前往登录</Link>} />;
-    case 'forbidden': return <WorkspaceState title="当前账号暂无访问权限" description="Colliers AI V2 需要单独授权。" />;
-    case 'disabled': return <WorkspaceState homeQuery title="Colliers AI V2 尚未开放"
-      description="可以继续使用旧版查询。同一次登录中保留内部草稿。"
+    case 'forbidden': return <WorkspaceState title="暂未开通 AI 助手权限" />;
+    case 'disabled': return <WorkspaceState homeQuery title="AI 助手暂未开放"
       action={<button type="button" onClick={() => { setAccess('loading'); setAttempt(value => value + 1); }}>重新检查</button>} />;
     case 'unavailable': return <WorkspaceState title="暂时无法检查访问权限" action={<button onClick={() => {
       setAccess('loading');
@@ -432,7 +431,7 @@ function Workspace({ onAccessError, draftScope, modelAvailable, checkingModel, o
                 {!notice.stopped && <button type="button" disabled={!!busy} onClick={startNew}>新建会话</button>}
               </div>}
               {!modelAvailable && <div className={styles.notice} role="status">
-                <span>当前模型服务暂不可用。</span>
+                <span>AI 助手暂时无法回答。</span>
                 <button type="button" disabled={checkingModel} onClick={onCheckModel}>{checkingModel ? '正在检查…' : '重新检查'}</button>
               </div>}
               {draft.pending && !notice && !busy && <p className={styles.muted} role="status">上一轮等待确认，可重试核实。</p>}

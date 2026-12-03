@@ -26,8 +26,8 @@ export function HomeQuerySampleSummary({ research, result, onSource }: {
     </div></div>}
     <p><strong>样本可比性：</strong>两期共同有效 {comparison.commonCount} 栋
       {changed && <>，新增有效样本 {comparison.enteredEntityIds.length} 栋、退出有效样本 {comparison.exitedEntityIds.length} 栋</>}。
-      {changed && change && <>共同样本变化 {formatExact(change, comparison.commonSample.changeUnit)}{comparison.commonSample.changeUnit === 'percent' ? '%' : ' 个百分点'}。各期样本的均值变化可能受到样本及面积权重影响。</>}
-      {changed && !change && <>共同样本变化不可计算；不能据此推断市场原因。</>}
+      {changed && change && <>共同样本变化 {formatExact(change, comparison.commonSample.changeUnit)}{comparison.commonSample.changeUnit === 'percent' ? '%' : ' 个百分点'}。</>}
+      {changed && !change && <>共同样本变化暂无数值。</>}
       {ids.length > 0 && <button type="button" className={styles.citation} onClick={event => onSource(ids, '样本可比性', event.currentTarget)}>依据</button>}
     </p>
   </section>;

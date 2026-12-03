@@ -51,7 +51,7 @@ export function HomeQueryComposer({ draftStore, modelModes, modelMode, onModelMo
     node.style.height = `${Math.max(compact ? 28 : 44, Math.min(node.scrollHeight, 200))}px`;
   }, [draft, enabled, editorRef]);
   return <>
-    <textarea ref={editorRef} id="home-query" aria-label="向 Colliers AI 提问" aria-describedby="home-query-status" disabled={!enabled}
+    <textarea ref={editorRef} id="home-query" aria-label="向 Colliers AI 提问" aria-describedby={enabled ? undefined : "home-query-status"} disabled={!enabled}
       rows={1} maxLength={6000} value={draft} onChange={event => draftStore.setValue(event.target.value)}
       onFocus={onFocus} onPointerDown={onFocus}
       onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }}
@@ -66,8 +66,7 @@ export function HomeQueryComposer({ draftStore, modelModes, modelMode, onModelMo
         <option value="auto">自动</option>
         {modelModeSchema.options.filter(mode => modelModes.includes(mode)).map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}
       </select>}
-      {enabled && modelModes?.length === 0 && <span className={styles.basicQuery}>当前支持基础查数</span>}
-      <p id="home-query-status" className={enabled ? styles.keyboardHint : undefined}>{enabled ? 'Enter 发送 · Shift+Enter 换行' : status}</p>
+      {!enabled && <p id="home-query-status">{status}</p>}
       <Button className={styles.sendButton} size="icon" variant={busy ? "secondary" : "primary"}
         aria-label={busy ? "停止等待" : "发送问题"} data-busy={busy}
         disabled={!busy && (!enabled || !draft.trim())} onClick={busy ? onStop : onSubmit}>
