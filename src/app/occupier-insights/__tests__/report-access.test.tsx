@@ -64,12 +64,11 @@ describe('occupier insights extended public research', () => {
     expect(count).toBe(62);
   });
 
-  it('keeps the survey definitions beside their charts', () => {
+  it('groups the survey source at the end and preserves the chart values and multi-select labels', () => {
     const { container } = render(<OccupierInsightsReport />);
-    expect(container.querySelector('#sample figure')).toHaveTextContent('四舍五入');
-    expect(screen.getByText(/不代表风险实际发生概率/).closest('figure')).toBeTruthy();
-    expect(container.querySelectorAll('figure > dl + figcaption')).toHaveLength(11);
-    expect(container.querySelector('#sources')).toBeNull();
+    const appendix = screen.getByRole('complementary', { name: '调研样本与统计口径' });
+    expect(appendix).toContainElement(screen.getByText(/来源：中国内地企业租户独立调查/));
+    expect(screen.getAllByRole('heading', { name: /（多选）$/ })).toHaveLength(3);
     expect(container.textContent).not.toMatch(/数据范围与应用边界|十一张现场资料|自行调查|AI\s*生成/);
     expect(screen.queryByRole('link', { name: /阅读公开调研/ })).not.toBeInTheDocument();
     const values = Array.from(container.querySelectorAll('[data-survey-value]')).map(row => row.textContent);

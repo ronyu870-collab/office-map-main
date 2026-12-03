@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Profiler } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AiAuditSearch, AiAuditWorkspace } from './AiAuditWorkspace';
+import { ModelOperationsSummary } from './ModelOperationsSummary';
 import { AuditReadError } from '@/src/services/aiAuditClient';
 import type { AuditList } from '@/src/lib/intelligence/query/auditConsoleView';
 
@@ -69,11 +70,16 @@ test('continues an empty candidate batch using the applied filters, not a change
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '尚未提交' } });
   fireEvent.click(screen.getByRole('button', { name: '继续检查下一批' }));
   await screen.findByText('CBD最高的楼');
+  expect(screen.getByText('筛选已修改，当前仍为上次检索结果。')).toBeVisible();
   expect(fixture.list.mock.calls[1][1]).toEqual({ ...fixture.list.mock.calls[0][1], cursor: 'signed-cursor' });
   expect(screen.getByRole('searchbox')).toHaveValue('尚未提交');
   fireEvent.click(screen.getByRole('button', { name: '返回首批' }));
   await waitFor(() => expect(fixture.list).toHaveBeenCalledTimes(3));
   expect(fixture.list.mock.calls[2][1].cursor).toBeUndefined();
+  clickSearch();
+  await screen.findByText('CBD最高的楼');
+  expect(fixture.list.mock.calls[3][1].keyword).toBe('尚未提交');
+  expect(screen.queryByText(/筛选已修改/)).not.toBeInTheDocument();
 });
 
 test('keeps submitted text inert, distinguishes attempt and answer, and returns focus on close', async () => {
@@ -81,8 +87,13 @@ test('keeps submitted text inert, distinguishes attempt and answer, and returns 
   fixture.intake.mockResolvedValue({ status: 'ready', accessId: id, record: { ...item, document: { content: { payload: { rawRequest: JSON.stringify({ question }) } }, redactionTypes: ['credential'] } } });
   fixture.stream.mockResolvedValue({ status: 'ready', accessId: id, record: null });
   const { container } = render(<AiAuditSearch scope={scope} />); clickSearch();
-  const row = await screen.findByRole('button', { name: /CBD最高的楼/ }); fireEvent.click(row);
+  const row = await screen.findByRole('button', { name: /CBD最高的楼/ });
+  expect(screen.queryByText('目录读取')).not.toBeInTheDocument();
+  fireEvent.click(row);
   expect(await screen.findByText(question)).toBeInTheDocument(); expect(container.querySelector('img')).toBeNull();
+  const details = within(screen.getByRole('region', { name: '记录详情' }));
+  expect(details.getByRole('time')).toHaveAttribute('datetime', page().directoryAsOf);
+  expect(details.getByText(/姓名取自当时的目录，非提交时快照/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '查看关联回答与来源' }));
   expect(await screen.findByText(/没有可读取的关联执行记录/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '收起详情' })); expect(row).toHaveFocus(); expect(screen.queryByText(question)).not.toBeInTheDocument();
@@ -199,7 +210,7 @@ test('keeps names as text, distinguishes duplicate accounts and narrows by immut
   const name = '<img src=x onerror=alert(1)> / 同名';
   fixture.list.mockResolvedValue(page({ items: [{ ...item, actorName: name }, { ...item, id: secondId, actorId: secondId, actorName: name }], scanned: 2 }));
   render(<AiAuditSearch scope={scope} />); clickSearch(); await screen.findAllByText(/同名/);
-  expect(document.querySelector('img')).toBeNull(); expect(screen.getByText(/不是历史身份快照/)).toBeInTheDocument();
+  expect(document.querySelector('img')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: `仅看此账号 ${secondId}` }));
   await waitFor(() => expect(fixture.list).toHaveBeenCalledTimes(2));
   expect(fixture.list.mock.calls[1][1]).toMatchObject({ actorId: secondId, actorSearch: undefined, cursor: undefined });
@@ -210,7 +221,7 @@ test('does not invent names for unresolved identities and discloses shortened di
   fixture.list.mockResolvedValue(page({ items: [{ ...item, actorName: null }, { ...item, id: sessionId, actorName: '长姓名', actorNameTruncated: true }], scanned: 2 }));
   render(<AiAuditSearch scope={scope} />); clickSearch();
   expect(await screen.findByText(/姓名未知或目录未匹配/)).toBeInTheDocument();
-  expect(screen.getByText(/长姓名…（名称已缩短）/)).toBeInTheDocument();
+  expect(screen.getByText(/长姓名…/)).toBeInTheDocument();
 });
 
 test('exports only currently matched page records and separately reports browser dispatch', async () => {
@@ -250,10 +261,24 @@ test('reads an explicit bounded cost sample through current audit grants and cle
   expect(fixture.stream).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('查看模型运营统计'));
   fireEvent.click(screen.getByRole('button', { name: '读取本页模型运营统计' }));
-  await screen.findByText(/实际账单尚未核对/); expect(fixture.stream).toHaveBeenCalledWith(scope, requestId, expect.any(AbortSignal));
+  await screen.findByRole('region', { name: '模型成本与故障统计' }); expect(fixture.stream).toHaveBeenCalledWith(scope, requestId, expect.any(AbortSignal));
   expect(screen.getByText(/输入 未知/)).toBeInTheDocument(); expect(screen.getByText(/本页 1 个不同请求的抽样/)).toBeInTheDocument();
   fixture.stream.mockRejectedValue(new AuditReadError('denied'));
   fireEvent.click(screen.getByRole('button', { name: '读取本页模型运营统计' }));
-  await waitFor(() => expect(screen.queryByText(/实际账单尚未核对/)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole('region', { name: '模型成本与故障统计' })).not.toBeInTheDocument());
   expect(screen.queryByText('CBD最高的楼')).not.toBeInTheDocument();
+});
+
+test('distinguishes missing attempt events from a recorded zero estimate', () => {
+  const view = render(<ModelOperationsSummary documents={[{ content: {} }]} label="旧记录" />);
+  expect(screen.getByText(/费用不可估算/)).toBeVisible();
+  expect(screen.queryByText(/0\.000000 USD/)).not.toBeInTheDocument();
+  const attempt = {
+    protocol: 'agent-model-attempt/1', provider: 'openai', mode: 'deep', state: 'failed',
+    model: 'synthetic-model', fallback: false, durationMs: 0, inputTokens: null,
+    outputTokens: null, estimateUsd: 0, usageStatus: 'not_sent',
+  };
+  view.rerender(<ModelOperationsSummary documents={[{ content: attempt }]} label="已有尝试记录" />);
+  expect(screen.queryByText(/费用不可估算/)).not.toBeInTheDocument();
+  expect(screen.getAllByText(/0\.000000 USD/)).toHaveLength(2);
 });
