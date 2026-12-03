@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from "zod";
 import { Button, Dialog } from "@/src/components/ui";
 import { contentBlockSchema, type PitchScope } from "@/src/lib/pitch/contracts/content";
@@ -22,6 +23,7 @@ const readySchema = z.object({
   sourceCity: z.string().optional(),
   stackingSource: pitchStackingSourceSchema.optional(),
   parameters: z.object({
+    aiEvidence: aiEvidenceSourceSchema.optional(),
     analysisResult: z.object({ requestId: z.uuid(), resultId: z.uuid(), plan: z.unknown() }).optional(),
     templateId: z.string().optional(), from: z.iso.date().optional(), to: z.iso.date().optional(),
     leaseSource: z.enum(["live", "history", "combined"]).optional(), direction: z.enum(["asc", "desc"]).optional(),
@@ -86,7 +88,8 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
   const analysis = source.source.kind === "analysis-result" ? source.source : undefined;
   const analysisPeriod = analysis ? source.period : undefined;
   const fixedPeriod = researchPeriod ?? analysisPeriod;
-  const carriesSourceDate = !!lease || !!stacking || !!fixedPeriod;
+  const aiEvidence = source.source.kind === 'ai-evidence' ? source.source : undefined;
+  const carriesSourceDate = !!aiEvidence || !!lease || !!stacking || !!fixedPeriod;
   const [title, setTitle] = useState("");
   const [review, setReview] = useState<{ data: Ready; handoff: AddToPitch; version?: number }>();
   const [error, setError] = useState("");
@@ -165,6 +168,10 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
       }
       if (research && (response.period !== researchPeriod || response.sourceCity !== researchCity)) {
         setError("返回的季度研究范围与所选版次不一致，请重新核对。");
+        return;
+      }
+      if (aiEvidence && JSON.stringify(aiEvidence) !== JSON.stringify(response.parameters?.aiEvidence)) {
+        setError('研究结果与所选证据不一致，请重新打开原始结果。');
         return;
       }
       const archived = response.parameters?.analysisResult;
@@ -314,7 +321,8 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         <p>{[periodRange, review.data.binding.dataAsOf ?? "来源日期待确认",
           review.data.binding.observedOn && `观察日期 ${review.data.binding.observedOn}`,
           review.data.binding.disclosure === "restricted" ? "受限来源" : "仅供内部使用"].filter(Boolean).join(" · ")}</p>
-        <EvidencePages pages={review.data.pages} />
+        {aiEvidence && review.data.binding.disclosure === 'restricted' && <p>含受限来源的提案仅可在工作区查看和编辑，无法导出文件。</p>}
+        <EvidencePages pages={review.data.pages} openFirst={!!aiEvidence} />
       </>}
     </div>
   </Dialog>;

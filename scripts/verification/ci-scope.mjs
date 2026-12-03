@@ -56,11 +56,15 @@ export function isHighRiskChange({ path, oldMode, newMode }, git, base, head) {
     .some(line => /\b(?:supabase|rpc|createClient|service_role|authorize|authorization|permission|permissions|rls|signIn|signOut|audit|serverAudit|process\.env|localStorage|sessionStorage|useMutation|upsert|insert|deleteMany|updateMany)\b|['"](?:POST|PUT|PATCH|DELETE)['"]|use server/i.test(line));
 }
 
-function browserScopes(changes) {
+export function browserScopes(changes) {
   const paths = changes.map(change => change.path);
+  const legacyAiBrowser = paths.some(path => /^src\/(?:components\/(?:intelligence|home)\/|app\/(?:intelligence\/|page\.tsx$)|lib\/intelligence\/)/.test(path));
+  // Both shared-intelligence/knowledge and api/v2/ai/knowledge inherit the V2 directory rules.
+  const knowledgeMigration = /^supabase\/migrations\/\d+_ai_(?:hybrid_knowledge|knowledge_citations)/;
+  const aiV2Browser = paths.some(path => knowledgeMigration.test(path)) || paths.some(path => /^(?:src\/(?:app\/(?:ai\/|api\/v2\/ai\/)|features\/colliers-ai\/|lib\/(?:business-core\/|shared-intelligence\/|intelligence\/query\/(?:charts|presentation)\.ts$))|scripts\/verification\/colliers-ai-v2-(?:browser|e2e|knowledge-e2e)\.mjs$|scripts\/sales-materials\/sync-knowledge-index\.mjs$)/.test(path));
   return {
     mapBrowser: paths.some(path => /^src\/(?:components\/map\/|app\/map\/|lib\/map-)/.test(path)),
-    aiBrowser: paths.some(path => /^src\/(?:components\/(?:intelligence|home)\/|app\/(?:intelligence\/|page\.tsx$)|lib\/intelligence\/)/.test(path)),
+    aiBrowser: legacyAiBrowser || aiV2Browser, legacyAiBrowser, aiV2Browser,
   };
 }
 
@@ -80,7 +84,7 @@ export function getScope(base, { cwd = process.cwd(), head = 'HEAD', quickReques
     const docsOnly = !forceFull && classifyChanges(changes);
     const fullOnly = forceFull || (!docsOnly && !postMerge && !draft && (!changes.length || changes.some(change => isHighRiskChange(change, git, base, head))));
     const quickOnly = !docsOnly && quickRequested && isQuickChange(changes, git, base, head);
-    const browser = !postMerge && !draft ? browserScopes(changes) : { mapBrowser: false, aiBrowser: false };
+    const browser = browserScopes(!postMerge && !draft ? changes : []);
     // The expensive global browser suite is never a PR merge requirement.
     // Only scheduled/manual runs execute it; larger affected map/AI changes
     // retain targeted functional coverage. Strict local UI uses related tests.
@@ -91,7 +95,7 @@ export function getScope(base, { cwd = process.cwd(), head = 'HEAD', quickReques
       ...browser, browserMode, paths: changes.map(change => change.path) };
   } catch (error) {
     // A missing/shallow/invalid base must never skip runtime verification.
-    return { docsOnly: false, fullOnly: true, postMerge: false, draft, quickOnly: false, mapBrowser: false, aiBrowser: false, browserMode: forceFull ? 'full' : 'none', reason: error.message };
+    return { docsOnly: false, fullOnly: true, postMerge: false, draft, quickOnly: false, ...browserScopes([]), browserMode: forceFull ? 'full' : 'none', reason: error.message };
   }
 }
 
@@ -133,6 +137,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     const base = process.env.CI_COMPARISON_SHA || (forceFull ? execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim() : '');
     const scope = getScope(base, { forceFull, quickRequested: true, postMerge: process.env.CI_POST_MERGE === 'true', draft: process.env.CI_DRAFT === 'true' });
     console.log(JSON.stringify(scope));
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `docs_only=${scope.docsOnly}\nfull_only=${scope.fullOnly}\nmap_browser=${scope.mapBrowser}\nai_browser=${scope.aiBrowser}\nbrowser_mode=${scope.browserMode}\ncomparison_sha=${base}\naffected_only=${!scope.fullOnly && scope.quickOnly}\npost_merge=${scope.postMerge}\ndraft=${scope.draft}\n`);
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `docs_only=${scope.docsOnly}\nfull_only=${scope.fullOnly}\nmap_browser=${scope.mapBrowser}\nai_browser=${scope.aiBrowser}\nlegacy_ai_browser=${scope.legacyAiBrowser}\nai_v2_browser=${scope.aiV2Browser}\nbrowser_mode=${scope.browserMode}\ncomparison_sha=${base}\naffected_only=${!scope.fullOnly && scope.quickOnly}\npost_merge=${scope.postMerge}\ndraft=${scope.draft}\n`);
   }
 }

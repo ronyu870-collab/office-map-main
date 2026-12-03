@@ -35,6 +35,8 @@ jobs:
       full_only: ${{ steps.scope.outputs.full_only }}
       map_browser: ${{ steps.scope.outputs.map_browser }}
       ai_browser: ${{ steps.scope.outputs.ai_browser }}
+      legacy_ai_browser: ${{ steps.scope.outputs.legacy_ai_browser }}
+      ai_v2_browser: ${{ steps.scope.outputs.ai_v2_browser }}
       browser_mode: ${{ steps.scope.outputs.browser_mode }}
       comparison_sha: ${{ steps.scope.outputs.comparison_sha }}
       affected_only: ${{ steps.scope.outputs.affected_only }}
@@ -107,6 +109,20 @@ jobs:
     # The targeted browser suites run after dependency install, lint, tests and build.
     # Preserve all functional regressions; give the complete job a realistic budget.
     timeout-minutes: ${{ needs.changes.outputs.browser_mode == 'targeted' && 30 || 15 }}
+    services:
+      postgres:
+        image: ${{ needs.changes.outputs.ai_v2_browser == 'true' && needs.changes.outputs.browser_mode == 'targeted' && 'pgvector/pgvector:pg17' || '' }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -137,7 +153,7 @@ jobs:
         if: ${{ needs.changes.outputs.affected_only != 'true' }}
         run: npm run test
       - name: Offline AI evaluation (affected module)
-        if: ${{ needs.changes.outputs.ai_browser == 'true' }}
+        if: ${{ needs.changes.outputs.legacy_ai_browser == 'true' }}
         run: npm run test:ai-eval
       - name: Cache Next.js compiler
         if: ${{ needs.changes.outputs.post_merge != 'true' }}
@@ -163,7 +179,9 @@ jobs:
         shell: bash
         env:
           MAP_BROWSER: ${{ needs.changes.outputs.map_browser }}
-          AI_BROWSER: ${{ needs.changes.outputs.ai_browser }}
+          LEGACY_AI_BROWSER: ${{ needs.changes.outputs.legacy_ai_browser }}
+          AI_V2_BROWSER: ${{ needs.changes.outputs.ai_v2_browser }}
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           npm install --prefix "$RUNNER_TEMP/performance-browser" --no-save --ignore-scripts playwright-core@1.58.2
           node "$RUNNER_TEMP/performance-browser/node_modules/playwright-core/cli.js" install --with-deps chromium
@@ -180,9 +198,15 @@ jobs:
             node scripts/verification/verify-map-workspace.mjs http://127.0.0.1:3210
             node scripts/verification/verify-map-continuity.mjs http://127.0.0.1:3210
           fi
-          if [ "$AI_BROWSER" = true ]; then
+          if [ "$LEGACY_AI_BROWSER" = true ]; then
             node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
             HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
+          fi
+          if [ "$AI_V2_BROWSER" = true ]; then
+            COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
+            bash scripts/verification/install-postgrest.sh
+            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-e2e.mjs
+            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
           fi
 
   engineering:
@@ -474,7 +498,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:17.6
+        image: pgvector/pgvector:pg17
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: synthetic_ci_only
@@ -575,6 +599,9 @@ jobs:
           node scripts/performance/verify-home-cold-start.mjs http://127.0.0.1:3210
           node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
           HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
+          COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
+          COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 LEASE_TEST_PG_PORT="${{ job.services.postgres.ports[5432] }}" POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-e2e.mjs
+          COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 LEASE_TEST_PG_PORT="${{ job.services.postgres.ports[5432] }}" POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
           HOME_QUERY_MENU_ONLY=1 HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-menus" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           for zoom in 1.25 2; do
             HOME_QUERY_MENU_ONLY=1 HOME_QUERY_P2_WIDTHS=1280 HOME_QUERY_P2_BROWSER_ZOOM="$zoom" HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-menus/zoom-$zoom" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
@@ -621,7 +648,9 @@ jobs:
         shell: bash
         env:
           MAP_BROWSER: ${{ needs.changes.outputs.map_browser }}
-          AI_BROWSER: ${{ needs.changes.outputs.ai_browser }}
+          LEGACY_AI_BROWSER: ${{ needs.changes.outputs.legacy_ai_browser }}
+          AI_V2_BROWSER: ${{ needs.changes.outputs.ai_v2_browser }}
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           npm install --prefix "$RUNNER_TEMP/performance-browser" --no-save --ignore-scripts playwright-core@1.58.2
           node "$RUNNER_TEMP/performance-browser/node_modules/playwright-core/cli.js" install --with-deps chromium
@@ -638,9 +667,14 @@ jobs:
             node scripts/verification/verify-map-workspace.mjs http://127.0.0.1:3210
             node scripts/verification/verify-map-continuity.mjs http://127.0.0.1:3210
           fi
-          if [ "$AI_BROWSER" = true ]; then
+          if [ "$LEGACY_AI_BROWSER" = true ]; then
             node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
             HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
+          fi
+          if [ "$AI_V2_BROWSER" = true ]; then
+            COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
+            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-e2e.mjs
+            COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest" node scripts/verification/colliers-ai-v2-knowledge-e2e.mjs
           fi
 
       - name: Retain Audit 2 execution evidence

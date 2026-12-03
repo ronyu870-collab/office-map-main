@@ -12,7 +12,10 @@ export type Conversation = {
   id: string; createdAt: string; actorId: string; effectiveUserId: string; permissionRevision: string;
 };
 export type Turn = { user: UIMessage; assistant: UIMessage; businessState?: BusinessState; evidence: ToolReceipt[] };
-export type ConversationHistory = { conversation: Conversation; turns: Turn[] };
+export type ConversationHistory = { conversation: Conversation; turns: Turn[]; unwrittenFailure?: boolean };
+export class UnwrittenTurnConflict extends ColliersError {
+  constructor() { super('CONFLICT'); }
+}
 export const MAX_TURNS = 20;
 const MAX_OBJECT = 8 * 1024 * 1024;
 const PAGE = 100;
@@ -20,8 +23,9 @@ const PAGE = 100;
 export interface ConversationStore {
   create(permissionRevision: string): Promise<Conversation>;
   list(): Promise<Conversation[]>;
-  read(id: string): Promise<ConversationHistory>;
+  read(id: string, failedRequestId?: string): Promise<ConversationHistory>;
   append(id: string, index: number, turn: Turn): Promise<void>;
+  markUnwrittenFailure(id: string, requestId: string): Promise<void>;
   remove(id: string): Promise<void>;
 }
 
@@ -70,6 +74,7 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
     }
   }
   const turnName = (index: number) => `turn-${String(index).padStart(2, '0')}.json`;
+  const unwrittenName = (requestId: string) => `unwritten-${z.uuid().parse(requestId)}.json`;
   const turnFiles = (entries: Awaited<ReturnType<typeof list>>) => entries.filter(entry => /^turn-\d{2}\.json$/.test(entry.name));
   const readHeader = async (id: string, entries: Awaited<ReturnType<typeof list>>) => {
     if (entries.some(entry => entry.name === 'deleted.json') || !entries.some(entry => entry.name === 'conversation.json')) {
@@ -106,26 +111,33 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
       }
       return conversations.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     },
-    async read(id) {
+    async read(id, failedRequestId) {
       const entries = await list(path(id));
       const conversation = await readHeader(id, entries);
       const files = turnFiles(entries);
       if (files.some((entry, index) => entry.name !== turnName(index))) throw new ColliersError('SERVICE_UNAVAILABLE');
       const turns = await Promise.all(files.map(entry => read<Turn>(path(id) + '/' + entry.name)));
       if ((await list(path(id))).some(entry => entry.name === 'deleted.json')) throw new ColliersError('NOT_FOUND');
-      return { conversation, turns };
+      return { conversation, turns, ...(failedRequestId ? { unwrittenFailure: entries.some(entry => entry.name === unwrittenName(failedRequestId)) } : {}) };
     },
     async append(id, index, turn) {
       const prefix = path(id);
       const entries = await list(prefix);
       await readHeader(id, entries);
-      if (index !== turnFiles(entries).length || index >= MAX_TURNS) throw new ColliersError('CONFLICT');
+      if (index !== turnFiles(entries).length || index >= MAX_TURNS) throw new UnwrittenTurnConflict();
       const filename = prefix + '/' + turnName(index);
       await write(filename, turn);
       if ((await list(prefix)).some(entry => entry.name === 'deleted.json')) {
         await removeFiles([filename]);
         throw new ColliersError('NOT_FOUND');
       }
+    },
+    async markUnwrittenFailure(id, requestId) {
+      const prefix = path(id);
+      await readHeader(id, await list(prefix));
+      const filename = prefix + '/' + unwrittenName(requestId);
+      await write(filename, { requestId });
+      if ((await list(prefix)).some(entry => entry.name === 'deleted.json')) await removeFiles([filename]);
     },
     async remove(id) {
       const prefix = path(id);

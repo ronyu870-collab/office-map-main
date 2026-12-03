@@ -1,3 +1,4 @@
+import { isColliersAiV2EnabledForActor } from '@/src/features/colliers-ai/server/featureFlag';
 import { randomUUID } from 'node:crypto';
 import { bindRuntimeControl } from '../control/runtimeControl';
 import { availableQueryModes, type ModelMode } from '@/src/lib/intelligence/agent/modelRuntime';
@@ -9,7 +10,7 @@ import { loadDataAuthority, verifyQueryIdentity, type DataAuthority, type Verifi
 import { describePlanRead } from './snapshotReader';
 import { queryCapabilityManifest } from './capabilityManifest';
 
-export type QueryCapabilities = { enabled: boolean; examples: string[]; grammarVersion?: string; permissionRevision?: string; internalExport?: boolean; modelModes?: readonly ModelMode[]; agentEnabled?: boolean; agentStreamEnabled?: boolean; authority?: ReturnType<typeof queryCapabilityManifest> };
+export type QueryCapabilities = { enabled: boolean; newSessionV2?: boolean; examples: string[]; grammarVersion?: string; permissionRevision?: string; internalExport?: boolean; modelModes?: readonly ModelMode[]; agentEnabled?: boolean; agentStreamEnabled?: boolean; authority?: ReturnType<typeof queryCapabilityManifest> };
 
 function examplePlan(question: string, authority: DataAuthority) {
   const result = resolveBusinessQuestion(question, new Date());
@@ -58,7 +59,7 @@ export async function handleQueryCapabilities(request: Request, dependencies: Re
     const examples = [`${market}有哪些楼`, ...periodExamples, `${market}最高的楼是什么`]
       .filter(question => examplePlan(question, authority));
     const modelModes = availableQueryModes(identity.actorId, binding), available = modelModes.length > 0;
-    return json({ enabled: true, examples, internalExport: authority.grants.includes('export:internal'), agentEnabled: available,
+    return json({ enabled: true, newSessionV2: isColliersAiV2EnabledForActor(identity), examples, internalExport: authority.grants.includes('export:internal'), agentEnabled: available,
       modelModes, agentStreamEnabled: available && process.env.AI_AGENT_STREAM_ENABLED !== 'false', grammarVersion: QUESTION_GRAMMAR_VERSION, permissionRevision: authority.permissionRevision, authority: queryCapabilityManifest(authority) });
   } catch (error) {
     const denied = error instanceof Error && ['QUERY_DENIED', 'QUERY_UNAUTHENTICATED'].includes(error.message);

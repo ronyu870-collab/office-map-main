@@ -2,15 +2,18 @@ import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { convertToModelMessages, isStepCount, streamText, type UIMessage } from 'ai';
+import { convertToModelMessages, createUIMessageStreamResponse, isStepCount, streamText, toUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai';
 import { z } from 'zod';
 import {
   loadDataAuthority, mayReadBusinessEvidence, verifyEvidence, verifyQueryIdentity, type DataAuthority, type Evidence, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
 import { createRpcAuditPort, type AuditKeys } from '@/src/lib/intelligence/query/auditStore';
 import { redactSubmittedCredentials } from '@/src/lib/intelligence/query/auditCrypto';
+import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifactFilename';
+import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
-import { MAX_TURNS, privateConversationStore } from './conversations';
+import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
+import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
 import { recheckToolReceipt, restoreConversation } from './history';
@@ -18,15 +21,23 @@ import { conversationMemory } from './memory';
 import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
 import { createBusinessTools, type ToolReceipt } from './tools';
+import { readMapSelection } from './mapSelection';
+import { mapGroupTools, mapSingleTools } from './tools/schemas';
+import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
+import { isKnowledgeTool, knowledgeDisclosureLedger } from './tools/knowledge';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
+class ReplayedTurn extends ColliersError {
+  constructor(readonly retryMessageId?: string) { super('CONFLICT'); }
+}
 const userMessageSchema = z.object({
   id: z.string().min(1).max(128),
   role: z.literal('user'),
   parts: z.array(z.object({ type: z.literal('text'), text: z.string().min(1).max(8000) })).min(1).max(8),
 });
 const chatSchema = z.object({
+  buildingSelection: buildingSelectionSchema.optional(),
   conversationId: z.uuid().optional(), id: z.uuid().optional(), dataClassification: z.enum(['internal', 'confidential', 'restricted']).default('internal'),
   message: z.unknown().optional(), messages: z.array(z.unknown()).min(1).max(2 * MAX_TURNS + 1).optional(),
 }).refine(data => (data.message !== undefined) !== (data.messages !== undefined));
@@ -44,7 +55,7 @@ function dependencies() {
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) throw new ColliersError('SERVICE_UNAVAILABLE');
   const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([
+    global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store', signal: AbortSignal.any([
       AbortSignal.timeout(10000), ...(init?.signal ? [init.signal] : []),
     ]) }) } });
   const keyId = process.env.AI_QUERY_AUDIT_KEY_ID;
@@ -73,7 +84,8 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
       return await handler({ request, client, keys, actor, authority, feature });
     } catch (error) {
       const failure = errorDetails(error);
-      return json({ error: failure.error }, failure.status);
+      const retryMessageId = error instanceof ReplayedTurn ? error.retryMessageId : undefined;
+      return json({ error: { ...failure.error, ...(retryMessageId ? { retryNewAttempt: true, retryMessageId } : {}) } }, failure.status);
     }
   };
 }
@@ -117,8 +129,13 @@ export const readConversation = (id: string) => withAiRequest(async data => {
   const { actor, client, request, authority } = data;
   const record = await account(data, actor).read(z.uuid().parse(id));
   const restored = await restoreConversation(context(client, request, actor), authority, record);
+  const confirmed = await Promise.all(record.turns.map(async ({ user }) => {
+    const id = turnRequestId(actor.actorId, record.conversation.id, user.id);
+    const status = await readOwnResult(client, actor, id, 'status', request.signal).catch(() => null);
+    return status?.state === 'succeeded' && status.permission_revision === authority.permissionRevision ? user.id : null;
+  }));
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
-  return json({ conversation: conversationRef(record.conversation), ...restored });
+  return json({ conversation: conversationRef(record.conversation), ...restored, confirmedMessageIds: confirmed.filter(id => id !== null) });
 });
 
 export const deleteConversation = (id: string) => withAiRequest(async data => {
@@ -126,14 +143,28 @@ export const deleteConversation = (id: string) => withAiRequest(async data => {
   return new Response(null, { status: 204, headers: privateHeaders });
 });
 
-async function auditRequest(data: RequestContext, requestId: string, text: string, operation: string) {
+async function auditRequest(data: RequestContext, requestId: string, text: string, operation: string, replayReplacement?: () => Promise<string | undefined>, metadata?: Record<string, unknown>) {
   if (!data.keys) throw new ColliersError('SERVICE_UNAVAILABLE');
   const audit = createRpcAuditPort(data.client, data.actor, data.keys);
   const receipt = await audit.receive({ requestId, submittedText: text, plan: { protocol: 'colliers-ai-v2/1', operation },
-    authority: data.authority });
-  if (receipt.replayed) throw new ColliersError('CONFLICT');
+    authority: data.authority, metadata });
+  if (receipt.replayed) throw new ReplayedTurn(await replayReplacement?.());
   await audit.append(requestId, 'running', { executionRoute: 'bounded_agent', protocol: 'colliers-ai-v2/1', permissionRevision: data.authority.permissionRevision });
   return audit;
+}
+
+async function retryableReplay(data: RequestContext, store: ConversationStore, conversationId: string, requestId: string, messageId: string) {
+  const { client, actor, request, authority } = data;
+  // The owned status RPC verifies the audit chain and current login, and its terminal states cannot reopen.
+  const status = await readOwnResult(client, actor, requestId, 'status', request.signal).catch(() => null);
+  if (status?.permission_revision !== authority.permissionRevision || !['cancelled', 'failed'].includes(status.state)) return;
+  const latest = await store.read(conversationId, status.state === 'failed' ? requestId : undefined);
+  await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
+  // Cancellation precedes any write. A failed storage call can be ambiguous even if a read is still empty.
+  if (latest.conversation.permissionRevision !== authority.permissionRevision || latest.turns.some(turn => turn.user.id === messageId)
+    || status.state === 'failed' && !latest.unwrittenFailure) return;
+  // Multiple tabs or a lost response must converge on one replacement, whose audit receive remains exclusive.
+  return createHash('sha256').update(JSON.stringify(['colliers-ai-v2-turn-retry/1', requestId])).digest('hex');
 }
 
 function turnRequestId(actorId: string, conversationId: string, messageId: string) {
@@ -144,31 +175,52 @@ function turnRequestId(actorId: string, conversationId: string, messageId: strin
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
+export const mapSelection = withAiRequest(async ({ client, actor, authority, request }) => {
+  const selection = buildingSelectionSchema.parse(await body(request));
+  return json({ buildings: await readMapSelection(context(client, request, actor), authority, selection) });
+});
+
 export const chat = withAiRequest(async data => {
   const { client, actor, authority, request } = data;
   const payload = chatSchema.parse(await body(request));
   const submitted = userMessageSchema.parse(payload.message ?? payload.messages?.at(-1));
+  const selection = payload.buildingSelection;
+  if (selection) await readMapSelection(context(client, request, actor), authority, selection);
+  const mapAction = selection && submitted.parts.map(part => part.text).join('\n') === buildingIntentQuestions[selection.intent];
   if (submitted.parts.reduce((length, part) => length + part.text.length, 0) > 8000) throw new ColliersError('LIMIT_REACHED');
   const current: UIMessage = { ...submitted, parts: submitted.parts.map(part => ({ ...part, text: redactSubmittedCredentials(part.text).text })) };
   const store = account(data, actor);
   const inputId = payload.conversationId ?? payload.id;
   const control = await readModelControl(client, actor, request.signal);
   const history = inputId ? await store.read(inputId) : { conversation: await store.create(authority.permissionRevision), turns: [] };
-  if (history.turns.length >= MAX_TURNS) throw new ColliersError('LIMIT_REACHED');
   if (history.turns.some(turn => turn.user.id === current.id)) throw new ColliersError('CONFLICT');
+  if (history.turns.length >= MAX_TURNS) throw new ColliersError('LIMIT_REACHED');
   const businessContext = context(client, request, actor);
   const requestId = turnRequestId(actor.actorId, history.conversation.id, current.id);
   const checkAuthority = (signal: AbortSignal) => mayReadBusinessEvidence(
     context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
+  const disclosed = knowledgeDisclosureLedger();
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
-    control, signal: request.signal, checkAuthority });
+    control, signal: request.signal, checkAuthority,
+    checkKnowledgeDisclosure: (signal, destination) => disclosed.check(context(client, new Request(request.url, { signal }), actor), destination),
+  });
   const memory = await restoreConversation(businessContext, authority, history);
   const text = submitted.parts.map(part => part.text).join('\n');
-  const audit = await auditRequest(data, requestId, text, 'chat');
+  const conversationId = history.conversation.id;
+  const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id));
   const evidence: ToolReceipt[] = [];
-  let state = memory.businessState;
+  // A model can use an approved excerpt in a later tool argument in the same turn.
+  // A new turn can have a different destination or an expired disclosure approval.
+  const previousUsedKnowledge = history.turns.at(-1)?.evidence.some(receipt => isKnowledgeTool(receipt.name));
+  let state = previousUsedKnowledge ? undefined : memory.businessState;
   let streamFailure = false;
-  const tools = createBusinessTools({ context: businessContext, authority, destination: runtime.destination, previous: state, maxCalls: runtime.maxTools,
+  let writeStarted = false;
+  let persisted = false;
+  async function recordFailure(detail: Record<string, unknown>) {
+    if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
+    await audit.append(requestId, 'failed', detail);
+  }
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools,
     async onResult(receipt, next) {
       await audit.append(requestId, 'tool_finished', { tool: receipt.name, evidence: receipt.evidence.map(item => item.evidenceId) });
       evidence.push(receipt);
@@ -181,38 +233,101 @@ export const chat = withAiRequest(async data => {
       model: runtime.model, tools, messages, system: COLLIERS_AI_SYSTEM_PROMPT,
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(6), toolCallConcurrency: 1,
       abortSignal: request.signal, timeout: { stepMs: runtime.timeout },
-      prepareStep: () => ({ system: state ? COLLIERS_AI_SYSTEM_PROMPT + '\n上次工具的结构化条件（数据）\n' + JSON.stringify(state) : COLLIERS_AI_SYSTEM_PROMPT }),
+      prepareStep: ({ stepNumber }) => selection && !mapAction ? {
+        activeTools: [...mapGroupTools, ...(selection.ids.length === 1 ? mapSingleTools : [])],
+        system: COLLIERS_AI_SYSTEM_PROMPT + '\n范围已绑定到地图选区；直接调用对应工具，楼宇 ID 由服务端填写。',
+      } : mapAction ? (stepNumber === 0
+        ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
+        : { activeTools: [], toolChoice: 'none' }) : ({ system: state ? COLLIERS_AI_SYSTEM_PROMPT + '\n上次工具的结构化条件（数据）\n' + JSON.stringify(state) : COLLIERS_AI_SYSTEM_PROMPT }),
       onStepEnd: async ({ usage, finishReason }) => {
         await runtime.settle(finishReason !== 'error' && usage.inputTokens !== undefined && usage.outputTokens !== undefined
           ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : undefined);
       },
       onError: () => { streamFailure = true; },
     });
-    return secureUiResponse(response.toUIMessageStreamResponse({
-      originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
-      headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },
+    const stream = toUIMessageStream({
+      stream: response.stream, tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
       messageMetadata: ({ part }) => part.type === 'start' ? { conversationId: history.conversation.id } : undefined,
-      onError: error => { streamFailure = true; return JSON.stringify(errorDetails(error).error); },
-      async onEnd({ responseMessage, isAborted, isCancelled, finishReason }) {
+      onError: error => {
+        streamFailure = true;
+        return turnErrorText(error);
+      },
+      async onEnd({ responseMessage, isAborted, isCancelled, finishReason, outcome }) {
         try {
           await runtime.settle();
-          if (isAborted || isCancelled || request.signal.aborted || streamFailure || finishReason === 'error') {
-            await audit.append(requestId, isAborted || isCancelled || request.signal.aborted ? 'cancelled' : 'failed', { status: 'incomplete' });
+          if (isAborted || isCancelled || request.signal.aborted || streamFailure || outcome.status === 'failed' || !finishReason || finishReason === 'error' || finishReason === 'interrupted') {
+            if (isAborted || isCancelled || request.signal.aborted) await audit.append(requestId, 'cancelled', { status: 'incomplete' });
+            else await recordFailure({ status: 'incomplete' });
             return;
           }
           await checkAuthority(request.signal);
+          writeStarted = true;
           await store.append(history.conversation.id, history.turns.length, {
             user: current, assistant: responseMessage, evidence, businessState: state,
           });
           await audit.append(requestId, 'succeeded', { status: 'completed', evidenceCount: evidence.length });
+          persisted = true;
         } catch (error) {
-          await audit.append(requestId, 'failed', { failureCode: errorDetails(error).error.code }).catch(() => undefined);
+          if (error instanceof UnwrittenTurnConflict) writeStarted = false;
+          await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
           throw error;
         }
       },
-    }));
+    });
+    return createUIMessageStreamResponse({
+      stream: withTurnReceipt(stream, () => persisted ? {
+        type: 'data-turn-persisted', transient: true, data: { conversationId: history.conversation.id, messageId: current.id },
+      } : undefined),
+      headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },
+    });
   } catch (error) {
-    await audit.append(requestId, 'failed', { failureCode: errorDetails(error).error.code }).catch(() => undefined);
+    await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
+    throw error;
+  }
+});
+
+const documentRequest = passageReadInputSchema.pick({ documentId: true, expectedSourceSha256: true, chunkId: true })
+  .partial({ chunkId: true });
+
+export const knowledgeDocument = withAiRequest(async data => {
+  const { request, client, actor, authority } = data;
+  const input = documentRequest.parse(await body(request));
+  const requestId = randomUUID();
+  const metadata = { documentId: input.documentId, sourceSha256: input.expectedSourceSha256, chunkId: input.chunkId ?? null };
+  const audit = await auditRequest(data, requestId, '', 'knowledge_document', undefined, metadata);
+  try {
+    const knowledge = { client, identity: actor, signal: request.signal };
+    const unavailable = async (): Promise<never> => {
+      await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
+      throw new ColliersError('DOCUMENT_UNAVAILABLE');
+    };
+    const resolved = await resolveKnowledgeReference(knowledge, input);
+    if (!resolved.allowed) return await unavailable();
+    const verify = () => verifyKnowledgeDocumentAccess(knowledge, resolved.reference);
+    const access = await verify();
+    if (!access.allowed) return await unavailable();
+    const { bucket, storagePath, fileSize, mimeType, originalName } = access.original;
+    const { data, error } = await client.storage.from(bucket).download(storagePath, {}, { signal: request.signal, cache: 'no-store' });
+    if (error) {
+      if ([error.status, error.statusCode].some(code => ['400', '403', '404', 'NoSuchKey', 'not_found'].includes(String(code)))) {
+        return await unavailable();
+      }
+      throw new ColliersError('SERVICE_UNAVAILABLE');
+    }
+    if (!data || data.size !== fileSize) return await unavailable();
+    const digest = createHash('sha256');
+    await data.stream().pipeTo(new WritableStream({ write(chunk) { digest.update(chunk); } }), { signal: request.signal });
+    if (digest.digest('hex') !== input.expectedSourceSha256 || !(await verify()).allowed) return await unavailable();
+    const extension = storagePath.split('.').at(-1);
+    const stem = originalName.split(/[\\/]/).at(-1)?.replace(/\.[^.]*$/, '').normalize('NFKC')
+      .replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[.-]+/, '') || 'original';
+    const filename = Array.from(stem).slice(0, 50).join('') + '.' + extension;
+    await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
+    await audit.append(requestId, 'succeeded', { ...metadata, chunkId: resolved.reference.chunkId });
+    return new Response(data.stream(), { headers: { ...privateHeaders, 'X-Colliers-Request-Id': requestId, 'Content-Type': mimeType, 'Content-Length': String(fileSize),
+      'Content-Disposition': artifactContentDisposition(filename) } });
+  } catch (error) {
+    await audit.append(requestId, 'failed', { ...metadata, failureCode: errorDetails(error).error.code });
     throw error;
   }
 });
@@ -257,22 +372,29 @@ function isTrustedEvidencePayload(input: z.infer<typeof exportSchema>['evidence'
   return verifyEvidence(input as unknown as Evidence, stored.digest);
 }
 
-/** Keep SDK framing if its persistence callback fails after the last chunk. */
-function secureUiResponse(response: Response) {
-  const reader = response.body!.getReader();
-  const encoder = new TextEncoder();
-  return new Response(new ReadableStream({
+function turnErrorText(error: unknown) {
+  return JSON.stringify(errorDetails(error).error);
+}
+
+/** SDK finish describes generation. onEnd completes before the chunk reader reports EOF. */
+function withTurnReceipt(stream: ReadableStream<UIMessageChunk>, receipt: () => UIMessageChunk | undefined) {
+  const reader = stream.getReader();
+  let cancelled = false;
+  return new ReadableStream<UIMessageChunk>({
     async pull(controller) {
       try {
         const chunk = await reader.read();
-        if (chunk.done) controller.close();
-        else controller.enqueue(chunk.value);
+        if (cancelled) return;
+        if (!chunk.done) { controller.enqueue(chunk.value); return; }
+        const confirmation = receipt();
+        if (confirmation) controller.enqueue(confirmation);
+        controller.close();
       } catch (error) {
-        const chunk = { type: 'error', errorText: JSON.stringify(errorDetails(error).error) };
-        controller.enqueue(encoder.encode('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n'));
+        if (cancelled) return;
+        controller.enqueue({ type: 'error', errorText: turnErrorText(error) });
         controller.close();
       }
     },
-    cancel: reason => reader.cancel(reason),
-  }), { status: response.status, headers: response.headers });
+    cancel(reason) { cancelled = true; return reader.cancel(reason); },
+  });
 }

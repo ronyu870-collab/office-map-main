@@ -1,3 +1,4 @@
+import { aiEvidenceSourceSchema } from '../contracts/ai-evidence';
 import { z } from 'zod';
 import { localizedTextSchema, scopeSchema, slideContentSchema } from '../contracts/content';
 import { layoutIdSchema } from '../contracts/scene';
@@ -65,7 +66,11 @@ export const dynamicParametersSchema = z.strictObject({
     .refine(metrics => new Set(metrics).size === metrics.length).optional(),
   aggregateFilter: aggregateFilterSchema.optional(),
   analysisResult: analysisResultSchema.optional(),
-}).refine(p => p.templateId === 'quarter-market-summary' || !p.aggregateMetrics && !p.aggregateFilter && !p.researchScope && !p.analysisResult)
+  aiEvidence: aiEvidenceSourceSchema.optional(),
+}).refine(p => !p.aiEvidence || (['quarter-market-summary','lease-representatives'].includes(p.templateId)
+  && !p.analysisResult && !p.researchScope && !p.aggregateMetrics && !p.aggregateFilter && !p.targetBuildingId
+  && !p.buildingIds.length && !p.submarkets.length && !p.fields.length && p.chart === 'table'))
+  .refine(p => p.templateId === 'quarter-market-summary' || !p.aggregateMetrics && !p.aggregateFilter && !p.researchScope && !p.analysisResult)
   .refine(p => !p.researchScope || (p.inventory === 'tracked' && !p.buildingIds.length && !p.submarkets.length
     && !p.aggregateMetrics && !p.aggregateFilter && !p.targetBuildingId && !p.analysisResult))
   .refine(p => {

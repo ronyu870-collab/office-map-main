@@ -1,3 +1,4 @@
+import { aiEvidenceSourceSchema } from '../contracts/ai-evidence';
 import { researchEditions } from '@/src/config/quarterlyResearch';
 import { z } from "zod";
 import { scopeSchema, slideContentSchema } from "../contracts/content";
@@ -174,11 +175,12 @@ const handoffSchema = z.strictObject({
     z.strictObject({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
     z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions) }),
     z.strictObject({ kind: z.literal("analysis-result"), id, resultId: id.optional() }),
+    aiEvidenceSourceSchema,
     leaseHandoffSourceSchema,
     stackingHandoffSourceSchema,
   ]),
   projectId: id.optional(), period: outlineQuarter.optional(), language: z.enum(["zh", "en"]).optional(),
-}).refine(input => !["lease-search", "stacking-plan", "quarterly-research"].includes(input.source.kind) || !input.period,
+}).refine(input => !["lease-search", "stacking-plan", "quarterly-research", "ai-evidence"].includes(input.source.kind) || !input.period,
   "Dated sources retain their own periods");
 export type WorkspaceHandoffInput = z.input<typeof handoffSchema>;
 const handoffTargetSchema = z.discriminatedUnion("mode", [

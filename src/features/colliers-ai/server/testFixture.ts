@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { KnowledgePassage } from '@/src/lib/shared-intelligence/knowledge';
 import { vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { DataAuthority, VerifiedQueryIdentity } from '@/src/lib/business-core';
@@ -43,10 +45,25 @@ const leaseMetadata = leaseRecords.map((row, index) => ({
   district: '西城区', company: '合成租户' + index, demand_type: '新租',
 }));
 
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const originalBytes = '%PDF-1.7 synthetic material';
+function makeKnowledgeFixture() {
+  const passage: KnowledgePassage = {
+    documentId, chunkId: uuid(101), title: '合成私有原件', buildingId, buildingName: '合成金融大厦', submarket: '金融街',
+    sourceVersion: hash('synthetic version'), sourceSha256: hash(originalBytes), chunkSha256: hash('私有技术摘录'),
+    parserVersion: 'local-text/1', classification: 'internal', documentType: 'application/pdf',
+    pageNumber: 3, sectionLabel: '技术说明', lineStart: 4, lineEnd: 7, locator: '第 3 页 · 技术说明 · 第 4–7 行', excerpt: '私有技术摘录',
+  };
+  return { unindexedAuthorizedCount: 0, passages: [passage], revision, allowed: true, online: true, confirmed: true, originalBytes,
+    storagePath: buildingId + '/' + documentId + '/original.pdf', afterDownload: undefined as (() => void) | undefined };
+}
+
 export function fixture() {
-  const settings = { revoke: false, revision, detail: true, export: true };
+  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; failAuditKind?: string; beforeTurnUpload?: () => Promise<void> } =
+    { revoke: false, revision, detail: true, export: true };
+  const knowledge = makeKnowledgeFixture();
   const files = new Map<string, Uint8Array>();
-  const received = new Set<string>();
+  const auditStates = new Map<string, string>();
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const control = { allowed: true, version: null, revision: uuid(5), paused: false,
     disabledProviders: [], disabledModels: [], config: null, models: null };
@@ -97,14 +114,43 @@ export function fixture() {
             : [record('buildings', { name: '合成金融大厦', submarket: '金融街' }), record('building_brochure_data', { height: '210' })] }],
       });
     }
+    if (name === 'ai_knowledge_access_check') return response({ allowed: knowledge.allowed && args.p_actor === buildingId
+      && args.p_effective === buildingId && args.p_session === sessionId });
+    if (['ai_knowledge_reference', 'ai_knowledge_hybrid_search', 'ai_knowledge_read_passage'].includes(name)) {
+      if (args.p_actor !== buildingId || args.p_effective !== buildingId || args.p_session !== sessionId
+        || !knowledge.allowed || !knowledge.online || !knowledge.confirmed) return response({ allowed: false });
+      const allowed = { allowed: true, version: 'knowledge-hybrid/1', permission_revision: knowledge.revision };
+      if (name === 'ai_knowledge_hybrid_search') {
+        const filters = args.p_filters as Record<string, string[]>;
+        const candidates = knowledge.passages.filter(p => (!filters.documentTypes || filters.documentTypes.includes(p.documentType))
+          && (!filters.buildingIds || filters.buildingIds.includes(p.buildingId)) && (!filters.submarkets || filters.submarkets.includes(p.submarket ?? '')))
+          .slice(0, Number(args.p_limit)).map(p => ({ ...p, keywordScore: 1, vectorScore: 0.85, rrfScore: 0.03 }));
+        return response({ ...allowed, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, candidates });
+      }
+      const passage = knowledge.passages.find(p => p.documentId === args.p_document_id && (!args.p_chunk_id || p.chunkId === args.p_chunk_id));
+      if (!passage || (args.p_expected_source_sha256 && args.p_expected_source_sha256 !== passage.sourceSha256)) return response({ allowed: false });
+      if (name === 'ai_knowledge_reference') return response({ allowed: true, reference: { documentId: passage.documentId, chunkId: passage.chunkId,
+        expectedSourceSha256: passage.sourceSha256, expectedSourceVersion: passage.sourceVersion, expectedChunkSha256: passage.chunkSha256,
+        expectedPermissionRevision: knowledge.revision } });
+      return response({ ...allowed, passage, original: { storagePath: passage.buildingId + '/' + passage.documentId + '/original.pdf', originalName: '合成原件.pdf',
+        mimeType: passage.documentType, fileSize: Buffer.byteLength(knowledge.originalBytes) } });
+    }
     if (name === 'ai_knowledge_access') return response({ allowed: true, revision: settings.revision,
       documents: [{ id: documentId, buildingId, title: '合成楼书', version: revision, sha256: revision, mime: 'application/pdf',
         size: 512, date: null, updatedAt: date, online: true, indexed: false }] });
     if (name === 'ai_control_runtime') return response(control);
     if (name === 'ai_model_budget') return response({ allowed: true });
+    if (name === 'ai_query_result_read') {
+      const state = auditStates.get(String(args.p_request_id));
+      return response(state ? { allowed: true, permission_revision: settings.revision, state, head_sequence: 2, head_hash: revision, events: [] }
+        : { allowed: false });
+    }
     if (name.startsWith('ai_query_audit_')) {
-      const replayed = name.includes('receive') && received.has(String(args.p_request_id));
-      if (name.includes('receive')) received.add(String(args.p_request_id));
+      const requestId = String(args.p_request_id);
+      if (args.p_kind && args.p_kind === settings.failAuditKind) return { abortSignal: async () => ({ data: null, error: { code: 'XX000', message: 'audit unavailable' } }) };
+      const replayed = name.includes('receive') && auditStates.has(requestId);
+      if (name.includes('receive') && !replayed) auditStates.set(requestId, 'received');
+      if (['running', 'failed', 'cancelled', 'succeeded'].includes(String(args.p_kind))) auditStates.set(requestId, String(args.p_kind));
       return response({ event_id: args.p_event_id, sequence: 1, event_hash: revision, replayed });
     }
     throw new Error(name);
@@ -127,16 +173,23 @@ export function fixture() {
   }
   const client = { rpc, from: vi.fn(from), auth: { getUser: async (token: string) => ({
     data: { user: { id: JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub } }, error: null,
-  }) }, storage: { from: () => ({
+  }) }, storage: { from: (bucket: string) => ({
     upload: async (path: string, value: Uint8Array) => {
+      if (/\/turn-\d+\.json$/.test(path)) await settings.beforeTurnUpload?.();
       if (files.has(path)) return { error: { statusCode: '409' } };
       files.set(path, value); return { error: null };
     },
-    download: async (path: string) => ({ error: files.has(path) ? null : {}, data: new Blob([Buffer.from(files.get(path) ?? [])]) }),
+    download: async (path: string) => {
+      if (bucket === 'building-sales-materials' && path === knowledge.storagePath) {
+        knowledge.afterDownload?.();
+        return { error: null, data: new Blob([knowledge.originalBytes]) };
+      }
+      return { error: files.has(path) ? null : { status: 404 }, data: new Blob([Buffer.from(files.get(path) ?? [])]) };
+    },
     list: async (path: string, opts: { offset: number; limit: number }) => ({ error: null,
       data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
         .sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) }),
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, calls, control };
+  return { client, settings, files, auditStates, calls, control, knowledge };
 }

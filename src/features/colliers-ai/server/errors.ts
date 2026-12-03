@@ -5,6 +5,7 @@ const errors = {
   UNAUTHENTICATED: [401, '请登录后重试。'],
   FORBIDDEN: [403, '当前账号无权执行此操作。'],
   FEATURE_DISABLED: [403, '当前账号尚未开通 Colliers AI V2。'],
+  DOCUMENT_UNAVAILABLE: [404, '权限已变更或原件已下线。'],
   NOT_FOUND: [404, '会话不存在。'],
   INVALID_INPUT: [400, '请求参数无效。'],
   INVALID_EVIDENCE: [400, '证据完整性校验失败。'],

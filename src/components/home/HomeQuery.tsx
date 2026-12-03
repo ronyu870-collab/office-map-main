@@ -16,7 +16,7 @@ import { resultSummary, type QueryResultView } from '@/src/lib/intelligence/quer
 import { responseNarrative, withoutLegacyFailure } from '@/src/lib/intelligence/query/responsePresentation';
 import { QueryWelcome, AssistantHeading, QueryWorkingIndicator, queryStarters } from './HomeQueryExperience';
 import { deliveryActionMessage, QueryClientError, queryFailureMessage, queryServiceMessage } from '@/src/services/queryClientErrors';
-import { readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import { newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { HistoryOpened } from '@/src/lib/intelligence/query/historyProtocol';
 import { useQueryPresentationReceipt } from './useQueryPresentationReceipt';
 import { useQueryWorkspace, useQueryScroll } from './useQueryWorkspace';
@@ -95,6 +95,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const [historyError, setHistoryError] = React.useState('');
   const earlierRequest = React.useRef<AbortController | null>(null);
   const [buildingSelection, setBuildingSelection] = React.useState<BuildingSelection | null>(null);
+  const [legacyComposer, setLegacyComposer] = React.useState(false);
   const navigationConsumed = React.useRef<string | null>(null);
   const input = React.useRef<HTMLTextAreaElement>(null);
   const composing = React.useRef(false), alive = React.useRef(true);
@@ -344,6 +345,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     setHistoryWork(false);
   }
   const edit = React.useCallback((question: string) => {
+    setLegacyComposer(true);
     setDraft(question);
     if (!expanded) focusWorkspace();
     input.current?.focus({ preventScroll: true });
@@ -431,7 +433,12 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     const incoming = readMapQueryContext(params);
     // Consume this external URL once, after the server-confirmed capability check.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (incoming) { setBuildingSelection(incoming.selection); setDraft(incoming.question); input.current?.focus(); return; }
+    if (params.get('aiLegacy') === '1') setLegacyComposer(true);
+    if (incoming && !params.has('aiRequest') && access.newSessionV2 && params.get('aiLegacy') !== '1') {
+      window.location.replace(newAiConversationHref(incoming.selection));
+      return;
+    }
+    if (incoming && !params.has('aiRequest')) { setBuildingSelection(incoming.selection); setDraft(incoming.question); input.current?.focus(); return; }
     const requestId = params.get('aiRequest');
     if (!requestId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId) || current.current) return;
     const controller = new AbortController(), ticket = ++generation.current;
@@ -449,7 +456,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         if (current.current === controller) current.current = null;
         if (alive.current && ticket === generation.current) { setBusy(false); setHistoryWork(false); }
       });
-  }, [access.enabled, run, openHistory, scope, setDraft]);
+  }, [access.enabled, access.newSessionV2, run, openHistory, scope, setDraft]);
   const activeTurn: Turn | null = attempt ? { attempt, reply, message, confirmedFailure } : null;
   const activeBusy = busy && !historyWork;
   function recoveryActions(turn: Turn, historical?: Turn) {
@@ -469,6 +476,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   const examples = [...new Set(access.examples)];
   const starters = queryStarters(examples);
   const emptyConversation = !attempt && !history.length;
+  const offerNewWorkspace = access.enabled && access.newSessionV2 && emptyConversation && !legacyComposer && !busy;
   const latestResult = React.useMemo(() => ready ? reply?.result : history.findLast(turn => turn.reply?.status === 'ready')?.reply?.result, [ready, reply, history]);
   const presentation = expanded ? 'expanded' : 'compact';
   const historyShown = !detailId && historyOpen && (expanded || compactHistoryOpen);
@@ -499,7 +507,9 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     scroll.followNext(); openHistory(opened);
     if (panelLayout === 'drawer') closeHistory();
   };
-  const startNew = () => { detail?.close(); panelReturnFocus.current = input.current; resetConversation(); setHistoryOpen(false); setCompactHistoryOpen(false); scroll.followNext(); input.current?.focus({ preventScroll: true }); };
+  const startNew = () => {
+    if (access.newSessionV2) { window.location.assign(newAiConversationHref()); return; }
+    detail?.close(); panelReturnFocus.current = input.current; resetConversation(); setHistoryOpen(false); setCompactHistoryOpen(false); scroll.followNext(); input.current?.focus({ preventScroll: true }); };
   const closeHelp = () => { setHelpOpen(false); };
   const returnHome = () => { detail?.close(); if (!exitWorkspace()) return; logReturnHome(); setHelpOpen(false); setHistoryOpen(false); setCompactHistoryOpen(false); };
   function panelKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -550,7 +560,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     <header className={workspaceStyles.toolbar} inert={!!modalPanel || (!!detailId && panelLayout === 'drawer')}>
       <div className={workspaceStyles.identity}><strong>Colliers <span>AI</span></strong>{expanded && attempt?.question && <span className={workspaceStyles.conversationTitle} title={attempt.question}>{attempt.question}</span>}</div>
       {access.enabled && <div className={workspaceStyles.toolbarActions}>
-        {(expanded || attempt || history.length > 0) && <Button className={workspaceStyles.newConversation} variant="ghost" disabled={busy} aria-label="新对话" title="新对话" onClick={startNew}><Plus size={16} aria-hidden="true" /><span>新对话</span></Button>}
+        {!offerNewWorkspace && (expanded || attempt || history.length > 0) && <Button className={workspaceStyles.newConversation} variant="ghost" disabled={busy} aria-label="新对话" title="新对话" onClick={startNew}><Plus size={16} aria-hidden="true" /><span>新对话</span></Button>}
         <IconButton ref={historyToggle} variant="ghost" label="历史记录" aria-expanded={historyShown} aria-controls="query-workspace-history" onClick={toggleHistory}><History size={16} aria-hidden="true" /></IconButton>
         {latestResult && <IconButton ref={researchToggle} variant="ghost" label="研究资料" aria-expanded={researchShown} aria-controls="query-workspace-research" onClick={() => {
           detail?.close(); setResearchMounted(true); setResearchOpen(!researchShown);
@@ -582,7 +592,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       onScroll={scroll.onScroll}>
     <div className={workspaceStyles.reading}>
     {access.enabled && !attempt && !history.length && <QueryWelcome displayName={displayName} />}
-    {access.enabled && emptyConversation && expanded && <StarterQuestions starters={starters} onSelect={edit} />}
+    {!offerNewWorkspace && access.enabled && emptyConversation && expanded && <StarterQuestions starters={starters} onSelect={edit} />}
     {access.enabled && <div className={styles.transcript}>
       {historyCursor && <div className={styles.historyPaging}><Button variant="ghost" disabled={historyLoading || busy} onClick={() => void loadEarlier()}>{historyLoading ? '正在加载更早问答…' : '加载更早问答'}</Button></div>}
       {historyError && <p role="alert" className={styles.historyError}>{historyError}</p>}
@@ -612,7 +622,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
         </div>
       </article>}
       {!attempt && message && <p role="status" aria-live="polite" className={styles.status}>{message}</p>}
-      {!attempt && savedId && !busy && <Button variant="ghost" onClick={() => void run({ idempotencyKey: crypto.randomUUID(), question: '', requestId: savedId }, true)}>检查状态并恢复结果</Button>}
+      {!offerNewWorkspace && !attempt && savedId && !busy && <Button variant="ghost" onClick={() => void run({ idempotencyKey: crypto.randomUUID(), question: '', requestId: savedId }, true)}>检查状态并恢复结果</Button>}
     </div>}
     </div>
     </div>
@@ -620,14 +630,18 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     {access.enabled && accessError && <p role="status" className={styles.status}>暂时无法核对查询资格，已保留当前内容。连接恢复后可继续。</p>}
     {scroll.unseen && <div className={workspaceStyles.jump}><Button variant="secondary" onClick={scroll.toLatest}><ArrowDown size={14} aria-hidden="true" />回到最新消息</Button></div>}
     <div ref={workspaceComposerSlotRef} className={workspaceStyles.composerSlot}>
-    <div ref={workspaceComposerRef} className={`${styles.composer} ${access.enabled ? styles.enabled : ''}`}>
+    {offerNewWorkspace ? <div className={styles.workspaceEntry}>
+      <a href={newAiConversationHref()} className={styles.startSession}>开始新对话<ArrowUpRight size={17} aria-hidden="true" /></a>
+      <Button variant="ghost" onClick={() => setLegacyComposer(true)}>使用旧版查询</Button>
+      {savedId && <Button variant="ghost" aria-label="恢复上次旧查询" onClick={() => void run({ idempotencyKey: crypto.randomUUID(), question: '', requestId: savedId }, true)}>恢复上次</Button>}
+    </div> : <div ref={workspaceComposerRef} className={`${styles.composer} ${access.enabled ? styles.enabled : ''}`}>
       {buildingSelection && <div className={styles.selectionContext}><span>来自地图 · 已选择 {buildingSelection.ids.length} 栋楼宇</span><Button variant="ghost" onClick={() => setBuildingSelection(null)}>移除项目范围</Button></div>}
       <HomeQueryComposer draftStore={draftStore} modelModes={access.modelModes} modelMode={selectedMode} onModelModeChange={setModeChoice} editorRef={input} composingRef={composing} enabled={access.enabled} busy={busy} followUp={!!attempt}
-        onFocus={() => { if (access.enabled && mode === 'compact') focusWorkspace(); }} onSubmit={submitDraft} onStop={stopWaiting}
+        onFocus={() => { if (access.enabled && !access.newSessionV2) setLegacyComposer(true); if (access.enabled && mode === 'compact') focusWorkspace(); }} onSubmit={submitDraft} onStop={stopWaiting}
         status={accessError ? '暂时无法核对查询资格，连接恢复后可继续。' : message || '目前请使用下方业务入口。'} />
+    </div>}
     </div>
-    </div>
-    {access.enabled && emptyConversation && !expanded && <StarterQuestions starters={starters} onSelect={edit} />}
+    {!offerNewWorkspace && access.enabled && emptyConversation && !expanded && <StarterQuestions starters={starters} onSelect={edit} />}
     </div>
     </div>
     <div ref={researchPanel} id="query-workspace-research" className={workspaceStyles.research} hidden={!access.enabled || !researchShown || !latestResult} inert={!access.enabled || !researchShown || !latestResult || helpOpen}

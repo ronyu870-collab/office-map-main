@@ -98,6 +98,13 @@
 .assistantResponse { min-width: 0; }
 .answerText, .previousSummary { color: var(--cd-color-text-primary); font-size: var(--cd-ai-body-size); line-height: var(--cd-ai-body-leading); white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: var(--cd-space-3); }
 .previousTurn { margin-bottom: var(--cd-ai-message-gap); }
+.workspaceEntry { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cd-space-3); }
+.startSession { display: inline-flex; align-items: center; gap: var(--cd-space-2); min-height: 44px; padding-inline: 16px; border-radius: var(--cd-radius-md); background: var(--cd-color-text-primary); color: var(--cd-color-surface); font-weight: 600; text-decoration: none; }
+@media (max-width: 480px) {
+  .workspaceEntry { gap: 4px; }
+  .workspaceEntry > button { padding-inline: 8px; }
+}
+.startSession:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 3px; }
 .composer { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; padding: 12px 12px 12px 16px; background: var(--cd-color-surface); border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-ai-composer); transition: border-color var(--cd-motion-fast); }
 .composer:hover { border-color: var(--cd-color-border-strong); }
 .composer:focus-within { border-color: var(--cd-color-border-strong); }

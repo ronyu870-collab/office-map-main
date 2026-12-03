@@ -1,0 +1,181 @@
+import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import { Chat } from '@ai-sdk/react';
+import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
+import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
+import { getSessionFast } from '@/src/services/Auth';
+import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import type { ColliersAiStatus, ConversationSummary, EvidenceReference, PromptClassification, RestoredConversation } from './types';
+
+const API = '/api/v2/ai';
+
+export class ColliersAiClientError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly retryMessageId?: string) {
+    super(message);
+    this.name = 'ColliersAiClientError';
+  }
+}
+
+async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const session = await getSessionFast();
+  init?.signal?.throwIfAborted();
+  if (!session?.session?.access_token) {
+    throw new ColliersAiClientError('请先登录。', 401, 'UNAUTHENTICATED');
+  }
+  const headers = withImpersonationHeaders(init?.headers);
+  headers.set('Authorization', `Bearer ${session.session.access_token}`);
+  const response = await fetch(input, { ...init, headers, cache: 'no-store' });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { error?: { message: string; code: string; retryNewAttempt?: boolean; retryMessageId?: string } } | null;
+    const info = payload?.error;
+    const retryMessageId = info?.retryNewAttempt === true && typeof info.retryMessageId === 'string' && /^[a-f0-9]{64}$/.test(info.retryMessageId)
+      ? info.retryMessageId : undefined;
+    throw new ColliersAiClientError(info?.message ?? '查询服务暂不可用。', response.status, info?.code, retryMessageId);
+  }
+  return response;
+}
+
+export async function fetchMapSelection(selection: BuildingSelection, signal: AbortSignal): Promise<{ id: string; name: string }[]> {
+  const result = await authenticatedFetch(API + '/map-selection', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection) });
+  return (await result.json()).buildings;
+}
+
+export async function fetchAiStatus(signal: AbortSignal): Promise<ColliersAiStatus> {
+  return (await authenticatedFetch(`${API}/status`, { signal })).json();
+}
+
+export async function fetchConversations(signal: AbortSignal): Promise<ConversationSummary[]> {
+  const { conversations } = await (await authenticatedFetch(`${API}/conversations`, { signal })).json();
+  return conversations;
+}
+
+export async function createConversation(signal: AbortSignal): Promise<ConversationSummary> {
+  const { conversation } = await (await authenticatedFetch(`${API}/conversations`, { method: 'POST', signal })).json();
+  return conversation;
+}
+
+export async function fetchConversationDetail(id: string, signal: AbortSignal): Promise<RestoredConversation> {
+  return (await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, { signal })).json();
+}
+
+export async function deleteConversationById(id: string, signal: AbortSignal) {
+  await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+}
+
+export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
+  const response = await authenticatedFetch(`${API}/export`, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversationId, evidence: { evidenceId, digest } }),
+  });
+  await saveDownload(response, 'colliers-ai-result.xlsx', signal);
+}
+
+export async function downloadKnowledgeDocument(documentId: string, expectedSourceSha256: string, chunkId: string, signal: AbortSignal) {
+  const response = await authenticatedFetch(`${API}/knowledge/document`, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ documentId, expectedSourceSha256, chunkId }),
+  });
+  await saveDownload(response, 'original', signal);
+}
+
+async function saveDownload(response: Response, fallback: string, signal: AbortSignal) {
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  const filename = parseArtifactFilename(response.headers.get('content-disposition'));
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  try {
+    anchor.href = url;
+    anchor.download = filename ?? fallback;
+    document.body.appendChild(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 15000);
+  }
+}
+
+const transport = new DefaultChatTransport<UIMessage>({
+  api: `${API}/chat`,
+  prepareSendMessagesRequest: ({ id, messages, body }) => {
+    const last = messages.at(-1);
+    if (last?.role !== 'user') throw new Error('Missing user message');
+    return { body: { conversationId: id, dataClassification: body?.dataClassification, buildingSelection: body?.buildingSelection,
+      message: { id: last.id, role: 'user', parts: last.parts.filter(isTextUIPart).map(({ text }) => ({ type: 'text', text })) } } };
+  },
+  fetch: authenticatedFetch,
+});
+
+export function createConversationChat(id: string, messages?: UIMessage[]) {
+  let pendingId: string | undefined;
+  let persisted = false;
+  const chat = new Chat({ id, messages, transport, onData(part) {
+    const receipt = part.data;
+    if (part.type === 'data-turn-persisted' && receipt && typeof receipt === 'object'
+      && 'conversationId' in receipt && receipt.conversationId === id
+      && 'messageId' in receipt && receipt.messageId === pendingId) persisted = true;
+  } });
+  return {
+    chat,
+    restore(messages: UIMessage[]) {
+      chat.messages = messages;
+      chat.clearError();
+    },
+    async send(message: UIMessage, classification: PromptClassification, buildingSelection?: BuildingSelection) {
+      const previous = chat.messages;
+      pendingId = message.id;
+      persisted = false;
+      try {
+        await chat.sendMessage(message, { body: { dataClassification: classification, buildingSelection } });
+        return persisted;
+      } finally {
+        if (!persisted) chat.messages = previous;
+      }
+    },
+  };
+}
+
+function streamError(error: unknown): { code?: string } | undefined {
+  if (!(error instanceof Error) || error instanceof ColliersAiClientError) return;
+  try { return JSON.parse(error.message) ?? undefined; } catch { return undefined; }
+}
+
+export function retryMessageIdFromConflict(error: unknown) {
+  if (error instanceof ColliersAiClientError && error.status === 409 && error.code === 'CONFLICT') return error.retryMessageId;
+}
+
+export function errorCode(error: unknown): string | undefined {
+  if (error instanceof ColliersAiClientError) {
+    return error.code ?? ({ 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND' } as Record<number, string>)[error.status];
+  }
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return 'ABORTED';
+    // After HTTP headers, the server sends its {code, message} in an SDK error chunk.
+    const code = streamError(error)?.code;
+    if (typeof code === 'string') return code;
+    if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) return 'DISCONNECTED';
+  }
+}
+
+const errorMessages: Record<string, string> = {
+  UNAUTHENTICATED: '登录状态已失效，请重新登录。',
+  FORBIDDEN: '当前账号已无法查看此会话或执行此操作。',
+  FEATURE_DISABLED: '当前账号尚未开通 Colliers AI V2。',
+  DOCUMENT_UNAVAILABLE: '权限已变更或原件已下线',
+  NOT_FOUND: '会话已删除或已失效。',
+  CONFLICT: '会话或来源数据已变化，请重新打开会话。',
+  POLICY_DENIED: '当前数据分级或账号权限不允许调用模型。',
+  BUDGET_EXCEEDED: '本次查询超过模型预算。可缩小查询范围后重试。',
+  RATE_LIMITED: '模型服务繁忙，请稍后重试。',
+  TIMEOUT: '查询超时，请稍后重试。',
+  LIMIT_REACHED: '已达查询或会话上限。可缩小查询范围或新建会话。',
+  INVALID_EVIDENCE: '来源凭据无法验证，可能已过期。请重新查询后导出。',
+  ABORTED: '已停止生成。',
+  DISCONNECTED: '连接已中断，回答未完整接收。',
+};
+
+export const documentUnavailableMessage = errorMessages.DOCUMENT_UNAVAILABLE;
+
+export function friendlyError(error: unknown) {
+  return errorMessages[errorCode(error) ?? ''] ?? '请求暂时未能完成，请重试。';
+}

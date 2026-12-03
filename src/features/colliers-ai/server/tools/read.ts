@@ -4,8 +4,14 @@ import {
   queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema,
   type BusinessQueryContext, type NumericField, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
+import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
+import { prepareBuildingIntent } from '@/src/lib/intelligence/query/buildingIntent';
+import { loadDataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { buildResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
+import type { DataClassification } from '@/src/lib/shared-intelligence/models';
+import { readKnowledgeTool } from './knowledge';
 import { toolSchemas, type ToolName, type ToolInput } from './schemas';
 
 type Metric = 'vacancy' | 'rent' | 'totalArea';
@@ -31,8 +37,20 @@ async function formalPeriod(context: BusinessQueryContext, scope: QueryPlan['sco
   return latest.latestFormal;
 }
 
-export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput) {
+export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput,
+  disclosure?: ModelDisclosure, classification?: DataClassification) {
   switch (name) {
+    case 'query_map_selection': {
+      const selection = buildingSelectionSchema.parse(input);
+      if (!context.actor) throw new Error('QUERY_DENIED');
+      const authority = await loadDataAuthority(context.client, context.actor, context.request.signal);
+      const prepared = await prepareBuildingIntent({ client: context.client, identity: context.actor, authority,
+        question: buildingIntentQuestions[selection.intent], buildingSelection: selection, signal: context.request.signal });
+      if (!prepared || prepared.resolution.kind !== 'plan') throw new Error('EMPTY_SCOPE');
+      return queryMarket(context, prepared.resolution.plan);
+    }
+    case 'search_knowledge_base':
+    case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
     case 'get_building_profile': {
       const p = toolSchemas.get_building_profile.parse(input);

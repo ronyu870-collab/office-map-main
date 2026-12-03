@@ -4,7 +4,29 @@ import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync, symlinkSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkResults, getScope, hasAffectedTestCoverage } from './ci-scope.mjs';
+import { browserScopes, checkResults, getScope, hasAffectedTestCoverage } from './ci-scope.mjs';
+
+test('V2 AI browser scope covers the page, modules, API and browser script', () => {
+  const v2Paths = ['src/app/ai/page.tsx', 'src/features/colliers-ai/client/types.ts', 'src/features/colliers-ai/server/http.ts',
+    'src/app/api/v2/ai/chat/route.ts', 'scripts/verification/colliers-ai-v2-browser.mjs', 'scripts/verification/colliers-ai-v2-e2e.mjs',
+    'scripts/verification/colliers-ai-v2-knowledge-e2e.mjs', 'scripts/sales-materials/sync-knowledge-index.mjs',
+    'src/lib/shared-intelligence/knowledge/service.ts', 'src/app/api/v2/ai/knowledge/document/route.ts',
+    'supabase/migrations/20261202200000_ai_knowledge_citations.sql', 'src/lib/business-core/authority/index.ts', 'src/lib/shared-intelligence/models/index.ts'];
+  for (const path of v2Paths) assert.deepEqual(browserScopes([{ path }]), {
+    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: false, mapBrowser: false,
+  });
+  assert.deepEqual(browserScopes([{ path: v2Paths[0] }, { path: 'src/app/intelligence/page.tsx' }]), {
+    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: true, mapBrowser: false,
+  });
+  assert.equal(browserScopes([{ path: '.github/workflows/verify.yml' }]).aiBrowser, false);
+});
+
+test('V2 AI browser scope includes shared charts and data presentation alongside legacy AI', () => {
+  for (const file of ['charts.ts', 'presentation.ts']) assert.deepEqual(browserScopes([{ path: 'src/lib/intelligence/query/' + file }]), {
+    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: true, mapBrowser: false,
+  });
+  assert.equal(browserScopes([{ path: 'src/lib/intelligence/query/chartSpec.ts' }]).aiV2Browser, false);
+});
 
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'ci-scope-'));
