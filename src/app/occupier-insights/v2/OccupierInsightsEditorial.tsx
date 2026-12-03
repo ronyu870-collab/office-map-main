@@ -20,7 +20,7 @@ import {
   costItems,
   futureCriteria,
   industryDrivers,
-  surveyCaption,
+  surveySource,
   strategyPaths,
   surveyPlots,
   visits,
@@ -263,7 +263,6 @@ export function OccupierInsightsEditorial() {
                 <strong>{coreTwoStages}%</strong>
                 <p>受访企业处于优化或整合阶段。<br />其中优化占 {optimizeStage}%，整合占 {consolidateStage}%。</p>
               </div>
-              <p className={styles.coverNote}>中国内地企业租户调查，不代表北京全部企业。</p>
               <a className={styles.coverLink} href="#oi-playbook">查看北京看楼清单 <span aria-hidden="true">↓</span></a>
             </div>
             <figure className={styles.photoFrame}>
@@ -284,7 +283,6 @@ export function OccupierInsightsEditorial() {
             {/* Business Priorities */}
             <div className={styles.panel}>
               <h3 className={styles.panelTitle}>企业的首要经营目标（受访占比）</h3>
-              <small className={styles.chartSource}>{surveyCaption('priorities')}</small>
               <div className={styles.barList}>
                 {surveyPlots.priorities.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -301,9 +299,6 @@ export function OccupierInsightsEditorial() {
                   </div>
                 ))}
               </div>
-              <p className={styles.sampleNotice}>
-                前两项“提升生产力与效率（35.8%）”和“控制成本与资本支出（28.4%）”合计超过六成，而“快速扩大员工规模”仅占 7.4%。
-              </p>
             </div>
 
             {/* Respondent Sectors (Collapsible so reader isn't drowned in 11 rows by default) */}
@@ -324,7 +319,6 @@ export function OccupierInsightsEditorial() {
                 </button>
               </div>
 
-              <small className={styles.chartSource}>{surveyCaption('sectors')}</small>
               <div className={styles.barList}>
                 {visibleSectors.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -342,9 +336,6 @@ export function OccupierInsightsEditorial() {
                 ))}
               </div>
 
-              <p className={styles.sampleNotice}>
-                金融（21.0%）、科技与媒体（18.5%）、专业服务（17.3%）合计占受访样本 56.8%；调研未公开个体级交叉数据，以下行业建议不冒充行业交叉百分比。
-              </p>
             </div>
           </div>
         </section>
@@ -360,7 +351,6 @@ export function OccupierInsightsEditorial() {
             {/* Bespoke Lollipop Importance Tiers */}
             <div className={styles.panel}>
               <h3 className={styles.panelTitle}>哪些因素影响办公选址？（多选）</h3>
-              <small className={styles.chartSource}>{surveyCaption('location')}</small>
               <span className={styles.kickerBrand}>超过半数受访企业选择的因素</span>
 
               <div className={styles.barList}>
@@ -443,10 +433,6 @@ export function OccupierInsightsEditorial() {
                 <strong>到现场可核对：</strong>
                 {activeIndustry.validate}
               </div>
-
-              <span className={styles.sampleNotice}>
-                北京看楼建议基于上述调查，原调查没有披露分行业的交叉统计。
-              </span>
             </div>
           </div>
 
@@ -456,7 +442,6 @@ export function OccupierInsightsEditorial() {
               <h3 className={styles.panelTitle}>
                 产业集群匹配度：<span style={{ color: 'var(--rs-brand)' }}>{clusterPositive}%</span> 产生优势或较高匹配
               </h3>
-              <small className={styles.chartSource}>{surveyCaption('clusters')}</small>
               <div className={styles.barList}>
                 {surveyPlots.clusters.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -479,7 +464,6 @@ export function OccupierInsightsEditorial() {
               <h3 className={styles.panelTitle}>
                 办公网络分散化：<span style={{ color: 'var(--rs-brand)' }}>{distributedPortfolio}%</span> 采用多中心或总部+卫星点
               </h3>
-              <small className={styles.chartSource}>{surveyCaption('portfolio')}</small>
               <div className={styles.barList}>
                 {surveyPlots.portfolio.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -522,7 +506,6 @@ export function OccupierInsightsEditorial() {
             {/* Top Lease Risks */}
             <div className={styles.panel}>
               <h3 className={styles.panelTitle}>企业担心哪些租赁风险？（多选）</h3>
-              <small className={styles.chartSource}>{surveyCaption('lease')}</small>
               <div className={styles.barList}>
                 {surveyPlots.lease.map(([label, pct], idx) => (
                   <div key={label} className={styles.barRow}>
@@ -541,9 +524,6 @@ export function OccupierInsightsEditorial() {
                   </div>
                 ))}
               </div>
-              <p className={styles.sampleNotice}>
-                同一受访者可选择多项风险。这些比例不能相加，也无法据此判断有多少企业同时担心三项风险。
-              </p>
             </div>
 
             {/* Total Occupancy Cost 4-Dimension Framework */}
@@ -568,7 +548,6 @@ export function OccupierInsightsEditorial() {
             <div className={styles.panel}>
               <span className={styles.kickerBrand}>工作场所与人才 · {workplacePositive}% 认为正向助力</span>
               <h3 className={styles.panelTitle}>好空间已从加分项变成留才底线</h3>
-              <small className={styles.chartSource}>{surveyCaption('workplace')}</small>
               <div className={styles.barList}>
                 {surveyPlots.workplace.slice(0, 3).map(([label, pct]) => (
                   <div key={label} className={styles.barRowTop}>
@@ -577,13 +556,11 @@ export function OccupierInsightsEditorial() {
                   </div>
                 ))}
               </div>
-              <span className={styles.sampleNotice}>另有不了解 4.9%、存在劣势增加招聘留人难度 2.5%。</span>
             </div>
 
             <div className={styles.panel}>
               <span className={styles.kickerBrand}>可持续发展 · 55.6% 指向降本增效</span>
               <h3 className={styles.panelTitle}>绿色建筑首先是经营效率账</h3>
-              <small className={styles.chartSource}>{surveyCaption('sustainability')}</small>
               <div className={styles.barList}>
                 {surveyPlots.sustainability.slice(0, 3).map(([label, pct]) => (
                   <div key={label} className={styles.barRowTop}>
@@ -592,13 +569,11 @@ export function OccupierInsightsEditorial() {
                   </div>
                 ))}
               </div>
-              <span className={styles.sampleNotice}>投资者与伙伴期望 11.1%、非优先事项 4.9%。</span>
             </div>
 
             <div className={styles.panel}>
               <span className={styles.kickerBrand}>战略准备度 {readinessPositive}% · 顾问核心价值</span>
-              <h3 className={styles.panelTitle}>决策层最看重情报、风控与谈判</h3>
-              <small className={styles.chartSource}>{surveyCaption('advisors')}</small>
+              <h3 className={styles.panelTitle}>决策层最看重情报、风控与谈判（多选）</h3>
               <div className={styles.barList}>
                 {surveyPlots.advisors.slice(0, 3).map(([label, pct]) => (
                   <div key={label} className={styles.barRowTop}>
@@ -607,7 +582,6 @@ export function OccupierInsightsEditorial() {
                   </div>
                 ))}
               </div>
-              <span className={styles.sampleNotice}>合规支持 34.6%；仅 11.1% 倾向减少外部顾问支持。</span>
             </div>
           </div>
         </section>
@@ -712,7 +686,6 @@ export function OccupierInsightsEditorial() {
             <div className={styles.ctaStrip}>
               <div>
                 <strong>把核验清单带到北京真实楼宇库对照</strong>
-                <div className={styles.kicker}>仅对已登录平台用户开放地图与楼宇对比入口</div>
               </div>
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                 <Link href={origin.mapHref} className={styles.primaryBtn}>
@@ -727,8 +700,8 @@ export function OccupierInsightsEditorial() {
 
           {/* Shared Provenance & Full 62-Value Appendix */}
           <ReportProvenanceAppendix
-            title="调研样本口径与 11 项原始议题全量数据"
-            subtitle="明确数据边界 · 保留全部 62 项调查观察值"
+            title="调研样本与统计口径"
+            subtitle="11 项议题 · 62 项数据"
             open={appendixOpen}
             openLabel="展开样本口径与全量 62 项数据"
             closeLabel="收起样本口径与全量数据"
@@ -738,15 +711,16 @@ export function OccupierInsightsEditorial() {
             }}
           >
             <div className={styles.calloutBox}>
-              <strong>样本边界声明：</strong>
-              {OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}
+              <p>{surveySource}</p>
+              <p>{OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}</p>
+              <p>比例四舍五入至一位小数。选址因素、租赁风险及顾问价值为多选题，每项为受访者选择占比。租赁风险比例反映受访者的担忧。</p>
+              {OCCUPIER_DESCRIPTOR.provenance.limitations.map(limitation => <p key={limitation}>{limitation}</p>)}
             </div>
 
             <div className={styles.appendixGrid}>
               {ALL_PLOT_LABELS.map(item => (
                 <div key={item.key} className={styles.appendixTopicCard}>
                   <strong>{item.title}</strong>
-                  <small className={styles.chartSource}>{surveyCaption(item.key)}</small>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
                     {surveyPlots[item.key].map(([label, pct]) => (
                       <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -759,13 +733,6 @@ export function OccupierInsightsEditorial() {
               ))}
             </div>
           </ReportProvenanceAppendix>
-
-          <footer className={styles.footer}>
-            <div>
-              <strong>企业办公需求洞察</strong> · {OCCUPIER_DESCRIPTOR.provenance.sourceLabel}
-            </div>
-            <div>{OCCUPIER_DESCRIPTOR.provenance.sampleBoundary}</div>
-          </footer>
         </section>
       </main>
     </div>

@@ -24,7 +24,7 @@ it('renders the selected Q3 alternative and keeps a Q4 unknown check secondary w
     notice: '当前结果为成交汇总，无法确认最新一笔成交。', results: [{ role: 'alternative', result: q3 }, { role: 'supporting', result: q4 }] };
   const { container } = render(<HomeQueryResponse result={q3} answerSelection={selection} scope={scope} internalExport={false} presentation="expanded" onExpand={() => {}} />);
   expect(screen.getByRole('status')).toHaveTextContent('无法确认最新一笔');
-  expect(screen.getByText('替代信息 · 成交汇总')).toBeVisible();
+  expect(screen.getByText('相关成交汇总')).toBeVisible();
   expect(screen.getByRole('region', { name: '关键结果' })).toHaveTextContent('23,456');
   expect(container.querySelector(`[data-result-id="${q3.resultId}"]`)).toBeVisible();
   expect(container.querySelector(`[data-result-id="${q4.resultId}"]`)).not.toBeVisible();
@@ -43,7 +43,7 @@ it('renders both verified comparison snapshots and their separate evidence rathe
     results: [{ role: 'primary', result: a }, { role: 'comparison', result: b }] };
   render(<HomeQueryResponse result={a} answerSelection={selection} scope={scope} internalExport={false} presentation="expanded" onExpand={() => {}} />);
   expect(screen.getAllByRole('region', { name: '关键结果' })).toHaveLength(2);
-  expect(screen.getAllByRole('button', { name: '数据依据' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: '候选来源' })).toHaveLength(2);
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
   expect(screen.getByRole('region', { name: '共同参与比较的结果' })).toBeVisible();
 });
@@ -59,7 +59,7 @@ it('shows the authorized dossier fields inline with their own data sources', () 
   render(<HomeQueryResponse result={result} answerSelection={selection} scope={scope} internalExport={false} presentation="expanded" onExpand={() => {}} />);
   expect(screen.getByRole('table')).toHaveTextContent('合成地址 2 号');
   expect(screen.getByRole('heading', { name: '楼宇资料' })).toBeVisible();
-  expect(screen.getAllByRole('button', { name: '数据依据' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: '候选来源' })).toHaveLength(2);
   expect(screen.queryByText('查看辅助依据')).not.toBeInTheDocument();
 });
 it('keeps a trusted map outcome visible once when formal data owns the result summary', () => {

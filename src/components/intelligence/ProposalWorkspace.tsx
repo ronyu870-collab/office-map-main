@@ -11,7 +11,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, FileDown, Trash2 } from 'luc
 
 import { WorkspaceShell } from '@/src/components/layout';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { AppHeader, Badge, Button, LoadingState } from '@/src/components/ui';
+import { AppHeader, Button, LoadingState } from '@/src/components/ui';
 import { COLLIERS_LOGO_DATA_URI } from '@/src/constants/brandAssets';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
@@ -86,7 +86,7 @@ export function ProposalWorkspace() {
   if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) {
     return (
       <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/intelligence" />}>
-        <div className="mx-auto max-w-3xl px-6 py-12 text-sm text-slate-500">当前账号未开放业务智能试用功能。</div>
+        <div className="mx-auto max-w-3xl px-6 py-12 text-sm text-slate-500">当前账号无法使用客户方案。</div>
       </WorkspaceShell>
     );
   }
@@ -185,24 +185,26 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
     score: scoreProposalCandidate(draft.requirement.parsed, scoringCapabilities, candidate),
   }));
 
-  const excludedCapabilities = draft.requirement.capabilities.filter(item => !evaluationCapabilitySet.has(item.key));
+  const requirementGroups = [
+    { title: '匹配条件', items: scoringCapabilities },
+    { title: '待确认', items: draft.requirement.capabilities.filter(item => !evaluationCapabilitySet.has(item.key)) },
+  ];
+  const firstPeriod = candidates[0]?.metricPeriod;
+  const sharedPeriod = firstPeriod && candidates.length === draft.items.length
+    && candidates.every(candidate => candidate.metricPeriod === firstPeriod) ? firstPeriod : null;
   const selectedCount = draft.items.length;
   const useAskingRent = draft.requirement.parsed.rent.basis === 'asking';
 
   return (
     <WorkspaceShell
-      className="proposal-print min-h-screen bg-[var(--cd-color-canvas)] print:bg-white"
-      header={<div className="print:hidden"><AppHeader title="客户方案" homeHref="/intelligence" status={<Badge tone="brand">候选方案</Badge>} /></div>}
+      className="proposal-print"
+      header={<AppHeader title="客户方案" homeHref="/intelligence" />}
     >
-      <main className="mx-auto w-full max-w-[1120px] px-4 py-6 sm:px-6 lg:px-8 print:max-w-none print:px-0 print:py-0">
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-3 print:hidden">
-          <div>
-            <button type="button" onClick={() => { router.push('/intelligence'); }} className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition hover:text-[var(--cd-color-brand)]">
-              <ArrowLeft size={13} aria-hidden="true" /> 返回业务智能
-            </button>
-            <h1 className="mt-2 text-xl font-semibold text-slate-900">客户候选方案</h1>
-            <p className="mt-1 text-sm text-slate-500">系统先生成候选项目，业务人员审核候选和顺序后输出。匹配评分只使用现有可验证字段；未接入的实时销控信息不会参与自动判断。</p>
-          </div>
+      <div className="mx-auto w-full max-w-[1200px] px-4 py-5 sm:px-6 sm:py-6 print:max-w-none print:px-0 print:py-0">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden">
+          <button type="button" onClick={() => { router.push('/intelligence'); }} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700 hover:text-[var(--cd-color-brand)]">
+            <ArrowLeft size={16} aria-hidden="true" /> 返回业务智能
+          </button>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="secondary" onClick={() => setPickerOpen(true)}>添加候选楼宇</Button>
             <Button type="button" variant="secondary" onClick={() => setPrintReview(true)} disabled={loading || scored.length === 0 || scored.length !== selectedCount || Boolean(error)}>
@@ -214,7 +216,7 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
         {pickerOpen && <ProposalBuildingPicker scope={scope} onClose={() => setPickerOpen(false)} />}
         {printReview && <ExportReview title="核对打印 / PDF"
           scope={`${clientName || '未填写客户'} · ${scored.length} 个候选，按当前顺序：${scored.map(item => item.candidate.name).join('、')}`}
-          contents="包含需求、楼宇指标及数据期、单位、核验限制和来源。打开浏览器预览后可打印或另存 PDF；每个候选优先整页呈现。"
+          contents="包含需求、楼宇指标及数据期、单位、核验限制和来源。打开浏览器预览后可打印或另存 PDF；尽量保持同一候选项目的内容在一页内。"
           confirmLabel="打开打印预览" onClose={() => setPrintReview(false)} onConfirm={() => {
             if (loading || !scored.length || scored.length !== selectedCount || error) return;
             logAction(session.user?.email, 'EXPORT_REPORT', {
@@ -228,60 +230,55 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
             window.setTimeout(() => window.print(), 0);
           }} />}
 
-        <section className="rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-white p-5 print:border-0 print:p-0">
-          <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-5">
-            <div className="flex items-center gap-3">
-              <div className="relative h-9 w-[66px] overflow-hidden rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-brand)]">
+        <section className="rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-white px-4 py-5 text-sm sm:px-8 sm:py-7 print:border-0 print:p-0">
+          <header className="border-b border-slate-200 pb-6 print:break-after-avoid">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+              <div className="relative h-9 w-[66px] overflow-hidden rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-brand)] print:[print-color-adjust:exact]">
                 <Image src={COLLIERS_LOGO_DATA_URI} alt="Colliers 高力国际" width={592} height={337} className="absolute left-1/2 top-1/2 h-[39px] w-auto max-w-none -translate-x-1/2 -translate-y-1/2" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-slate-900">北京办公室选址建议</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">业务智能试用版 · 数据来自当前内部平台</div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600">
+                {sharedPeriod && <span>数据期 {sharedPeriod}</span>}
+                <time suppressHydrationWarning>{new Date().toLocaleDateString('zh-CN')}</time>
               </div>
             </div>
-            <div suppressHydrationWarning className="text-right text-[11px] text-slate-400">{new Date().toLocaleDateString('zh-CN')}</div>
-          </div>
-
-          <div className="grid gap-5 border-b border-slate-200 py-5 md:grid-cols-[220px_minmax(0,1fr)]">
-            <div className="print:hidden">
-              <label className="text-[11px] font-medium text-slate-500">客户 / 项目名称</label>
-              <input
-                value={clientName}
-                onChange={event => setClientName(event.target.value)}
-                onBlur={() => { const next = setProposalClientName(scope, clientName); if (next) setDraft(next); }}
-                maxLength={80}
-                placeholder="例如：XX科技有限公司"
-                className="mt-1.5 h-9 w-full rounded-[var(--cd-radius-md)] border border-slate-200 px-3 text-sm outline-none focus:border-[var(--cd-color-brand)]"
-              />
+            <div className="mt-5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h1 className="text-xl font-semibold text-slate-900 sm:text-2xl">北京办公室选址建议</h1>
+              <span className="text-slate-600">候选方案</span>
             </div>
-            <div className="hidden print:block">
-              <div className="text-[10px] text-slate-400">客户</div>
-              <div className="mt-1 text-base font-semibold text-slate-900">{clientName || '客户项目'}</div>
-            </div>
+            {clientName.trim() && <p className="mt-2 hidden break-words font-semibold text-slate-900 print:block">{clientName.trim()}</p>}
 
-            <div>
-              <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">客户需求</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {draft.requirement.capabilities.map(item => {
-                  const evaluated = evaluationCapabilitySet.has(item.key);
-                  const applied = appliedCapabilitySet.has(item.key);
-                  const tone = evaluated
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : item.status === 'partial'
-                      ? 'border-amber-200 bg-amber-50 text-amber-700'
-                      : 'border-slate-200 bg-slate-50 text-slate-500';
-                  return (
-                    <span key={item.key} className={`rounded-full border px-2.5 py-1 text-[11px] ${tone}`}>
-                      {item.label}：{item.value}{applied ? ' · 地图已执行' : ''}
-                    </span>
-                  );
-                })}
+            <div className="mt-5 grid items-start gap-x-8 gap-y-5 md:grid-cols-[240px_minmax(0,1fr)] print:mt-0 print:block">
+              <div className="print:hidden">
+                <label htmlFor="proposal-client-name" className="font-medium text-slate-700">客户 / 项目名称</label>
+                <input
+                  id="proposal-client-name"
+                  value={clientName}
+                  onChange={event => setClientName(event.target.value)}
+                  onBlur={() => { const next = setProposalClientName(scope, clientName); if (next) setDraft(next); }}
+                  maxLength={80}
+                  placeholder="例如：XX科技有限公司"
+                  className="mt-1 h-11 w-full rounded-[var(--cd-radius-md)] border border-slate-200 px-3 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]"
+                />
               </div>
-              {excludedCapabilities.length > 0 ? (
-                <p className="mt-2 text-[11px] leading-5 text-slate-400">绿色条件参与规则评估；黄色或灰色条件只保留为人工核验事项。面积、入住时间等缺少实时事实的数据不会进入匹配分。</p>
-              ) : null}
+              {draft.requirement.capabilities.length > 0 && (
+                <section className="print:mt-4">
+                  <h2 className="font-semibold text-slate-900">客户需求</h2>
+                  {requirementGroups.map(({ title, items }) => items.length > 0 && (
+                    <div key={title} className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+                      <h3 className="font-medium text-slate-600">{title}</h3>
+                      <ul className="flex flex-wrap gap-1.5">
+                        {items.map(item => (
+                          <li key={item.key} className="rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-slate-700">
+                            {item.label}：{item.value}{appliedCapabilitySet.has(item.key) ? ' · 已用于地图筛选' : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </section>
+              )}
             </div>
-          </div>
+          </header>
 
           {error ? <div className="my-5 rounded-md border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-600">{error}</div> : null}
           {loading ? <div className="py-12"><LoadingState rows={3} label="正在读取真实楼宇数据" /></div> : null}
@@ -294,79 +291,85 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
             <div className="divide-y divide-slate-200">
               {scored.map(({ candidate, score }, index) => {
                 const displayRent = useAskingRent ? candidate.metrics.asking_rent : candidate.metrics.net_effective_rent;
+                const matchedKeys = new Set(score.checks.map(check => check.key));
+                const projectFacts = [
+                  ['开发商', candidate.developer],
+                  ['物业管理', candidate.propertyManagement],
+                  ['竣工日期', candidate.completionDate],
+                  ['地铁', matchedKeys.has('metro') ? null : candidate.metroAccess],
+                  ['LEED', matchedKeys.has('green') ? null : candidate.leedCertification],
+                  ['WELL', matchedKeys.has('green') ? null : candidate.wellCertification],
+                  ['绿色建筑标准', matchedKeys.has('green') ? null : candidate.greenBuildingStandard],
+                ].filter(([, value]) => value?.trim());
+                const location = [...new Set([candidate.district, candidate.submarket, candidate.address].filter(Boolean))].join(' · ');
+                const metrics = [
+                  [useAskingRent ? '报价租金' : '净有效租金', displayRent === null ? '—' : `${formatNumber(displayRent)} 元/㎡/月`],
+                  ['空置率', candidate.metrics.vacancy_rate === null ? '—' : `${(candidate.metrics.vacancy_rate * 100).toFixed(1)}%`],
+                  ['标准层面积', candidate.standardFloorArea === null ? '—' : `${formatNumber(candidate.standardFloorArea)} ㎡`],
+                  ['物业费', candidate.metrics.management_fee === null ? '—' : `${formatNumber(candidate.metrics.management_fee, 1)} 元/㎡/月`],
+                ];
                 return (
-                  <article key={candidate.id} className="py-5 first:pt-5 print:break-inside-avoid print:break-words">
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--cd-color-brand)] text-[10px] font-semibold text-white">{index + 1}</span>
-                          <h2 className="truncate text-base font-semibold text-slate-900">{candidate.name}</h2>
-                          <Badge tone="neutral">{formatGrade(candidate.grade)}</Badge>
+                  <article key={candidate.id} className="py-6 sm:py-7 print:break-inside-avoid print:py-4">
+                    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="shrink-0 font-semibold tabular-nums text-[var(--cd-color-brand)]">{index + 1}.</span>
+                          <h2 className="break-words text-xl font-semibold text-slate-900">{candidate.name}</h2>
                         </div>
-                        <div className="mt-1.5 text-xs text-slate-500">{candidate.district || '—'} · {candidate.submarket || '—'}{candidate.address ? ` · ${candidate.address}` : ''}</div>
+                        <p className="mt-1.5 break-words text-slate-600">{[formatGrade(candidate.grade), location].filter(Boolean).join(' · ')}</p>
+                        {!sharedPeriod && candidate.metricPeriod && <p className="mt-1 text-slate-600">数据期 {candidate.metricPeriod}</p>}
                       </div>
-                      <div className="flex items-start gap-5">
-                        <div className="text-right">
-                          <div className="text-[10px] text-slate-400">需求匹配</div>
-                          <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--cd-color-brand)]">{score.score === null ? '—' : `${score.score}`}{score.score === null ? '' : <span className="text-[10px] font-normal text-slate-400"> /100</span>}</div>
-                        </div>
-                        <div className="text-right">
-                          <div className="text-[10px] text-slate-400">数据完整度</div>
-                          <div className="mt-0.5 text-lg font-semibold tabular-nums text-slate-700">{score.dataConfidence}<span className="text-[10px] font-normal text-slate-400">%</span></div>
-                        </div>
+                      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-slate-600">
+                        {score.score !== null && <span>匹配度 <strong className="font-semibold tabular-nums text-[var(--cd-color-brand)]">{score.score}/100</strong></span>}
+                        <span>数据完整度 <strong className="font-semibold tabular-nums text-slate-900">{score.dataConfidence}%</strong></span>
                       </div>
                     </div>
 
-                    <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      <div className="rounded-md bg-slate-50 p-3">
-                        <div className="text-[10px] text-slate-400">{useAskingRent ? '报价租金' : '净有效租金'}</div>
-                        <div className="mt-1 text-sm font-semibold text-slate-900">¥{formatNumber(displayRent)}</div>
-                        <div className="text-[10px] text-slate-400">元/㎡/月 · {candidate.metricPeriod || '无数据期'}</div>
-                      </div>
-                      <div className="rounded-md bg-slate-50 p-3">
-                        <div className="text-[10px] text-slate-400">空置率</div>
-                        <div className="mt-1 text-sm font-semibold text-slate-900">{candidate.metrics.vacancy_rate === null ? '—' : `${(candidate.metrics.vacancy_rate * 100).toFixed(1)}%`}</div>
-                        <div className="text-[10px] text-slate-400">市场指标，不等于实时销控</div>
-                      </div>
-                      <div className="rounded-md bg-slate-50 p-3">
-                        <div className="text-[10px] text-slate-400">标准层面积</div>
-                        <div className="mt-1 text-sm font-semibold text-slate-900">{formatNumber(candidate.standardFloorArea)}㎡</div>
-                        <div className="text-[10px] text-slate-400">楼书字段，不代表当前可租单元</div>
-                      </div>
-                      <div className="rounded-md bg-slate-50 p-3">
-                        <div className="text-[10px] text-slate-400">物业费</div>
-                        <div className="mt-1 text-sm font-semibold text-slate-900">¥{formatNumber(candidate.metrics.management_fee, 1)}</div>
-                        <div className="text-[10px] text-slate-400">元/㎡/月</div>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid gap-4 md:grid-cols-2">
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-500">可验证匹配条件</div>
-                        <div className="mt-2 space-y-1.5">
-                          {score.checks.length ? score.checks.map(check => (
-                            <div key={check.key} className="flex items-start gap-2 text-[11px] leading-5 text-slate-600">
-                              <span className={check.passed ? 'text-emerald-600' : 'text-red-500'}>{check.passed ? '✓' : '×'}</span>
-                              <span><strong className="font-medium text-slate-700">{check.label}</strong> · {check.detail}</span>
-                            </div>
-                          )) : <div className="text-[11px] text-slate-400">当前需求没有可用于规则评分的正式字段。</div>}
+                    <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)] px-3 py-3 sm:grid-cols-4 sm:px-4 print:grid-cols-4 print:border-y print:border-slate-200">
+                      {metrics.map(([label, value]) => (
+                        <div key={label} className="min-w-0">
+                          <dt className="text-slate-600">{label}</dt>
+                          <dd className="mt-1 break-words font-semibold tabular-nums text-slate-900">{value}</dd>
                         </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-500">项目事实摘要</div>
-                        <div className="mt-2 space-y-1.5 text-[11px] leading-5 text-slate-600">
-                          {score.notes.length ? score.notes.map(note => <div key={note}>• {note}</div>) : <div className="text-slate-400">暂无足够字段生成摘要。</div>}
-                        </div>
-                      </div>
-                    </div>
+                      ))}
+                    </dl>
 
-                    <div className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-[10px] text-slate-400">
-                      <span>开发商：{candidate.developer || '暂无楼书数据'}</span>
-                      <span>物业：{candidate.propertyManagement || '暂无楼书数据'}</span>
-                      <span>地铁：{candidate.metroAccess || '暂无楼书数据'}</span>
-                      <span>LEED：{candidate.leedCertification || '暂无楼书数据'}</span>
-                      <span>WELL：{candidate.wellCertification || '暂无楼书数据'}</span>
-                    </div>
+                    {(score.checks.length > 0 || projectFacts.length > 0) && (
+                      <div className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2 print:grid-cols-2">
+                        {score.checks.length > 0 && (
+                          <section>
+                            <h3 className="font-semibold text-slate-900">需求匹配</h3>
+                            <ul className="mt-2 space-y-1.5 text-slate-700">
+                              {score.checks.map(check => {
+                                const gradeUnavailable = check.key === 'grade' && !candidate.grade.trim();
+                                const matched = check.passed && !gradeUnavailable;
+                                const status = gradeUnavailable ? '待核验' : matched ? '匹配' : '未匹配';
+                                return (
+                                  <li key={check.key} className="break-words">
+                                    <span className="font-medium">{check.label}</span>
+                                    {' · '}<span className={matched ? 'text-emerald-700' : 'text-slate-600'}>{status}</span>
+                                    {(check.key !== 'grade' && (check.key !== 'location' || !check.passed)) && ` · ${check.detail}`}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                        )}
+                        {projectFacts.length > 0 && (
+                          <section>
+                            <h3 className="font-semibold text-slate-900">项目亮点</h3>
+                            <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+                              {projectFacts.map(([label, value]) => (
+                                <React.Fragment key={label}>
+                                  <dt className="text-slate-600">{label}</dt>
+                                  <dd className="break-words text-slate-900">{value}</dd>
+                                </React.Fragment>
+                              ))}
+                            </dl>
+                          </section>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mt-4 flex items-center justify-end gap-1.5 print:hidden">
                       <Button type="button" disabled={index === 0} onClick={() => setDraft(moveProposalCandidate(scope, candidate.id, -1))} variant="ghost" size="sm"><ArrowUp size={16} strokeWidth={1.75} aria-hidden="true" />上移</Button>
@@ -379,11 +382,11 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
             </div>
           ) : null}
 
-          <footer className="border-t border-slate-200 pt-4 text-[10px] leading-5 text-slate-400 print:mt-6">
-            本方案由业务智能试用版生成。租金、空置率等市场指标以系统最新季度数据为准；当前尚未接入正式实时销控与可入住日期，因此不对具体可租单元、面积或入住时间作事实承诺。最终对客版本应由业务人员人工确认。
+          <footer className="border-t border-slate-200 pt-4 leading-6 text-slate-600">
+            租金、空置率及物业费为季度市场数据，标准层面积及配套摘自楼书资料，具体可租单元、报价及交付日期以顾问核验与业主最终确认为准。
           </footer>
         </section>
-      </main>
+      </div>
     </WorkspaceShell>
   );
 }

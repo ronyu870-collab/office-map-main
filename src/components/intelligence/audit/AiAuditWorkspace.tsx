@@ -31,40 +31,37 @@ function DocumentDetails({ value, label = '查看留存字段' }: { value: unkno
   return <details className={styles.document}><summary>{label}</summary><pre>{JSON.stringify(value, null, 2) ?? '未留存'}</pre></details>;
 }
 
-function RecordDetails({ selected, loadStream, busy, directoryAsOf, exportRecord }: { selected: Selected; loadStream: () => void; busy: boolean; directoryAsOf: string; exportRecord: () => void }) {
+function RecordDetails({ selected, directoryAsOf, loadStream, busy, exportRecord }: { selected: Selected; directoryAsOf: string; loadStream: () => void; busy: boolean; exportRecord: () => void }) {
   const { item, intake, stream } = selected;
   const original = intake?.record?.document ?? stream?.record?.events.find(event => event.kind === 'received')?.document;
   const question = auditSubmittedText(original);
   const parsed = React.useMemo(() => resultViewSchema.safeParse(stream?.record?.generatedArchive), [stream]);
   return <section className={styles.detail} aria-label="记录详情">
     <h2>完整提交记录</h2>
-    <p className={styles.muted}>{localTime(item.at)}（北京时间）。每条提交单独保留；关联执行状态不代表这次重试重新执行。</p>
-    {intake?.record === null && <p>未取得这条提交记录。请重新检索。</p>}
-    {question !== null ? <p className={styles.question}>{question}</p> : <p>此记录没有可显示的提问原文。可展开留存字段核对技术回执或缺失状态。</p>}
+    <p className={styles.muted}>{localTime(item.at)}（北京时间）</p>
+    {question !== null ? <p className={styles.question}>{question}</p> : <p>{intake?.record === null ? '未取得提交记录，请重新检索。' : '提问原文不可用。'}</p>}
     {original != null && <DocumentDetails value={original} label="查看完整提交字段与脱敏类型" />}
     <dl className={styles.identifiers}>
-      <dt>当前目录姓名</dt><dd>{item.actorName ?? '姓名未知或目录未匹配'}{item.actorNameTruncated ? '…（名称已缩短）' : ''}</dd>
+      <dt>当前目录姓名</dt><dd>{item.actorName ?? '姓名未知或目录未匹配'}{item.actorNameTruncated ? '…' : ''}</dd>
+      <dt>目录读取</dt><dd><time dateTime={directoryAsOf}>{localTime(directoryAsOf)}</time>（北京时间），姓名取自当时的目录，非提交时快照。</dd>
       <dt>操作账号</dt><dd>{item.actorId}</dd>
-      {item.effectiveUserId !== item.actorId && <><dt>有效身份</dt><dd>{item.effectiveUserName ?? '姓名未知或目录未匹配'}{item.effectiveUserNameTruncated ? '…（名称已缩短）' : ''} · {item.effectiveUserId}</dd></>}
+      {item.effectiveUserId !== item.actorId && <><dt>有效身份</dt><dd>{item.effectiveUserName ?? '姓名未知或目录未匹配'}{item.effectiveUserNameTruncated ? '…' : ''} · {item.effectiveUserId}</dd></>}
       <dt>请求编号</dt><dd>{item.requestId}</dd>
       <dt>提交编号</dt><dd>{item.id}</dd>
     </dl>
-    <p className={styles.muted}>姓名取自 {localTime(directoryAsOf)} 的当前人员目录，不是提交时姓名快照；原始账号编号保持不变。</p>
     <button type="button" onClick={exportRecord} disabled={busy}>导出此记录及关联回答（JSON）</button>
     {!stream && <button type="button" onClick={loadStream} disabled={busy}>查看关联回答与来源</button>}
-    {stream?.record === null && <p>没有可读取的关联执行记录，无法据此确认是否执行或产生回答。</p>}
+    {stream?.record === null && <p>没有可读取的关联执行记录。</p>}
     {stream?.record && <>
       <ModelOperationsSummary documents={stream.record.events.map(e => e.document)} label="本次关联执行" />
-      <h2>关联回答与来源</h2>
-      <p className={styles.muted}>以下为留存的生成结果，按当前界面展示。不能据此证明当时的显示样式、用户已阅读或文件已保存；交付情况以事件记录为准。</p>
+      <h2>留存回答与来源</h2>
       {parsed.success ? <HomeQueryResult result={parsed.data} />
-        : <p>{stream.record.archiveState === 'absent' ? '未留存生成回答。' : stream.record.archiveState === 'incomplete_or_invalid' ? '回答快照不完整或校验未通过，不能展示为有效答案。' : '此快照属于其他结果类型，可展开留存内容核对；不重新生成答案。'}</p>}
+        : <p>{stream.record.archiveState === 'absent' ? '未留存回答。' : stream.record.archiveState === 'incomplete_or_invalid' ? '留存回答不完整或校验未通过。' : '已留存其他类型的结果。'}</p>}
       {stream.record.archiveState === 'available' && !parsed.success && <DocumentDetails value={stream.record.generatedArchive} label="查看留存结果" />}
       <details className={styles.events}><summary>查看处理与交付事件（{stream.record.events.length} 条）</summary>
-        <p className={styles.muted}>当前数据库事件链已校验，尚无独立外部检查点。客户端回执只表示对应软件事件。</p>
         <ol>{stream.record.events.map(event => <li key={event.id}>
           <div className={styles.eventHeading}><strong>{event.sequence}. {eventNames[event.kind] ?? event.kind}</strong><time dateTime={event.at}>{localTime(event.at)}</time></div>
-          {event.document != null ? <DocumentDetails value={event.document} /> : <p className={styles.muted}>生成内容见上方快照；分段事件不单独拼成答案。</p>}
+          {event.document != null && <DocumentDetails value={event.document} />}
         </li>)}</ol>
       </details>
     </>}
@@ -138,12 +135,20 @@ export function AiAuditSearch({ scope }: { scope: AuditScope }) {
         : '浏览器已发起下载，但客户端报告未确认。请核对文件；不能据此断定文件未保存。');
     });
   }
+  const draftFilters = {
+    action: 'list',
+    from: inputTimestamp(draft.from),
+    to: inputTimestamp(draft.to),
+    keyword: draft.keyword.trim() || undefined,
+    actorId: draft.actorId.trim() || undefined,
+    actorSearch: draft.actorSearch.trim() || undefined,
+    state: draft.state || undefined,
+    entry: draft.entry || undefined,
+  };
+  const filtersChanged = applied && Object.entries(draftFilters).some(([key, value]) => applied[key as keyof typeof draftFilters] !== value);
   function submit(event: React.FormEvent) {
     event.preventDefault(); if (composing.current) return;
-    const parsed = auditFilterSchema.safeParse({ action: 'list', from: inputTimestamp(draft.from), to: inputTimestamp(draft.to),
-      ...(draft.actorSearch.trim() ? { actorSearch: draft.actorSearch.trim() } : {}),
-      ...(draft.keyword.trim() ? { keyword: draft.keyword.trim() } : {}), ...(draft.actorId.trim() ? { actorId: draft.actorId.trim() } : {}),
-      ...(draft.state ? { state: draft.state } : {}), ...(draft.entry ? { entry: draft.entry } : {}) });
+    const parsed = auditFilterSchema.safeParse(draftFilters);
     if (!parsed.success || !validRange(parsed.data)) {
       setMessage('时间跨度最多 31 天，结束须晚于开始且不晚于现在；账号编号须为完整 UUID。可以查询历史区间。'); return;
     }
@@ -170,19 +175,16 @@ export function AiAuditSearch({ scope }: { scope: AuditScope }) {
         <label>关联执行状态<select {...field('state')}><option value="">全部状态</option>{auditStates.map(state => <option key={state} value={state}>{auditStateLabels[state]}</option>)}</select></label>
         <label>入口<select {...field('entry')}><option value="">全部入口</option>{auditEntries.map(entry => <option key={entry} value={entry}>{auditEntryLabels[entry]}</option>)}</select></label>
       </div>
-      <details className={styles.more}><summary>按人员筛选</summary><label>人员姓名<input type="text" maxLength={120} autoComplete="off" placeholder="当前目录中的中英文姓名" {...field('actorSearch')} /></label><label>操作账号 UUID<input type="text" maxLength={36} autoComplete="off" {...field('actorId')} /></label><p className={styles.muted}>姓名按当前目录包含匹配，同名账号分别保留；需要精确筛选时填写完整账号编号。目录改名或缺失时，可通过编号查历史记录。</p></details>
+      <details className={styles.more}><summary>按人员筛选</summary><label>人员姓名<input type="text" maxLength={120} autoComplete="off" placeholder="当前目录中的中英文姓名" {...field('actorSearch')} /></label><label>操作账号 UUID<input type="text" maxLength={36} autoComplete="off" {...field('actorId')} /></label></details>
     </form>
     <p role="status" className={styles.status}>{message}</p>
     {page && <section aria-label="检索结果" className={styles.results}>
       <div className={styles.resultHeading}><h2>提交记录</h2><span>本页匹配 {page.items.length} 条，检查 {page.scanned} 条候选</span></div>
-      <p className={styles.muted}>时间范围 {applied && localTime(applied.from)} 至 {applied && localTime(applied.to)}。筛选草稿修改后须重新检索。</p>
-      <p className={styles.muted}>人员姓名来自 {localTime(page.directoryAsOf)} 的当前目录，不是历史身份快照。{applied?.actorSearch ? ` 当前姓名条件：${applied.actorSearch}。` : ''}{applied?.actorId ? ` 当前账号条件：${applied.actorId}。` : ''}</p>
+      {filtersChanged && <p className={styles.muted}>筛选已修改，当前仍为上次检索结果。</p>}
       {page.items.length > 0 && <details className={styles.more}><summary>导出审计记录</summary>
-        <p className={styles.muted}>需独立审计导出资格。仅导出本页匹配记录及其关联回答、来源和事件，不含后续页或原始附件；文件仅供内部审计。</p>
         <button type="button" disabled={busy} onClick={() => exportRecords(page.items.map(item => ({ kind: item.kind, id: item.id })))}>导出本页 {page.items.length} 条（JSON）</button>
       </details>}
       {page.items.length > 0 && <details className={styles.more}><summary>查看模型运营统计</summary>
-        <p className={styles.muted}>按本页顺序读取最多 10 个不同请求的关联事件，每次均重新核对审计资格并记录访问。此为本页抽样，不是所选期间的全量账单。</p>
         <button type="button" disabled={busy} onClick={() => {
           const ids = [...new Set(page.items.map(i => i.requestId))].slice(0, 10);
           void run(async signal => {
@@ -201,8 +203,8 @@ export function AiAuditSearch({ scope }: { scope: AuditScope }) {
       <ul className={styles.rows}>{page.items.map(item => <li key={item.id}>
         <button className={styles.row} aria-expanded={selected?.item.id === item.id && detailOpen} onClick={event => open(item, event.currentTarget)}>
           <span className={styles.rowMeta}><time dateTime={item.at}>{localTime(item.at)}</time><span>{auditEntryLabels[item.entry]}，{auditStateLabels[item.relatedExecutionState]}</span></span>
-          <span className={styles.excerpt}>{item.excerpt ?? '正文缺失或校验不可用'}{item.truncated ? '…（展开全文）' : ''}</span>
-          <span className={styles.actor}>{item.actorName ?? '姓名未知或目录未匹配'}{item.actorNameTruncated ? '…（名称已缩短）' : ''} · 账号 {item.actorId.slice(0, 8)}（完整编号见详情）</span>
+          <span className={styles.excerpt}>{item.excerpt ?? '提问原文不可用'}{item.truncated ? '…' : ''}</span>
+          <span className={styles.actor}>{item.actorName ?? '姓名未知或目录未匹配'}{item.actorNameTruncated ? '…' : ''} · 账号 {item.actorId.slice(0, 8)}</span>
         </button>
         {applied && applied.actorId !== item.actorId && <button className={styles.personFilter} aria-label={`仅看此账号 ${item.actorId}`} onClick={() => {
           setDraft(current => ({ ...current, actorId: item.actorId, actorSearch: '' }));
@@ -222,7 +224,6 @@ export function AiAuditSearch({ scope }: { scope: AuditScope }) {
         {!page.nextCursor && <p>{page.searchComplete ? '当前候选已检查完毕。' : '已到候选末尾，存在正文不可用记录。'}</p>}
       </div>
     </section>}
-    <p className={styles.notice}>页面隐藏或本次查看超过一分钟后收起内容；重新检索会再次核对资格。审计导出另需独立资格，不包含原始附件下载或对外发送权限。</p>
   </>;
 }
 
@@ -233,9 +234,8 @@ export function AiAuditWorkspace() {
   const allowedIdentity = status === 'authenticated' && isIntelligencePreviewEnabled(session?.role) && actorId && sessionId && session?.user.id === actorId && !isImpersonating && !targetUserId;
   const scope = React.useMemo(() => ({ actorId: actorId ?? '', sessionId: sessionId ?? '' }), [actorId, sessionId]);
   return <main className={styles.workspace}>
-    <header className={styles.header}><div><h1>AI 提问审计</h1><p>检索正式提交的问题，核对留存回答、来源与处理过程。</p></div><nav><Link href="/intelligence/pitch?panel=admin">Pitch 模型与素材处理</Link> · <Link href="/">返回主页</Link></nav></header>
+    <header className={styles.header}><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch?panel=admin">Pitch 模型与素材处理</Link><Link href="/">返回主页</Link></nav></header>
     <div className={styles.body}>
-      <p className={styles.access}>仅向经服务器验证并获独立审计资格的 admin 开放。管理员角色本身不授予正文查看权。</p>
       {allowedIdentity ? <AiAuditSearch key={`${actorId}:${sessionId}`} scope={scope} />
         : <p role="status">{status === 'loading' ? '正在核对登录状态…' : isImpersonating || targetUserId ? '模拟身份下不能查看提问审计，请退出模拟后再进入。' : 'AI 功能仅供 admin 使用，请使用获准审计的管理员本人账号进入。'}</p>}
     </div>

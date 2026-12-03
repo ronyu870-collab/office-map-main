@@ -29,32 +29,13 @@ describe('P1 current-catalog cross-dimensional trend presentation', () => {
   });
   afterEach(cleanup);
 
-  it('exposes both executed dimensions and the operation for legacy results without an executed plan', () => {
+  it('keeps quarterly comparison available for saved results without an executed plan', () => {
     const value = result(); delete value.parameters.executedPlan;
     render(<HomeQueryResult result={value} />);
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' })); fireEvent.click(screen.getByText('高级技术信息'));
-    fireEvent.click(screen.getByText('实际执行条件'));
-    const conditions = screen.getByText(/"operation": "cross_trend"/);
-    expect(conditions).toBeVisible();
-    expect(conditions).toHaveTextContent('"rowDimension": "submarket"');
-    expect(conditions).toHaveTextContent('"columnDimension": "grade"');
-    expect(conditions).toHaveTextContent('"mode": "per_period"');
-    expect(conditions).toHaveTextContent('"start"'); expect(conditions).toHaveTextContent('"end"');
-    expect(conditions).toHaveTextContent('"totalArea"');
-  });
-
-  it('shows fixed cross dimensions alongside the complete saved plan and its real filter', () => {
-    const plan = crossTrendPlan({ filter: { field: 'netEffectiveRent', operator: 'gt', value: '150' } });
-    const value = resultViewSchema.parse(executeQueryPlan(plan, crossTrendSnapshots(plan)));
-    value.parameters.executedPlan = plan;
-    render(<HomeQueryResult result={value} />);
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' })); fireEvent.click(screen.getByText('高级技术信息'));
-    fireEvent.click(screen.getByText('实际执行条件'));
-    const conditions = screen.getByText(/"operation": "cross_trend"/);
-    const displayed = JSON.parse(conditions.textContent!);
-    expect(displayed).toMatchObject(plan);
-    expect(displayed.rowDimension).toBe('submarket'); expect(displayed.columnDimension).toBe('grade');
-    expect(displayed.filter).toEqual({ field: 'netEffectiveRent', operator: 'gt', value: '150' });
+    fireEvent.click(screen.getByText('查看口径'));
+    expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('季度');
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+    expect(screen.getByRole('region', { name: '来源详情' })).toBeVisible();
   });
 
   it.each([false, true])('automatically shows independent cell trends without pooling a dimension (multi=%s)', async multiple => {
@@ -62,7 +43,7 @@ describe('P1 current-catalog cross-dimensional trend presentation', () => {
     const plot = await screen.findByRole('figure', { name: '同源查询图表' });
     expect(within(plot).getAllByRole('img')).toHaveLength(4);
     for (const name of ['CBD / A', 'CBD / B', '金融街 / A', '金融街 / B']) expect(plot).toHaveTextContent(name);
-    expect(plot).toHaveTextContent('缺期保留缺口');
+    expect(plot).toHaveTextContent('项缺失');
     expect(screen.getByRole('button', { name: '查看折线图' })).toBeEnabled();
     expect(client.chart).toHaveBeenCalledTimes(1);
     expect(client.chart.mock.calls[0][3]).toEqual({ kind: 'grouped_time_series', ...(multiple ? { metric: 'rent' } : {}) });
@@ -96,8 +77,8 @@ describe('P1 current-catalog cross-dimensional trend presentation', () => {
     expect(validRow).toBeGreaterThanOrEqual(0);
     fireEvent.click(within(table).getAllByRole('button', { name: /^查看来源：空置率 / })[validRow]);
     const sources = screen.getByRole('region', { name: '来源详情' });
-    expect(sources).toHaveTextContent('vacant_area');
-    expect(sources).not.toHaveTextContent('net_effective_rent');
+    expect(sources).toHaveTextContent('空置面积');
+    expect(sources).not.toHaveTextContent('净有效租金');
     expect(client.download).not.toHaveBeenCalled();
   });
 

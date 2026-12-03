@@ -90,7 +90,7 @@ try{
   await page.getByLabel('依据定位').fill('合成原件第 2 行');await page.getByLabel('补充备注').fill('缺少合同起租日与原件租期单位，需要进一步核实。');
   failSave=true;await page.getByRole('button',{name:'保存补充记录',exact:true}).click();await page.getByText('合成网络故障，可重试').waitFor();
   assert.equal(await page.getByLabel('补充备注').inputValue(),'缺少合同起租日与原件租期单位，需要进一步核实。');
-  await page.getByRole('button',{name:'保存补充记录',exact:true}).click();await page.getByText('补充记录已保存，预计到期区间仍按成交数据计算。').waitFor();
+  await page.getByRole('button',{name:'保存补充记录',exact:true}).click();await page.getByRole('status').filter({hasText:'补充记录已保存。'}).waitFor();
   assert.equal(requests[0].request_id,requests[1].request_id);assert.equal(saveCount,1);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await page.evaluate(()=>scrollTo(0,0));

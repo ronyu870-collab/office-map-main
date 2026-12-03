@@ -158,11 +158,12 @@ try {
     await page.screenshot({ path: `${output}/timeline-${width}.png`, fullPage: true });
     if (!contextBefore && width >= 1024) {
       mode = 'boundary'; await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await page.getByText('2026-12-31 — 2027-06-30（不含结束日）', {exact:true}).waitFor();
+      await page.getByText('2026-12-31 — 2027-06-30', {exact:true}).waitFor();
+      await page.getByText(/观察窗口不含结束日/).waitFor();
       await page.screenshot({path:`${output}/year-boundary-${width}.png`,fullPage:true});
       const labels=await page.getByRole('columnheader',{name:'预计到期时间',exact:true}).locator('span').evaluateAll(elements=>elements.map(el=>({text:el.textContent,left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right})));
       for(let i=1;i<labels.length;i++)assert.ok(labels[i].left>=labels[i-1].right+2,`axis label overlap at ${width}: ${JSON.stringify(labels)}`);
-      mode='normal';await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.getByText('2026-11-13 — 2027-05-13（不含结束日）',{exact:true}).waitFor();
+      mode='normal';await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.getByText('2026-11-13 — 2027-05-13',{exact:true}).waitFor();
     }
     await page.getByRole('button', { name: '下一页', exact: true }).click();
     await page.getByText('合成末页企业', { exact: true }).waitFor();

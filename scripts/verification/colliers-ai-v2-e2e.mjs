@@ -843,7 +843,8 @@ async function download(page, answer, toolLabel, expectedRow, directory) {
   await evidence.getByText(/\d+ 条来源，涉及 \d+ 条结果/).waitFor();
   await evidence.getByText('条目依据', { exact: true }).click();
   await evidence.getByRole('listitem').first().locator('summary').click();
-  await evidence.getByText(/^[1-9]\d* 条来源记录$/).first().waitFor();
+  await evidence.getByRole('listitem').first().locator('dd').first().waitFor();
+  assert.doesNotMatch(await section.innerText(), /完整性摘要|[a-f0-9]{64}/i);
   const [file, response] = await Promise.all([
     page.waitForEvent('download'),
     page.waitForResponse(reply => new URL(reply.url()).pathname === api + '/export' && reply.request().method() === 'POST'),
@@ -965,7 +966,9 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     assert.equal(coverage.formalStatus, 'insufficient_coverage');
     assert.ok(coverage.formalBuildings > 0 && coverage.formalBuildings < coverage.catalogBuildings);
     assert.equal(coverage.reference.buildings, 1);
-    await trend.answer.getByText(/2026Q3 正式样本 .*覆盖不完整/).first().waitFor();
+    await trend.answer.getByText('查看口径', { exact: true }).click();
+    const methodology = trend.answer.getByRole('region', { name: '统计口径' });
+    await methodology.getByText(/2026Q3 正式样本 .*覆盖不完整/).first().waitFor();
     await trend.answer.getByRole('img', { name: /空置率趋势图/ }).locator('canvas').first().waitFor();
     await page.waitForFunction(() => {
       const canvases = document.querySelectorAll('[role="img"] canvas');
@@ -994,7 +997,8 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await cell(table(floor.answer, '单笔租赁成交'), secretValues[0]).waitFor();
     await cell(table(floor.answer, '楼层与单元分布'), '来源未核验').waitFor();
     await cell(table(floor.answer, '楼层与单元分布'), 'E2E-PRIVATE-1002').waitFor();
-    await floor.answer.getByText(/楼层面积在各单元行重复，不可逐行相加/).first().waitFor();
+    await floor.answer.getByText('查看口径', { exact: true }).click();
+    await floor.answer.getByRole('region', { name: '统计口径' }).getByText(/楼层面积在各单元行重复，不可逐行相加/).first().waitFor();
     const assets = await ask(page, prompts.assets);
     const assetDetail = await loadTurn(app, owner, assets.submitted);
     assert.equal(toolOutput(assetDetail, 'get_building_profile').modelAllowed, false);
@@ -1004,7 +1008,8 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const summary = await ask(aggregatePage, prompts.summary);
     assert.equal(toolOutput(await loadTurn(app, aggregateOnly, summary.submitted), 'query_transaction_summary').modelAllowed, false);
     await cell(table(summary.answer, '租赁成交汇总'), '受控不披露').waitFor();
-    await summary.answer.getByText(/聚合专用资格/).waitFor();
+    await summary.answer.getByText('查看口径', { exact: true }).click();
+    await summary.answer.getByRole('region', { name: '统计口径' }).getByText(/少于 .* 条的分组不交付/).waitFor();
     assert.deepEqual(observedRedactions, protectedTools, 'Missing protected continuation on the provider wire');
     assert.equal(report.sensitive.violations, 0);
   });
@@ -1061,7 +1066,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await sql.query('update private.ai_control_state set paused=true,revision=gen_random_uuid() where singleton');
     try {
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.getByText('当前模型服务暂不可用。', { exact: true }).waitFor();
+      await page.getByText('AI 助手暂时无法回答。', { exact: true }).waitFor();
       await question(page, prompts.basic[0]).waitFor();
       assert.equal(await promptInput(page).inputValue(), prompts.budget[0]);
       assert.ok(await composerButton(page, '发送').isDisabled());
@@ -1072,10 +1077,10 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await controlVersion(sql, { kind: 'hard', dailyUsd: 0.000000001 });
     try {
       await page.getByRole('button', { name: '重新检查', exact: true }).click();
-      await page.getByText('当前模型服务暂不可用。', { exact: true }).waitFor({ state: 'hidden' });
+      await page.getByText('AI 助手暂时无法回答。', { exact: true }).waitFor({ state: 'hidden' });
       const before = modelRequests.length;
       const deniedTurn = await send(page, prompts.budget[0]);
-      await page.getByRole('alert').getByText(/本次查询超过模型预算/).waitFor();
+      await page.getByRole('alert').getByText('暂时无法继续查询，请稍后重试或缩小范围。', { exact: true }).waitFor();
       const reservation = calls.find(event => event.requestId === turnId(deniedTurn) && event.action === 'reserve');
       assert.deepEqual([reservation?.status, reservation?.allowed, reservation?.reason], [200, false, 'global_daily']);
       assert.equal(modelRequests.length, before);

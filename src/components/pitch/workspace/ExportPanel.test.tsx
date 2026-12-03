@@ -33,7 +33,7 @@ it("shows page-specific disclosure limits, then exports the explicitly selected 
     flush={async () => detail} canClient disabled={false} />);
   await user.click(screen.getByRole("button", { name: "导出" }));
   await user.selectOptions(screen.getByLabelText("使用范围"), "client");
-  expect(await screen.findByText(/第 2 页 内部数据.*页面仅供内部使用/)).toBeInTheDocument();
+  expect(await screen.findByText(/第 2 页 内部数据.*仅限内部导出/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "生成文件" })).toBeDisabled();
   expect(requests.some(input => input.action === "export_start")).toBe(false);
 

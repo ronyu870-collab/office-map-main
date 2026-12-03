@@ -16,6 +16,7 @@ describe('P1 source-backed research result presentation', () => {
     render(<HomeQueryResult result={result} />);
     expect(screen.getByRole('table', { name: '本次结果的完整表格，分页不改变统计范围' })).toBeVisible();
     expect(screen.getByText(/2026 Q3 .*较 2026 Q2/)).toBeVisible();
+    fireEvent.click(screen.getByText('查看口径'));
     expect(screen.getByRole('region', { name: '样本可比性' })).toHaveTextContent('两期共同有效 3 栋');
     fireEvent.click(screen.getByText('分析与样本核查'));
     expect(screen.getByText(/样本构成不同，均值变化不能直接解释为市场真实变化/)).toBeInTheDocument();
@@ -24,8 +25,8 @@ describe('P1 source-backed research result presentation', () => {
     expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
     expect(within(table).getByRole('columnheader', { name: '逐楼简单平均' })).toBeInTheDocument();
     fireEvent.click(within(table).getByRole('button', { name: '查看来源：2026 Q3 全期间共同样本' }));
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('net_effective_rent');
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('total_area');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('净有效租金');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('总面积');
   });
 
   it('T07 shows a 180 to 80 rent alert with its rule and actual evidence', async () => {
@@ -47,19 +48,18 @@ describe('P1 source-backed research result presentation', () => {
     expect(details).toHaveTextContent('180'); expect(details).toHaveTextContent('80');
   });
 
-  it('T09 exposes the actual executed plan, table fields and version without displaying internal context', () => {
+  it('keeps the quarter and sample coverage available on demand', () => {
     const raw = buildAggregateResult(fixture(), 'rent');
-    const plan = { operation: 'aggregate', metric: 'rent', period: { year: 2026, quarter: 3 }, scope: { inventory: 'tracked', submarkets: ['CBD'] } };
-    const result = resultViewSchema.parse({ ...raw, parameters: { ...raw.parameters, scope: plan.scope, executedPlan: plan, semanticContext: { hidden: 'internal-context-marker' } } });
+    const result = resultViewSchema.parse({ ...raw, parameters: { ...raw.parameters, scope: { inventory: 'tracked' } } });
     render(<HomeQueryResult result={result} />);
-    expect(screen.getByRole('region', { name: '数据依据摘要' })).toHaveTextContent('2026 Q3，季度跟踪样本');
-    expect(screen.getByLabelText('重要数据限制')).toHaveTextContent('有效样本 3/4 栋');
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' })); fireEvent.click(screen.getByText('高级技术信息')); fireEvent.click(screen.getByText('实际执行条件'));
-    expect(JSON.parse(screen.getByText(/"operation": "aggregate"/).textContent!)).toEqual(plan);
-    expect(screen.getByText(/使用的数据表与字段/)).toHaveTextContent('building_metrics.net_effective_rent');
-    expect(screen.queryByText(/internal-context-marker/)).not.toBeInTheDocument();
+    const disclosure = screen.getByText('查看口径');
+    expect(disclosure.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(disclosure);
+    const methodology = screen.getByRole('region', { name: '统计口径' });
+    expect(methodology).toHaveTextContent('2026 Q3，季度跟踪样本');
+    expect(methodology).toHaveTextContent('3 / 4 栋');
     fireEvent.click(screen.getByRole('button', { name: /查看来源：面积加权净有效租金/ }));
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('尚未关联原件');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('2026 年第 3 季度');
   });
 
   it('T10 keeps missing data unknown and never presents a fictitious trend number', () => {
@@ -72,9 +72,9 @@ describe('P1 source-backed research result presentation', () => {
     expect(screen.getByRole('region', { name: '查询数据状态' })).toHaveTextContent('没有可用的指标数值');
     expect(screen.queryByRole('region', { name: '核心指标' })).not.toBeInTheDocument();
     expect(screen.queryByText('加权与简单平均')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-    fireEvent.click(screen.getByText('统计口径与限制'));
-    expect(screen.getByRole('region', { name: '统计口径与限制' })).toHaveTextContent('有效 0 栋');
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+    fireEvent.click(screen.getByText('查看口径'));
+    expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('0 / 4 栋');
   });
 
   it('discloses server-side anomaly truncation even when no individual records fit the response', async () => {

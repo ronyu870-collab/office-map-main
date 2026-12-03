@@ -488,9 +488,7 @@ export function ProposalPreview({ call, projectId, city, question, language, per
       <p>{[visible.brief.city, ...visible.brief.submarkets, visible.brief.period,
         visible.brief.buildingIds.length ? `${visible.brief.buildingIds.length} 栋楼宇` : null,
         pageReview ? null : `${visible.plan.slides.length} 页`].filter(Boolean).join(" · ")}</p>
-      {visible.selection === "scoped-sample" && !visible.candidateReviews?.length && <p>按需求范围选取的候选样本。{projectId
-        ? "可在「数据」中指定楼宇后重新核对。"
-        : "如需指定楼宇，可先打开项目设置。"}</p>}
+      {visible.selection === "scoped-sample" && !visible.candidateReviews?.length && <p>{projectId ? "可在「数据」中指定候选楼宇。" : "可在项目设置中指定候选楼宇。"}</p>}
     </>}
     {visible && visible.status !== "ready" && <p role="status">{visible.message}</p>}
     {visible && result && <MatchingReview key={inputKey} result={visible} language={language} question={result.input.question}

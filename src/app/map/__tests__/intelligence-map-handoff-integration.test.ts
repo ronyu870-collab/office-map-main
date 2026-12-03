@@ -7,9 +7,9 @@ const source = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
 describe('Intelligence → Map handoff contract', () => {
   it('builds the handoff from the confirmed AI result rather than raw customer text', () => {
-    const workspace = source('src/components/intelligence/IntelligenceWorkspace.tsx');
-    expect(workspace).toContain('createIntelligenceMapHandoff(parseResult)');
-    expect(workspace).toContain('router.push(mapHandoff.href)');
+    const workspace = source('src/components/intelligence/IntelligenceRecommendationWorkspace.tsx');
+    expect(workspace).toContain('createIntelligenceMapHandoff(plan.effectiveResult, selectedBuildings.map(item => item.id))');
+    expect(workspace).toContain('router.push(mapHref)');
     expect(workspace).not.toContain('router.push(`/map?requirement=');
   });
 

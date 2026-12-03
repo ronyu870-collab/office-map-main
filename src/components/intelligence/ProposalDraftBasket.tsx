@@ -51,20 +51,20 @@ function ScopedProposalDraftBasket({ scope }: { scope: ProposalDraftScope }) {
             <BriefcaseBusiness size={14} aria-hidden="true" />
           </div>
           <div>
-            <div className="text-[12px] font-semibold text-slate-900">客户方案</div>
-            <div className="text-[10px] text-slate-400">已选择 {count}/{MAX_PROPOSAL_CANDIDATES}</div>
+            <div className="text-xs font-semibold text-slate-900">客户方案</div>
+            <div className="text-xs text-slate-600">已选择 {count}/{MAX_PROPOSAL_CANDIDATES}</div>
           </div>
         </div>
         {count > 0 ? (
-          <button type="button" onClick={() => setDraft(clearProposalCandidates(scope))} className="text-[10px] text-slate-400 transition hover:text-slate-700">清空</button>
+          <button type="button" onClick={() => setDraft(clearProposalCandidates(scope))} className="text-xs text-slate-600 transition hover:text-slate-900">清空</button>
         ) : null}
       </div>
 
       <div className="max-h-[210px] overflow-y-auto px-3 py-2.5">
-        {draft?.items.length ? draft.items.map((item, index) => (
+        {count > 0 ? draft.items.map((item, index) => (
           <div key={item.buildingId} className="flex items-center gap-2 border-b border-slate-100 py-2 last:border-b-0">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-500">{index + 1}</span>
-            <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-700" title={item.buildingName}>{item.buildingName}</span>
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">{index + 1}</span>
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-700" title={item.buildingName}>{item.buildingName}</span>
             <button
               type="button"
               onClick={() => setDraft(removeProposalCandidate(scope, item.buildingId))}
@@ -75,19 +75,17 @@ function ScopedProposalDraftBasket({ scope }: { scope: ProposalDraftScope }) {
             </button>
           </div>
         )) : (
-          <div className="py-4 text-center text-[11px] leading-5 text-slate-400">
-            打开候选楼宇详情，点击“加入客户方案”。
-          </div>
+          <div className="py-4 text-center text-xs leading-5 text-slate-600">暂无候选楼宇</div>
         )}
       </div>
 
       <div className="border-t border-slate-200/80 p-3">
         {count > 0 ? (
-          <Link href="/intelligence/proposal" className="flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3 text-[11px] font-medium text-white transition hover:opacity-90">
+          <Link href="/intelligence/proposal" className="flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3 text-xs font-medium text-white transition hover:opacity-90">
             查看候选方案 <ArrowRight size={12} aria-hidden="true" />
           </Link>
         ) : (
-          <Button type="button" size="sm" variant="secondary" disabled className="w-full">请先选择候选项目</Button>
+          <Button type="button" size="sm" variant="secondary" disabled className="w-full">查看候选方案</Button>
         )}
       </div>
     </aside>

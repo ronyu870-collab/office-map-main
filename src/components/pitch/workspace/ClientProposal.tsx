@@ -7,7 +7,7 @@ import { WorkspaceError, type Call } from "./client";
 import styles from "./workspace.module.css";
 
 const exclusions: Record<keyof ClientPlan["excluded"], string> = {
-  not_approved: "未发布、仅内部使用或含测试数据",
+  not_approved: "素材未获对客许可",
   unverified: "来源或图件未经核验",
   media: "附图未获对客许可",
   case_review: "案例展示版未获批或尚未完成脱敏",
@@ -92,11 +92,8 @@ export function ClientProposal({ call, projectId, question, disabled, onGenerati
   }
 
   return <section className={styles.form} aria-label="核对对客素材">
-    <div>
-      <p>从以下已发布且获批对客的中文素材中选页，按选取顺序生成独立副本。请在副本中检查成品，再导出 PPTX 或 PDF。</p>
-      <p>自动排除内部季度和成交快照、原稿中的手工内容，以及未获批或未完成必要脱敏的素材和图件。</p>
-      {question && <details><summary>查看策划要求（供选页参考）</summary><p>{question}</p></details>}
-    </div>
+    {plan?.materials.length ? <p>按勾选顺序将获批素材加入独立副本。</p> : null}
+    {question && <details><summary>查看提案需求</summary><p>{question}</p></details>}
     {error && <p role="alert">{error}</p>}
     {!plan && !error && <p role="status">正在核对素材授权…</p>}
     {!plan && error && <Button onClick={refresh} disabled={running}>重新加载</Button>}
@@ -111,13 +108,13 @@ export function ClientProposal({ call, projectId, question, disabled, onGenerati
               const checked = event.currentTarget.checked;
               setSelected(value => checked ? [...value, material] : value.filter(pin => pin.id !== material.id));
             }} />
-          <span>{material.title}<span>版本 {material.version}{index >= 0 && " · 选取顺序 " + (index + 1)}</span></span>
+          <span className={styles.clientMaterial}>{material.title}{index >= 0 && <span>第 {index + 1} 项</span>}</span>
         </label>;
       })}
-      {Object.keys(plan.excluded).length > 0 && <div className={styles.notice}>
-        <strong>本批资料排除项</strong>
+      {Object.keys(plan.excluded).length > 0 && <details>
+        <summary>未纳入的素材</summary>
         <ul>{Object.entries(plan.excluded).map(([reason, count]) => <li key={reason}>{exclusions[reason as keyof typeof exclusions]} · {count} 份</li>)}</ul>
-      </div>}
+      </details>}
       <div className={styles.actions}>
         {cursors.length > 1 && <Button variant="secondary" disabled={running}
           onClick={() => { setPlan(undefined); setError(""); setCursors(value => value.slice(0, -1)); }}>上一批</Button>}

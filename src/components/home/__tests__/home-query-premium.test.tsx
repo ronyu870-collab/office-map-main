@@ -55,13 +55,9 @@ it('shows material uncertainty once beside a single entity without hiding its ev
   const original = JSON.stringify(result);
   render(<Workspace><HomeQueryResult result={result} /></Workspace>);
   expect(screen.getByRole('region', { name: '记录摘要' })).toHaveTextContent('未知');
-  const notices = screen.getAllByLabelText('重要数据限制');
-  expect(notices).toHaveLength(1);
-  expect(notices[0]).toHaveTextContent('不按零处理');
-  expect(notices[0]).toHaveTextContent('尚未核验');
-  expect(notices[0]).toHaveTextContent('含历史来源');
-  fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-  expect(screen.getByRole('region', { name: '数据依据' })).toBeInTheDocument();
+  expect(screen.getByText('查看口径').closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+  expect(screen.getByRole('region', { name: '候选来源' })).toBeInTheDocument();
   expect(JSON.stringify(result)).toBe(original);
 });
 it('retains local table state through workspace opening, source switching and return without chart or query calls', async () => {
@@ -76,7 +72,7 @@ it('retains local table state through workspace opening, source switching and re
   fireEvent.click(within(panel).getByRole('button', { name: '查看来源：建筑高度 210' }));
   expect(screen.queryByRole('region', { name: '数据工作区' })).not.toBeInTheDocument();
   expect(screen.getByRole('region', { name: '数据依据' })).toHaveTextContent('210');
-  expect(screen.getByText('高级技术信息').closest('details')).not.toHaveAttribute('open');
+  expect(screen.getByText('查看口径').closest('details')).not.toHaveAttribute('open');
   fireEvent.click(screen.getByRole('button', { name: '返回对话' }));
   expect(screen.getByRole('searchbox')).toHaveValue('A');
   expect(screen.getByRole('checkbox', { name: '选择A座' })).toBeChecked();
@@ -89,7 +85,7 @@ it('supports source drawer keyboard close, exact evidence and focus restoration'
   const trigger = screen.getByRole('button', { name: /查看来源：面积加权/ });
   await user.click(trigger);
   expect(screen.getByRole('dialog', { name: '数据依据' })).toHaveAttribute('aria-modal', 'true');
-  expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('net_effective_rent');
+  expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('净有效租金');
   await user.keyboard('{Escape}'); expect(trigger).toHaveFocus();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });

@@ -6,7 +6,19 @@
 @media print {
   .proposal-print {
     page: candidate-proposal;
+    display: block;
     min-height: 0;
+    background: white;
+  }
+
+  .proposal-print > header {
+    display: none;
+  }
+
+  .proposal-print > div,
+  .proposal-print > div > main {
+    display: block;
+    overflow: visible;
   }
 
   .proposal-print article {

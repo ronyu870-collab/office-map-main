@@ -26,3 +26,5 @@
 .table table { border-collapse: collapse; width: 100%; }
 .table th, .table td { border-bottom: 1px solid #d7dbe1; padding: 8px; text-align: left; min-width: 100px; font-weight: 400; }
 .table th { font-weight: 600; }
+.contentPreview { display: grid; min-width: 0; gap: 12px; margin-block: 16px; }
+.contentPreview h3 { font-size: inherit; font-weight: 600; }

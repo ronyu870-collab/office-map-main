@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildRecommendationPlan, type RecommendationResponse } from '@/src/lib/intelligence/recommendationEngine';
 import { IntelligenceRecommendationWorkspace } from '../IntelligenceRecommendationWorkspace';
@@ -77,31 +77,62 @@ it('can locate a selected soft-requirement candidate but blocks delivery when re
   fireEvent.click(screen.getByRole('button', { name: /在地图核验/ }));
   const href = state.push.mock.calls[0]?.[0];
   expect(href && new URL(href, location.origin).searchParams.get('building')).toBe(ids[0]);
-  fireEvent.change(input(), { target: { value: '改为关注交通' } });
-  expect(screen.getByText(`当前候选对应需求：${original}`)).toBeVisible();
+  const requirement = input();
+  requirement.focus();
+  fireEvent.change(requirement, { target: { value: '改为关注交通' } });
+  expect(screen.getByRole('heading', { name: '测试楼宇 1' })).toBeVisible();
   expect(screen.getByRole('button', { name: /在地图核验/ })).toBeDisabled();
   expect(screen.getByRole('button', { name: /生成方案/ })).toBeDisabled();
   let resolve!: (value: RecommendationResponse) => void;
   state.recommend.mockReturnValueOnce(new Promise(done => { resolve = done; }));
-  fireEvent.click(screen.getByRole('button', { name: '重新推荐' }));
+  fireEvent.keyDown(requirement, { key: 'Enter', ctrlKey: true });
+  expect(state.recommend).toHaveBeenLastCalledWith('改为关注交通', 'token', expect.any(AbortSignal));
   expect(screen.getByRole('button', { name: /在地图核验/ })).toBeDisabled();
   expect(screen.getByRole('button', { name: /生成方案/ })).toBeDisabled();
   await act(async () => resolve(response));
-  expect(screen.getByText('当前候选对应需求：改为关注交通')).toBeVisible();
+  expect(input()).toBe(requirement);
+  expect(requirement).toHaveFocus();
+  expect(requirement).toHaveValue('改为关注交通');
   expect(screen.getByRole('button', { name: /生成方案/ })).toBeEnabled();
 });
 
 it('shows every verification condition in engine priority order', async () => {
   const items = ['实时面积', '交付日期', '地铁距离', '未解析需求', '尚未量化的偏好'];
-  state.recommend.mockResolvedValueOnce({ ...response, plan: { ...response.plan, verificationRequired: items } });
+  const [first, ...remaining] = response.plan.recommendations;
+  const sharedCaution = '标准层约 2,000㎡，仅供空间尺度参考，不代表当前有对应可租单元';
+  const projectCaution = '现有楼书数据未验证客户要求的绿色认证';
+  state.recommend.mockResolvedValueOnce({
+    ...response,
+    plan: {
+      ...response.plan,
+      verificationRequired: items,
+      recommendations: [{ ...first, cautions: [sharedCaution, projectCaution] }, ...remaining],
+    },
+  });
   render(<IntelligenceRecommendationWorkspace />);
   await generate();
-  const header = screen.getByText(/待核验 5 项/);
-  expect(header.parentElement?.textContent).toContain(items.map(item => '• ' + item).join(''));
+  const header = screen.getByRole('heading', { name: '待确认' });
+  const list = within(header.parentElement!).getAllByRole('listitem');
+  expect(list.map(item => item.textContent)).toEqual(items);
+  const firstCard = within(screen.getAllByRole('article')[0]);
+  fireEvent.click(firstCard.getByRole('button', { name: '展开分析' }));
+  expect(firstCard.getByText(projectCaution)).toBeVisible();
+  expect(firstCard.queryByText(sharedCaution)).not.toBeInTheDocument();
 });
 
 it('shows the client requirement without pilot or model badges', () => {
   render(<IntelligenceRecommendationWorkspace />);
   expect(input()).toBeVisible();
   expect(screen.queryByText(/Pilot Preview|DeepSeek/i)).not.toBeInTheDocument();
+});
+
+it.each([
+  ['望京／酒仙桥 · 地铁便利', '望京或酒仙桥，800–1200㎡，预算7元以内，11月入住，优先甲级项目、地铁便利'],
+  ['CBD 甲级 · 预算控制', 'CBD，预算9元以内，只考虑甲级写字楼，地铁方便，优先LEED认证'],
+  ['中关村 · 成本与物业', '中关村，500–800㎡，控制成本，优先交通便利和成熟物业管理'],
+])('fills the original example for %s without requesting a recommendation', (label, text) => {
+  render(<IntelligenceRecommendationWorkspace />);
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  expect(input()).toHaveValue(text);
+  expect(state.recommend).not.toHaveBeenCalled();
 });

@@ -79,12 +79,10 @@ try {
     if (variant === 'after') {
       assert.deepEqual(businessOrder, ['/map', ...(role === 'admin' ? ['/intelligence'] : []), '/lease-submission', '/update', '/oss', '/research',
         ...(role === 'admin' ? ['/quarterly-research/v2', '/occupier-insights/v2'] : [])]);
-      assert.equal(await nav.getByText('仅管理员可见', { exact: true }).count(), role === 'admin' ? 2 : 0);
-      if (role === 'admin') {
-        for (const name of ['北京写字楼季度研究', '企业选址洞察报告']) {
-          const link = nav.getByRole('link', { name, exact: true });
-          assert.equal(await link.getByText('仅管理员可见', { exact: true }).isVisible(), true);
-        }
+      for (const name of ['AI 选址', '北京写字楼季度研究', '企业选址洞察报告']) {
+        const link = nav.getByRole('link', { name, exact: true });
+        if (role === 'admin') await link.waitFor({ state: 'visible' });
+        else assert.equal(await link.count(), 0, name);
       }
     }
     const initialScrollTop = await page.locator('main > div').evaluate(el => el.scrollTop);

@@ -19,7 +19,6 @@ describe('Intelligence recommended shortlist contract', () => {
     expect(workspace).toContain('核心推荐理由');
     expect(workspace).toContain('评分构成');
     expect(workspace).toContain("aiPreselected ? 'AI 预选' : '已确认'");
-    expect(workspace).toContain('查看技术信息');
     expect(workspace).not.toContain('AI 推荐 shortlist');
     expect(workspace).toContain('方案候选 {selectedIds.length} / 5');
     expect(workspace).toContain('需求已修改');

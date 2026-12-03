@@ -6,6 +6,7 @@ import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { WorkspaceShell } from '@/src/components/layout';
 import { AppHeader, Button } from '@/src/components/ui';
 import { reviewStatusLabels, type Candidate, type CandidatePage, type ReviewStatus, type SaveReview } from '@/src/lib/leaseExpiry/contracts';
+import { expiryNeedsReview } from '@/src/lib/leaseExpiry/timeline';
 import { LeaseReviewError, listLeaseReviews, saveLeaseReview } from '@/src/services/leaseExpiryApi';
 
 const control = 'min-h-11 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[var(--cd-color-brand)]';
@@ -17,15 +18,14 @@ const candidateKey = (item: Candidate) => `${item.source_kind}:${item.source.id}
 const sourceLabel = (item: Candidate) => item.source_kind === 'live' ? '日常填报' : '历史导入';
 const value = (text: unknown) => text === null || text === undefined || text === '' ? '—' : String(text);
 
-export function LeaseExpiryWorkspace({ trialLabel }: { trialLabel?: string } = {}) {
+export function LeaseExpiryWorkspace() {
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
   const permitted = status === 'authenticated' && session?.role === 'admin' && !isImpersonating;
   return <WorkspaceShell className="h-[100dvh]" header={<AppHeader title="预计到期线索" />}>
     <div className="h-full overflow-y-auto overscroll-contain">
-    {trialLabel ? <p role="note" className="mx-auto max-w-5xl px-4 pt-4 text-sm text-[var(--cd-color-text-secondary)] sm:px-6">{trialLabel}</p> : null}
     {permitted && session ? <LeaseExpiryReviewPanel key={session.user.id} token={session.session.access_token} /> :
-      <div className="mx-auto max-w-5xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '此清单仅供管理员试用，请登录管理员账号并退出用户模拟。'}</p><a className="mt-4 inline-flex min-h-11 items-center underline" href="/intelligence">返回业务智能</a></div>}
+      <div className="mx-auto max-w-7xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '请使用管理员本人账号查看到期线索。'}</p><a className="mt-4 inline-flex min-h-11 items-center underline" href="/intelligence">返回业务智能</a></div>}
     </div>
   </WorkspaceShell>;
 }
@@ -101,16 +101,26 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
       if (!mounted.current || epoch !== accessEpoch.current) return;
       setSelected({ ...selected, review }); setDraft({ status: review.status, notes: review.notes, evidence_reference: review.evidence_reference });
       setData(previous => previous && { ...previous, items: previous.items.map(item => candidateKey(item) === candidateKey(selected) ? { ...item, review } : item) });
-      setNotice('补充记录已保存，预计到期区间仍按成交数据计算。'); attempt.current = null;
+      setNotice('补充记录已保存。'); attempt.current = null;
     } catch (reason) { fail(reason); }
     finally { if (mounted.current) setSaving(false); }
   }
-  return <div ref={panelRef} className="mx-auto w-full max-w-5xl space-y-5 px-4 py-5 text-sm leading-6 sm:px-6">
+  const estimateAvailable = selected?.source_available && selected.proxy_start && selected.proxy_end;
+  const reviewReasons = selected ? [
+    !selected.source_available ? '原成交已删除，补充记录仅供查看' : !estimateAvailable && '成交期间或租期不满足估算条件',
+    selected.review?.status === 'source_conflict' && (estimateAvailable ? '来源有差异，按录入值估算' : '来源有差异'),
+    selected.review?.status === 'missing_info' && '资料不足',
+    selected.has_later_name_match && '同名企业与楼宇有较晚成交，可能涉及续租或迁移',
+    selected.review && selected.review.source_fingerprint !== selected.source_fingerprint && '成交资料已变更，请核对原有补充记录',
+  ].filter(Boolean) : [];
+  return <div ref={panelRef} className="mx-auto w-full max-w-7xl space-y-5 px-4 py-5 text-sm leading-6 sm:px-6">
     <a href="/intelligence" className="inline-flex min-h-11 items-center text-[var(--cd-color-brand)] underline">返回业务智能</a>
-    <section className="space-y-2">
+    <section className="sm:grid sm:grid-cols-[auto_1fr] sm:items-baseline sm:gap-x-4">
       <h2 className="text-lg font-semibold">未来 6 个月的预计到期线索</h2>
-      <p>根据已有成交期间和租期自动估算，无需先补合同或逐条审核。结果用于发现跟进机会，不是已确认的合同到期日。</p>
-      <p className="text-[var(--cd-color-text-secondary)]">管理员试点，暂不推送 Broker。日常填报与历史导入统一计算；仅纳入有日期或季度、租期为 1–120 个整数月的记录；未出现的记录不代表没有到期机会。</p>
+      <details>
+        <summary className="min-h-11 cursor-pointer py-2 text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]">口径说明</summary>
+        <p>日常填报和历史导入均按成交期间加录入租期估算。仅纳入有日期或季度且租期为 1–120 个整月的成交，观察窗口截至结束日前一天。预计到期仅供跟进参考。</p>
+      </details>
     </section>
     {error && <div role="alert" className="rounded-md border border-[var(--cd-color-border)] bg-white p-3"><p>{error}</p>{!blocked && <Button className="mt-2 min-h-11" onClick={() => setReload(n => n + 1)}>重试读取清单</Button>}</div>}
     {notice && <p role="status">{notice}</p>}
@@ -124,14 +134,14 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
         }}><option value="window">未来 6 个月线索</option><option value="saved">全部已补充记录</option></select></label>
         <Button type="submit" className="min-h-11" disabled={saving}>筛选</Button>
       </form>
-      <div aria-live="polite">{loading ? '正在读取…' : data ? `${data.total} 条 · 观察窗口 ${data.as_of} 至 ${data.window_end}（不含结束日）` : '尚未取得清单'}</div>
+      <div aria-live="polite">{loading ? '正在读取…' : data ? `${data.total} 条 · 观察窗口 ${data.as_of} 至 ${data.window_end}` : '尚未取得清单'}</div>
       {data && !selected && <section aria-label="预计到期候选" className="divide-y divide-[var(--cd-color-border)] rounded-md border border-[var(--cd-color-border)] bg-white">
-        {data.items.length === 0 && <p className="p-4">当前范围没有匹配记录；这不代表没有真实到期租约。</p>}
+        {data.items.length === 0 && <p className="p-4">当前范围暂无匹配记录。</p>}
         {data.items.map(item => <button key={candidateKey(item)} type="button" disabled={saving || loading} onClick={() => choose(item)}
           className="block w-full space-y-1 p-4 text-left hover:bg-[var(--cd-color-surface-alt)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] disabled:opacity-60">
           <span className="block break-words font-medium">{value(item.source.company)} · {value(item.source.building)}</span>
           <span className="block">{sourceLabel(item)} · {item.source_available ? `预计到期 ${value(item.proxy_start)} — ${value(item.proxy_end)}` : '原成交已删除 · 只读历史记录'}</span>
-          <span className="block text-[var(--cd-color-text-secondary)]">{item.review?.status === 'source_conflict' ? '来源有差异，按录入值估算' : item.review?.status === 'missing_info' ? '资料可后续补充' : '自动估算'}{item.has_later_name_match ? ' · 有较晚同名成交，可能涉及续租或迁移' : ''}{item.review && item.review.source_fingerprint !== item.source_fingerprint ? ' · 原始资料已变更' : ''}</span>
+          {item.source_available && (expiryNeedsReview(item) || item.review?.status === 'missing_info') && <span className="block text-[var(--cd-color-text-secondary)]">待核对</span>}
         </button>)}
       </section>}
       {data && !selected && <nav aria-label="候选分页" className="flex items-center justify-between gap-3"><Button variant="secondary" className="min-h-11" disabled={loading || saving || filter.page <= 1} onClick={() => { if (canLeave()) { setSelected(null); setFilter({ ...filter, page: filter.page - 1 }); } }}>上一页</Button><span>第 {data.page} 页</span><Button variant="secondary" className="min-h-11" disabled={loading || saving || filter.page * data.page_size >= data.total} onClick={() => { if (canLeave()) { setSelected(null); setFilter({ ...filter, page: filter.page + 1 }); } }}>下一页</Button></nav>}
@@ -139,29 +149,24 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
         <Button variant="secondary" className="min-h-11" disabled={saving} onClick={() => { if (canLeave()) setSelected(null); }}>返回清单</Button>
         <h2 className="break-words text-lg font-semibold">{value(selected.source.company)} · 预计到期</h2>
         <div className="space-y-2">
-          {!selected.source_available ? <p>原成交已删除，以下为已存补充记录，不再参与预计到期计算。</p> : selected.proxy_start && selected.proxy_end ? <p>预计到期区间：{selected.proxy_start} — {selected.proxy_end}</p> : <p>当前成交期间或租期不满足估算条件，已存补充记录仍可查看。</p>}
-          <p className="text-[var(--cd-color-text-secondary)]">按成交期间加录入租期自动估算，可直接作为跟进参考；实际起租、续租或搬迁可能使结果变化。</p>
-          {selected.review?.status === 'source_conflict' && <p>存在来源差异，当前仍按系统录入值估算。</p>}
-          {selected.review?.status === 'missing_info' && <p>已标记资料不足，可在跟进中补充，不影响显示预计到期线索。</p>}
-          {selected.has_later_name_match && <p>同名企业与楼宇有较晚成交记录，可能涉及续租或迁移，不自动合并为同一合同。</p>}
-          {selected.review && selected.review.source_fingerprint !== selected.source_fingerprint && <p>成交资料已有变化，预计区间按最新数据计算；此前补充记录需重新对照。</p>}
+          {estimateAvailable && <p>预计到期区间：{selected.proxy_start} — {selected.proxy_end}</p>}
+          {reviewReasons.length > 0 && <p>{estimateAvailable && '待核对：'}{reviewReasons.join('；')}。</p>}
         </div>
         <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {[
             ['数据来源', sourceLabel(selected)],
             ['成交期间', `${value(selected.source.period_start)} — ${value(selected.source.period_end)}`],
             ['录入租期', `${value(selected.source.lease_term_months)} 个月${selected.source_kind === 'history' ? `；原文：${value(selected.source.source_lease_term_raw)}` : ''}`],
-            ['期间依据', selected.source.period_source?.includes('inferred') ? '由信息日期推定，非合同起租日' : '使用系统记录的成交期间，非合同起租日'],
+            ['期间依据', selected.source.period_source?.includes('inferred') ? '由资料日期推定' : '录入的成交期间'],
             ['原资料信息日期', value(selected.source.source_info_date)],
             ['楼宇关联范围', ({ exact: '精确关联', project: '项目级关联，不能确定楼座', reference: '参考关联', unmapped: '尚未关联' } as Record<string, string>)[selected.source.building_match_scope] ?? selected.source.building_match_scope],
-            ['来源定位', selected.source_kind === 'live' ? '系统内日常成交填报，按最新已保存数据计算' : `${value(selected.source.source_file)} / ${value(selected.source.source_sheet)} / 第 ${value(selected.source.source_row)} 行`],
+            ['来源定位', selected.source_kind === 'live' ? '成交填报' : `${value(selected.source.source_file)} / ${value(selected.source.source_sheet)} / 第 ${value(selected.source.source_row)} 行`],
           ].map(([label, text]) => <div key={label} className="min-w-0"><dt className="text-[var(--cd-color-text-secondary)]">{label}</dt><dd className="break-words">{text}</dd></div>)}
         </dl>
         <details key={candidateKey(selected)} className="border-t border-[var(--cd-color-border)] pt-2">
           <summary className="min-h-11 cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]">补充资料或标记问题（可选）</summary>
           <div className="space-y-4 pt-2">
-          <p>有新情况时再补充，不需要为查看线索填写。保存不会修改原始成交或确认合同到期日。</p>
-        {selected.review && <p>已存补充记录版本 {selected.review.revision} · {new Date(selected.review.updated_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）</p>}
+        {selected.review && <p>最近补充于 {new Date(selected.review.updated_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）</p>}
         <fieldset disabled={saving || !selected.source_available} className="space-y-4">
           <label className="block">资料标记<select className={control} value={draft.status} onChange={e => setDraft({ ...draft, status: e.target.value as ReviewStatus })}>{Object.entries(reviewStatusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <label className="block">依据定位<input className={control} value={draft.evidence_reference} maxLength={1000} placeholder="选填：已有资料位置或沟通记录" onChange={e => setDraft({ ...draft, evidence_reference: e.target.value })} /></label>
@@ -169,7 +174,7 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
         </fieldset>
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" className="min-h-11" loading={saving} loadingLabel="正在保存…" disabled={!selected.source_available || saving || conflict || (draft.status !== 'pending' && !draft.notes.trim())} onClick={() => void save()}>保存补充记录</Button>
-          <span>{dirty ? '有未保存的修改' : '补充信息不改变自动估算'}</span>
+          {dirty && <span>有未保存的修改</span>}
           {conflict && <Button variant="secondary" className="min-h-11" onClick={() => { if (canLeave()) { setSelected(null); setConflict(false); setReload(n => n + 1); } }}>放弃当前输入并重新载入</Button>}
         </div>
           </div>

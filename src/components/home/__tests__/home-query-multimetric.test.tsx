@@ -46,19 +46,19 @@ describe('P1 follow-up multi-metric result presentation', () => {
 
   it('shows both metric values and distinct valid samples without opening details', () => {
     render(<HomeQueryResult result={multiResult('aggregate')} />);
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-    fireEvent.click(screen.getByText('统计口径与限制'));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+    fireEvent.click(screen.getByText('查看口径'));
     const rent = screen.getByRole('region', { name: '净有效租金依据' });
     const vacancy = screen.getByRole('region', { name: '空置率依据' });
-    expect(rent).toHaveTextContent('有效样本：3 栋');
-    expect(vacancy).toHaveTextContent('有效样本：2 栋');
+    expect(rent).toHaveTextContent('有效样本：3 / 4 栋');
+    expect(vacancy).toHaveTextContent('有效样本：2 / 4 栋');
     expect(rent).toHaveTextContent('按有效总面积加权');
     expect(vacancy).toHaveTextContent('有效空置面积合计 ÷ 有效总面积合计');
     expect(screen.getByRole('region', { name: '净有效租金指标' })).toHaveTextContent('170');
     expect(screen.getByRole('region', { name: '空置率指标' })).toHaveTextContent('17.5');
     fireEvent.click(within(screen.getByRole('region', { name: '空置率指标' })).getByRole('button'));
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('vacant_area');
-    expect(screen.getByRole('region', { name: '来源详情' })).not.toHaveTextContent('net_effective_rent');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('空置面积');
+    expect(screen.getByRole('region', { name: '来源详情' })).not.toHaveTextContent('净有效租金');
   });
 
   it('places the evidence next to the conclusion and a real delivery notice after it, including on restored replies', () => {
@@ -77,7 +77,7 @@ describe('P1 follow-up multi-metric result presentation', () => {
     expect(evidence.compareDocumentPosition(screen.getByText(missing))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.queryByText(legacy)).not.toBeInTheDocument();
     fireEvent.click(evidence);
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('net_effective_rent');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('净有效租金');
   });
 
   it('accepts reordered archived metric bindings without changing the facts', () => {
@@ -132,9 +132,9 @@ describe('P1 follow-up multi-metric result presentation', () => {
   it('shows an entirely missing second metric as unknown, retaining its selection and zero valid sample', async () => {
     render(<HomeQueryResult result={multiResult('aggregate', true)} />);
     expect(screen.getByRole('region', { name: '空置率指标' })).toHaveTextContent('未知：无有效样本');
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-    fireEvent.click(screen.getByText('统计口径与限制'));
-    expect(screen.getByRole('region', { name: '空置率依据' })).toHaveTextContent('有效样本：0 栋');
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+    fireEvent.click(screen.getByText('查看口径'));
+    expect(screen.getByRole('region', { name: '空置率依据' })).toHaveTextContent('有效样本：0 / 4 栋');
   });
 
   it('keeps a missing metric available in the chart selector and draws no substitute zero', async () => {
@@ -153,8 +153,8 @@ describe('P1 follow-up multi-metric result presentation', () => {
 
   it('switches grouped trends without losing the independent group sample summaries', async () => {
     render(<HomeQueryResult result={multiResult('group_trend')} requestId={requestId} scope={scope} />);
-    fireEvent.click(screen.getByRole('button', { name: '数据依据' }));
-    fireEvent.click(screen.getByText('统计口径与限制'));
+    fireEvent.click(screen.getByRole('button', { name: '候选来源' }));
+    fireEvent.click(screen.getByText('查看口径'));
     expect(screen.getByRole('region', { name: '净有效租金依据' })).toHaveTextContent('CBD');
     expect(screen.getByRole('region', { name: '空置率依据' })).toHaveTextContent('金融街');
     fireEvent.click(screen.getByRole('button', { name: '关闭来源' }));
@@ -175,8 +175,8 @@ describe('P1 follow-up multi-metric result presentation', () => {
     expect(client.chart.mock.calls[1][3]).toEqual({ kind: 'heatmap', metric: 'vacancy' });
     const plot = await screen.findByRole('figure', { name: '同源查询图表' });
     fireEvent.click(within(plot).getAllByRole('button', { name: /查看来源：CBD/ })[0]);
-    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('vacant_area');
-    expect(screen.getByRole('region', { name: '来源详情' })).not.toHaveTextContent('net_effective_rent');
+    expect(screen.getByRole('region', { name: '来源详情' })).toHaveTextContent('空置面积');
+    expect(screen.getByRole('region', { name: '来源详情' })).not.toHaveTextContent('净有效租金');
   });
 
   it('retries only the selected metric chart after a network failure without restoring a stale chart', async () => {

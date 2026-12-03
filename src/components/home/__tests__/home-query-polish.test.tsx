@@ -75,7 +75,7 @@ describe('AI experience regression fixes', () => {
   it('removes the requested notice and its stale accessible description while keeping help reachable', async () => {
     const { input } = await open();
     expect(screen.queryByText(/提问与回答会留存供获权审计/)).not.toBeInTheDocument();
-    expect(input.getAttribute('aria-describedby')).not.toContain('home-query-notice');
+    expect(input).not.toHaveAttribute('aria-describedby');
     fireEvent.click(screen.getByRole('button', { name: '能力与范围' }));
     expect(screen.getByText(/我是 Colliers AI，高力国际北京办公楼市场的智能研究助手/)).toBeVisible();
   });
