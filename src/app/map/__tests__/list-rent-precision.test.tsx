@@ -16,7 +16,13 @@ it.each(['card','compact','full'] as const)('%s preserves a common one-decimal r
     const rendered=render(tree);
     const label=screen.getByText(/^净有效租金/,{selector:'dt'});
     const result=label.parentElement!.querySelector('dd')!;
-    expect(result.textContent).toBe(text+(view==='card'?'元/㎡/月':view==='full'&&value!==null?' 元/㎡/月':''));
+    if (view === 'compact') {
+      expect(result.firstChild?.textContent).toBe(text);
+      expect(result.querySelector('.workspace-result-unit')).toHaveTextContent('元/㎡/月');
+    } else {
+      const unit = view === 'card' ? '元/㎡/月' : value !== null ? ' 元/㎡/月' : '';
+      expect(result.textContent).toBe(text + unit);
+    }
     expect(screen.getByText(/80,000/)).toBeVisible();
     rendered.unmount();
   }
