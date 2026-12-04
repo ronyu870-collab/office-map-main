@@ -24,10 +24,14 @@ export async function verifyShortViewport(page, { base }) {
     assert.ok(mapStrip >= 82, `region keeps real map room below short tools: ${mapStrip}`);
     await page.screenshot({ path: `/tmp/map-short-region-${viewport.width}.png`, animations: 'disabled' });
     await page.getByRole('searchbox', { name: '搜索楼宇、子市场、业主或物业', exact: true }).fill('CBD');
-    await page.getByRole('button', { name: '搜索：CBD', exact: true }).waitFor();
+    const searchResult = page.getByRole('button', { name: /^CBD甲楼 CBD/ });
+    await page.getByRole('button', { name: '清空地图搜索', exact: true }).waitFor();
+    await searchResult.waitFor();
+    const toolbar = page.locator('.map-workspace-toolbar');
+    assert.equal(await toolbar.locator('.map-filter-summary').count(), 0, 'short tools keep active conditions in the filter drawer');
     const stage = await page.locator('.map-workspace-layout').boundingBox();
     assert.ok(stage.height >= viewport.height * .4, `short viewport ${viewport.width}×${viewport.height} retains at least 40% for map and reading: ${stage.height}`);
-    assert.ok(await page.locator('.map-workspace-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'short tools do not overflow horizontally');
+    assert.ok(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'short tools do not overflow horizontally');
     const tools = page.getByRole('button', { name: '市场与制图', exact: true });
     assert.equal(await tools.getAttribute('aria-expanded'), 'false');
     const stats = page.getByRole('region', { name: '市场实时指标', exact: true });
@@ -48,7 +52,7 @@ export async function verifyShortViewport(page, { base }) {
     await tools.click();
     await page.setViewportSize(viewport);
     // Search results can take over the panel; select the same project again.
-    await page.getByRole('button', { name: /^CBD甲楼 CBD/ }).click();
+    await searchResult.click();
     await panel.waitFor();
     await clickWorkspaceAction(page, '全屏阅读工作区');
     await panel.getByRole('tab', { name: '成交与资料', exact: true }).click();

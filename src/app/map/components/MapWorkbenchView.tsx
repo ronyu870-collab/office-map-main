@@ -16,6 +16,7 @@ import type { WorkspaceView } from '../workspace/workspaceState';
 import { MapWorkspaceLayout } from './MapWorkspaceLayout';
 import { WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { MapDisclosure } from './MapDisclosure';
+import { MapFilterSummary } from './MapFilterSummary';
 import { MapMarketDataDetails } from './MarketDataDetails';
 import { submarketScale, SUBMARKET_LEED_COLORS, SUBMARKET_NEUTRAL, SUBMARKET_PROJECT_COLOR } from '../runtime/mapSubmarketPresentation';
 import { compactMarketArea } from '../model/mapMetricPresentation';
@@ -166,25 +167,31 @@ function IconButton({
   label,
   text,
   active = false,
+  filterCount = 0,
   onClick,
   children,
 }: {
   label: string;
   text?: string;
   active?: boolean;
+  filterCount?: number;
   onClick: () => void;
   children: React.ReactNode;
 }) {
+  const title = filterCount > 0 ? `筛选（已选 ${filterCount} 项条件）` : undefined;
   return (
-    <Tooltip content={label}><button
+    <Tooltip content={title ?? label}><button
       type="button"
       aria-label={label}
       aria-pressed={active}
+      data-has-filters={filterCount > 0 || undefined}
+      title={title}
       onClick={onClick}
       className={`map-tool-button ${text ? 'map-tool-button--text' : ''}`}
     >
       {children}
       {text ? <span aria-hidden="true">{text}</span> : null}
+      {filterCount > 0 && <span className="map-filter-count" aria-hidden="true">{filterCount}</span>}
     </button></Tooltip>
   );
 }
@@ -552,37 +559,61 @@ export function MapWorkbenchView({
   const previouslyFullList = React.useRef(false);
   const mapWorkspaceRef = React.useRef<HTMLDivElement>(null);
   const removedFilterFocus = React.useRef<HTMLElement | null>(null);
+  const focusFilterButton = React.useCallback(() => {
+    mapWorkspaceRef.current?.querySelector<HTMLButtonElement>('button[aria-label="筛选"]')?.focus({ preventScroll: true });
+  }, []);
   const removeFilterChip = (patch: Partial<SidebarFilterState>) => {
     removedFilterFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     onRemoveFilterChip(patch);
   };
-  const resetFilters = () => {
+  const clearSearchChip = () => {
     removedFilterFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    void onSearch('');
+  };
+  const resetFilters = () => {
+    focusFilterButton();
     onResetFilters();
   };
   React.useLayoutEffect(() => {
     const previous = removedFilterFocus.current;
     removedFilterFocus.current = null;
     if (previous && !previous.isConnected && document.activeElement === document.body) {
-      mapWorkspaceRef.current?.querySelector<HTMLButtonElement>('button[aria-label="筛选"]')?.focus({ preventScroll: true });
+      focusFilterButton();
     }
-  }, [activeFilterChips, keyword, compareGroups]);
+  }, [activeFilterChips, keyword, compareGroups, focusFilterButton]);
 
   const [compactTools, setCompactTools] = React.useState(false);
   const [toolsOpen, setToolsOpen] = useMapReadingState('drawingToolsOpen', false);
   const toolsHidden = compactTools && !toolsOpen;
   const viewportRef = React.useRef<HTMLDivElement>(null);
+  const restoreFilterFocusAfterResize = React.useRef(false);
   React.useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (restoreFilterFocusAfterResize.current && !isFullListVisible && (focused === document.body || !focused?.isConnected)) {
+      focusFilterButton();
+    }
+    restoreFilterFocusAfterResize.current = false;
+
     const viewport = window.visualViewport;
     const update = () => {
-      setCompactTools(window.innerWidth <= 1100);
+      const nextCompactTools = window.innerWidth <= 1100;
+      restoreFilterFocusAfterResize.current = false;
+      if (nextCompactTools !== compactTools) {
+        const focused = document.activeElement;
+        const summary = mapWorkspaceRef.current?.querySelector('.map-filter-summary');
+        // The disclosure is portaled to the body, outside the summary's DOM tree.
+        const popupId = summary?.querySelector('summary')?.getAttribute('aria-controls');
+        restoreFilterFocusAfterResize.current = Boolean(summary?.contains(focused)
+          || (popupId && document.getElementById(popupId)?.contains(focused)));
+      }
+      setCompactTools(nextCompactTools);
       const height = viewport?.height ?? window.innerHeight;
       viewportRef.current?.style.setProperty('--map-viewport-height', `${height}px`);
       viewportRef.current?.toggleAttribute('data-short-viewport', height < 520);
     };
     update(); viewport?.addEventListener('resize', update); window.addEventListener('resize', update);
     return () => { viewport?.removeEventListener('resize', update); window.removeEventListener('resize', update); };
-  }, []);
+  }, [compactTools, focusFilterButton, isFullListVisible]);
   React.useEffect(() => {
     if (!isFullListVisible && previouslyFullList.current) Array.from(mapWorkspaceRef.current?.querySelectorAll<HTMLElement>('[aria-label="完整列表"], .map-header-navigation-mobile summary') ?? []).find(el => el.getClientRects().length > 0)?.focus({ preventScroll: true });
     previouslyFullList.current = isFullListVisible;
@@ -593,11 +624,23 @@ export function MapWorkbenchView({
     fullBuildingList,
     searchTerm,
   ), [fullBuildingList, searchTerm]);
-  const hasNarrowedSearch = activeFilterChips.length > 0 || compareGroups.length > 0;
+  const filterCount = activeFilterChips.length + compareGroups.length;
+  const hasNarrowedSearch = filterCount > 0;
   const searchChoicesVisible = (searchChoicesOpen || rightKind === 'search') && Boolean(searchTerm) && !isFullListVisible
     && !competitorContext && mapReady && !mapError;
-  const hasActiveFilters = activeFilterChips.length > 0 || Boolean(searchTerm) || compareGroups.length > 0;
-  const showFilterSummary = hasActiveFilters || Boolean(intelligenceContext);
+  const hasActiveFilters = hasNarrowedSearch || Boolean(searchTerm);
+  const filterSummaryActive = !isFullListVisible && (!compactTools || (isFilterPanelOpen && !focusMode));
+  const filterSummary = hasActiveFilters && <MapFilterSummary chips={activeFilterChips} searchTerm={searchTerm}
+    compareGroups={compareGroups} active={filterSummaryActive} onRemove={removeFilterChip}
+    onClearSearch={clearSearchChip} onReset={resetFilters} onRestoreFocus={focusFilterButton} />;
+  const filterContext = intelligenceContext && (
+    <div className="map-filter-context">
+      <span>{intelligenceContext.selectedCount ? '已选楼宇' : '客户需求'} · {intelligenceContext?.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}</span>
+      <Link href={intelligenceContext.caseProject ? '/intelligence/pitch?project=' + intelligenceContext.caseProject : '/intelligence'}>
+        {intelligenceContext.caseProject ? '返回客户提案' : '返回需求'}
+      </Link>
+    </div>
+  );
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -661,6 +704,9 @@ export function MapWorkbenchView({
               </button>
             )}
           />
+          {compactTools && filterPanelOpen && !isFullListVisible && hasActiveFilters && (
+            <div className="map-filter-drawer-summary">{filterSummary}</div>
+          )}
           <div ref={filterScroll} className="workspace-scroll min-h-0 flex-1 overflow-y-auto p-3">
             <SidebarFilter
               embedded
@@ -807,12 +853,12 @@ export function MapWorkbenchView({
         {queryPanel}
       </header>
 
-        <div data-map-focus-top data-tools-collapsed={toolsHidden || undefined} className="map-workspace-toolbar">
+        <div data-map-focus-top data-inline-filters={!compactTools || undefined} data-tools-collapsed={toolsHidden || undefined} className="map-workspace-toolbar">
           <div className="map-toolbar-primary">
             <IconButton label={focusMode ? '恢复工作区' : '地图专注'} active={focusMode} onClick={() => onFocusModeChange?.()}>
               {focusMode ? <Minimize2 size={16} strokeWidth={1.75} aria-hidden="true" /> : <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />}
             </IconButton>
-            <IconButton label="筛选" active={isFilterPanelOpen} onClick={toggleFilterPanel}>
+            <IconButton label="筛选" active={isFilterPanelOpen} filterCount={compactTools ? filterCount : 0} onClick={toggleFilterPanel}>
               <ListFilter size={16} strokeWidth={1.75} aria-hidden="true" />
             </IconButton>
           </div>
@@ -867,6 +913,7 @@ export function MapWorkbenchView({
             <select className="map-mode-select" aria-label="地图显示模式" value={renderMode} onChange={event => onRenderModeChange(event.currentTarget.value as RenderMode)}>{MODE_OPTIONS.map(option => <option key={option.mode} value={option.mode}>{option.label}</option>)}</select>
             <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible && !toolsHidden} futureVisible={futureMarkersEnabled ?? filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} mapReady={mapReady} />
           </div>
+          {!compactTools && <div className="map-filter-summary-slot">{filterContext}{filterSummary}</div>}
           <div className="map-toolbar-actions">
             <IconButton label="未来供应" text="供应" active={isSupplyOpen} onClick={toggleSupplyPanel}>
               <CalendarDays size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -882,59 +929,7 @@ export function MapWorkbenchView({
               <span aria-hidden="true">列表</span>
             </button>
           </div>
-            {showFilterSummary ? (
-              <div className="map-filter-summary" role="group" aria-label="已生效筛选条件">
-                {intelligenceContext ? (
-                  <>
-                    <span className="shrink-0 text-[14px] font-semibold text-[var(--cd-color-brand)]">
-                      {intelligenceContext.selectedCount ? '已选楼宇' : '客户需求'} · {intelligenceContext?.candidateCount === null ? '匹配中' : `${intelligenceContext.candidateCount} 个候选`}
-                    </span>
-                    <Link href={intelligenceContext.caseProject ? '/intelligence/pitch?project=' + intelligenceContext.caseProject : '/intelligence'} className="shrink-0 text-[14px] text-slate-600 transition hover:text-[var(--cd-color-brand)]">{intelligenceContext.caseProject ? '返回客户提案' : '返回需求'}</Link>
-                  </>
-                ) : (
-                  <span className="map-filter-prefix">已选</span>
-                )}
-                <div className="map-filter-values">
-                  {searchTerm ? (
-                    <button
-                      type="button"
-                      onClick={() => { void onSearch(''); }}
-                      className="group flex max-w-[220px] shrink-0 items-center gap-1 rounded-[var(--cd-radius-sm)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] px-2 py-1 text-[14px] text-[var(--cd-color-brand)] transition-colors hover:border-[var(--cd-color-brand)]"
-                      title={`清除搜索：${searchTerm}`}
-                    >
-                      <span className="truncate">搜索：{searchTerm}</span>
-                      <span aria-hidden="true">×</span>
-                    </button>
-                  ) : null}
-                  {activeFilterChips.slice(0, 2).map(chip => (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => removeFilterChip(chip.patch)}
-                      className="group flex max-w-[230px] shrink-0 items-center gap-1 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-[14px] text-[var(--cd-color-text-secondary)] transition-colors hover:border-[var(--cd-color-border-strong)] hover:bg-white hover:text-[var(--cd-color-brand)]"
-                      aria-label={`移除条件：${chip.label}`} title={`移除条件：${chip.label}`}
-                    >
-                      <span className="truncate">{chip.label}</span>
-                      <span aria-hidden="true">×</span>
-                    </button>
-                  ))}
-                  {activeFilterChips.length > 2 || activeFilterChips.some(chip => chip.label.length > 18) ? <MapDisclosure width={304} active={!isFullListVisible} label={`全部 ${activeFilterChips.length} 项条件`} heading="生效条件 · 点选移除" dismissLabel="关闭条件列表">
-                    <div className="workspace-filter-overflow">{activeFilterChips.map(chip => <button type="button" key={chip.id} onClick={() => removeFilterChip(chip.patch)} aria-label={`移除条件：${chip.label}`}>{chip.label}<span aria-hidden="true"> ×</span></button>)}</div>
-                  </MapDisclosure> : null}
-                  {compareGroups.length > 0 ? (
-                    <span className="flex max-w-[230px] shrink-0 items-center gap-1.5 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-1 text-[14px] text-[var(--cd-color-text-secondary)]">
-                      <span className="flex -space-x-1">
-                        {compareGroups.map(group => <span key={group.id} className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: group.color }} />)}
-                      </span>
-                      <span>项目对比组 {compareGroups.length}</span>
-                    </span>
-                  ) : null}
-                </div>
-                {hasActiveFilters ? (
-                  <button type="button" onClick={resetFilters} className="map-filter-clear">清空</button>
-                ) : null}
-              </div>
-            ) : null}
+          {compactTools && filterContext}
         </div>
 
 

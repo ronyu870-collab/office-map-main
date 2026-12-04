@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from 'react';
-import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 beforeEach(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1600 }); });
@@ -360,14 +360,204 @@ it('distinguishes a future supply read failure from an empty supply result', () 
 });
 
 
-it('returns focus to the visible filter control when the final focused condition disappears', () => {
-  const chip = { id: 'owner', label: '业主 含 北京资产管理集团有限公司及其子公司', patch: { numericFilters: [] } };
+const submarketChip = { id: 'submarkets', label: '子市场：金融街', patch: { submarkets: ['CBD', '金融街'] } };
+const longOwnerChip = { id: 'numeric-owner', label: '项目业主 含 北京资产管理集团有限公司及其子公司', patch: { numericFilters: [] } };
+
+it('keeps an empty desktop slot between the legend and actions and shows a single compact chip inline', () => {
+  const view = renderWorkbench();
+  const slot = document.querySelector('.map-filter-summary-slot');
+  expect(slot).toBeEmptyDOMElement();
+  expect(slot?.previousElementSibling).toHaveTextContent('图例');
+  expect(slot?.nextElementSibling).toHaveClass('map-toolbar-actions');
+  view.update({ activeFilterChips: [submarketChip] });
+  const summary = screen.getByRole('group', { name: '已生效筛选条件' });
+  expect(summary.parentElement).toBe(slot);
+  const remove = within(summary).getByRole('button', { name: '移除条件：子市场：金融街' });
+  expect(remove).toHaveTextContent(/^金融街×$/);
+  expect(remove).toHaveAttribute('title', '移除条件：子市场：金融街');
+  expect(summary.querySelector('summary')).toBeNull();
+  expect(within(summary).getByRole('button', { name: '清空' })).toBeVisible();
+});
+
+it('remeasures the available width and keeps space for disclosure and clear controls', () => {
+  let width = 320;
+  let resizeSummary = () => {};
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('map-filter-summary')) return new DOMRect(0, 0, width, 36);
+    if (this.parentElement?.classList.contains('map-filter-measure-row')) {
+      const measuredWidth = this.classList.contains('map-filter-chip') ? 70 : this.classList.contains('map-filter-clear') ? 44 : 110;
+      return new DOMRect(0, 0, measuredWidth, 36);
+    }
+    return original.call(this);
+  });
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly update: () => void) {}
+    observe(element: Element) {
+      if (element.classList.contains('map-filter-summary')) resizeSummary = this.update;
+    }
+    disconnect() {}
+  });
+  try {
+    renderWorkbench({ activeFilterChips: [submarketChip,
+      { id: 'projectTypes', label: '项目类型：甲级写字楼', patch: {} },
+      { id: 'numeric-rent', label: '净有效租金 >= 200', patch: {} },
+    ] });
+    const summary = screen.getByRole('group', { name: '已生效筛选条件' });
+    const inlineChips = () => summary.querySelectorAll(':scope > .map-filter-chip');
+    expect(inlineChips()).toHaveLength(3);
+    expect(summary.querySelector('summary')).toBeNull();
+    width = 250;
+    act(() => resizeSummary());
+    expect(inlineChips()).toHaveLength(1);
+    expect(summary.querySelector('summary')).toHaveTextContent('全部 3 项条件');
+    width = 180;
+    act(() => resizeSummary());
+    expect(inlineChips()).toHaveLength(0);
+    expect(within(summary).getByRole('button', { name: '清空' })).toBeVisible();
+  } finally {
+    bounds.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('uses a compact filter badge and shows the active conditions above the drawer scroll area', () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1100 });
+  const compareGroups = [{ id: 'a', name: '组1', color: '#003e7e', submarkets: ['CBD'], grades: [], districts: [] }];
+  const options = { activeFilterChips: [submarketChip], compareGroups, keyword: '北京' };
+  const view = renderWorkbench(options);
+  const trigger = screen.getByRole('button', { name: /^筛选$/ });
+  expect(trigger).toHaveAttribute('data-has-filters', 'true');
+  expect(trigger).toHaveAttribute('title', '筛选（已选 2 项条件）');
+  expect(within(trigger).getByText('2')).toHaveAttribute('aria-hidden', 'true');
+  expect(document.querySelector('.map-workspace-toolbar .map-filter-summary')).toBeNull();
+  expect(screen.queryByRole('group', { name: '已生效筛选条件' })).toBeNull();
+  fireEvent.click(trigger);
+  expect(view.onFilterPanelOpenChange).toHaveBeenCalledWith(true);
+  view.update({ ...options, isFilterPanelOpen: true });
+  const summary = screen.getByRole('group', { name: '已生效筛选条件' });
+  expect(summary.closest('.map-workspace-filter')).toBeInTheDocument();
+  expect(summary.parentElement?.nextElementSibling).toHaveClass('workspace-scroll');
+  fireEvent.click(within(summary).getByRole('button', { name: '移除条件：子市场：金融街' }));
+  expect(view.onRemoveFilterChip).toHaveBeenCalledWith(submarketChip.patch);
+  fireEvent.click(within(summary).getByRole('button', { name: '清空' }));
+  expect(view.onResetFilters).toHaveBeenCalledOnce();
+  expect(trigger).toHaveFocus();
+  view.update({ activeFilterChips: [], compareGroups: [], keyword: '北京', isFilterPanelOpen: false });
+  expect(trigger).not.toHaveAttribute('data-has-filters');
+  expect(trigger).not.toHaveAttribute('title');
+});
+
+it('keeps the AI return link visible on a narrow toolbar with the filter drawer closed', () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+  renderWorkbench({ intelligenceContext: { caseProject: 'test-project', candidateCount: 2, appliedCapabilities: [] } });
+  expect(screen.getByRole('link', { name: '返回客户提案' })).toHaveAttribute('href', '/intelligence/pitch?project=test-project');
+  expect(screen.queryByRole('group', { name: '已生效筛选条件' })).toBeNull();
+});
+
+it.each([
+  ['entering focus mode', { focusMode: true }],
+  ['closing the filter drawer', { isFilterPanelOpen: false }],
+] as const)('closes the compact condition disclosure when %s', (_reason, next) => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1100 });
+  const view = renderWorkbench({ activeFilterChips: [longOwnerChip], isFilterPanelOpen: true });
+  fireEvent.click(screen.getByText('全部 1 项条件'));
+  const popup = screen.getByRole('region', { name: '生效条件 · 点选移除' });
+  expect(popup.parentElement).toBe(document.body);
+
+  view.update(next);
+  expect(screen.queryByRole('region', { name: '生效条件 · 点选移除' })).not.toBeInTheDocument();
+  view.update({});
+  expect(screen.getByText('全部 1 项条件')).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('returns desktop chip focus to the filter button when narrowing across 1100px', () => {
+  renderWorkbench({ activeFilterChips: [submarketChip] });
+  const chip = screen.getByRole('button', { name: `移除条件：${submarketChip.label}` });
+  chip.focus();
+  expect(chip).toHaveFocus();
+
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1100 });
+  fireEvent.resize(window);
+  expect(chip).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '筛选' })).toHaveFocus();
+});
+
+it.each([[1101, 1100, false], [1100, 1101, true]])(
+  'returns condition disclosure focus to the filter button when resizing from %ipx to %ipx',
+  (fromWidth, toWidth, isFilterPanelOpen) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: fromWidth });
+    renderWorkbench({ activeFilterChips: [longOwnerChip], isFilterPanelOpen });
+    fireEvent.click(screen.getByText('全部 1 项条件'));
+    const popup = screen.getByRole('region', { name: '生效条件 · 点选移除' });
+    const remove = within(popup).getByRole('button', { name: `移除条件：${longOwnerChip.label}` });
+    remove.focus();
+    expect(remove).toHaveFocus();
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: toWidth });
+    fireEvent.resize(window);
+    expect(popup).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '筛选' })).toHaveFocus();
+  },
+);
+
+it('counts the search term and filter chip shown in the condition disclosure', () => {
+  renderWorkbench({ activeFilterChips: [longOwnerChip], keyword: 'CBD' });
+  fireEvent.click(screen.getByText('全部 2 项条件'));
+  const popup = within(screen.getByRole('region', { name: '生效条件 · 点选移除' }));
+  expect(popup.getAllByRole('button', { name: /^(清除搜索|移除条件)：/ })).toHaveLength(2);
+  expect(popup.getByRole('button', { name: '清除搜索：CBD' })).toBeVisible();
+  expect(popup.getByRole('button', { name: `移除条件：${longOwnerChip.label}` })).toBeVisible();
+});
+
+it('shows the full long condition in the disclosure and restores focus after its removal', () => {
+  const chip = longOwnerChip;
   const view = renderWorkbench({ activeFilterChips: [chip] });
-  const remove = screen.getByTitle(`移除条件：${chip.label}`);
+  expect(screen.queryByRole('button', { name: `移除条件：${chip.label}` })).toBeNull();
+  fireEvent.click(screen.getByText('全部 1 项条件'));
+  const popup = screen.getByRole('region', { name: '生效条件 · 点选移除' });
+  const remove = within(popup).getByRole('button', { name: `移除条件：${chip.label}` });
+  expect(remove).toHaveTextContent(chip.label);
+  expect(remove).toHaveAttribute('title', `移除条件：${chip.label}`);
   remove.focus(); fireEvent.click(remove);
   expect(view.onRemoveFilterChip).toHaveBeenCalledWith(chip.patch);
   view.update({ activeFilterChips: [] });
   expect(screen.getByRole('button', { name: '筛选' })).toHaveFocus();
+});
+
+it('keeps focus in the overflow until removing the last long condition moves the remaining chip inline', () => {
+  const propertyChip = { id: 'numeric-property_management', label: '物业公司 含 北京物业管理集团有限公司及其子公司', patch: { numericFilters: [] } };
+  const futureSupplyChip = { id: 'futureSupply', label: '不含未来供应', patch: { showFutureSupply: true } };
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('map-filter-summary')) return new DOMRect(0, 0, 600, 36);
+    if (this.parentElement?.classList.contains('map-filter-measure-row')) return new DOMRect(0, 0, 100, 36);
+    return original.call(this);
+  });
+
+  try {
+    const view = renderWorkbench({ activeFilterChips: [longOwnerChip, propertyChip, futureSupplyChip] });
+    const summary = within(screen.getByRole('group', { name: '已生效筛选条件' }));
+    const filterButton = screen.getByRole('button', { name: '筛选' });
+    fireEvent.click(summary.getByText('全部 3 项条件'));
+    const popup = screen.getByRole('region', { name: '生效条件 · 点选移除' });
+    const removeOwner = within(popup).getByRole('button', { name: `移除条件：${longOwnerChip.label}` });
+    removeOwner.focus();
+    fireEvent.click(removeOwner);
+    view.update({ activeFilterChips: [propertyChip, futureSupplyChip] });
+    expect(popup).toBeVisible();
+    expect(within(popup).getByRole('button', { name: '关闭条件列表' })).toHaveFocus();
+
+    const removeProperty = within(popup).getByRole('button', { name: `移除条件：${propertyChip.label}` });
+    removeProperty.focus();
+    fireEvent.click(removeProperty);
+    view.update({ activeFilterChips: [futureSupplyChip] });
+    expect(popup).not.toBeInTheDocument();
+    expect(summary.getByRole('button', { name: `移除条件：${futureSupplyChip.label}` })).toBeVisible();
+    expect(filterButton).toHaveFocus();
+  } finally {
+    bounds.mockRestore();
+  }
 });
 
 

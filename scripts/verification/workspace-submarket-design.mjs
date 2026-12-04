@@ -375,7 +375,17 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     await waitForSettledBubbles('rent');
     assert.equal(await visibleBubbles.count(), 16, 'closing the drawer restores all circles while the selected region persists');
     assert.equal(await target.getAttribute('aria-pressed'), 'true');
-    await page.getByRole('button', {name:'清空',exact:true}).click();
+    if (width <= 1100) {
+      await page.getByRole('button', { name: '筛选', exact: true }).click();
+      const drawer = page.locator('.map-workspace-left[data-open]');
+      const summary = drawer.getByRole('group', { name: '已生效筛选条件', exact: true });
+      await summary.waitFor();
+      await summary.getByRole('button', { name: '清空', exact: true }).click();
+      await drawer.getByRole('button', { name: '关闭筛选', exact: true }).click();
+      await drawer.waitFor({ state: 'detached' });
+    } else {
+      await page.locator('.map-workspace-toolbar').getByRole('button', { name: '清空', exact: true }).click();
+    }
     for (const mode of ['vacancy','leed','rent','default']) await setMode(mode);
     await waitForSettledBubbles('default');
     assert.equal(await page.locator('.map-submarket-bubble[data-submarket="通惠河传媒走廊"]').count(), 1, 'rapid changes dispose replaced layers');

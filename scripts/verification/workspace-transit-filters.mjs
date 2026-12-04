@@ -100,6 +100,8 @@ export async function verifyTransitFilters(page, { width, height, stock }) {
   await count(2);
   await conditions.click();
   await removeSubway.focus(); await removeSubway.press('Enter');
+  await removeSubway.waitFor({ state: 'detached' });
+  if (await popup.isVisible()) await popup.getByRole('button', { name: '关闭条件列表', exact: true }).click();
   await popup.waitFor({ state: 'detached' });
   await station.waitFor({ state: 'detached' });
   await count(2);
