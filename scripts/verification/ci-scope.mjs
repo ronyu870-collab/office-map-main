@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const rootDocs = new Set(['AGENTS.md', 'README.md', 'CHANGELOG.md', '.github/pull_request_template.md']);
+const rootDocs = new Set(['AGENTS.md', 'CLAUDE.md', 'README.md', 'CHANGELOG.md', '.github/pull_request_template.md']);
 const isDoc = path => rootDocs.has(path) || /^docs\/[^\0]+\.md$/.test(path);
 const ordinaryMode = mode => mode === '100644' || mode === '000000';
 

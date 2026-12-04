@@ -40,4 +40,4 @@
 
 ## 最终本地验证
 
-完整verify：217文件/1391项、类型与构建通过，Lint826警告/0错误。焦点门禁9项通过，真实Auth/HTTP41组通过，隔离库security advisors warn级别无问题。详细源码摘要、日志、历史未完成验证及浏览器证据见 [query-delivery-evidence.json](query-delivery-evidence.json)。本检查点不声明达到未来AI合并发布门槛。
+完整verify：217文件/1391项、类型与构建通过，Lint826警告/0错误。焦点门禁9项通过，真实Auth/HTTP41组通过，隔离库security advisors warn级别无问题。详细源码摘要、日志、历史未完成验证及浏览器证据见 `query-delivery-evidence.json`。本检查点不声明达到未来AI合并发布门槛。
