@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync, symlinkSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { browserScopes, checkResults, getScope, hasAffectedTestCoverage } from './ci-scope.mjs';
+import { browserScopes, checkResults, classifyChanges, getScope, hasAffectedTestCoverage } from './ci-scope.mjs';
 
 const v2Scenarios = ['home', 'pitch', 'operations'];
 
@@ -68,6 +68,10 @@ function fixture(t) {
   const base = commit();
   return { cwd, git, write, commit, base };
 }
+
+test('a change to CLAUDE.md alone is documentation-only', () => {
+  assert.equal(classifyChanges([{ path: 'CLAUDE.md', oldMode: '100644', newMode: '100644' }]), true);
+});
 
 test('real Git doc-only diff skips runtime suites, including deleted docs and unusual filenames', t => {
   const f = fixture(t);

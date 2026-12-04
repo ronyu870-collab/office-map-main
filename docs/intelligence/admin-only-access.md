@@ -30,7 +30,7 @@
 - 实际Supabase SDK/PostgREST/审计适配器：11组通过。使用新迁移和admin样本，仍保持季度170租金/17.5%空置率、跨期与完整3000+行快照等已有结果。
 - GoTrue/PostgREST/PostgreSQL17.6/生产构建Next真实HTTP：54组通过。含公开开关true、普通角色持全资格拒绝、admin自模拟拒绝、admin降级后旧JWT/快照/图表/XLSX/交付回执/审计拒绝；保留既有完整原文、同源导出、会话、撤权、故障与分页验证。全是合成数据，无模型或生产调用。
 - 组件/协议回归：非admin主页无输入、角色降级后审计控件与旧内容消失、新应用拒绝缺失/旧策略标识。原页面保留测试期望旧普通用户禁用输入，已按最新要求改为无输入，同时保持原导航/账号操作断言。
-- 本地全量verify、搜索焦点门禁及源码摘要见 [结构化证据](admin-only-access-evidence.json)。回归已接入现有CI工作流；未推送或执行远端精确head CI。
+- 本地全量verify、搜索焦点门禁及源码摘要见 `admin-only-access-evidence.json`。回归已接入现有CI工作流；未推送或执行远端精确head CI。
 - macOS Codex内置浏览器：合成admin登录、主页查询CBD最高已知楼宇成功；数据库降为viewer后页面结果清除，刷新主页隐藏AI，直接审计页拒绝；390px窄屏无横向溢出，原业务入口完整。截图在 `docs/verification/admin-only-access/`。引擎版本未独立确认，无真实iOS/Android设备、无独立视觉评审，不代表用户认可新视觉稿。
 
 ## 保留的未完成范围

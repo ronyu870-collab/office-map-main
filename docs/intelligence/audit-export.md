@@ -28,7 +28,7 @@
 
 ## 验证与页面自检
 
-精确命令、源码摘要和结果见 [audit-export-evidence.json](audit-export-evidence.json)。
+精确命令、源码摘要和结果见 `audit-export-evidence.json`。
 
 - PostgreSQL17 原生专项8组：独立资格、选定目标/孤立提交、零/重复/超限/未知目标、当前角色/会话/资格撤销、字节与摘要绑定、重复回执、真实锁并发、私有权限与账本故障。接入 Verify CI。
 - 真实 GoTrue/PostgREST/PostgreSQL17/Next HTTP64组，含本包新增6组：实际下载字节与原回答逐值一致、原文/来源/事件、准备后回执、篡改与跨账号、读后撤销两种资格、故障注入、真实注销；原58组继续通过。

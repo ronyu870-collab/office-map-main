@@ -1,13 +1,19 @@
-# 统一AI查数、对话与审计开发索引
+# Colliers AI 开发索引
 
-Pitch Studio 的可选智能辅助复用本模块运行时、工具及费用协议；指定素材版本的独立处理授权、任务运营与限制见 [Pitch AI](../pitch-studio/ai-intelligence.md)。既有知识正文出站保护与 admin 本人限制保持不变。
+**所有 AI 功能仅供管理员本人使用。** 模拟身份不得使用。查询、知识文档、导出与审计各自按当前授权执行。 [访问规则与验证](admin-only-access.md)
 
 
-运行时继续受默认关闭的配置开关、当前角色与独立资格共同约束；实际生产状态以对应发布记录为准。P0 对话与结果展示已随 PR #199 合并；本次 P1 的实现、验证及发布状态见下方专门记录。现有管理员业务智能、方案及 F6 路线继续保留。
+- `/ai` 提供多轮对话、业务查数、知识库引用与成果导出。 [AI 工作空间](ai6-workspace.md) · [知识检索](ai5-knowledge-retrieval.md)
+- `/intelligence/audit` 提供独立授权的提问检索、问答和来源核对。 [审计工作台](audit-console-ui.md) · [评测入口](evaluation/README.md)
+- Pitch Studio 的智能辅助按素材版本单独授权，知识文档正文继续受出站保护。 [Pitch AI](../pitch-studio/ai-intelligence.md)
 
-当前用户决定：**所有AI功能仅供admin本人使用**，仍需对应独立查询/数据/导出/审计资格。普通角色或模拟身份不可使用，旧公开预览开关不能扩大范围。以前工作包允许持资格viewer/editor的证据仅是历史行为，已被本包替代。见[admin专用限制与验证](admin-only-access.md)。
+现行模块与工程规则见 [仓库规范索引](../standards/README.md)。
 
-| 责任 | 当前入口 |
+## 实施与验证记录
+
+旧工作包保留当时的功能、验证与发布状态，已归档的证据清单可在 Git 历史中追溯。
+
+| 主题 | 记录 |
 | --- | --- |
 | Colliers AI 可靠性评测、预算台账、确定性修复与独立验收 | [评测入口与分层证据](evaluation/README.md) |
 | Colliers AI 6.0 执行路径、统一预算与结果恢复 | [执行效率重构与验证](ai6-efficient-runtime.md) |

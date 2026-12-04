@@ -24,7 +24,7 @@
 
 ## 验证与未完成范围
 
-验证结果及源码摘要见 [结构化证据](quarter-trends-evidence.json)。回归包括固定样本精确值、全期间交集、缺期断线/真零、范围与全集保护、导出回读，以及真实 GoTrue/PostgREST/PostgreSQL/Next HTTP 路径。新 HTTP 场景由现有 Verify 工作流入口加载。
+验证结果及源码摘要见 `quarter-trends-evidence.json`。回归包括固定样本精确值、全期间交集、缺期断线/真零、范围与全集保护、导出回读，以及真实 GoTrue/PostgREST/PostgreSQL/Next HTTP 路径。新 HTTP 场景由现有 Verify 工作流入口加载。
 
 真实 Auth/HTTP 共 73 组场景通过，本包新增 4 组综合趋势场景。浏览器通过合成 admin 正常登录、提交四季度问题、查看折线及源字段、切柱图；桌面 SVG ZIP 和 390px 窄屏 Excel 实际下载后回读，结果编号、未知期和精确数值一致。窄屏页面宽 390px，图内宽 324px／内容 640px，横向滚动后 scrollLeft=316，整体无横向溢出。截图和浏览器记录在 `docs/verification/quarter-trends/`。
 
