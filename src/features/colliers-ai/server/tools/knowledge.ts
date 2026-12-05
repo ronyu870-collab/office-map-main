@@ -7,6 +7,7 @@ import {
   synchronizePendingKnowledge, type KnowledgePassage, type ModelDisclosure,
 } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
+import type { DisclosureMode } from '../disclosurePolicy';
 import { ColliersError } from '../errors';
 import { toolSchemas, type ToolInput } from './schemas';
 
@@ -100,7 +101,7 @@ export async function readKnowledgeTool(context: BusinessQueryContext, name: 'se
   return { knowledgeRevision: result.permissionRevision, unindexedAuthorizedCount: 0, evidence: { evidence: [result.evidence] } };
 }
 
-async function recheckKnowledgeEvidence(context: BusinessQueryContext, prior: Evidence, disclosure?: ModelDisclosure) {
+async function recheckKnowledgeEvidence(context: BusinessQueryContext, prior: Evidence, disclosure?: ModelDisclosure, historical = false) {
   const scope = prior.scope;
   if (!scope || typeof scope !== 'object' || !('chunkId' in scope)) throw new ColliersError('INVALID_EVIDENCE');
   const reference = originalAccessInputSchema.parse({
@@ -108,55 +109,69 @@ async function recheckKnowledgeEvidence(context: BusinessQueryContext, prior: Ev
     expectedSourceSha256: scope.sourceSha256, expectedChunkSha256: scope.chunkSha256,
     expectedPermissionRevision: prior.accessPolicy.permissionRevision,
   });
-  const current = await readKnowledgePassage(knowledgeContext(context), reference, disclosure);
-  if (!current.allowed || current.evidence.accessPolicy.classification !== prior.accessPolicy.classification
+  const current = await readKnowledgePassage(knowledgeContext(context), historical ? { ...reference, expectedPermissionRevision: undefined } : reference, disclosure);
+  if (!current.allowed || (!historical && (current.evidence.accessPolicy.classification !== prior.accessPolicy.classification
     || current.evidence.accessPolicy.policyVersion !== prior.accessPolicy.policyVersion
-    || JSON.stringify(current.evidence.scope) !== JSON.stringify(scope) || current.evidence.value !== prior.value) {
+    || JSON.stringify(current.evidence.scope) !== JSON.stringify(scope))) || current.evidence.value !== prior.value) {
     throw new ColliersError('FORBIDDEN');
   }
   return { ...current.passage, evidence: current.evidence, modelAllowed: current.modelAllowed };
 }
 
 export async function restoreKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], revision?: string,
-  disclosure?: ModelDisclosure) {
+  options: { mode?: DisclosureMode; disclosure?: ModelDisclosure; historical?: boolean } = {}) {
   if (!revision) throw new ColliersError('INVALID_EVIDENCE');
   const passages: BoundPassage[] = [];
+  const accessibleEvidence: Evidence[] = [];
+  let unavailable = 0;
   for (const prior of evidence) {
-    if (prior.accessPolicy.permissionRevision !== revision) throw new ColliersError('FORBIDDEN');
-    const destination = prior.accessPolicy.externalModel === 'prohibited' ? undefined : disclosure;
-    passages.push(await recheckKnowledgeEvidence(context, prior, destination));
+    if (prior.accessPolicy.permissionRevision !== revision) throw new ColliersError('INVALID_EVIDENCE');
+    const destination = prior.accessPolicy.externalModel === 'prohibited' ? undefined : options.disclosure;
+    try {
+      const passage = await recheckKnowledgeEvidence(context, prior, destination, options.historical);
+      passages.push({ ...passage, modelAllowed: options.mode === 'open' || passage.modelAllowed });
+      accessibleEvidence.push(prior);
+    } catch (error) {
+      if (!options.historical || !(error instanceof ColliersError) || error.code !== 'FORBIDDEN') throw error;
+      unavailable++;
+    }
   }
-  if (!evidence.length) {
+  if (!evidence.length && !options.historical) {
     // An empty search still binds to a grant. Check it without re-embedding the previous question.
     const access = await searchHybridKnowledge(knowledgeContext(context), { query: '资料', limit: 1 });
     if (!access.allowed || access.permissionRevision !== revision) throw new ColliersError('FORBIDDEN');
   }
-  return groupCitations(passages);
+  return { citations: groupCitations(passages), unavailable, accessibleEvidence };
 }
 
-export async function modelKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], disclosure: ModelDisclosure,
-  onDisclosed?: (item: Evidence) => void) {
+export async function modelKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], mode: DisclosureMode,
+  disclosure?: ModelDisclosure, onDisclosed?: (item: Evidence) => void) {
   const citations = [];
   const visible: Evidence[] = [];
   for (const item of evidence) {
-    if (item.accessPolicy.externalModel === 'prohibited') continue;
-    const current = await recheckKnowledgeEvidence(context, item, disclosure);
-    if (current.modelAllowed) {
-      const { documentId, title, sourceSha256, chunkId, locator, excerpt } = current;
+    if (mode === 'strict' && item.accessPolicy.externalModel === 'prohibited') continue;
+    const current = await recheckKnowledgeEvidence(context, item, disclosure).catch(error => {
+      if (mode === 'open' && error instanceof ColliersError && error.code === 'FORBIDDEN') return undefined;
+      throw error;
+    });
+    if (!current) continue;
+    if (mode === 'open' || current.modelAllowed) {
+      const { documentId, title, buildingName, submarket, sourceSha256, chunkId, locator, excerpt } = current;
       visible.push(item);
-      citations.push({ documentId, title, expectedSourceSha256: sourceSha256, chunkId, locator, excerpt });
+      citations.push({ documentId, title, buildingName, submarket, expectedSourceSha256: sourceSha256, chunkId, locator, excerpt });
     }
   }
-  if (onDisclosed) visible.forEach(onDisclosed);
+  if (mode === 'strict' && onDisclosed) visible.forEach(onDisclosed);
   return citations;
 }
 
 /** Keep the complete turn's disclosed versions, including excerpts still present in older SDK steps. */
-export function knowledgeDisclosureLedger() {
+export function knowledgeDisclosureLedger(mode: DisclosureMode) {
   const disclosed = new Map<string, Evidence>();
   return {
     remember(item: Evidence) { disclosed.set(item.digest, item); },
     async check(context: BusinessQueryContext, destination: Pick<ModelDisclosure, 'provider' | 'modelId'>) {
+      if (mode === 'open') return;
       const policy = knowledgeDisclosure(destination);
       for (const item of disclosed.values()) {
         const current = await recheckKnowledgeEvidence(context, item, policy);

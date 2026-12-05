@@ -36,13 +36,13 @@ const chart = {
 const part = (toolName, output) => ({ type: `tool-${toolName}`, state: 'output-available', toolCallId: toolName, input: {}, output });
 const originalTitle = '合成办公楼技术说明-' + 'LongTitle'.repeat(14);
 const citation = { documentId: id, title: originalTitle, buildingName: '合成大厦', submarket: 'CBD', sourceSha256: 'a'.repeat(64),
-  sourceVersion: 'b'.repeat(64), passages: [{ chunkId: other.id, locator: '正文第 4 段', excerpt: '合成摘录 ' + 'Specification'.repeat(22) }] };
+  sourceVersion: 'b'.repeat(64), passages: [{ chunkId: other.id, locator: '正文第 4 段', excerpt: '合成摘录 ' + 'Specification'.repeat(22), modelAllowed: true }] };
 const messages = [
   { id: 'prompt', role: 'user', parts: [{ type: 'text', text: '查看 CBD 空置率趋势与示例楼宇单元。' }] },
   { id: 'reply', role: 'assistant', parts: [
     { type: 'text', text: '以下为合成的市场及楼宇样本。' },
-    part('query_floor_info', { status: 'ok', table, evidence, exportableRows: ['example-1201'], limitations: [limitation], modelAllowed: false }),
-    part('search_knowledge_base', { status: 'ok', citations: [citation], evidence: [], modelAllowed: false }),
+    part('query_floor_info', { status: 'ok', table, evidence, exportableRows: ['example-1201'], limitations: [limitation], modelAllowed: true }),
+    part('search_knowledge_base', { status: 'ok', citations: [citation], evidence: [], modelAllowed: true }),
     part('query_market_trend', { status: 'ok', chart, evidence: [], modelAllowed: true }),
   ] },
 ];
@@ -93,6 +93,10 @@ try {
       page.on('pageerror', error => errors.push(error.message));
       page.setDefaultTimeout(12000);
       await page.goto(new URL('/ai', base).href);
+      const composer = page.getByRole('form', { name: '提问' });
+      await composer.getByRole('textbox', { name: '输入问题' }).waitFor();
+      assert.equal(await composer.getByRole('combobox').count(), 0);
+      assert.equal(await page.getByLabel('提问数据分级').count(), 0);
       const historyToggle = page.getByRole('button', { name: '会话历史', exact: true });
       const history = mobile ? page.getByRole('dialog', { name: '会话历史' }) : page.getByRole('complementary');
       if (mobile) await historyToggle.click();

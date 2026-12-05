@@ -1,5 +1,5 @@
 import 'server-only';
-import { tool } from 'ai';
+import { tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import {
   accessPolicy, createEvidence, mayReadBusinessEvidence, type BusinessQueryContext, type DataAuthority,
@@ -7,11 +7,12 @@ import {
 } from '@/src/lib/business-core';
 import { mayDiscloseToModel, type DataClassification, type ModelProvider } from '@/src/lib/shared-intelligence/models';
 import { errorDetails } from '../errors';
+import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
 import { resultContext } from '../../result-context';
 import { inheritBusinessState, type BusinessState } from '../memory';
 import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
 import { readBusinessTool } from './read';
-import { BUSINESS_TOOL_COUNT, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
+import { mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
@@ -48,15 +49,19 @@ export function createBusinessTools(input: {
   mapAction?: boolean;
   classification?: DataClassification;
   beforeResult?: (receipt: ToolReceipt) => Promise<void>;
-  onResult: (receipt: ToolReceipt, state: BusinessState) => void;
+  onResult: (receipt: ToolReceipt, state: BusinessState | undefined) => void;
   onKnowledgeDisclosed?: (item: Evidence) => void;
+  disclosureMode?: DisclosureMode;
   maxCalls?: number;
 }) {
   const { context, authority, destination } = input;
-  const disclosure = knowledgeDisclosure(destination);
+  const mode = input.disclosureMode ?? conversationDisclosureMode();
+  const disclosure = mode === 'strict' ? knowledgeDisclosure(destination) : undefined;
   let state = input.previous;
   let calls = 0;
-  const maxCalls = Math.min(input.maxCalls ?? BUSINESS_TOOL_COUNT, BUSINESS_TOOL_COUNT);
+  let stateCall = 0;
+  const stepStates = new WeakMap<ModelMessage[], BusinessState | undefined>();
+  const maxCalls = Math.min(input.maxCalls ?? 24, 32);
   const knowledgeReceipts = new Map<string, ToolReceipt>();
   function make(name: ToolName) {
     const single = mapSingleTools.some(tool => tool === name);
@@ -70,9 +75,12 @@ export function createBusinessTools(input: {
         const signal = options.abortSignal ?? context.request.signal;
         const request = new Request(context.request.url, { headers: context.request.headers, signal });
         try {
-          if (++calls > maxCalls) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
+          const call = ++calls;
+          if (call > maxCalls) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
           if (name === 'query_map_selection' && !input.mapSelection) throw new Error('QUERY_DENIED');
-          let effective = inheritBusinessState(name, args, state);
+          // Calls in a step inherit the same starting point, even when queued behind other calls.
+          if (!stepStates.has(options.messages)) stepStates.set(options.messages, state);
+          let effective = inheritBusinessState(name, args, stepStates.get(options.messages));
           if (input.mapSelection) {
             const { ids } = input.mapSelection;
             if (name === 'query_map_selection') effective = { ...input.mapSelection };
@@ -114,9 +122,13 @@ export function createBusinessTools(input: {
             toolCallId: options.toolCallId, knowledgeRevision: knowledge.knowledgeRevision, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount,
           }) };
           await input.beforeResult?.(receipt);
-          const citations = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, disclosure);
-          input.onResult(receipt, next);
-          state = next;
+          const restored = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, { mode, disclosure });
+          if (!knowledge && call > stateCall) {
+            stateCall = call;
+            state = next;
+          }
+          input.onResult(receipt, state);
+          const citations = restored && restored.citations;
           if (knowledge && citations) {
             knowledgeReceipts.set(options.toolCallId, receipt);
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
@@ -136,7 +148,7 @@ export function createBusinessTools(input: {
             exportableRows: evidence.every(item => item.accessPolicy.exportAllowedAtRead)
               ? table?.rows.map(row => row.entityId) : undefined,
             limitations: result?.limitations,
-            modelAllowed: !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
+            modelAllowed: mode === 'open' || !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
               ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
               dataClassification: policy.classification, externalModelForbidden: policy.externalModel === 'prohibited',
             }, process.env)),
@@ -159,19 +171,20 @@ export function createBusinessTools(input: {
           const receipt = knowledgeReceipts.get(toolCallId);
           if (receipt?.name === name) {
             try {
-              const citations = await modelKnowledgeCitations(context, receipt.evidence, disclosure, input.onKnowledgeDisclosed);
+              const citations = await modelKnowledgeCitations(context, receipt.evidence, mode, disclosure, input.onKnowledgeDisclosed);
               if (!receipt.evidence.length && receipt.unindexedAuthorizedCount) return { type: 'text', value: '部分获权资料尚未完成知识库索引同步。' };
               if (citations.length || !receipt.evidence.length) return { type: 'json', value: { citations } };
             } catch {
               context.request.signal.throwIfAborted();
             }
           }
+          if (mode === 'open') return { type: 'text', value: '资料片段当前不可用。' };
           return controlledReply;
         }
         if (!output.modelAllowed) return controlledReply;
         const table = output.table && {
           columns: output.table.columns,
-          rows: output.table.rows.slice(0, 20).map(row => ({ entityId: row.entityId, cells: Object.fromEntries(
+          rows: output.table.rows.slice(0, 50).map(row => ({ entityId: row.entityId, cells: Object.fromEntries(
             Object.entries(row.cells).map(([key, cell]) => [key, cell.kind === 'unknown' ? { state: cell.state, reason: cell.reason }
               : cell.kind === 'text' ? cell.value.slice(0, 400) : cell.value]),
           ) })),

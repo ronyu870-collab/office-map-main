@@ -60,6 +60,8 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
   }
   const hasRevokedCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
     && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
+  const hasUnavailableCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
+    && !!output.unavailableCitationCount);
   const methodology = results.flatMap(({ id, label, input, output }) => {
     if (output.status !== 'ok' && output.status !== 'no_data') return [];
     if (output.citations?.some(citation => revokedDocuments.has(citation.documentId))) return [];
@@ -96,6 +98,7 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
       return <ToolResult key={id} label={label} output={output} actions={actions}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
     })}
+    {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
     {methodology.length > 0 && <details className={styles.methodology}>
       <summary>查看口径</summary>
@@ -119,7 +122,7 @@ function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, 
       : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />)}
     {table?.rows.length ? <ResultTable table={table} title={label} /> : null}
     {actions}
-    {status === 'no_data' && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
+    {status === 'no_data' && !output.unavailableCitationCount && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
     {chart && <ColliersAiChart chart={chart} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
   </section>;

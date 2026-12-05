@@ -1,5 +1,6 @@
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import type { EvidenceAccessPolicy } from '@/src/lib/business-core';
+import type { DisclosureMode } from './disclosurePolicy';
 import type { ToolInput, ToolName } from './tools/schemas';
 
 export type BusinessState = { tool: ToolName; input: ToolInput; mapBound?: true };
@@ -36,10 +37,10 @@ export function inheritBusinessState(tool: ToolName, input: ToolInput, prior?: B
 
 /** History text is retained for conversational continuity. Past tool parts are
  * reconstructed from trusted results for the UI and never copied to provider prompts. */
-export function conversationMemory(messages: UIMessage[]) {
-  return messages.slice(-8).flatMap(message => {
-    // A prior synthesis may quote a passage approved only for its original destination.
-    if (message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
+export function conversationMemory(messages: UIMessage[], disclosure: DisclosureMode = 'open') {
+  return messages.slice(-16).flatMap(message => {
+    // Strict mode approvals bind a passage to its original destination.
+    if (disclosure === 'strict' && message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
       && ['search_knowledge_base', 'read_knowledge_passage'].includes(getToolName(part)))) return [];
     const parts = message.parts.filter(part => part.type === 'text');
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];

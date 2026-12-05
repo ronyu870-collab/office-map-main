@@ -59,11 +59,13 @@ function makeKnowledgeFixture() {
 }
 
 export function fixture() {
-  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; failAuditKind?: string;
+  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
+    statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
     beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean } =
-    { revoke: false, revision, detail: true, export: true };
+    { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
   const files = new Map<string, Uint8Array>();
+  const storageReads: { action: 'download' | 'list'; path: string }[] = [];
   const auditStates = new Map<string, string>();
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const control = { allowed: true, version: null, revision: uuid(5), paused: false,
@@ -74,7 +76,8 @@ export function fixture() {
     if (name === 'ai_query_authority') {
       return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
-        policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants,
+        policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants.filter(grant =>
+          (settings.export || grant !== 'export:internal') && (settings.catalog || grant !== 'query:catalog')),
         fields: dataAuthority.fields, all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] });
     }
     if (name === 'ai_query_snapshot_read') {
@@ -82,7 +85,7 @@ export function fixture() {
       const periods = args.p_periods as { year: number; quarter: number }[];
       const submarkets = (args.p_submarkets as string[] | null) ?? ['CBD', '金融街'];
       const ids = args.p_building_ids as string[] | null;
-      const values = { height: '210', netEffectiveRent: '230', totalArea: '10000', vacantArea: '1200' };
+      const values = { height: settings.height, netEffectiveRent: '230', totalArea: '10000', vacantArea: '1200' };
       const project = (keys: string[]) => Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
       const rows = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
         { id: uuid(9), name: '合成 CBD 楼宇', submarket: 'CBD' }].filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
@@ -144,7 +147,7 @@ export function fixture() {
     if (name === 'ai_model_budget') return response({ allowed: true });
     if (name === 'ai_query_result_read') {
       const state = auditStates.get(String(args.p_request_id));
-      return response(state ? { allowed: true, permission_revision: settings.revision, state, head_sequence: 2, head_hash: revision, events: [] }
+      return response(state ? { allowed: true, permission_revision: settings.statusRevision ?? settings.revision, state, head_sequence: 2, head_hash: revision, events: [] }
         : { allowed: false });
     }
     if (name.startsWith('ai_query_audit_')) {
@@ -176,22 +179,27 @@ export function fixture() {
   const client = { rpc, from: vi.fn(from), auth: { getUser: async (token: string) => ({
     data: { user: { id: JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub } }, error: null,
   }) }, storage: { from: (bucket: string) => ({
-    upload: async (path: string, value: Uint8Array) => {
+    upload: async (path: string, value: Uint8Array, options?: { upsert?: boolean }) => {
       if (/\/turn-\d+\.json$/.test(path)) await settings.beforeTurnUpload?.();
-      if (files.has(path)) return { error: { statusCode: '409' } };
+      if (path.endsWith('/index.json') && settings.failIndexWrite) return { error: { statusCode: '503' } };
+      if (files.has(path) && !(settings.indexUpsert && options?.upsert)) return { error: { statusCode: '409' } };
       files.set(path, value); return { error: null };
     },
     download: async (path: string) => {
+      storageReads.push({ action: 'download', path });
       if (bucket === 'building-sales-materials' && path === knowledge.storagePath) {
         knowledge.afterDownload?.();
         return { error: null, data: new Blob([knowledge.originalBytes]) };
       }
       return { error: files.has(path) ? null : { status: 404 }, data: new Blob([Buffer.from(files.get(path) ?? [])]) };
     },
-    list: async (path: string, opts: { offset: number; limit: number }) => ({ error: null,
-      data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
-        .sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) }),
+    list: async (path: string, opts: { offset: number; limit: number }) => {
+      storageReads.push({ action: 'list', path });
+      return { error: null,
+        data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
+          .sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) };
+    },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, auditStates, calls, control, knowledge };
+  return { client, settings, files, storageReads, auditStates, calls, control, knowledge };
 }

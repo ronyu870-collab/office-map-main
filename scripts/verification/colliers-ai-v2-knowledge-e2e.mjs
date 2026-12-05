@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, link, mkdtemp, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, link, mkdtemp, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
@@ -57,7 +57,7 @@ const migrations = file => readFile(join(root, 'supabase/migrations', file), 'ut
 const cleanup = [];
 const writesByDocument = new Map();
 const report = { model: 'local-sse', gates: [], samples: [], citations: { checked: 0, originals: 0 },
-  privacy: { requests: 0, protectedReplies: 0, violations: 0 }, browsers: [],
+  privacy: { requests: 0, authorizedReplies: 0, violations: 0 }, browsers: [],
   errors: { console: 0, page: 0, gateway: 0, model: 0, cleanup: 0 } };
 let interrupted;
 const bytes = n => randomBytes(n).toString('hex');
@@ -354,7 +354,8 @@ async function proxyRest(req, res, url, token, data) {
     upstream.end(data);
   });
 }
-const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36})\.json$/;
+const indexPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/index\.json$/;
+const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:index|[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36}))\.json$/;
 const prefixPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
 async function storage(req, res, path, directory) {
   const missing = () => json(res, 404, { statusCode: '404', message: 'Object not found' });
@@ -405,7 +406,8 @@ async function storage(req, res, path, directory) {
   const staging = join(directory, '.upload-' + randomUUID());
   try {
     await writeFile(staging, data, { flag: 'wx', mode: 0o600 });
-    await link(staging, file);
+    if (indexPattern.test(key) && req.headers['x-upsert'] === 'true') await rename(staging, file);
+    else await link(staging, file);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     return json(res, 409, { statusCode: '409', error: 'Duplicate', message: 'Already exists' });
@@ -484,6 +486,7 @@ async function startNext(gateway, model, env, preloadPath, allowlist) {
     SUPABASE_SECRET_KEY: serviceKey, E2E_GATEWAY: gateway, E2E_MODEL: model, E2E_APP: app,
     AI_QUERY_AUDIT_KEY_ID: 'colliers-ai-v2-e2e', AI_QUERY_AUDIT_ENCRYPTION_KEY: encryption.toString('hex'),
     AI_QUERY_AUDIT_DIGEST_KEY: bytes(32), COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,
+    COLLIERS_AI_DISCLOSURE_MODE: '',
     AI_AGENT_MAX_TOKENS: '60000', AI_AGENT_MAX_ESTIMATED_USD: '0.25',
     AI_AGENT_MAX_OUTPUT_TOKENS: '1800', AI_AGENT_PROVIDER_TIMEOUT_MS: '18000',
     DEEPSEEK_API_KEY: 'synthetic-model-transport', DEEPSEEK_API_BASE_URL: deepSeekOrigin, OPENAI_API_KEY: '',
@@ -765,11 +768,12 @@ async function rankings(ctx) {
 }
 
 const toolNames = ['search_knowledge_base'];
-const controlledReply = '授权业务结果已通过界面直接交付。请提示用户查看结果；不要复述未向模型披露的字段、数字或记录数量。';
 const answerText = '已找到对应原文，引用中附有片段位置。';
 const plans = new Map();
 const hasCanary = value => [...canaries].some(marker => value.includes(marker));
-const hasPrivateText = value => hasCanary(value) || docs.some(doc => doc.pages.flat().some(line => value.includes(line)));
+const hasDocumentText = (value, doc) => doc.pages.some((lines, i) => lines.some((line, j) =>
+  value.includes(line) || value.includes(canaryFor(doc, i, j))));
+const hasPrivateText = value => docs.some(doc => hasDocumentText(value, doc));
 const textOf = value => Array.isArray(value) ? value.map(part => part.text ?? '').join('') : value;
 
 async function startModel() {
@@ -777,28 +781,41 @@ async function startModel() {
     const raw = (await readBody(req)).toString('utf8');
     report.privacy.requests++;
     const body = JSON.parse(raw);
-    if (hasPrivateText(raw) || hasPrivateText(JSON.stringify(body))) {
-      report.privacy.violations++;
-      throw new Error('模型请求含私有摘录');
-    }
     assert.ok(req.method === 'POST' && ['/chat/completions', '/v1/chat/completions'].includes(req.url));
     assert.equal(body.stream, true);
     const user = body.messages.findLastIndex(m => m.role === 'user');
     const plan = plans.get(textOf(body.messages[user]?.content));
     assert.ok(plan, '模型收到未知提问');
-    const namesById = new Map(body.messages.flatMap(m => (m.tool_calls ?? []).map(c => [c.id, c.function.name])));
-    for (const reply of body.messages.filter(m => m.role === 'tool')) {
-      assert.ok(toolNames.includes(namesById.get(reply.tool_call_id)));
-      if (textOf(reply.content) !== controlledReply) {
-        report.privacy.violations++;
-        throw new Error('私有工具结果未按交付策略隔离');
-      }
-      report.privacy.protectedReplies++;
+    const allowedDoc = plan.denied ? undefined : plan.doc;
+    if (docs.some(doc => doc !== allowedDoc && (hasDocumentText(raw, doc) || hasDocumentText(JSON.stringify(body), doc)))) {
+      report.privacy.violations++;
+      throw new Error('模型请求含本轮未授权摘录');
     }
+    if (plan.priorAnswer) {
+      assert.ok(body.messages.slice(0, user).some(m => m.role === 'assistant' && textOf(m.content) === plan.priorAnswer),
+        '楼书追问缺少上一轮助手回复');
+    }
+    const namesById = new Map(body.messages.flatMap(m => (m.tool_calls ?? []).map(c => [c.id, c.function.name])));
+    assert.ok(body.messages.slice(0, user).every(m => m.role !== 'tool'), '历史原始工具结果应按引用重新核验');
     const replies = body.messages.slice(user + 1).filter(m => m.role === 'tool');
+    const [toolName, toolInput] = plan.tool ?? [toolNames[0], plan.searchInput];
     const step = replies.length;
-    assert.deepEqual(replies.map(m => namesById.get(m.tool_call_id)), toolNames.slice(0, step));
-    const name = toolNames[step];
+    assert.deepEqual(replies.map(m => namesById.get(m.tool_call_id)), step ? [toolName] : []);
+    if (step && toolName === toolNames[0]) {
+      const text = textOf(replies[0].content);
+      if (plan.denied) assert.equal(text, '当前账号无权执行此操作。');
+      else {
+        const { citations } = JSON.parse(text);
+        assert.equal(citations.length, 1);
+        const [citation] = citations;
+        const passage = plan.doc.chunks.find(row => row.id === citation.chunkId);
+        assert.ok(passage, '模型收到错误片段');
+        assert.deepEqual([citation.documentId, citation.expectedSourceSha256, citation.locator, citation.excerpt],
+          [plan.doc.id, plan.doc.digest, passage.location, passage.text]);
+        plan.modelCitation = citation;
+        report.privacy.authorizedReplies++;
+      }
+    }
     const base = { id: 'chatcmpl-' + randomUUID(), object: 'chat.completion.chunk',
       model: body.model, created: Math.floor(Date.now() / 1000) };
     const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
@@ -806,12 +823,12 @@ async function startModel() {
     }) + '\n\n');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     send({ role: 'assistant' });
-    if (name) {
-      assert.ok(body.tools.some(t => t.function.name === name));
+    if (!step) {
+      assert.ok(body.tools.some(t => t.function.name === toolName));
       send({ tool_calls: [{ index: 0, id: 'call_' + randomUUID().replaceAll('-', ''), type: 'function',
-        function: { name, arguments: JSON.stringify(plan.searchInput) } }] });
-    } else send({ content: answerText });
-    send({}, name ? 'tool_calls' : 'stop');
+        function: { name: toolName, arguments: JSON.stringify(toolInput) } }] });
+    } else send({ content: plan.answer ?? answerText });
+    send({}, step ? 'stop' : 'tool_calls');
     res.write('data: ' + JSON.stringify({ ...base, choices: [],
       usage: { prompt_tokens: 800, completion_tokens: 40, total_tokens: 840 } }) + '\n\n');
     res.end('data: [DONE]\n\n');
@@ -861,7 +878,7 @@ async function verifyCitation(ctx, citation) {
       assert.deepEqual([source.documentId, source.sourceVersion, source.sourceSha256, source.chunkId, source.chunkSha256,
         source.excerpt, source.pageNumber, source.locator, source.sectionLabel, source.lineStart, source.lineEnd], expected);
     }
-    assert.equal(p.modelAllowed, false);
+    assert.equal(p.modelAllowed, true);
     await verifyOriginal(ctx, owner, ref);
     report.citations.checked++;
     report.citations.originals++;
@@ -873,6 +890,15 @@ function planQuestion(doc, query) {
     searchInput: { query, buildingIds: [doc.buildingId], documentTypes: [doc.mime], limit: 1 } };
   plans.set(plan.prompt, plan);
   return plan;
+}
+
+async function submitTurn(ctx, account, conversationId, plan) {
+  const submitted = { conversationId, message: { id: randomUUID(), role: 'user',
+    parts: [{ type: 'text', text: plan.prompt }] } };
+  const response = await apiRequest(ctx.app, account, '/chat', 'POST', submitted);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /text\/event-stream/);
+  return { submitted, sse: await response.text() };
 }
 
 async function verifyTurn(ctx, plan, sse, submitted) {
@@ -892,10 +918,12 @@ async function verifyTurn(ctx, plan, sse, submitted) {
   assert.deepEqual(restored?.map(p => [p.type, p.toolCallId, p.state]), calls.map(c => ['tool-' + c.toolName, c.toolCallId, 'output-available']));
   for (const [i, { output }] of outputs.entries()) {
     assert.equal(output.status, 'ok', toolNames[i] + ' ' + (output.code ?? output.status));
+    assert.equal(output.modelAllowed, true);
     assert.ok(output.evidence?.length);
     assert.deepEqual(restored[i].output.citations, output.citations, '历史回读与实时交付不一致');
     assert.deepEqual(output.citations.map(c => c.documentId), [plan.doc.id]);
     assert.equal(output.citations[0].passages.length, 1);
+    assert.equal(plan.modelCitation?.chunkId, output.citations[0].passages[0].chunkId);
     for (const citation of output.citations) await verifyCitation(ctx, citation);
   }
   return outputs.map(c => c.output.citations[0]);
@@ -904,16 +932,26 @@ async function verifyTurn(ctx, plan, sse, submitted) {
 async function deliveredCitations(ctx) {
   const questions = ['辰光中心低区客梯如何调度？', '汇泽大厦装修补贴如何报销？', '澄园的车位配比是多少？',
     '汇泽大厦租赁押金要付几个月？', '望京站地铁换乘和通勤接驳如何安排？', '研究报告如何判断CBD和金融街的空置率走势？'];
+  const create = async () => (await getJson(apiRequest(ctx.app, owner, '/conversations', 'POST'), 201)).conversation.id;
+  ctx.historyId = await create();
+  const history = () => getJson(apiRequest(ctx.app, owner, '/conversations/' + ctx.historyId));
+  const seedPlan = { prompt: '先按 2026Q2 净有效租金给辰光中心排名。', answer: '已按指定季度对辰光中心排名。',
+    tool: ['rank_buildings', { buildingIds: [docs[0].buildingId], period: { year: 2026, quarter: 2 }, field: 'netEffectiveRent' }] };
+  plans.set(seedPlan.prompt, seedPlan);
+  const seedTurn = await submitTurn(ctx, owner, ctx.historyId, seedPlan);
+  const seeded = await history();
+  assert.ok(seeded.confirmedMessageIds.includes(seedTurn.submitted.message.id));
+  assert.equal(seeded.businessState?.tool, 'rank_buildings');
+  assert.deepEqual(seeded.businessState.input.buildingIds, [docs[0].buildingId]);
+
+  const firstAnswer = '已找到辰光中心低区客梯的原文。';
   for (const [i, query] of questions.entries()) {
     const plan = planQuestion(docs[i], query);
-    const { conversation } = await getJson(apiRequest(ctx.app, owner, '/conversations', 'POST'), 201);
-    const submitted = { conversationId: conversation.id, message: { id: randomUUID(), role: 'user',
-      parts: [{ type: 'text', text: plan.prompt }] } };
-    const response = await apiRequest(ctx.app, owner, '/chat', 'POST', submitted);
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get('content-type'), /text\/event-stream/);
-    await verifyTurn(ctx, plan, await response.text(), submitted);
-    if (i === 0) ctx.historyId = conversation.id;
+    if (i === 0) plan.answer = firstAnswer;
+    if (i === 1) plan.priorAnswer = firstAnswer;
+    const { submitted, sse } = await submitTurn(ctx, owner, i < 2 ? ctx.historyId : await create(), plan);
+    await verifyTurn(ctx, plan, sse, submitted);
+    if (i < 2) assert.deepEqual((await history()).businessState, seeded.businessState);
   }
   assert.equal(report.citations.checked, questions.length);
   assert.equal(report.citations.checked, report.citations.originals);
@@ -951,6 +989,20 @@ async function isolation(ctx) {
   assert.deepEqual(await search(ctx, denied, '楼宇'), { allowed: false });
   assert.deepEqual(await rpc(ctx, denied, 'ai_knowledge_access_check', {}), { allowed: false });
   assert.deepEqual(await rpc(ctx, denied, 'ai_knowledge_sync_documents', {}), { allowed: false });
+  const foreign = await getJson(apiRequest(ctx.app, limited, '/conversations/' + ctx.historyId), 404);
+  assert.equal(foreign.error?.code, 'NOT_FOUND');
+  assert.equal(foreign.messages, undefined);
+  assert.equal(hasPrivateText(JSON.stringify(foreign)), false);
+  const deniedPlan = planQuestion(doc, '查询辰光中心低区电梯的调度依据。');
+  deniedPlan.denied = true;
+  deniedPlan.answer = '当前账号无权查询知识库。';
+  const { conversation } = await getJson(apiRequest(ctx.app, denied, '/conversations', 'POST'), 201);
+  const deniedTurn = await submitTurn(ctx, denied, conversation.id, deniedPlan);
+  assert.equal(hasPrivateText(deniedTurn.sse), false);
+  const deniedHistory = await getJson(apiRequest(ctx.app, denied, '/conversations/' + conversation.id));
+  assert.ok(deniedHistory.confirmedMessageIds.includes(deniedTurn.submitted.message.id));
+  assert.equal(deniedHistory.messages.at(-1).parts.find(p => p.type === 'tool-search_knowledge_base')?.output.code, 'FORBIDDEN');
+  assert.equal(hasPrivateText(JSON.stringify(deniedHistory)), false);
   assert.deepEqual(await rpc(ctx, limited, 'ai_knowledge_access_check', {}), { allowed: true });
   assert.deepEqual(await rpc(ctx, limited, 'ai_knowledge_sync_documents', {}), { allowed: true,
     documents: [{ documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: doc.version }] });
@@ -1011,20 +1063,50 @@ async function revoked(ctx, doc, ref) {
   await deniedOriginal(ctx, owner, { documentId: doc.id, expectedSourceSha256: ref.expectedSourceSha256 });
 }
 
+function unavailableCitation(message) {
+  const output = message.parts.find(part => part.type === 'tool-search_knowledge_base')?.output;
+  assert.deepEqual([output?.status, output?.unavailableCitationCount, output?.modelAllowed], ['no_data', 1, false]);
+  assert.deepEqual(output.citations, []);
+  assert.deepEqual(output.evidence, []);
+  assert.ok(message.parts.every(part => part.type !== 'text'), '已失效引用的旧回复正文仍可见');
+}
+
 async function revocations(ctx) {
   const doc = docs[0];
   await positive(ctx, doc);
-  // History must have returned the private text immediately before this grant change.
-  const history = () => apiRequest(ctx.app, owner, '/conversations/' + ctx.historyId);
-  assert.ok(hasCanary(JSON.stringify(await getJson(history()))));
+  const history = () => getJson(apiRequest(ctx.app, owner, '/conversations/' + ctx.historyId));
+  const before = await history();
+  assert.ok(hasDocumentText(JSON.stringify(before), doc) && hasDocumentText(JSON.stringify(before), docs[1]));
+  const checkUnavailable = async (all = false) => {
+    const body = await history();
+    const { conversations } = await getJson(apiRequest(ctx.app, owner, '/conversations'));
+    assert.ok(conversations.some(item => item.id === ctx.historyId));
+    assert.deepEqual(body.businessState, before.businessState);
+    assert.equal(body.messages.length, before.messages.length);
+    assert.equal(hasDocumentText(JSON.stringify(body), doc), false);
+    const [business, first, second] = body.messages.filter(message => message.role === 'assistant');
+    assert.deepEqual(business, before.messages[1]);
+    unavailableCitation(first);
+    if (all) {
+      unavailableCitation(second);
+      assert.equal(hasPrivateText(JSON.stringify(body)), false);
+    } else assert.deepEqual(second, before.messages.at(-1));
+  };
+  const ref = reference(doc);
+  assert.equal((await ctx.sql.query(
+    'update private.ai_knowledge_grants set document_ids=array_remove(document_ids,$2) where user_id=$1',
+    [owner.id, doc.id])).rowCount, 1);
+  try {
+    await revoked(ctx, doc, ref);
+    await checkUnavailable();
+  } finally { await grantKnowledge(ctx.sql, owner.id, docs.filter(item => item.key !== 'secret').map(item => item.id)); }
+  assert.deepEqual((await history()).messages, before.messages);
+
   await setOwnerGrant(ctx, false);
   try {
     assert.deepEqual(await search(ctx, owner, doc.title), { allowed: false });
     await revoked(ctx, doc, reference(doc));
-    const body = await getJson(history(), 403);
-    assert.equal(body.error?.code, 'FORBIDDEN');
-    assert.equal(hasCanary(JSON.stringify(body)), false);
-    assert.equal(body.messages, undefined);
+    await checkUnavailable(true);
   } finally { await setOwnerGrant(ctx, true); }
   await positive(ctx, doc);
 
@@ -1036,7 +1118,10 @@ async function revocations(ctx) {
   ]) {
     const ref = reference(doc);
     assert.equal((await ctx.sql.query('update public.building_sales_materials set ' + disable + ' where id=$1', [doc.id])).rowCount, 1);
-    try { await revoked(ctx, doc, ref); }
+    try {
+      await revoked(ctx, doc, ref);
+      await checkUnavailable();
+    }
     finally {
       await ctx.sql.query('update public.building_sales_materials set ' + restore + ' where id=$1', [doc.id]);
       await indexDocument(ctx, doc);
@@ -1067,6 +1152,7 @@ async function revocations(ctx) {
     await replace(changedBytes);
     assert.notEqual(doc.digest, oldRef.expectedSourceSha256);
     await revoked(ctx, doc, oldRef);
+    await checkUnavailable();
     await indexDocument(ctx, doc);
     assert.notEqual(doc.version, oldVersion);
     assert.equal((await readPassage(ctx, owner, reference(doc))).passage.classification, 'internal');
@@ -1163,6 +1249,7 @@ async function browserTurn(ctx, browser, mobile) {
       page.getByRole('form', { name: '提问' }).getByRole('button', { name: '发送', exact: true }).click(),
     ]);
     assert.equal(response.status(), 200);
+    assert.equal(response.request().postDataJSON().dataClassification, 'internal');
     assert.match(response.headers()['content-type'], /text\/event-stream/);
     await page.waitForFunction(() => typeof window.knowledgeE2eTurn === 'string', undefined, { timeout: 45000 });
     const sse = await page.evaluate(() => window.knowledgeE2eTurn);
@@ -1218,13 +1305,22 @@ async function browserTurn(ctx, browser, mobile) {
       assert.equal(await page.locator('blockquote').count(), 0);
       assert.equal(await answer.getByRole('button', { name: '查看原件' }).count(), 0);
       assert.equal(hasCanary(await page.locator('body').textContent()), false);
+      if (mobile) await page.getByRole('button', { name: '会话历史', exact: true }).click();
+      const [restored] = await Promise.all([
+        page.waitForResponse(r => r.url() === ctx.app + api + '/conversations/' + conversationId),
+        page.locator('#ai-history button[aria-current="true"]').click(),
+      ]);
+      assert.equal(restored.status(), 200);
+      unavailableCitation((await restored.json()).messages.at(-1));
+      await answer.getByRole('status').filter({ hasText: '权限已变更或原件已下线' }).waitFor();
+      assert.equal(await page.locator('blockquote').count(), 0);
       await noOverflow();
       assert.ok(network404Diagnostics <= 1, '重复的下载失权诊断');
     } finally { await setOwnerGrant(ctx, true); }
     assert.deepEqual(errors, []);
     assert.deepEqual(exceptions, []);
-    assert.equal(report.privacy.requests - before.requests, 2, '缺少搜索及脱敏回复后的模型 HTTP 往返');
-    assert.ok(report.privacy.protectedReplies - before.protectedReplies >= 1);
+    assert.equal(report.privacy.requests - before.requests, 2, '缺少搜索及获权摘录的模型 HTTP 往返');
+    assert.equal(report.privacy.authorizedReplies - before.authorizedReplies, 1);
     report.browsers.push({ viewport, consoleErrors: errors.length, pageErrors: exceptions.length,
       expectedHttp404Diagnostics: network404Diagnostics, downloadedSha256: plan.doc.digest,
       toolNames, modelRequests: report.privacy.requests - before.requests });
@@ -1315,8 +1411,8 @@ try {
   await gate('交付引用版本、定位与代理原件回查', () => deliveredCitations(ctx),
     () => report.citations.originals + '/' + report.citations.checked);
   await gate('跨账号、楼宇、子市场及文档隔离', () => isolation(ctx));
-  await gate('四类实时撤权与版本漂移', () => revocations(ctx));
-  await gate('私有摘录零外发与桌面、手机 Chrome 闭环', async () => {
+  await gate('实时撤权、版本漂移与历史降级', () => revocations(ctx));
+  await gate('获权摘录供模型阅读与桌面、手机 Chrome 闭环', async () => {
     const browser = await chromium.launch({ headless: true, env, downloadsPath: directory,
       handleSIGINT: false, handleSIGTERM: false,
       ...(executablePath ? { executablePath } : { channel: channel === 'chromium' ? undefined : channel }) });

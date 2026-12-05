@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, link, mkdtemp, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, link, mkdtemp, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
@@ -65,13 +65,13 @@ const names = homeMode ? ['灰度默认关闭保护', '首页新会话、旧记�
   ...(skipPromptfoo ? [] : ['Promptfoo 真实接口回归']),
 ] : pitchMode ? ['灰度默认关闭保护', '研究转交与独立提案、编辑、原生导出和撤权'] : [
   '灰度默认关闭保护', '真实数据库权限与越权拦截', '桌面楼宇排名与基础问答',
-  '市场对比、空置率图表与 Q3 覆盖', '数据分级隔离与业务限制', 'Evidence 与 Excel 导出',
-  '三层记忆与实时撤权', '模型暂停与预算拒绝', '取消、断线重试与幂等', '手机端完整业务能力',
+  '市场对比、空置率图表与 Q3 覆盖', '获权模型阅读与业务限制', 'Evidence 与 Excel 导出',
+  '三层记忆、历史恢复与实时撤权', '模型暂停与预算拒绝', '取消、断线重试与幂等', '手机端完整业务能力',
 ];
 const report = {
   model: liveKey ? 'deepseek-live' : 'local-sse',
   scenarios: names.map((name, index) => ({ number: index + 1, name, status: 'not_run', durationMs: 0 })),
-  sensitive: { status: 'not_run', requestsScanned: 0, protectedToolReplies: 0, redactedTools: [], violations: 0, forwardedViolations: 0 },
+  sensitive: { status: 'not_run', mode: opsMode ? 'strict' : 'open', requestsScanned: 0, readableTools: [], redactedTools: [], violations: 0 },
   errors: { scenarios: 0, setup: 0, cleanup: 0, gateway: 0, model: 0, console: 0, page: 0, simulatedDisconnects: 0 },
   tools: [],
 };
@@ -82,11 +82,12 @@ const modelRequests = [];
 const replayConflictPages = new WeakSet();
 const coveredTools = new Set();
 const observedRedactions = new Set();
+const readableTools = new Set();
 const secretValues = [
   '合成保密客户_禁止模型日志', '合成租户_不得传播', '合成保密备注',
   'E2E-PRIVATE-1002', '713.29', '12345.67', '合成资料_仅界面可见',
 ];
-const protectedTools = new Set([...(homeMode ? ['query_map_selection'] : []), 'query_transaction_summary', 'query_transaction_records', 'query_inventory',
+const protectedTools = new Set(['query_transaction_summary', 'query_transaction_records', 'query_inventory',
   'query_floor_info', 'get_building_assets', 'get_building_profile']);
 const protectedReply = '授权业务结果已通过界面直接交付。请提示用户查看结果；不要复述未向模型披露的字段、数字或记录数量。';
 
@@ -110,14 +111,14 @@ const prompts = {
   restrictedRecord: ['列出 CBD 2026Q1 面积最大的五笔单笔租赁成交。', [
     ['query_transaction_records', { ...lease, sort: 'area', direction: 'desc', limit: 5 }],
   ], '请查看当前账号的成交明细权限提示。'],
-  details: ['查询 CBD 2026Q1 当前单笔成交前五条，并查看 A 座的楼层单元和可租销控；请只指向获权表格。', [
+  details: ['查询 CBD 2026Q1 当前单笔成交前五条，并综合 A 座的楼层单元和可租销控。', [
     ['query_transaction_records', { ...lease, sort: 'area', direction: 'desc', limit: 5 }],
     ['query_floor_info', building], ['query_inventory', building],
   ], '请查看界面中的获权表格。楼层面积不可按单元行相加。'],
   summary: ['汇总 CBD 2026Q1 当前成交的笔数和面积，按季度分组。', [
     ['query_transaction_summary', { ...lease, groupBy: 'quarter' }],
   ], '请查看获权汇总表及其中的披露限制。'],
-  assets: ['查询 A 座楼书建筑面积和获权项目资料目录，仅在界面展示资料。', [
+  assets: ['查询 A 座楼书建筑面积和获权项目资料目录。', [
     ['get_building_profile', { ...building, fields: ['gfaTotal'] }], ['get_building_assets', building],
   ], '请查看界面直接交付的档案和资料目录，并通过正式入口核对原件。'],
   followup: ['沿用上一轮的楼宇排名条件，只把期别改为 2026Q1。', [
@@ -447,7 +448,8 @@ function proxyRest(req, res, url, token, data, event) {
   });
 }
 
-const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36})\.json$/;
+const indexPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/index\.json$/;
+const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:index|[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36}))\.json$/;
 const prefixPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
 async function storage(req, res, path, directory) {
   const missing = () => json(res, 404, { statusCode: '404', message: 'Object not found' });
@@ -485,7 +487,8 @@ async function storage(req, res, path, directory) {
   const staging = join(directory, '.upload-' + randomUUID());
   try {
     await writeFile(staging, data, { flag: 'wx', mode: 0o600 });
-    await link(staging, file);
+    if (indexPattern.test(key) && req.headers['x-upsert'] === 'true') await rename(staging, file);
+    else await link(staging, file);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     return json(res, 409, { statusCode: '409', error: 'Duplicate', message: 'Already exists' });
@@ -536,24 +539,38 @@ async function startGateway(db, postgrest, directory) {
 const completionPath = path => ['/chat/completions', '/v1/chat/completions'].includes(path);
 const textOf = value => Array.isArray(value) ? value.map(part => part.text ?? '').join('') : value;
 const userText = body => textOf(body.messages.findLast(message => message.role === 'user')?.content);
-function inspectModelRequest(raw, body) {
+function inspectModelRequest(raw, body, record) {
   const namesById = new Map(body.messages.flatMap(message => (message.tool_calls ?? [])
     .map(call => [call.id, call.function?.name])));
-  const toolReplies = body.messages.filter(message => message.role === 'tool' && protectedTools.has(namesById.get(message.tool_call_id)));
+  for (const reply of body.messages.filter(message => message.role === 'tool')) {
+    record.replies.set(namesById.get(reply.tool_call_id), textOf(reply.content));
+  }
   report.sensitive.requestsScanned++;
-  report.sensitive.protectedToolReplies += toolReplies.length;
-  // Check the whole actual wire body, plus parsed tool content. The latter
-  // rejects any non-redacted protected result, regardless of its field names.
-  const failed = secretValues.some(value => raw.includes(value) || JSON.stringify(body).includes(value))
-    || toolReplies.some(reply => {
-      const text = textOf(reply.content);
-      if (opsMode && userText(body) === prompts.restrictedRecord[0]
-        && namesById.get(reply.tool_call_id) === 'query_transaction_records' && text === '当前账号无权执行此操作。') return false;
-      return text !== protectedReply;
-    });
+  const restrictedRequest = record.text === prompts.restrictedRecord[0];
+  const failed = (opsMode || restrictedRequest) && (secretValues.some(value => raw.includes(value) || JSON.stringify(body).includes(value))
+    || [...record.replies].some(([name, text]) => {
+      if (restrictedRequest && name === 'query_transaction_records') return text !== '当前账号无权执行此操作。';
+      return opsMode && protectedTools.has(name) && text !== protectedReply;
+    }));
   if (failed) report.sensitive.violations++;
-  else for (const reply of toolReplies) observedRedactions.add(namesById.get(reply.tool_call_id));
+  else if (opsMode) for (const [name, text] of record.replies) {
+    if (text === protectedReply) observedRedactions.add(name);
+  }
   return !failed;
+}
+
+function assertModelTable(prompt, name, output, expectedValues = []) {
+  assert.equal(output.modelAllowed, true, name + ' 应允许模型读取获权结果');
+  const reply = modelRequests.findLast(entry => entry.text === prompt[0] && entry.replies.has(name))?.replies.get(name);
+  assert.ok(reply, name + ' 缺少发送给模型的工具回复');
+  const result = JSON.parse(reply);
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.table.rows.map(row => row.entityId), output.table.rows.map(row => row.entityId));
+  for (const value of expectedValues) {
+    assert.ok(result.table.rows.some(row => Object.values(row.cells).includes(value)), name + ' 的模型回复缺少 ' + value);
+  }
+  readableTools.add(name);
+  return result.table.rows;
 }
 
 function mockCompletion(res, body, text, holdForCancel) {
@@ -602,9 +619,9 @@ async function startModel() {
     let closed = false;
     const controller = new AbortController();
     res.once('close', () => { if (!res.writableFinished) { closed = true; controller.abort(); } });
-    const record = { text, raw, get cancelled() { return closed; } };
+    const record = { text, replies: new Map(), get cancelled() { return closed; } };
     modelRequests.push(record);
-    if (!inspectModelRequest(raw, body)) return json(res, 422, { error: { message: 'Synthetic sensitive egress blocked' } });
+    if (!inspectModelRequest(raw, body, record)) return json(res, 422, { error: { message: 'Synthetic sensitive egress blocked' } });
     assert.equal(body.stream, true);
     if (!liveKey) return mockCompletion(res, body, text, holdForCancel);
     const upstream = await fetch(deepSeekOrigin + '/chat/completions', {
@@ -651,7 +668,7 @@ async function startNext(gateway, model, env, preloadPath, allowlist, flags = {}
     SUPABASE_SECRET_KEY: serviceKey, E2E_GATEWAY: gateway, E2E_MODEL: model, E2E_APP: app,
     AI_QUERY_AUDIT_KEY_ID: 'colliers-ai-v2-e2e', AI_QUERY_AUDIT_ENCRYPTION_KEY: encryption.toString('hex'),
     AI_QUERY_AUDIT_DIGEST_KEY: fixtureDigestKey, AI_QUERY_HTTP_ENABLED: homeMode ? 'true' : '', COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,
-    COLLIERS_AI_V2_PAUSED: '', COLLIERS_AI_V2_ROLLOUT_PERCENT: '', ...flags,
+    COLLIERS_AI_V2_PAUSED: '', COLLIERS_AI_V2_ROLLOUT_PERCENT: '', COLLIERS_AI_DISCLOSURE_MODE: '', ...flags,
     AI_AGENT_MAX_TOKENS: '60000', AI_AGENT_MAX_ESTIMATED_USD: '0.25',
     AI_AGENT_MAX_OUTPUT_TOKENS: '1800', AI_AGENT_PROVIDER_TIMEOUT_MS: '18000',
     DEEPSEEK_API_KEY: 'synthetic-model-transport', DEEPSEEK_API_BASE_URL: deepSeekOrigin, OPENAI_API_KEY: '',
@@ -662,7 +679,7 @@ async function startNext(gateway, model, env, preloadPath, allowlist, flags = {}
 
 function apiRequest(app, account, path, method = 'GET', body) {
   return fetch(app + api + path, { method, redirect: 'error', signal: AbortSignal.timeout(45000),
-    headers: { authorization: 'Bearer ' + account.token, 'content-type': 'application/json' },
+    headers: { ...(account && { authorization: 'Bearer ' + account.token }), 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
@@ -769,7 +786,9 @@ async function send(page, text) {
     page.waitForRequest(request => chatPath(request.url()) && request.method() === 'POST'),
     composerButton(page, '发送').click(),
   ]);
-  return request.postDataJSON();
+  const submitted = request.postDataJSON();
+  assert.equal(submitted.dataClassification, 'internal');
+  return submitted;
 }
 
 function frames(sse) {
@@ -922,6 +941,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const requestStart = calls.length;
     for (const [method, path, body] of [['GET', '/conversations'], ['POST', '/conversations'],
       ['POST', '/chat', payload(undefined, prompts.basic[0])]]) {
+      await rejected(apiRequest(app, null, path, method, body), 401, 'UNAUTHENTICATED');
       await rejected(apiRequest(app, denied, path, method, body), 403, 'FORBIDDEN');
     }
     const rpcs = calls.slice(requestStart);
@@ -989,7 +1009,9 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const leaseDetails = toolOutput(detail, 'query_transaction_records');
     const layout = toolOutput(detail, 'query_floor_info');
     const inventory = toolOutput(detail, 'query_inventory');
-    for (const value of [leaseDetails, layout, inventory]) assert.equal(value.modelAllowed, false);
+    assertModelTable(prompts.details, 'query_transaction_records', leaseDetails, [secretValues[0]]);
+    assertModelTable(prompts.details, 'query_floor_info', layout, ['E2E-PRIVATE-1002']);
+    assertModelTable(prompts.details, 'query_inventory', inventory, ['1001']);
     assert.equal(layout.table.rows.length, 2);
     assert.deepEqual(layout.table.rows.map(row => row.cells.floorArea.value.numeric), [1200, 1200]);
     assert.equal(inventory.table.rows.length, 1);
@@ -1001,16 +1023,24 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await floor.answer.getByRole('region', { name: '统计口径' }).getByText(/楼层面积在各单元行重复，不可逐行相加/).first().waitFor();
     const assets = await ask(page, prompts.assets);
     const assetDetail = await loadTurn(app, owner, assets.submitted);
-    assert.equal(toolOutput(assetDetail, 'get_building_profile').modelAllowed, false);
-    assert.equal(toolOutput(assetDetail, 'get_building_assets').modelAllowed, false);
+    assertModelTable(prompts.assets, 'get_building_profile', toolOutput(assetDetail, 'get_building_profile'));
+    assertModelTable(prompts.assets, 'get_building_assets', toolOutput(assetDetail, 'get_building_assets'), ['合成资料_仅界面可见']);
     await cell(table(assets.answer, '楼宇项目资料'), '合成资料_仅界面可见').waitFor();
     const aggregatePage = await openPage(browser, app, gateway, aggregateOnly);
     const summary = await ask(aggregatePage, prompts.summary);
-    assert.equal(toolOutput(await loadTurn(app, aggregateOnly, summary.submitted), 'query_transaction_summary').modelAllowed, false);
+    const aggregate = toolOutput(await loadTurn(app, aggregateOnly, summary.submitted), 'query_transaction_summary');
+    const aggregateRows = assertModelTable(prompts.summary, 'query_transaction_summary', aggregate);
+    assert.ok(aggregateRows.some(row => Object.values(row.cells).some(cell => cell?.reason === 'disclosure_threshold')));
     await cell(table(summary.answer, '租赁成交汇总'), '受控不披露').waitFor();
     await summary.answer.getByText('查看口径', { exact: true }).click();
     await summary.answer.getByRole('region', { name: '统计口径' }).getByText(/少于 .* 条的分组不交付/).waitFor();
-    assert.deepEqual(observedRedactions, protectedTools, 'Missing protected continuation on the provider wire');
+    await newChat(aggregatePage);
+    const refused = await ask(aggregatePage, prompts.restrictedRecord);
+    const refusedOutput = (await loadTurn(app, aggregateOnly, refused.submitted)).messages.at(-1).parts
+      .find(part => part.type === 'tool-query_transaction_records')?.output;
+    assert.equal(refusedOutput?.code, 'FORBIDDEN');
+    assert.ok(modelRequests.some(entry => entry.text === prompts.restrictedRecord[0]
+      && entry.replies.get('query_transaction_records') === '当前账号无权执行此操作。'));
     assert.equal(report.sensitive.violations, 0);
   });
 
@@ -1021,6 +1051,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const digest = (data.evidence.digest[0] === '0' ? '1' : '0') + data.evidence.digest.slice(1);
     await rejected(apiRequest(app, owner, '/export', 'POST', { ...data, evidence: { ...data.evidence, digest } }),
       400, 'INVALID_EVIDENCE');
+    await sql.query("update private.ai_query_grants set capabilities=array_remove(capabilities,'export:internal') where user_id=$1", [OWNER]);
+    try {
+      assert.equal((await loadTurn(app, owner, floor.submitted)).conversation.id, data.conversationId);
+      await rejected(apiRequest(app, owner, '/export', 'POST', data), 403, 'FORBIDDEN');
+    } finally { await grantQuery(db, OWNER, queryGrant); }
   });
 
   await scenario(7, async () => {
@@ -1045,18 +1080,52 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     assert.equal(changed.businessState.input.field, 'netEffectiveRent');
     await cell(table(follow.answer, '楼宇排名'), 'C座').waitFor();
 
-    await sql.query('update private.ai_query_grants set enabled=false where user_id=$1', [OWNER]);
+    const historyPath = '/conversations/' + id;
+    const checkHistory = async () => {
+      const { conversations } = await getJson(apiRequest(app, owner, '/conversations'));
+      assert.ok(conversations.some(item => item.id === id && item.title === original.conversation.title));
+      const restored = await getJson(apiRequest(app, owner, historyPath));
+      assert.deepEqual(restored.messages, changed.messages);
+      assert.deepEqual(restored.businessState, changed.businessState);
+    };
+    assert.ok(!(await getJson(apiRequest(app, aggregateOnly, '/conversations'))).conversations.some(item => item.id === id));
+    await rejected(apiRequest(app, aggregateOnly, historyPath), 404, 'NOT_FOUND');
+    await rejected(apiRequest(app, null, historyPath), 401, 'UNAUTHENTICATED');
+
+    const revision = async () => (await sql.query(
+      "select public.ai_query_authority($1,$1,$2)->>'permission_revision' as revision", [OWNER, owner.sessionId])).rows[0].revision;
+    const previousRevision = await revision();
+    await grantQuery(db, OWNER, queryGrant);
+    assert.ok(previousRevision);
+    assert.notEqual(await revision(), previousRevision);
+    await checkHistory();
+
+    const metricsScope = 'where building_id=$1 and record_year=2026 and record_quarter=2 and net_effective_rent is not null';
+    const updated = await sql.query('update public.building_metrics set net_effective_rent=net_effective_rent+1 ' + metricsScope, [BUILDINGS[0]]);
+    try {
+      assert.equal(updated.rowCount, 1);
+      await checkHistory();
+    } finally {
+      await sql.query('update public.building_metrics set net_effective_rent=net_effective_rent-1 ' + metricsScope, [BUILDINGS[0]]);
+    }
+
+    await sql.query("update auth.sessions set not_after=now() where id=$1", [owner.sessionId]);
+    try {
+      for (const path of [historyPath, '/conversations']) {
+        await rejected(apiRequest(app, owner, path), 401, 'UNAUTHENTICATED');
+      }
+    } finally { await sql.query('update auth.sessions set not_after=null where id=$1', [owner.sessionId]); }
+
+    await sql.query("update private.ai_query_grants set capabilities=array_remove(capabilities,'query:catalog') where user_id=$1", [OWNER]);
     const count = storageCalls.length;
     try {
-      await rejected(apiRequest(app, owner, '/conversations/' + id), 403, 'FORBIDDEN');
+      await rejected(apiRequest(app, owner, historyPath), 403, 'FORBIDDEN');
       await rejected(apiRequest(app, owner, '/conversations'), 403, 'FORBIDDEN');
       assert.equal(storageCalls.length, count, 'Revoked account reached private storage');
     } finally {
       await grantQuery(db, OWNER, queryGrant);
     }
-    // A changed permission revision never resurrects the old conversation.
-    await rejected(apiRequest(app, owner, '/conversations/' + id), 403, 'FORBIDDEN');
-    assert.deepEqual((await getJson(apiRequest(app, owner, '/conversations'))).conversations, []);
+    await checkHistory();
   });
 
   await scenario(8, async () => {
@@ -1278,19 +1347,19 @@ try {
     await scenario(2, () => verifyHomeMigration({
       boot: (ids, flags) => startNext(gateway, model, env, preloadPath, ids, flags, port),
       pageFor: (app, account) => openPage(browser, app, gateway, account, false, '/'),
-      owner, other: aggregateOnly, building: BUILDINGS[0], ask, until, basic: prompts.basic, mapRank: prompts.mapRank, sql: db.setup,
+      owner, other: aggregateOnly, building: BUILDINGS[0], ask, until, basic: prompts.basic,
+      mapProfile: prompts.mapProfile, mapRank: prompts.mapRank, assertModelTable, sql: db.setup,
     }));
     assert.equal(report.sensitive.violations, 0);
     assert.equal(report.errors.page, 0);
-    assert.ok(modelRequests.filter(entry => [prompts.mapRank[0],prompts.mapProfile[0]].includes(entry.text)).every(entry => !entry.raw.includes(BUILDINGS[0])), '选区 ID 不外发');
   } else if (opsMode) {
-    const { verifyDelivery, verifyRollout, verifyPrompts } = await import('./operations/scenarios.mjs');
+    const { verifyDelivery, verifyRollout, verifyPrompts, promptDisclosure } = await import('./operations/scenarios.mjs');
     const boot = (ids, flags) => startNext(gateway, model, env, preloadPath, ids, flags);
     await scenario(2, () => verifyDelivery(db.setup, gateway, serviceKey, owner.id));
     await scenario(3, () => verifyRollout(boot, owner, aggregateOnly, denied, apiRequest));
     if (!skipPromptfoo) {
       await scenario(4, async () => {
-        const { app } = await boot(actors.map(account => account.id).join(','));
+        const { app } = await boot(actors.map(account => account.id).join(','), promptDisclosure);
         await verifyPrompts(app, directory, owner, aggregateOnly, denied);
         assert.equal(report.sensitive.violations + report.errors.gateway + report.errors.model, 0);
       });
@@ -1313,7 +1382,12 @@ try {
         const page = await openPage(browser, app, gateway, owner);
         const { answer } = await ask(page, prompts.rank);
         await verifyPitchHandoff({ sql: db.setup, page, answer, app, owner, other: aggregateOnly, until, buildingId: BUILDINGS[0],
-          marketTurn: () => ask(page, prompts.market), leaseTurn: () => ask(page, prompts.summary) });
+          marketTurn: () => ask(page, prompts.market), leaseTurn: async () => {
+            const turn = await ask(page, prompts.summary);
+            const output = toolOutput(await loadTurn(app, owner, turn.submitted), 'query_transaction_summary');
+            assertModelTable(prompts.summary, 'query_transaction_summary', output);
+            return turn;
+          } });
         assert.equal(report.errors.page + report.errors.gateway + report.errors.model + report.sensitive.violations, 0);
       });
     } else await verify(db, app, gateway, browser, directory, storageDir);
@@ -1333,6 +1407,7 @@ try {
     }
   }
   report.tools = [...coveredTools].sort();
+  report.sensitive.readableTools = [...readableTools].sort();
   report.sensitive.redactedTools = [...observedRedactions].sort();
   report.sensitive.status = report.sensitive.violations ? 'failed'
     : report.scenarios[opsMode ? 3 : (pitchMode || homeMode) ? 1 : 4]?.status === 'passed' ? 'passed'

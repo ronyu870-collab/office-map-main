@@ -152,11 +152,15 @@ export async function verifyRollout(boot, owner, limited, denied, request) {
       }
       const refused = await request(app,denied,'/conversations');
       assert.equal(refused.status,403);
+      assert.equal((await refused.json()).error.code,'FORBIDDEN');
       const legacy = await fetch(app+'/api/intelligence/query/agent',{method:'POST',body:'{}', headers:{'content-type':'application/json'}});
       assert.equal(legacy.status,401,'旧入口仍执行登录检查');
     } finally { await close(); }
   }
 }
+
+// Promptfoo retains a dedicated strict-mode case for redacted transaction summaries.
+export const promptDisclosure = { COLLIERS_AI_DISCLOSURE_MODE: 'strict' };
 
 export async function verifyPrompts(app, directory, owner, limited, denied) {
   const output = join(directory,'eval.json');

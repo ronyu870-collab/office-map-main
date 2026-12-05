@@ -2,7 +2,7 @@
 
 import { useChat } from '@ai-sdk/react';
 import { generateId } from 'ai';
-import { ArrowLeft, ArrowUp, ChevronDown, PanelLeft, Plus, Square, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowUp, PanelLeft, Plus, Square, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -17,7 +17,7 @@ import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intel
 import { clearDrafts, isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
 import { MessageContent, toolProgress } from './MessageContent';
-import { EMPTY_DRAFT, promptClassifications, STARTER_PROMPTS, STARTER_PROMPT_LABELS, type ConversationSummary } from './types';
+import { EMPTY_DRAFT, STARTER_PROMPTS, STARTER_PROMPT_LABELS, type ConversationSummary } from './types';
 import styles from './workspace.module.css';
 
 type Access = 'loading' | 'login' | 'forbidden' | 'disabled' | 'available' | 'unavailable';
@@ -121,7 +121,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     const handoffId = params.get('handoff');
     const text = params.get('new') === '1' ? readQuestionHandoff(handoffId, identity) : null;
     if (text) {
-      initialDrafts.slots.new = { text, classification: 'internal' };
+      initialDrafts.slots.new = { text };
       initialDrafts.selected = 'new';
     }
     return { initialDrafts, handoffId, autoSubmit: !!text };
@@ -249,7 +249,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     pendingAutoSubmit.current = false;
     const slots = { ...savedDrafts.current.slots };
     if (moveFrom) delete slots[moveFrom];
-    if (value.text || value.buildingSelection || value.classification !== 'internal') slots[key] = value;
+    if (value.text || value.buildingSelection) slots[key] = value;
     else delete slots[key];
     saveDrafts({ slots, selected: key });
   }
@@ -354,7 +354,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       signal.throwIfAborted();
       pending = { id: questionId };
       updateDraft(target.reference.id, { ...draft, pending });
-      const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, draft.classification, draft.buildingSelection);
+      const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, draft.buildingSelection);
       if (!confirmation) {
         signal.throwIfAborted();
         throw target.chat.error ?? new TypeError('Network stream ended before persistence receipt');
@@ -378,7 +378,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       } else if (draft.pending) {
         // A disconnect can happen after the server saves the answer. Recover the saved turn before trying again.
         if (await reconcile(thread, draft.pending.id)) {
-          updateDraft(thread.reference.id, { classification: draft.classification, text: '', buildingSelection: selection });
+          updateDraft(thread.reference.id, { text: '', buildingSelection: selection });
           return;
         }
       }
@@ -395,7 +395,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
           if (!replacement || replacement === questionId) throw error;
           await sendOrRecover(thread, replacement);
         }
-        if (operation.current === controller) updateDraft(id, { classification: draft.classification, text: '', buildingSelection: selection });
+        if (operation.current === controller) updateDraft(id, { text: '', buildingSelection: selection });
       } finally {
         signal.removeEventListener('abort', stop);
       }
@@ -450,7 +450,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
 
   function changeMapIntent(intent: BuildingSelection['intent']) {
     if (!selection) return;
-    updateDraft(draftKey, { classification: draft.classification, text: buildingIntentQuestions[intent],
+    updateDraft(draftKey, { text: buildingIntentQuestions[intent],
       buildingSelection: { ids: selection.ids, intent } });
     input.current?.focus();
   }
@@ -516,19 +516,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
                     if (canSend) void submit();
                   }} />
                 <div className={styles.composerActions}>
-                  {draft.buildingSelection && <button type="button" disabled={!!busy} onClick={() => { updateDraft(draftKey, { classification: draft.classification, text: draft.text === buildingIntentQuestions[draft.buildingSelection!.intent] ? '' : draft.text }); input.current?.focus(); }}>移除选区</button>}
-                  <div className={styles.classification} data-level={draft.classification}>
-                    <select aria-label="提问数据分级" title="提问数据分级" value={draft.classification} disabled={busy === 'chat'} onChange={event => {
-                      const selected = promptClassifications.find(item => item.value === event.target.value);
-                      if (selected && draft.classification !== selected.value) {
-                        updateDraft(draftKey, { ...draft, classification: selected.value, pending: undefined });
-                        setNotice(null);
-                      }
-                    }}>
-                      {promptClassifications.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-                    </select>
-                    <ChevronDown aria-hidden />
-                  </div>
+                  {draft.buildingSelection && <button type="button" disabled={!!busy} onClick={() => { updateDraft(draftKey, { text: draft.text === buildingIntentQuestions[draft.buildingSelection!.intent] ? '' : draft.text }); input.current?.focus(); }}>移除选区</button>}
                   {busy === 'chat' ? <button key="stop" type="button" className={styles.primary} aria-label="停止" title="停止生成" onClick={() => operation.current?.abort()}><Square aria-hidden /></button>
                     : <button key="submit" type="submit" className={styles.primary} disabled={!canSend} aria-label={draft.pending ? '重试' : '发送'} title={draft.pending ? '重试' : '发送'}><ArrowUp aria-hidden /></button>}
                 </div>

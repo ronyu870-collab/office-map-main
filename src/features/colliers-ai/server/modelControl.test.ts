@@ -64,6 +64,27 @@ it('does not construct a model for restricted data or non-whitelisted OpenAI act
   expect(() => controlledSdkModel({ ...args, classification: 'internal' })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
 });
 
+it('admits ten sequential model steps and rejects the eleventh with the default attempt limit', async () => {
+  const db = fixture();
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const fetchProvider = vi.fn(modelResponse);
+  vi.stubGlobal('fetch', fetchProvider);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
+    checkAuthority: async () => undefined });
+  expect(runtime.maxTools).toBe(24);
+  const step = () => streamText({ model: runtime.model, prompt: '继续查询', maxRetries: 0, maxOutputTokens: 256 });
+  for (let attempt = 0; attempt < 10; attempt++) {
+    expect(await step().text).toBe('结果');
+    await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+  }
+  const parts = await Array.fromAsync(step().fullStream);
+  const failure = parts.find(part => part.type === 'error');
+  expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('BUDGET_EXCEEDED');
+  expect(fetchProvider).toHaveBeenCalledTimes(10);
+  expect(db.calls.filter(call => call.args.p_action === 'reserve').at(-1)?.args.p_input).toMatchObject({ attempt: 10 });
+});
+
 it('blocks the paid SDK fetch when the actual request exceeds the cumulative budget', async () => {
   const db = fixture();
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '1000');

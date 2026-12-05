@@ -5,7 +5,6 @@ import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
 import { controlConfigSchema, modelSchema } from '@/src/lib/intelligence/control/config';
 import { estimateModelCharge, resolveModelRoute, type DataClassification, type ModelCharge, type ModelUsage } from '@/src/lib/shared-intelligence/models';
 import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
-import { BUSINESS_TOOL_COUNT } from './tools/schemas';
 import { ColliersError } from './errors';
 
 const runtimeSchema = z.object({
@@ -64,7 +63,7 @@ export function controlledSdkModel(input: {
   const sdk = resolveSdkModel({ ...route, budget: { inputTokens: 0, limits } }, async (url, init) => {
     const signal = AbortSignal.any([input.signal, ...(init?.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
-    if (pending || attempt >= Math.min(policy?.attempts ?? 6, 6) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
+    if (pending || attempt >= Math.min(policy?.attempts ?? 10, 10) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
     // A UTF-8 byte bound over the actual provider body includes message framing
@@ -87,7 +86,7 @@ export function controlledSdkModel(input: {
   return {
     model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens,
     timeout: Math.min(sdk.route.timeoutMs, policy?.timeoutMs ?? Infinity),
-    maxTools: policy?.tools ?? BUSINESS_TOOL_COUNT,
+    maxTools: policy?.tools ?? 24,
     async settle(usage?: ModelUsage) {
       if (!pending) return;
       const cost = !pending.sent ? { tokens: 0, estimatedUsd: 0 } : usage ? estimateModelCharge(usage, sdk.route.rates) : pending.reserved;

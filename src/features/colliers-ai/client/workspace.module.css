@@ -143,34 +143,6 @@
 .composer textarea::placeholder { color: var(--cd-color-text-secondary); }
 .scopeSummary { margin-block-end: .5rem; color: var(--cd-color-text-secondary); }
 .composerActions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
-.classification {
-  position: relative;
-  order: -1;
-  color: var(--cd-color-brand);
-  background: #EDF3FA;
-  border-radius: 10px;
-}
-.classification[data-level='confidential'] { color: #6A4A17; background: #F8F0E2; }
-.classification[data-level='restricted'] { color: #843E46; background: #F9ECEE; }
-.classification::before {
-  position: absolute;
-  inset: 50% auto auto .75rem;
-  translate: 0 -50%;
-  width: .375rem;
-  height: .375rem;
-  border-radius: 50%;
-  background: currentColor;
-  content: '';
-  pointer-events: none;
-}
-.classification svg { position: absolute; inset: 50% .625rem auto auto; translate: 0 -50%; width: 1rem; height: 1rem; pointer-events: none; }
-.workspace .classification select {
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  padding-inline: 1.5rem 2rem;
-  border-radius: 10px;
-}
 .workspace .primary { margin-inline-start: auto; width: 44px; border-radius: 10px; background: var(--cd-color-brand); color: white; }
 .workspace .primary:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
 .workspace .primary:disabled { background: #E9EDF2; color: #667588; opacity: 1; }

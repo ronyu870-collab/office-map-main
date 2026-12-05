@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +13,7 @@ import { createEvidence } from '@/src/lib/business-core';
 import { aiPitchSnapshot, runPitchDataAdapter } from '@/src/lib/pitch/business/adapter';
 import { sourceCaption } from '@/src/lib/pitch/layout/source-caption';
 import { buildingId, fixture, requestFor, viewerId } from '@/src/features/colliers-ai/server/testFixture';
-import { privateConversationStore } from '@/src/features/colliers-ai/server/conversations';
+import { privateConversationStore, type Turn } from '@/src/features/colliers-ai/server/conversations';
 import { identity } from '@/src/features/colliers-ai/server/testFixture';
 import { GET as status } from './status/route';
 import { POST as chat } from './chat/route';
@@ -37,15 +37,15 @@ const usage = { inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0
   outputTokens: { total: 2, text: 2, reasoning: 0 } };
 const rank = { field: 'height', submarkets: ['Financial Street'] };
 const cbdBuildingId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000009';
-const firstStep = (toolName = 'rank_buildings', input: Record<string, unknown> = rank) => ({ stream: simulateReadableStream({ chunks: [
+const firstStep = (toolName = 'rank_buildings', input: Record<string, unknown> = rank, toolCallId = 'rank-1') => ({ stream: simulateReadableStream({ chunks: [
   { type: 'stream-start' as const, warnings: [] },
-  { type: 'tool-call' as const, toolCallId: 'rank-1', toolName, input: JSON.stringify(input) },
+  { type: 'tool-call' as const, toolCallId, toolName, input: JSON.stringify(input) },
   { type: 'finish' as const, usage, finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' } },
 ] }) });
-const secondStep = () => ({ stream: simulateReadableStream({ chunks: [
+const secondStep = (text = '合成金融大厦高 210 米。') => ({ stream: simulateReadableStream({ chunks: [
   { type: 'stream-start' as const, warnings: [] },
   { type: 'text-start' as const, id: 'answer' },
-  { type: 'text-delta' as const, id: 'answer', delta: '合成金融大厦高 210 米。' },
+  { type: 'text-delta' as const, id: 'answer', delta: text },
   { type: 'text-end' as const, id: 'answer' },
   { type: 'finish' as const, usage, finishReason: { unified: 'stop' as const, raw: 'stop' } },
 ] }) });
@@ -59,6 +59,8 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-key');
   vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'true');
   vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', '');
+  vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', '');
+  vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', '');
   vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-provider-key');
   vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', 'fixture');
   vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', encryptionKey);
@@ -154,7 +156,9 @@ describe('V2 authenticated routes', () => {
     expect(await response.text()).not.toContain(db.knowledge.storagePath);
   });
 
-  it.each(['grant', 'classification', 'approval'])('blocks the third provider HTTP request after disclosure loses its %s', async boundary => {
+  it.each(['grant', 'classification', 'approval', 'open-mode'])('applies the disclosure ledger for %s before the third provider request', async boundary => {
+    const openMode = boundary === 'open-mode';
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', openMode ? 'open' : 'strict');
     const real = await vi.importActual<typeof import('@/src/features/colliers-ai/server/modelControl')>('@/src/features/colliers-ai/server/modelControl');
     mocks.controlledSdkModel.mockImplementationOnce(real.controlledSdkModel);
     vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
@@ -171,24 +175,33 @@ describe('V2 authenticated routes', () => {
       requests.push(String(init.body));
       const step = requests.length;
       if (step === 2) {
-        if (boundary === 'grant') db.knowledge.allowed = false;
+        if (boundary === 'grant' || openMode) db.knowledge.allowed = false;
         if (boundary === 'classification') p.classification = 'confidential';
         if (boundary === 'approval') vi.spyOn(Date, 'now').mockReturnValue(expires);
       }
       const call = step === 1 ? { name: 'search_knowledge_base', arguments: JSON.stringify({ query: '楼书' }) }
         : { name: 'rank_buildings', arguments: JSON.stringify(rank) };
-      const frames = [
+      const frames = step === 3 ? [
+        { choices: [{ index: 0, delta: { role: 'assistant', content: '查询已完成' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 } },
+      ] : [
         { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + step, type: 'function', function: call }] }, finish_reason: null }] },
         { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 } },
-      ].map(frame => 'data: ' + JSON.stringify({ id: 'step-' + step, model: 'fixture', created: 1, ...frame }) + '\n\n');
-      return new Response(frames.join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      ];
+      const stream = frames.map(frame => 'data: ' + JSON.stringify({ id: 'step-' + step, model: 'fixture', created: 1, ...frame }) + '\n\n').join('');
+      return new Response(stream + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
     });
     vi.stubGlobal('fetch', fetchProvider);
     try {
       const response = await chat(requestFor(endpoint, { message: userMessage('guarded', '查询资料') }));
       const wire = await response.text();
-      expect(requests).toHaveLength(2);
       expect(requests[1]).toContain(p.excerpt);
+      if (openMode) {
+        expect(requests).toHaveLength(3);
+        expect(wire).toContain('data-turn-persisted');
+        return;
+      }
+      expect(requests).toHaveLength(2);
       expect(db.calls.filter(c => c.args.p_action === 'settle').at(-1)?.args.p_input).toMatchObject({ attempt: 3, usageStatus: 'not_sent', estimateUsd: 0 });
       expect(wire).toMatch(/FORBIDDEN|POLICY_DENIED/);
       expect(wire).not.toContain('data-turn-persisted');
@@ -198,29 +211,34 @@ describe('V2 authenticated routes', () => {
   it.each(['search_knowledge_base', 'read_knowledge_passage'])('rechecks each saved %s passage before restoring UI or continuing chat', async name => {
     const p = db.knowledge.passages[0];
     const args = name === 'search_knowledge_base' ? { query: '楼书' } : { documentId: p.documentId, chunkId: p.chunkId };
-    const model = new MockLanguageModelV3({ doStream: [firstStep(name, args), secondStep()] });
+    const model = new MockLanguageModelV3({ doStream: [firstStep(name, args), secondStep('原文摘录：' + p.excerpt)] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint, { message: userMessage('source', '查看资料') }));
     expect(await response.text()).toContain(p.excerpt);
-    expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain(p.excerpt);
+    expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain(p.excerpt);
     const id = response.headers.get('x-colliers-conversation-id')!;
     expect(await (await open(requestFor(endpoint), routes(id))).text()).toContain(p.locator);
+    db.knowledge.revision = '0'.repeat(64);
+    expect(await (await open(requestFor(endpoint), routes(id))).text()).toContain(p.excerpt);
     const snapshot = { ...db.knowledge };
     const originalPassage = { ...p };
-    for (const field of ['allowed', 'online', 'confirmed', 'revision', 'sourceVersion', 'sourceSha256'] as const) {
-      if (field === 'revision') db.knowledge.revision = '0'.repeat(64);
-      else if (field === 'sourceVersion' || field === 'sourceSha256') p[field] = '0'.repeat(64);
+    for (const field of ['allowed', 'online', 'confirmed', 'sourceVersion', 'sourceSha256'] as const) {
+      if (field === 'sourceVersion' || field === 'sourceSha256') p[field] = '0'.repeat(64);
       else db.knowledge[field] = false;
       const denied = await open(requestFor(endpoint), routes(id));
-      expect(denied.status).toBe(403);
+      expect(denied.status).toBe(200);
       const body = await denied.text();
-      for (const secret of [p.excerpt, p.title, p.documentId, 'citations']) expect(body).not.toContain(secret);
+      expect(body).toContain('"unavailableCitationCount":1');
+      for (const secret of [p.excerpt, p.title, p.locator]) expect(body).not.toContain(secret);
       Object.assign(db.knowledge, snapshot);
       Object.assign(p, originalPassage);
     }
     db.knowledge.allowed = false;
-    expect((await chat(requestFor(endpoint, { conversationId: id, message: userMessage('followup', '继续') }))).status).toBe(403);
-    expect(model.doStreamCalls).toHaveLength(2);
+    const next = new MockLanguageModelV3({ doStream: [secondStep()] });
+    installMockModel(next);
+    const continued = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('followup', '继续') }));
+    expect(await continued.text()).toContain('data-turn-persisted');
+    expect(JSON.stringify(next.doStreamCalls[0].prompt)).not.toContain(p.excerpt);
   });
 
   it.each(['allowed', 'online', 'revision', 'sourceVersion', 'chunkSha256'] as const)(
@@ -255,7 +273,7 @@ describe('V2 authenticated routes', () => {
     },
   );
 
-  it('keeps prior knowledge queries out of the next model destination and restores an authorized empty search', async () => {
+  it('keeps prior tool arguments out of the next model prompt and restores an empty search', async () => {
     const query = '合成上轮限定资料中的检索词';
     installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query, documentTypes: ['text/plain'] }), secondStep()] }));
     const response = await chat(requestFor(endpoint, { message: userMessage('initial', '查阅资料') }));
@@ -268,10 +286,10 @@ describe('V2 authenticated routes', () => {
     expect(nextModel.doStreamCalls).toHaveLength(1);
     expect(JSON.stringify(nextModel.doStreamCalls[0].prompt)).not.toContain(query);
     db.knowledge.allowed = false;
-    expect((await open(requestFor(endpoint), routes(id))).status).toBe(403);
+    expect((await open(requestFor(endpoint), routes(id))).status).toBe(200);
   });
 
-  it('creates, lists and removes private conversations, isolates other accounts, and revalidates revisions', async () => {
+  it('creates, lists and removes private conversations across authorization revisions', async () => {
     const added = await create(requestFor(endpoint + '/conversations', {}));
     expect(added.status).toBe(201);
     const { conversation: empty } = await added.json();
@@ -285,11 +303,75 @@ describe('V2 authenticated routes', () => {
     expect(detail.messages).toEqual([]);
     expect([...db.files.keys()]).not.toContainEqual(expect.stringMatching(/\/title\.json$/));
     db.settings.revision = 'c'.repeat(64);
+    expect((await open(requestFor(endpoint), routes(id))).status).toBe(200);
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [{ id, createdAt }] });
+    expect((await open(requestFor(endpoint, undefined, { signed: false }), routes(id))).status).toBe(401);
+    expect((await list(requestFor(endpoint, undefined, { signed: false }))).status).toBe(401);
+    expect(await (await list(requestFor(endpoint, undefined, { actor: viewerId }))).json()).toEqual({ conversations: [] });
+    db.settings.catalog = false;
     expect((await open(requestFor(endpoint), routes(id))).status).toBe(403);
-    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [] });
+    expect((await list(requestFor(endpoint))).status).toBe(403);
+    db.settings.catalog = true;
     expect((await remove(requestFor(endpoint, undefined, { method: 'DELETE' }), routes(id))).status).toBe(204);
     expect((await open(requestFor(endpoint), routes(id))).status).toBe(404);
-    expect([...db.files.keys()]).toEqual([expect.stringMatching(/deleted\.json$/)]);
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [] });
+    expect([...db.files.keys()]).toEqual(expect.arrayContaining([expect.stringMatching(/deleted\.json$/), expect.stringMatching(/index\.json$/)]));
+  });
+
+  it.each(['missing', 'corrupt', 'no-upsert', 'write-failure'] as const)('uses two requests in steady state and recovers the list index after %s', async problem => {
+    db.settings.indexUpsert = problem !== 'no-upsert';
+    const title = '比较楼宇最近一期租金';
+    const empty = await (await create(requestFor(endpoint, {}))).json();
+    const { id } = await runRank(title);
+    const index = [...db.files.keys()].find(path => path.endsWith('/index.json'))!;
+    const root = index.slice(0, -'/index.json'.length);
+    const steadyReads = [{ action: 'download', path: index }, { action: 'list', path: root }];
+    expect(Buffer.from(db.files.get(index)!).toString('utf8')).not.toContain(title);
+    db.storageReads.length = 0;
+    const expected = await (await list(requestFor(endpoint))).json();
+    expect(expected.conversations).toContainEqual({ id, title, createdAt: expect.any(String) });
+    expect(db.storageReads).toEqual(steadyReads);
+    if (problem === 'missing') db.files.delete(index);
+    if (problem === 'corrupt') db.files.set(index, Buffer.alloc(64));
+    if (problem === 'write-failure') {
+      db.settings.failIndexWrite = true;
+      expect((await remove(requestFor(endpoint, undefined, { method: 'DELETE' }), routes(empty.conversation.id))).status).toBe(204);
+      expect(db.files.has(index)).toBe(false);
+      expect((await open(requestFor(endpoint), routes(id))).status).toBe(200);
+      expected.conversations = expected.conversations.filter((item: { id: string }) => item.id === id);
+      db.settings.failIndexWrite = false;
+    }
+    db.storageReads.length = 0;
+    expect(await (await list(requestFor(endpoint))).json()).toEqual(expected);
+    if (problem !== 'no-upsert') expect(db.storageReads).toContainEqual({ action: 'list', path: `${root}/${id}` });
+    db.storageReads.length = 0;
+    expect(await (await list(requestFor(endpoint))).json()).toEqual(expected);
+    expect(db.storageReads).toEqual(steadyReads);
+  });
+
+  it('reconciles a lost concurrent creation and ignores a deleted conversation in a stale index', async () => {
+    const { conversation: first } = await (await create(requestFor(endpoint, {}))).json();
+    const index = [...db.files.keys()].find(path => path.endsWith('/index.json'))!;
+    const root = index.slice(0, -'/index.json'.length);
+    const stale = db.files.get(index)!;
+    const { conversation: second } = await (await create(requestFor(endpoint, {}))).json();
+    db.files.set(index, stale);
+    db.storageReads.length = 0;
+    const result = await (await list(requestFor(endpoint))).json();
+    expect(result.conversations).toHaveLength(2);
+    expect(result.conversations).toEqual(expect.arrayContaining([first, second]));
+    expect(db.storageReads).toEqual([
+      { action: 'download', path: index }, { action: 'list', path: root },
+      { action: 'list', path: `${root}/${second.id}` }, { action: 'download', path: `${root}/${second.id}/conversation.json` },
+    ]);
+    const beforeDeletion = db.files.get(index)!;
+    expect((await remove(requestFor(endpoint, undefined, { method: 'DELETE' }), routes(first.id))).status).toBe(204);
+    db.files.set(index, beforeDeletion);
+    db.storageReads.length = 0;
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [second] });
+    expect(db.storageReads).toEqual([{ action: 'download', path: index }, { action: 'list', path: root }]);
+    db.files.delete(`${root}/${second.id}/conversation.json`);
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [] });
   });
 
   it.each([
@@ -304,6 +386,7 @@ describe('V2 authenticated routes', () => {
     const summary = { id, createdAt: expect.any(String), title };
     expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [summary] });
     expect(db.files.delete(titlePath!)).toBe(true);
+    db.files.delete([...db.files.keys()].find(path => path.endsWith('/index.json'))!);
     expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [summary] });
     const restored = await (await open(requestFor(endpoint), routes(id))).json();
     expect(restored.conversation).toEqual(summary);
@@ -562,7 +645,57 @@ describe('V2 authenticated routes', () => {
     });
   });
 
-  it('keeps tenant fields out of provider messages and rechecks a withdrawn detail grant', async () => {
+  it.each(['open', 'legacy', 'strict'])('applies %s memory policy to knowledge follow-ups', async mode => {
+    const { id } = await runRank();
+    const answer = '楼书上一轮答复：四管制空调。';
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '空调' }), secondStep(answer)] }));
+    const research = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('brochure', '楼书空调是什么规格？') }));
+    expect(await research.text()).toContain('data-turn-persisted');
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    if (mode === 'legacy') {
+      const turn = (await store.read(id)).turns[1];
+      db.files.delete([...db.files.keys()].find(path => path.endsWith(`/${id}/turn-01.json`))!);
+      await store.append(id, 1, { ...turn, businessState: { tool: 'search_knowledge_base', input: { query: '空调' } } });
+    }
+    if (mode === 'strict') vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
+    const model = new MockLanguageModelV3({ doStream: [firstStep('rank_buildings', { inherit: true, limit: 2 }), secondStep()] });
+    installMockModel(model);
+    const followup = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('compare', '总结楼书，再按原范围列前两栋') }));
+    expect(await followup.text()).toContain('data-turn-persisted');
+    const firstPrompt = JSON.stringify(model.doStreamCalls[0].prompt);
+    const read = (await store.read(id)).turns[2].evidence[0];
+    if (mode === 'strict') {
+      expect(firstPrompt).not.toContain(answer);
+      expect(JSON.stringify(model.doStreamCalls[0])).not.toContain('Financial Street');
+      expect(read.input).toEqual({ limit: 2 });
+      return;
+    }
+    expect(firstPrompt).toContain(answer);
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
+      businessState: { tool: 'rank_buildings', input: { ...rank, limit: 2 } },
+    });
+  });
+
+  it('retains each available citation when another original is withdrawn', async () => {
+    const [withdrawn] = db.knowledge.passages;
+    const excerpt = '另一栋楼获权的技术摘录';
+    const available = { ...withdrawn, documentId: viewerId, chunkId: randomUUID(), excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') };
+    db.knowledge.passages.push(available);
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+    const response = await chat(requestFor(endpoint, { message: userMessage('research', '对比两份资料') }));
+    expect(await response.text()).toContain('data-turn-persisted');
+    const id = response.headers.get('x-colliers-conversation-id')!;
+    db.knowledge.passages.shift();
+    const restored = await open(requestFor(endpoint), routes(id));
+    expect(restored.status).toBe(200);
+    const detail = await restored.json();
+    expect(detail.messages[1].parts.find((p: { type: string }) => p.type === 'tool-search_knowledge_base').output).toMatchObject({
+      unavailableCitationCount: 1, citations: [{ documentId: available.documentId, passages: [expect.objectContaining({ excerpt })] }],
+    });
+    expect(JSON.stringify(detail)).not.toContain(withdrawn.excerpt);
+  });
+
+  it('passes authorized tenant fields to the model and preserves the saved research after grants drift', async () => {
     const model = new MockLanguageModelV3({ doStream: [
       firstStep('query_transaction_records', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 10 }),
       secondStep(),
@@ -570,11 +703,75 @@ describe('V2 authenticated routes', () => {
     installMockModel(model);
     const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('lease', '上半年面积最大的写字楼租赁成交') }));
     expect(await response.text()).toContain('合成租户2');
-    expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain('合成租户');
+    expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('合成租户2');
     const id = response.headers.get('x-colliers-conversation-id')!;
     expect((await open(requestFor(endpoint), routes(id))).status).toBe(200);
     db.settings.detail = false;
-    expect((await open(requestFor(endpoint), routes(id))).status).toBe(403);
+    db.settings.revision = 'c'.repeat(64);
+    const saved = await open(requestFor(endpoint), routes(id));
+    expect(saved.status).toBe(200);
+    expect(await saved.text()).toContain('合成租户2');
+  });
+
+  it('stops after ten SDK steps even when the tenth calls another tool', async () => {
+    const steps = Array.from({ length: 10 }, (_, index) => firstStep('rank_buildings', rank, 'rank-' + index));
+    const model = new MockLanguageModelV3({ doStream: [...steps, secondStep()] });
+    installMockModel(model);
+    const response = await chat(requestFor(endpoint, { message: userMessage('deep', '做多步对比分析') }));
+    expect(await response.text()).toContain('data-turn-persisted');
+    expect(model.doStreamCalls).toHaveLength(10);
+  });
+
+  it('accepts forty saved turns and rejects a forty-first turn before invoking the model', async () => {
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    const { id } = await store.create(db.settings.revision);
+    for (let index = 0; index < 40; index++) {
+      const turn: Turn = { user: { id: 'question-' + index, role: 'user', parts: [{ type: 'text', text: '查楼宇' }] },
+        assistant: { id: 'answer-' + index, role: 'assistant', parts: [{ type: 'text', text: '楼宇答复' }] }, evidence: [] };
+      await store.append(id, index, turn);
+    }
+    const response = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('overflow', '继续查楼宇') }));
+    expect(response.status).toBe(422);
+    expect((await response.json()).error.code).toBe('LIMIT_REACHED');
+  });
+
+  it('runs four tools at once and keeps every receipt with a stable follow-up scope', async () => {
+    const gate = Promise.withResolvers<void>();
+    const rpc = vi.mocked(db.client.rpc);
+    const run = rpc.getMockImplementation()!;
+    let entered = 0;
+    rpc.mockImplementation((...args) => {
+      const result = run(...args);
+      if (!args[0].startsWith('ai_query_audit_append') || args[1]?.p_kind !== 'tool_finished') return result;
+      const append = result.abortSignal.bind(result);
+      return Object.assign(result, { abortSignal: async (signal: AbortSignal) => {
+        entered++;
+        await gate.promise;
+        return await append(signal);
+      } });
+    });
+    const limits = [1, 2, 3, 4, 5];
+    const model = new MockLanguageModelV3({ doStream: [{ stream: simulateReadableStream({ chunks: [
+      { type: 'stream-start' as const, warnings: [] },
+      ...limits.map(limit => ({ type: 'tool-call' as const, toolCallId: 'rank-' + limit, toolName: 'rank_buildings',
+        input: JSON.stringify({ ...rank, limit }) })),
+      { type: 'finish' as const, usage, finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' } },
+    ] }) }, secondStep()] });
+    installMockModel(model);
+    const response = await chat(requestFor(endpoint, { message: userMessage('parallel', '同时查询五个范围') }));
+    const wire = response.text();
+    try {
+      await vi.waitFor(() => expect(entered).toBe(4));
+      expect(entered).toBe(4);
+    } finally {
+      gate.resolve();
+    }
+    expect(await wire).toContain('data-turn-persisted');
+    const id = response.headers.get('x-colliers-conversation-id')!;
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    const [turn] = (await store.read(id)).turns;
+    expect(turn.evidence.map(receipt => receipt.input.limit).sort()).toEqual(limits);
+    expect(turn.businessState?.input.limit).toBe(5);
   });
 
   it('propagates client abort and leaves the cancelled turn out of history', async () => {
@@ -657,11 +854,24 @@ describe('V2 authenticated routes', () => {
     expect(_id).toBe(evidence.evidenceId);
     expect(_digest).toBe(evidence.digest);
     expect((await call(createEvidence({ ...unsigned, value: { forged: 999 } }))).status).toBe(400);
+    db.settings.height = '250';
+    db.settings.statusRevision = db.settings.revision;
+    db.settings.revision = 'c'.repeat(64);
+    db.calls.length = 0;
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
+      confirmedMessageIds: ['rank-user'], messages: [{ role: 'user' }, { role: 'assistant',
+        parts: expect.arrayContaining([expect.objectContaining({ type: 'text', text: '合成金融大厦高 210 米。' })]) }],
+    });
+    expect(db.calls.some(call => call.name === 'ai_query_snapshot_read')).toBe(false);
+    expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id }] });
     const response = await call(evidence);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-disposition')).toContain('.xlsx');
     const workbook = XLSX.read(await response.arrayBuffer(), { type: 'array' });
     expect(XLSX.utils.sheet_to_json(workbook.Sheets['数据合计'] ?? workbook.Sheets['数据'], { header: 1 }).flat()).toContain(210);
+    expect(db.calls.some(call => call.name === 'ai_query_snapshot_read')).toBe(false);
+    db.settings.export = false;
+    expect((await call(evidence)).status).toBe(403);
   });
 
   it.each([

@@ -229,7 +229,7 @@ describe('/ai', () => {
     expect(screen.getByRole('button', { name: '关闭会话历史' })).toHaveFocus();
   });
 
-  it('空状态先提供两行输入和原生分级，四个示例只填入问题并将焦点交给输入框', async () => {
+  it('空状态保留两行输入并移除数据分级，四个示例只填入问题并聚焦', async () => {
     mockApi();
     render(<AiPage />);
     expect(await screen.findByRole('heading', { name: '今天想研究什么？' })).toBeVisible();
@@ -240,9 +240,7 @@ describe('/ai', () => {
     expect(input).toHaveAttribute('rows', '2');
     const send = within(form).getByRole('button', { name: '发送' });
     expect(send).toBeDisabled();
-    const select = within(form).getByRole('combobox', { name: '提问数据分级' });
-    expect(select).toHaveValue('internal');
-    expect(within(select).getAllByRole('option').map(option => option.textContent)).toEqual(['内部数据', '机密数据', '受限数据']);
+    expect(within(form).queryByRole('combobox')).not.toBeInTheDocument();
     const cards = within(examples).getAllByRole('button');
     expect(cards).toHaveLength(4);
     for (const [index, label] of ['楼宇排行', '子市场对比', '样本核查', '成交追踪'].entries()) {
@@ -347,7 +345,6 @@ describe('/ai', () => {
     const example = await screen.findByRole('button', { name: /核查 2026Q3 的正式样本覆盖/ });
     fireEvent.click(example);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(STARTER_PROMPTS[2]);
-    fireEvent.change(screen.getByRole('combobox', { name: '提问数据分级' }), { target: { value: 'confidential' } });
     await sendQuestion();
     expect(await screen.findByText('正在查询 · 市场趋势')).toBeInTheDocument();
     await act(async () => {
@@ -398,7 +395,7 @@ describe('/ai', () => {
     const mutations = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST');
     expect(mutations.map(([path]) => path)).toEqual([`${api}/conversations`, `${api}/chat`, `${api}/chat`]);
     expect(new Headers(mutations[1][1]?.headers).get('authorization')).toBe('Bearer fixture-token');
-    expect(JSON.parse(String(mutations[1][1]?.body))).toEqual({ conversationId: conversation.id, dataClassification: 'confidential',
+    expect(JSON.parse(String(mutations[1][1]?.body))).toEqual({ conversationId: conversation.id, dataClassification: 'internal',
       message: { id: expect.any(String), role: 'user', parts: [{ type: 'text', text: '核查 CBD 第三季度数据' }] } });
     expect(JSON.parse(String(mutations[2][1]?.body)).message.parts).toEqual([{ type: 'text', text: '比较金融街呢？' }]);
     expect(String(mutations[2][1]?.body)).not.toContain(reference.digest);
@@ -565,22 +562,6 @@ describe('/ai', () => {
       expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
       expect(persistedDrafts()).toBe('');
     }
-  });
-
-  it.each(['confidential', 'restricted'])('%s 草稿只留内存，并清理此前持久化的正文', async classification => {
-    mockApi();
-    const view = render(<AiPage />);
-    const textbox = await screen.findByRole('textbox', { name: '输入问题' });
-    fireEvent.change(textbox, { target: { value: '切换前的正文' } });
-    expect(persistedDrafts()).toContain('切换前的正文');
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: classification } });
-    expect(persistedDrafts()).toBe('');
-    fireEvent.change(textbox, { target: { value: '高分级正文' } });
-    expect(textbox).toHaveValue('高分级正文');
-    expect(persistedDrafts()).toBe('');
-    view.unmount();
-    render(<AiPage />);
-    expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
   });
 
   it.each([['UNAUTHENTICATED', 401], ['FORBIDDEN', 403]])('访问失效 %s 时清理此前的内部草稿', async (code, statusCode) => {

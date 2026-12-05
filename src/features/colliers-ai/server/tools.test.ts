@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { randomUUID, createHash } from 'node:crypto';
+import type { UIMessage } from 'ai';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyEvidence } from '@/src/lib/business-core';
 import { getColliersAiV2Status, isColliersAiV2EnabledForActor } from './featureFlag';
-import { inheritBusinessState } from './memory';
+import { conversationMemory, inheritBusinessState } from './memory';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { buildingId, dataAuthority, fixture, identity, requestFor, sessionId, viewerId } from './testFixture';
 import { toolSchemas, type ToolName } from './tools/schemas';
@@ -36,13 +37,13 @@ describe('V2 rollout', () => {
   });
 });
 
-function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal) {
+function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal, maxCalls?: number) {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools', undefined, { signal }), actor: identity() },
     mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
-    onResult: receipt => { receipts.push(receipt); }, maxCalls: 20 });
+    onResult: receipt => { receipts.push(receipt); }, maxCalls });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
     const result = await tools[name]!.execute!(input, { toolCallId: name, messages: [], context: {} });
     if (Symbol.asyncIterator in result) throw new Error('Unexpected streaming tool fixture');
@@ -118,9 +119,12 @@ describe('14 native tools use authoritative reads and sign delivered results', (
     ['query_floor_info', { building_id: buildingId }, 'query_stacking_plan'],
     ['get_building_assets', { building_id: buildingId }, 'building-assets'],
   ] as const)('%s produces verifiable evidence', async (name, input, table) => {
-    const { call, receipts } = toolsFixture();
+    const { call, receipts, tools } = toolsFixture();
     const output = await call(name, input);
-    expect(output).toMatchObject({ status: 'ok' });
+    expect(output).toMatchObject({ status: 'ok', modelAllowed: true });
+    expect(await tools[name]!.toModelOutput!({ input, output, toolCallId: name })).toMatchObject({
+      type: 'json', value: { status: 'ok', ...(table ? { table: { rows: expect.any(Array) } } : { coverage: expect.anything() }) },
+    });
     expect(receipts).toHaveLength(1);
     expect(receipts[0].evidence.every(evidence => verifyEvidence(evidence))).toBe(true);
     expect(output).toMatchObject({ evidence: [expect.objectContaining({ digest: receipts[0].evidence[0].digest }),
@@ -137,7 +141,23 @@ describe('14 native tools use authoritative reads and sign delivered results', (
       area: { value: { numeric: 1200 } }, period: { value: '2026-06-12' }, leaseType: { value: '新租' } });
     expect(result.table.rows.at(-1)?.cells.area).toMatchObject({ value: { numeric: 750 } });
     expect(await tools.query_transaction_records.toModelOutput!({ output, input: lease, toolCallId: 'lease' }))
-      .toEqual({ type: 'text', value: expect.not.stringContaining('合成租户') });
+      .toMatchObject({ type: 'json', value: { table: { rows: [expect.objectContaining({
+        cells: expect.objectContaining({ tenant: '合成租户2', area: expect.objectContaining({ numeric: 1200 }) }),
+      }), ...Array(9).fill(expect.anything())] } } });
+  });
+
+  it('caps the model table at 50 rows and clips long cells without changing the UI table', async () => {
+    const { call, tools } = toolsFixture();
+    const input = { building_id: buildingId };
+    const output = await call('query_inventory', input);
+    if (!output.table) throw new Error('Expected an inventory table');
+    const note = 'a'.repeat(500);
+    const seed = output.table.rows[0];
+    const rows = Array.from({ length: 51 }, () => ({ ...seed, cells: { ...seed.cells, note: { kind: 'text' as const, value: note, sourceIds: [] } } }));
+    const model = await tools.query_inventory.toModelOutput!({ input, output: { ...output, table: { ...output.table, rows } }, toolCallId: 'query_inventory' });
+    expect(model).toMatchObject({ type: 'json', value: { table: { rows: Array(50).fill(expect.objectContaining({
+      cells: expect.objectContaining({ note: note.slice(0, 400) }),
+    })), total: 51 } } });
   });
 
   it('keeps sample coverage and gap-aware chart data explicit', async () => {
@@ -151,9 +171,13 @@ describe('14 native tools use authoritative reads and sign delivered results', (
   });
 
   it('returns the same gap-aware rent line chart for the map trend shortcut', async () => {
-    const { call } = toolsFixture([buildingId], 'rent_trend');
-    await expect(call('query_map_selection', {})).resolves.toMatchObject({
-      status: 'ok', chart: { kind: 'line', yUnit: 'CNY/m2/month', connectNulls: false, points: Array(4).fill(expect.anything()) },
+    const { call, tools } = toolsFixture([buildingId], 'rent_trend');
+    const output = await call('query_map_selection', {});
+    expect(output).toMatchObject({
+      status: 'ok', modelAllowed: true, chart: { kind: 'line', yUnit: 'CNY/m2/month', connectNulls: false, points: Array(4).fill(expect.anything()) },
+    });
+    expect(await tools.query_map_selection!.toModelOutput!({ input: {}, output, toolCallId: 'query_map_selection' })).toMatchObject({
+      type: 'json', value: { table: { rows: expect.any(Array) } },
     });
   });
 
@@ -195,14 +219,28 @@ describe('14 native tools use authoritative reads and sign delivered results', (
   });
 });
 
-it('binds a custom map question to the chosen IDs and withholds the selected table from the model', async () => {
+it('retains the latest sixteen text messages without replaying old tool parts', () => {
+  const messages: UIMessage[] = Array.from({ length: 18 }, (_, index) => ({
+    id: String(index), role: index % 2 ? 'assistant' : 'user', parts: [{ type: 'text', text: '第 ' + index + ' 条' }],
+  }));
+  messages[3].parts.push({ type: 'dynamic-tool', toolName: 'search_knowledge_base', toolCallId: 'old', state: 'output-available',
+    input: {}, output: '旧工具摘录' });
+  const saved = conversationMemory(messages);
+  expect(saved.map(message => message.id)).toEqual(messages.slice(2).map(message => message.id));
+  expect(saved[1].parts).toEqual([{ type: 'text', text: '第 3 条' }]);
+  expect(conversationMemory(messages, 'strict').map(message => message.id)).not.toContain('3');
+});
+
+it.each(['open', 'strict'])('binds a custom map question to the chosen IDs in %s mode', async mode => {
+  vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', mode);
   const { call, tools, receipts } = toolsFixture([buildingId]);
   expect(tools.query_map_selection).toBeUndefined();
   const output = await call('rank_buildings', { buildingIds: [viewerId], field: 'height', limit: 1 });
-  expect(output).toMatchObject({ status: 'ok', modelAllowed: false });
+  expect(output).toMatchObject({ status: 'ok', modelAllowed: mode === 'open' });
   expect(receipts[0].input.buildingIds).toEqual([buildingId]);
   const projected = await tools.rank_buildings.toModelOutput!({ input: {}, output, toolCallId: 'rank' });
-  expect(JSON.stringify(projected)).not.toContain(buildingId);
+  if (mode === 'open') expect(JSON.stringify(projected)).toContain(buildingId);
+  else expect(JSON.stringify(projected)).not.toContain(buildingId);
 });
 
 describe('shared knowledge tools', () => {
@@ -210,8 +248,8 @@ describe('shared knowledge tools', () => {
     const { call, calls, rpc, download, tools, passage, excerpt } = await pendingKnowledgeFixture();
     const input = { query: 'HVAC system', buildingIds: [buildingId], documentTypes: ['application/pdf'], limit: 2 };
     const output = await call('search_knowledge_base', input);
-    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, modelAllowed: false,
-      citations: [{ documentId: passage.documentId, passages: [expect.objectContaining({ excerpt, modelAllowed: false })] }] });
+    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, modelAllowed: true,
+      citations: [{ documentId: passage.documentId, passages: [expect.objectContaining({ excerpt, modelAllowed: true })] }] });
     expect(rpc.mock.calls.filter(([name]) => name === 'ai_knowledge_pending_sync_documents')).toEqual([
       ['ai_knowledge_pending_sync_documents', { p_actor: buildingId, p_effective: buildingId, p_session: sessionId,
         p_parser_version: 'local-text/1', p_embedding_model: 'local-deterministic-1024',
@@ -222,7 +260,7 @@ describe('shared knowledge tools', () => {
     expect(searches[0]).toEqual(searches[1]);
     expect(download).toHaveBeenCalledOnce();
     const model = await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' });
-    expect(JSON.stringify(model)).not.toContain(excerpt);
+    expect(JSON.stringify(model)).toContain(excerpt);
   });
 
   it.each(['denied', 'revoked', 'refresh-denied'] as const)('fails closed when knowledge authority is %s', async mode => {
@@ -273,15 +311,15 @@ describe('shared knowledge tools', () => {
     expect(toolSchemas.read_knowledge_passage.safeParse({ documentId: randomUUID(), chunkId: randomUUID(), storagePath: 'mine' }).success).toBe(false);
   });
 
-  it('permits fourteen calls and honors the hard ceiling even with a larger caller budget', async () => {
-    const { call } = toolsFixture();
-    for (let i = 0; i < 14; i++) {
-      expect(await call('search_knowledge_base', { query: '参考', documentTypes: ['text/plain'] })).toMatchObject({ status: 'no_data' });
-    }
+  it.each([[2, 2], [undefined, 24], [28, 28], [40, 32]])('enforces a %s requested budget at %i calls', async (budget, limit) => {
+    const { call } = toolsFixture(undefined, 'profile', undefined, budget);
+    const results = await Promise.all(Array.from({ length: limit }, () => call('search_knowledge_base', { query: '参考', documentTypes: ['text/plain'] })));
+    expect(results.every(result => result.status === 'no_data')).toBe(true);
     expect(await call('search_knowledge_base', { query: '参考' })).toMatchObject({ status: 'error', code: 'LIMIT_REACHED' });
   });
 
   it('groups authorized passages by original and redacts private text and metadata at the model boundary', async () => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
     const { call, tools, receipts, knowledge, calls } = toolsFixture();
     const p = knowledge.passages[0];
     knowledge.passages.push({ ...p, chunkId: randomUUID(), pageNumber: 4 });
@@ -314,6 +352,7 @@ describe('shared knowledge tools', () => {
   });
 
   it('projects only public or explicitly approved internal passages to the exact model', async () => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
     const prior = toolsFixture().knowledge;
     const bound = prior.passages[0];
     vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', JSON.stringify([{ actorId: buildingId, documentId: bound.documentId,
@@ -332,6 +371,23 @@ describe('shared knowledge tools', () => {
     expect(model).toContain('片段-public');
     expect(model).not.toContain('片段-internal');
     expect(model).not.toContain('片段-restricted');
+  });
+
+  it.each(['search_knowledge_base', 'read_knowledge_passage'] as const)('projects authorized restricted excerpts from %s without approval', async name => {
+    const { call, tools, knowledge, receipts } = toolsFixture();
+    const p = knowledge.passages[0];
+    p.classification = 'restricted';
+    const input = name === 'search_knowledge_base' ? { query: '技术条款' } : { documentId: p.documentId, chunkId: p.chunkId };
+    const output = await call(name, input);
+    const project = () => tools[name].toModelOutput!({ input, output, toolCallId: name });
+    expect(receipts[0].evidence[0].accessPolicy.externalModel).toBe('prohibited');
+    expect(output).toMatchObject({ modelAllowed: true });
+    expect(await project()).toEqual({ type: 'json', value: { citations: [{
+      documentId: p.documentId, title: p.title, buildingName: p.buildingName, submarket: p.submarket,
+      expectedSourceSha256: p.sourceSha256, chunkId: p.chunkId, locator: p.locator, excerpt: p.excerpt,
+    }] } });
+    knowledge.online = false;
+    expect(JSON.stringify(await project())).not.toContain(p.excerpt);
   });
 
   it.each([0, 2])('distinguishes no matches from an incomplete index (pending %i)', async count => {
