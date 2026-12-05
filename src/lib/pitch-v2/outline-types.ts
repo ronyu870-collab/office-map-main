@@ -1,0 +1,99 @@
+import { z } from 'zod';
+import { leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
+
+export const MAX_PITCH_CANDIDATES = 20;
+const text = (max: number) => z.string().trim().min(1).max(max);
+const id = text(128);
+const quarterLabel = text(40);
+const amount = z.number().nonnegative().nullish();
+
+export const outlineBuildingCandidateSchema = z.object({
+  id,
+  name: text(200),
+  submarket: text(100),
+  grade: text(60).optional(),
+  effectiveRent: amount.describe('正式季度净有效租金，元/㎡/月'),
+  rentPerSqmDay: amount.describe('同季度业主报价，元/㎡/天'),
+  managementFee: amount.describe('同季度物业费，元/㎡/月'),
+  vacancyRate: z.number().min(0).max(1).nullish().describe('正式季度空置率，以 0–1 比例表示'),
+  totalArea: amount.describe('季度总面积，㎡'),
+  vacantArea: amount.describe('季度空置面积，㎡'),
+  completionYear: z.number().int().positive().nullish(),
+  metroSummary: text(240).optional(),
+  matchStatus: z.enum(['matched', 'relaxed', 'pinned']),
+  matchReason: text(400),
+  photoSrc: text(4_000_000).optional(),
+  quarterLabel: quarterLabel.optional(),
+});
+
+export const outlineSlideDraftSchema = z.object({
+  id,
+  kind: slideKindSchema,
+  variant: text(60),
+  title: text(160),
+  purpose: text(300),
+  customTopic: text(300).optional(),
+  buildingId: id.optional(),
+}).refine(({ kind, variant }) => (pitchVariants[kind] as readonly string[]).includes(variant), {
+  path: ['variant'], message: '请选择该页面类型支持的版式。',
+});
+
+const marketSeriesSchema = z.object({
+  name: text(120),
+  categories: z.array(quarterLabel).min(1).max(8),
+  values: z.array(z.number()).min(1).max(8),
+  metric: z.enum(['rent', 'vacancy']).optional(),
+}).refine(({ categories, values }) => categories.length === values.length, {
+  path: ['values'], message: '每个季度须与一个数值对应。',
+});
+
+export const pitchMarketSnapshotSchema = z.object({
+  quarterLabel,
+  series: z.array(marketSeriesSchema).max(8),
+  headlineMetrics: z.array(z.object({ label: text(120), value: text(120), detail: text(160) })).max(8),
+  sourceNote: text(300),
+});
+
+export const pitchKnowledgeHighlightSchema = z.object({
+  buildingId: id.optional(),
+  buildingName: text(200),
+  title: text(160),
+  excerpt: text(600),
+  source: text(220),
+});
+
+export const pitchOutlinePlanSchema = z.object({
+  title: text(160),
+  prompt: text(4000),
+  clientSummary: text(800),
+  themeId: pitchThemeIdSchema,
+  quarterLabel: quarterLabel.optional(),
+  assumptions: leaseCostAssumptionsSchema,
+  candidates: z.array(outlineBuildingCandidateSchema).max(MAX_PITCH_CANDIDATES),
+  slides: z.array(outlineSlideDraftSchema).min(1).max(30),
+  marketSnapshot: pitchMarketSnapshotSchema.optional(),
+  knowledgeHighlights: z.array(pitchKnowledgeHighlightSchema).max(24).optional(),
+  dataNotes: z.array(text(400)).max(20),
+  engineMode: z.enum(['ai', 'structured']),
+}).superRefine(({ slides, candidates }, ctx) => {
+  for (const [key, values] of [['slides', slides], ['candidates', candidates]] as const) {
+    if (new Set(values.map(({ id }) => id)).size !== values.length) {
+      ctx.addIssue({ code: 'custom', path: [key], message: '标识须唯一。' });
+    }
+  }
+});
+
+export const planRequestSchema = z.strictObject({
+  prompt: text(4000),
+  pinnedBuildingIds: z.array(id).max(MAX_PITCH_CANDIDATES).optional(),
+  themeId: pitchThemeIdSchema.optional(),
+  handoffSummary: text(1600).optional(),
+});
+
+export const generateRequestSchema = z.strictObject({ plan: pitchOutlinePlanSchema });
+export type PlanPitchRequest = z.infer<typeof planRequestSchema>;
+export type PitchOutlinePlan = z.infer<typeof pitchOutlinePlanSchema>;
+export type OutlineBuildingCandidate = z.infer<typeof outlineBuildingCandidateSchema>;
+export type OutlineSlideDraft = z.infer<typeof outlineSlideDraftSchema>;
+export type PitchMarketSnapshot = z.infer<typeof pitchMarketSnapshotSchema>;
+export type PitchKnowledgeHighlight = z.infer<typeof pitchKnowledgeHighlightSchema>;

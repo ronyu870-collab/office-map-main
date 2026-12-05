@@ -1,0 +1,112 @@
+import 'server-only';
+import { randomUUID } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
+import { generateText } from 'ai';
+import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai/server/modelControl';
+import { loadDataAuthority, verifyQueryIdentity } from '@/src/lib/business-core';
+import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
+import type { PitchWritingPort } from './planner';
+import { checkPitchAuthority, createPitchDataPort } from './server-data';
+
+const auth = { persistSession: false, autoRefreshToken: false };
+const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
+
+export function pitchJson(body: unknown, status = 200) {
+  return Response.json(body, { status, headers: privateHeaders });
+}
+
+async function authenticate(request: Request) {
+  const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token || token.length > 16377) throw new Error('QUERY_UNAUTHENTICATED');
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const secret = process.env.SUPABASE_SECRET_KEY;
+  if (!url || !secret) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
+  const noStoreFetch: typeof fetch = (input, init) => fetch(input, {
+    ...init, cache: 'no-store', signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(init?.signal ? [init.signal] : [])]),
+  });
+  const client = createClient(url, secret, { auth, global: { fetch: noStoreFetch } });
+  const actor = await verifyQueryIdentity(request, client);
+  const authority = await loadDataAuthority(client, actor, request.signal);
+  if (!authority.grants.includes('query:catalog')) throw new Error('QUERY_DENIED');
+
+  const context = { request, client, actor, authority };
+  const ports = () => {
+    const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    if (!key) throw new Error('QUERY_READ_UNAVAILABLE');
+    const userClient = createClient(url, key, { auth, accessToken: async () => token, global: { fetch: noStoreFetch } });
+    return createPitchDataPort({ ...context, userClient });
+  };
+  return { ...context, ports };
+}
+type PitchRequestContext = Awaited<ReturnType<typeof authenticate>>;
+
+export function withPitchRequest(handler: (context: PitchRequestContext) => Promise<Response>) {
+  return async (request: Request) => {
+    try {
+      const context = await authenticate(request);
+      const response = await handler(context);
+      if (response.ok) await checkPitchAuthority(context, request.signal);
+      return response;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
+      if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有查看选址资料的权限。' }, 403);
+      if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
+      if (code === 'PITCH_ASSUMPTIONS_OUT_OF_RANGE') return pitchJson({ error: '测算金额超出可计算范围，请检查面积和费用假设。' }, 400);
+      return pitchJson({ error: '暂时无法读取提案资料，请稍后重试。' }, 503);
+    }
+  };
+}
+
+function auditKeys() {
+  const keyId = process.env.AI_QUERY_AUDIT_KEY_ID;
+  const encryption = process.env.AI_QUERY_AUDIT_ENCRYPTION_KEY;
+  const digest = process.env.AI_QUERY_AUDIT_DIGEST_KEY;
+  if (keyId && /^[A-Za-z0-9_-]{1,80}$/.test(keyId) && encryption && /^[a-f0-9]{64}$/i.test(encryption)
+    && digest && /^[a-f0-9]{64}$/i.test(digest) && encryption.toLowerCase() !== digest.toLowerCase()) {
+    return { keyId, encryptionKey: Buffer.from(encryption, 'hex'), digestKey: Buffer.from(digest, 'hex') };
+  }
+}
+
+export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
+  return async ({ stage, brief }) => {
+    const keys = auditKeys();
+    if (!keys) return;
+    const { request, client, actor, authority } = context;
+    const requestId = randomUUID();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(9000)]);
+    const audit = createRpcAuditPort(client, actor, keys);
+    let received = false;
+    try {
+      const control = await readModelControl(client, actor, signal);
+      const model = controlledSdkModel({ client, identity: actor, control, requestId, signal, classification: 'internal',
+        checkAuthority: current => checkPitchAuthority(context, current) });
+      const system = stage === 'outline'
+        ? '你是北京办公选址顾问。仅输出 JSON 对象，键为 title、summary、titles。title 为中性提案标题，summary 为一句建议，titles 为按传入页面类型排列的标题数组。每条短标题不超过二十四字。'
+        : '你是北京办公选址顾问。仅输出 JSON 数组，按照输入的专题顺序，每项给出一句具体的现场核对或谈判行动。';
+      await audit.receive({ requestId, submittedText: brief, plan: { operation: 'pitch_copy', stage }, authority });
+      received = true;
+      await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });
+      const output = await (async () => {
+        let usage: { inputTokens: number; outputTokens: number } | undefined;
+        try {
+          const response = await generateText({
+            model: model.model, system: system + ' 使用简体中文。只写标题和建议动作，省略事实判断、楼宇名称、数字及认证结果。',
+            prompt: brief, abortSignal: signal, timeout: { stepMs: model.timeout },
+            maxRetries: 0, maxOutputTokens: Math.min(model.maxOutputTokens, 1200),
+          });
+          const { inputTokens, outputTokens } = response.totalUsage;
+          if (inputTokens !== undefined && outputTokens !== undefined) usage = { inputTokens, outputTokens };
+          return JSON.parse(response.text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')) as unknown;
+        } finally {
+          await model.settle(usage);
+        }
+      })();
+      await audit.append(requestId, 'succeeded', { operation: 'pitch_copy' });
+      return output;
+    } catch {
+      if (received) await audit.append(requestId, 'failed', { operation: 'pitch_copy' }).catch(() => undefined);
+      return undefined;
+    }
+  };
+}

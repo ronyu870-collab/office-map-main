@@ -1,0 +1,287 @@
+import type { PitchBuilding, PitchDataPort } from './server-data';
+import { DAYS_PER_RENT_MONTH } from './cost-model';
+import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
+  type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan, type PlanPitchRequest,
+} from './outline-types';
+import type { SlideKind } from './types';
+
+export type PitchWritingPort = (input: { stage: 'outline' | 'topic'; brief: string }) => Promise<unknown>;
+export type PitchEngineOptions = { write?: PitchWritingPort };
+
+const markets: readonly [string, RegExp][] = [
+  ['CBD', /\bCBD\b|国贸商圈|国贸|central business district/i],
+  ['金融街', /金融街|financial street/i], ['中关村', /中关村|zhongguancun/i],
+  ['望京-酒仙桥', /望京|酒仙桥|wangjing|jiuxianqiao/i], ['亚奥', /亚奥|奥体/],
+  ['燕莎', /燕莎/], ['东直门', /东直门/], ['东二环', /东二环/], ['东城商务区', /东城商务区/],
+  ['丽泽', /丽泽/], ['通州', /通州/], ['上地', /上地/], ['亦庄', /亦庄|经济技术开发区/],
+  ['北清路', /北清路/], ['通惠河传媒走廊', /通惠河/], ['丰台科技园', /丰台科技园/],
+  ['玉渊潭', /玉渊潭/], ['四季青', /四季青/], ['立水桥', /立水桥/],
+];
+
+const focusAreas = [
+  { title: '地铁通勤与周边生态', aliases: /地铁|轨道|通勤|周边|律所生态|金融生态|商业生态/i,
+    action: '实走早高峰通勤和访客路径，按团队驻地、客户到访与日常配套分别核对。' },
+  { title: 'ESG 与楼宇认证', aliases: /ESG|LEED|WELL|绿色建筑|低碳|可持续/i,
+    action: '向业主索取证书及有效期，核对认证楼座、适用范围与能耗披露。' },
+  { title: '交付与谈判风险', aliases: /风险|谈判|议价|免租|提前进场|递增/,
+    action: '用同一交付标准拿书面报价，把免租、递增、提前进场和恢复原状责任一起比较。' },
+  { title: '租赁成本与现金安排', aliases: /成本|预算|报价|租金|押金|装修/,
+    action: '统一面积和租期，分开核对月度支出、首次投入及押金占用。' },
+] as const;
+export const pitchTopicGuidance = (topic: string) => focusAreas.filter(item => item.aliases.test(topic));
+const numberWords: Record<string, number> = { 一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+function numberValue(value: string | undefined) {
+  return value ? (numberWords[value] ?? Number(value.replaceAll(',', ''))) : undefined;
+}
+
+export function pitchIntent(prompt: string, handoffSummary?: string) {
+  const original = prompt.normalize('NFKC');
+  const text = [original, handoffSummary?.normalize('NFKC')].filter(Boolean).join('；');
+  const digits = '[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?';
+  const count = '[0-9]{1,2}|[一二两三四五六七八九十]';
+  const area = new RegExp(`(${digits})\\s*(万)?(?:\\s*(?:[-–—~～至到])\\s*(${digits})\\s*(万)?)?\\s*(?:平方米|平米|㎡|m2|平)(?![/\\d])`, 'i').exec(text);
+  const areaMin = numberValue(area?.[1]);
+  const areaMax = numberValue(area?.[3]);
+  const minAreaSqm = areaMin === undefined ? undefined : areaMin * (area?.[2] || area?.[4] && areaMax && areaMin <= areaMax ? 10_000 : 1);
+  const maxAreaSqm = areaMax === undefined ? undefined : areaMax * (area?.[4] ? 10_000 : 1);
+
+  const areaBudget = new RegExp(`(${digits})(?:\\s*[-–—~～至到]\\s*(${digits}))?\\s*元\\s*(?:[/每]\\s*)?(?:平方米|平米|㎡|m2|平)\\s*(?:[/每]\\s*)?(月|天|日)`, 'i').exec(text);
+  const monthly = new RegExp(`(?:月(?:度)?预算|预算|月租(?:金)?|每月)\\D{0,12}(${digits})(?:\\s*万?\\s*[-–—~～至到]\\s*(${digits}))?\\s*(万)?\\s*元?(?!\\s*(?:元|[/每]\\s*(?:㎡|m2|平|天|日)|㎡|m2|平))`, 'i').exec(text);
+  const monthlyTotal = monthly && !areaBudget ? numberValue(monthly[2] || monthly[1])! * (monthly[3] ? 10_000 : 1) : undefined;
+  const unitBudget = numberValue(areaBudget?.[2] || areaBudget?.[1]);
+  const areaForCost = minAreaSqm && maxAreaSqm && maxAreaSqm >= minAreaSqm
+    ? (minAreaSqm + maxAreaSqm) / 2 : minAreaSqm || 1000;
+  const maxRentPerMonth = unitBudget !== undefined ? unitBudget * (areaBudget?.[3] === '月' ? 1 : DAYS_PER_RENT_MONTH)
+    : monthlyTotal && minAreaSqm ? monthlyTotal / areaForCost : undefined;
+
+  const pageMatch = new RegExp(`(${count})(?:\\s*[-–—~～至到]\\s*(${count}))?\\s*页`).exec(original);
+  const explicitPages = numberValue(pageMatch?.[2] || pageMatch?.[1]);
+  const pageCount = explicitPages && explicitPages <= 30 ? explicitPages : undefined;
+  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼|写字楼|办公楼)`).exec(original)?.[1]);
+  const submarkets = markets.map(([name, alias]) => ({ name, index: text.search(alias) }))
+    .filter(item => item.index >= 0).sort((a, b) => a.index - b.index).map(item => item.name);
+  const move = /(?:搬迁|迁入|入驻|启用|交付|进驻)(?:时间|日期|计划|目标|要求)?[\s为在于:：]*(20\d{2}\s*(?:年\s*)?(?:第?[一二三四1-4]\s*季(?:度)?|Q[1-4]|\d{1,2}\s*月(?:\d{1,2}\s*日)?|年底|年初|年中)?)/i.exec(text)?.[1]
+    ?? /(20\d{2}\s*(?:年\s*)?(?:第?[一二三四1-4]\s*季(?:度)?|Q[1-4]|\d{1,2}\s*月(?:\d{1,2}\s*日)?|年底|年初|年中))\s*(?:前|内|完成)?\s*(?:搬迁|迁入|入驻|启用|交付)/i.exec(text)?.[1]
+    ?? /(?:明年|今年|下季度|下个季度|本季度|下半年|上半年|年底)(?:[一二三四1-4]季度)?(?=.{0,4}(?:搬迁|迁入|入驻|启用|交付))/.exec(text)?.[0];
+  const named = /[「“《]([^」”》]{2,35}(?:大厦|中心|广场|大楼|大座|写字楼)(?:\s*[A-Z0-9]+座)?)[」”》]/i.exec(original)?.[1]
+    ?? /(?:推介|介绍|单楼精讲)\s*[:：]?\s*(?:一下)?\s*([\p{L}\p{N}·]{2,22}?(?:大厦|中心|广场|大楼|写字楼)(?:\s*[A-Z0-9]+座)?)/u.exec(original)?.[1]
+    ?? /(?:给|为|对|^)([\p{L}\p{N}·]{2,22}?(?:大厦|中心|广场|大楼|写字楼)(?:\s*[A-Z0-9]+座)?)\s*(?:做|出|写)?\s*(?:一份)?\s*(?:楼宇|项目|招商)?(?:推介|介绍|单楼方案)/u.exec(original)?.[1];
+  const extra = /(?:自定义(?:专题|页)?|专题(?:页)?|专门(?:一页)?(?:讲|分析|看))\s*[:：为：是]?\s*[「“《]?([^」”》；;。！？\n，,]{2,80})/.exec(original)?.[1]?.trim();
+  const scope = {
+    ...(submarkets.length ? { submarkets } : {}),
+    ...(maxRentPerMonth ? { maxRentPerMonth } : {}),
+    ...(minAreaSqm ? { minAreaSqm } : {}),
+  };
+  return {
+    scope, submarkets, minAreaSqm, maxAreaSqm, areaForCost, monthlyTotal, unitBudget,
+    unitPeriod: areaBudget?.[3], includesManagement: /(?:预算|成本).{0,16}(?:含|包含)物业费|租金及物业费|租金和物业费/.test(text),
+    move, pageCount, candidateCount, named,
+    quick: (pageCount !== undefined && pageCount <= 5) || /快报|速览|快速对比|精简|简报|一页纸/.test(original),
+    single: Boolean(named) || /单楼|单个楼宇|一栋(?:楼|写字楼)|单栋|项目推介/.test(original),
+    topics: [...new Set([...pitchTopicGuidance(text).filter(item => !item.title.startsWith('租赁成本') || /成本专题|现金流/.test(text))
+      .map(item => item.title), ...(extra ? [extra] : [])])].slice(0, 4),
+  };
+}
+type Intent = ReturnType<typeof pitchIntent>;
+
+const formats = {
+  cover: 'full-bleed-hero', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
+  'chart-insight': 'kpi-band-chart', 'kpi-showcase': 'hero-four-up', 'property-gallery': 'three-up-cards',
+  spotlight: 'data-only', comparison: 'matrix-table', 'decision-matrix': 'three-pillar-verdict',
+  'cost-model': 'executive-ledger', timeline: 'milestone-track', freeform: 'two-column-story',
+} as const satisfies Record<SlideKind, string>;
+
+const draft = (id: string, kind: SlideKind, title: string, purpose: string,
+  extras: Partial<Pick<OutlineSlideDraft, 'buildingId' | 'customTopic' | 'variant'>> = {}): OutlineSlideDraft => ({
+  id, kind, variant: formats[kind], title, purpose, ...extras,
+});
+
+function candidateReasons(row: PitchBuilding, intent: Intent) {
+  const reasons: string[] = [];
+  if (intent.submarkets.length && !intent.submarkets.includes(row.submarket)) reasons.push('为相邻选区或区外参照');
+  if (intent.scope.maxRentPerMonth !== undefined) {
+    if (row.effectiveRent == null) reasons.push('季度净有效租金待核实');
+    else if (row.effectiveRent > intent.scope.maxRentPerMonth) reasons.push('季度净有效租金高于筛选上限');
+    else if (intent.includesManagement && row.managementFee == null) reasons.push('含物业费预算待书面核实');
+    else if (intent.includesManagement && row.managementFee != null && row.effectiveRent + row.managementFee > intent.scope.maxRentPerMonth)
+      reasons.push('净有效租金加物业费高于筛选上限');
+  }
+  if (intent.scope.minAreaSqm !== undefined) {
+    if (row.vacantArea == null) reasons.push('季度空置面积待核实');
+    else if (row.vacantArea < intent.scope.minAreaSqm) reasons.push('季度空置面积低于目标下限');
+  }
+  return reasons;
+}
+
+async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, intent: Intent) {
+  const pinned = [...new Set(input.pinnedBuildingIds ?? [])];
+  const desired = Math.min(MAX_PITCH_CANDIDATES, Math.max(pinned.length, intent.single ? 1 : intent.candidateCount || (intent.quick ? 3 : 4)));
+  const [explicit, pinnedRows] = await Promise.all([
+    pinned.length >= desired || !intent.named ? [] : ports.searchBuildings({ keyword: intent.named, limit: 4 }),
+    pinned.length ? ports.searchBuildings({ buildingIds: pinned, limit: pinned.length }) : [],
+  ]);
+  const byId = new Map(pinnedRows.map(row => [row.id, row]));
+  const selected: OutlineBuildingCandidate[] = pinned.flatMap(id => {
+    const row = byId.get(id) ?? byId.get(id.toLowerCase());
+    return row ? [{ ...row, matchStatus: 'pinned', matchReason: '按指定清单保留。' }] : [];
+  });
+  const pinnedCount = selected.length;
+  if (selected.length >= desired) return { selected, missingPins: pinnedCount < pinned.length };
+
+  if (intent.named) {
+    const normalize = (name: string) => name.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+    const exact = explicit.filter(row => normalize(row.name) === normalize(intent.named!));
+    const building = exact.length === 1 ? exact[0] : explicit.length === 1 ? explicit[0] : undefined;
+    if (building && !selected.some(row => row.id === building.id)) {
+      selected.push({ ...building, matchStatus: 'matched', matchReason: '按需求指定楼宇纳入。' });
+    }
+    return { selected, missingPins: pinnedCount < pinned.length };
+  }
+
+  const add = (rows: PitchBuilding[], relax: boolean) => {
+    const ranked = rows.map(row => ({ row, reasons: candidateReasons(row, intent) }))
+      .sort((a, b) => a.reasons.length - b.reasons.length);
+    for (const { row, reasons } of ranked) {
+      if (selected.length >= desired) break;
+      if (selected.some(item => item.id === row.id) || (!relax && reasons.length)) continue;
+      selected.push({ ...row, matchStatus: reasons.length ? 'relaxed' : 'matched',
+        matchReason: reasons.length ? reasons.join('；') + '。' : intent.minAreaSqm
+          ? '通过季度数据初筛，连续可租单元待带看确认。' : '符合已填写的筛选条件。' });
+    }
+  };
+  const limit = Math.min(MAX_PITCH_CANDIDATES, Math.max(desired + pinned.length, 8));
+  const original = await ports.searchBuildings({ ...intent.scope, limit });
+  add(original, false);
+  if (selected.length < desired && Object.keys(intent.scope).length) {
+    const within = await ports.searchBuildings({ ...(intent.submarkets.length && { submarkets: intent.submarkets }), limit });
+    add(within, true);
+    if (selected.length < desired && intent.submarkets.length) add(await ports.searchBuildings({ limit }), true);
+  }
+  return { selected, missingPins: pinnedCount < pinned.length };
+}
+
+function buildSlides(intent: Intent, candidates: OutlineBuildingCandidate[], market?: PitchOutlinePlan['marketSnapshot']) {
+  const one = candidates[0];
+  const title = intent.single && one ? `${one.name}办公推介` : intent.quick ? '北京办公选址决策简报' : '北京办公选址与租赁策略';
+  const cover = draft('opening', 'cover', title, '给出建议推进对象和本轮要决定的事项。');
+  const needs = draft('requirements', 'key-points', '本轮选址要解决什么', '按商圈、面积、预算与迁入时间明确筛选优先级。');
+  const kpi = draft('metrics', 'kpi-showcase', '锁定首轮核验指标', '明确报价、空间和交付条件的比较口径。');
+  const marketSlide = market?.series.length
+    ? draft('market', 'chart-insight', '用季度行情确定谈判参照', '对照目标商圈正式净有效租金与空置率。') : undefined;
+  const comparison = draft('compare', 'comparison', '候选楼宇横向对比', '并排比较候选楼宇的租金、空置、面积与各自取舍。');
+  const verdict = draft('decision', 'decision-matrix', '首轮带看与取舍', '按空间、交通、成本与交付风险组织决策。');
+  const cost = draft('cost', 'cost-model', '按统一租期比较租赁成本', '用确认后的面积、租期及费用假设比较支出。');
+  const next = draft('next', 'timeline', '从带看到签约的推进安排', '安排带看、方案征询、谈判和迁入确认。');
+  const spotlight = one && draft('spotlight', 'spotlight', `${one.name}｜重点核验`, '结合楼宇数据和楼书梳理看楼及交付核验项。',
+    { buildingId: one.id, variant: one.photoSrc ? 'photo-left' : 'data-only' });
+  const topics = intent.topics.map((topic, i) =>
+    draft(`topic-${i + 1}`, 'freeform', topic, `围绕「${topic}」汇总证据与待确认事项。`, { customTopic: topic }));
+
+  let slides: OutlineSlideDraft[];
+  if (intent.quick) {
+    const count = intent.pageCount ?? 4;
+    slides = [cover, candidates.length >= 2 ? comparison : spotlight || needs];
+    const content = [...topics, ...(one ? [cost] : []), verdict, next, ...(marketSlide ? [marketSlide] : []), kpi, needs];
+    slides.push(...content.filter(slide => !slides.some(existing => existing.id === slide.id)).slice(0, Math.max(0, count - slides.length)));
+  } else if (intent.single) {
+    const facts = one ? draft('building-metrics', 'kpi-showcase', `${one.name}｜核心指标`, '集中展示楼宇的正式租金、面积与空置率。', { buildingId: one.id }) : needs;
+    slides = [cover, facts, ...(spotlight ? [spotlight] : []), ...topics, ...(one ? [cost] : []), next];
+  } else {
+    const chapter = draft('chapter', 'chapter-divider', '从空间需求到候选取舍', '用同一筛选口径说明选楼逻辑。');
+    const gallery = draft('gallery', 'property-gallery', '安排首轮带看', '按候选顺序浏览楼宇及其首轮核验重点。');
+    slides = [cover, chapter, needs, ...(marketSlide ? [marketSlide] : [kpi]),
+      ...(candidates.length >= 2 ? [gallery, comparison] : []), ...(spotlight ? [spotlight] : []),
+      ...topics, verdict, ...(one ? [cost] : []), next];
+    // Make room for requested topics without repeating the shortlist.
+    for (const id of ['gallery', 'spotlight', 'chapter']) {
+      if (slides.length > (intent.pageCount ?? 11)) slides = slides.filter(slide => slide.id !== id);
+    }
+    if (slides.length < 8 && !slides.includes(kpi)) slides.splice(3, 0, kpi);
+  }
+  if (intent.pageCount && slides.length > intent.pageCount) slides = slides.slice(0, intent.pageCount);
+  if (intent.pageCount && slides.length < intent.pageCount) {
+    const sections = ['需求确认', '现场带看', '报价核对', '交付踏勘', '审批准备', '签约条件', '迁入安排'];
+    const additions = [marketSlide, kpi, needs, verdict, next].filter((slide): slide is OutlineSlideDraft =>
+      !!slide && !slides.some(existing => existing.id === slide.id));
+    slides.push(...additions.slice(0, intent.pageCount - slides.length));
+    for (let i = 0; slides.length < intent.pageCount; i++) {
+      const name = candidates[i % Math.max(1, candidates.length)]?.name;
+      const section = sections[i % sections.length];
+      const heading = name ? `${name}｜${section}` : section;
+      slides.push(draft(`follow-up-${i + 1}`, 'freeform', heading, `记录${section}的确认事项与责任方。`, { customTopic: section }));
+    }
+  }
+  return { title, slides };
+}
+
+export function pitchMarketTargets(intent: Intent, candidates: readonly PitchBuilding[]) {
+  return intent.submarkets.length ? intent.submarkets : [...new Set(candidates.map(candidate => candidate.submarket))];
+}
+
+function clientBrief(intent: Intent, handoffSummary?: string) {
+  const facts = [
+    intent.submarkets.length ? `重点商圈 ${intent.submarkets.join('、')}` : '北京写字楼',
+    intent.minAreaSqm ? `目标面积 ${intent.minAreaSqm}${intent.maxAreaSqm ? `–${intent.maxAreaSqm}` : ''} ㎡` : '',
+    intent.monthlyTotal ? `月度预算上限 ${intent.monthlyTotal.toLocaleString('zh-CN')} 元`
+      : intent.unitBudget ? `租金上限 ${intent.unitBudget} 元/㎡/${intent.unitPeriod}` : '',
+    intent.move ? `计划 ${intent.move}迁入` : '',
+    intent.topics.length ? `重点核对${intent.topics.join('、')}` : '',
+  ].filter(Boolean);
+  return facts.join('，') + '。' + (handoffSummary ? `交接摘要：${handoffSummary.slice(0, 260)}` : '');
+}
+
+export function advisoryCopy(input: unknown, max: number) {
+  if (typeof input !== 'string') return;
+  const value = input.trim();
+  if (value.length > 0 && value.length <= max && !/[\d０-９%％㎡Ｑ\r\n]|https?:|(?:已经|均已|已获|已确认|已通过|保证|达到|领先|最优)/i.test(value)) return value;
+}
+
+export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
+  const intent = pitchIntent(input.prompt, input.handoffSummary);
+  const { selected: candidates, missingPins } = await selectCandidates(input, ports, intent);
+  const [marketSnapshot, knowledgeHighlights] = await Promise.all([
+    ports.getMarketTrends(pitchMarketTargets(intent, candidates)),
+    ports.searchBrochureHighlights(candidates.map(row => row.name), input.prompt, candidates.map(row => row.id)),
+  ]);
+  const outline = buildSlides(intent, candidates, marketSnapshot);
+  let title = outline.title;
+  let clientSummary = clientBrief(intent, input.handoffSummary);
+  let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
+  if (options.write) {
+    const result = await options.write({ stage: 'outline',
+      brief: JSON.stringify({ format: intent.quick ? '办公选址简报' : intent.single ? '单楼推介' : '办公选址方案',
+        focus: pitchTopicGuidance(input.prompt).map(item => item.title), tasks: outline.slides.map(slide => slide.kind) }),
+    }).catch(() => undefined);
+    if (result && typeof result === 'object') {
+      const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };
+      const nextTitle = advisoryCopy(copy.title, 36);
+      const summary = advisoryCopy(copy.summary, 90);
+      if (nextTitle) title = nextTitle;
+      if (summary) clientSummary = `${clientSummary}\n${summary}`;
+      const titles = Array.isArray(copy.titles) ? copy.titles : [];
+      const proposed = outline.slides.map((slide, i) =>
+        slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
+      outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
+      if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
+    }
+  }
+  outline.slides[0].title = title;
+  const dataNotes = [
+    ...(missingPins ? ['部分带入楼宇当前不可读取，已保留其余获权候选。'] : []),
+    ...(!candidates.length ? ['当前没有可确认的候选楼宇，可补充获权楼宇后再生成对比。'] : []),
+    ...(intent.monthlyTotal && !intent.minAreaSqm ? ['月度总预算需要租赁面积才能换算筛选单价。'] : []),
+    ...(candidates.some(row => row.managementFee == null || row.rentPerSqmDay == null)
+      ? ['部分楼宇缺报价或物业费，成本页会集中标明情景参考。'] : []),
+    ...(candidates.some(row => row.effectiveRent == null || row.totalArea == null || row.vacancyRate == null)
+      ? ['部分正式季度指标待核实。'] : []),
+    ...(!intent.minAreaSqm ? ['测算暂按 1,000 ㎡，可在确认大纲时修改。'] : []),
+    ...(!marketSnapshot ? ['当前无足够正式季度市场样本可绘制趋势。'] : []),
+  ];
+  return pitchOutlinePlanSchema.parse({
+    title, prompt: input.prompt, clientSummary, themeId: input.themeId ?? 'warm-editorial', candidates,
+    quarterLabel: candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
+    assumptions: { areaSqm: intent.areaForCost, termMonths: 36, fitOutPerSqm: 0, depositMonths: 3 },
+    slides: outline.slides, marketSnapshot, knowledgeHighlights, dataNotes, engineMode,
+  });
+}
