@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { submarketGuideV2Schema, structuredResearchReviewError } from '../../src/app/map/model/submarketIntelligence.ts';
 import { readEdition } from './edition.mjs';
 
 const directory = new URL('../../data/submarket-research/2026-12-03/', import.meta.url);
 const { values } = parseArgs({ options: { check: { type: 'boolean' }, 'dry-run': { type: 'boolean' },
-  apply: { type: 'boolean' }, market: { type: 'string' } } });
+  apply: { type: 'boolean' }, market: { type: 'string' }, 'baseline-dir': { type: 'string' } } });
 assert.equal([values.check, values['dry-run'], values.apply].filter(Boolean).length, 1,
-  '用法：import-guide-v2.mjs --check | --dry-run | --apply [--market CBD]');
+  '用法：import-guide-v2.mjs --check | --dry-run | --apply [--market CBD] [--baseline-dir <dir>]');
 
 const guides = readdirSync(directory).filter(file => file.endsWith('.json')).sort().map(file => {
   const result = submarketGuideV2Schema.safeParse(JSON.parse(readFileSync(new URL(file, directory), 'utf8')));
@@ -23,7 +25,23 @@ if (values.check) {
 } else {
   // Match the existing edition-import workflow. Run the generated SQL with
   // psql -v ON_ERROR_STOP=1 against the explicitly selected database.
-  const baseline = new Map(readEdition().map(guide => [guide.market, guide]));
+  const isV2Baseline = Boolean(values['baseline-dir']);
+  const baseline = isV2Baseline
+    ? new Map(readdirSync(resolve(values['baseline-dir'])).filter(file => file.endsWith('.json')).sort().map(file => {
+        const result = submarketGuideV2Schema.safeParse(JSON.parse(readFileSync(new URL(file, pathToFileURL(resolve(values['baseline-dir']) + '/')), 'utf8')));
+        assert.ok(result.success, `baseline ${file}: ${JSON.stringify(result.error?.issues)}`);
+        return [result.data.market, result.data];
+      }))
+    : new Map(readEdition().map(guide => [guide.market, guide]));
+  const eligibilityPredicate = isV2Baseline
+    ? `p.research = g.baseline`
+    : `(p.research = g.baseline or (p.research is null and not exists (
+      select 1 from public.map_submarket_research_versions v where v.submarket = p.submarket
+    )))
+    and not exists (
+      select 1 from public.map_submarket_research_versions v
+      where v.submarket = p.submarket and v.research->'version' = '2'::jsonb
+    )`;
   const literal = value => "'" + value.replaceAll("'", "''") + "'";
   const json = value => value == null ? 'null' : literal(JSON.stringify(value)) + '::jsonb';
   const records = guides.map(guide => `(${literal(guide.market)}, ${json(guide)}, ${json(baseline.get(guide.market))})`).join(',\n');
@@ -62,13 +80,7 @@ with target as (
   select p.submarket, p.updated_at, p.research as previous, g.research
   from public.map_submarket_profiles p join guide_edition g on g.market = p.submarket
   where p.is_published and p.research is distinct from g.research
-    and (p.research = g.baseline or (p.research is null and not exists (
-      select 1 from public.map_submarket_research_versions v where v.submarket = p.submarket
-    )))
-    and not exists (
-      select 1 from public.map_submarket_research_versions v
-      where v.submarket = p.submarket and v.research->'version' = '2'::jsonb
-    )
+    and ${eligibilityPredicate}
 ), changed as (
   update public.map_submarket_profiles p
   set research = t.research, updated_at = statement_timestamp(), updated_by = null
