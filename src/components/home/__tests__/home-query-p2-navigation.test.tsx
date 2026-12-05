@@ -63,11 +63,13 @@ describe('P2 AI, map and original historical snapshot navigation', () => {
     expect(client.submit.mock.calls[1][1]).toEqual(client.submit.mock.calls[0][1]);
   });
 
-  it('opens the original map-linked snapshot without issuing a new query or replacing its period', async () => {
+  it.each([false, true])('opens the original map-linked snapshot with V2 rollout=%s', async newSessionV2 => {
+    client.capabilities.mockResolvedValue({ enabled: true, permissionRevision: 'revision', examples: [], newSessionV2, v2ModelAvailable: true });
     await openArchived();
     expect(historyClient.open).toHaveBeenCalledWith(scope, { requestId: ids[0], includeTimeline: true }, expect.any(AbortSignal));
     expect(client.submit).not.toHaveBeenCalled(); expect(client.recover).not.toHaveBeenCalled();
     expect(screen.getByText(turn.question)).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '向 Colliers AI 提问' })).toBeEnabled();
     expect(screen.getByRole('region', { name: '查询结果' })).toHaveAttribute('data-result-id', result.resultId);
     expect(JSON.stringify(sessionStorage)).not.toContain(turn.question);
     expect(JSON.stringify(sessionStorage)).not.toContain(archived.conversation.resumeToken);

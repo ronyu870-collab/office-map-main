@@ -18,7 +18,7 @@ import { identity } from '@/src/features/colliers-ai/server/testFixture';
 import { GET as status } from './status/route';
 import { POST as chat } from './chat/route';
 import { GET as list, POST as create } from './conversations/route';
-import { GET as open, DELETE as remove } from './conversations/[id]/route';
+import { GET as open, DELETE as remove, PATCH as rename } from './conversations/[id]/route';
 import { POST as documentProxy } from './knowledge/document/route';
 import { POST as download } from './export/route';
 
@@ -33,6 +33,8 @@ vi.mock('@/src/features/colliers-ai/server/modelControl', async importOriginal =
 const endpoint = '/api/v2/ai';
 const userMessage = (id: string, text: string) => ({ id, role: 'user', parts: [{ type: 'text', text }] });
 const routes = (id: string) => ({ params: Promise.resolve({ id }) });
+const patchTitle = (id: string, title: unknown, actor?: string) =>
+  rename(requestFor(`${endpoint}/conversations/${id}`, { title }, { method: 'PATCH', actor }), routes(id));
 const usage = { inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 2, text: 2, reasoning: 0 } };
 const rank = { field: 'height', submarkets: ['Financial Street'] };
@@ -86,6 +88,81 @@ async function runRank(question = '金融街最高的楼多高？') {
 }
 
 describe('V2 authenticated routes', () => {
+  it.each([true, false])('renames a saved conversation and reads back both titles (upsert=%s)', async indexUpsert => {
+    db.settings.indexUpsert = indexUpsert;
+    const { id } = await runRank();
+    const title = 'CBD 季度租金';
+    const patched = await patchTitle(id, '  CBD \n\t季度租金  ');
+    expect(patched.status).toBe(200);
+    const { conversation } = await patched.json();
+    expect(conversation).toEqual({ id, createdAt: expect.any(String), title });
+    expect(await (await list(requestFor(endpoint))).json()).toEqual({ conversations: [conversation] });
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
+      conversation, confirmedMessageIds: ['rank-user'],
+    });
+  });
+
+  it('keeps the previous title when a replacement upload fails without upsert', async () => {
+    db.settings.indexUpsert = false;
+    const { conversation: { id } } = await (await create(requestFor(endpoint, {}))).json();
+    const title = '已保存的手动标题';
+    expect((await patchTitle(id, title)).status).toBe(200);
+    db.settings.failTitleWrite = true;
+    expect((await patchTitle(id, '保存失败的新标题')).status).toBe(503);
+    expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id, title }] });
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({ conversation: { id, title } });
+  });
+
+  it('recovers the latest titles of both conversations after a stale index overwrite', async () => {
+    const { id: first } = (await (await create(requestFor(endpoint, {}))).json()).conversation;
+    const { id: second } = (await (await create(requestFor(endpoint, {}))).json()).conversation;
+    expect((await patchTitle(first, '较早的标题版本')).status).toBe(200);
+    const index = [...db.files.keys()].find(path => path.endsWith('/index.json'))!;
+    const stale = db.files.get(index)!;
+    const [one, two] = await Promise.all([patchTitle(first, '第一条最新标题'), patchTitle(second, '第二条最新标题')]);
+    expect([one.status, two.status]).toEqual([200, 200]);
+    db.files.set(index, stale);
+    expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: expect.arrayContaining([
+      expect.objectContaining({ id: first, title: '第一条最新标题' }),
+      expect.objectContaining({ id: second, title: '第二条最新标题' }),
+    ]) });
+    expect(await (await open(requestFor(endpoint), routes(first))).json())
+      .toMatchObject({ conversation: { id: first, title: '第一条最新标题' } });
+    expect((await remove(requestFor(endpoint), routes(first))).status).toBe(204);
+    expect([...db.files.keys()].some(path => path.includes(`/title-${first}-`))).toBe(false);
+  });
+
+  it('rejects invalid, absent, cross-account and deleted conversation title edits', async () => {
+    const { conversation: { id } } = await (await create(requestFor(endpoint, {}))).json();
+    for (const title of ['', ' \t ', '写'.repeat(61), 42, undefined]) {
+      expect((await patchTitle(id, title)).status).toBe(400);
+    }
+    expect((await patchTitle('invalid-id', '标题')).status).toBe(400);
+    expect((await patchTitle(cbdBuildingId, '标题')).status).toBe(404);
+    expect((await patchTitle(id, '标题', viewerId)).status).toBe(404);
+    const title = '楼'.repeat(60);
+    const patched = await patchTitle(id, title);
+    expect(patched.status).toBe(200);
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({ conversation: { id, title }, messages: [] });
+    expect((await remove(requestFor(endpoint), routes(id))).status).toBe(204);
+    expect((await patchTitle(id, '标题')).status).toBe(404);
+  });
+
+  it('preserves a manual title when the first turn is saved and the index needs rebuilding', async () => {
+    const { conversation: { id } } = await (await create(requestFor(endpoint, {}))).json();
+    db.settings.failIndexWrite = true;
+    const title = '投委会材料';
+    expect((await patchTitle(id, title)).status).toBe(200);
+    expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id, title }] });
+    db.settings.failIndexWrite = false;
+    installMockModel(new MockLanguageModelV3({ doStream: [secondStep()] }));
+    const response = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('first-manual', '查询 CBD') }));
+    const receipt = (await response.text()).split('\n').find(line => line.includes('data-turn-persisted'));
+    expect(receipt).toContain(title);
+    expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id, title }] });
+    expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({ conversation: { id, title } });
+  });
+
   it('checks login, current query grants, actor rollout and returns a masked status', async () => {
     expect((await status(requestFor(endpoint + '/status', undefined, { signed: false }))).status).toBe(401);
     vi.stubEnv('COLLIERS_AI_V2_ENABLED', '');

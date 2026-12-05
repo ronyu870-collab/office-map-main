@@ -13,7 +13,7 @@ import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifac
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
-import { MAX_TURNS, UnwrittenTurnConflict, firstTurnTitle, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
+import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
 import { conversationDisclosureMode } from './disclosurePolicy';
@@ -91,7 +91,7 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
   };
 }
 
-async function body(request: Request) {
+async function body(request: Request, sizeError: 'LIMIT_REACHED' | 'INVALID_INPUT' = 'LIMIT_REACHED') {
   const reader = request.body?.getReader();
   if (!reader) throw new ColliersError('INVALID_INPUT');
   let size = 0;
@@ -101,7 +101,7 @@ async function body(request: Request) {
     if (next.done) break;
     if ((size += next.value.byteLength) > 1024 * 1024) {
       await reader.cancel();
-      throw new ColliersError('LIMIT_REACHED');
+      throw new ColliersError(sizeError);
     }
     chunks.push(next.value);
   }
@@ -139,6 +139,14 @@ export const readConversation = (id: string) => withAiRequest(async data => {
 export const deleteConversation = (id: string) => withAiRequest(async data => {
   await account(data, data.actor).remove(z.uuid().parse(id));
   return new Response(null, { status: 204, headers: privateHeaders });
+});
+
+const renameSchema = z.strictObject({ title: z.string() });
+
+export const renameConversation = (id: string) => withAiRequest(async data => {
+  const { title } = renameSchema.parse(await body(data.request, 'INVALID_INPUT'));
+  const conversation = await account(data, data.actor).rename(id, title);
+  return json({ conversation: conversationRef(conversation) });
 });
 
 async function auditRequest(data: RequestContext, requestId: string, text: string, operation: string, replayReplacement?: () => Promise<string | undefined>, metadata?: Record<string, unknown>) {
@@ -235,6 +243,7 @@ export const chat = withAiRequest(async data => {
   let streamFailure = false;
   let writeStarted = false;
   let confirmed = false;
+  let savedTitle: string | undefined;
   async function recordFailure(detail: Record<string, unknown>) {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
@@ -283,7 +292,7 @@ export const chat = withAiRequest(async data => {
             return;
           }
           await checkAuthority(request.signal);
-          await store.append(history.conversation.id, history.turns.length, {
+          savedTitle = await store.append(history.conversation.id, history.turns.length, {
             user: current, assistant: responseMessage, evidence, businessState: state,
           }, () => { writeStarted = true; });
         } catch (error) {
@@ -304,7 +313,7 @@ export const chat = withAiRequest(async data => {
       stream: withTurnReceipt(stream, () => confirmed ? {
         type: 'data-turn-persisted', transient: true, data: {
           conversationId: history.conversation.id, messageId: current.id,
-          title: history.turns.length === 0 ? firstTurnTitle(current, history.conversation.createdAt) : undefined,
+          title: savedTitle,
         },
       } : undefined),
       headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },

@@ -44,6 +44,26 @@ export const summarizeEvidence = ({ evidenceId, digest, sourceVersion, period, q
 
 const controlledReply = { type: 'text', value: '授权业务结果已通过界面直接交付。请提示用户查看结果；不要复述未向模型披露的字段、数字或记录数量。' } as const;
 
+const buildingUuid = z.uuid();
+function resultBuildings(name: ToolName, effective: ToolInput, result: QueryResult) {
+  if (name !== 'search_buildings' && name !== 'rank_buildings' && name !== 'compare_buildings' && name !== 'get_building_profile'
+    && name !== 'query_map_selection' && !(name === 'resolve_entities' && effective.kind === 'building')) return;
+  const buildings = new Map<string, string | null>();
+  for (const { entityId, cells } of result.table.rows) {
+    if (!buildingUuid.safeParse(entityId).success) continue;
+    const id = entityId.toLowerCase();
+    buildings.set(id, buildings.get(id) ?? (cells.name?.kind === 'text' ? cells.name.value : null));
+  }
+  // Period rows identify quarters. The map trend reader separately verifies its single selected building.
+  if (name === 'query_map_selection' && result.operation === 'trend' && Array.isArray(effective.ids)) {
+    for (const id of effective.ids) {
+      const parsed = buildingUuid.safeParse(id);
+      if (parsed.success) buildings.set(parsed.data.toLowerCase(), null);
+    }
+  }
+  return Array.from(buildings, ([buildingId, name]) => ({ buildingId, name }));
+}
+
 export function createBusinessTools(input: {
   context: BusinessQueryContext & { actor: NonNullable<BusinessQueryContext['actor']> };
   authority: DataAuthority;
@@ -153,9 +173,7 @@ export function createBusinessTools(input: {
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const table = result?.table;
-          const buildings = (name === 'search_buildings' || name === 'rank_buildings' || (name === 'resolve_entities' && effective.kind === 'building'))
-            ? table?.rows.map(row => ({ buildingId: row.entityId, name: row.cells.name?.kind === 'text' ? row.cells.name.value : null }))
-            : undefined;
+          const buildings = result && resultBuildings(name, effective, result);
           return {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
             evidence: evidence.map(summarizeEvidence), coverage, table, buildings,

@@ -193,7 +193,8 @@ describe('native tools use authoritative reads and sign delivered results', () =
     const { call, tools } = toolsFixture([buildingId], 'rent_trend');
     const output = await call('query_map_selection', {});
     expect(output).toMatchObject({
-      status: 'ok', modelAllowed: true, chart: { kind: 'line', yUnit: 'CNY/m2/month', connectNulls: false, points: Array(4).fill(expect.anything()) },
+      status: 'ok', modelAllowed: true, buildings: [{ buildingId, name: null }],
+      chart: { kind: 'line', yUnit: 'CNY/m2/month', connectNulls: false, points: Array(4).fill(expect.anything()) },
     });
     expect(await tools.query_map_selection!.toModelOutput!({ input: {}, output, toolCallId: 'query_map_selection' })).toMatchObject({
       type: 'json', value: { table: { rows: expect.any(Array) } },
@@ -235,6 +236,59 @@ describe('native tools use authoritative reads and sign delivered results', () =
     await expect(call('query_transaction_records', lease)).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN', evidence: [expect.anything()] });
     expect(client.from).not.toHaveBeenCalled();
     expect(receipts).toHaveLength(0);
+  });
+});
+
+describe('AI comparison charts and building handoffs', () => {
+  it('keeps rank order and uses the actual ranking metric', async () => {
+    const { call } = toolsFixture();
+    const output = await call('rank_buildings', { period: q2, field: 'netEffectiveRent' });
+    expect(output).toMatchObject({ status: 'ok', chart: { kind: 'bar', orientation: 'horizontal',
+      request: { field: 'netEffectiveRent' }, renderedCount: 2 } });
+    if (!('chart' in output)) throw new Error('Missing chart');
+    expect(output.chart?.points.map(point => point.yCell.entityId)).toEqual(output.table?.rows.map(row => row.entityId));
+    expect(output.buildings?.map(building => building.buildingId)).toEqual(output.table?.rows.map(row => row.entityId));
+    await expect(call('rank_buildings', { field: 'height', buildingIds: [buildingId] }))
+      .resolves.toMatchObject({ status: 'ok', chart: undefined, buildings: [{ buildingId, name: '合成金融大厦' }] });
+  });
+
+  it.each([['rent'], ['vacancy', 'rent']] as const)('charts the primary market metric (%s)', async (...metrics) => {
+    const { call } = toolsFixture();
+    const output = await call('query_market_metrics', { period: q2, metrics, submarkets: ['CBD', 'Financial Street'] });
+    expect(output).toMatchObject({ status: 'ok', buildings: undefined, chart: {
+      kind: 'bar', orientation: 'vertical', renderedCount: 2, yUnit: metrics[0] === 'vacancy' ? 'ratio' : 'CNY/m2/month',
+      points: Array(2).fill(expect.objectContaining({ y: metrics[0] === 'vacancy' ? 12 : 230 })),
+    } });
+  });
+
+  it('keeps a submarket without a rent sample on the bar chart axis', async () => {
+    const { call, settings } = toolsFixture();
+    settings.missingCbdRent = true;
+    await expect(call('query_market_metrics', { period: q2, metric: 'rent', submarkets: ['CBD', 'Financial Street'] }))
+      .resolves.toMatchObject({ status: 'ok', chart: { kind: 'bar', renderedCount: 1, unknownCount: 1, points: expect.arrayContaining([
+        expect.objectContaining({ label: 'CBD', y: null, state: 'unknown' }),
+        expect.objectContaining({ label: '金融街', y: 230, state: 'valid' }),
+      ]) } });
+  });
+
+  it('charts grouped lease area without treating group identifiers as buildings', async () => {
+    const { call } = toolsFixture();
+    const output = await call('query_transaction_summary', { ...lease, groupBy: 'area_band' });
+    expect(output).toMatchObject({ status: 'ok', buildings: undefined, chart: {
+      kind: 'bar', orientation: 'horizontal', request: { field: 'area' }, renderedCount: 2,
+      points: [expect.objectContaining({ label: '1,000–<3,000 ㎡' }), expect.objectContaining({ label: '500–<1,000 ㎡' })],
+    } });
+    await expect(call('query_transaction_summary', { ...lease, groupBy: 'industry' }))
+      .resolves.toMatchObject({ status: 'ok', chart: undefined });
+  });
+
+  it('projects only building identities from profile, search and resolution', async () => {
+    const { call } = toolsFixture();
+    const buildings = [{ buildingId, name: '合成金融大厦' }];
+    await expect(call('get_building_profile', { building_id: buildingId })).resolves.toMatchObject({ buildings });
+    await expect(call('search_buildings', { submarkets: ['金融街'] })).resolves.toMatchObject({ buildings });
+    await expect(call('resolve_entities', { name: 'Synthetic Tower', kind: 'building' })).resolves.toMatchObject({ buildings });
+    await expect(call('resolve_entities', { name: '金融街', kind: 'submarket' })).resolves.toMatchObject({ buildings: undefined });
   });
 });
 
@@ -289,7 +343,10 @@ describe('site research tools', () => {
     const { call, calls, receipts, client, tools } = toolsFixture([cbdBuildingId, buildingId]);
     expect(toolSchemas.compare_buildings.safeParse({ building_ids: [buildingId, buildingId] }).success).toBe(false);
     const output = await call('compare_buildings', { building_ids: [viewerId, buildingId], fields: ['height'] });
-    expect(output).toMatchObject({ status: 'ok', context: { scope: '所选 2 栋楼宇' }, table: { id: 'compare_buildings' } });
+    expect(output).toMatchObject({ status: 'ok', context: { scope: '所选 2 栋楼宇' }, table: { id: 'compare_buildings' },
+      buildings: [{ buildingId: cbdBuildingId, name: '合成 CBD 楼宇' }, { buildingId, name: '合成金融大厦' }],
+      chart: { kind: 'bar', orientation: 'horizontal', request: { field: 'netEffectiveRent' }, renderedCount: 2 },
+    });
     const receipt = receipts[0];
     expect(receipt.input.building_ids).toEqual([cbdBuildingId, buildingId]);
     const table = resultViewSchema.parse(receipt.result).table;
@@ -312,6 +369,13 @@ describe('site research tools', () => {
     const table = resultViewSchema.parse(receipts[0].result).table;
     expect(table.rows[0].cells).toMatchObject({ height: { value: { numeric: 210 } },
       metro: { kind: 'unknown', state: 'missing' }, hvac: { kind: 'unknown', state: 'missing' } });
+  });
+
+  it('uses a comparable dossier metric when quarterly rent is missing', async () => {
+    const { call, settings } = toolsFixture();
+    settings.singleMetricPeriod = true;
+    await expect(call('compare_buildings', { building_ids: [buildingId, cbdBuildingId], period: q3, fields: ['height'] }))
+      .resolves.toMatchObject({ status: 'ok', chart: { kind: 'bar', orientation: 'horizontal', request: { field: 'height' } } });
   });
 
   it('projects only published guides and complete legacy profiles without exposing editorial metadata', async () => {

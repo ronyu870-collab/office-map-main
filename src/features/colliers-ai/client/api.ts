@@ -62,6 +62,13 @@ export async function deleteConversationById(id: string, signal: AbortSignal) {
   await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
 }
 
+export async function renameConversationById(id: string, title: string, signal: AbortSignal): Promise<ConversationSummary> {
+  const response = await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, {
+    method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }),
+  });
+  return (await response.json()).conversation;
+}
+
 export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
   const response = await authenticatedFetch(`${API}/export`, {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' },

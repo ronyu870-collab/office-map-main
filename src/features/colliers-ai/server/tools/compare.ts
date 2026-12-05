@@ -7,6 +7,7 @@ import {
 import { profileFields } from '@/src/lib/intelligence/business/protocol';
 import { businessCapabilities } from '@/src/lib/intelligence/business/research';
 import type { ResultCell } from '@/src/lib/intelligence/query/result';
+import { resultBarChart } from './barChart';
 import { readDigest, requireCatalog } from './project';
 import type { toolSchemas } from './schemas';
 
@@ -67,8 +68,10 @@ export async function compareBuildings(context: BusinessQueryContext, input: z.i
       ...(!period ? ['所选楼宇暂无共同指标覆盖的正式季度。'] : []),
     ])],
   }, rows);
+  const metric = columns.find(({ key, unit }) => unit && rows.filter(row => row.cells[key]?.kind === 'number').length >= 2);
   return {
     ...delivery(result, policy, { sourceType: 'compare_buildings', observedAt: market.evidence.evidence[0].observedAt, period, metric: 'compare_buildings' }),
     additionalEvidence: evidence,
+    chart: metric && resultBarChart(result, metric.key, 'horizontal', `楼宇${metric.label}对比`),
   };
 }

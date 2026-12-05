@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
   canonicalBusinessSubmarket, delivery, narrowCatalogScope, projectResultRows, queryBuildingAssets, queryBuildingProfile, queryEntityResolution,
-  queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema,
+  queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema, numericFields,
   type BusinessQueryContext, type NumericField, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
@@ -13,6 +13,7 @@ import { metricLabels } from '@/src/lib/intelligence/query/multiMetricView';
 import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import { readKnowledgeTool } from './knowledge';
+import { resultBarChart } from './barChart';
 import { compareBuildings } from './compare';
 import { readFutureSupply, readSubmarketProfiles } from './project';
 import { readResearchReports } from './reports';
@@ -102,7 +103,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const scope = await scoped(context, p);
       const period = ['totalArea', 'vacantArea', 'netEffectiveRent'].includes(field)
         ? await formalPeriod(context, scope, p.period, [[field]]) : null;
-      return queryMarket(context, { operation: 'rank', scope, field, period, direction: p.direction ?? 'desc', limit: p.limit ?? 10 });
+      const read = await queryMarket(context, { operation: 'rank', scope, field, period, direction: p.direction ?? 'desc', limit: p.limit ?? 10 });
+      return { ...read, chart: resultBarChart(read.result, field, 'horizontal', `${numericFields[field].label}排名`) };
     }
     case 'check_period_coverage':
     case 'query_market_metrics': {
@@ -120,7 +122,10 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         Promise.all(groups.map(fields => queryPeriodCoverage(context, { scope, period, fields }))),
       ]);
       const additionalEvidence = coverages.flatMap(coverage => coverage.evidence.evidence);
-      if (metrics.length === 1) return { ...result, coverage: coverages[0].assessment, additionalEvidence };
+      const chart = result.result.operation === 'group_aggregate'
+        ? resultBarChart(result.result, 'value', 'vertical', `${period.year}Q${period.quarter}子市场${metricLabels[metrics[0]]}对比`)
+        : undefined;
+      if (metrics.length === 1) return { ...result, coverage: coverages[0].assessment, additionalEvidence, chart };
 
       const primary = result.evidence.evidence[0];
       if (additionalEvidence.some(item => item.accessPolicy.permissionRevision !== primary.accessPolicy.permissionRevision
@@ -134,7 +139,7 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       });
       const annotated = { ...result.result, parameters: { ...result.result.parameters, coverageByMetric },
         limitations: [...result.result.limitations, ...notes] };
-      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence };
+      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence, chart };
     }
     case 'query_market_trend': {
       const p = toolSchemas.query_market_trend.parse(input);
@@ -149,12 +154,19 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const p = toolSchemas[name].parse(input);
       if (!p.from || !p.to) throw new Error('PERIOD_REQUIRED');
       const details = name === 'query_transaction_records';
-      return queryTransactions(context, {
+      const read = await queryTransactions(context, {
         source: p.source ?? 'combined', from: p.from, to: p.to, mode: details ? 'details' : 'aggregate',
         groupBy: details ? 'total' : 'groupBy' in p ? p.groupBy : undefined,
         submarkets: p.submarkets?.map(canonicalBusinessSubmarket), buildingIds: p.buildingIds, industries: p.industries,
         sort: p.sort, direction: p.direction, topN: p.limit ?? (details ? 10 : 50),
       }, { category: p.category, districts: p.districts, includeRecordMetadata: details });
+      if (!('result' in read) || !('groupBy' in p)) return read;
+      const groupLabels = { submarket: '子市场', building: '楼宇', industry: '行业', area_band: '面积区间' } as const;
+      const group = p.groupBy && Object.hasOwn(groupLabels, p.groupBy) ? p.groupBy as keyof typeof groupLabels : undefined;
+      const chart = group && read.result
+        ? resultBarChart(read.result, 'area', 'horizontal', `各${groupLabels[group]}租赁成交面积`)
+        : undefined;
+      return { ...read, chart };
     }
   }
 }

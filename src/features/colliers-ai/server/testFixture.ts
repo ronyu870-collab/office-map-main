@@ -65,6 +65,7 @@ function makeKnowledgeFixture() {
 export function fixture() {
   const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
     statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
+    failTitleWrite?: boolean; missingCbdRent?: boolean;
     beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; submarketProfileMarkets?: string[];
     coverageCounts?: { rent: number; vacancy: number; combined: number } } =
     { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
@@ -92,14 +93,17 @@ export function fixture() {
       const periods = args.p_periods as { year: number; quarter: number }[];
       const submarkets = (args.p_submarkets as string[] | null) ?? ['CBD', '金融街'];
       const ids = args.p_building_ids as string[] | null;
-      const values = { height: settings.height, netEffectiveRent: '230', totalArea: '10000', vacantArea: '1200' };
-      const project = (keys: string[]) => Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
+      const project = (keys: string[], id: string) => {
+        const values = { height: settings.height, netEffectiveRent: settings.missingCbdRent && id === cbdBuildingId ? null : '230',
+          totalArea: '10000', vacantArea: '1200' };
+        return Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
+      };
       const rows = buildings.filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
           metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
             !settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter).map(period => ({ id: row.id + '-q' + period.quarter,
-            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height')) })) : [],
-          brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height']) }] : [],
+            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height'), row.id) })) : [],
+          brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height'], row.id) }] : [],
         }));
       return response({ snapshot_id: uuid(6), database_snapshot: '1:2:', read_at: date, expected_count: rows.length,
         complete: true, periods, fields, inventory_time: 'current_catalog', brochure_selection: 'all_unresolved_record_candidates', rows });
@@ -214,6 +218,7 @@ export function fixture() {
       if (/\/turn-\d+\.json$/.test(path)) await settings.beforeTurnUpload?.();
       if (path.endsWith('/index.json') && settings.failIndexWrite) return { error: { statusCode: '503' } };
       if (files.has(path) && !(settings.indexUpsert && options?.upsert)) return { error: { statusCode: '409' } };
+      if (/\/title(?:-[^/]+)?\.json$/.test(path) && settings.failTitleWrite) return { error: { statusCode: '503' } };
       files.set(path, value); return { error: null };
     },
     download: async (path: string) => {
@@ -224,11 +229,11 @@ export function fixture() {
       }
       return { error: files.has(path) ? null : { status: 404 }, data: new Blob([Buffer.from(files.get(path) ?? [])]) };
     },
-    list: async (path: string, opts: { offset: number; limit: number }) => {
+    list: async (path: string, opts: { offset: number; limit: number; search?: string }) => {
       storageReads.push({ action: 'list', path });
       return { error: null,
         data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
-          .sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) };
+          .filter(name => !opts.search || name.includes(opts.search)).sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) };
     },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
