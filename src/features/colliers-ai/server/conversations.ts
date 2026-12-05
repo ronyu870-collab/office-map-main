@@ -1,5 +1,6 @@
 import 'server-only';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTextUIPart, type UIMessage } from 'ai';
 import { z } from 'zod';
@@ -20,6 +21,7 @@ export class UnwrittenTurnConflict extends ColliersError {
 }
 export const MAX_TURNS = 40;
 const MAX_OBJECT = 8 * 1024 * 1024;
+const MAX_UNCOMPRESSED_OBJECT = 32 * 1024 * 1024;
 const PAGE = 100;
 const TITLE_FILE = 'title.json';
 const TITLE_OBJECT = /^title-([0-9a-f-]{36})-(\d{13}-[0-9a-f-]{36})\.json$/;
@@ -98,12 +100,14 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
   const path = (id: string) => `${root}/${z.uuid().parse(id)}`;
   const rootDeletionName = (id: string) => `deleted-${id}.json`;
   async function write(pathname: string, value: unknown, onUploadStart?: () => void, upsert = false) {
-    const plain = JSON.stringify(value);
-    if (Buffer.byteLength(plain) > MAX_OBJECT) throw new ColliersError('LIMIT_REACHED');
+    const plain = Buffer.from(JSON.stringify(value), 'utf8');
+    if (plain.length > MAX_UNCOMPRESSED_OBJECT) throw new ColliersError('LIMIT_REACHED');
+    const compressed = gzipSync(plain);
+    if (compressed.length > MAX_OBJECT) throw new ColliersError('LIMIT_REACHED');
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', cryptoKey(), nonce);
     cipher.setAAD(Buffer.from(pathname));
-    const body = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+    const body = Buffer.concat([cipher.update(compressed), cipher.final()]);
     const sealed = Buffer.concat([nonce, cipher.getAuthTag(), body]);
     onUploadStart?.();
     const { error } = await storage.upload(pathname, sealed, { contentType: 'application/json', upsert });
@@ -121,7 +125,10 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
     const dec = createDecipheriv('aes-256-gcm', cryptoKey(), value.subarray(0, 12));
     dec.setAAD(Buffer.from(pathname));
     dec.setAuthTag(value.subarray(12, 28));
-    return JSON.parse(Buffer.concat([dec.update(value.subarray(28)), dec.final()]).toString('utf8')) as T;
+    const plain = Buffer.concat([dec.update(value.subarray(28)), dec.final()]);
+    const payload = plain[0] === 0x1f && plain[1] === 0x8b
+      ? gunzipSync(plain, { maxOutputLength: MAX_UNCOMPRESSED_OBJECT }) : plain;
+    return JSON.parse(payload.toString('utf8')) as T;
   }
   async function list(prefix: string, search?: string) {
     const entries = [];

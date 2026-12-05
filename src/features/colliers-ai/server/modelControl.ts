@@ -41,6 +41,16 @@ export function modelRoleSummary(control: Control, actorId: string) {
     : { role: 'chat.agent', available: false, reason: resolved.code };
 }
 
+export function estimateRequestTokens(body: string) {
+  let nonCjkBytes = Buffer.byteLength(body, 'utf8');
+  let cjkCharacters = 0;
+  for (const [run] of body.matchAll(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]+/gu)) {
+    nonCjkBytes -= Buffer.byteLength(run, 'utf8');
+    cjkCharacters += Array.from(run).length;
+  }
+  return cjkCharacters + Math.ceil(nonCjkBytes / 3) + 256;
+}
+
 export function controlledSdkModel(input: {
   client: SupabaseClient; identity: VerifiedQueryIdentity; requestId: string; classification: DataClassification;
   checkKnowledgeDisclosure?: (signal: AbortSignal, destination: { provider: 'deepseek' | 'openai'; modelId: string }) => Promise<void>;
@@ -66,10 +76,8 @@ export function controlledSdkModel(input: {
     if (pending || attempt >= Math.min(policy?.attempts ?? 10, 10) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
-    // A UTF-8 byte bound over the actual provider body includes message framing
-    // and tool schemas. Extra headroom covers provider-added framing.
     const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification),
-      budget: { inputTokens: Buffer.byteLength(init.body, 'utf8') + 256, limits, taskUsed } });
+      budget: { inputTokens: estimateRequestTokens(init.body), limits, taskUsed } });
     if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'
       ? 'BUDGET_EXCEEDED' : 'POLICY_DENIED');
     if (!sdk.ok || admission.route.provider !== sdk.route.provider || admission.route.modelId !== sdk.route.modelId) throw new ColliersError('POLICY_DENIED');
