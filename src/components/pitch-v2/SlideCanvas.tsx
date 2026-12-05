@@ -542,7 +542,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange }:
   onChange: Update<PitchSlide>;
 }) {
   const theme = pitchThemes[themeId];
-  const isDarkHeroCover = slide.kind === 'cover' && slide.variant === 'full-bleed-hero' && Boolean(slide.image);
+  const isDarkHeroCover = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
   const palette = isDarkHeroCover
     ? {
         canvas: theme.darkSurface,

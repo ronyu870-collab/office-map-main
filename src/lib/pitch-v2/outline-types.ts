@@ -1,3 +1,4 @@
+import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from 'zod';
 import { leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 
@@ -34,6 +35,7 @@ export const outlineSlideDraftSchema = z.object({
   purpose: text(300),
   customTopic: text(300).optional(),
   buildingId: id.optional(),
+  aiEvidence: aiEvidenceSourceSchema.optional(),
 }).refine(({ kind, variant }) => (pitchVariants[kind] as readonly string[]).includes(variant), {
   path: ['variant'], message: '请选择该页面类型支持的版式。',
 });
@@ -85,6 +87,7 @@ export const pitchOutlinePlanSchema = z.object({
 
 export const planRequestSchema = z.strictObject({
   prompt: text(4000),
+  aiEvidence: aiEvidenceSourceSchema.optional(),
   pinnedBuildingIds: z.array(id).max(MAX_PITCH_CANDIDATES).optional(),
   themeId: pitchThemeIdSchema.optional(),
   handoffSummary: text(1600).optional(),
@@ -97,3 +100,10 @@ export type OutlineBuildingCandidate = z.infer<typeof outlineBuildingCandidateSc
 export type OutlineSlideDraft = z.infer<typeof outlineSlideDraftSchema>;
 export type PitchMarketSnapshot = z.infer<typeof pitchMarketSnapshotSchema>;
 export type PitchKnowledgeHighlight = z.infer<typeof pitchKnowledgeHighlightSchema>;
+
+export function outlineEvidenceTopic(slide: OutlineSlideDraft) {
+  if (slide.kind !== 'freeform') return;
+  const topic = slide.customTopic ?? slide.title;
+  if (/成交|租赁案例/.test(topic)) return 'transactions';
+  if (/销控|楼层|单元状态/.test(topic)) return 'floors';
+}

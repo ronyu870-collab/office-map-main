@@ -1,10 +1,14 @@
 import 'server-only';
+import type { AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
+import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
+import { cellTextWithUnit } from '@/src/lib/intelligence/query/presentation';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryLatestFormalPeriods, queryMarket,
+  canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryLatestFormalPeriods, queryMarket, queryProject, queryTransactions,
   type BusinessQueryContext, type DataAuthority, type NumericField, type Quarter, type QueryPlan, type QueryResult, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
 import { configuredKnowledgeEmbeddingProvider, searchHybridKnowledge } from '@/src/lib/shared-intelligence/knowledge';
+import { confirmedDailyRent } from './cost-model';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type PitchKnowledgeHighlight, type PitchMarketSnapshot } from './outline-types';
 
 export type PitchBuildingQuery = {
@@ -17,7 +21,10 @@ export type PitchBuildingQuery = {
 };
 export type PitchBuilding = Omit<OutlineBuildingCandidate, 'matchStatus' | 'matchReason'>;
 
+export type PitchEvidencePage = { title: string; caption: string; sections: { heading: string; body: string }[] };
 export interface PitchDataPort {
+  readAiReference(ref: AiEvidenceSource): Promise<PitchEvidencePage & { buildingIds: string[] }>;
+  readTopic(topic: 'transactions' | 'floors', ids: string[]): Promise<PitchEvidencePage & { available: boolean }>;
   searchBuildings(query: PitchBuildingQuery): Promise<PitchBuilding[]>;
   getMarketTrends(submarkets: string[]): Promise<PitchMarketSnapshot | undefined>;
   searchBrochureHighlights(buildingNames: string[], prompt: string, buildingIds?: string[]): Promise<PitchKnowledgeHighlight[]>;
@@ -34,7 +41,7 @@ type CatalogRow = {
   submarket: string | null;
   grade: string | null;
   completion_year: string | null;
-  former_names: string[] | null;
+  former_names: unknown;
 };
 type Cells = QueryResult['table']['rows'][number]['cells'];
 type Metric = 'rent' | 'vacancy';
@@ -51,7 +58,7 @@ const marketName = (market: string | null) => canonicalBusinessSubmarket(market 
 
 export async function checkPitchAuthority({ client, actor, authority }: Omit<PitchDataContext, 'userClient'>, signal: AbortSignal) {
   const current = await loadDataAuthority(client, actor, signal);
-  if (!current.grants.includes('query:catalog') || current.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+  if (!current.grants.includes('query:catalog') || !current.grants.includes('export:internal') || current.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
 }
 
 export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
@@ -89,6 +96,15 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       .in('building_id', buildingIds).eq('record_year', period.year).eq('record_quarter', period.quarter)
       .eq('is_locked', true).not('is_draft', 'is', true).abortSignal(signal);
     if (error) return new Map();
+    // The submission workbook records monthly asks. Older map edits also accepted daily asks
+    // in this column. Use a monthly quote only when a same-period submission confirms it.
+    const submissions = await userClient.from('quarterly_submissions').select('building_id,asking_rent')
+      .in('building_id', buildingIds).eq('record_year', period.year).eq('record_quarter', period.quarter)
+      .order('created_at', { ascending: false }).order('id', { ascending: false }).abortSignal(signal);
+    const monthly = new Map<string, number | null>();
+    for (const row of submissions.data ?? []) {
+      if (!monthly.has(row.building_id)) monthly.set(row.building_id, optionalNumber(row.asking_rent));
+    }
     const seen = new Set<string>();
     const quotes = new Map<string, { rentPerSqmDay: number | null; managementFee: number | null }>();
     for (const row of data ?? []) {
@@ -98,7 +114,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       }
       seen.add(row.building_id);
       const rent = optionalNumber(row.asking_rent);
-      quotes.set(row.building_id, { rentPerSqmDay: rent && rent > 0 ? rent : null, managementFee: optionalNumber(row.management_fee) });
+      quotes.set(row.building_id, { rentPerSqmDay: confirmedDailyRent(rent, monthly.get(row.building_id)), managementFee: optionalNumber(row.management_fee) });
     }
     return quotes;
   }
@@ -110,7 +126,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const rows = (await getCatalog()).filter(row =>
       (!requestedIds || requestedIds.has(row.id)) &&
       (!markets.size || markets.has(marketName(row.submarket))) &&
-      (!keyword || [row.name, row.submarket ?? '', ...(row.former_names ?? [])].some(name => nameKey(name).includes(keyword))));
+      (!keyword || [row.name, row.submarket ?? '', ...(Array.isArray(row.former_names) ? row.former_names.filter((name): name is string => typeof name === 'string') : [])].some(name => nameKey(name).includes(keyword))));
     if (!rows.length) return [];
 
     const batches = idsInBatches(rows.map(row => row.id));
@@ -226,5 +242,53 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     }
   }
 
-  return { searchBuildings, getMarketTrends, searchBrochureHighlights };
+  function evidencePage(title: string, caption: string, table?: QueryResult['table'], fields?: string[]) {
+    const columns = table?.columns.filter(col => !fields || fields.includes(col.key)) ?? [];
+    const sections = table?.rows.slice(0, 4).flatMap(row => {
+      const values = columns.flatMap(col => {
+        const cell = row.cells[col.key];
+        return cell && cell.kind !== 'unknown' ? [{ label: col.label, value: cellTextWithUnit({ ...cell, sourceIds: [...cell.sourceIds] }, col.unit) }] : [];
+      });
+      if (!values.length) return [];
+      const [first, ...rest] = values;
+      return [{ heading: first.label + ' · ' + first.value,
+        body: rest.map(item => item.label + ' ' + item.value).join('，') || caption }];
+    }) ?? [];
+    return { title, available: sections.length > 0, caption: table && table.rows.length > 4 ? caption + ' · 摘录前 4 项' : caption, sections: sections.length ? sections : [{ heading: '待补充依据', body: '当前范围没有可引用的已授权记录。' }] };
+  }
+
+  async function readAiReference(ref: AiEvidenceSource) {
+    const read = await readAiPitchEvidence({ client: context.client, identity: context.actor, signal }, ref);
+    const scope = read.result.parameters.scope;
+    const scopedIds = scope && typeof scope === 'object' && 'buildingIds' in scope && Array.isArray(scope.buildingIds)
+      ? scope.buildingIds.filter((id): id is string => typeof id === 'string') : [];
+    const rankedIds = ['rank', 'list'].includes(read.result.operation) ? read.result.table.rows.map(row => row.entityId) : [];
+    const catalogIds = new Set((await getCatalog()).map(row => row.id));
+    const buildingIds = [...new Set([...rankedIds, ...scopedIds])]
+      .filter(id => catalogIds.has(id)).slice(0, MAX_PITCH_CANDIDATES);
+    return { ...evidencePage(read.domain === 'lease' ? '对话中的成交参照' : '对话中的市场依据',
+      ['Colliers AI', read.periodLabel].filter(Boolean).join(' · '), read.result.table), buildingIds };
+  }
+
+  async function readTopic(topic: 'transactions' | 'floors', ids: string[]) {
+    const floors = topic === 'floors';
+    const title = floors ? '楼层销控与单元状态' : '同楼成交参照';
+    const to = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const today = new Date(to + 'T00:00:00Z');
+    const from = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth(), today.getUTCDate() + 1)).toISOString().slice(0, 10);
+    const caption = floors ? '楼层销控来源快照，单元状态须向业主复核' : from + ' 至 ' + to + ' · 候选楼宇成交汇总';
+    if (!ids.length) return evidencePage(title, caption);
+    try {
+      const delivery = floors ? await queryProject(context, { tool: 'query_stacking_plan', buildingIds: ids })
+        : await queryTransactions(context, { source: 'combined', from, to, buildingIds: ids, groupBy: 'building', topN: 4 });
+      if ('result' in delivery && delivery.evidence.accessPolicies.every(policy => policy.exportAllowedAtRead)) {
+        return evidencePage(title, caption, delivery.result.table, floors
+          ? ['building', 'tower', 'floor', 'unit', 'status', 'verification', 'sourceDate', 'review'] : undefined);
+      }
+    } catch (error) {
+      if (!(error instanceof Error && error.message === 'QUERY_DENIED')) throw error;
+    }
+    return evidencePage(title, caption);
+  }
+  return { searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference };
 }

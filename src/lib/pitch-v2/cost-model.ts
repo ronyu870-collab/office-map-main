@@ -6,6 +6,12 @@ import {
 export const DAYS_PER_RENT_MONTH = 365 / 12;
 export const YUAN_PER_WAN = 10_000;
 
+// Historic map edits could be entered per day. Only the submitted monthly value
+// matching the locked quarterly quote can be converted without guessing its unit.
+export function confirmedDailyRent(locked: number | null, submittedMonthly?: number | null) {
+  return locked !== null && locked > 0 && submittedMonthly === locked ? locked / DAYS_PER_RENT_MONTH : null;
+}
+
 export function computeLeaseCostModel(
   assumptions: LeaseCostAssumptions,
   candidates: readonly LeaseCostCandidate[],

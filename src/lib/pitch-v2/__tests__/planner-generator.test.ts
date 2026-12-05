@@ -55,6 +55,8 @@ const prompt = '为北京律所做选址方案，优先 CBD 和望京，850–10
 
 function fixture(): PitchDataPort {
   return {
+    readTopic: vi.fn(async () => ({ available: true, title: '同楼成交', caption: '测试季度', sections: [{ heading: '已核实', body: '已授权汇总' }] })),
+    readAiReference: vi.fn(async () => ({ buildingIds: ['third'], title: '对话中的市场依据', caption: '2026-Q2', sections: [{ heading: '参考', body: '已复核' }] })),
     searchBuildings: vi.fn(async query => catalog.filter(row =>
       (!query.buildingIds || query.buildingIds.includes(row.id)) &&
       (!query.keyword || row.name.includes(query.keyword)) &&
@@ -191,6 +193,33 @@ describe('Pitch Studio 策划和成稿', () => {
     }, ports)).rejects.toThrow('PITCH_BUILDING_UNAVAILABLE');
   });
 
+  it('对话带入的楼宇优先，引用在成稿前再次复核', async () => {
+    const ports = fixture();
+    const ref = { kind: 'ai-evidence' as const, conversationId: 'ac809d86-09ed-46e0-ad47-5ad8df35542e',
+      evidenceId: 'ev1-' + 'b'.repeat(64), digest: 'c'.repeat(64) };
+    const plan = await planPitchOutline({ prompt: '做四页简报', aiEvidence: ref }, ports);
+    expect(plan.slides).toHaveLength(4);
+    expect(plan.candidates[0].id).toBe('third');
+    const deck = await generateDeckFromOutline(plan, ports);
+    expect(deck.slides[1]).toMatchObject({ kind: 'freeform', sections: [{ body: '已复核' }] });
+    expect(ports.readAiReference).toHaveBeenCalledTimes(2);
+    vi.mocked(ports.readAiReference).mockRejectedValueOnce(new Error('QUERY_DENIED'));
+    await expect(generateDeckFromOutline(plan, ports)).rejects.toThrow('QUERY_DENIED');
+  });
+
+  it('按最终楼单查询成交和楼层，删除专题后跳过相应查询', async () => {
+    const ports = fixture();
+    const plan = await planPitchOutline({ prompt: '完整办公方案，请加成交与楼层销控。' }, ports);
+    const candidates = plan.candidates.slice(0, 2);
+    await generateDeckFromOutline({ ...plan, candidates }, ports);
+    const ids = candidates.map(row => row.id);
+    expect(ports.readTopic).toHaveBeenCalledWith('floors', ids);
+    expect(ports.readTopic).toHaveBeenCalledWith('transactions', ids);
+    vi.mocked(ports.readTopic).mockClear();
+    await generateDeckFromOutline({ ...plan, candidates, slides: plan.slides.filter(s => !s.customTopic) }, ports);
+    expect(ports.readTopic).not.toHaveBeenCalled();
+  });
+
   it('新版 Pitch 目录没有导入任何旧 AI 运行入口', () => {
     for (const root of ['src/lib/pitch-v2', 'src/app/api/intelligence/pitch/v2']) {
       for (const dirent of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -210,12 +239,13 @@ describe('Pitch Studio API 鉴权和载荷', () => {
   ] as const;
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
     vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-secret');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'fixture-publishable');
     vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', '');
     mocks.verify.mockResolvedValue({ actorId: 'actor', effectiveUserId: 'actor', sessionId: 'session', expiresAt: Date.now() + 60_000 });
-    mocks.authority.mockResolvedValue({ grants: ['query:catalog'], permissionRevision: 'same' });
+    mocks.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' });
     mocks.port.mockImplementation(fixture);
   });
   afterEach(() => vi.unstubAllEnvs());
@@ -239,6 +269,18 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     for (const response of [unauthenticated, forbidden, invalid]) expect(response.headers.get('Cache-Control')).toBe('private, no-store');
   });
 
+  it('灰度开关关闭或缺少导出权限时不读取业务数据', async () => {
+    const req = () => new Request('https://example.test/api/intelligence/pitch/v2/buildings', {
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'false');
+    expect((await buildingsRoute(req())).status).toBe(403);
+    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
+    mocks.authority.mockResolvedValueOnce({ grants: ['query:catalog'], permissionRevision: 'same' });
+    expect((await buildingsRoute(req())).status).toBe(403);
+    expect(mocks.port).not.toHaveBeenCalled();
+  });
+
   it('返回搜索结果前重新复核权限', async () => {
     const request = () => new Request('https://example.test/api/intelligence/pitch/v2/buildings?q=望京', {
       headers: { Authorization: 'Bearer fixture-token' },
@@ -247,8 +289,8 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     expect(result.status).toBe(200);
     expect((await result.json()).buildings).toMatchObject([{ id: 'third', matchStatus: 'pinned' }]);
     expect(result.headers.get('Cache-Control')).toBe('private, no-store');
-    mocks.authority.mockResolvedValueOnce({ grants: ['query:catalog'], permissionRevision: 'same' })
-      .mockResolvedValueOnce({ grants: ['query:catalog'], permissionRevision: 'revoked' });
+    mocks.authority.mockResolvedValueOnce({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' })
+      .mockResolvedValueOnce({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'revoked' });
     expect((await buildingsRoute(request())).status).toBe(403);
   });
 

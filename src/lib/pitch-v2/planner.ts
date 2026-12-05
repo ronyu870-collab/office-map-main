@@ -19,6 +19,8 @@ const markets: readonly [string, RegExp][] = [
 ];
 
 const focusAreas = [
+  { title: '同楼成交参照', aliases: /成交|租赁案例/, action: '对照相同期间成交记录，核对样本范围和面积口径。' },
+  { title: '楼层销控与单元状态', aliases: /销控|楼层|单元状态/, action: '对照来源日期，请业主书面确认单元状态与可交付时间。' },
   { title: '地铁通勤与周边生态', aliases: /地铁|轨道|通勤|周边|律所生态|金融生态|商业生态/i,
     action: '实走早高峰通勤和访客路径，按团队驻地、客户到访与日常配套分别核对。' },
   { title: 'ESG 与楼宇认证', aliases: /ESG|LEED|WELL|绿色建筑|低碳|可持续/i,
@@ -239,12 +241,22 @@ export function advisoryCopy(input: unknown, max: number) {
 
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
   const intent = pitchIntent(input.prompt, input.handoffSummary);
-  const { selected: candidates, missingPins } = await selectCandidates(input, ports, intent);
+  const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
+  const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? [])])].slice(0, MAX_PITCH_CANDIDATES);
+  const selection = source && !pinnedBuildingIds.length && !intent.submarkets.length && !intent.named
+    ? { selected: [], missingPins: false }
+    : await selectCandidates({ ...input, pinnedBuildingIds }, ports, intent);
+  const { selected: candidates, missingPins } = selection;
   const [marketSnapshot, knowledgeHighlights] = await Promise.all([
     ports.getMarketTrends(pitchMarketTargets(intent, candidates)),
     ports.searchBrochureHighlights(candidates.map(row => row.name), input.prompt, candidates.map(row => row.id)),
   ]);
   const outline = buildSlides(intent, candidates, marketSnapshot);
+  if (source && input.aiEvidence) {
+    const slide = { ...draft('ai-reference', 'freeform', source.title, source.caption), aiEvidence: input.aiEvidence };
+    if (outline.slides.length === intent.pageCount) outline.slides.splice(outline.slides.length > 1 ? 1 : 0, 1, slide);
+    else outline.slides.splice(1, 0, slide);
+  }
   let title = outline.title;
   let clientSummary = clientBrief(intent, input.handoffSummary);
   let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
@@ -261,12 +273,12 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       if (summary) clientSummary = `${clientSummary}\n${summary}`;
       const titles = Array.isArray(copy.titles) ? copy.titles : [];
       const proposed = outline.slides.map((slide, i) =>
-        slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
+        slide.aiEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
       outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
       if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
     }
   }
-  outline.slides[0].title = title;
+  if (outline.slides[0].kind === 'cover') outline.slides[0].title = title;
   const dataNotes = [
     ...(missingPins ? ['部分带入楼宇当前不可读取，已保留其余获权候选。'] : []),
     ...(!candidates.length ? ['当前没有可确认的候选楼宇，可补充获权楼宇后再生成对比。'] : []),

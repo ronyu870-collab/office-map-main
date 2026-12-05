@@ -1,3 +1,4 @@
+import { outlineEvidenceTopic } from './outline-types';
 import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from './cost-model';
 import { pitchOutlinePlanSchema, type OutlineSlideDraft, type PitchKnowledgeHighlight, type PitchMarketSnapshot, type PitchOutlinePlan } from './outline-types';
 import { advisoryCopy, pitchIntent, pitchMarketTargets, pitchTopicGuidance, type PitchEngineOptions } from './planner';
@@ -147,6 +148,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
   switch (kind) {
     case 'cover':
       return { ...base, kind, variant: draft.variant as SlideOf<'cover'>['variant'],
+        image: { src: '/occupier-insights/office-cover.webp', alt: '办公街区建筑环境' },
         recommendation: buildings.length ? `本轮核验 ${buildings.slice(0, 3).map(item => item.name).join('、')}${buildings.length > 3 ? `等 ${buildings.length} 栋楼宇` : ''}。\n${short(plan.clientSummary, 125)}`
           : short(plan.clientSummary, 125) };
     case 'chapter-divider':
@@ -254,13 +256,25 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     topics.length && options.write ? options.write({ stage: 'topic', brief: JSON.stringify(topics.map(topic =>
       pitchTopicGuidance(topic).map(item => item.title).join('、') || '办公楼选址专题核验')) }).catch(() => undefined) : undefined,
   ]);
+  const topicCache = new Map<string, ReturnType<PitchDataPort['readTopic']>>();
+  const evidencePages = await Promise.all(confirmed.slides.map(async slide => {
+    if (slide.aiEvidence) return ports.readAiReference(slide.aiEvidence);
+    const topic = outlineEvidenceTopic(slide);
+    if (!topic) return;
+    if (!topicCache.has(topic)) topicCache.set(topic, ports.readTopic(topic, ids));
+    return topicCache.get(topic);
+  }));
   const suggestions = Array.isArray(model) ? model : [];
   const reservedIds = new Set(confirmed.slides.map(({ id }) => id));
   let chapter = 0;
   let topicIndex = 0;
-  const slides = confirmed.slides.flatMap(draft => {
+  const slides = confirmed.slides.flatMap((draft, position) => {
     if (draft.kind === 'chapter-divider') chapter++;
     const suggestion = draft.customTopic ? advisoryCopy(suggestions[topicIndex++], 90) : undefined;
+    const source = evidencePages[position];
+    if (source) return [{ id: draft.id, title: draft.title, subtitle: draft.purpose, kind: 'freeform' as const,
+      variant: draft.kind === 'freeform' ? draft.variant as SlideOf<'freeform'>['variant'] : 'two-column-story' as const,
+      sections: source.sections, sourceNote: source.caption }];
     const groups = pageGroups(draft.kind, buildings);
     return groups.map((group, index) => {
       if (!index) return buildSlide(draft, confirmed, group, market, highlights, chapter, suggestion);

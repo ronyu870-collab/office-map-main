@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from '../cost-model';
+import { computeLeaseCostModel, confirmedDailyRent, DAYS_PER_RENT_MONTH } from '../cost-model';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
@@ -30,6 +30,13 @@ function rawStream(value: unknown): PDFRawStream {
 const streamText = (value: unknown) => Buffer.from(decodePDFRawStream(rawStream(value)).decode()).toString('ascii');
 
 describe('租赁成本', () => {
+  it('正式月报价只换算一次，单位未经同季填报核实则不作为业主报价', () => {
+    expect(confirmedDailyRent(550, 550)! * DAYS_PER_RENT_MONTH).toBeCloseTo(550, 10);
+    expect(confirmedDailyRent(18, 550)).toBeNull();
+    expect(confirmedDailyRent(18)).toBeNull();
+    expect(confirmedDailyRent(null, 550)).toBeNull();
+  });
+
   it('以租约周年递增，支持跨年免租、部分月份、装修覆盖和独立押金', () => {
     const baseRent = 100 * 8 * (365 / 12);
     const { rows: [row], summary } = computeLeaseCostModel(assumptions, [{ ...candidate, fitOutPerSqm: 0 }]);

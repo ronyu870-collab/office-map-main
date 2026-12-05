@@ -10,28 +10,8 @@ import {
 import { samplePhotos, SlideCanvas } from './SlideCanvas';
 import styles from './pitch-v2.module.css';
 
-const themeNames: Record<PitchThemeId, string> = {
-  'warm-editorial': '暖纸咨询风',
-  'modern-slate': '现代清爽灰',
-  'executive-navy': '沉稳商务蓝灰',
-  'architectural-stone': '建筑暖石',
-  'colliers-ink': '高力墨蓝',
-};
+import { themeNames, slideNames } from './labels';
 
-const slideNames: Record<SlideKind, string> = {
-  cover: '方案封面',
-  'key-points': '关键要点',
-  'chart-insight': '图表洞察',
-  spotlight: '楼宇精讲',
-  comparison: '候选对比',
-  'cost-model': '成本测算',
-  timeline: '执行时间轴',
-  freeform: '自由图文',
-  'chapter-divider': '章节扉页',
-  'kpi-showcase': '指标大屏',
-  'property-gallery': '多楼画廊',
-  'decision-matrix': '决策矩阵',
-};
 const slideGroups = [
   { name: '开篇与结构', kinds: ['cover', 'chapter-divider', 'key-points', 'timeline'] },
   { name: '数据与决策', kinds: ['chart-insight', 'kpi-showcase', 'decision-matrix'] },
@@ -306,7 +286,10 @@ function filenameFrom(response: Response, format: ExportFormat) {
   return `客户提案.${format}`;
 }
 
-export function PitchStudioV2Preview({ initialDeck }: { initialDeck: PitchDeck }) {
+export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
+  initialDeck: PitchDeck; onBack?: () => void;
+  exportDeck?: (deck: PitchDeck, format: ExportFormat) => Promise<Response>;
+}) {
   const [deck, setDeck] = useState(initialDeck);
   const [activeId, setActiveId] = useState(initialDeck.slides[0].id);
   const [busy, setBusy] = useState<ExportFormat | null>(null);
@@ -384,7 +367,7 @@ export function PitchStudioV2Preview({ initialDeck }: { initialDeck: PitchDeck }
 
     setBusy(format);
     try {
-      const response = await fetch('/api/intelligence/pitch/v2/export', {
+      const response = exportDeck ? await exportDeck(result.data, format) : await fetch('/api/intelligence/pitch/v2/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ deck: result.data, format }),
@@ -411,6 +394,7 @@ export function PitchStudioV2Preview({ initialDeck }: { initialDeck: PitchDeck }
 
   return <main className={styles.studio}>
     <div className={styles.workspace}>
+      {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={deck.title} spellCheck={false}
           onChange={event => setDeck(current => ({ ...current, title: event.target.value }))} />

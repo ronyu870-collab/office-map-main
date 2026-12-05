@@ -18,6 +18,7 @@ export function pitchJson(body: unknown, status = 200) {
 async function authenticate(request: Request) {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token || token.length > 16377) throw new Error('QUERY_UNAUTHENTICATED');
+  if (process.env.PITCH_STUDIO_V2_ENABLED !== 'true') throw new Error('QUERY_DENIED');
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const secret = process.env.SUPABASE_SECRET_KEY;
   if (!url || !secret) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
@@ -27,7 +28,7 @@ async function authenticate(request: Request) {
   const client = createClient(url, secret, { auth, global: { fetch: noStoreFetch } });
   const actor = await verifyQueryIdentity(request, client);
   const authority = await loadDataAuthority(client, actor, request.signal);
-  if (!authority.grants.includes('query:catalog')) throw new Error('QUERY_DENIED');
+  if (!authority.grants.includes('query:catalog') || !authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
 
   const context = { request, client, actor, authority };
   const ports = () => {
@@ -51,6 +52,7 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
       const code = error instanceof Error ? error.message : '';
       if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
       if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有查看选址资料的权限。' }, 403);
+      if (code === 'PITCH_HANDOFF_CHANGED') return pitchJson({ error: '对话引用的资料已更新，请从最新的查询结果重新进入。' }, 409);
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
       if (code === 'PITCH_ASSUMPTIONS_OUT_OF_RANGE') return pitchJson({ error: '测算金额超出可计算范围，请检查面积和费用假设。' }, 400);
       return pitchJson({ error: '暂时无法读取提案资料，请稍后重试。' }, 503);
