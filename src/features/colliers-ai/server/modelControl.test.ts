@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { streamText } from 'ai';
+import { streamText, tool } from 'ai';
+import { z } from 'zod';
 import { errorDetails } from './errors';
-import { controlledSdkModel, readModelControl } from './modelControl';
+import { controlledSdkModel, estimateRequestTokens, readModelControl } from './modelControl';
 import { fixture, identity, sessionId } from './testFixture';
 
 vi.mock('server-only', () => ({}));
@@ -83,6 +84,37 @@ it('admits ten sequential model steps and rejects the eleventh with the default 
   expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('BUDGET_EXCEEDED');
   expect(fetchProvider).toHaveBeenCalledTimes(10);
   expect(db.calls.filter(call => call.args.p_action === 'reserve').at(-1)?.args.p_input).toMatchObject({ attempt: 10 });
+});
+
+it('counts CJK code points and rounds the remaining UTF-8 bytes once', () => {
+  const cjk = '北京𠀀かなカナ한글ㄅ';
+  const other = '{"query":"，🙂ABC"}';
+  expect(estimateRequestTokens(cjk + other)).toBe(10 + Math.ceil(Buffer.byteLength(other, 'utf8') / 3) + 256);
+});
+
+it('admits four cumulative steps with a large Chinese prompt and a JSON tool schema', async () => {
+  const db = fixture();
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const bodies: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
+    bodies.push(String(init.body));
+    return modelResponse();
+  }));
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
+    checkAuthority: async () => undefined });
+  const tools = { research: tool({ inputSchema: z.object({ query: z.string().describe('Beijing market research '.repeat(100)) }) }) };
+  const prompt = '北京市写字楼选址调研分析'.repeat(1000);
+  const settledTokens = 14_000;
+  for (let step = 0; step < 4; step++) {
+    const result = streamText({ model: runtime.model, prompt, tools, maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
+    expect(await result.text).toBe('结果');
+    await runtime.settle({ inputTokens: settledTokens - 2, outputTokens: 2 });
+  }
+  expect(bodies).toHaveLength(4);
+  expect(JSON.parse(bodies[2]).tools).toHaveLength(1);
+  expect(Buffer.byteLength(bodies[2]) + 256 + runtime.maxOutputTokens + 2 * settledTokens).toBeGreaterThan(60_000);
+  expect(db.calls.filter(call => call.args.p_action === 'settle')).toHaveLength(4);
 });
 
 it('blocks the paid SDK fetch when the actual request exceeds the cumulative budget', async () => {

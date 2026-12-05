@@ -29,7 +29,7 @@ const descriptions: Record<ToolName, string> = {
   search_research_reports: '检索北京写字楼季度研究报告和企业租户洞察，可按主题关键词、报告类型和期次筛选。省略 query 返回核心结论。',
   rank_buildings: '按获权正式指标排序，支持租金、季度面积、楼高、楼层数、停车位及 Top N。',
   query_market_metrics: '查询正式季度的净有效租金、空置率或总面积。一次比较多项时传 metrics 数组，返回同一季度的一张表。省略季度自动查所选指标共同覆盖的最新正式期。',
-  query_market_trend: '查询起止季度内单个正式指标的趋势。承接多指标查询时，对每个指标分别传 metric 调用。默认使用跨期配对样本，稀疏季度保留缺值。',
+  query_market_trend: '查询起止季度内单个正式指标的趋势。多指标分别传 metric 调用。默认使用跨期配对，期初无样本导致配对全空时改按各期有效样本统计，缺值保留。',
   check_period_coverage: '核查指定季度的正式样本和目录覆盖，区分提交参考、正式样本及未核验的可比性。',
   query_transaction_summary: '按起止日期、行政区、子市场、楼宇类别及行业汇总获权租赁成交，可按季度、子市场、楼宇、行业或面积区间分组。',
   query_transaction_records: '查单笔租赁成交明细。起止日期均含当天；可筛选写字楼/产业园、区域及行业，按面积或成交期间排序并限定 Top N。面积不是租户累计。',
@@ -217,11 +217,12 @@ export function createBusinessTools(input: {
           return controlledReply;
         }
         if (!output.modelAllowed) return controlledReply;
+        const textLimit = name === 'query_submarket_profile' && (output.table?.rows.length ?? 0) > 4 ? 160 : 400;
         const table = output.table && {
           columns: output.table.columns,
           rows: output.table.rows.slice(0, 50).map(row => ({ entityId: row.entityId, cells: Object.fromEntries(
             Object.entries(row.cells).map(([key, cell]) => [key, cell.kind === 'unknown' ? { state: cell.state, reason: cell.reason }
-              : cell.kind === 'text' ? cell.value.slice(0, 400) : cell.value]),
+              : cell.kind === 'text' ? cell.value.slice(0, textLimit) : cell.value]),
           ) })),
           total: output.table.rows.length,
         };

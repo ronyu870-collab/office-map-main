@@ -66,10 +66,11 @@ export function fixture() {
   const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
     statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
     failTitleWrite?: boolean; missingCbdRent?: boolean;
-    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; submarketProfileMarkets?: string[];
+    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; missingMetricPeriod?: typeof q2; submarketProfileMarkets?: string[];
     coverageCounts?: { rent: number; vacancy: number; combined: number } } =
     { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
+  const catalogBuildings = [...buildings];
   const submarketProfiles: Record<string, unknown>[] = [];
   const supplyRecords: { id: string; name: string; submarket: string }[] = [];
   const files = new Map<string, Uint8Array>();
@@ -91,17 +92,18 @@ export function fixture() {
     if (name === 'ai_query_snapshot_read') {
       const fields = args.p_fields as string[];
       const periods = args.p_periods as { year: number; quarter: number }[];
-      const submarkets = (args.p_submarkets as string[] | null) ?? ['CBD', '金融街'];
+      const submarkets = args.p_submarkets as string[] | null;
       const ids = args.p_building_ids as string[] | null;
       const project = (keys: string[], id: string) => {
         const values = { height: settings.height, netEffectiveRent: settings.missingCbdRent && id === cbdBuildingId ? null : '230',
           totalArea: '10000', vacantArea: '1200' };
         return Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
       };
-      const rows = buildings.filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
+      const rows = catalogBuildings.filter(row => (!submarkets || submarkets.includes(row.submarket)) && (!ids || ids.includes(row.id)))
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
           metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
-            !settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter).map(period => ({ id: row.id + '-q' + period.quarter,
+            (period.year !== settings.missingMetricPeriod?.year || period.quarter !== settings.missingMetricPeriod.quarter)
+            && (!settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter)).map(period => ({ id: row.id + '-q' + period.quarter,
             year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height'), row.id) })) : [],
           brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height'], row.id) }] : [],
         }));
@@ -237,5 +239,5 @@ export function fixture() {
     },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, submarketProfiles, supplyRecords };
+  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, catalogBuildings, submarketProfiles, supplyRecords };
 }

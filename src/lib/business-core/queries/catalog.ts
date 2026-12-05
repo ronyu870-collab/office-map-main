@@ -30,10 +30,20 @@ const submarketAliases: Readonly<Record<string, string>> = {
   'zhongguancun': '中关村', 'wangjing-jiuxianqiao': '望京-酒仙桥', 'wangjing jiuxianqiao': '望京-酒仙桥',
   'lufthansa': '燕莎', 'dongzhimen': '东直门', 'east second ring': '东二环', 'yizhuang': '亦庄',
   'olympic area': '亚奥', 'lishuiqiao': '立水桥', 'lize': '丽泽', 'tongzhou': '通州',
+  望京: '望京-酒仙桥', 酒仙桥: '望京-酒仙桥', 望京酒仙桥: '望京-酒仙桥', wangjing: '望京-酒仙桥', jiuxianqiao: '望京-酒仙桥',
+  国贸: 'CBD', cbd: 'CBD', 中关村: '中关村', 金融街: '金融街', 燕莎: '燕莎', 东二环: '东二环',
+  亚奥: '亚奥', 奥运村: '亚奥', 丽泽: '丽泽', 丽泽金融: '丽泽', 丽泽金融商务区: '丽泽', 上地: '上地',
+  亦庄: '亦庄', 北京经开区: '亦庄', 北清路: '北清路', 东城: '东城商务区', 东城商务区: '东城商务区',
+  通州: '通州', 运河商务区: '通州', 运河: '通州', 丰台科技园: '丰台科技园', 丰科: '丰台科技园', 玉渊潭: '玉渊潭',
 };
 export function canonicalBusinessSubmarket(name: string) {
-  return normalizeSubmarket(submarketAliases[name.trim().toLowerCase()] ?? name);
+  const normalized = name.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  const base = normalized.replace(/(?:商圈|商务区|片区|板块|区域)$/, '').trim();
+  const key = base.toLowerCase();
+  return normalizeSubmarket(Object.hasOwn(submarketAliases, key) ? submarketAliases[key] : base);
 }
+
+const submarketMatchKey = (name: string) => name.replace(/[\s·\-]+/g, '').toLowerCase();
 
 export async function queryEntityResolution(context: BusinessQueryContext, input: {
   name: string; kind: 'building' | 'submarket'; submarket?: string;
@@ -47,9 +57,12 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
   let reason: string;
   if (input.kind === 'submarket') {
     const market = canonicalBusinessSubmarket(name);
-    const found = buildings.some(row => row.submarket && canonicalBusinessSubmarket(row.submarket) === market);
-    if (found) candidates = [{ id: market, name: market, submarket: market }];
-    reason = found ? 'exact' : 'missing';
+    const markets = new Set(buildings.map(row => canonicalBusinessSubmarket(row.submarket ?? '')).filter(Boolean));
+    const target = submarketMatchKey(market);
+    const matches = markets.has(market) ? [market]
+      : target ? [...markets].filter(candidate => submarketMatchKey(candidate).includes(target)).sort() : [];
+    candidates = matches.map(match => ({ id: match, name: match, submarket: match }));
+    reason = matches.length === 1 ? 'exact' : matches.length ? 'candidate' : 'missing';
   } else {
     const aliasPairs = await Promise.all([
       client.from('lease_building_name_map').select('building_id').eq('market_code', 'BJ').eq('alias_name', name)
