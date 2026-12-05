@@ -1,0 +1,208 @@
+// @vitest-environment node
+import { Buffer } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
+import fontkit from '@pdf-lib/fontkit';
+import JSZip from 'jszip';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from '../cost-model';
+import { exportPitchV2Pdf } from '../export-pdf';
+import { exportPitchV2Pptx } from '../export-pptx';
+import { createSampleSiteSelectionDeck } from '../sample-deck';
+import { layoutPitchPage, resolveSpotlightVariant } from '../themes';
+import { pitchDeckSchema, pitchSlideSchema, pitchThemeIds, pitchVariants, type LeaseCostCandidate } from '../types';
+
+const assumptions = { areaSqm: 100, termMonths: 25.5, fitOutPerSqm: 2000, depositMonths: 3 };
+const candidate: LeaseCostCandidate = {
+  buildingName: '正大中心', submarket: 'CBD', quoteRentPerSqmDay: 8,
+  managementFeePerSqmMonth: 30, rentFreeMonths: 13.5, annualEscalationPct: 10,
+};
+const costSlide = () => {
+  const slide = createSampleSiteSelectionDeck().slides.find(slide => slide.kind === 'cost-model');
+  if (!slide) throw new Error('缺少成本页');
+  return slide;
+};
+function rawStream(value: unknown): PDFRawStream {
+  if (!(value instanceof PDFRawStream)) throw new Error('缺少 PDF 流对象');
+  return value;
+}
+const streamText = (value: unknown) => Buffer.from(decodePDFRawStream(rawStream(value)).decode()).toString('ascii');
+
+describe('租赁成本', () => {
+  it('以租约周年递增，支持跨年免租、部分月份、装修覆盖和独立押金', () => {
+    const baseRent = 100 * 8 * (365 / 12);
+    const { rows: [row], summary } = computeLeaseCostModel(assumptions, [{ ...candidate, fitOutPerSqm: 0 }]);
+    const totalRent = baseRent * (10.5 * 1.1 + 1.5 * 1.1 ** 2);
+    expect(row.billableMonths).toBe(12);
+    expect(row.totalRent).toBeCloseTo(totalRent);
+    expect(row.totalManagementFee).toBe(76_500);
+    expect(row.recurringCost).toBeCloseTo(totalRent + 76_500);
+    expect(row.fitOutCost).toBe(0);
+    expect(row.totalCost).toBeCloseTo(row.recurringCost);
+    expect(row.monthlyAverageCost).toBeCloseTo(row.totalCost / 25.5);
+    expect(row.effectiveRentPerSqmDay).toBeCloseTo(totalRent / (100 * 25.5 * DAYS_PER_RENT_MONTH));
+    expect(row.estimatedDeposit).toBeCloseTo(baseRent * 3);
+    expect(summary).toMatchObject({ lowestCostBuilding: candidate.buildingName, candidateCount: 1, spreadWan: 0 });
+  });
+
+  it('实时响应面积、免租、递增并以复算后的金额重新排序', () => {
+    const start = { ...assumptions, termMonths: 36 };
+    const a = { ...candidate, rentFreeMonths: 0, annualEscalationPct: 0 };
+    const b = { ...a, buildingName: '财富金融中心', quoteRentPerSqmDay: 7.5 };
+    const baseline = computeLeaseCostModel(start, [a, b]);
+    expect(baseline.rows.map(row => row.buildingName)).toEqual([b.buildingName, a.buildingName]);
+    expect(baseline.rows[0].fitOutCost).toBe(200_000);
+    expect(baseline.rows[1].differenceToLowestWan).toBeCloseTo(100 * .5 * 365 * 3 / 10_000);
+    const enlarged = computeLeaseCostModel({ ...start, areaSqm: 200 }, [a, b]);
+    expect(enlarged.summary.spreadWan).toBeCloseTo(2 * baseline.summary.spreadWan);
+    expect(enlarged.rows[0].totalCost).toBeCloseTo(2 * baseline.rows[0].totalCost);
+    const freed = computeLeaseCostModel(start, [{ ...a, rentFreeMonths: 4 }, b]);
+    expect(freed.rows[0].buildingName).toBe(a.buildingName);
+    expect(freed.rows.map(row => row.rank)).toEqual([1, 2]);
+    expect(freed.rows[0].totalRent).toBeCloseTo(100 * 8 * DAYS_PER_RENT_MONTH * 32);
+    const escalated = computeLeaseCostModel(start, [{ ...a, rentFreeMonths: 4, annualEscalationPct: 12 }, b]);
+    expect(escalated.rows[0].buildingName).toBe(b.buildingName);
+    const [free] = computeLeaseCostModel(start, [{ ...a, rentFreeMonths: 40 }]).rows;
+    expect(free).toMatchObject({ billableMonths: 0, totalRent: 0, totalManagementFee: 108_000 });
+    expect(computeLeaseCostModel(start, []).summary.lowestTotalCost).toBeNull();
+  });
+});
+
+describe('北京选址样板', () => {
+  it.each(pitchThemeIds)('支持 %s 与每页的全部版式', (themeId) => {
+    const sample = createSampleSiteSelectionDeck();
+    const deck = { ...sample, themeId };
+    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(9);
+    expect(new Set(deck.slides.map(({ kind }) => kind)).size).toBe(8);
+    deck.slides.forEach((slide, index) => {
+      for (const variant of pitchVariants[slide.kind]) {
+        const page = pitchSlideSchema.parse({ ...slide, variant });
+        const layout = layoutPitchPage(deck, page, index);
+        expect(layout.marks.some(mark => mark.kind === 'text' && mark.text === page.title)).toBe(true);
+        if (page.kind === 'spotlight' && !page.image) {
+          expect(resolveSpotlightVariant(page)).toBe('data-only');
+          expect(layout.marks.some(mark => mark.kind === 'image')).toBe(false);
+        }
+        if (page.kind === 'comparison' || page.kind === 'cost-model') {
+          expect(layout.marks.some(mark => mark.kind === 'table')).toBe(true);
+        }
+      }
+    });
+  });
+
+  it('拒绝分类与数值数目无法对应的图表', () => {
+    const slide = createSampleSiteSelectionDeck().slides.find(slide => slide.kind === 'chart-insight');
+    if (!slide) throw new Error('缺少市场页');
+    slide.chart.series[0].values.pop();
+    expect(pitchSlideSchema.safeParse(slide).success).toBe(false);
+  });
+});
+
+describe('原生导出', () => {
+  it('PPTX 保留九页、中文或英文文字样式、两张原生图表及两张原生表格', async () => {
+    const deck = createSampleSiteSelectionDeck();
+    const zip = await JSZip.loadAsync(await exportPitchV2Pptx(deck));
+    const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
+    expect(slides).toHaveLength(9);
+    const read = (name: string) => {
+      const file = zip.file(name);
+      if (!file) throw new Error(`包内缺少 ${name}`);
+      return file.async('string');
+    };
+    expect(await read('ppt/presentation.xml')).toContain('cx="12192000" cy="6858000"');
+    expect(await read('ppt/slides/slide1.xml')).toContain('国际律所北京办公室');
+    expect(await read('ppt/slides/slide2.xml')).toMatch(/typeface="Arial"/);
+    expect(await read('ppt/slides/slide2.xml')).toMatch(/typeface="DengXian"/);
+    const comparison = await read('ppt/slides/slide6.xml');
+    expect(comparison).toContain('<a:tbl>');
+    expect(comparison).toContain('业主免租态度');
+    expect(comparison).toContain('现场看房体感');
+    expect(comparison).toContain('algn="r"');
+    expect(await read('ppt/slides/slide3.xml')).toContain('<c:chart');
+    const costs = await read('ppt/slides/slide7.xml');
+    expect(costs).toContain('<a:tbl>');
+    expect(costs).toContain('<c:chart');
+
+    const charts = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+    expect(charts).toHaveLength(2);
+    const workbooks = zip.file(/^ppt\/embeddings\/[^/]+\.xlsx$/);
+    expect(workbooks).toHaveLength(2);
+    const worksheets = await Promise.all(workbooks.map(async (part) => {
+      const embedded = await JSZip.loadAsync(await part.async('uint8array'));
+      const sharedStrings = await embedded.file('xl/sharedStrings.xml')?.async('string');
+      return { sharedStrings, data: await embedded.file('xl/worksheets/sheet1.xml')?.async('string') };
+    }));
+    expect(worksheets.some(({ data, sharedStrings }) => data?.includes('<v>237.6</v>') && sharedStrings?.includes('望京—酒仙桥'))).toBe(true);
+    const sample = costSlide();
+    const cheapest = computeLeaseCostModel(sample.assumptions, sample.candidates).rows[0];
+    expect(worksheets.some(({ data, sharedStrings }) => data?.includes(`<v>${cheapest.recurringCost / 10_000}</v>`) && sharedStrings?.includes(cheapest.buildingName))).toBe(true);
+    for (const part of charts) {
+      expect(await part.async('string')).toContain('<c:externalData');
+      const relationships = await read(part.name.replace('/charts/', '/charts/_rels/') + '.rels');
+      expect(relationships).toMatch(/Target="\.\.\/embeddings\/[^"]+\.xlsx"/);
+    }
+  });
+
+  it('PDF 九页均有文字对象，中文字体带 TrueType 子集和 Unicode 映射，图表页保留矢量路径', async () => {
+    const bytes = await exportPitchV2Pdf(createSampleSiteSelectionDeck());
+    const document = await PDFDocument.load(bytes);
+    expect(document.getPageCount()).toBe(9);
+    for (const [i, page] of document.getPages().entries()) {
+      expect(page.getSize()).toEqual({ width: 960, height: 540 });
+      const fonts = page.node.Resources()?.lookup(PDFName.of('Font'), PDFDict);
+      expect(fonts?.keys().length).toBeGreaterThan(0);
+      const font = fonts!.lookup(fonts!.keys()[0], PDFDict);
+      const unicode = font.lookup(PDFName.of('ToUnicode'));
+      expect(streamText(unicode)).toMatch(/<6B63>/i); // 正
+      const descendants = font.lookup(PDFName.of('DescendantFonts'), PDFArray);
+      const descriptor = descendants.lookup(0, PDFDict).lookup(PDFName.of('FontDescriptor'), PDFDict);
+      const subset = rawStream(descriptor.lookup(PDFName.of('FontFile2')));
+      expect(subset.getContentsSize()).toBeGreaterThan(1000);
+      expect(subset.getContentsSize()).toBeLessThan(1_000_000);
+      const contents = page.node.lookup(PDFName.of('Contents'), PDFArray);
+      const body = contents.asArray().map(part => streamText(document.context.lookup(part))).join('\n');
+      expect(body).toMatch(/BT\s[\s\S]*<[\dA-F]+> Tj[\s\S]*ET/i);
+      if ([2, 6].includes(i)) {
+        expect(body).toMatch(/\d l\s/);
+        expect(body).not.toMatch(/\/\S+ Do/);
+      }
+    }
+  });
+
+  it('单页 PDF 的短字体子集保留完整中文轮廓，并嵌入合法 data URL 图片', async () => {
+    const deck = createSampleSiteSelectionDeck();
+    const cover = deck.slides[0];
+    if (cover.kind !== 'cover' || !cover.image) throw new Error('缺少封面图片');
+    const png = await sharp({ create: { width: 10, height: 6, channels: 3, background: '#45718e' } }).png().toBuffer();
+    cover.image.src = `data:image/png;base64,${png.toString('base64')}`;
+    cover.image.fit = 'contain';
+    const document = await PDFDocument.load(await exportPitchV2Pdf({ ...deck, slides: [cover] }));
+    const resources = document.getPage(0).node.Resources()!;
+    expect(resources.lookup(PDFName.of('XObject'), PDFDict).keys()).toHaveLength(1);
+    const fonts = resources.lookup(PDFName.of('Font'), PDFDict);
+    const font = fonts.lookup(fonts.keys()[0], PDFDict);
+    const unicode = streamText(font.lookup(PDFName.of('ToUnicode')));
+    const descendants = font.lookup(PDFName.of('DescendantFonts'), PDFArray);
+    const descriptor = descendants.lookup(0, PDFDict).lookup(PDFName.of('FontDescriptor'), PDFDict);
+    const embedded = fontkit.create(decodePDFRawStream(rawStream(descriptor.lookup(PDFName.of('FontFile2')))).decode());
+    const original = fontkit.create(await readFile('private/chart-fonts/NotoSansSC-PdfRegular.ttf'));
+    for (const char of '北京办公室升级选址') {
+      const code = char.codePointAt(0)!;
+      const match = new RegExp(`<([\\da-f]+)> <${code.toString(16)}>`, 'i').exec(unicode);
+      expect(match).not.toBeNull();
+      const glyph = embedded.getGlyph(parseInt(match![1], 16));
+      expect(glyph.path.toSVG()).toBe(original.glyphForCodePoint(code).path.toSVG());
+    }
+  });
+
+  it('拒绝原始及编码后的图片路径穿越', async () => {
+    const deck = createSampleSiteSelectionDeck();
+    const cover = deck.slides[0];
+    if (cover.kind !== 'cover' || !cover.image) throw new Error('缺少封面图片');
+    cover.image.src = '/%2e%2e/private/chart-fonts/NotoSansSC-PdfRegular.ttf';
+    await expect(exportPitchV2Pdf({ ...deck, slides: [cover] })).rejects.toThrow('图片路径必须位于 public 目录下');
+    cover.image.src = '../private/chart-fonts/NotoSansSC-PdfRegular.ttf';
+    await expect(exportPitchV2Pptx({ ...deck, slides: [cover] })).rejects.toThrow('图片路径必须位于 public 目录下');
+  });
+});
