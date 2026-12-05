@@ -38,4 +38,4 @@ XLSX保留数据/精确值/来源/快照页，增加分位统计、分箱统计�
 
 手机实页发现固定640px箱线图初始视口内没有箱体；新增断言先失败（width=640），改为百分比图形坐标与100%容器宽度后复验。它只改变显示几何，原统计、导出与权限不变。
 
-最终完整`npm run verify`：227文件/1472项、类型、Lint（826警告/0错误）与生产构建通过；焦点门禁28项通过。真实Auth/PostgREST/PG17.6/Next HTTP89组通过，新增分布4组已由既有CI脚本调用。最终证据见[building-distributions-evidence.json](building-distributions-evidence.json)和`docs/verification/building-distributions/`。浏览器窄屏不是真机；没有远端精确head CI或独立视觉通过声明。原99项与T01–T60保持，Q11的其他排名/对话交互、跨组分布比较、其他数据域与图种、模型/费用治理、完整审计生命周期、F1–F7、H06等继续，本包不代表完整AI完成。
+最终完整`npm run verify`：227文件/1472项、类型、Lint（826警告/0错误）与生产构建通过；焦点门禁28项通过。真实Auth/PostgREST/PG17.6/Next HTTP89组通过，新增分布4组已由既有CI脚本调用。最终证据见`building-distributions-evidence.json`和`docs/verification/building-distributions/`。浏览器窄屏不是真机；没有远端精确head CI或独立视觉通过声明。原99项与T01–T60保持，Q11的其他排名/对话交互、跨组分布比较、其他数据域与图种、模型/费用治理、完整审计生命周期、F1–F7、H06等继续，本包不代表完整AI完成。

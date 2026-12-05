@@ -56,7 +56,7 @@
 
 本包没有界面变更，新主页输入仍关闭，视觉验收不适用；后续接通界面要重新完成桌面/手机验收。主页的真机例外不扩大到后续 AI。
 
-最终本地工程验证：`VITEST_MAX_WORKERS=2 npm run verify` 退出0，205文件/1313项测试、类型和生产构建通过，Lint826警告/0错误；数据字典生成检查和 `git diff --check` 通过。最终11组实际网关回归通过，临时PG服务器已停止。对应日志与源码摘要在[证据文件](trusted-query-authority-evidence.json)中；没有新增远端CI或生产结果。
+最终本地工程验证：`VITEST_MAX_WORKERS=2 npm run verify` 退出0，205文件/1313项测试、类型和生产构建通过，Lint826警告/0错误；数据字典生成检查和 `git diff --check` 通过。最终11组实际网关回归通过，临时PG服务器已停止。对应日志与源码摘要在`trusted-query-authority-evidence.json`中；没有新增远端CI或生产结果。
 
 ## 剩余门槛与继续顺序
 

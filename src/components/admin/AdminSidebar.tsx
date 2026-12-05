@@ -13,6 +13,7 @@ import {
   FileClock,
   FileText,
   GitBranch,
+  Layers,
   MessageSquareWarning,
   MonitorCog,
   StickyNote,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 
 export type AdminSection =
+  | 'pm'
   | 'ai-management'
   | 'database'
   | 'users'
@@ -49,6 +51,7 @@ type NavGroup = {
 };
 
 export const ADMIN_SECTION_META: Record<AdminSection, { title: string; group: string }> = {
+  pm: { title: '项目管理', group: '系统' },
   'ai-management': {title:'AI 管理',group:'系统'},
   users: { title: '用户管理', group: '用户' },
   impersonate: { title: '用户模拟', group: '用户' },
@@ -91,6 +94,7 @@ const GROUPS: NavGroup[] = [
   {
     label: '系统',
     items: [
+      { key: 'pm', label: ADMIN_SECTION_META.pm.title, icon: <Layers size={15} /> },
       { key:'ai-management',label:'AI 管理',icon:<MonitorCog size={15}/> },
       { key: 'notice', label: '系统公告', icon: <Bell size={15} /> },
       { key: 'memo', label: '备忘录', icon: <StickyNote size={15} /> },
@@ -148,7 +152,7 @@ function SidebarContents({ active, onChange, onMobileClose }: AdminSidebarProps)
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 py-3" aria-label="管理后台导航">
         {GROUPS.map((group) => (
           <section key={group.label} className="mb-4 last:mb-0">
-            <h2 className="mb-1 px-2 text-[11px] font-medium text-[var(--cd-color-text-muted)]">{group.label}</h2>
+            <h2 className="mb-1 px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]">{group.label}</h2>
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const selected = active === item.key && (pathname === '/admin' || item.key === 'display-overrides');

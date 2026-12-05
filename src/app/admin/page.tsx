@@ -16,6 +16,7 @@ function AdminSectionLoading() {
   return <div className="flex min-h-0 flex-1 items-center justify-center px-6"><LoadingState label="正在加载管理栏目" rows={0} /></div>;
 }
 
+const ProjectManagementWorkspace = dynamic(() => import("@/src/components/admin/project-management/ProjectManagementWorkspace").then(module => module.ProjectManagementWorkspace), { loading: AdminSectionLoading });
 const AiManagementWorkspace = dynamic(() => import("@/src/components/admin/ai-management/AiManagementWorkspace").then(module => module.AiManagementWorkspace), { loading: AdminSectionLoading });
 const DatabaseManager = dynamic(() => import("@/src/components/admin/DatabaseManagerEntry").then(module => module.DatabaseManagerEntry), { loading: AdminSectionLoading });
 const UserManager = dynamic(() => import("@/src/components/admin/UserManager").then(module => module.UserManager), { loading: AdminSectionLoading });
@@ -55,6 +56,7 @@ function AdminPageContent() {
       <AdminSidebar active={activeSection} />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
         <div className="min-h-0 flex-1 overflow-hidden">
+          {activeSection === 'pm' && <ProjectManagementWorkspace />}
           {activeSection === 'ai-management' && <AiManagementWorkspace />}
           {activeSection === 'database' && <DatabaseManager />}
           {activeSection === 'users' && <UserManager key={operator?.userId} />}

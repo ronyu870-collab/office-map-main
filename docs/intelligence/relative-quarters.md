@@ -37,4 +37,4 @@
 
 最终全量verify：228文件/1488项、类型检查、生产构建通过，Lint826警告/0错误。字段撤权旧行为在新增回归中先失败（already_received），补齐准入后26项针对性测试通过，并再次执行全量verify。最终焦点28项、真实Auth/PostgREST/PostgreSQL17.6/Next HTTP93组通过，本地安全顾问warn级无问题。实际浏览器：上季度2026Q3为170，本季度2026Q4缺失4且未知；含糊最近4季澄清，明确已结束窗口为2025Q4–2026Q3。桌面SVG和390px视口Excel实际下载回读同ID、同接收时刻/解析上下文、20来源及[未知,未知,1090/7,170]；页宽390、图内324/内容640。
 
-证据见[relative-quarters-evidence.json](relative-quarters-evidence.json)及`docs/verification/relative-quarters/`；模拟RPC、真实HTTP与浏览器证据分别记录。无远端精确head CI、真机或独立视觉通过声明。保留全部99项与T01–T60：更广泛自然语言、多轮省略期间、财年/年度统计、跨组分布、其他数据域/图种、模型和费用治理、完整审计生命周期、F1–F7及H06继续；本包不代表完整AI完成。
+证据见`relative-quarters-evidence.json`及`docs/verification/relative-quarters/`；模拟RPC、真实HTTP与浏览器证据分别记录。无远端精确head CI、真机或独立视觉通过声明。保留全部99项与T01–T60：更广泛自然语言、多轮省略期间、财年/年度统计、跨组分布、其他数据域/图种、模型和费用治理、完整审计生命周期、F1–F7及H06继续；本包不代表完整AI完成。
