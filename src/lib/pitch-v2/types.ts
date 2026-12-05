@@ -1,15 +1,22 @@
 import { z } from 'zod';
 
-export const pitchThemeIds = ['warm-editorial', 'modern-slate', 'executive-navy'] as const;
+export const pitchThemeIds = [
+  'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
+] as const;
 export const pitchVariants = {
-  cover: ['editorial-split', 'minimal-center'],
-  'key-points': ['structured-grid', 'numbered-brief'],
-  'chart-insight': ['dual-split', 'wide-chart'],
-  spotlight: ['photo-left', 'photo-top', 'data-only'],
-  comparison: ['cards-2-3', 'matrix-table'],
-  'cost-model': ['summary-breakdown', 'assumption-ledger'],
-  timeline: ['horizontal-milestones', 'phased-roadmap'],
-  freeform: ['two-column-story', 'photo-notes'],
+  // Keep the original variant IDs valid for saved decks.
+  cover: ['editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
+  'key-points': ['structured-grid', 'anchor-split', 'numbered-cards', 'numbered-brief'],
+  'chart-insight': ['dual-split', 'kpi-band-chart', 'wide-chart'],
+  spotlight: ['photo-left', 'banner-trio', 'data-only', 'photo-top'],
+  comparison: ['cards-2-3', 'matrix-table', 'score-cards'],
+  'cost-model': ['summary-breakdown', 'executive-ledger', 'assumption-ledger'],
+  timeline: ['horizontal-milestones', 'milestone-track', 'phased-roadmap'],
+  freeform: ['two-column-story', 'gallery-strip', 'dark-quote-split', 'photo-notes'],
+  'chapter-divider': ['dark-split', 'oversized-numeral'],
+  'kpi-showcase': ['hero-four-up', 'featured-metric'],
+  'property-gallery': ['three-up-cards', 'featured-plus-two'],
+  'decision-matrix': ['three-pillar-verdict', 'weighted-bars'],
 } as const;
 
 export const pitchThemeIdSchema = z.enum(pitchThemeIds);
@@ -19,6 +26,8 @@ const amount = z.number().nonnegative();
 const pct = z.number().min(-100);
 const note = z.object({ heading: text, body: text });
 const fact = z.object({ label: text, value: text });
+const metric = fact.extend({ detail: text.optional() });
+const score = z.number().min(0).max(100);
 const media = z.object({
   src: text,
   alt: text,
@@ -88,6 +97,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     variant: z.enum(pitchVariants['chart-insight']),
     chart: pitchChartSchema,
     insights: z.array(note).min(1).max(3),
+    metrics: z.array(metric).min(1).max(3).optional(),
   }),
   baseSlide.extend({
     kind: z.literal('spotlight'),
@@ -108,6 +118,8 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     options: z.array(z.object({
       name: text,
       values: z.record(z.string(), z.union([text, z.number()])),
+      score: score.optional(),
+      recommended: z.boolean().optional(),
     })).min(2).max(4),
   }).superRefine(({ columns, options }, ctx) => {
     const columnKeys = new Set(columns.map(({ key }) => key));
@@ -137,7 +149,53 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('freeform'),
     variant: z.enum(pitchVariants.freeform),
     sections: z.array(note).min(1).max(4),
-    images: z.array(media).max(2).optional(),
+    images: z.array(media).max(3).optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('chapter-divider'),
+    variant: z.enum(pitchVariants['chapter-divider']),
+    chapter: z.number().int().min(1).max(99),
+    verdict: text,
+    agenda: z.array(text).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('kpi-showcase'),
+    variant: z.enum(pitchVariants['kpi-showcase']),
+    metrics: z.array(metric).min(1).max(4),
+    conclusion: text,
+  }),
+  baseSlide.extend({
+    kind: z.literal('property-gallery'),
+    variant: z.enum(pitchVariants['property-gallery']),
+    properties: z.array(z.object({
+      name: text,
+      facts: z.array(fact).min(2).max(3),
+      image: media.optional(),
+      recommended: z.boolean().optional(),
+    })).min(2).max(4),
+  }),
+  baseSlide.extend({
+    kind: z.literal('decision-matrix'),
+    variant: z.enum(pitchVariants['decision-matrix']),
+    conclusion: text,
+    pillars: z.array(note).length(3).optional(),
+    matrix: z.object({
+      dimensions: z.array(z.object({ label: text, weight: z.number().positive().max(100) })).min(1).max(5),
+      options: z.array(z.object({ name: text, scores: z.array(score).min(1).max(5) })).min(2).max(4),
+    }).superRefine(({ dimensions, options }, ctx) => {
+      options.forEach(({ scores }, index) => {
+        if (scores.length !== dimensions.length) {
+          ctx.addIssue({ code: 'custom', path: ['options', index, 'scores'], message: '得分须与评分维度一一对应' });
+        }
+      });
+    }).optional(),
+  }).superRefine(({ variant, matrix, pillars }, ctx) => {
+    if (variant === 'weighted-bars' && !matrix) {
+      ctx.addIssue({ code: 'custom', path: ['matrix'], message: '请填写维度、权重与候选方案得分' });
+    }
+    if (variant === 'three-pillar-verdict' && !pillars) {
+      ctx.addIssue({ code: 'custom', path: ['pillars'], message: '请填写三项决策要点' });
+    }
   }),
 ]);
 

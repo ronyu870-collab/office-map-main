@@ -12,6 +12,11 @@ interface PitchPalette {
 }
 
 interface PitchTheme extends PitchPalette {
+  darkSurface: string;
+  darkInk: string;
+  darkMuted: string;
+  darkAccent: string;
+  highlightSoft: string;
   chart: readonly [string, string, string, string];
   cover?: PitchPalette;
 }
@@ -20,28 +25,45 @@ export const pitchThemes: Record<PitchThemeId, PitchTheme> = {
   'warm-editorial': {
     canvas: '#F6F4EE', surface: '#FCFBF8', soft: '#EDE9DF', ink: '#1C2028',
     secondary: '#575E6B', accent: '#003E7E', line: '#DFD9CC',
+    darkSurface: '#192A40', darkInk: '#FCFBF8', darkMuted: '#D9E3EF', darkAccent: '#E3C793', highlightSoft: '#E7EEF6',
     chart: ['#003E7E', '#3A6EA5', '#7B8FA6', '#B38B59'],
   },
   'modern-slate': {
-    canvas: '#F3F5F8', surface: '#FFFFFF', soft: '#E9EEF4', ink: '#172033',
+    canvas: '#F2F5F9', surface: '#FFFFFF', soft: '#E9EEF4', ink: '#172033',
     secondary: '#566174', accent: '#0B4F8A', line: '#D8E0EA',
+    darkSurface: '#17263A', darkInk: '#FFFFFF', darkMuted: '#DCE6F0', darkAccent: '#A8D1F1', highlightSoft: '#E1EDF8',
     chart: ['#0B4F8A', '#3B7EA1', '#6E859E', '#3D8B7A'],
   },
   'executive-navy': {
-    canvas: '#F7F7F5', surface: '#FCFCFA', soft: '#EDECE7', ink: '#172033',
+    canvas: '#F7F6F2', surface: '#FCFCFA', soft: '#EDECE7', ink: '#172033',
     secondary: '#535E6D', accent: '#003E7E', line: '#DCDAD3',
+    darkSurface: '#152336', darkInk: '#FCFAF5', darkMuted: '#DCE1E7', darkAccent: '#C8B48A', highlightSoft: '#EFE6D4',
     chart: ['#003E7E', '#4D708D', '#74838F', '#A38C64'],
     cover: {
-      canvas: '#162436', surface: '#202E40', soft: '#27364A', ink: '#F5F3EE',
-      secondary: '#DADED9', accent: '#C8B899', line: '#465465',
+      canvas: '#152336', surface: '#202E40', soft: '#27364A', ink: '#F5F3EE',
+      secondary: '#DADED9', accent: '#C8B48A', line: '#465465',
     },
+  },
+  'architectural-stone': {
+    canvas: '#F4F1EC', surface: '#FCFBF9', soft: '#EAE3DA', ink: '#231F1C',
+    secondary: '#62564A', accent: '#8C6A3D', line: '#DCD1C3',
+    darkSurface: '#2C2621', darkInk: '#FCFAF6', darkMuted: '#E3D8CA', darkAccent: '#DFC298', highlightSoft: '#EFE2CE',
+    chart: ['#8C6A3D', '#4E6D67', '#807369', '#B58D70'],
+  },
+  'colliers-ink': {
+    canvas: '#F1F4F8', surface: '#FFFFFF', soft: '#E8EEF6', ink: '#002F61',
+    secondary: '#445970', accent: '#1A6FB3', line: '#CCD9E7',
+    darkSurface: '#0C213D', darkInk: '#F8FBFF', darkMuted: '#D5E6F6', darkAccent: '#A7D7FF', highlightSoft: '#E0EDF9',
+    chart: ['#002F61', '#1A6FB3', '#5187A8', '#A58058'],
   },
 };
 
 export const pitchTypography = {
   fonts: { web: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif', zh: 'DengXian', latin: 'Arial' },
-  title: 28, section: 15, body: 13, table: 12, caption: 11, footer: 10,
+  title: 30, section: 16, body: 14, table: 12, caption: 12, footer: 12,
 } as const;
+
+export const pitchHeroShade = [[0, .22], [23, .24], [50, .76], [69, .92], [100, .94]] as const;
 
 export const pitchCanvas = { width: 960, height: 540, margin: 48 } as const;
 const { width, margin } = pitchCanvas;
@@ -52,10 +74,10 @@ export type PitchBox = { x: number; y: number; w: number; h: number };
 type Alignment = 'left' | 'center' | 'right';
 export type PitchMark =
   | { kind: 'text'; box: PitchBox; text: string; size: number; color: string; align: Alignment; bold: boolean }
-  | { kind: 'surface'; box: PitchBox; color: string }
+  | { kind: 'surface'; box: PitchBox; color: string; shape?: 'rectangle' | 'circle'; opacity?: number }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string }
-  | { kind: 'image'; box: PitchBox; media: PitchMedia }
-  | { kind: 'table'; box: PitchBox; columns: PitchTableColumn[]; rows: string[][]; rowHeight: number; showHeader: boolean }
+  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string }
+  | { kind: 'table'; box: PitchBox; columns: PitchTableColumn[]; rows: string[][]; rowHeight: number; showHeader: boolean; highlightRows?: number[] }
   | { kind: 'chart'; box: PitchBox; chart: PitchChart };
 
 interface PitchTableColumn {
@@ -67,11 +89,14 @@ interface PitchTableColumn {
 export interface PitchPage {
   palette: PitchPalette;
   chartColors: PitchTheme['chart'];
+  highlightSoft: string;
   marks: PitchMark[];
 }
 
 type Note = { heading: string; body: string };
 type Fact = { label: string; value: string };
+type Metric = Fact & { detail?: string };
+type SurfaceOptions = Pick<Extract<PitchMark, { kind: 'surface' }>, 'shape' | 'opacity'>;
 const decimal = (value: number, digits = 1) => value.toLocaleString('en-US', { maximumFractionDigits: digits });
 export const pitchCostDecimal = (value: number) => value.toLocaleString('en-US', {
   minimumFractionDigits: 1, maximumFractionDigits: 1,
@@ -88,6 +113,13 @@ export function pitchCostChart(rows: ReturnType<typeof computeLeaseCostModel>['r
   };
 }
 
+export function pitchDecisionScores(matrix: NonNullable<Extract<PitchSlide, { kind: 'decision-matrix' }>['matrix']>) {
+  const sum = matrix.dimensions.reduce((total, { weight }) => total + weight, 0);
+  const weights = matrix.dimensions.map(({ weight }) => weight / sum);
+  const totals = matrix.options.map(({ scores }) => scores.reduce((total, score, index) => total + score * weights[index], 0));
+  return { weights, totals };
+}
+
 export function resolveSpotlightVariant(slide: Extract<PitchSlide, { kind: 'spotlight' }>) {
   return slide.image ? slide.variant : 'data-only';
 }
@@ -97,57 +129,97 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const theme = pitchThemes[deck.themeId];
   const palette = slide.kind === 'cover' ? theme.cover ?? theme : theme;
   const { ink, secondary, accent, line, soft, surface } = palette;
+  const { darkSurface, darkInk, darkMuted, darkAccent, highlightSoft } = theme;
   const type = pitchTypography;
   const marks: PitchMark[] = [];
 
   function write(text: string, box: PitchBox, size: number = type.body, color = ink, bold = false, align: Alignment = 'left') {
     marks.push({ kind: 'text', text, box, size, color, bold, align });
   }
-  function rule(x: number, y: number, w: number) {
-    marks.push({ kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color: line });
+  function rule(x: number, y: number, w: number, color = line) {
+    marks.push({ kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color });
   }
-  function fill(box: PitchBox, color: string) { marks.push({ kind: 'surface', box, color }); }
-  function photo(media: PitchMedia, box: PitchBox) { marks.push({ kind: 'image', media, box }); }
-  function table(box: PitchBox, columns: PitchTableColumn[], rows: string[][], rowHeight: number, showHeader = true) {
-    marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader });
+  function fill(box: PitchBox, color: string, options?: SurfaceOptions) {
+    marks.push({ kind: 'surface', box, color, ...options });
+  }
+  function photo(media: PitchMedia, box: PitchBox, background = palette.canvas, shade?: string) {
+    marks.push({ kind: 'image', media, box, background, shade });
+  }
+  function table(box: PitchBox, columns: PitchTableColumn[], rows: string[][], rowHeight: number, showHeader = true, highlightRows?: number[]) {
+    marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader, highlightRows });
   }
   function chart(data: PitchChart, box: PitchBox) {
     write(data.unit, { ...box, h: 19 }, type.caption, secondary);
     marks.push({ kind: 'chart', chart: data, box: { ...box, y: box.y + 21, h: box.h - 21 } });
   }
-  function note(item: Note, { x, y, w, h }: PitchBox) {
+  function note(item: Note, { x, y, w, h }: PitchBox, dark = false) {
     const gap = h < 70 ? 21 : 29;
-    write(item.heading, { x, y, w, h: gap }, type.section, ink, true);
-    write(item.body, { x, y: y + gap, w, h: h - gap }, gap === 21 ? type.table : type.body, secondary);
+    write(item.heading, { x, y, w, h: gap }, type.section, dark ? darkInk : ink, true);
+    write(item.body, { x, y: y + gap, w, h: h - gap }, gap === 21 ? type.table : type.body, dark ? darkMuted : secondary);
   }
-  function notes(items: Note[], box: PitchBox, showRules = true) {
+  function notes(items: Note[], box: PitchBox, showRules = true, dark = false) {
     const step = box.h / items.length;
     items.forEach((item, i) => {
       const y = box.y + i * step;
       if (i && showRules) rule(box.x, y - 12, box.w);
-      note(item, { ...box, y, h: step - (showRules ? 13 : 0) });
+      note(item, { ...box, y, h: step - (showRules ? 13 : 0) }, dark);
     });
   }
-  function facts(items: Fact[], box: PitchBox, columns: number) {
+  function facts(items: Fact[], box: PitchBox, columns: number, dark = false) {
+    if (!items.length) return;
     const stepX = box.w / columns;
     const stepY = box.h / Math.ceil(items.length / columns);
     items.forEach((item, i) => {
       const x = box.x + i % columns * stepX;
       const y = box.y + Math.floor(i / columns) * stepY;
-      rule(x, y, stepX - 16);
-      write(item.label, { x, y: y + 9, w: stepX - 16, h: 17 }, type.caption, secondary);
-      write(item.value, { x, y: y + 28, w: stepX - 16, h: stepY - 30 }, type.section, ink, true);
+      if (!dark) rule(x, y, stepX - 16);
+      write(item.label, { x, y: y + 7, w: stepX - 16, h: 17 }, type.caption, dark ? darkMuted : secondary);
+      write(item.value, { x, y: y + 26, w: stepX - 16, h: stepY - 26 }, type.section, dark ? darkInk : ink, true);
     });
   }
 
-  if (slide.kind !== 'cover') {
+  function metric(item: Metric, box: PitchBox, size: number, dark = false) {
+    write(item.label, { ...box, h: 24 }, type.body, dark ? darkMuted : secondary);
+    const valueHeight = size * 1.24;
+    write(item.value, { ...box, y: box.y + 25, h: valueHeight }, size, dark ? darkAccent : accent, true);
+    if (item.detail) {
+      write(item.detail, { ...box, y: box.y + 32 + valueHeight, h: box.h - 32 - valueHeight }, type.caption, dark ? darkMuted : secondary);
+    }
+  }
+  function band(value: string, y = 398, dark = true) {
+    fill({ x: margin, y, w: contentWidth, h: 46 }, dark ? darkSurface : soft);
+    write(value, { x: margin + 18, y: y + 12, w: contentWidth - 36, h: 34 }, type.body, dark ? darkInk : ink, true);
+  }
+  function scoreBar(value: number, { x, y, w, h }: PitchBox, color = accent) {
+    fill({ x, y, w, h }, line, { shape: 'rectangle' });
+    if (value > 0) fill({ x, y, w: w * value / 100, h }, color, { shape: 'rectangle' });
+  }
+
+  const fullBleed = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
+  if (slide.kind !== 'cover' && slide.kind !== 'chapter-divider') {
     write(slide.title, { x: margin, y: 46, w: contentWidth, h: slide.subtitle ? 40 : 75 }, type.title, ink, true);
     if (slide.subtitle) write(slide.subtitle, { x: margin, y: 92, w: contentWidth, h: 33 }, type.body, secondary);
   }
 
   switch (slide.kind) {
     case 'cover': {
-      if (slide.variant === 'editorial-split' && slide.image) {
+      if (fullBleed) {
+        const frame = { x: 0, y: 0, w: width, h: pitchCanvas.height };
+        fill(frame, darkSurface, { shape: 'rectangle' });
+        if (slide.image) photo({ ...slide.image, fit: 'cover' }, frame, darkSurface, darkSurface);
+        if (slide.subtitle) write(slide.subtitle, { x: margin, y: 224, w: 800, h: 27 }, type.section, darkInk, true);
+        write(slide.title, { x: margin, y: 260, w: 836, h: 125 }, 45, darkInk, true);
+        fill({ x: margin, y: 399, w: 6, h: 6 }, darkAccent, { shape: 'circle' });
+        write(slide.recommendation, { x: margin + 18, y: 389, w: 800, h: 54 }, 18, darkAccent, true);
+      } else if (slide.variant === 'architectural-frame') {
+        fill({ x: 0, y: 0, w: 520, h: 467 }, darkSurface, { shape: 'rectangle' });
+        fill({ x: 552, y: 35, w: 360, h: 399 }, soft, { shape: 'rectangle' });
+        if (slide.image) photo(slide.image, { x: 568, y: 51, w: 328, h: 367 }, soft);
+        rule(margin, 90, 52, darkAccent);
+        write(slide.title, { x: margin, y: 118, w: 424, h: 147 }, 37, darkInk, true);
+        if (slide.subtitle) write(slide.subtitle, { x: margin, y: 275, w: 424, h: 37 }, type.body, darkMuted);
+        write(slide.recommendation, { x: margin, y: 339, w: 424, h: 100 }, 18, darkAccent, true);
+      } else if (slide.variant === 'editorial-split' && slide.image) {
         photo(slide.image, { x: 517, y: 55, w: 395, h: 391 });
         write(slide.title, { x: margin, y: 118, w: 437, h: 112 }, type.title, ink, true);
         if (slide.subtitle) write(slide.subtitle, { x: margin, y: 239, w: 437, h: 33 }, type.body, secondary);
@@ -163,6 +235,32 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'key-points': {
+      if (slide.variant === 'anchor-split' || slide.variant === 'numbered-cards') {
+        const anchored = slide.variant === 'anchor-split';
+        const [lead, ...rest] = slide.points;
+        const items = anchored ? rest : slide.points;
+        const anchorWidth = items.length ? 300 : contentWidth;
+        const gap = 14;
+        const x = margin + (anchored ? anchorWidth + gap : 0);
+        if (anchored) {
+          fill({ x: margin, y: contentTop, w: anchorWidth, h: 307 }, darkSurface);
+          write(lead.heading, { x: margin + 24, y: 179, w: anchorWidth - 48, h: 102 }, 33, darkAccent, true);
+          write(lead.body, { x: margin + 24, y: 291, w: anchorWidth - 48, h: 130 }, 17, darkInk);
+        }
+        const columns = Math.min(anchored ? 2 : 3, items.length);
+        const rows = Math.ceil(items.length / columns);
+        items.forEach((item, i) => {
+          const w = (width - margin - x - (columns - 1) * gap) / columns;
+          const h = (307 - (rows - 1) * gap) / rows;
+          const left = x + (i % columns) * (w + gap);
+          const top = contentTop + Math.floor(i / columns) * (h + gap);
+          fill({ x: left, y: top, w, h }, i % 2 ? surface : soft);
+          const badge = anchored ? 0 : 47;
+          if (!anchored) write(String(i + 1).padStart(2, '0'), { x: left + 16, y: top + 17, w: 54, h: 47 }, 33, theme.chart[2], true);
+          note(item, { x: left + 16, y: top + 16 + badge, w: w - 32, h: h - 27 - badge });
+        });
+        break;
+      }
       const numbered = slide.variant === 'numbered-brief';
       const columns = numbered && slide.points.length <= 4 ? 1 : 2;
       const rows = Math.ceil(slide.points.length / columns);
@@ -178,7 +276,17 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'chart-insight': {
-      if (slide.variant === 'dual-split') {
+      if (slide.variant === 'kpi-band-chart') {
+        const metrics = slide.metrics ?? slide.chart.series.slice(0, 3).map(({ name, values }) => ({
+          label: name, value: decimal(values[values.length - 1], 2),
+        }));
+        const w = contentWidth / metrics.length;
+        fill({ x: margin, y: 123, w: contentWidth, h: 94 }, soft);
+        metrics.forEach((item, i) => metric(item, { x: margin + i * w + 17, y: 132, w: w - 34, h: 83 }, 25));
+        chart(slide.chart, { x: margin, y: 230, w: 540, h: 212 });
+        fill({ x: 603, y: 230, w: 309, h: 212 }, darkSurface);
+        notes(slide.insights, { x: 624, y: 248, w: 267, h: 183 }, false, true);
+      } else if (slide.variant === 'dual-split') {
         chart(slide.chart, { x: margin, y: contentTop, w: 552, h: 302 });
         fill({ x: 630, y: contentTop, w: 282, h: 302 }, surface);
         notes(slide.insights, { x: 653, y: 155, w: 236, h: 278 });
@@ -200,16 +308,36 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const factHeight = slide.facts.length > 4 ? 147 : 132;
         facts(slide.facts, { x: 486, y: contentTop, w: 426, h: factHeight }, 2);
         notes(slide.highlights, { x: 486, y: contentTop + factHeight + 6, w: 426, h: 305 - factHeight }, false);
+      } else if (variant === 'banner-trio' && slide.image) {
+        photo(slide.image, { x: margin, y: 125, w: contentWidth, h: 180 });
+        const gap = 14;
+        const w = (contentWidth - gap * 2) / 3;
+        fill({ x: margin, y: 317, w, h: 129 }, soft);
+        facts(slide.facts, { x: margin + 15, y: 322, w: w - 18, h: 124 }, 2);
+        const groups = slide.highlights.length === 3 ? [slide.highlights.slice(0, 1), slide.highlights.slice(1)]
+          : slide.highlights.map(item => [item]);
+        groups.forEach((group, i) => {
+          const x = margin + (i + 1) * (w + gap);
+          const span = groups.length === 1 ? 2 * w + gap : w;
+          fill({ x, y: 317, w: span, h: 129 }, surface);
+          notes(group, { x: x + 16, y: 330, w: span - 32, h: 110 }, false);
+        });
       } else if (variant === 'photo-top' && slide.image) {
         photo(slide.image, { x: margin, y: 125, w: contentWidth, h: 126 });
         facts(slide.facts, { x: margin, y: 268, w: 421, h: 170 }, 2);
         notes(slide.highlights, { x: 500, y: 268, w: 412, h: 179 }, false);
       } else {
-        const factHeight = Math.ceil(slide.facts.length / 2) * 67;
-        fill({ x: margin, y: contentTop, w: 444, h: 86 + factHeight }, surface);
-        write(slide.buildingName, { x: 72, y: 157, w: 398, h: 34 }, type.section, accent, true);
-        facts(slide.facts, { x: 72, y: 204, w: 405, h: factHeight }, 2);
-        notes(slide.highlights, { x: 529, y: 149, w: 383, h: 293 });
+        const primary = slide.facts[slide.facts.length - 1];
+        const details = slide.facts.slice(0, -1);
+        const factHeight = Math.ceil(details.length / 2) * 50;
+        fill({ x: margin, y: contentTop, w: 432, h: 307 }, darkSurface);
+        write(slide.buildingName, { x: 73, y: 156, w: 382, h: 43 }, 27, darkInk, true);
+        facts(details, { x: 73, y: 203, w: 398, h: factHeight }, 2, true);
+        rule(73, 369, 382, darkMuted);
+        write(primary.label, { x: 73, y: 382, w: 173, h: 26 }, type.caption, darkMuted);
+        write(primary.value, { x: 247, y: 377, w: 208, h: 54 }, 20, darkAccent, true, 'right');
+        fill({ x: 498, y: contentTop, w: 414, h: 307 }, surface);
+        notes(slide.highlights, { x: 521, y: 156, w: 368, h: 281 });
       }
       break;
     }
@@ -225,7 +353,29 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const columns = [{ label: '楼宇', width: nameWidth }, ...slide.columns.map((column, i) => ({
           ...column, width: remaining * weights[i] / totalWeight,
         }))];
-        table({ x: margin, y: contentTop, w: contentWidth, h: (optionRows.length + 1) * 55 }, columns, optionRows, 55);
+        const highlights = slide.options.flatMap(({ recommended }, index) => recommended ? [index] : []);
+        const rows = optionRows.map(([name, ...values], i) => [highlights.includes(i) ? `${name}\n首选推荐` : name, ...values]);
+        table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * 55 }, columns, rows, 55, true, highlights);
+      } else if (slide.variant === 'score-cards') {
+        const gap = 14;
+        const w = (contentWidth - (slide.options.length - 1) * gap) / slide.options.length;
+        optionRows.forEach(([name, ...values], i) => {
+          const { score, recommended } = slide.options[i];
+          const x = margin + i * (w + gap);
+          const cells = slide.columns.map(({ label }, index) => [label.replace('\n', ' '), values[index]]);
+          fill({ x, y: contentTop, w, h: 307 }, recommended ? highlightSoft : surface);
+          write(name, { x: x + 14, y: 151, w: w - 28, h: 26 }, type.section, accent, true);
+          if (recommended) write('首选推荐', { x: x + 14, y: 180, w: w - 28, h: 18 }, type.caption, accent, true);
+          if (score !== undefined) {
+            scoreBar(score, { x: x + 14, y: 211, w: w - 78, h: 7 });
+            write(decimal(score), { x: x + w - 57, y: 200, w: 43, h: 26 }, 17, accent, true, 'right');
+          }
+          const step = Math.min(43, 201 / cells.length);
+          const labelWidth = (w - 26) * .49;
+          table({ x: x + 13, y: 232, w: w - 26, h: step * cells.length }, [
+            { label: '项目', width: labelWidth }, { label: '条件', width: w - 26 - labelWidth, numeric: true },
+          ], cells, step, false);
+        });
       } else {
         const wrap = slide.options.length === 4;
         const columns = wrap ? 2 : slide.options.length;
@@ -250,32 +400,54 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const { assumptions, candidates } = slide;
       const { rows, summary } = computeLeaseCostModel(assumptions, candidates);
       const ledger = slide.variant === 'assumption-ledger';
+      const executive = slide.variant === 'executive-ledger';
       const roof = `${decimal(assumptions.areaSqm)} ㎡  ·  ${decimal(assumptions.termMonths)} 个月  ·  默认装修 ${decimal(assumptions.fitOutPerSqm)} 元/㎡  ·  押金 ${decimal(assumptions.depositMonths)} 个月`;
-      write(roof, { x: margin, y: slide.subtitle ? 113 : 92, w: contentWidth, h: 21 }, type.caption, secondary);
-      const chartWidth = ledger ? 356 : 386;
-      chart(pitchCostChart(rows), { x: margin, y: 151, w: chartWidth, h: 273 });
+      if (executive && summary.lowestTotalCost !== null) {
+        fill({ x: margin, y: 123, w: contentWidth, h: 85 }, darkSurface);
+        const metrics = [
+          { label: '最低总成本', value: `${pitchCostWan(summary.lowestTotalCost)} 万元`, detail: summary.lowestCostBuilding ?? undefined },
+          { label: '方案最大差额', value: `${pitchCostDecimal(summary.spreadWan)} 万元` },
+          { label: '测算口径', value: `${decimal(assumptions.areaSqm)} ㎡ / ${decimal(assumptions.termMonths)} 个月`, detail: `默认装修 ${decimal(assumptions.fitOutPerSqm)} 元/㎡ · 押金 ${decimal(assumptions.depositMonths)} 个月` },
+        ];
+        metrics.forEach((item, i) => metric(item, { x: margin + i * 285 + 17, y: 130, w: 266, h: 76 }, 22, true));
+      } else {
+        write(roof, { x: margin, y: slide.subtitle ? 113 : 92, w: contentWidth, h: 21 }, type.caption, secondary);
+      }
+      const chartWidth = executive ? 425 : ledger ? 356 : 386;
+      const chartTop = executive ? 220 : 151;
+      chart(pitchCostChart(rows), { x: margin, y: chartTop, w: chartWidth, h: executive ? 224 : 273 });
       const x = margin + chartWidth + 20;
       const tableWidth = width - margin - x;
       const heading = ledger ? '楼宇条款' : '方案支出与排名';
-      write(heading, { x, y: 151, w: tableWidth, h: 21 }, type.section, ink, true);
+      if (!executive) write(heading, { x, y: chartTop, w: tableWidth, h: 21 }, type.section, ink, true);
       const headers = ledger
         ? ['楼宇', '报价\n元/㎡/天', '物业费\n元/㎡/月', '免租\n月', '递增\n%/年', '装修\n元/㎡', '押金\n万元']
-        : ['楼宇', '经常性\n万元', '装修\n万元', '三年合计\n万元', '月均\n万元', '较最低\n万元'];
-      if (!ledger && assumptions.termMonths !== 36) headers[3] = '租期合计\n万元';
-      const nameWidth = 112;
+        : ['楼宇', '经常性\n万元', '装修\n万元', '合计\n万元', '月均\n万元', '较最低\n万元'];
+      const nameWidth = executive ? 98 : 112;
       const columns = headers.map((label, i) => ({ label, width: i ? (tableWidth - nameWidth) / (headers.length - 1) : nameWidth, numeric: i > 0 }));
       const cells = rows.map(row => ledger
         ? [row.buildingName, pitchCostDecimal(row.quoteRentPerSqmDay), pitchCostDecimal(row.managementFeePerSqmMonth), decimal(row.rentFreeMonths, 2), decimal(row.annualEscalationPct, 2), pitchCostDecimal(row.appliedFitOutPerSqm), pitchCostWan(row.estimatedDeposit)]
         : [row.buildingName, pitchCostWan(row.recurringCost), pitchCostWan(row.fitOutCost), pitchCostWan(row.totalCost), pitchCostWan(row.monthlyAverageCost), row.rank === 1 ? '—' : pitchCostDecimal(row.differenceToLowestWan)]);
-      const rowHeight = rows.length > 4 ? 31 : 40;
-      table({ x, y: 181, w: tableWidth, h: (cells.length + 1) * rowHeight }, columns, cells, rowHeight);
-      if (summary.lowestTotalCost !== null) {
+      const rowHeight = executive ? Math.min(43, 216 / (cells.length + 1)) : rows.length > 4 ? 31 : 40;
+      table({ x, y: executive ? 222 : 181, w: tableWidth, h: (cells.length + 1) * rowHeight }, columns, cells, rowHeight, true,
+        executive ? rows.flatMap(({ rank }, i) => rank === 1 ? [i] : []) : undefined);
+      if (!executive && summary.lowestTotalCost !== null) {
         write(`${summary.lowestCostBuilding}最低，为 ${pitchCostWan(summary.lowestTotalCost)} 万元`, { x, y: 186 + (cells.length + 1) * rowHeight, w: tableWidth, h: 23 }, type.body, accent, true);
       }
       break;
     }
     case 'timeline': {
-      if (slide.variant === 'horizontal-milestones') {
+      if (slide.variant === 'milestone-track') {
+        const step = contentWidth / slide.milestones.length;
+        if (slide.milestones.length > 1) rule(margin + step / 2, 202, contentWidth - step, accent);
+        slide.milestones.forEach((item, i) => {
+          const x = margin + i * step;
+          write(item.period, { x, y: 151, w: step, h: 34 }, type.section, accent, true, 'center');
+          fill({ x: x + step / 2 - 5, y: 197, w: 10, h: 10 }, accent, { shape: 'circle' });
+          fill({ x: x + 5, y: 224, w: step - 10, h: 180 }, i % 2 ? surface : soft);
+          note(item, { x: x + 17, y: 248, w: step - 34, h: 145 });
+        });
+      } else if (slide.variant === 'horizontal-milestones') {
         rule(margin, 187, contentWidth);
         const step = contentWidth / slide.milestones.length;
         slide.milestones.forEach((item, i) => {
@@ -284,27 +456,59 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           note(item, { x, y: 211, w: step - 20, h: 168 });
         });
       } else {
-        const step = 304 / slide.milestones.length;
+        const columns = Math.min(slide.milestones.length, 3);
+        const rows = Math.ceil(slide.milestones.length / columns);
+        const w = (contentWidth - (columns - 1) * 16) / columns;
+        const h = (300 - (rows - 1) * 15) / rows;
         slide.milestones.forEach((item, i) => {
-          const y = contentTop + i * step;
-          rule(margin, y, contentWidth);
-          write(item.period, { x: margin, y: y + 11, w: 105, h: step - 12 }, type.body, accent, true);
-          write(item.heading, { x: 158, y: y + 11, w: 168, h: step - 12 }, type.section, ink, true);
-          write(item.body, { x: 339, y: y + 11, w: 573, h: step - 12 }, type.body, secondary);
+          const x = margin + i % columns * (w + 16);
+          const y = contentTop + Math.floor(i / columns) * (h + 15);
+          fill({ x, y, w, h }, soft, { shape: 'rectangle' });
+          fill({ x, y, w, h: 45 }, darkSurface, { shape: 'rectangle' });
+          write(item.period, { x: x + 16, y: y + 12, w: w - 32, h: 24 }, type.body, darkInk, true);
+          note(item, { x: x + 16, y: y + 56, w: w - 32, h: h - 64 });
         });
       }
       break;
     }
     case 'freeform': {
       const photos = slide.images ?? [];
-      if (photos.length) {
+      if (slide.variant === 'gallery-strip') {
+        const gap = 14;
+        const photoWidth = (contentWidth - (photos.length - 1) * gap) / photos.length;
+        photos.forEach((item, i) => photo(item, { x: margin + i * (photoWidth + gap), y: 125, w: photoWidth, h: 175 }));
+        const top = photos.length ? 314 : contentTop;
+        const h = 443 - top;
+        const w = (contentWidth - (slide.sections.length - 1) * gap) / slide.sections.length;
+        slide.sections.forEach((item, i) => {
+          const x = margin + i * (w + gap);
+          fill({ x, y: top, w, h }, i % 2 ? surface : soft);
+          note(item, { x: x + 16, y: top + 17, w: w - 32, h: h - 24 });
+        });
+      } else if (slide.variant === 'dark-quote-split') {
+        const [lead, ...rest] = slide.sections;
+        const hasAside = Boolean(photos.length || rest.length);
+        const quoteWidth = hasAside ? 403 : contentWidth;
+        fill({ x: margin, y: contentTop, w: quoteWidth, h: 307 }, darkSurface);
+        write('“', { x: margin + 24, y: 152, w: 67, h: 62 }, 48, darkAccent, true);
+        write(lead.body, { x: margin + 24, y: 220, w: quoteWidth - 48, h: 140 }, 24, darkInk, true);
+        write(lead.heading, { x: margin + 24, y: 370, w: quoteWidth - 48, h: 52 }, type.body, darkAccent, true);
+        const x = margin + quoteWidth + 16;
+        const w = width - margin - x;
+        const photoHeight = rest.length ? (rest.length === 3 ? 110 : 155) : 307;
+        const photoWidth = (w - (photos.length - 1) * 10) / photos.length;
+        photos.forEach((item, i) => photo(item, { x: x + i * (photoWidth + 10), y: contentTop, w: photoWidth, h: photoHeight }));
+        const y = contentTop + (photos.length ? photoHeight + 16 : 0);
+        if (rest.length) notes(rest, { x, y, w, h: 445 - y }, false);
+      } else if (photos.length) {
         const story = slide.variant === 'two-column-story';
         const photoX = story ? 550 : margin;
         const photoWidth = story ? 362 : 445;
         const photoHeight = photos.length === 1 ? 289 : 182;
+        const smallWidth = (photoWidth - (photos.length - 2) * 12) / Math.max(1, photos.length - 1);
         photos.forEach((item, index) => photo(item, index === 0
           ? { x: photoX, y: contentTop, w: photoWidth, h: photoHeight }
-          : { x: photoX, y: contentTop + photoHeight + 12, w: photoWidth, h: 105 }));
+          : { x: photoX + (index - 1) * (smallWidth + 12), y: contentTop + photoHeight + 12, w: smallWidth, h: 105 }));
         notes(slide.sections, { x: story ? margin : 525, y: 145, w: story ? 472 : 387, h: 298 });
       } else if (slide.variant === 'two-column-story') {
         const step = contentWidth / Math.min(2, slide.sections.length);
@@ -317,15 +521,131 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       }
       break;
     }
+    case 'chapter-divider': {
+      const split = slide.variant === 'dark-split';
+      const numeral = String(slide.chapter).padStart(2, '0');
+      const x = split ? 382 : margin;
+      const w = split ? 530 : 502;
+      const panelX = split ? 0 : 596;
+      const panelWidth = split ? 332 : 364;
+      fill({ x: panelX, y: 0, w: panelWidth, h: 461 }, split ? darkSurface : soft, { shape: 'rectangle' });
+      write(numeral, { x: panelX + 14, y: split ? 102 : 73, w: panelWidth - 28, h: 252 }, split ? 150 : 184,
+        split ? darkAccent : accent, true, 'center');
+      if (slide.subtitle) write(slide.subtitle, { x, y: 76, w, h: 28 }, type.body, secondary);
+      write(slide.title, { x, y: 115, w, h: 58 }, 37, ink, true);
+      write(slide.verdict, { x, y: 186, w, h: 108 }, 25, accent, true);
+      rule(x, 303, w);
+      slide.agenda.forEach((item, i) => {
+        const y = 319 + i * 36;
+        fill({ x, y: y + 5, w: 5, h: 5 }, accent, { shape: 'circle' });
+        write(item, { x: x + 16, y, w: w - 16, h: 32 }, type.body, ink);
+      });
+      break;
+    }
+    case 'kpi-showcase': {
+      const featured = slide.variant === 'featured-metric';
+      const others = slide.metrics.slice(1);
+      const featuredWidth = others.length ? 418 : contentWidth;
+      if (featured) {
+        fill({ x: margin, y: contentTop, w: featuredWidth, h: 245 }, darkSurface);
+        metric(slide.metrics[0], { x: margin + 26, y: 180, w: featuredWidth - 52, h: 175 }, 64, true);
+      }
+      const items = featured ? others : slide.metrics;
+      const left = featured ? margin + featuredWidth + 15 : margin;
+      const gap = 14;
+      const w = featured ? width - margin - left : (contentWidth - (items.length - 1) * gap) / items.length;
+      const h = featured ? (245 - (items.length - 1) * gap) / items.length : 245;
+      items.forEach((item, i) => {
+        const x = featured ? left : left + i * (w + gap);
+        const y = contentTop + (featured ? i * (h + gap) : 0);
+        fill({ x, y, w, h }, i % 2 ? surface : soft);
+        if (featured) {
+          write(item.label, { x: x + 16, y: y + 13, w: w * .40, h: 22 }, type.body, secondary);
+          write(item.value, { x: x + w * .46, y: y + 12, w: w * .54 - 16, h: 38 }, 25, accent, true, 'right');
+          if (item.detail) write(item.detail, { x: x + 16, y: y + 44, w: w - 32, h: 25 }, type.caption, secondary);
+        } else {
+          metric(item, { x: x + 18, y: y + 44, w: w - 36, h: 170 }, 41);
+        }
+      });
+      band(slide.conclusion, 396, !featured);
+      break;
+    }
+    case 'property-gallery': {
+      const featured = slide.variant === 'featured-plus-two';
+      const lead = Math.max(0, slide.properties.findIndex(({ recommended }) => recommended));
+      const gap = 14;
+      const available = contentWidth - (slide.properties.length - 1) * gap;
+      const featuredWidth = available * .47;
+      const baseWidth = featured ? (available - featuredWidth) / (slide.properties.length - 1) : available / slide.properties.length;
+      const properties = featured ? [slide.properties[lead], ...slide.properties.filter((_, i) => i !== lead)] : slide.properties;
+      let x = margin;
+      properties.forEach(({ image, name, facts: details, recommended }, i) => {
+        const w = featured && !i ? featuredWidth : baseWidth;
+        const frame = { x, y: contentTop, w, h: 172 };
+        fill({ x, y: contentTop, w, h: 307 }, recommended ? highlightSoft : surface, { shape: 'rectangle' });
+        fill(frame, i % 2 ? soft : darkSurface, { shape: 'rectangle' });
+        if (image) photo(image, frame, i % 2 ? soft : darkSurface);
+        if (recommended) {
+          fill({ x: x + 12, y: contentTop + 12, w: 78, h: 24 }, darkSurface, { shape: 'rectangle' });
+          write('首选推荐', { x: x + 12, y: contentTop + 16, w: 78, h: 17 }, type.caption, darkInk, true, 'center');
+        }
+        write(name, { x: x + 13, y: 320, w: w - 26, h: 27 }, 18, ink, true);
+        details.forEach(({ label, value }, j) => {
+          const y = 351 + j * 27;
+          write(label, { x: x + 13, y, w: w * .46 - 9, h: 24 }, type.caption, secondary);
+          write(value, { x: x + w * .46, y, w: w * .54 - 13, h: 24 }, type.caption, ink, true, 'right');
+        });
+        x += w + gap;
+      });
+      break;
+    }
+    case 'decision-matrix': {
+      if (slide.variant === 'three-pillar-verdict' && slide.pillars) {
+        const w = (contentWidth - 28) / 3;
+        slide.pillars.forEach((item, i) => {
+          const x = margin + i * (w + 14);
+          fill({ x, y: contentTop, w, h: 245 }, i === 0 ? darkSurface : i === 1 ? soft : surface);
+          write(item.heading, { x: x + 20, y: 165, w: w - 40, h: 46 }, 22, i === 0 ? darkAccent : accent, true);
+          write(item.body, { x: x + 20, y: 221, w: w - 40, h: 139 }, 16, i === 0 ? darkInk : ink);
+        });
+      } else if (slide.matrix) {
+        const { dimensions, options } = slide.matrix;
+        const { weights, totals } = pitchDecisionScores(slide.matrix);
+        const w = (contentWidth - 155) / options.length;
+        const step = Math.min(54, 206 / dimensions.length);
+        fill({ x: margin, y: 128, w: contentWidth, h: 49 }, soft);
+        write('维度 / 权重', { x: margin + 12, y: 145, w: 129, h: 23 }, type.caption, secondary, true);
+        options.forEach(({ name }, i) => {
+          const x = margin + 155 + i * w;
+          write(name, { x: x + 7, y: 134, w: w - 14, h: 21 }, type.section, ink, true);
+          write(`综合 ${decimal(totals[i])}`, { x: x + 7, y: 156, w: w - 14, h: 18 }, type.caption, accent, true);
+        });
+        dimensions.forEach(({ label }, j) => {
+          const y = 180 + j * step;
+          if (j % 2 === 0) fill({ x: margin, y, w: contentWidth, h: step }, surface, { shape: 'rectangle' });
+          write(label, { x: margin + 12, y: y + 4, w: 130, h: 20 }, type.body, ink, true);
+          write(`${decimal(weights[j] * 100)}%`, { x: margin + 12, y: y + 22, w: 130, h: 18 }, type.caption, secondary);
+          options.forEach(({ scores }, i) => {
+            const x = margin + 155 + i * w + 7;
+            const value = scores[j];
+            scoreBar(value, { x, y: y + 17, w: w - 62, h: 7 }, theme.chart[i]);
+            write(decimal(value), { x: x + w - 58, y: y + 10, w: 41, h: 21 }, type.body, ink, true, 'right');
+          });
+        });
+      }
+      band(slide.conclusion);
+      break;
+    }
   }
 
-  const costNote = slide.kind === 'cost-model' ? '测算按 365 天/年，物业费计全租期。报价为情景假设，押金单列且不计入成本。' : undefined;
+  const costNote = slide.kind === 'cost-model' ? '报价为情景假设。按 365 天/年计租，物业费计全租期，押金单列。' : undefined;
   const source = [slide.sourceNote, costNote].filter(Boolean).join(' ');
-  if (source) write(source, { x: margin, y: 447, w: contentWidth, h: 26 }, type.caption, secondary);
-  rule(margin, 478, contentWidth);
-  write(deck.title, { x: margin, y: 484, w: 740, h: 13 }, type.footer, secondary);
-  write(String(pageIndex + 1).padStart(2, '0'), { x: 872, y: 484, w: 40, h: 13 }, type.footer, secondary, false, 'right');
-  return { palette, chartColors: theme.chart, marks };
+  const footerColor = fullBleed ? darkMuted : secondary;
+  if (source) write(source, { x: margin, y: 450, w: contentWidth, h: 26 }, type.caption, footerColor);
+  rule(margin, 478, contentWidth, fullBleed ? darkMuted : line);
+  write(deck.title, { x: margin, y: 484, w: 740, h: 18 }, type.footer, footerColor);
+  write(String(pageIndex + 1).padStart(2, '0'), { x: 872, y: 484, w: 40, h: 18 }, type.footer, footerColor, false, 'right');
+  return { palette, chartColors: theme.chart, highlightSoft, marks };
 }
 
 export function pitchChartScale(chart: PitchChart) {

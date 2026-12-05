@@ -70,11 +70,16 @@ describe('租赁成本', () => {
 });
 
 describe('北京选址样板', () => {
+  it('包含五套配色', () => {
+    expect(pitchThemeIds).toHaveLength(5);
+    expect(new Set(pitchThemeIds).size).toBe(5);
+  });
+
   it.each(pitchThemeIds)('支持 %s 与每页的全部版式', (themeId) => {
     const sample = createSampleSiteSelectionDeck();
     const deck = { ...sample, themeId };
-    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(9);
-    expect(new Set(deck.slides.map(({ kind }) => kind)).size).toBe(8);
+    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(13);
+    expect(new Set(deck.slides.map(({ kind }) => kind)).size).toBe(12);
     deck.slides.forEach((slide, index) => {
       for (const variant of pitchVariants[slide.kind]) {
         const page = pitchSlideSchema.parse({ ...slide, variant });
@@ -83,6 +88,13 @@ describe('北京选址样板', () => {
         if (page.kind === 'spotlight' && !page.image) {
           expect(resolveSpotlightVariant(page)).toBe('data-only');
           expect(layout.marks.some(mark => mark.kind === 'image')).toBe(false);
+        }
+        if (page.kind === 'cover' && page.variant === 'full-bleed-hero') {
+          expect(layout.marks.filter(mark => mark.kind === 'image')).toMatchObject([{ shade: expect.any(String) }]);
+          expect(layout.marks.some(mark => mark.kind === 'surface' && mark.opacity !== undefined)).toBe(false);
+        }
+        if (page.kind === 'cost-model' && page.variant === 'executive-ledger') {
+          expect(layout.marks.find(mark => mark.kind === 'table')?.columns[1].label).toBe('经常性\n万元');
         }
         if (page.kind === 'comparison' || page.kind === 'cost-model') {
           expect(layout.marks.some(mark => mark.kind === 'table')).toBe(true);
@@ -100,28 +112,33 @@ describe('北京选址样板', () => {
 });
 
 describe('原生导出', () => {
-  it('PPTX 保留九页、中文或英文文字样式、两张原生图表及两张原生表格', async () => {
+  it('PPTX 保留 13 页、可编辑封面文字、原生图表及表格', async () => {
     const deck = createSampleSiteSelectionDeck();
     const zip = await JSZip.loadAsync(await exportPitchV2Pptx(deck));
     const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
-    expect(slides).toHaveLength(9);
+    expect(slides).toHaveLength(13);
     const read = (name: string) => {
       const file = zip.file(name);
       if (!file) throw new Error(`包内缺少 ${name}`);
       return file.async('string');
     };
     expect(await read('ppt/presentation.xml')).toContain('cx="12192000" cy="6858000"');
-    expect(await read('ppt/slides/slide1.xml')).toContain('国际律所北京办公室');
+    const cover = await read('ppt/slides/slide1.xml');
+    expect(cover).toMatch(/<p:sp>(?:(?!<\/p:sp>)[\s\S])*?<a:t>某国际律所北京办公室<\/a:t>/);
+    expect(cover).toContain('<p:pic>');
+    expect(cover.replace(/<a:ln\b[^>]*>[\s\S]*?<\/a:ln>/g, '')).not.toContain('<a:alpha');
     expect(await read('ppt/slides/slide2.xml')).toMatch(/typeface="Arial"/);
     expect(await read('ppt/slides/slide2.xml')).toMatch(/typeface="DengXian"/);
-    const comparison = await read('ppt/slides/slide6.xml');
+    const comparison = await read('ppt/slides/slide10.xml');
     expect(comparison).toContain('<a:tbl>');
     expect(comparison).toContain('业主免租态度');
     expect(comparison).toContain('现场看房体感');
+    expect(comparison).toContain('首选推荐');
     expect(comparison).toContain('algn="r"');
-    expect(await read('ppt/slides/slide3.xml')).toContain('<c:chart');
-    const costs = await read('ppt/slides/slide7.xml');
+    expect(await read('ppt/slides/slide5.xml')).toContain('<c:chart');
+    const costs = await read('ppt/slides/slide11.xml');
     expect(costs).toContain('<a:tbl>');
+    expect(costs).toContain('<a:t>经常性</a:t>');
     expect(costs).toContain('<c:chart');
 
     const charts = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
@@ -144,10 +161,10 @@ describe('原生导出', () => {
     }
   });
 
-  it('PDF 九页均有文字对象，中文字体带 TrueType 子集和 Unicode 映射，图表页保留矢量路径', async () => {
+  it('PDF 13 页均有文字对象，中文字体带 TrueType 子集和 Unicode 映射，图表页保留矢量路径', async () => {
     const bytes = await exportPitchV2Pdf(createSampleSiteSelectionDeck());
     const document = await PDFDocument.load(bytes);
-    expect(document.getPageCount()).toBe(9);
+    expect(document.getPageCount()).toBe(13);
     for (const [i, page] of document.getPages().entries()) {
       expect(page.getSize()).toEqual({ width: 960, height: 540 });
       const fonts = page.node.Resources()?.lookup(PDFName.of('Font'), PDFDict);
@@ -163,8 +180,8 @@ describe('原生导出', () => {
       const contents = page.node.lookup(PDFName.of('Contents'), PDFArray);
       const body = contents.asArray().map(part => streamText(document.context.lookup(part))).join('\n');
       expect(body).toMatch(/BT\s[\s\S]*<[\dA-F]+> Tj[\s\S]*ET/i);
-      if ([2, 6].includes(i)) {
-        expect(body).toMatch(/\d l\s/);
+      if ([4, 8, 9, 10, 11].includes(i)) {
+        expect(body.match(/\d l\s/g)?.length).toBeGreaterThan(4);
         expect(body).not.toMatch(/\/\S+ Do/);
       }
     }

@@ -127,31 +127,38 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
   function line(x1: number, y1: number, x2: number, y2: number, fill: string, thickness = .65) {
     page.drawLine({ start: { x: x1, y: height - y1 }, end: { x: x2, y: height - y2 }, color: color(fill), thickness });
   }
-  function fill({ x, y, w, h }: PitchBox, shade: string) {
-    page.drawRectangle({ x, y: height - y - h, width: w, height: h, color: color(shade) });
+  function fill({ x, y, w, h }: PitchBox, shade: string, opacity?: number) {
+    page.drawRectangle({ x, y: height - y - h, width: w, height: h, color: color(shade), opacity });
   }
-  function surface({ x, y, w, h }: PitchBox, shade: string) {
-    const r = 7;
+  function surface({ box, color: shade, opacity, shape: kind }: Extract<PitchMark, { kind: 'surface' }>) {
+    const { x, y, w, h } = box;
+    if (kind === 'rectangle') return fill(box, shade, opacity);
+    if (kind === 'circle') {
+      return page.drawEllipse({ x: x + w / 2, y: height - y - h / 2, xScale: w / 2, yScale: h / 2, color: color(shade), opacity });
+    }
+    const r = Math.min(7, w / 2, h / 2);
     const shape = `M ${r} 0 H ${w - r} Q ${w} 0 ${w} ${r} V ${h - r} Q ${w} ${h} ${w - r} ${h} H ${r} Q 0 ${h} 0 ${h - r} V ${r} Q 0 0 ${r} 0 Z`;
-    page.drawSvgPath(shape, { x, y: height - y, color: color(shade), borderWidth: 0 });
+    page.drawSvgPath(shape, { x, y: height - y, color: color(shade), opacity, borderWidth: 0 });
   }
 
-  function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
-    const { box, columns, rows, rowHeight, showHeader } = mark;
+  function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette, highlightSoft }: PitchPage) {
+    const { box, columns, rows, rowHeight, showHeader, highlightRows } = mark;
     const grid = showHeader ? [columns.map(({ label }) => label), ...rows] : rows;
     const size = showHeader && rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
     const inset = showHeader ? 8 : 4;
     grid.forEach((row, i) => {
       const top = box.y + i * rowHeight;
       const header = showHeader && !i;
-      fill({ x: box.x, y: top, w: box.w, h: rowHeight }, header ? palette.soft : i % 2 ? palette.surface : palette.canvas);
+      const highlighted = highlightRows?.includes(i - Number(showHeader));
+      fill({ x: box.x, y: top, w: box.w, h: rowHeight }, header ? palette.soft : highlighted ? highlightSoft : i % 2 ? palette.surface : palette.canvas);
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
         const lines = cell.split('\n').flatMap(value => wrapParagraph(value, width - 2 * inset, line => measure(line, size)));
         const textHeight = size * 1.21 + (lines.length - 1) * size * 1.31;
         const padding = Math.max((rowHeight - textHeight) / 2, 1);
-        write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 }, palette.ink, size, numeric ? 'right' : 'left', header);
+        write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 },
+          highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', header || Boolean(highlighted && !j));
         x += width;
       });
       line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, palette.line, .5);
@@ -244,11 +251,11 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
       switch (mark.kind) {
         case 'text': draw.text(mark); break;
         case 'line': draw.line(mark.x1, mark.y1, mark.x2, mark.y2, mark.color); break;
-        case 'surface': draw.surface(mark.box, mark.color); break;
+        case 'surface': draw.surface(mark); break;
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const { data, box } = await preparePitchExportImage(mark.media, mark.box, layout.palette.canvas);
+          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade);
           page.drawImage(await document.embedJpg(data), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
           break;
         }
