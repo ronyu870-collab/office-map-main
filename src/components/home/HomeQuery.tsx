@@ -473,7 +473,13 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     if (legacyRequested || incoming) setLegacyComposer(true);
     if (incoming) { setBuildingSelection(incoming.selection); setDraft(incoming.question); input.current?.focus(); return; }
     const requestId = params.get('aiRequest');
+    if (legacyRequested && access.newSessionV2 && !params.has('aiRequest')) {
+      setHistoryMounted(true);
+      setHistoryOpen(true);
+      setCompactHistoryOpen(true);
+    }
     if (!requestId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId) || current.current) return;
+    setLegacyComposer(true);
     const controller = new AbortController(), ticket = ++generation.current;
     current.current = controller; setBusy(true); setMessage('正在核对权限并恢复地图关联的原始记录…');
     void import('@/src/services/trustedQueryHistoryClient').then(module => module.trustedQueryHistoryClient.open(scope, { requestId, includeTimeline: true }, controller.signal))
@@ -527,22 +533,20 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     panelReturnFocus.current = (modalPanel === 'history' ? historyToggle : modalPanel === 'research' ? researchToggle : helpToggle).current;
     if (panel && !panel.contains(document.activeElement)) (panelControls(panel)[0] ?? panel).focus({ preventScroll: true });
   }, [modalPanel, historyShown, researchShown]);
-  function closeHistory(keepWorkspace = false) {
-    if (offerNewWorkspace && !keepWorkspace && !exitWorkspace()) return;
+  function closeHistory() {
     setHistoryOpen(false); setCompactHistoryOpen(false); historyToggle.current?.focus({ preventScroll: true });
   }
   function closeResearch() { setResearchOpen(false); researchToggle.current?.focus({ preventScroll: true }); }
   function toggleHistory() {
     detail?.close();
     if (composing.current) return;
-    if (offerNewWorkspace && historyShown) { closeHistory(); return; }
     setHistoryMounted(true); setHistoryOpen(!historyShown);
     if (!expanded) { setCompactHistoryOpen(!historyShown); focusWorkspace(); }
     if (panelLayout !== 'both') setResearchOpen(false);
   }
   const currentHistory = (opened: HistoryOpened) => {
     scroll.followNext(); openHistory(opened);
-    if (panelLayout === 'drawer') closeHistory(true);
+    if (panelLayout === 'drawer') closeHistory();
   };
   const startNew = () => {
     if (access.newSessionV2) { window.location.assign(newAiConversationHref()); return; }
@@ -597,10 +601,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     <header className={workspaceStyles.toolbar} inert={!!modalPanel || (!!detailId && panelLayout === 'drawer')}>
       <div className={workspaceStyles.identity}><strong>Colliers <span>AI</span></strong>{expanded && attempt?.question && <span className={workspaceStyles.conversationTitle} title={attempt.question}>{attempt.question}</span>}</div>
       {access.enabled && <div className={workspaceStyles.toolbarActions}>
-        {offerNewWorkspace ? <>
-          <Button ref={historyToggle} variant="ghost" aria-label="历史记录" aria-expanded={historyShown} aria-controls="query-workspace-history" onClick={toggleHistory}>历史记录</Button>
-          <a href={newAiConversationHref()} className={workspaceStyles.entryLink}>进入工作台<ArrowUpRight size={16} aria-hidden="true" /></a>
-        </> : <>
+        {offerNewWorkspace ? <a href="/ai" className={workspaceStyles.entryLink}>进入工作台<ArrowUpRight size={16} aria-hidden="true" /></a> : <>
         {(expanded || attempt || history.length > 0) && <Button className={workspaceStyles.newConversation} variant="ghost" disabled={busy} aria-label="新对话" title="新对话" onClick={startNew}><Plus size={16} aria-hidden="true" /><span>新对话</span></Button>}
         <IconButton ref={historyToggle} variant="ghost" label="历史记录" aria-expanded={historyShown} aria-controls="query-workspace-history" onClick={toggleHistory}><History size={16} aria-hidden="true" /></IconButton>
         {latestResult && <IconButton ref={researchToggle} variant="ghost" label="研究资料" aria-expanded={researchShown} aria-controls="query-workspace-research" onClick={() => {
@@ -677,7 +678,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
     {scroll.unseen && <div className={workspaceStyles.jump}><Button variant="secondary" onClick={scroll.toLatest}><ArrowDown size={14} aria-hidden="true" />回到最新消息</Button></div>}
     <div ref={workspaceComposerSlotRef} className={workspaceStyles.composerSlot}>
     {offerNewWorkspace ? <WorkspaceEntry scope={scope} draftStore={draftStore} editorRef={input} composingRef={composing}
-      composerRef={workspaceComposerRef} onLegacy={() => setLegacyComposer(true)}
+      composerRef={workspaceComposerRef}
       onRestore={savedId ? () => void run({ idempotencyKey: crypto.randomUUID(), question: '', requestId: savedId }, true) : undefined}
     /> : <div ref={workspaceComposerRef} className={`${styles.composer} ${access.enabled ? styles.enabled : ''}`}>
       {buildingSelection && <div className={styles.selectionContext}><span>来自地图 · 已选择 {buildingSelection.ids.length} 栋楼宇</span><Button variant="ghost" onClick={() => setBuildingSelection(null)}>移除项目范围</Button></div>}
@@ -705,10 +706,10 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
   </div>;
 }
 
-function WorkspaceEntry({ scope, draftStore, editorRef, composingRef, composerRef, onLegacy, onRestore }: {
+function WorkspaceEntry({ scope, draftStore, editorRef, composingRef, composerRef, onRestore }: {
   scope: QueryClientScope; draftStore: ReturnType<typeof createQueryDraft>;
   editorRef: React.RefObject<HTMLTextAreaElement | null>; composingRef: React.RefObject<boolean>;
-  composerRef: React.RefObject<HTMLDivElement | null>; onLegacy: () => void; onRestore?: () => void;
+  composerRef: React.RefObject<HTMLDivElement | null>; onRestore?: () => void;
 }) {
   const router = useRouter();
   const draft = React.useSyncExternalStore(draftStore.subscribe, draftStore.value, draftStore.value);
@@ -754,10 +755,7 @@ function WorkspaceEntry({ scope, draftStore, editorRef, composingRef, composerRe
             onClick={() => { edit(question); editorRef.current?.focus(); }}>{STARTER_PROMPT_LABELS[index]}</button>
         )}
       </div>
-      <div className={styles.entryFallback}>
-        <Button variant="ghost" onClick={() => { if (!composingRef.current) onLegacy(); }}>使用旧版查询</Button>
-        {onRestore && <Button variant="ghost" aria-label="恢复上次旧查询" onClick={onRestore}>恢复上次</Button>}
-      </div>
+      {onRestore && <Button className={styles.entryRestore} variant="ghost" onClick={onRestore}>恢复上次</Button>}
     </div>
   </>;
 }

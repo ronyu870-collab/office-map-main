@@ -28,3 +28,14 @@ it.each([
   render(<ComparePage />);
   expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', label === '返回地图' ? '/map' : returnTo);
 });
+
+it.each([
+  ['/ai', '/ai'],
+  ['/ai?conversation=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '/ai?conversation=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+  ['/ai?conversation=invalid', '/map'],
+  ['/ai?conversation=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&back=https://external.invalid', '/map'],
+])('allows only the AI workspace and its conversation URL as a back link (%s)', (back, expected) => {
+  state.search = new URLSearchParams({ back }).toString();
+  render(<ComparePage />);
+  expect(screen.getByRole('link', { name: expected === '/map' ? '返回地图' : '返回 Colliers AI' })).toHaveAttribute('href', expected);
+});

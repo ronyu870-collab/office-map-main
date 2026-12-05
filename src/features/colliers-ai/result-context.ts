@@ -8,15 +8,17 @@ const categories: Readonly<Record<string, string>> = { office: '写字楼', busi
 export function resultContext(input: unknown) {
   const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
   const names = (value: unknown) => Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string').join('、') : '';
-  const selected = fields.buildingIds ?? fields.ids;
+  const selected = fields.buildingIds ?? fields.building_ids ?? fields.ids;
   const buildings = Array.isArray(selected) && selected.length ? `所选 ${selected.length} 栋楼宇`
     : typeof fields.building_id === 'string' ? '所选楼宇' : '';
   const metric = fields.metric ?? fields.field;
+  const selectedMetrics = Array.isArray(fields.metrics) ? [...new Set(fields.metrics.flatMap(value =>
+    typeof value === 'string' && Object.hasOwn(metrics, value) ? [metrics[value]] : []))].join('、') : '';
   const scope = [names(fields.submarkets), names(fields.districts),
     typeof fields.grade === 'string' && grades[fields.grade],
     typeof fields.category === 'string' && categories[fields.category],
     names(fields.industries), buildings,
     typeof fields.from === 'string' && typeof fields.to === 'string' && `${fields.from} 至 ${fields.to}`,
   ].filter(Boolean).join(' · ');
-  return { metric: typeof metric === 'string' ? metrics[metric] : undefined, scope: scope || '当前获权范围' };
+  return { metric: selectedMetrics || (typeof metric === 'string' ? metrics[metric] : undefined), scope: scope || '当前获权范围' };
 }

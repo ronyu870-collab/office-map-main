@@ -7,12 +7,16 @@ import { syntheticQ3 } from '@/src/lib/business-core/semantics/coverage.fixture'
 
 const uuid = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
 export const buildingId = uuid(1);
+export const cbdBuildingId = uuid(9);
 export const viewerId = uuid(2);
 export const sessionId = uuid(3);
 const documentId = uuid(4);
 export const revision = 'a'.repeat(64);
 const date = '2026-11-20T00:00:00Z';
 const q2 = { year: 2026, quarter: 2 };
+const q3 = { year: 2026, quarter: 3 };
+const buildings = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
+  { id: cbdBuildingId, name: '合成 CBD 楼宇', submarket: 'CBD' }];
 
 export function identity(id = buildingId): VerifiedQueryIdentity {
   return { actorId: id, effectiveUserId: id, sessionId, expiresAt: Date.now() + 300000 };
@@ -59,11 +63,17 @@ function makeKnowledgeFixture() {
 }
 
 export function fixture() {
-  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; failAuditKind?: string;
-    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean } =
-    { revoke: false, revision, detail: true, export: true };
+  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
+    statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
+    failTitleWrite?: boolean; missingCbdRent?: boolean;
+    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; submarketProfileMarkets?: string[];
+    coverageCounts?: { rent: number; vacancy: number; combined: number } } =
+    { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
+  const submarketProfiles: Record<string, unknown>[] = [];
+  const supplyRecords: { id: string; name: string; submarket: string }[] = [];
   const files = new Map<string, Uint8Array>();
+  const storageReads: { action: 'download' | 'list'; path: string }[] = [];
   const auditStates = new Map<string, string>();
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const control = { allowed: true, version: null, revision: uuid(5), paused: false,
@@ -74,7 +84,8 @@ export function fixture() {
     if (name === 'ai_query_authority') {
       return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
-        policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants,
+        policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants.filter(grant =>
+          (settings.export || grant !== 'export:internal') && (settings.catalog || grant !== 'query:catalog')),
         fields: dataAuthority.fields, all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] });
     }
     if (name === 'ai_query_snapshot_read') {
@@ -82,38 +93,63 @@ export function fixture() {
       const periods = args.p_periods as { year: number; quarter: number }[];
       const submarkets = (args.p_submarkets as string[] | null) ?? ['CBD', '金融街'];
       const ids = args.p_building_ids as string[] | null;
-      const values = { height: '210', netEffectiveRent: '230', totalArea: '10000', vacantArea: '1200' };
-      const project = (keys: string[]) => Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
-      const rows = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
-        { id: uuid(9), name: '合成 CBD 楼宇', submarket: 'CBD' }].filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
+      const project = (keys: string[], id: string) => {
+        const values = { height: settings.height, netEffectiveRent: settings.missingCbdRent && id === cbdBuildingId ? null : '230',
+          totalArea: '10000', vacantArea: '1200' };
+        return Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
+      };
+      const rows = buildings.filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
           metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
             !settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter).map(period => ({ id: row.id + '-q' + period.quarter,
-            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height')) })) : [],
-          brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height']) }] : [],
+            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height'), row.id) })) : [],
+          brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height'], row.id) }] : [],
         }));
       return response({ snapshot_id: uuid(6), database_snapshot: '1:2:', read_at: date, expected_count: rows.length,
         complete: true, periods, fields, inventory_time: 'current_catalog', brochure_selection: 'all_unresolved_record_candidates', rows });
     }
     if (name === 'ai_query_quarterly_coverage') {
-      return response({ ...syntheticQ3, permission_revision: settings.revision, fields: args.p_fields, year: args.p_year, quarter: args.p_quarter });
+      const fields = args.p_fields as string[];
+      const key = fields.includes('vacantArea') ? (fields.includes('netEffectiveRent') ? 'combined' : 'vacancy') : 'rent';
+      return response({ ...syntheticQ3, permission_revision: settings.revision, fields, year: args.p_year, quarter: args.p_quarter,
+        formal: { ...syntheticQ3.formal, valid_buildings: settings.coverageCounts?.[key] ?? syntheticQ3.formal.valid_buildings } });
     }
     if (name === 'ai_query_available_periods') return response({ version: 'authorized-periods/1', permission_revision: settings.revision,
-      read_at: date, inventory_time: 'current_catalog', fields: args.p_fields, truncated: false, periods: [q2] });
+      read_at: date, inventory_time: 'current_catalog', fields: args.p_fields, truncated: false,
+      periods: settings.singleMetricPeriod && !(args.p_fields as string[]).includes('vacantArea') ? [q2, q3] : [q2] });
     if (name === 'ai_lease_research_snapshot') return response({ allowed: true, version: 'lease-research/1',
       permission_revision: settings.revision, sources: ['live', 'history'], details: settings.detail, financials: false,
       export: settings.export, minGroupSize: 3, rows: leaseRecords, links: [] });
     if (name === 'ai_business_research_snapshot') {
-      const { tool } = args.p_plan as { tool: string };
-      if (tool === 'capabilities') return response({ allowed: true, modules: ['profile', 'stacking'], profileFields: ['submarket', 'height'] });
+      const { tool, buildingIds, submarkets, fields, source, period } = args.p_plan as {
+        tool: string; buildingIds?: string[]; submarkets?: string[]; fields?: string[]; source?: string; period?: typeof q2;
+      };
+      if (tool === 'query_submarket_profile' && settings.submarketProfileMarkets
+        && submarkets?.some(market => !settings.submarketProfileMarkets?.includes(market))) return response({ allowed: false });
+      if (tool === 'capabilities') return response({ allowed: true, modules: ['profile', 'stacking'],
+        profileFields: ['submarket', 'height'], submissions: true, export: settings.export });
       const stack = tool === 'query_stacking_plan';
-      const record = (table: string, values: Record<string, string>) => ({ table, id: stack ? uuid(11) : buildingId,
-        version: revision, recordedAt: date, asOf: date, period: null, values });
+      const record = (table: string, values: Record<string, string>, id = stack ? uuid(11) : buildingId, quarter: typeof q2 | null = null) => ({
+        table, id, version: revision, recordedAt: date, asOf: date, period: quarter, values,
+      });
+      const dossier = buildings.filter(row => buildingIds?.includes(row.id)).map(row => ({
+        id: row.id, buildingId: row.id, name: row.name,
+        data: [record('buildings', { name: row.name, submarket: row.submarket, grade: 'A' }, row.id),
+          ...(fields?.includes('height') ? [record('building_brochure_data', { height: '210' }, row.id)] : [])],
+      }));
+      const profiles = submarketProfiles.filter(row => submarkets?.includes(String(row.submarket))).map(row => ({
+        id: row.submarket, name: row.submarket, buildingId: null, data: [],
+      }));
+      const supply = supplyRecords.filter(row => submarkets?.includes(row.submarket)).map(row => ({
+        id: row.id, name: row.name, buildingId: null,
+        data: [record('future_supplies', { name: row.name, submarket: row.submarket, catalogArea: '4000', status: 'future' }, row.id),
+          ...(source !== 'catalog' ? [record('future_supply_submissions', { submittedArea: '5000', submissionPeriod: '2026Q2' }, row.id, period ?? q2)] : [])],
+      }));
       return response({ allowed: true, version: 'business-research/1', permission_revision: settings.revision, export: settings.export,
-        records: [{ id: stack ? uuid(11) : buildingId, name: '合成金融大厦', buildingId,
-          data: stack ? [record('stacking_plan_floors', { floor: '12', floorArea: '600', use: 'office' }),
-            record('stacking_plan_spaces', { status: 'vacant', verification: 'verified', unit: '1201', unitArea: '100' })]
-            : [record('buildings', { name: '合成金融大厦', submarket: '金融街' }), record('building_brochure_data', { height: '210' })] }],
+        records: tool === 'query_submarket_profile' ? profiles : tool === 'query_future_supply' ? supply : stack ? [
+          { id: uuid(11), name: '合成金融大厦', buildingId, data: [record('stacking_plan_floors', { floor: '12', floorArea: '600', use: 'office' }),
+            record('stacking_plan_spaces', { status: 'vacant', verification: 'verified', unit: '1201', unitArea: '100' })] },
+        ] : dossier,
       });
     }
     if (name === 'ai_knowledge_access_check') return response({ allowed: knowledge.allowed && args.p_actor === buildingId
@@ -144,7 +180,7 @@ export function fixture() {
     if (name === 'ai_model_budget') return response({ allowed: true });
     if (name === 'ai_query_result_read') {
       const state = auditStates.get(String(args.p_request_id));
-      return response(state ? { allowed: true, permission_revision: settings.revision, state, head_sequence: 2, head_hash: revision, events: [] }
+      return response(state ? { allowed: true, permission_revision: settings.statusRevision ?? settings.revision, state, head_sequence: 2, head_hash: revision, events: [] }
         : { allowed: false });
     }
     if (name.startsWith('ai_query_audit_')) {
@@ -167,6 +203,8 @@ export function fixture() {
       abortSignal: async () => ({ error: null, data: table === 'lease_transactions_read_v1'
         ? leaseMetadata.filter(row => row.record_source === where.record_source && (where.source_record_id as string[]).includes(row.source_record_id))
           .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => String(where.columns).split(',').includes(name))))
+        : table === 'map_submarket_profiles' ? submarketProfiles.filter(row => (where.submarket as string[]).includes(String(row.submarket)))
+          .sort((a, b) => String(a.submarket).localeCompare(String(b.submarket)))
         : table === 'building_photos' ? [{ id: uuid(7), caption: '合成照片', created_at: date }]
           : table === 'buildings' ? [{ id: buildingId, former_names: ['合成旧名'], district: '西城区' }]
             : table === 'building_brochure_data' ? [{ building_id: buildingId, name_en: 'Synthetic Tower' }] : [] }),
@@ -176,22 +214,28 @@ export function fixture() {
   const client = { rpc, from: vi.fn(from), auth: { getUser: async (token: string) => ({
     data: { user: { id: JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub } }, error: null,
   }) }, storage: { from: (bucket: string) => ({
-    upload: async (path: string, value: Uint8Array) => {
+    upload: async (path: string, value: Uint8Array, options?: { upsert?: boolean }) => {
       if (/\/turn-\d+\.json$/.test(path)) await settings.beforeTurnUpload?.();
-      if (files.has(path)) return { error: { statusCode: '409' } };
+      if (path.endsWith('/index.json') && settings.failIndexWrite) return { error: { statusCode: '503' } };
+      if (files.has(path) && !(settings.indexUpsert && options?.upsert)) return { error: { statusCode: '409' } };
+      if (/\/title(?:-[^/]+)?\.json$/.test(path) && settings.failTitleWrite) return { error: { statusCode: '503' } };
       files.set(path, value); return { error: null };
     },
     download: async (path: string) => {
+      storageReads.push({ action: 'download', path });
       if (bucket === 'building-sales-materials' && path === knowledge.storagePath) {
         knowledge.afterDownload?.();
         return { error: null, data: new Blob([knowledge.originalBytes]) };
       }
       return { error: files.has(path) ? null : { status: 404 }, data: new Blob([Buffer.from(files.get(path) ?? [])]) };
     },
-    list: async (path: string, opts: { offset: number; limit: number }) => ({ error: null,
-      data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
-        .sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) }),
+    list: async (path: string, opts: { offset: number; limit: number; search?: string }) => {
+      storageReads.push({ action: 'list', path });
+      return { error: null,
+        data: [...new Set([...files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]))]
+          .filter(name => !opts.search || name.includes(opts.search)).sort().slice(opts.offset, opts.offset + opts.limit).map(name => ({ name })) };
+    },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, auditStates, calls, control, knowledge };
+  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, submarketProfiles, supplyRecords };
 }

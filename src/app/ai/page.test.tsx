@@ -1,5 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { parseIntelligenceMapHandoff } from '@/src/app/map/model/intelligenceMapHandoff';
+import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
 import { createUIMessageStreamResponse, type UIMessageChunk } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
@@ -17,7 +20,7 @@ vi.mock('@/src/services/Auth', () => ({ getSessionFast: mocks.session }));
 vi.mock('echarts/core', () => ({
   use: vi.fn(), init: () => ({ setOption: mocks.setOption, resize: mocks.resize, dispose: mocks.dispose }),
 }));
-vi.mock('echarts/charts', () => ({ LineChart: {} }));
+vi.mock('echarts/charts', () => ({ LineChart: {}, BarChart: {} }));
 vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, TooltipComponent: {} }));
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
@@ -42,6 +45,7 @@ function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
 
 function mockApi(options: {
   status?: () => Response; chat?: (init?: RequestInit) => Response; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: () => Response;
+  rename?: (init?: RequestInit) => Response | Promise<Response>;
   document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[];
 } = {}) {
   fetchMock.mockImplementation(async (input, init) => {
@@ -50,6 +54,7 @@ function mockApi(options: {
     if (path === `${api}/conversations` && init?.method === 'POST') return Response.json({ conversation }, { status: 201 });
     if (path === `${api}/conversations`) return Response.json({ conversations: options.conversations ?? (options.existing ? [conversation] : []) });
     if (path === `${api}/conversations/${conversation.id}` && init?.method === 'DELETE') return new Response(null, { status: 204 });
+    if (path === `${api}/conversations/${conversation.id}` && init?.method === 'PATCH' && options.rename) return options.rename(init);
     if (path === `${api}/conversations/${conversation.id}`) return options.detail?.(init) ?? Response.json({ conversation, messages: [], evidence: [] });
     if (path === `${api}/chat` && options.chat) return options.chat(init);
     if (path === `${api}/knowledge/document` && options.document) return options.document(init);
@@ -105,6 +110,126 @@ const output: ToolOutputPayload = {
     conflictingBuildings: 1, historical: false, comparability: 'unverified' },
 };
 
+it.each(['horizontal', 'vertical'] as const)('renders a %s comparison bar chart', async orientation => {
+  const first = { ...point, label: '金融街', y: 12, yText: '12' };
+  const bar: ResultChart = { ...chart, kind: 'bar', orientation, title: '子市场空置率对比', yLabel: '空置率', yUnit: 'ratio',
+    request: { kind: 'bar', field: 'value' }, points: [first, { ...first, label: 'CBD', y: null, yText: '—', state: 'unknown' }],
+    unknownCount: 1, renderedCount: 1 };
+  mockApi({ chat: init => stream(writer => {
+    writer.enqueue({ type: 'tool-input-available', toolName: 'query_market_metrics', toolCallId: 'metrics', input: {} });
+    writer.enqueue({ type: 'tool-output-available', toolCallId: 'metrics', output: { ...output, chart: bar } });
+    finishTurn(writer, chatBody(init).message.id);
+  }) });
+  render(<AiPage />);
+  await sendQuestion();
+  const figure = await screen.findByRole('img', { name: '子市场空置率对比柱状图' });
+  expect(screen.getByText('1 个样本点缺失，图中留空。')).toBeVisible();
+  if (orientation === 'horizontal') expect(figure).toHaveStyle({ height: '240px' });
+  const horizontal = orientation === 'horizontal';
+  await waitFor(() => expect(mocks.setOption).toHaveBeenCalledWith(expect.objectContaining({
+    [horizontal ? 'yAxis' : 'xAxis']: expect.objectContaining({ type: 'category', data: ['金融街', 'CBD'], inverse: horizontal }),
+    [horizontal ? 'xAxis' : 'yAxis']: expect.objectContaining({ axisLabel: expect.objectContaining({ formatter: '{value}%' }) }),
+    series: [expect.objectContaining({ type: 'bar', data: [12, null] })],
+  })));
+  expect(mocks.setOption.mock.lastCall?.[0].tooltip.formatter([{ dataIndex: 0 }])).toBe('金融街\n空置率  12%');
+});
+
+it.each([21, 6])('links %s buildings and sends a follow-up independently of the current draft', async count => {
+  const ids = Array.from({ length: count }, (_, index) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, '0')}`);
+  const buildingOutput = { ...output, chart: undefined, buildings: ids.map(buildingId => ({ buildingId, name: null })) };
+  let finishFirst: () => void = () => {};
+  let finishSecond: () => void = () => {};
+  mockApi({ chat: init => stream(writer => {
+    const id = chatBody(init).message.id;
+    if (chatCalls().length > 1) {
+      finishSecond = () => {
+        if (count === 21) {
+          sendText(writer, '已补充选址比较。');
+          finishTurn(writer, id);
+        } else {
+          writer.enqueue({ type: 'error', errorText: JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }) });
+          writer.close();
+        }
+      };
+      return;
+    }
+    writer.enqueue({ type: 'tool-input-available', toolName: 'rank_buildings', toolCallId: 'rank', input: {} });
+    writer.enqueue({ type: 'tool-output-available', toolCallId: 'rank', output: buildingOutput });
+    sendText(writer, '**楼宇筛选已完成。**');
+    finishFirst = () => finishTurn(writer, id);
+  }) });
+  const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+  vi.spyOn(window, 'navigator', 'get').mockReturnValue(Object.assign(Object.create(navigator), { clipboard }));
+  render(<AiPage />);
+  await sendQuestion('按租金排一下楼宇');
+  expect(await screen.findByText('楼宇筛选已完成。')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '复制回答' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
+  await act(async () => finishFirst());
+
+  const map = new URL(screen.getByRole('link', { name: count > 20 ? '在地图查看前 20 栋' : '在地图查看' }).getAttribute('href')!, window.location.origin);
+  expect(map.pathname).toBe('/map');
+  expect(parseIntelligenceMapHandoff(map.searchParams)?.candidateIds).toEqual(ids.slice(0, 20));
+  const compare = new URL(screen.getByRole('link', { name: count > MAX_COMPARE_SELECTION ? '对比前 6 栋' : '楼宇对比' }).getAttribute('href')!, window.location.origin);
+  expect(compare.pathname).toBe('/compare');
+  expect(compare.searchParams.get('buildingId')).toBe(ids[0]);
+  expect(compare.searchParams.get('competitors')?.split(',')).toEqual(ids.slice(1, MAX_COMPARE_SELECTION));
+  expect(compare.searchParams.get('back')).toBe(`/ai?conversation=${conversation.id}`);
+  fireEvent.click(screen.getByRole('button', { name: '复制回答' }));
+  expect(await screen.findByRole('button', { name: '已复制' })).toBeVisible();
+  expect(clipboard.writeText).toHaveBeenCalledWith('楼宇筛选已完成。');
+
+  const composer = screen.getByRole('textbox', { name: '输入问题' });
+  fireEvent.change(composer, { target: { value: '未发送的草稿' } });
+  const storedDraft = persistedDrafts();
+  const suggestion = '对比前 3 栋楼的租金和楼书参数';
+  const button = within(screen.getByRole('group', { name: '下一步追问' })).getByRole('button', { name: suggestion });
+  act(() => { fireEvent.click(button); fireEvent.click(button); });
+  await waitFor(() => expect(chatCalls()).toHaveLength(2));
+  expect(chatBody(chatCalls()[1][1]).message.parts).toEqual([{ type: 'text', text: suggestion }]);
+  expect(composer).toHaveValue('未发送的草稿');
+  expect(persistedDrafts()).toBe(storedDraft);
+  expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
+  await act(async () => finishSecond());
+  if (count === 21) {
+    expect(await screen.findByText('已补充选址比较。')).toBeVisible();
+    expect(screen.getAllByRole('group', { name: '下一步追问' })).toHaveLength(1);
+  } else {
+    expect(await screen.findByRole('alert')).toHaveTextContent('请求暂时未能完成');
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
+  }
+  expect(composer).toHaveValue('未发送的草稿');
+  expect(persistedDrafts()).toBe(storedDraft);
+  expect(screen.queryByRole('button', { name: suggestion })).not.toBeInTheDocument();
+});
+
+it('falls back to selection copy and hides follow-ups after a tool error', async () => {
+  mockApi({ chat: init => stream(writer => {
+    writer.enqueue({ type: 'tool-input-available', toolName: 'query_market_metrics', toolCallId: 'failed', input: {} });
+    writer.enqueue({ type: 'tool-output-error', toolCallId: 'failed', errorText: '查询失败' });
+    sendText(writer, '这次没有拿到行情结果。');
+    finishTurn(writer, chatBody(init).message.id);
+  }) });
+  vi.spyOn(window, 'navigator', 'get').mockReturnValue(Object.assign(Object.create(navigator), { clipboard: undefined }));
+  const copy = vi.fn(() => {
+    expect(document.body.querySelector('textarea[readonly]')).toHaveValue('这次没有拿到行情结果。');
+    return true;
+  });
+  const previous = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  Object.defineProperty(document, 'execCommand', { value: copy, configurable: true });
+  try {
+    render(<AiPage />);
+    await sendQuestion();
+    fireEvent.click(await screen.findByRole('button', { name: '复制回答' }));
+    expect(copy).toHaveBeenCalledWith('copy');
+    expect(screen.getByRole('button', { name: '已复制' })).toBeVisible();
+    expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
+  } finally {
+    if (previous) Object.defineProperty(document, 'execCommand', previous);
+    else Reflect.deleteProperty(document, 'execCommand');
+  }
+});
+
 async function sendQuestion(text = '核查 CBD 第三季度数据') {
   fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: text } });
   const send = screen.getByRole('button', { name: '发送' });
@@ -133,6 +258,130 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+it.each([true, false])('keeps the same history search focused across filtering on wide=%s', async wide => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: wide, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  const user = userEvent.setup();
+  const title = 'CBD 空置率';
+  mockApi({ conversations: [{ ...conversation, title }, { id: 'other', createdAt: '2026-12-01T05:30:00.000Z', title: '金融街租金' }] });
+  render(<AiPage />);
+  if (!wide) await user.click(await screen.findByRole('button', { name: '会话历史' }));
+  const history = wide ? await screen.findByRole('complementary') : screen.getByRole('dialog', { name: '会话历史' });
+  const panel = within(history);
+  expect(panel.getByRole('link', { name: '查看旧版历史' })).toHaveAttribute('href', '/?aiLegacy=1');
+  const search = panel.getByRole('searchbox', { name: '搜索历史会话' });
+  await panel.findByRole('button', { name: title });
+  const requests = fetchMock.mock.calls.length;
+  await user.click(search);
+  await user.keyboard('c');
+  expect(search).toHaveFocus();
+  expect(panel.getByRole('searchbox')).toBe(search);
+  expect(panel.queryByRole('button', { name: '金融街租金' })).not.toBeInTheDocument();
+  await user.keyboard('bdx');
+  expect(search).toHaveValue('cbdx');
+  expect(search).toHaveFocus();
+  expect(panel.getByRole('searchbox')).toBe(search);
+  expect(panel.getByText('未找到匹配会话')).toBeVisible();
+  await user.keyboard('{Backspace}');
+  expect(panel.getByRole('button', { name: title })).toBeVisible();
+  await user.clear(search);
+  await user.keyboard('13:30');
+  expect(search).toHaveFocus();
+  expect(panel.getByRole('button', { name: '金融街租金' })).toBeVisible();
+  expect(panel.queryByRole('button', { name: title })).not.toBeInTheDocument();
+  expect(fetchMock.mock.calls).toHaveLength(requests);
+});
+
+it('renames the current conversation in place and cancels by Escape, blur or the cancel button', async () => {
+  const user = userEvent.setup();
+  const patch = vi.fn((init?: RequestInit) => Response.json({ conversation: { ...conversation, ...JSON.parse(String(init?.body)) } }));
+  mockApi({ existing: true, rename: patch });
+  render(<AiPage />);
+  await openHistory();
+  await user.click(screen.getByRole('button', { name: '会话历史' }));
+  const panel = within(screen.getByRole('dialog', { name: '会话历史' }));
+  const begin = () => user.click(panel.getByRole('button', { name: `重命名 ${emptyHistoryLabel} 的会话` }));
+  await begin();
+  const editor = panel.getByRole<HTMLInputElement>('textbox', { name: '会话标题' });
+  expect(editor).toHaveFocus();
+  expect([editor.selectionStart, editor.selectionEnd]).toEqual([0, emptyHistoryLabel.length]);
+  await user.keyboard('CBD');
+  expect(panel.getByRole('textbox', { name: '会话标题' })).toBe(editor);
+  expect(editor).toHaveFocus();
+  expect(editor.selectionStart).toBe(3);
+  await user.keyboard('{Escape}');
+  expect(panel.queryByRole('textbox', { name: '会话标题' })).not.toBeInTheDocument();
+  expect(panel.getByRole('button', { name: `重命名 ${emptyHistoryLabel} 的会话` })).toHaveFocus();
+  await begin();
+  await user.click(panel.getByRole('searchbox'));
+  expect(panel.queryByRole('textbox', { name: '会话标题' })).not.toBeInTheDocument();
+  await begin();
+  await user.click(panel.getByRole('button', { name: '取消重命名' }));
+  expect(panel.queryByRole('textbox', { name: '会话标题' })).not.toBeInTheDocument();
+  expect(patch).not.toHaveBeenCalled();
+  await begin();
+  await user.keyboard('CBD  Market{Enter}');
+  expect(await panel.findByRole('button', { name: 'CBD Market' })).toBeVisible();
+  expect(screen.getByRole('heading', { level: 1, name: 'CBD Market' })).toBeInTheDocument();
+  expect(patch).toHaveBeenCalledOnce();
+  expect(patch.mock.calls[0][0]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ title: 'CBD Market' }) });
+});
+
+it('keeps the rename editor open during a save and preserves its input on failure', async () => {
+  const user = userEvent.setup();
+  const failed = Promise.withResolvers<Response>();
+  const succeeded = Promise.withResolvers<Response>();
+  const patch = vi.fn().mockReturnValueOnce(failed.promise).mockReturnValueOnce(succeeded.promise);
+  mockApi({ existing: true, rename: patch });
+  render(<AiPage />);
+  await user.click(await screen.findByRole('button', { name: '会话历史' }));
+  const drawer = screen.getByRole('dialog', { name: '会话历史' });
+  const panel = within(drawer);
+  await user.click(await panel.findByRole('button', { name: `重命名 ${emptyHistoryLabel} 的会话` }));
+  const title = panel.getByRole('textbox', { name: '会话标题' });
+  await user.keyboard('新的标题{Enter}');
+  await waitFor(() => expect(patch).toHaveBeenCalledOnce());
+  expect(panel.getByRole('button', { name: '取消重命名' })).toBeDisabled();
+  expect(panel.getByRole('button', { name: '关闭会话历史' })).toBeDisabled();
+  await user.keyboard('{Escape}');
+  await user.click(panel.getByRole('searchbox'));
+  fireEvent(drawer, new Event('cancel', { cancelable: true }));
+  expect(panel.getByRole('textbox', { name: '会话标题' })).toBe(title);
+  await act(async () => failed.resolve(apiError('SERVICE_UNAVAILABLE', 503)));
+  expect(panel.getByRole('alert')).toHaveTextContent('请求暂时未能完成');
+  expect(title).toHaveValue('新的标题');
+  expect(title).not.toHaveAttribute('readonly');
+  await user.click(panel.getByRole('button', { name: '保存标题' }));
+  await act(async () => succeeded.resolve(Response.json({ conversation: { ...conversation, title: '新的标题' } })));
+  expect(await panel.findByRole('button', { name: '新的标题' })).toBeVisible();
+});
+
+it('restores the linked conversation and its draft when returning from comparison', async () => {
+  const reference = { ...conversation, title: '从对比页返回的会话' };
+  const messages = [{ id: 'original', role: 'assistant', parts: [{ type: 'text', text: '先前的研究结果' }] }];
+  mockApi({ conversations: [reference], detail: () => Response.json({ conversation: reference, messages, evidence: [] }) });
+  window.history.replaceState(null, '', '/ai');
+  const original = render(<AiPage />);
+  fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+  fireEvent.click(await screen.findByRole('button', { name: reference.title }));
+  await screen.findByText('先前的研究结果');
+  fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '继续研究的草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
+  fireEvent.click(screen.getByRole('button', { name: '新建对话' }));
+  original.unmount();
+
+  const href = `/ai?conversation=${conversation.id}`;
+  window.history.replaceState(null, '', href);
+  try {
+    render(<AiPage />);
+    expect(await screen.findByRole('heading', { name: reference.title })).toBeVisible();
+    expect(screen.getByText('先前的研究结果')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('继续研究的草稿');
+    expect(chatCalls()).toHaveLength(0);
+  } finally {
+    window.history.replaceState(null, '', '/ai');
+  }
+});
 
 describe('首页问题交接', () => {
   const question = '比较 CBD 与金融街的净有效租金';
@@ -189,7 +438,7 @@ describe('首页问题交接', () => {
 
     render(<AiPage />);
     expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
-    expect(sessionStorage.getItem(key)).toBeNull();
+    await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
     expect(persistedDrafts()).not.toContain(question);
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
@@ -229,7 +478,7 @@ describe('/ai', () => {
     expect(screen.getByRole('button', { name: '关闭会话历史' })).toHaveFocus();
   });
 
-  it('空状态先提供两行输入和原生分级，四个示例只填入问题并将焦点交给输入框', async () => {
+  it('空状态保留两行输入并移除数据分级，四个示例只填入问题并聚焦', async () => {
     mockApi();
     render(<AiPage />);
     expect(await screen.findByRole('heading', { name: '今天想研究什么？' })).toBeVisible();
@@ -240,9 +489,7 @@ describe('/ai', () => {
     expect(input).toHaveAttribute('rows', '2');
     const send = within(form).getByRole('button', { name: '发送' });
     expect(send).toBeDisabled();
-    const select = within(form).getByRole('combobox', { name: '提问数据分级' });
-    expect(select).toHaveValue('internal');
-    expect(within(select).getAllByRole('option').map(option => option.textContent)).toEqual(['内部数据', '机密数据', '受限数据']);
+    expect(within(form).queryByRole('combobox')).not.toBeInTheDocument();
     const cards = within(examples).getAllByRole('button');
     expect(cards).toHaveLength(4);
     for (const [index, label] of ['楼宇排行', '子市场对比', '样本核查', '成交追踪'].entries()) {
@@ -347,7 +594,6 @@ describe('/ai', () => {
     const example = await screen.findByRole('button', { name: /核查 2026Q3 的正式样本覆盖/ });
     fireEvent.click(example);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(STARTER_PROMPTS[2]);
-    fireEvent.change(screen.getByRole('combobox', { name: '提问数据分级' }), { target: { value: 'confidential' } });
     await sendQuestion();
     expect(await screen.findByText('正在查询 · 市场趋势')).toBeInTheDocument();
     await act(async () => {
@@ -398,7 +644,7 @@ describe('/ai', () => {
     const mutations = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST');
     expect(mutations.map(([path]) => path)).toEqual([`${api}/conversations`, `${api}/chat`, `${api}/chat`]);
     expect(new Headers(mutations[1][1]?.headers).get('authorization')).toBe('Bearer fixture-token');
-    expect(JSON.parse(String(mutations[1][1]?.body))).toEqual({ conversationId: conversation.id, dataClassification: 'confidential',
+    expect(JSON.parse(String(mutations[1][1]?.body))).toEqual({ conversationId: conversation.id, dataClassification: 'internal',
       message: { id: expect.any(String), role: 'user', parts: [{ type: 'text', text: '核查 CBD 第三季度数据' }] } });
     expect(JSON.parse(String(mutations[2][1]?.body)).message.parts).toEqual([{ type: 'text', text: '比较金融街呢？' }]);
     expect(String(mutations[2][1]?.body)).not.toContain(reference.digest);
@@ -565,22 +811,6 @@ describe('/ai', () => {
       expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
       expect(persistedDrafts()).toBe('');
     }
-  });
-
-  it.each(['confidential', 'restricted'])('%s 草稿只留内存，并清理此前持久化的正文', async classification => {
-    mockApi();
-    const view = render(<AiPage />);
-    const textbox = await screen.findByRole('textbox', { name: '输入问题' });
-    fireEvent.change(textbox, { target: { value: '切换前的正文' } });
-    expect(persistedDrafts()).toContain('切换前的正文');
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: classification } });
-    expect(persistedDrafts()).toBe('');
-    fireEvent.change(textbox, { target: { value: '高分级正文' } });
-    expect(textbox).toHaveValue('高分级正文');
-    expect(persistedDrafts()).toBe('');
-    view.unmount();
-    render(<AiPage />);
-    expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
   });
 
   it.each([['UNAUTHENTICATED', 401], ['FORBIDDEN', 403]])('访问失效 %s 时清理此前的内部草稿', async (code, statusCode) => {

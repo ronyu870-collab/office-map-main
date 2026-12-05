@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { createBgeM3EmbeddingProvider, createDeterministicLocalEmbeddingProvider } from './embeddings';
+import { createBgeM3EmbeddingProvider, createDeterministicLocalEmbeddingProvider, expandKnowledgeConcepts } from './embeddings';
 
 vi.mock('server-only', () => ({}));
 
@@ -13,7 +13,7 @@ describe('knowledge embedding providers', () => {
     const provider = createDeterministicLocalEmbeddingProvider();
     const passage = { texts: ['中央空调运行时间', '冷气运行时段', '写字楼空置率', 'HVAC', '中央空调', '甲', '%'], classification: 'restricted' } as const;
     const vectors = await provider.embed(passage);
-    expect(provider.modelId).toBe('local-deterministic-1024');
+    expect(provider.modelId).toBe('local-deterministic-1024-v2');
     expect(await provider.embed(passage)).toEqual(vectors);
     for (const vector of vectors) {
       expect(vector).toHaveLength(1024);
@@ -23,6 +23,31 @@ describe('knowledge embedding providers', () => {
     expect(dot(query, related)).toBeGreaterThan(0.6);
     expect(dot(query, related)).toBeGreaterThan(dot(query, unrelated) + 0.4);
     expect(dot(english, chinese)).toBeCloseTo(1, 12);
+  });
+
+  it.each([
+    ['加班空调', 'overtime air conditioning', '空调加班费'],
+    ['网络地板', 'raised floor', '架空地板'],
+    ['保证金', 'deposit', '租赁押金'],
+    ['梯速', 'lift speed', '电梯速度'],
+    ['应急电源', 'backup power', '备用电源'],
+    ['食堂', 'canteen', '员工食堂'],
+    ['班车', 'shuttle', '接驳班车'],
+    ['绿建', 'green building', '绿色建筑'],
+    ['交房标准', 'delivery standard', '交付标准'],
+  ])('matches %s and %s to the same CRE concept', async (chinese, english, term) => {
+    expect(expandKnowledgeConcepts(chinese + ' ' + english)).toEqual([term]);
+    const provider = createDeterministicLocalEmbeddingProvider();
+    const vectors = await provider.embed({ texts: [chinese, english, term], classification: 'internal' });
+    expect(vectors[0]).toEqual(vectors[1]);
+    expect(vectors[0]).toEqual(vectors[2]);
+  });
+
+  it('keeps specific clauses distinct, with normalized literal aliases and read-only expansion', () => {
+    const terms = expandKnowledgeConcepts('晚上的加班空调、层高和净高，ＷＥＬＬ、ＬＥＥＤ、ＰＭ２．５，还有车位和停车费');
+    expect(terms).toEqual(['空调加班费', '层高', '吊顶净高', 'WELL认证', 'LEED认证', 'PM2.5过滤', '停车位', '停车费']);
+    expect(Object.isFrozen(terms)).toBe(true);
+    expect(expandKnowledgeConcepts('pm2x5 and uplift')).toEqual([]);
   });
 
   it('posts a bounded, ordered BGE-M3 batch and normalizes the response', async () => {

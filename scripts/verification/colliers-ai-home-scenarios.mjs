@@ -36,7 +36,7 @@ async function legacySubmit(page) {
   return data;
 }
 
-export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask,until,basic,mapRank,sql}) {
+export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask,until,basic,mapProfile,mapRank,assertModelTable,sql}) {
   const mapParams = new URLSearchParams({aiIntent:'profile',aiBuilding:building});
   const known = (await sql.query('select name from public.buildings where id=$1',[building])).rows[0]?.name;
   let server = await boot('',{});
@@ -60,14 +60,17 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     await page.goto(home);
     await start(page).waitFor();
     await page.getByRole('textbox',{name:'输入研究问题'}).waitFor();
+    assert.equal(await start(page).getAttribute('href'),'/ai');
+    assert.equal(await page.getByRole('button',{name:'历史记录',exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'使用旧版查询',exact:true}).count(),0);
     await capture(page,'home');
     await start(page).click();
     await v2Input(page).waitFor();
     assert.equal(new URL(page.url()).pathname,'/ai');
-    await page.getByRole('link',{name:'返回主页',exact:true}).click();
-    await start(page).waitFor();
     await page.setViewportSize({width:390,height:844});
-    await page.getByRole('button',{name:'历史记录',exact:true}).click();
+    await page.getByRole('button',{name:'会话历史',exact:true}).click();
+    await page.getByRole('link',{name:'查看旧版历史',exact:true}).click();
+    await oldInput(page).waitFor();
     const entry = page.getByRole('button',{name:/打开对话/}).first();
     const openedReply = page.waitForResponse(r => new URL(r.url()).pathname === '/api/intelligence/query/history'
       && r.request().postDataJSON()?.action === 'open');
@@ -100,6 +103,7 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     const result = page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v2/ai/chat');
     await page.getByRole('button',{name:'发送',exact:true}).click();
     const response = await result;
+    assert.equal(response.request().postDataJSON().dataClassification,'internal');
     assert.deepEqual(response.request().postDataJSON().buildingSelection,{ids:[building],intent:'profile'});
     assert.equal(response.status(),200);
     const table = page.getByRole('cell',{name:known,exact:true}).first();
@@ -113,13 +117,13 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     const saved = await history.json();
     const part = saved.messages.at(-1).parts.find(p=>p.type==='tool-query_map_selection');
     assert.deepEqual(part.output.table.rows.map(row=>row.entityId),[building]);
-    assert.equal(part.output.modelAllowed,false);
+    assertModelTable(mapProfile,'query_map_selection',part.output,[known]);
     await page.getByText('地图选区 · '+known,{exact:true}).waitFor();
     const custom = await ask(page,mapRank);
     const persisted = await page.request.get(app+'/api/v2/ai/conversations/'+custom.submitted.conversationId,{headers:{authorization:'Bearer '+owner.token}});
     const scoped = (await persisted.json()).messages.at(-1).parts.find(p=>p.type==='tool-rank_buildings');
     assert.deepEqual(scoped.output.table.rows.map(row=>row.entityId),[building],'自定义提问保留选区，覆盖模型建议的其他楼宇');
-    assert.equal(scoped.output.modelAllowed,false);
+    assertModelTable(mapRank,'rank_buildings',scoped.output,[known]);
     assert.equal(custom.submitted.conversationId,id,'追问应保留原选区会话');
     const rejected = await page.request.post(app+'/api/v2/ai/map-selection',{headers:{authorization:'Bearer '+owner.token},
       data:{ids:[building,'eeeeeeee-0000-4000-8000-000000000009'],intent:'compare'}});

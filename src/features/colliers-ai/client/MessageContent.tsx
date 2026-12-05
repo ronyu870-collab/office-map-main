@@ -1,9 +1,13 @@
 import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai';
 import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { mapBuildingHref } from '@/src/lib/broker/links';
+import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
+import { aiConversationHref } from '../conversation-link';
 import { pitchEvidenceDomain } from '@/src/lib/pitch/contracts/ai-evidence';
 import { resultContext } from '../result-context';
 import { ChevronDown, Download } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { documentUnavailableMessage, downloadEvidenceExcel, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
@@ -45,6 +49,7 @@ type CitationAccess = {
 export function MessageContent({ message, conversationId, streaming, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
   message: UIMessage; conversationId: string; streaming: boolean;
 }) {
+  const answerText = useRef<HTMLDivElement>(null);
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
   if (message.role === 'user') return <article className={styles.question} aria-label="你的提问">{text}</article>;
   if (message.role !== 'assistant') return null;
@@ -60,6 +65,8 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
   }
   const hasRevokedCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
     && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
+  const hasUnavailableCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
+    && !!output.unavailableCitationCount);
   const methodology = results.flatMap(({ id, label, input, output }) => {
     if (output.status !== 'ok' && output.status !== 'no_data') return [];
     if (output.citations?.some(citation => revokedDocuments.has(citation.documentId))) return [];
@@ -80,7 +87,7 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
     return [{ id, heading, lines: [...lines] }];
   });
   return <article className={styles.answer} aria-label="Colliers AI 回答">
-    {text && !hasRevokedCitation && <div className={styles.markdown}>
+    {text && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>
       <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]} components={{
         table: ({ children }) => <div className={styles.tableScroll} role="region" aria-label="回答中的表格" tabIndex={0}><table>{children}</table></div>,
       }}>{text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments)}</ReactMarkdown>
@@ -91,11 +98,14 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
         source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
       const showEvidence = output.status !== 'clarification' && output.evidence.length > 0
         && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
-      const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff}
+      const navigation = !streaming && (output.status === 'ok' || output.status === 'no_data') && !!output.buildings?.length
+        ? <BuildingLinks ids={output.buildings.map(building => building.buildingId)} conversationId={conversationId} /> : undefined;
+      const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff} navigation={navigation}
         conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} />;
-      return <ToolResult key={id} label={label} output={output} actions={actions}
+      return <ToolResult key={id} label={label} output={output} actions={actions || (navigation && <div className={styles.actions}>{navigation}</div>)}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
     })}
+    {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
     {methodology.length > 0 && <details className={styles.methodology}>
       <summary>查看口径</summary>
@@ -106,7 +116,69 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
         </div>)}
       </section>
     </details>}
+    {!streaming && text.trim() && !hasRevokedCitation && <div className={styles.answerActions}><CopyAnswer content={answerText} /></div>}
   </article>;
+}
+
+const MAX_MAP_CANDIDATES = 20;
+
+function BuildingLinks({ ids, conversationId }: { ids: string[]; conversationId: string }) {
+  const mapParams = new URLSearchParams({ source: 'intelligence', v: '1' });
+  ids.slice(0, MAX_MAP_CANDIDATES).forEach(id => mapParams.append('candidate', id));
+  const compareParams = new URLSearchParams({ buildingId: ids[0], back: aiConversationHref(conversationId) });
+  compareParams.set('competitors', ids.slice(1, MAX_COMPARE_SELECTION).join(','));
+  return <>
+    <Link className={styles.pitchLink} prefetch={false} href={ids.length === 1 ? mapBuildingHref(ids[0]) : `/map?${mapParams}`}>
+      {ids.length > MAX_MAP_CANDIDATES ? `在地图查看前 ${MAX_MAP_CANDIDATES} 栋` : '在地图查看'}
+    </Link>
+    {ids.length >= 2 && <Link className={styles.pitchLink} prefetch={false} href={`/compare?${compareParams}`}>
+      {ids.length > MAX_COMPARE_SELECTION ? `对比前 ${MAX_COMPARE_SELECTION} 栋` : '楼宇对比'}
+    </Link>}
+  </>;
+}
+
+function copyWithSelection(text: string) {
+  const active = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.readOnly = true;
+  field.className = styles.clipboardBuffer;
+  document.body.append(field);
+  try {
+    field.select();
+    return document.execCommand?.('copy') ?? false;
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    if (active instanceof HTMLElement) active.focus({ preventScroll: true });
+  }
+}
+
+function CopyAnswer({ content }: { content: RefObject<HTMLDivElement | null> }) {
+  const [feedback, setFeedback] = useState('');
+  const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(reset.current), []);
+  async function copy() {
+    const text = (content.current?.innerText || content.current?.textContent)?.trim();
+    if (!text) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      // Older browsers and restricted contexts can still support copying a selection.
+    }
+    if (!copied) copied = copyWithSelection(text);
+    setFeedback(copied ? '已复制' : '复制失败');
+    clearTimeout(reset.current);
+    reset.current = setTimeout(() => setFeedback(''), 2000);
+  }
+  return <button type="button" className={styles.copyAnswer} onClick={() => void copy()}>
+    <span aria-live="polite">{feedback || '复制回答'}</span>
+  </button>;
 }
 
 function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & { label: string; output: ToolOutputPayload; actions?: ReactNode }) {
@@ -118,10 +190,10 @@ function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, 
       ? <p key={citation.documentId} className={styles.muted} role="alert">{documentUnavailableMessage}</p>
       : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />)}
     {table?.rows.length ? <ResultTable table={table} title={label} /> : null}
-    {actions}
-    {status === 'no_data' && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
+    {status === 'no_data' && !output.unavailableCitationCount && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
     {chart && <ColliersAiChart chart={chart} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
+    {actions}
   </section>;
 }
 
@@ -206,8 +278,8 @@ function exportRef(output: ToolOutputPayload): EvidenceReference | undefined {
   return output.status === 'ok' && output.exportableRows?.length ? output.evidence[0] : undefined;
 }
 
-function EvidenceActions({ output, label, handoff, conversationId, streaming, onAccessError }: {
-  output: Exclude<ToolOutputPayload, { status: 'clarification' }>; label: string; handoff?: ReactNode;
+function EvidenceActions({ output, label, handoff, navigation, conversationId, streaming, onAccessError }: {
+  output: Exclude<ToolOutputPayload, { status: 'clarification' }>; label: string; handoff?: ReactNode; navigation?: ReactNode;
   conversationId: string; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -223,6 +295,7 @@ function EvidenceActions({ output, label, handoff, conversationId, streaming, on
       </button>
       {reference && <EvidenceDownload conversationId={conversationId} reference={reference} disabled={streaming} onAccessError={onAccessError} />}
       {handoff}
+      {navigation}
     </div>
     <section id={panelId} aria-label={label + '依据'} className={styles.evidenceBlock} hidden={!expanded}>
       <dl className={styles.metadata}>

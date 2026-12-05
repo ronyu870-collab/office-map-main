@@ -1,5 +1,6 @@
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import type { EvidenceAccessPolicy } from '@/src/lib/business-core';
+import type { DisclosureMode } from './disclosurePolicy';
 import type { ToolInput, ToolName } from './tools/schemas';
 
 export type BusinessState = { tool: ToolName; input: ToolInput; mapBound?: true };
@@ -14,7 +15,7 @@ const families: Partial<Record<ToolName, string>> = {
 };
 const sharedScope = ['submarkets', 'districts', 'buildingIds', 'grade', 'period'];
 const sharedKeys: Record<string, string[]> = {
-  market: [...sharedScope, 'metric'], buildings: sharedScope,
+  market: [...sharedScope, 'metric', 'metrics'], buildings: sharedScope,
   lease: ['source', 'from', 'to', 'submarkets', 'districts', 'buildingIds', 'category', 'industries', 'direction', 'limit'],
 };
 
@@ -25,7 +26,23 @@ export function inheritBusinessState(tool: ToolName, input: ToolInput, prior?: B
   const removed = Array.isArray(reset) ? reset : [];
   const inherited = Object.fromEntries(keys.filter(key => Object.hasOwn(prior.input, key) && !removed.includes(key))
     .map(key => [key, prior.input[key]]));
-  if (tool === 'query_market_trend') delete inherited.period;
+  if ('metric' in explicit || 'metrics' in explicit || removed.some(key => key === 'metric' || key === 'metrics')) {
+    delete inherited.metric;
+    delete inherited.metrics;
+  }
+  if (tool === 'query_market_trend') {
+    delete inherited.period;
+    if (Array.isArray(inherited.metrics)) {
+      const metrics = [...new Set(inherited.metrics)];
+      if (metrics.length > 1) {
+        inherited.metrics = metrics;
+        delete inherited.metric;
+      } else {
+        inherited.metric = metrics[0] ?? inherited.metric;
+        delete inherited.metrics;
+      }
+    }
+  }
   if (tool === 'query_market_metrics' || tool === 'check_period_coverage') {
     delete inherited.start; delete inherited.end; delete inherited.mode;
   }
@@ -36,10 +53,10 @@ export function inheritBusinessState(tool: ToolName, input: ToolInput, prior?: B
 
 /** History text is retained for conversational continuity. Past tool parts are
  * reconstructed from trusted results for the UI and never copied to provider prompts. */
-export function conversationMemory(messages: UIMessage[]) {
-  return messages.slice(-8).flatMap(message => {
-    // A prior synthesis may quote a passage approved only for its original destination.
-    if (message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
+export function conversationMemory(messages: UIMessage[], disclosure: DisclosureMode = 'open') {
+  return messages.slice(-16).flatMap(message => {
+    // Strict mode approvals bind a passage to its original destination.
+    if (disclosure === 'strict' && message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
       && ['search_knowledge_base', 'read_knowledge_passage'].includes(getToolName(part)))) return [];
     const parts = message.parts.filter(part => part.type === 'text');
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];

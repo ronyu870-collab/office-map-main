@@ -4,7 +4,7 @@ import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
 import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
 import { getSessionFast } from '@/src/services/Auth';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import type { ColliersAiStatus, ConversationSummary, EvidenceReference, PromptClassification, RestoredConversation } from './types';
+import type { ColliersAiStatus, ConversationSummary, EvidenceReference, RestoredConversation } from './types';
 
 const API = '/api/v2/ai';
 
@@ -60,6 +60,13 @@ export async function fetchConversationDetail(id: string, signal: AbortSignal): 
 
 export async function deleteConversationById(id: string, signal: AbortSignal) {
   await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+}
+
+export async function renameConversationById(id: string, title: string, signal: AbortSignal): Promise<ConversationSummary> {
+  const response = await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, {
+    method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }),
+  });
+  return (await response.json()).conversation;
 }
 
 export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
@@ -122,12 +129,12 @@ export function createConversationChat(id: string, messages?: UIMessage[]) {
       chat.messages = messages;
       chat.clearError();
     },
-    async send(message: UIMessage, classification: PromptClassification, buildingSelection?: BuildingSelection) {
+    async send(message: UIMessage, buildingSelection?: BuildingSelection) {
       const previous = chat.messages;
       const turn: NonNullable<typeof pending> = { id: message.id };
       pending = turn;
       try {
-        await chat.sendMessage(message, { body: { dataClassification: classification, buildingSelection } });
+        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection } });
         return turn.confirmation;
       } finally {
         if (!turn.confirmation) chat.messages = previous;

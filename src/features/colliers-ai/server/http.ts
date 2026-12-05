@@ -13,10 +13,11 @@ import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifac
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
-import { MAX_TURNS, UnwrittenTurnConflict, firstTurnTitle, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
+import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
-import { recheckToolReceipt, restoreConversation } from './history';
+import { conversationDisclosureMode } from './disclosurePolicy';
+import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
 import { conversationMemory } from './memory';
 import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
@@ -90,7 +91,7 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
   };
 }
 
-async function body(request: Request) {
+async function body(request: Request, sizeError: 'LIMIT_REACHED' | 'INVALID_INPUT' = 'LIMIT_REACHED') {
   const reader = request.body?.getReader();
   if (!reader) throw new ColliersError('INVALID_INPUT');
   let size = 0;
@@ -100,7 +101,7 @@ async function body(request: Request) {
     if (next.done) break;
     if ((size += next.value.byteLength) > 1024 * 1024) {
       await reader.cancel();
-      throw new ColliersError('LIMIT_REACHED');
+      throw new ColliersError(sizeError);
     }
     chunks.push(next.value);
   }
@@ -114,7 +115,7 @@ export const status = withAiRequest(async ({ client, request, actor, feature }) 
 
 export const listConversations = withAiRequest(async data => {
   const { authority, actor, client, request } = data;
-  const items = await account(data, actor).list(authority.permissionRevision);
+  const items = await account(data, actor).list();
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
   return json({ conversations: items.map(conversationRef) });
 });
@@ -140,6 +141,14 @@ export const deleteConversation = (id: string) => withAiRequest(async data => {
   return new Response(null, { status: 204, headers: privateHeaders });
 });
 
+const renameSchema = z.strictObject({ title: z.string() });
+
+export const renameConversation = (id: string) => withAiRequest(async data => {
+  const { title } = renameSchema.parse(await body(data.request, 'INVALID_INPUT'));
+  const conversation = await account(data, data.actor).rename(id, title);
+  return json({ conversation: conversationRef(conversation) });
+});
+
 async function auditRequest(data: RequestContext, requestId: string, text: string, operation: string, replayReplacement?: () => Promise<string | undefined>, metadata?: Record<string, unknown>) {
   if (!data.keys) throw new ColliersError('SERVICE_UNAVAILABLE');
   const audit = createRpcAuditPort(data.client, data.actor, data.keys);
@@ -161,7 +170,7 @@ async function retryableReplay(data: RequestContext, store: ConversationStore, c
   const latest = await store.read(conversationId, status.state === 'failed' ? requestId : undefined);
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
   // Cancellation precedes any write. A failed storage call can be ambiguous even if a read is still empty.
-  if (latest.conversation.permissionRevision !== authority.permissionRevision || latest.turns.some(turn => turn.user.id === messageId)
+  if (latest.turns.some(turn => turn.user.id === messageId)
     || status.state === 'failed' && !latest.unwrittenFailure) return;
   // Multiple tabs or a lost response must converge on one replacement, whose audit receive remains exclusive.
   return createHash('sha256').update(JSON.stringify(['colliers-ai-v2-turn-retry/1', requestId])).digest('hex');
@@ -181,16 +190,15 @@ async function confirmStoredTurn({ client, actor, authority, request, keys }: Re
   const id = turnRequestId(actor.actorId, conversationId, turn.user.id);
   const readStatus = () => readOwnResult(client, actor, id, 'status', request.signal).catch(() => null);
   const status = await readStatus();
-  if (status?.permission_revision !== authority.permissionRevision) return false;
-  if (status.state === 'succeeded') return true;
-  if (status.state !== 'running' || !keys) return false;
+  if (status?.state === 'succeeded') return true;
+  if (status?.state !== 'running' || status.permission_revision !== authority.permissionRevision || !keys) return false;
   try {
     await createRpcAuditPort(client, actor, keys).append(id, 'succeeded', completedTurn(turn.evidence.length));
     return true;
   } catch {
     // Another reader or the original stream may have completed this transition.
     const latest = await readStatus();
-    return latest?.state === 'succeeded' && latest.permission_revision === authority.permissionRevision;
+    return latest?.state === 'succeeded';
   }
 }
 
@@ -218,7 +226,8 @@ export const chat = withAiRequest(async data => {
   const requestId = turnRequestId(actor.actorId, history.conversation.id, current.id);
   const checkAuthority = (signal: AbortSignal) => mayReadBusinessEvidence(
     context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
-  const disclosed = knowledgeDisclosureLedger();
+  const disclosureMode = conversationDisclosureMode();
+  const disclosed = knowledgeDisclosureLedger(disclosureMode);
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
     control, signal: request.signal, checkAuthority,
     checkKnowledgeDisclosure: (signal, destination) => disclosed.check(context(client, new Request(request.url, { signal }), actor), destination),
@@ -229,18 +238,17 @@ export const chat = withAiRequest(async data => {
   const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id),
     { buildingSelection: selection ?? null, dataClassification: payload.dataClassification });
   const evidence: ToolReceipt[] = [];
-  // A model can use an approved excerpt in a later tool argument in the same turn.
-  // A new turn can have a different destination or an expired disclosure approval.
-  const previousUsedKnowledge = history.turns.at(-1)?.evidence.some(receipt => isKnowledgeTool(receipt.name));
-  let state = previousUsedKnowledge ? undefined : memory.businessState;
+  const isolatePriorScope = disclosureMode === 'strict' && history.turns.at(-1)?.evidence.some(receipt => isKnowledgeTool(receipt.name));
+  let state = isolatePriorScope ? undefined : memory.businessState;
   let streamFailure = false;
   let writeStarted = false;
   let confirmed = false;
+  let savedTitle: string | undefined;
   async function recordFailure(detail: Record<string, unknown>) {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
   }
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools,
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
     async beforeResult(receipt) {
       await audit.append(requestId, 'tool_finished', { tool: receipt.name, evidence: receipt.evidence.map(item => item.evidenceId) });
     },
@@ -250,13 +258,14 @@ export const chat = withAiRequest(async data => {
     },
   });
   try {
-    const messages = await convertToModelMessages([...conversationMemory(memory.messages), current], { tools });
+    const messages = await convertToModelMessages([...conversationMemory(memory.messages, disclosureMode), current], { tools });
     const response = streamText({
       model: runtime.model, tools, messages, system: COLLIERS_AI_SYSTEM_PROMPT,
-      maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(6), toolCallConcurrency: 1,
+      maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(10), toolCallConcurrency: 4,
       abortSignal: request.signal, timeout: { stepMs: runtime.timeout },
       prepareStep: ({ stepNumber }) => selection && !mapAction ? {
-        activeTools: [...mapGroupTools, ...(selection.ids.length === 1 ? mapSingleTools : [])],
+        activeTools: [...mapGroupTools.filter(name => name !== 'compare_buildings' || selection.ids.length >= 2 && selection.ids.length <= 10),
+          ...(selection.ids.length === 1 ? mapSingleTools : [])],
         system: COLLIERS_AI_SYSTEM_PROMPT + '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。',
       } : mapAction ? (stepNumber === 0
         ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
@@ -283,7 +292,7 @@ export const chat = withAiRequest(async data => {
             return;
           }
           await checkAuthority(request.signal);
-          await store.append(history.conversation.id, history.turns.length, {
+          savedTitle = await store.append(history.conversation.id, history.turns.length, {
             user: current, assistant: responseMessage, evidence, businessState: state,
           }, () => { writeStarted = true; });
         } catch (error) {
@@ -304,7 +313,7 @@ export const chat = withAiRequest(async data => {
       stream: withTurnReceipt(stream, () => confirmed ? {
         type: 'data-turn-persisted', transient: true, data: {
           conversationId: history.conversation.id, messageId: current.id,
-          title: history.turns.length === 0 ? firstTurnTitle(current, history.conversation.createdAt) : undefined,
+          title: savedTitle,
         },
       } : undefined),
       headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },
@@ -364,8 +373,8 @@ export const knowledgeDocument = withAiRequest(async data => {
 export const exportEvidence = withAiRequest(async data => {
   const { request, client, actor, authority } = data;
   const { conversationId, evidence } = exportSchema.parse(await body(request));
-  const { conversation, turns } = await account(data, actor).read(conversationId);
-  if (conversation.permissionRevision !== authority.permissionRevision) throw new ColliersError('FORBIDDEN');
+  if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
+  const { turns } = await account(data, actor).read(conversationId);
   const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence.some(entry => entry.evidenceId === evidence.evidenceId));
   const stored = receipt?.evidence.find(entry => entry.evidenceId === evidence.evidenceId);
   if (!receipt || !stored || !verifyEvidence(stored, evidence.digest) || !isTrustedEvidencePayload(evidence, stored)) {
@@ -373,11 +382,12 @@ export const exportEvidence = withAiRequest(async data => {
   }
   if (!receipt.result || receipt.evidence[0].evidenceId !== stored.evidenceId) throw new ColliersError('INVALID_EVIDENCE');
   const businessContext = context(client, request, actor);
-  const result = await recheckToolReceipt(businessContext, receipt, true);
-  if (!result) throw new ColliersError('INVALID_EVIDENCE');
+  validateStoredReceipt(businessContext, receipt, true);
   const requestId = randomUUID();
   const audit = await auditRequest(data, requestId, '', 'export');
   try {
+    const result = needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    if (!result) throw new ColliersError('INVALID_EVIDENCE');
     const bytes = await buildXlsx(result);
     await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
     await account(data, actor).read(conversationId);

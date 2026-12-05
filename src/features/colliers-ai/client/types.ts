@@ -32,6 +32,7 @@ export type ToolOutputPayload =
     status: 'ok' | 'no_data';
     evidence: EvidenceSummaryItem[];
     unindexedAuthorizedCount?: number;
+    unavailableCitationCount?: number;
     citations?: KnowledgeCitation[];
     table?: ToolTablePayload;
     coverage?: ReturnType<typeof assessPeriodCoverage>;
@@ -44,14 +45,8 @@ export type ToolOutputPayload =
     modelAllowed: boolean;
   };
 
-export const promptClassifications = [
-  { value: 'internal', label: '内部数据' },
-  { value: 'confidential', label: '机密数据' },
-  { value: 'restricted', label: '受限数据' },
-] as const;
-export type PromptClassification = typeof promptClassifications[number]['value'];
-export type Draft = { text: string; classification: PromptClassification };
-export const EMPTY_DRAFT: Draft = { text: '', classification: 'internal' };
+export type Draft = { text: string };
+export const EMPTY_DRAFT: Draft = { text: '' };
 
 export { TOOL_LABELS } from '../tool-labels';
 

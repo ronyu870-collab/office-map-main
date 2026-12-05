@@ -141,7 +141,7 @@
 }
 .entrySend:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
 .entrySend:disabled { background: #E9EDF2; color: #667588; cursor: default; }
-.entryFooter, .entryExamples, .entryFallback { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.entryFooter, .entryExamples { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .entryFooter { justify-content: space-between; margin-top: 12px; }
 .entryFooter button { min-height: 44px; height: auto; padding-inline: 12px; font-size: 14px; }
 .entryExamples button {
@@ -151,7 +151,7 @@
   color: var(--cd-color-text-primary);
 }
 .entryExamples button:hover { background: var(--cd-color-brand-soft); color: var(--cd-color-brand); }
-.entryFallback button { color: var(--cd-color-text-secondary); }
+.entryFooter .entryRestore { margin-inline-start: auto; color: var(--cd-color-text-secondary); }
 :is(.entrySend, .entryExamples button):focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 2px; }
 .composer { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; padding: 12px 12px 12px 16px; background: var(--cd-color-surface); border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-ai-composer); transition: border-color var(--cd-motion-fast); }
 .composer:hover { border-color: var(--cd-color-border-strong); }

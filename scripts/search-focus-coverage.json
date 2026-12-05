@@ -12,6 +12,18 @@
     ]
   },
   {
+    "id": "colliers-ai-conversation-history-focus",
+    "roots": [
+      "src/features/colliers-ai/client/ColliersAiWorkspace.tsx"
+    ],
+    "file": "src/app/ai/page.test.tsx",
+    "cases": [
+      "keeps the same history search focused across filtering on wide=true",
+      "keeps the same history search focused across filtering on wide=false",
+      "renames the current conversation in place and cancels by Escape, blur or the cancel button"
+    ]
+  },
+  {
     "id": "homepage-query-composer",
     "roots": [
       "src/components/home/HomeQuery.tsx",

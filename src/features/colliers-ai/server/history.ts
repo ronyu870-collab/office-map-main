@@ -1,22 +1,31 @@
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import { verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
+import { quarterSchema, verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
 import type { ConversationHistory } from './conversations';
 import { ColliersError } from './errors';
+import { conversationDisclosureMode } from './disclosurePolicy';
 import { summarizeEvidence, type ToolReceipt } from './tools';
-import { isKnowledgeTool, restoreKnowledgeCitations, type KnowledgeCitation } from './tools/knowledge';
+import { isKnowledgeTool, restoreKnowledgeCitations } from './tools/knowledge';
 import { readBusinessTool } from './tools/read';
 
-export async function refreshReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
+export function needsCurrentResult(name: ToolReceipt['name']) {
+  return name === 'query_submarket_profile' || name === 'query_future_supply' || name === 'compare_buildings' || name === 'search_research_reports';
+}
+
+export function validateStoredReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
   const actor = context.actor;
   if (!actor || (!receipt.evidence.length && receipt.name !== 'search_knowledge_base') || receipt.evidence.some(item => !verifyEvidence(item)
     || item.accessPolicy.actorId !== actor.actorId || item.accessPolicy.effectiveUserId !== actor.effectiveUserId
     || (exporting && !item.accessPolicy.exportAllowedAtRead))) throw new ColliersError(exporting ? 'FORBIDDEN' : 'INVALID_EVIDENCE');
-  if (isKnowledgeTool(receipt.name)) {
-    if (exporting) throw new ColliersError('FORBIDDEN');
-    return { citations: await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision) };
-  }
-  const current = await readBusinessTool(context, receipt.name, receipt.input);
+}
+
+// Pitch handoff continues to require an exact, currently authorized business result.
+export async function refreshReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
+  validateStoredReceipt(context, receipt, exporting);
+  if (isKnowledgeTool(receipt.name)) throw new ColliersError('FORBIDDEN');
+  const period = quarterSchema.safeParse(receipt.evidence[0]?.period);
+  const input = receipt.name === 'compare_buildings' && period.success ? { ...receipt.input, period: period.data } : receipt.input;
+  const current = await readBusinessTool(context, receipt.name, input);
   if (!('evidence' in current)) throw new ColliersError('FORBIDDEN');
   const evidence: readonly Evidence[] = [...current.evidence.evidence,
     ...('additionalEvidence' in current ? current.additionalEvidence : [])];
@@ -40,10 +49,6 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
   return { result: 'result' in current ? current.result : undefined, chart: 'chart' in current ? current.chart as ResultChart : undefined };
 }
 
-export async function recheckToolReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
-  return (await refreshReceipt(context, receipt, exporting)).result;
-}
-
 function coverageWithoutReadTime(value: EvidenceValue) {
   if (!value || typeof value !== 'object' || !('coverage' in value)) return value;
   const coverage = value.coverage;
@@ -55,32 +60,45 @@ function coverageWithoutReadTime(value: EvidenceValue) {
 const sameTable = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 export async function restoreConversation(context: BusinessQueryContext, authority: DataAuthority, history: ConversationHistory) {
-  if (history.conversation.permissionRevision !== authority.permissionRevision) throw new ColliersError('FORBIDDEN');
+  const { conversation } = history;
+  const { actor } = context;
+  if (!actor || conversation.actorId !== actor.actorId || conversation.effectiveUserId !== actor.effectiveUserId
+    || conversation.actorId !== authority.actorId || conversation.effectiveUserId !== authority.effectiveUserId) {
+    throw new ColliersError('FORBIDDEN');
+  }
   const receipts = history.turns.flatMap(turn => turn.evidence);
+  for (const receipt of receipts) validateStoredReceipt(context, receipt);
   const receiptKey = (r: ToolReceipt) => JSON.stringify([r.name, r.input, r.knowledgeRevision, r.evidence.map(item => item.digest)]);
-  const unique = [...new Map(receipts.map(receipt => [receiptKey(receipt), receipt])).entries()];
-  const refreshed = new Map<string, KnowledgeCitation[]>();
+  const unique = [...new Map(receipts.filter(receipt => isKnowledgeTool(receipt.name)).map(receipt => [receiptKey(receipt), receipt])).entries()];
+  const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>>>();
+  const mode = conversationDisclosureMode();
   for (let offset = 0; offset < unique.length; offset += 4) {
     await Promise.all(unique.slice(offset, offset + 4).map(async ([key, receipt]) => {
-      const read = await refreshReceipt(context, receipt);
-      if (read.citations) refreshed.set(key, read.citations);
+      refreshed.set(key, await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, historical: true }));
     }));
   }
   const messages: UIMessage[] = history.turns.flatMap(turn => {
+    let unavailable = false;
     const parts = turn.assistant.parts.map(part => {
       if (!isToolUIPart(part) || part.state !== 'output-available' || !isKnowledgeTool(getToolName(part))) return part;
       if (part.output && typeof part.output === 'object' && 'status' in part.output && part.output.status === 'error') return part;
       const receipt = turn.evidence.find(item => item.name === getToolName(part) && item.toolCallId === part.toolCallId);
-      const citations = receipt && refreshed.get(receiptKey(receipt));
-      if (!receipt || !citations) throw new ColliersError('INVALID_EVIDENCE');
+      const read = receipt && refreshed.get(receiptKey(receipt));
+      if (!receipt || !read) throw new ColliersError('INVALID_EVIDENCE');
+      const { citations, accessibleEvidence } = read;
+      unavailable ||= read.unavailable > 0;
       return { ...part, output: { status: citations.length ? 'ok' : 'no_data', citations, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
-        evidence: receipt.evidence.map(summarizeEvidence), modelAllowed: false } };
+        unavailableCitationCount: read.unavailable || undefined, evidence: accessibleEvidence.map(summarizeEvidence),
+        modelAllowed: citations.length > 0 && mode === 'open' } };
     });
-    return [turn.user, { ...turn.assistant, parts }];
+    // A saved synthesis can quote a withdrawn passage. Keep the available result cards.
+    return [turn.user, { ...turn.assistant, parts: unavailable ? parts.filter(part => part.type !== 'text') : parts }];
   });
-  const lastTurn = history.turns.at(-1);
-  return { messages, businessState: lastTurn?.businessState,
-    evidence: receipts.flatMap(receipt => receipt.evidence.map(({ evidenceId, digest, accessPolicy }) => ({
+  // Older turns could save the knowledge query as their last business scope.
+  const businessState = history.turns.findLast(turn => !turn.businessState || !isKnowledgeTool(turn.businessState.tool))?.businessState;
+  return { messages, businessState,
+    evidence: receipts.flatMap(receipt => (isKnowledgeTool(receipt.name)
+      ? refreshed.get(receiptKey(receipt))?.accessibleEvidence ?? [] : receipt.evidence).map(({ evidenceId, digest, accessPolicy }) => ({
       evidenceId, digest, permissionRevision: accessPolicy.permissionRevision,
     }))),
   };

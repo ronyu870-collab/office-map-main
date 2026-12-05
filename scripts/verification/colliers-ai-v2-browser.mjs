@@ -36,13 +36,13 @@ const chart = {
 const part = (toolName, output) => ({ type: `tool-${toolName}`, state: 'output-available', toolCallId: toolName, input: {}, output });
 const originalTitle = '合成办公楼技术说明-' + 'LongTitle'.repeat(14);
 const citation = { documentId: id, title: originalTitle, buildingName: '合成大厦', submarket: 'CBD', sourceSha256: 'a'.repeat(64),
-  sourceVersion: 'b'.repeat(64), passages: [{ chunkId: other.id, locator: '正文第 4 段', excerpt: '合成摘录 ' + 'Specification'.repeat(22) }] };
+  sourceVersion: 'b'.repeat(64), passages: [{ chunkId: other.id, locator: '正文第 4 段', excerpt: '合成摘录 ' + 'Specification'.repeat(22), modelAllowed: true }] };
 const messages = [
   { id: 'prompt', role: 'user', parts: [{ type: 'text', text: '查看 CBD 空置率趋势与示例楼宇单元。' }] },
   { id: 'reply', role: 'assistant', parts: [
     { type: 'text', text: '以下为合成的市场及楼宇样本。' },
-    part('query_floor_info', { status: 'ok', table, evidence, exportableRows: ['example-1201'], limitations: [limitation], modelAllowed: false }),
-    part('search_knowledge_base', { status: 'ok', citations: [citation], evidence: [], modelAllowed: false }),
+    part('query_floor_info', { status: 'ok', table, evidence, exportableRows: ['example-1201'], limitations: [limitation], modelAllowed: true }),
+    part('search_knowledge_base', { status: 'ok', citations: [citation], evidence: [], modelAllowed: true }),
     part('query_market_trend', { status: 'ok', chart, evidence: [], modelAllowed: true }),
   ] },
 ];
@@ -61,6 +61,7 @@ try {
     const context = await browser.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile,
       serviceWorkers: 'block', locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     try {
+      let otherConversation = { ...other };
       await context.routeWebSocket(/^wss:\/\/example\.supabase\.co/, ws => ws.close());
       await context.addInitScript(({ origin, session }) => {
         if (location.origin !== origin) return;
@@ -73,11 +74,17 @@ try {
         if (url.origin === base.origin) {
           const api = '/api/v2/ai';
           if (url.pathname === `${api}/status`) return route.fulfill({ json: { enabled: true, rollout: 'actor', model: { role: 'chat.agent', available: true, provider: 'deepseek' } } });
-          if (url.pathname === `${api}/conversations`) return route.fulfill({ json: { conversations: [conversation, other] } });
+          if (url.pathname === `${api}/conversations`) return route.fulfill({ json: { conversations: [conversation, otherConversation] } });
           if (url.pathname === `${api}/conversations/${id}`) return route.fulfill({ json: { conversation, messages, evidence } });
-          if (url.pathname === `${api}/conversations/${other.id}`) return route.fulfill({ json: { conversation: other, messages: [
-            { id: 'other', role: 'assistant', parts: [{ type: 'text', text: '这是另一条历史会话。' }] },
-          ], evidence: [] } });
+          if (url.pathname === `${api}/conversations/${other.id}`) {
+            if (request.method() === 'PATCH') {
+              otherConversation = { ...otherConversation, title: request.postDataJSON().title };
+              return route.fulfill({ json: { conversation: otherConversation } });
+            }
+            return route.fulfill({ json: { conversation: otherConversation, messages: [
+              { id: 'other', role: 'assistant', parts: [{ type: 'text', text: '这是另一条历史会话。' }] },
+            ], evidence: [] } });
+          }
           if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [] } });
           return route.continue();
         }
@@ -93,12 +100,37 @@ try {
       page.on('pageerror', error => errors.push(error.message));
       page.setDefaultTimeout(12000);
       await page.goto(new URL('/ai', base).href);
+      const composer = page.getByRole('form', { name: '提问' });
+      await composer.getByRole('textbox', { name: '输入问题' }).waitFor();
+      assert.equal(await composer.getByRole('combobox').count(), 0);
+      assert.equal(await page.getByLabel('提问数据分级').count(), 0);
       const historyToggle = page.getByRole('button', { name: '会话历史', exact: true });
       const history = mobile ? page.getByRole('dialog', { name: '会话历史' }) : page.getByRole('complementary');
       if (mobile) await historyToggle.click();
       await history.getByRole('button', { name: other.title, exact: true }).click();
       await page.getByText('这是另一条历史会话。').waitFor();
       if (mobile) { await history.waitFor({ state: 'hidden' }); await historyToggle.click(); }
+      const search = history.getByRole('searchbox', { name: '搜索历史会话' });
+      await search.click();
+      await page.keyboard.type('没有匹配');
+      await history.getByText('未找到匹配会话', { exact: true }).waitFor();
+      assert.ok(await search.evaluate(input => document.activeElement === input && input.value === '没有匹配'));
+      await search.fill('租金');
+      const otherRow = history.locator(`[data-conversation-id="${other.id}"]`);
+      if (!mobile) await otherRow.hover();
+      const rename = otherRow.getByRole('button', { name: /重命名/ });
+      const remove = otherRow.getByRole('button', { name: /删除/ });
+      for (const control of [search, rename, remove]) assert.ok((await control.boundingBox()).height >= 44);
+      if (mobile) assert.ok(await rename.evaluate(button => getComputedStyle(button.parentElement).opacity === '1'));
+      await rename.click();
+      const editor = history.getByRole('textbox', { name: '会话标题' });
+      assert.ok(await editor.evaluate(input => document.activeElement === input && input.selectionEnd === input.value.length));
+      await editor.pressSequentially('季度租金回顾');
+      assert.ok(await editor.evaluate(input => document.activeElement === input));
+      await history.getByRole('button', { name: '保存标题' }).click();
+      await history.getByRole('button', { name: '季度租金回顾', exact: true }).waitFor();
+      await page.getByRole('heading', { name: '季度租金回顾' }).waitFor();
+      await search.clear();
       await history.getByRole('button', { name: conversation.title, exact: true }).click();
       if (mobile) await history.waitFor({ state: 'hidden' });
 

@@ -38,7 +38,7 @@
   cursor: pointer;
 }
 
-.workspace :is(button, a, summary, select, textarea, [tabindex]):focus-visible,
+.workspace :is(button, a, summary, select, textarea, input, [tabindex]):focus-visible,
 .fallback :is(a, button):focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 2px; }
 .workspace :is(button, .control, select):hover:not(:disabled), .fallback :is(a, button):hover { background: var(--cd-color-control-active); }
 .workspace :is(button, select):disabled { cursor: default; opacity: .55; }
@@ -143,34 +143,6 @@
 .composer textarea::placeholder { color: var(--cd-color-text-secondary); }
 .scopeSummary { margin-block-end: .5rem; color: var(--cd-color-text-secondary); }
 .composerActions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
-.classification {
-  position: relative;
-  order: -1;
-  color: var(--cd-color-brand);
-  background: #EDF3FA;
-  border-radius: 10px;
-}
-.classification[data-level='confidential'] { color: #6A4A17; background: #F8F0E2; }
-.classification[data-level='restricted'] { color: #843E46; background: #F9ECEE; }
-.classification::before {
-  position: absolute;
-  inset: 50% auto auto .75rem;
-  translate: 0 -50%;
-  width: .375rem;
-  height: .375rem;
-  border-radius: 50%;
-  background: currentColor;
-  content: '';
-  pointer-events: none;
-}
-.classification svg { position: absolute; inset: 50% .625rem auto auto; translate: 0 -50%; width: 1rem; height: 1rem; pointer-events: none; }
-.workspace .classification select {
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  padding-inline: 1.5rem 2rem;
-  border-radius: 10px;
-}
 .workspace .primary { margin-inline-start: auto; width: 44px; border-radius: 10px; background: var(--cd-color-brand); color: white; }
 .workspace .primary:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
 .workspace .primary:disabled { background: #E9EDF2; color: #667588; opacity: 1; }
@@ -202,16 +174,36 @@
   box-shadow: 0 1px 3px rgb(34 58 85 / .05);
 }
 .history > p { padding-inline: .5rem; }
-.historyList { min-height: 0; padding: .125rem; overflow: auto; overscroll-behavior: contain; }
+.historySearch { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+.historySearch > svg { grid-area: 1 / 1; margin-inline: .75rem; color: var(--cd-color-text-secondary); z-index: 1; pointer-events: none; }
+.history input {
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: .75rem;
+  border: 1px solid var(--ai-line);
+  border-radius: 8px;
+  background: var(--ai-white);
+  color: var(--cd-color-text-primary);
+  font-size: 1rem;
+}
+.historySearch input { grid-area: 1 / 1 / 2 / -1; padding-inline-start: 2.375rem; }
+.historySearch input::placeholder { color: var(--cd-color-text-secondary); }
+.historyList { flex: 1; min-height: 0; padding: .125rem; overflow: auto; overscroll-behavior: contain; }
+.history .legacyHistory { justify-content: start; color: var(--cd-color-text-secondary); font-size: .875rem; }
+.history .legacyHistory:hover { color: var(--cd-color-brand); background: var(--cd-color-control-active); }
 .historyList section + section { margin-block-start: 1rem; }
 .historyList h2 { margin: .375rem .5rem .25rem; color: var(--cd-color-text-secondary); font-size: .8125rem; font-weight: 500; }
 .historyRow { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 8px; }
-.historyRow button:first-child { min-width: 0; justify-content: start; text-align: start; }
-.historyRow:has([aria-current='true']) { background: #E0EAF6; color: var(--cd-color-brand); font-weight: 600; }
-.deleteChat { color: var(--cd-color-text-secondary); }
+.historyRow[hidden] { display: none; }
+.historyRow .openChat { min-width: 0; justify-content: start; text-align: start; }
+.historyRow[data-current] { background: #E0EAF6; color: var(--cd-color-brand); font-weight: 600; }
+.historyActions { display: flex; color: var(--cd-color-text-secondary); }
+.historyEditor { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+.historyEditor button[type='submit'] { color: var(--cd-color-brand); }
+.renameError { padding: .25rem .5rem; color: var(--cd-color-danger); }
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   .historyRow { grid-template-columns: minmax(0, 1fr); }
-  .deleteChat {
+  .historyActions {
     position: absolute;
     inset-block: 0;
     inset-inline-end: 0;
@@ -219,9 +211,9 @@
     pointer-events: none;
     background: var(--ai-sidebar);
   }
-  .historyRow:has([aria-current='true']) .deleteChat { background: #E0EAF6; }
-  .historyRow:is(:hover, :focus-within, [data-confirm]) button:first-child { padding-inline-end: 2.75rem; }
-  .historyRow:is(:hover, :focus-within, [data-confirm]) .deleteChat { opacity: 1; pointer-events: auto; }
+  .historyRow[data-current] .historyActions { background: #E0EAF6; }
+  .historyRow:is(:hover, :focus-within, [data-confirm]) .openChat { padding-inline-end: 5.5rem; }
+  .historyRow:is(:hover, :focus-within, [data-confirm]) .historyActions { opacity: 1; pointer-events: auto; }
 }
 .confirm { margin-block-end: .5rem; padding: .5rem; border-radius: 8px; background: var(--ai-white); }
 .confirm button:last-child { color: var(--cd-color-danger); }
@@ -254,6 +246,19 @@
 .tableScroll td { border-top: 1px solid var(--cd-color-border); background: var(--cd-color-surface-alt); }
 .tableScroll .numeric { text-align: end; font-variant-numeric: tabular-nums; }
 .chart { width: 100%; height: 17rem; min-width: 0; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-lg); background: var(--cd-color-surface-alt); }
+.answerActions { display: flex; margin-inline-start: -.5rem; }
+.copyAnswer { min-width: 5.5rem; color: var(--cd-color-brand); }
+.followUps { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: -.5rem; min-width: 0; }
+.workspace .followUps button {
+  max-width: 100%;
+  padding: .5rem .75rem;
+  background: var(--ai-sidebar);
+  color: var(--cd-color-text-primary);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.workspace .followUps button:hover { background: var(--cd-color-control-active); }
+.clipboardBuffer { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 .evidence, .methodology { min-width: 0; }
 .methodologyContent { display: grid; gap: var(--cd-space-2); color: var(--cd-color-text-secondary); }

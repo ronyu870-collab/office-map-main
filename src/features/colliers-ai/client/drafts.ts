@@ -49,8 +49,8 @@ export function readDrafts(scope: string | null): Drafts {
     const slots = Object.fromEntries(Object.entries(saved?.slots ?? {}).filter(([key, slot]) =>
       (isNewDraftSlot(key) || conversationSlotId.test(key)) && !!slot && typeof slot.text === 'string' && slot.text.length <= 8000
       && (!slot.buildingSelection || buildingSelectionSchema.safeParse(slot.buildingSelection).success)
-      && slot.classification === 'internal'
-      && (!slot.pending || typeof slot.pending.id === 'string' && slot.pending.id.length > 0 && slot.pending.id.length <= 128)));
+      && (!slot.pending || typeof slot.pending.id === 'string' && slot.pending.id.length > 0 && slot.pending.id.length <= 128))
+      .map(([key, { text, pending, buildingSelection }]) => [key, { text, pending, buildingSelection }]));
     let selected = saved?.selected;
     const legacyMap = slots.new;
     if (legacyMap?.buildingSelection) {
@@ -72,14 +72,14 @@ export function openWorkspaceDrafts(scope: string | null, search: string): Draft
   const slots = { ...drafts.slots };
   if (!map) return { slots, selected: 'new' };
   const selected = selectionSlot(map.selection);
-  slots[selected] ??= { text: map.question, classification: 'internal', buildingSelection: map.selection };
+  slots[selected] ??= { text: map.question, buildingSelection: map.selection };
   return { slots, selected };
 }
 
 export function writeDrafts(scope: string | null, drafts: Drafts, excluded?: ReadonlySet<string>) {
   if (!scope) return;
   try {
-    const slots = Object.fromEntries(Object.entries(drafts.slots).filter(([id, slot]) => slot.classification === 'internal' && !excluded?.has(id)));
+    const slots = Object.fromEntries(Object.entries(drafts.slots).filter(([id]) => !excluded?.has(id)));
     const selected = drafts.selected && Object.hasOwn(slots, drafts.selected) ? drafts.selected : undefined;
     if (Object.keys(slots).length) sessionStorage.setItem(prefix + scope, JSON.stringify({ slots, selected }));
     else sessionStorage.removeItem(prefix + scope);
