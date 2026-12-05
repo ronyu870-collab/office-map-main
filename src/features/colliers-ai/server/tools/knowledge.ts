@@ -2,9 +2,9 @@ import 'server-only';
 import { z } from 'zod';
 import type { BusinessQueryContext, Evidence } from '@/src/lib/business-core';
 import {
-  configuredKnowledgeEmbeddingProvider, originalAccessInputSchema,
+  configuredKnowledgeEmbeddingProvider, expandKnowledgeConcepts, hybridSearchInputSchema, originalAccessInputSchema,
   readKnowledgePassage, resolveKnowledgeReference, searchHybridKnowledge, sha256Schema,
-  synchronizePendingKnowledge, type KnowledgePassage, type ModelDisclosure,
+  synchronizePendingKnowledge, type HybridSearchInput, type KnowledgePassage, type ModelDisclosure,
 } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import type { DisclosureMode } from '../disclosurePolicy';
@@ -60,34 +60,108 @@ function groupCitations(passages: readonly BoundPassage[]) {
   return [...documents.values()];
 }
 
+type AllowedKnowledgeSearch = Extract<Awaited<ReturnType<typeof searchHybridKnowledge>>, { allowed: true }>;
+type SearchCitation = AllowedKnowledgeSearch['citations'][number];
+
+function takeDistinctCitations(citations: readonly SearchCitation[], limit: number) {
+  const distinct = new Map<string, SearchCitation>();
+  for (const citation of citations) {
+    if (!distinct.has(citation.chunkId)) distinct.set(citation.chunkId, citation);
+    if (distinct.size === limit) break;
+  }
+  return [...distinct.values()];
+}
+
+function mergeSearchCitations(groups: readonly (readonly SearchCitation[])[], limit: number) {
+  // Consider each query's best result before any query's second-best result.
+  const ranked = groups.flatMap(group => group.map((citation, rank) => ({ citation, rank })))
+    .sort((a, b) => a.rank - b.rank);
+  return takeDistinctCitations(ranked.map(({ citation }) => citation), limit);
+}
+
+function balanceBuildingCitations(groups: readonly (readonly SearchCitation[])[], limit: number) {
+  const byScore = (a: SearchCitation, b: SearchCitation) => b.rrfScore - a.rrfScore;
+  const representatives = groups.flatMap(group => group.slice(0, 1)).sort(byScore);
+  const remaining = groups.flatMap(group => group.slice(1)).sort(byScore);
+  return takeDistinctCitations([...representatives, ...remaining], limit);
+}
+
+async function searchKnowledgeTool(current: ReturnType<typeof knowledgeContext>, input: ToolInput,
+  disclosure?: ModelDisclosure, queryClassification?: DataClassification) {
+  const { query, extraQueries = [], limit: requestedLimit, ...filters } = toolSchemas.search_knowledge_base.parse(input);
+  const limit = hybridSearchInputSchema.shape.limit.parse(requestedLimit);
+  const buildingIds = [...new Set(filters.buildingIds?.map(id => id.toLowerCase()))];
+  if (filters.buildingIds) filters.buildingIds = buildingIds;
+  const isComparison = buildingIds.length >= 2;
+  const embeddingProvider = configuredKnowledgeEmbeddingProvider();
+  const embeddings = new Map<string, ReturnType<typeof embeddingProvider.embed>>();
+  const searchProvider = { ...embeddingProvider, embed: (request: Parameters<typeof embeddingProvider.embed>[0]) => {
+    // Reuse the same query vector across buildings. Each search still checks its own authority.
+    const key = JSON.stringify(request.texts);
+    const existing = embeddings.get(key);
+    if (existing) return existing;
+    const pending = embeddingProvider.embed(request);
+    embeddings.set(key, pending);
+    return pending;
+  } };
+  const search = async (args: HybridSearchInput, revision?: string) => {
+    const result = await searchHybridKnowledge(current, args, {
+      embeddingProvider: searchProvider, modelDisclosure: disclosure, queryClassification,
+    });
+    if (!result.allowed || (revision && result.permissionRevision !== revision)) throw new ColliersError('FORBIDDEN');
+    return result;
+  };
+  const primary = await search({ query, filters, limit: isComparison ? 1 : limit });
+  const knowledgeRevision = primary.permissionRevision;
+  let indexed = 0;
+  if (primary.unindexedAuthorizedCount > 0) {
+    const syncSignal = AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]);
+    try {
+      indexed = await synchronizePendingKnowledge({ ...current, signal: syncSignal }, embeddingProvider, { filters, maxDocuments: 5 });
+    } catch (error) {
+      if (current.signal.aborted) throw error;
+      if (error instanceof Error && ['QUERY_DENIED', 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED'].includes(error.message)) {
+        throw new ColliersError('FORBIDDEN');
+      }
+      // Keep searching indexed passages and preserve the outstanding count.
+    }
+  }
+
+  const expanded = expandKnowledgeConcepts(query).join(' ').slice(0, 512).trimEnd();
+  const searchScope = async (scope: typeof filters, quota: number, first?: AllowedKnowledgeSearch) => {
+    const main = first ?? await search({ query, filters: scope, limit: quota }, knowledgeRevision);
+    const seen = new Set([query.normalize('NFKC').toLowerCase()]);
+    const more = main.citations.length < 2 && expanded ? [...extraQueries, expanded] : extraQueries;
+    const supplemental = more.filter(term => {
+      const key = term.normalize('NFKC').toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const results = await Promise.all(supplemental.map(term => search({ query: term, filters: scope, limit: quota }, knowledgeRevision)));
+    return { citations: mergeSearchCitations([main.citations, ...results.map(result => result.citations)], quota),
+      unindexedAuthorizedCount: main.unindexedAuthorizedCount };
+  };
+
+  const scopes: Awaited<ReturnType<typeof searchScope>>[] = [];
+  if (isComparison) {
+    const concurrency = 8;
+    for (let start = 0; start < buildingIds.length; start += concurrency) {
+      scopes.push(...await Promise.all(buildingIds.slice(start, start + concurrency)
+        .map(id => searchScope({ ...filters, buildingIds: [id] }, limit))));
+    }
+  } else {
+    scopes.push(await searchScope(filters, limit, indexed > 0 ? undefined : primary));
+  }
+  const citations = isComparison ? balanceBuildingCitations(scopes.map(scope => scope.citations), limit) : scopes[0].citations;
+  return { knowledgeRevision, unindexedAuthorizedCount: scopes.reduce((count, scope) => count + scope.unindexedAuthorizedCount, 0),
+    evidence: { evidence: citations.map(item => item.evidence) } };
+}
+
 export async function readKnowledgeTool(context: BusinessQueryContext, name: 'search_knowledge_base' | 'read_knowledge_passage',
   input: ToolInput, disclosure?: ModelDisclosure, queryClassification?: DataClassification) {
   const current = knowledgeContext(context);
-  if (name === 'search_knowledge_base') {
-    const { query, limit, ...filters } = toolSchemas[name].parse(input);
-    const embeddingProvider = configuredKnowledgeEmbeddingProvider();
-    const search = () => searchHybridKnowledge(current, { query, filters, limit }, {
-      embeddingProvider, modelDisclosure: disclosure, queryClassification,
-    });
-    let result = await search();
-    if (result.allowed && result.unindexedAuthorizedCount > 0) {
-      const syncSignal = AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]);
-      let indexed = 0;
-      try {
-        indexed = await synchronizePendingKnowledge({ ...current, signal: syncSignal }, embeddingProvider, { filters, maxDocuments: 5 });
-      } catch (error) {
-        if (current.signal.aborted) throw error;
-        if (error instanceof Error && ['QUERY_DENIED', 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED'].includes(error.message)) {
-          throw new ColliersError('FORBIDDEN');
-        }
-        // Keep the initial search and its pending count when synchronization is unavailable.
-      }
-      if (indexed > 0) result = await search();
-    }
-    if (!result.allowed) throw new ColliersError('FORBIDDEN');
-    return { knowledgeRevision: result.permissionRevision, unindexedAuthorizedCount: result.unindexedAuthorizedCount,
-      evidence: { evidence: result.citations.map(item => item.evidence) } };
-  }
+  if (name === 'search_knowledge_base') return searchKnowledgeTool(current, input, disclosure, queryClassification);
   const args = toolSchemas[name].parse(input);
   let bound;
   if (args.expectedSourceSha256) bound = { ...args, expectedSourceSha256: args.expectedSourceSha256 };

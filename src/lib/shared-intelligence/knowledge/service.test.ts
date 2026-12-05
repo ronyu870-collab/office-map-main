@@ -59,7 +59,7 @@ describe('hybrid knowledge service', () => {
     expect(output).toMatchObject({ allowed: true, documentCount: 1, permissionRevision: revision, version: HYBRID_KNOWLEDGE_VERSION });
     expect(rpc).toHaveBeenCalledWith('ai_knowledge_hybrid_search', {
       p_actor: context.identity.actorId, p_effective: context.identity.actorId, p_session: context.identity.sessionId,
-      p_query: query, p_embedding: expect.any(String), p_embedding_model: 'local-deterministic-1024', p_filters: filters, p_limit: 2,
+      p_query: query, p_embedding: expect.any(String), p_embedding_model: 'local-deterministic-1024-v2', p_filters: filters, p_limit: 2,
     });
     if (!output.allowed) throw new Error('expected authorized result');
     const citation = output.citations[0];

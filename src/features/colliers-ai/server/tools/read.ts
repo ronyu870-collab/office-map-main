@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  canonicalBusinessSubmarket, narrowCatalogScope, projectResultRows, queryBuildingAssets, queryBuildingProfile, queryEntityResolution,
+  canonicalBusinessSubmarket, delivery, narrowCatalogScope, projectResultRows, queryBuildingAssets, queryBuildingProfile, queryEntityResolution,
   queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema,
   type BusinessQueryContext, type NumericField, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
@@ -9,9 +9,13 @@ import { prepareBuildingIntent } from '@/src/lib/intelligence/query/buildingInte
 import { loadDataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { buildResultChart } from '@/src/lib/intelligence/query/charts';
+import { metricLabels } from '@/src/lib/intelligence/query/multiMetricView';
 import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import { readKnowledgeTool } from './knowledge';
+import { compareBuildings } from './compare';
+import { readFutureSupply, readSubmarketProfiles } from './project';
+import { readResearchReports } from './reports';
 import { toolSchemas, type ToolName, type ToolInput } from './schemas';
 
 type Metric = 'vacancy' | 'rent' | 'totalArea';
@@ -30,9 +34,9 @@ async function scoped(context: BusinessQueryContext, input: Parameters<typeof sc
   return scope;
 }
 async function formalPeriod(context: BusinessQueryContext, scope: QueryPlan['scope'], period: z.infer<typeof quarterSchema> | undefined,
-  fields: NumericField[]) {
+  fieldGroups: NumericField[][]) {
   if (period) return period;
-  const latest = await queryLatestFormalPeriods(context, scope, [fields]);
+  const latest = await queryLatestFormalPeriods(context, scope, fieldGroups);
   if (!latest.latestFormal || latest.availability.truncated) throw new Error('NO_FORMAL_PERIOD');
   return latest.latestFormal;
 }
@@ -65,6 +69,10 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'search_knowledge_base':
     case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
+    case 'compare_buildings': return compareBuildings(context, toolSchemas.compare_buildings.parse(input));
+    case 'query_submarket_profile': return readSubmarketProfiles(context, toolSchemas.query_submarket_profile.parse(input).submarkets);
+    case 'query_future_supply': return readFutureSupply(context, toolSchemas.query_future_supply.parse(input));
+    case 'search_research_reports': return readResearchReports(context, toolSchemas.search_research_reports.parse(input));
     case 'get_building_profile': {
       const p = toolSchemas.get_building_profile.parse(input);
       return queryBuildingProfile(context, p.building_id, p.fields);
@@ -84,7 +92,7 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         [p.minRent, 'netEffectiveRent', 'gte'], [p.maxRent, 'netEffectiveRent', 'lte']] as const;
       const terms = bounds.flatMap(([value, field, operator]) => value === undefined ? [] : [{ field, operator, value: String(value) }]);
       const fields = [...new Set(terms.map(term => term.field))];
-      const period = fields.length ? await formalPeriod(context, scope, p.period, fields) : null;
+      const period = fields.length ? await formalPeriod(context, scope, p.period, [fields]) : null;
       return queryMarket(context, { operation: 'list', scope, period, fields,
         filter: terms.length ? { operator: 'and', terms } : undefined }, p.limit ?? 50);
     }
@@ -93,24 +101,40 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const field = p.field ?? 'netEffectiveRent';
       const scope = await scoped(context, p);
       const period = ['totalArea', 'vacantArea', 'netEffectiveRent'].includes(field)
-        ? await formalPeriod(context, scope, p.period, [field]) : null;
+        ? await formalPeriod(context, scope, p.period, [[field]]) : null;
       return queryMarket(context, { operation: 'rank', scope, field, period, direction: p.direction ?? 'desc', limit: p.limit ?? 10 });
     }
     case 'check_period_coverage':
     case 'query_market_metrics': {
       const p = toolSchemas[name].parse(input);
       const scope = await scoped(context, p);
-      const metric = p.metric ?? 'rent';
-      const fields = metricFields[metric];
-      const period = await formalPeriod(context, scope, p.period, fields);
-      if (name === 'check_period_coverage') return queryPeriodCoverage(context, { scope, period, fields });
-      const [result, coverage] = await Promise.all([
+      const metrics = [...new Set(p.metrics ?? [p.metric ?? 'rent'])];
+      const groups = metrics.map(metric => metricFields[metric]);
+      const period = await formalPeriod(context, scope, p.period, groups);
+      if (name === 'check_period_coverage') return queryPeriodCoverage(context, { scope, period, fields: [...new Set(groups.flat())] });
+      const selection = { metric: metrics[0], ...(metrics.length > 1 && { metrics }) };
+      const [result, coverages] = await Promise.all([
         queryMarket(context, scope.submarkets && scope.submarkets.length > 1
-          ? { operation: 'group_aggregate', groupBy: 'submarket', scope, period, metric }
-          : { operation: 'aggregate', scope, period, metric }),
-        queryPeriodCoverage(context, { scope, period, fields }),
+          ? { operation: 'group_aggregate', groupBy: 'submarket', scope, period, ...selection }
+          : { operation: 'aggregate', scope, period, ...selection }),
+        Promise.all(groups.map(fields => queryPeriodCoverage(context, { scope, period, fields }))),
       ]);
-      return { ...result, coverage: coverage.assessment, additionalEvidence: coverage.evidence.evidence };
+      const additionalEvidence = coverages.flatMap(coverage => coverage.evidence.evidence);
+      if (metrics.length === 1) return { ...result, coverage: coverages[0].assessment, additionalEvidence };
+
+      const primary = result.evidence.evidence[0];
+      if (additionalEvidence.some(item => item.accessPolicy.permissionRevision !== primary.accessPolicy.permissionRevision
+        || item.accessPolicy.policyVersion !== primary.accessPolicy.policyVersion)) throw new Error('QUERY_DENIED');
+      const coverageByMetric = Object.fromEntries(metrics.map((metric, index) => [metric, coverages[index].assessment]));
+      const notes = metrics.map(metric => {
+        const { formalBuildings, catalogBuildings, formalStatus, comparability } = coverageByMetric[metric];
+        const status = formalStatus === 'no_formal_sample' ? ' · 无正式样本' : formalStatus === 'insufficient_coverage' ? ' · 覆盖不完整' : '';
+        return `${period.year}Q${period.quarter} ${metricLabels[metric]}正式样本 ${formalBuildings} / ${catalogBuildings} 栋${status}`
+          + (comparability === 'unverified' ? ' · 跨期可比性待核验' : '');
+      });
+      const annotated = { ...result.result, parameters: { ...result.result.parameters, coverageByMetric },
+        limitations: [...result.result.limitations, ...notes] };
+      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence };
     }
     case 'query_market_trend': {
       const p = toolSchemas.query_market_trend.parse(input);

@@ -7,12 +7,16 @@ import { syntheticQ3 } from '@/src/lib/business-core/semantics/coverage.fixture'
 
 const uuid = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
 export const buildingId = uuid(1);
+export const cbdBuildingId = uuid(9);
 export const viewerId = uuid(2);
 export const sessionId = uuid(3);
 const documentId = uuid(4);
 export const revision = 'a'.repeat(64);
 const date = '2026-11-20T00:00:00Z';
 const q2 = { year: 2026, quarter: 2 };
+const q3 = { year: 2026, quarter: 3 };
+const buildings = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
+  { id: cbdBuildingId, name: '合成 CBD 楼宇', submarket: 'CBD' }];
 
 export function identity(id = buildingId): VerifiedQueryIdentity {
   return { actorId: id, effectiveUserId: id, sessionId, expiresAt: Date.now() + 300000 };
@@ -61,9 +65,12 @@ function makeKnowledgeFixture() {
 export function fixture() {
   const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
     statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
-    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean } =
+    beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; submarketProfileMarkets?: string[];
+    coverageCounts?: { rent: number; vacancy: number; combined: number } } =
     { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
+  const submarketProfiles: Record<string, unknown>[] = [];
+  const supplyRecords: { id: string; name: string; submarket: string }[] = [];
   const files = new Map<string, Uint8Array>();
   const storageReads: { action: 'download' | 'list'; path: string }[] = [];
   const auditStates = new Map<string, string>();
@@ -87,8 +94,7 @@ export function fixture() {
       const ids = args.p_building_ids as string[] | null;
       const values = { height: settings.height, netEffectiveRent: '230', totalArea: '10000', vacantArea: '1200' };
       const project = (keys: string[]) => Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
-      const rows = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
-        { id: uuid(9), name: '合成 CBD 楼宇', submarket: 'CBD' }].filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
+      const rows = buildings.filter(row => submarkets.includes(row.submarket) && (!ids || ids.includes(row.id)))
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
           metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
             !settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter).map(period => ({ id: row.id + '-q' + period.quarter,
@@ -99,24 +105,47 @@ export function fixture() {
         complete: true, periods, fields, inventory_time: 'current_catalog', brochure_selection: 'all_unresolved_record_candidates', rows });
     }
     if (name === 'ai_query_quarterly_coverage') {
-      return response({ ...syntheticQ3, permission_revision: settings.revision, fields: args.p_fields, year: args.p_year, quarter: args.p_quarter });
+      const fields = args.p_fields as string[];
+      const key = fields.includes('vacantArea') ? (fields.includes('netEffectiveRent') ? 'combined' : 'vacancy') : 'rent';
+      return response({ ...syntheticQ3, permission_revision: settings.revision, fields, year: args.p_year, quarter: args.p_quarter,
+        formal: { ...syntheticQ3.formal, valid_buildings: settings.coverageCounts?.[key] ?? syntheticQ3.formal.valid_buildings } });
     }
     if (name === 'ai_query_available_periods') return response({ version: 'authorized-periods/1', permission_revision: settings.revision,
-      read_at: date, inventory_time: 'current_catalog', fields: args.p_fields, truncated: false, periods: [q2] });
+      read_at: date, inventory_time: 'current_catalog', fields: args.p_fields, truncated: false,
+      periods: settings.singleMetricPeriod && !(args.p_fields as string[]).includes('vacantArea') ? [q2, q3] : [q2] });
     if (name === 'ai_lease_research_snapshot') return response({ allowed: true, version: 'lease-research/1',
       permission_revision: settings.revision, sources: ['live', 'history'], details: settings.detail, financials: false,
       export: settings.export, minGroupSize: 3, rows: leaseRecords, links: [] });
     if (name === 'ai_business_research_snapshot') {
-      const { tool } = args.p_plan as { tool: string };
-      if (tool === 'capabilities') return response({ allowed: true, modules: ['profile', 'stacking'], profileFields: ['submarket', 'height'] });
+      const { tool, buildingIds, submarkets, fields, source, period } = args.p_plan as {
+        tool: string; buildingIds?: string[]; submarkets?: string[]; fields?: string[]; source?: string; period?: typeof q2;
+      };
+      if (tool === 'query_submarket_profile' && settings.submarketProfileMarkets
+        && submarkets?.some(market => !settings.submarketProfileMarkets?.includes(market))) return response({ allowed: false });
+      if (tool === 'capabilities') return response({ allowed: true, modules: ['profile', 'stacking'],
+        profileFields: ['submarket', 'height'], submissions: true, export: settings.export });
       const stack = tool === 'query_stacking_plan';
-      const record = (table: string, values: Record<string, string>) => ({ table, id: stack ? uuid(11) : buildingId,
-        version: revision, recordedAt: date, asOf: date, period: null, values });
+      const record = (table: string, values: Record<string, string>, id = stack ? uuid(11) : buildingId, quarter: typeof q2 | null = null) => ({
+        table, id, version: revision, recordedAt: date, asOf: date, period: quarter, values,
+      });
+      const dossier = buildings.filter(row => buildingIds?.includes(row.id)).map(row => ({
+        id: row.id, buildingId: row.id, name: row.name,
+        data: [record('buildings', { name: row.name, submarket: row.submarket, grade: 'A' }, row.id),
+          ...(fields?.includes('height') ? [record('building_brochure_data', { height: '210' }, row.id)] : [])],
+      }));
+      const profiles = submarketProfiles.filter(row => submarkets?.includes(String(row.submarket))).map(row => ({
+        id: row.submarket, name: row.submarket, buildingId: null, data: [],
+      }));
+      const supply = supplyRecords.filter(row => submarkets?.includes(row.submarket)).map(row => ({
+        id: row.id, name: row.name, buildingId: null,
+        data: [record('future_supplies', { name: row.name, submarket: row.submarket, catalogArea: '4000', status: 'future' }, row.id),
+          ...(source !== 'catalog' ? [record('future_supply_submissions', { submittedArea: '5000', submissionPeriod: '2026Q2' }, row.id, period ?? q2)] : [])],
+      }));
       return response({ allowed: true, version: 'business-research/1', permission_revision: settings.revision, export: settings.export,
-        records: [{ id: stack ? uuid(11) : buildingId, name: '合成金融大厦', buildingId,
-          data: stack ? [record('stacking_plan_floors', { floor: '12', floorArea: '600', use: 'office' }),
-            record('stacking_plan_spaces', { status: 'vacant', verification: 'verified', unit: '1201', unitArea: '100' })]
-            : [record('buildings', { name: '合成金融大厦', submarket: '金融街' }), record('building_brochure_data', { height: '210' })] }],
+        records: tool === 'query_submarket_profile' ? profiles : tool === 'query_future_supply' ? supply : stack ? [
+          { id: uuid(11), name: '合成金融大厦', buildingId, data: [record('stacking_plan_floors', { floor: '12', floorArea: '600', use: 'office' }),
+            record('stacking_plan_spaces', { status: 'vacant', verification: 'verified', unit: '1201', unitArea: '100' })] },
+        ] : dossier,
       });
     }
     if (name === 'ai_knowledge_access_check') return response({ allowed: knowledge.allowed && args.p_actor === buildingId
@@ -170,6 +199,8 @@ export function fixture() {
       abortSignal: async () => ({ error: null, data: table === 'lease_transactions_read_v1'
         ? leaseMetadata.filter(row => row.record_source === where.record_source && (where.source_record_id as string[]).includes(row.source_record_id))
           .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => String(where.columns).split(',').includes(name))))
+        : table === 'map_submarket_profiles' ? submarketProfiles.filter(row => (where.submarket as string[]).includes(String(row.submarket)))
+          .sort((a, b) => String(a.submarket).localeCompare(String(b.submarket)))
         : table === 'building_photos' ? [{ id: uuid(7), caption: '合成照片', created_at: date }]
           : table === 'buildings' ? [{ id: buildingId, former_names: ['合成旧名'], district: '西城区' }]
             : table === 'building_brochure_data' ? [{ building_id: buildingId, name_en: 'Synthetic Tower' }] : [] }),
@@ -201,5 +232,5 @@ export function fixture() {
     },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, storageReads, auditStates, calls, control, knowledge };
+  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, submarketProfiles, supplyRecords };
 }

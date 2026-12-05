@@ -189,7 +189,7 @@ describe('首页问题交接', () => {
 
     render(<AiPage />);
     expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
-    expect(sessionStorage.getItem(key)).toBeNull();
+    await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
     expect(persistedDrafts()).not.toContain(question);
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });

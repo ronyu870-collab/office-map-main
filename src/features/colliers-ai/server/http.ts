@@ -17,7 +17,7 @@ import { MAX_TURNS, UnwrittenTurnConflict, firstTurnTitle, privateConversationSt
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
 import { conversationDisclosureMode } from './disclosurePolicy';
-import { restoreConversation, validateStoredReceipt } from './history';
+import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
 import { conversationMemory } from './memory';
 import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
@@ -255,7 +255,8 @@ export const chat = withAiRequest(async data => {
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(10), toolCallConcurrency: 4,
       abortSignal: request.signal, timeout: { stepMs: runtime.timeout },
       prepareStep: ({ stepNumber }) => selection && !mapAction ? {
-        activeTools: [...mapGroupTools, ...(selection.ids.length === 1 ? mapSingleTools : [])],
+        activeTools: [...mapGroupTools.filter(name => name !== 'compare_buildings' || selection.ids.length >= 2 && selection.ids.length <= 10),
+          ...(selection.ids.length === 1 ? mapSingleTools : [])],
         system: COLLIERS_AI_SYSTEM_PROMPT + '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。',
       } : mapAction ? (stepNumber === 0
         ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
@@ -376,7 +377,9 @@ export const exportEvidence = withAiRequest(async data => {
   const requestId = randomUUID();
   const audit = await auditRequest(data, requestId, '', 'export');
   try {
-    const bytes = await buildXlsx(receipt.result);
+    const result = needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    if (!result) throw new ColliersError('INVALID_EVIDENCE');
+    const bytes = await buildXlsx(result);
     await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
     await account(data, actor).read(conversationId);
     await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx' });

@@ -1,12 +1,16 @@
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import { verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
+import { quarterSchema, verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
 import type { ConversationHistory } from './conversations';
 import { ColliersError } from './errors';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { summarizeEvidence, type ToolReceipt } from './tools';
 import { isKnowledgeTool, restoreKnowledgeCitations } from './tools/knowledge';
 import { readBusinessTool } from './tools/read';
+
+export function needsCurrentResult(name: ToolReceipt['name']) {
+  return name === 'query_submarket_profile' || name === 'query_future_supply' || name === 'compare_buildings' || name === 'search_research_reports';
+}
 
 export function validateStoredReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
   const actor = context.actor;
@@ -19,7 +23,9 @@ export function validateStoredReceipt(context: BusinessQueryContext, receipt: To
 export async function refreshReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
   validateStoredReceipt(context, receipt, exporting);
   if (isKnowledgeTool(receipt.name)) throw new ColliersError('FORBIDDEN');
-  const current = await readBusinessTool(context, receipt.name, receipt.input);
+  const period = quarterSchema.safeParse(receipt.evidence[0]?.period);
+  const input = receipt.name === 'compare_buildings' && period.success ? { ...receipt.input, period: period.data } : receipt.input;
+  const current = await readBusinessTool(context, receipt.name, input);
   if (!('evidence' in current)) throw new ColliersError('FORBIDDEN');
   const evidence: readonly Evidence[] = [...current.evidence.evidence,
     ...('additionalEvidence' in current ? current.additionalEvidence : [])];

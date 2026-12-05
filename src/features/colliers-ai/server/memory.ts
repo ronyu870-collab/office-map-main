@@ -15,7 +15,7 @@ const families: Partial<Record<ToolName, string>> = {
 };
 const sharedScope = ['submarkets', 'districts', 'buildingIds', 'grade', 'period'];
 const sharedKeys: Record<string, string[]> = {
-  market: [...sharedScope, 'metric'], buildings: sharedScope,
+  market: [...sharedScope, 'metric', 'metrics'], buildings: sharedScope,
   lease: ['source', 'from', 'to', 'submarkets', 'districts', 'buildingIds', 'category', 'industries', 'direction', 'limit'],
 };
 
@@ -26,7 +26,23 @@ export function inheritBusinessState(tool: ToolName, input: ToolInput, prior?: B
   const removed = Array.isArray(reset) ? reset : [];
   const inherited = Object.fromEntries(keys.filter(key => Object.hasOwn(prior.input, key) && !removed.includes(key))
     .map(key => [key, prior.input[key]]));
-  if (tool === 'query_market_trend') delete inherited.period;
+  if ('metric' in explicit || 'metrics' in explicit || removed.some(key => key === 'metric' || key === 'metrics')) {
+    delete inherited.metric;
+    delete inherited.metrics;
+  }
+  if (tool === 'query_market_trend') {
+    delete inherited.period;
+    if (Array.isArray(inherited.metrics)) {
+      const metrics = [...new Set(inherited.metrics)];
+      if (metrics.length > 1) {
+        inherited.metrics = metrics;
+        delete inherited.metric;
+      } else {
+        inherited.metric = metrics[0] ?? inherited.metric;
+        delete inherited.metrics;
+      }
+    }
+  }
   if (tool === 'query_market_metrics' || tool === 'check_period_coverage') {
     delete inherited.start; delete inherited.end; delete inherited.mode;
   }

@@ -18,14 +18,18 @@ import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNav
 
 const descriptions: Record<ToolName, string> = {
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
-  search_knowledge_base: '按问题检索已获权的原件片段，可按楼宇、子市场和 MIME 类型限定。',
+  search_knowledge_base: '按 query 检索已获权的原件片段。多个条款用 extraQueries 补充，多个楼宇用 buildingIds 均衡比对，也可按子市场和 MIME 类型限定。',
   read_knowledge_passage: '按引用的 documentId 和 chunkId 回查片段与定位。已知源哈希时传入 expectedSourceSha256。',
   resolve_entities: '按楼宇或子市场的中英文名称、正式别名消歧。输入实体名称而非整句问题。',
   search_buildings: '按区域、楼宇等级、正式季度总面积或净有效租金上下限筛选楼宇。租金单位为元/平方米/月。',
   get_building_profile: '按 building_id 查获权楼宇档案、楼书参数及缺值。省略 fields 返回当前全部获权参数。',
+  compare_buildings: '一次横向对比 2 至 10 栋楼宇的档案、楼书参数、正式季度净有效租金、面积和空置率。building_ids 使用楼宇 UUID；地图选区由服务端填写。省略 period 自动查同范围最新正式期。',
+  query_submarket_profile: '查北京子市场的商圈专刊和画像，包括定位、产业、交通配套、研究判断和代表楼宇。省略 submarkets 返回所有获权商圈的摘要。',
+  query_future_supply: '查全北京或指定商圈的未来办公供应。默认读取供应目录预测；查季度填报时用 submitted_quarter 并给 period，或用 latest_submitted 查各项目最新所属季度。',
+  search_research_reports: '检索北京写字楼季度研究报告和企业租户洞察，可按主题关键词、报告类型和期次筛选。省略 query 返回核心结论。',
   rank_buildings: '按获权正式指标排序，支持租金、季度面积、楼高、楼层数、停车位及 Top N。',
-  query_market_metrics: '查询正式季度的净有效租金、空置率或总面积。多个子市场使用同一期间、指标资格与统计口径。省略季度自动查同范围最新正式期。',
-  query_market_trend: '查询起止季度内的正式指标趋势并生成折线图。默认使用跨期配对样本，稀疏季度保留缺值。',
+  query_market_metrics: '查询正式季度的净有效租金、空置率或总面积。一次比较多项时传 metrics 数组，返回同一季度的一张表。省略季度自动查所选指标共同覆盖的最新正式期。',
+  query_market_trend: '查询起止季度内单个正式指标的趋势。承接多指标查询时，对每个指标分别传 metric 调用。默认使用跨期配对样本，稀疏季度保留缺值。',
   check_period_coverage: '核查指定季度的正式样本和目录覆盖，区分提交参考、正式样本及未核验的可比性。',
   query_transaction_summary: '按起止日期、行政区、子市场、楼宇类别及行业汇总获权租赁成交，可按季度、子市场、楼宇、行业或面积区间分组。',
   query_transaction_records: '查单笔租赁成交明细。起止日期均含当天；可筛选写字楼/产业园、区域及行业，按面积或成交期间排序并限定 Top N。面积不是租户累计。',
@@ -67,7 +71,8 @@ export function createBusinessTools(input: {
     const single = mapSingleTools.some(tool => tool === name);
     const schema: z.ZodType<ToolInput> = input.mapSelection && single
       ? (name === 'get_building_profile' ? toolSchemas.get_building_profile.omit({ building_id: true }) : z.strictObject({}))
-      : name === 'query_map_selection' ? z.strictObject({}) : toolSchemas[name];
+      : input.mapSelection && name === 'compare_buildings' ? toolSchemas.compare_buildings.omit({ building_ids: true })
+        : name === 'query_map_selection' ? z.strictObject({}) : toolSchemas[name];
     return tool({
       description: descriptions[name],
       inputSchema: schema,
@@ -85,8 +90,14 @@ export function createBusinessTools(input: {
             const { ids } = input.mapSelection;
             if (name === 'query_map_selection') effective = { ...input.mapSelection };
             else if (single && ids.length === 1) effective = { ...effective, building_id: ids[0] };
+            else if (name === 'compare_buildings') effective = { ...effective, building_ids: ids };
             else if (mapGroupTools.some(tool => tool === name)) effective = { ...effective, buildingIds: ids };
             else throw new Error('QUERY_DENIED');
+          }
+          if (name === 'query_market_trend' && !effective.metric && Array.isArray(effective.metrics) && effective.metrics.length > 1) {
+            const { metric } = resultContext(effective);
+            return { status: 'clarification' as const, reason: 'multiple_trend_metrics', detail: effective.metrics,
+              message: `上一轮涉及${metric}。请分别为每个指标调用 query_market_trend，显式填写 metric，并沿用相同范围和起止季度。` };
           }
           const toolContext = { ...context, request };
           const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification);
@@ -101,6 +112,7 @@ export function createBusinessTools(input: {
             // Receipts keep the executed scope. New requests bind the map IDs independently.
             delete next.input.buildingIds;
             delete next.input.building_id;
+            delete next.input.building_ids;
             delete next.input.ids;
           }
           if (name === 'query_market_metrics' || name === 'check_period_coverage' || name === 'rank_buildings' || name === 'search_buildings') {
@@ -112,7 +124,12 @@ export function createBusinessTools(input: {
             next.input.direction ??= 'desc';
             next.input.limit ??= 10;
           }
-          if (name === 'query_market_metrics' || name === 'check_period_coverage' || name === 'query_market_trend') next.input.metric ??= 'rent';
+          if (name === 'query_market_metrics' || name === 'check_period_coverage' || name === 'query_market_trend') {
+            if (Array.isArray(next.input.metrics)) {
+              next.input.metrics = [...new Set(next.input.metrics)];
+              delete next.input.metric;
+            } else next.input.metric ??= 'rent';
+          }
           if (name === 'resolve_entities' && result) {
             const row = result.table.rows[0];
             if (row && result.parameters.resolution === 'exact' && effective.kind === 'building') next.input = { ...effective, buildingIds: [row.entityId] };
@@ -166,7 +183,7 @@ export function createBusinessTools(input: {
       },
       toModelOutput: async ({ output, toolCallId }) => {
         if (output.status === 'error') return { type: 'text', value: output.message };
-        if (output.status === 'clarification') return { type: 'text', value: '请明确行业范围。' };
+        if (output.status === 'clarification') return { type: 'text', value: output.message ?? '请明确行业范围。' };
         if (isKnowledgeTool(name)) {
           const receipt = knowledgeReceipts.get(toolCallId);
           if (receipt?.name === name) {
@@ -190,7 +207,7 @@ export function createBusinessTools(input: {
           ) })),
           total: output.table.rows.length,
         };
-        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, table, coverage: output.coverage,
+        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, table, period: output.evidence[0]?.period, coverage: output.coverage,
           limitations: output.limitations, chartUnavailable: output.chartUnavailable })) as EvidenceValue };
       },
     });
@@ -199,6 +216,8 @@ export function createBusinessTools(input: {
     ...(input.mapAction && input.mapSelection ? { query_map_selection: make('query_map_selection') } : {}),
     search_knowledge_base: make('search_knowledge_base'), read_knowledge_passage: make('read_knowledge_passage'),
     resolve_entities: make('resolve_entities'), search_buildings: make('search_buildings'), get_building_profile: make('get_building_profile'),
+    compare_buildings: make('compare_buildings'), query_submarket_profile: make('query_submarket_profile'),
+    query_future_supply: make('query_future_supply'), search_research_reports: make('search_research_reports'),
     rank_buildings: make('rank_buildings'), query_market_metrics: make('query_market_metrics'), query_market_trend: make('query_market_trend'),
     check_period_coverage: make('check_period_coverage'), query_transaction_summary: make('query_transaction_summary'),
     query_transaction_records: make('query_transaction_records'), query_inventory: make('query_inventory'),
