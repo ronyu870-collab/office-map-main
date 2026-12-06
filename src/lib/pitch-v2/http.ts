@@ -85,8 +85,8 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
       const model = controlledSdkModel({ client, identity: actor, control, requestId, signal, classification: 'internal',
         checkAuthority: current => checkPitchAuthority(context, current) });
       const system = stage === 'outline'
-        ? '你是北京办公选址顾问。仅输出 JSON 对象，键为 title、summary、titles。title 为不超过十四字的中性提案标题，summary 为一句建议，titles 为与传入 slides 等长的短标题数组，每条不超过十四字且严格贴合该页 role，不得张冠李戴。'
-        : '你是北京办公选址顾问。仅输出纯字符串组成的 JSON 数组（不要嵌套对象），按传入专题顺序每项给出一句五十字以内的具体现场核对或谈判行动，不要重复专题名称前缀。';
+        ? '你是北京商业地产研究与办公选址顾问。仅输出 JSON 对象，键为 title、summary、titles。title 为不超过十四字且严格贴合传入 format（如季度市场简报、招商代理提案、单楼推介或办公选址方案）的提案标题，summary 为一句建议，titles 为与传入 slides 等长的短标题数组，每条不超过十四字且严格贴合该页 role，不得张冠李戴。'
+        : '你是北京商业地产研究与办公选址顾问。仅输出纯字符串组成的 JSON 数组（不要嵌套对象），按传入专题顺序每项给出一句五十字以内的具体现场核对或谈判行动，不要重复专题名称前缀。';
       await audit.receive({ requestId, submittedText: brief, plan: { operation: 'pitch_copy', stage }, authority });
       received = true;
       await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });

@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_LEASE_TERM_MONTHS, pitchVariants, type SlideKind } from '@/src/lib/pitch-v2/types';
-import { slideNames, themeNames } from './labels';
+import { scenarioNames, slideNames, themeNames } from './labels';
 import { pitchRequest } from './client';
 import styles from './workbench.module.css';
 
@@ -76,15 +76,17 @@ export function OutlineEditor({ plan, onChange }: Props) {
   }
   const criteria = useMemo(() => {
     const parsed = pitchIntent(plan.prompt);
-    const items: { label: string; value: string }[] = [];
+    const items: { label: string; value: string }[] = [
+      { label: '提案场景', value: scenarioNames[plan.scenario ?? parsed.scenario] },
+    ];
     if (parsed.submarkets.length) items.push({ label: '目标商圈', value: parsed.submarkets.join('、') });
-    items.push({ label: '测算面积', value: `${plan.assumptions.areaSqm.toLocaleString('zh-CN')} ㎡` });
+    if (!parsed.quarterlyBrief) items.push({ label: '测算面积', value: `${plan.assumptions.areaSqm.toLocaleString('zh-CN')} ㎡` });
     if (parsed.unitBudget) items.push({ label: '预算上限', value: `${parsed.unitBudget} 元/㎡/${parsed.unitPeriod}` });
     else if (parsed.monthlyTotal) items.push({ label: '月度预算', value: `${parsed.monthlyTotal.toLocaleString('zh-CN')} 元` });
     if (parsed.move) items.push({ label: '目标迁入', value: parsed.move });
     if (plan.quarterLabel) items.push({ label: '数据季度', value: plan.quarterLabel });
     return items;
-  }, [plan.prompt, plan.assumptions.areaSqm, plan.quarterLabel]);
+  }, [plan.prompt, plan.scenario, plan.assumptions.areaSqm, plan.quarterLabel]);
 
   return <>
     <h1>确认提案大纲</h1>

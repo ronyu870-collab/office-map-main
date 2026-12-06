@@ -14,8 +14,9 @@ import styles from './workbench.module.css';
 
 const quickExamples = [
   { label: 'CBD + 望京 1,500㎡ 律所选址', prompt: '为北京外企律所做选址方案，优先 CBD 和望京，约 1,500 ㎡，预算不超过 280 元/㎡/月，2027年第一季度搬迁。关注地铁通勤与谈判风险。' },
-  { label: '4 页急件对比 3 栋甲级楼', prompt: '只要 4 页给老板快速对比 CBD 3 栋甲级写字楼，重点看成本测算和同楼成交参照。' },
-  { label: '国贸单楼推介与成本测算', prompt: '为「国贸写字楼1座」做一份单楼办公推介，约 1,200 ㎡，突出地铁通勤与租赁成本测算。' },
+  { label: '4 页老板急件对比 3 栋楼', prompt: '只要 4 页给老板快速对比 CBD 3 栋甲级写字楼，重点看成本测算和同楼成交参照。' },
+  { label: '国贸写字楼招商代理提案', prompt: '为「国贸写字楼1座」做一份招商代理提案，对标 CBD 核心竞品，梳理楼层销控与招租去化策略。' },
+  { label: '北京写字楼季度市场简报', prompt: '出一份北京甲级写字楼季度市场简报，重点看 CBD、金融街、中关村和望京的租金与空置走势。' },
 ] as const;
 
 export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation | null }) {
