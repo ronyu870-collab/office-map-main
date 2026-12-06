@@ -77,8 +77,11 @@ export async function restoreConversation(context: BusinessQueryContext, authori
       refreshed.set(key, await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, historical: true }));
     }));
   }
+  let unavailableInHistory = false;
   const messages: UIMessage[] = history.turns.flatMap(turn => {
-    let unavailable = false;
+    // A follow-up may reuse prior synthesis without making another tool call.
+    unavailableInHistory ||= turn.evidence.some(receipt =>
+      isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0);
     const parts = turn.assistant.parts.map(part => {
       if (!isToolUIPart(part) || part.state !== 'output-available' || !isKnowledgeTool(getToolName(part))) return part;
       if (part.output && typeof part.output === 'object' && 'status' in part.output && part.output.status === 'error') return part;
@@ -86,13 +89,12 @@ export async function restoreConversation(context: BusinessQueryContext, authori
       const read = receipt && refreshed.get(receiptKey(receipt));
       if (!receipt || !read) throw new ColliersError('INVALID_EVIDENCE');
       const { citations, accessibleEvidence } = read;
-      unavailable ||= read.unavailable > 0;
       return { ...part, output: { status: citations.length ? 'ok' : 'no_data', citations, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
         unavailableCitationCount: read.unavailable || undefined, evidence: accessibleEvidence.map(summarizeEvidence),
         modelAllowed: citations.length > 0 && mode === 'open' } };
     });
     // A saved synthesis can quote a withdrawn passage. Keep the available result cards.
-    return [turn.user, { ...turn.assistant, parts: unavailable ? parts.filter(part => part.type !== 'text') : parts }];
+    return [turn.user, { ...turn.assistant, parts: unavailableInHistory ? parts.filter(part => part.type !== 'text') : parts }];
   });
   // Older turns could save the knowledge query as their last business scope.
   const businessState = history.turns.findLast(turn => !turn.businessState || !isKnowledgeTool(turn.businessState.tool))?.businessState;

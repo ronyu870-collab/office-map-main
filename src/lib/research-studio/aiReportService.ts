@@ -6,6 +6,9 @@ import { normalizeMapSubmarket, officeGrade } from '@/src/app/map/model/marketId
 import { quarterLabel } from '@/src/app/map/model/quarterlyFacts';
 import { formalAssetMetric } from '@/src/app/map/model/marketAssetAnalytics';
 import { ColliersError } from '@/src/features/colliers-ai/server/errors';
+import { restoreConversation } from '@/src/features/colliers-ai/server/history';
+import { loadDataAuthority, mayReadBusinessEvidence, verifyQueryIdentity } from '@/src/lib/business-core';
+import { isTextUIPart, type UIMessage } from 'ai';
 import { formatResearchGrade } from './researchGrade';
 import { coreOfficeMarkets, marketRepresentative, latestReportQuarter, readReportBuildings, readReportSupply, reportMetric, reportQuarterStats, reportSupplyByMarket, roundMetric } from './researchMarketData';
 import {
@@ -349,48 +352,42 @@ export async function loadAiWebReport(
   client: SupabaseClient,
   id: string,
   actor: AiReportActor,
+  request?: Request,
 ): Promise<AiWebReportPayload | null> {
   if (BENCHMARK_SCENARIOS.some(s => s.id === id)) {
     return buildBenchmarkReport(client, id, actor);
   }
 
   // Persisted V2 AI conversation UUID
-  if (!uuidSchema.safeParse(id).success) return null;
+  if (!uuidSchema.safeParse(id).success || !request) return null;
   const encKey = readAuditEncryptionKey();
   if (!encKey) return null;
 
   try {
-    const store = privateConversationStore(
-      client,
-      {
-        actorId: actor.actorId,
-        effectiveUserId: actor.effectiveUserId,
-        sessionId: actor.sessionId,
-        expiresAt: Date.now() + 60_000,
-      },
-      encKey,
-    );
-    const history = await store.read(id);
-    const lastTurn = history.turns[history.turns.length - 1];
-    const extractText = (msg?: { parts?: Array<{ type: string; text?: string }> }) =>
-      (msg?.parts ?? [])
-        .filter(p => p.type === 'text' && typeof p.text === 'string')
-        .map(p => p.text)
-        .join('\n')
-        .trim();
-
-    const question = extractText(lastTurn?.user as { parts?: Array<{ type: string; text?: string }> }) || '已保存的 AI 研究会话';
-    const answerText = extractText(lastTurn?.assistant as { parts?: Array<{ type: string; text?: string }> }) || '本轮尚无文字回答。';
-    const evidenceCount = history.turns.reduce((sum, t) => sum + (t.evidence?.length ?? 0), 0);
+    const identity = await verifyQueryIdentity(request, client);
+    if (identity.actorId !== actor.actorId || identity.effectiveUserId !== actor.effectiveUserId) return null;
+    const authority = await loadDataAuthority(client, identity, request.signal);
+    if (!authority.grants.includes('query:catalog')) throw new ColliersError('FORBIDDEN');
+    const history = await privateConversationStore(client, identity, encKey).read(id);
+    const context = { client, request, actor: identity };
+    const restored = await restoreConversation(context, authority, history);
+    const available = new Set(restored.evidence.map(item => item.digest));
+    const extractText = (msg?: UIMessage) => msg?.parts.filter(isTextUIPart).map(p => p.text).join('\n').trim();
+    const question = extractText(restored.messages.at(-2)) || '已保存的 AI 研究会话';
+    const answerText = extractText(restored.messages.at(-1)) || '本轮没有可展示的文字回答。';
     const composition = selectAiReportComposition(question);
-    const sources: AiReportSourceRecord[] = history.turns.flatMap((turn, tIdx) =>
-      (turn.evidence ?? []).map((ev, eIdx) => ({
+    const turnSources = history.turns.map((turn, tIdx) => turn.evidence.flatMap((ev, eIdx): AiReportSourceRecord[] => {
+      const count = ev.evidence.filter(item => available.has(item.digest)).length;
+      return count ? [{
         id: `turn-${tIdx + 1}-ev-${eIdx + 1}`,
-        table: ev.name || 'v2_business_tool',
-        label: `第 ${tIdx + 1} 轮引用（${ev.name || '查询'} · ${ev.evidence.length} 条）`,
+        table: ev.name,
+        label: `第 ${tIdx + 1} 轮引用（${count} 条）`,
         period: history.conversation.createdAt.slice(0, 10),
-      })),
-    );
+      }] : [];
+    }));
+    const sources = turnSources.flat();
+    const evidenceCount = sources.length;
+    await mayReadBusinessEvidence(context, authority.permissionRevision);
 
     return {
       id: history.conversation.id,
@@ -411,17 +408,17 @@ export async function loadAiWebReport(
         title: '各轮问答的引用来源',
         primaryLabel: '引用来源',
         primaryUnit: '组',
-        items: history.turns.map((turn, idx) => ({
+        items: turnSources.map((items, idx) => ({
           label: `第 ${idx + 1} 轮`,
-          primaryValue: turn.evidence?.length ?? 0,
+          primaryValue: items.length,
         })),
       },
-      sections: history.turns.map((turn, idx) => ({
+      sections: turnSources.map((items, idx) => ({
         id: `turn-${idx + 1}`,
         title: `第 ${idx + 1} 轮回答`,
-        question: extractText(turn.user),
-        body: extractText(turn.assistant as { parts?: Array<{ type: string; text?: string }> }) || '本轮尚无文字回答。',
-        evidenceRefs: (turn.evidence ?? []).map((_, eIdx) => `turn-${idx + 1}-ev-${eIdx + 1}`),
+        question: extractText(restored.messages[idx * 2]),
+        body: extractText(restored.messages[idx * 2 + 1]) || '本轮没有可展示的文字回答。',
+        evidenceRefs: items.map(source => source.id),
       })),
       table: {
         title: '问答引用来源',
@@ -434,8 +431,8 @@ export async function loadAiWebReport(
       },
       citedBuildings: [],
       pitchTarget: { kind: 'analysis-result', id: history.conversation.id },
-      limitations: ['保留提问和回答的原文。引用资料反映该次对话使用的版本。'],
-      evidence: sealAiReportEvidence(history.conversation.id, actor, sources, { turns: history.turns.length, evidenceCount }, []),
+      limitations: ['引用资料按当前权限和原件版本重新核验。'],
+      evidence: sealAiReportEvidence(history.conversation.id, { ...actor, sessionId: identity.sessionId }, sources, { turns: history.turns.length, evidenceCount }, []),
     };
   } catch (error) {
     if (error instanceof ColliersError && error.code === 'NOT_FOUND') return null;
