@@ -180,10 +180,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 
   function metric(item: Metric, box: PitchBox, size: number, dark = false) {
     write(item.label, { ...box, h: 24 }, type.body, dark ? darkMuted : secondary);
-    const valueHeight = size * 1.24;
-    write(item.value, { ...box, y: box.y + 25, h: valueHeight }, size, dark ? darkAccent : accent, true);
+    const units = [...item.value].reduce((sum, ch) => sum + (/[\u3000-\u9fff\uff00-\uffef㎡]/.test(ch) ? 1.05 : 0.62), 0);
+    const fitted = Math.max(18, Math.min(size, Math.floor((box.w / Math.max(units, 1)) * 1.02)));
+    const valueHeight = fitted * 1.28;
+    write(item.value, { ...box, y: box.y + 26, h: valueHeight }, fitted, dark ? darkAccent : accent, true);
     if (item.detail) {
-      write(item.detail, { ...box, y: box.y + 32 + valueHeight, h: box.h - 32 - valueHeight }, type.caption, dark ? darkMuted : secondary);
+      write(item.detail, { ...box, y: box.y + 34 + valueHeight, h: Math.max(20, box.h - 34 - valueHeight) }, type.caption, dark ? darkMuted : secondary);
     }
   }
   function band(value: string, y = 398, dark = true) {
@@ -207,10 +209,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const frame = { x: 0, y: 0, w: width, h: pitchCanvas.height };
         fill(frame, darkSurface, { shape: 'rectangle' });
         if (slide.image) photo({ ...slide.image, fit: 'cover' }, frame, darkSurface, darkSurface);
-        if (slide.subtitle) write(slide.subtitle, { x: margin, y: 224, w: 800, h: 27 }, type.section, darkInk, true);
-        write(slide.title, { x: margin, y: 260, w: 836, h: 125 }, 45, darkInk, true);
-        fill({ x: margin, y: 399, w: 6, h: 6 }, darkAccent, { shape: 'circle' });
-        write(slide.recommendation, { x: margin + 18, y: 389, w: 800, h: 54 }, 18, darkAccent, true);
+        if (slide.subtitle) write(slide.subtitle, { x: margin, y: 206, w: 800, h: 27 }, type.section, darkInk, true);
+        write(slide.title, { x: margin, y: 242, w: 836, h: 120 }, 45, darkInk, true);
+        fill({ x: margin, y: 382, w: 6, h: 6 }, darkAccent, { shape: 'circle' });
+        write(slide.recommendation, { x: margin + 18, y: 372, w: 800, h: 74 }, 17, darkAccent, true);
       } else if (slide.variant === 'architectural-frame') {
         fill({ x: 0, y: 0, w: 520, h: 467 }, darkSurface, { shape: 'rectangle' });
         fill({ x: 552, y: 35, w: 360, h: 399 }, soft, { shape: 'rectangle' });
@@ -346,7 +348,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const count = slide.columns.length;
       const optionRows = slide.options.map(({ name, values }) => [name, ...slide.columns.map(({ key }) => label(Object.hasOwn(values, key) ? values[key] : undefined))]);
       if (slide.variant === 'matrix-table') {
-        const weights = slide.columns.map(({ numeric, label }) => numeric ? 1 : label.length <= 2 ? .85 : 1.55);
+        const weights = slide.columns.map(({ numeric, label }) => numeric ? 1 : label === '商圈' ? 1.2 : label.length <= 2 ? .95 : 1.45);
         const nameWidth = 156;
         const remaining = contentWidth - nameWidth;
         const totalWeight = weights.reduce((a, b) => a + b, 0);

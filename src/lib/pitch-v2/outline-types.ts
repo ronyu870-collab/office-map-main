@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 
 export const MAX_PITCH_CANDIDATES = 20;
+export const pitchScenarioSchema = z.enum(['site-selection', 'single-building', 'leasing-agency', 'quarterly-brief']);
+export type PitchScenario = z.infer<typeof pitchScenarioSchema>;
 const text = (max: number) => z.string().trim().min(1).max(max);
 const id = text(128);
 const quarterLabel = text(40);
@@ -68,6 +70,7 @@ export const pitchOutlinePlanSchema = z.object({
   title: text(160),
   prompt: text(4000),
   clientSummary: text(800),
+  scenario: pitchScenarioSchema.optional(),
   themeId: pitchThemeIdSchema,
   quarterLabel: quarterLabel.optional(),
   assumptions: leaseCostAssumptionsSchema,
