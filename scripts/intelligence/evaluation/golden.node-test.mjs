@@ -41,6 +41,7 @@ test('bundles the live adapter in plain Node and settles only priced Flash model
   Object.assign(process.env, fakeEnv);
 
   let returnedModel;
+  let incompleteFinish;
   const fetchMock = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, 'https://api.deepseek.com/chat/completions');
     const body = JSON.parse(options.body);
@@ -48,7 +49,7 @@ test('bundles the live adapter in plain Node and settles only priced Flash model
     assert.equal(body.max_tokens, returnedModel === 'deepseek-v4-pro' ? 700 : 1400);
     return Response.json({
       model: returnedModel,
-      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"ok":true}' } }],
+      choices: [{ finish_reason: incompleteFinish ?? 'stop', message: { role: 'assistant', content: incompleteFinish ? null : '{"ok":true}' } }],
       usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens },
     });
   });
@@ -60,11 +61,15 @@ test('bundles the live adapter in plain Node and settles only priced Flash model
       assert.deepEqual(await meter.request(transcript, 'candidate'), { ok: true });
     }
     assert.equal(meter.spending().settledNanoUsd, 4 * usageCost(usage, config.rates));
+    for (incompleteFinish of ['stop', 'length']) await meter.request(transcript, 'candidate');
+    assert.equal(meter.spending().settledNanoUsd, 6 * usageCost(usage, config.rates));
+    assert.equal(meter.spending().pendingNanoUsd, 0);
+    incompleteFinish = undefined;
     returnedModel = 'deepseek-v4-pro';
     await assert.rejects(meter.request(transcript, 'judge'), /UNPRICED_RETURNED_MODEL/);
     assert.equal(meter.spending().halted, 'invalid_usage');
     assert.ok(meter.spending().pendingNanoUsd > 0);
-    assert.equal(fetchMock.mock.callCount(), 5);
+    assert.equal(fetchMock.mock.callCount(), 7);
   } finally { meter.close(); }
 });
 
@@ -341,12 +346,13 @@ test('candidate can start a missing tool read after the single evidence review',
   assert.equal(result.rows.find(row => row.id === 'E05').status, 'PASS');
 });
 
-test('all eight formerly empty cases recover from simulated candidate format deviations', async t => {
+test('formerly empty cases recover from simulated candidate format deviations', async t => {
   const scenarios = {
-    C01: null, C06: { action: 'final', claims: [] }, C08: { action: 'final', answer: '缺少 claims' },
+    C09: null, C10: { action: 'final', answer: '缺少 claims' },
     D01: { action: 'tool', tools: [{ name: 'catalog' }, { name: 'quarter' }] },
+    D02: { action: 'answer', content: '不符合协议' },
     D03: [{ name: 'catalog' }, { name: 'brochure' }], D05: { tool_calls: [{ name: 'catalog' }, { name: 'brochure' }] },
-    D09: '{', E02: { action: 'answer', content: '不符合协议' },
+    D07: '{',
   };
   const targets = new Map(Object.entries(scenarios).map(([id, response]) => [cases.find(row => row.id === id).turns[0], { id, response }]));
   const repaired = new Set();

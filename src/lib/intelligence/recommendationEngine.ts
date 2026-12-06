@@ -3,10 +3,11 @@ import type {
   RequirementCapability,
   RequirementParseResult,
 } from './requirementSchema';
+import { recommendationAdvisor, type RecommendationAdvisory, type RecommendationAdvisoryContext } from './recommendationAdvisory';
 
 const MONTHS_PER_YEAR = 12;
 const DAYS_PER_YEAR = 365;
-export const RECOMMENDATION_RANKING_VERSION = 'broker-fit-v2';
+export const RECOMMENDATION_RANKING_VERSION = 'broker-fit-v3';
 
 export type RecommendationBuildingSource = {
   id: string;
@@ -43,7 +44,7 @@ export type RecommendationScoreFactor = {
   detail: string;
 };
 
-export type RecommendedBuilding = RecommendationBuildingSource & {
+export type RecommendedBuilding = RecommendationBuildingSource & Partial<RecommendationAdvisory> & {
   score: number | null;
   scoreBreakdown: RecommendationScoreFactor[];
   rentDaily: number | null;
@@ -206,13 +207,12 @@ function rentMatches(parsed: ParsedRequirement, building: RecommendationBuilding
 }
 
 function parseMetroEvidence(text: string | null) {
-  if (!text?.trim()) return { minutes: null as number | null, distanceMeters: null as number | null };
-  const minuteMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:分钟|min)/i);
-  const meterMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:米|m)\b/i);
-  const kmMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:公里|km)\b/i);
+  const walk = text?.normalize('NFKC').split(/[；;。\n]/).find(part => /步行|步距/.test(part));
+  const minuteMatch = walk?.match(/(?:步行|步距)[^\d，,]{0,16}(\d+(?:\.\d+)?)\s*(?:分钟|min\b)/i);
+  const distance = walk?.match(/(?:步行|步距|距离)[^\d，,]{0,16}(\d+(?:\.\d+)?)\s*(公里|km\b|米|m\b)/i);
   return {
-    minutes: minuteMatch ? Number(minuteMatch[1]) : null,
-    distanceMeters: meterMatch ? Number(meterMatch[1]) : kmMatch ? Number(kmMatch[1]) * 1000 : null,
+    minutes: finite(minuteMatch?.[1]),
+    distanceMeters: distance ? finite(Number(distance[1]) * (/公里|km/i.test(distance[2]) ? 1000 : 1)) : null,
   };
 }
 
@@ -232,12 +232,12 @@ function metroFactor(parsed: ParsedRequirement, building: RecommendationBuilding
     else if (evidence.distanceMeters <= 800) score = 16;
     else if (evidence.distanceMeters <= 1200) score = 10;
     else score = 5;
-  } else if (evidence.minutes !== null) {
+  } else if (parsed.metro.maxDistanceMeters === null && evidence.minutes !== null) {
     if (evidence.minutes <= 5) score = 20;
     else if (evidence.minutes <= 10) score = 16;
     else if (evidence.minutes <= 15) score = 10;
     else score = 5;
-  } else if (text) {
+  } else if (parsed.metro.maxDistanceMeters === null && text) {
     score = 10;
   }
 
@@ -397,6 +397,9 @@ function buildRelaxationHints(parsed: ParsedRequirement, buildings: Recommendati
       .map(building => ({ building, daily: rentFor(parsed, building).daily }))
       .filter((item): item is { building: RecommendationBuildingSource; daily: number } => item.daily !== null);
     const budgetMatches = rentPool.filter(item => rentMatches(parsed, item.building));
+    if (locationPool.length > 0 && rentPool.length === 0) {
+      hints.push('目标区域暂缺可核验的对应口径租金，先向业主核价，再确认预算筛选。');
+    }
     if (rentPool.length > 0 && budgetMatches.length === 0 && parsed.rent.maxDailyRmbSqm !== null) {
       const min = Math.min(...rentPool.map(item => item.daily));
       hints.push(`目标区域内有 ${rentPool.length} 个项目具备对应租金数据，最低约 ¥${min.toFixed(1)}/㎡/天；当前预算上限会过滤全部项目。`);
@@ -458,32 +461,7 @@ export function buildRecommendationPlan(
     return true;
   });
 
-  const recommendations = eligible.map(building => {
-    const factors = scoreBreakdown(parsed, building, gradeHard);
-    const max = factors.reduce((sum, factor) => sum + factor.max, 0);
-    const achieved = factors.reduce((sum, factor) => sum + factor.score, 0);
-    const score = max > 0 ? Math.round(achieved / max * 100) : null;
-    const rentValue = rentFor(parsed, building);
-
-    return {
-      ...building,
-      score,
-      scoreBreakdown: factors,
-      rentDaily: rentValue.daily,
-      rentBasisLabel: rentValue.label,
-      reasons: buildReasons(parsed, building, gradeHard),
-      cautions: candidateCautions(parsed, building, gradeHard),
-      dataCompleteness: relevantDataCompleteness(parsed, building),
-    } satisfies RecommendedBuilding;
-  }).sort((a, b) => {
-    const aScore = a.score ?? -1;
-    const bScore = b.score ?? -1;
-    if (bScore !== aScore) return bScore - aScore;
-    if (b.dataCompleteness !== a.dataCompleteness) return b.dataCompleteness - a.dataCompleteness;
-    const aRent = a.rentDaily ?? Number.POSITIVE_INFINITY;
-    const bRent = b.rentDaily ?? Number.POSITIVE_INFINITY;
-    return aRent - bRent;
-  });
+  const recommendations = eligible.map(building => scoreCandidate(parsed, building, gradeHard)).sort(compareCandidates);
 
   return {
     effectiveResult,
@@ -498,6 +476,60 @@ export function buildRecommendationPlan(
     gradeIsHard: gradeHard,
     rankingVersion: RECOMMENDATION_RANKING_VERSION,
   };
+}
+
+function scoreCandidate(parsed: ParsedRequirement, building: RecommendationBuildingSource, gradeHard: boolean): RecommendedBuilding {
+  const factors = scoreBreakdown(parsed, building, gradeHard);
+  const max = factors.reduce((sum, factor) => sum + factor.max, 0);
+  const achieved = factors.reduce((sum, factor) => sum + factor.score, 0);
+  const rent = rentFor(parsed, building);
+  return {
+    ...building,
+    score: max > 0 ? Math.round(achieved / max * 100) : null,
+    scoreBreakdown: factors,
+    rentDaily: rent.daily,
+    rentBasisLabel: rent.label,
+    reasons: buildReasons(parsed, building, gradeHard),
+    cautions: candidateCautions(parsed, building, gradeHard),
+    dataCompleteness: relevantDataCompleteness(parsed, building),
+  };
+}
+
+function compareCandidates(a: RecommendedBuilding, b: RecommendedBuilding, aArea = 0, bArea = 0) {
+  const aRent = a.rentDaily ?? Number.POSITIVE_INFINITY;
+  const bRent = b.rentDaily ?? Number.POSITIVE_INFINITY;
+  return (b.score ?? -1) - (a.score ?? -1) || bArea - aArea || b.dataCompleteness - a.dataCompleteness || aRent - bRent;
+}
+
+export function addRecommendationAdvisory(
+  plan: RecommendationPlan,
+  shortlist: readonly RecommendedBuilding[],
+  universe: readonly RecommendationBuildingSource[],
+  context?: RecommendationAdvisoryContext,
+): RecommendationPlan {
+  if (!shortlist.length) return { ...plan, recommendations: [] };
+  const { parsed } = plan.effectiveResult;
+  const advise = recommendationAdvisor(parsed, universe, context);
+  const recommendations = shortlist.map(candidate => {
+    const profile = context?.profiles.get(candidate.id);
+    const walk = parseMetroEvidence(profile?.metroAccess ?? candidate.brochure?.metroAccess ?? null);
+    const brochure = profile ? {
+      address: candidate.brochure?.address ?? null,
+      developer: candidate.brochure?.developer ?? null,
+      propertyManagement: candidate.brochure?.propertyManagement ?? null,
+      completionDate: candidate.brochure?.completionDate ?? null,
+      standardFloorArea: profile.standardFloorArea ?? candidate.brochure?.standardFloorArea ?? null,
+      leedCertification: profile.leedCertification ?? candidate.brochure?.leedCertification ?? null,
+      wellCertification: profile.wellCertification ?? candidate.brochure?.wellCertification ?? null,
+      greenBuildingStandard: profile.greenBuildingStandard ?? candidate.brochure?.greenBuildingStandard ?? null,
+      metroAccess: walk.distanceMeters !== null ? `步行约 ${walk.distanceMeters} 米`
+        : walk.minutes !== null ? `步行约 ${walk.minutes} 分钟` : candidate.brochure?.metroAccess ?? null,
+    } : candidate.brochure;
+    const building = { ...candidate, brochure };
+    const { areaFit, ...advisory } = advise(building, walk);
+    return { building: { ...scoreCandidate(parsed, building, plan.gradeIsHard), ...advisory }, areaFit };
+  }).sort((a, b) => compareCandidates(a.building, b.building, a.areaFit, b.areaFit)).map(({ building }) => building);
+  return { ...plan, recommendations };
 }
 
 export function recommendationCapability(

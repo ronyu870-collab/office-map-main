@@ -6,6 +6,7 @@
 - `/ai` 提供多轮对话、业务查数、知识库引用与成果导出。 [AI 工作空间](ai6-workspace.md) · [知识检索](ai5-knowledge-retrieval.md)
 - `/intelligence/audit` 提供独立授权的提问检索、问答和来源核对。 [审计工作台](audit-console-ui.md) · [评测入口](evaluation/README.md)
 - Pitch Studio 的智能辅助按素材版本单独授权，知识文档正文继续受出站保护。 [Pitch AI](../pitch-studio/ai-intelligence.md)
+- `/api/intelligence/recommend` 每栋候选增补 `advisorySummary`、`tradeoffNotes`、`negotiationLevers`、`siteVisitChecklist` 四组文字。租金对标取同片区同季获权正式样本的面积加权值。楼书、带日期且已核验的销控单元和未来供应沿用各自的独立授权，交付前重查版本。连续可租面积、最新报价与租约条款列为现场待核。
 
 现行模块与工程规则见 [仓库规范索引](../standards/README.md)。
 
