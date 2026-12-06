@@ -59,7 +59,8 @@ export function controlledSdkModel(input: {
   const { client, identity, control, requestId } = input;
   const policy = control.config?.modes.professional.limits;
   const limits = policy && { maxRequestTokens: policy.tokens, maxRequestUsd: policy.usd,
-    maxTaskTokens: policy.tokens, maxTaskUsd: policy.usd, maxOutputTokens: policy.outputTokens };
+    maxTaskTokens: policy.tokens * Math.max(1, Math.min(policy.attempts, 4)),
+    maxTaskUsd: policy.usd, maxOutputTokens: policy.outputTokens };
   let attempt = 0;
   let pending: { attempt: number; reserved: ModelCharge; sent: boolean } | undefined;
   let taskUsed: ModelCharge = { tokens: 0, estimatedUsd: 0 };

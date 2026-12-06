@@ -34,11 +34,12 @@ export function estimateModelCharge(usage: ModelUsage, rates: ModelRates): Model
 export function modelBudgetLimits(roleOutput: number, modelOutputLimit: number | null, override: Partial<ModelBudgetLimits> = {},
   env: NodeJS.ProcessEnv = process.env): ModelBudgetLimits & { timeoutMs: number } {
   const hard = deploymentLimits(env);
+  const hardTaskTokens = hard.tokens * 4;
   const limits = {
     maxRequestTokens: Math.min(hard.tokens, override.maxRequestTokens ?? hard.tokens),
     maxRequestUsd: Math.min(hard.usd, override.maxRequestUsd ?? hard.usd),
     maxOutputTokens: Math.min(hard.outputTokens, modelOutputLimit ?? hard.outputTokens, roleOutput, override.maxOutputTokens ?? roleOutput),
-    maxTaskTokens: Math.min(hard.tokens, override.maxTaskTokens ?? hard.tokens),
+    maxTaskTokens: Math.min(hardTaskTokens, override.maxTaskTokens ?? hardTaskTokens),
     maxTaskUsd: Math.min(hard.usd, override.maxTaskUsd ?? hard.usd),
   };
   if (!tokens(limits.maxRequestTokens) || !usd(limits.maxRequestUsd) || !tokens(limits.maxOutputTokens)
