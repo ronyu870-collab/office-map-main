@@ -13,7 +13,7 @@ describe('knowledge embedding providers', () => {
     const provider = createDeterministicLocalEmbeddingProvider();
     const passage = { texts: ['中央空调运行时间', '冷气运行时段', '写字楼空置率', 'HVAC', '中央空调', '甲', '%'], classification: 'restricted' } as const;
     const vectors = await provider.embed(passage);
-    expect(provider.modelId).toBe('local-deterministic-1024-v2');
+    expect(provider.modelId).toBe('local-deterministic-1024-v3');
     expect(await provider.embed(passage)).toEqual(vectors);
     for (const vector of vectors) {
       expect(vector).toHaveLength(1024);
@@ -41,6 +41,23 @@ describe('knowledge embedding providers', () => {
     const vectors = await provider.embed({ texts: [chinese, english, term], classification: 'internal' });
     expect(vectors[0]).toEqual(vectors[1]);
     expect(vectors[0]).toEqual(vectors[2]);
+  });
+
+  it.each([
+    ['周六晚上开冷气怎么收费，几小时起？', '空调加时费按区计费，最低计费时长二小时，采用风机盘管。'],
+    ['办公室到吊顶多高？', '标准层吊顶下净高2.8米，架空地板150毫米。'],
+    ['管理费包不包空调和清洁服务？', '物业费含空调，公共区域清洁及公共能耗包含在内。'],
+    ['房子是不是原样交房，带灯带吊顶吗？', '按现状交付，保留遗留装修，配备吊顶及照明。'],
+    ['车位包月多少钱，有按小时停车吗？', '车位月租每位1200元，临时停车按小时收费。'],
+    ['有双路供电和UPS吗，还能加电容量吗？', '双回路，配电增容须报备，配备不间断电源及柴油发电机。'],
+    ['装修给多久？施工押金、装修垃圾费呢？', '装修期60天，装修保证金及清运费由物业按面积计收。'],
+    ['上楼能刷脸进楼吗，高低区梯速多少？', '人脸门禁，电梯分区运行，高区电梯速度6米/秒。'],
+  ])('ranks the relevant brochure clause for %s over unrelated text', async (query, clause) => {
+    const [question, answer, distractor] = await createDeterministicLocalEmbeddingProvider().embed({
+      texts: [query, clause, '项目毗邻地铁，周边咖啡店和餐厅较多。'], classification: 'internal',
+    });
+    expect(dot(question, answer)).toBeGreaterThan(0.1);
+    expect(dot(question, answer)).toBeGreaterThan(dot(question, distractor) + 0.1);
   });
 
   it('keeps specific clauses distinct, with normalized literal aliases and read-only expansion', () => {

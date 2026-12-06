@@ -145,7 +145,7 @@ function normalizeCandidate(value) {
   return null;
 }
 
-async function runTurn(request, messages, calls, reviewContract) {
+async function runTurn(request, messages, calls, reviewContract, question) {
   let repaired = false;
   let closing = false;
   let reviewed = false;
@@ -153,7 +153,7 @@ async function runTurn(request, messages, calls, reviewContract) {
   for (;;) {
     const response = normalizeCandidate(await request());
     if (isFinalAnswer(response)) {
-      const needsRepair = needsContractRepair(response, calls, [...returned.values()]);
+      const needsRepair = needsContractRepair(response, calls, [...returned.values()], question);
       if (!reviewContract || !needsRepair || reviewed) return { response, validHistory: !needsRepair };
       reviewed = true;
       messages.push(assistant(response), user(contractReview));
@@ -253,7 +253,7 @@ async function runCase(row, request, spending, variant, instructions) {
       let attempt = 0;
       const { response, validHistory } = await runTurn(
         () => request ? request(turnMessages, 'candidate', options) : scriptedCandidate(variant, row, spec, attempt++), turnMessages, calls,
-        !!request || variant === 'candidate',
+        !!request || variant === 'candidate', spec.question,
       );
       const scored = scoreTurn(spec, response, calls);
       previousScope = calls.filter(call => call.filters !== null);

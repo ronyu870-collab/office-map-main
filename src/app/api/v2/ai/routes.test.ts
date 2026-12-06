@@ -24,7 +24,10 @@ import { POST as documentProxy } from './knowledge/document/route';
 import { POST as download } from './export/route';
 
 vi.mock('server-only', () => ({}));
-const mocks = vi.hoisted(() => ({ createClient: vi.fn(), controlledSdkModel: vi.fn() }));
+const mocks = vi.hoisted(() => ({ createClient: vi.fn(), controlledSdkModel: vi.fn(), after: vi.fn() }));
+vi.mock('next/server', async importOriginal => ({
+  ...await importOriginal<typeof import('next/server')>(), after: mocks.after,
+}));
 vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.createClient }));
 vi.mock('@/src/features/colliers-ai/server/modelControl', async importOriginal => ({
   ...await importOriginal<typeof import('@/src/features/colliers-ai/server/modelControl')>(),
@@ -66,6 +69,7 @@ function sealStoredPayload(path: string, payload: Buffer) {
 let db: ReturnType<typeof fixture>;
 beforeEach(() => {
   db = fixture();
+  mocks.after.mockClear();
   mocks.createClient.mockReturnValue(db.client);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-key');
@@ -73,6 +77,7 @@ beforeEach(() => {
   vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', '');
   vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', '');
   vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', '');
+  vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', '');
   vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-provider-key');
   vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', 'fixture');
   vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', encryptionKey);
@@ -295,9 +300,27 @@ describe('V2 authenticated routes', () => {
     } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); }
   });
 
-  it.each(['search_knowledge_base', 'read_knowledge_passage'])('rechecks each saved %s passage before restoring UI or continuing chat', async name => {
+  it('registers one post-response indexing job without querying pending documents on the chat request', async () => {
+    db.knowledge.unindexedAuthorizedCount = 1;
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+    const response = await chat(requestFor(endpoint, { message: userMessage('pending', '查看资料') }));
+    expect(await response.text()).toContain('"unindexedAuthorizedCount":1');
+    expect(mocks.after).toHaveBeenCalledOnce();
+    const count = () => db.calls.filter(call => call.name === 'ai_knowledge_pending_sync_documents').length;
+    expect(count()).toBe(0);
+    await mocks.after.mock.calls[0][0]();
+    expect(count()).toBe(1);
+  });
+
+  it.each(['search_knowledge_base', 'read_knowledge_passage', 'compare_brochure_clauses'])('rechecks each saved %s passage before restoring UI or continuing chat', async name => {
     const p = db.knowledge.passages[0];
-    const args = name === 'search_knowledge_base' ? { query: '楼书' } : { documentId: p.documentId, chunkId: p.chunkId };
+    const comparison = name === 'compare_brochure_clauses';
+    if (comparison) {
+      p.excerpt = '吊顶下净高 2.8 米';
+      p.chunkSha256 = createHash('sha256').update(p.excerpt).digest('hex');
+    }
+    const args = name === 'search_knowledge_base' ? { query: '楼书' } : comparison
+      ? { buildingIds: [buildingId, cbdBuildingId], topics: ['height'] } : { documentId: p.documentId, chunkId: p.chunkId };
     const model = new MockLanguageModelV3({ doStream: [firstStep(name, args), secondStep('原文摘录：' + p.excerpt)] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint, { message: userMessage('source', '查看资料') }));
@@ -316,6 +339,7 @@ describe('V2 authenticated routes', () => {
       expect(denied.status).toBe(200);
       const body = await denied.text();
       expect(body).toContain('"unavailableCitationCount":1');
+      if (comparison) expect(body).not.toContain('"matrix":');
       for (const secret of [p.excerpt, p.title, p.locator]) expect(body).not.toContain(secret);
       Object.assign(db.knowledge, snapshot);
       Object.assign(p, originalPassage);

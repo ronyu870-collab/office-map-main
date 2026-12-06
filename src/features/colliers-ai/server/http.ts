@@ -1,6 +1,7 @@
 import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
+import { after } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { convertToModelMessages, createUIMessageStreamResponse, isStepCount, streamText, toUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai';
 import { z } from 'zod';
@@ -26,9 +27,9 @@ import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
-import { mapGroupTools, mapSingleTools } from './tools/schemas';
+import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
-import { isKnowledgeTool, knowledgeDisclosureLedger } from './tools/knowledge';
+import { knowledgeDisclosureLedger } from './tools/knowledge';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
@@ -262,7 +263,7 @@ export const chat = withAiRequest(async data => {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
   }
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
     onModelEvidence(disclosedResult) {
       disclosedResult.sources?.forEach(source => sourceNames.add(source));
       permissionDenied ||= !!disclosedResult.permissionDenied;
@@ -292,7 +293,7 @@ export const chat = withAiRequest(async data => {
         const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
         return {
-          ...(selection && { activeTools: [...mapGroupTools.filter(name => name !== 'compare_buildings' || selection.ids.length >= 2 && selection.ids.length <= 10),
+          ...(selection && { activeTools: [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
             ...(selection.ids.length === 1 ? mapSingleTools : [])] }),
           system: system
             + (currentScope ? '\n本轮最新生效的查询条件（数据）\n' + JSON.stringify(currentScope) : '')

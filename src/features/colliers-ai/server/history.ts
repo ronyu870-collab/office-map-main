@@ -5,7 +5,9 @@ import type { ConversationHistory } from './conversations';
 import { ColliersError } from './errors';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { summarizeEvidence, type ToolReceipt } from './tools';
-import { isKnowledgeTool, restoreKnowledgeCitations } from './tools/knowledge';
+import { restoreKnowledgeCitations } from './tools/knowledge';
+import { isKnowledgeTool } from './tools/schemas';
+import { buildBrochureMatrix } from './tools/brochureClauses';
 import { readBusinessTool } from './tools/read';
 
 export function needsCurrentResult(name: ToolReceipt['name']) {
@@ -15,7 +17,7 @@ export function needsCurrentResult(name: ToolReceipt['name']) {
 
 export function validateStoredReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
   const actor = context.actor;
-  if (!actor || (!receipt.evidence.length && receipt.name !== 'search_knowledge_base') || receipt.evidence.some(item => !verifyEvidence(item)
+  if (!actor || (!receipt.evidence.length && receipt.name !== 'search_knowledge_base' && receipt.name !== 'compare_brochure_clauses') || receipt.evidence.some(item => !verifyEvidence(item)
     || item.accessPolicy.actorId !== actor.actorId || item.accessPolicy.effectiveUserId !== actor.effectiveUserId
     || (exporting && !item.accessPolicy.exportAllowedAtRead))) throw new ColliersError(exporting ? 'FORBIDDEN' : 'INVALID_EVIDENCE');
 }
@@ -109,7 +111,10 @@ export async function restoreConversation(context: BusinessQueryContext, authori
       const read = receipt && refreshed.get(receiptKey(receipt));
       if (!receipt || !read) throw new ColliersError('INVALID_EVIDENCE');
       const { citations, accessibleEvidence } = read;
-      return { ...part, output: { status: citations.length ? 'ok' : 'no_data', citations, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
+      return { ...part, output: { status: citations.length ? 'ok' : 'no_data', citations,
+        unindexedAuthorizedCount: receipt.name === 'compare_brochure_clauses' && (read.unavailable || !citations.length)
+          ? undefined : receipt.unindexedAuthorizedCount,
+        ...(receipt.name === 'compare_brochure_clauses' && !read.unavailable && { matrix: buildBrochureMatrix(receipt.input, citations) }),
         unavailableCitationCount: read.unavailable || undefined, evidence: accessibleEvidence.map(summarizeEvidence),
         modelAllowed: citations.length > 0 && mode === 'open' } };
     });

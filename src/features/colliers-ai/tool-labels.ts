@@ -1,6 +1,7 @@
 export const TOOL_LABELS: Readonly<Record<string, string>> = {
   query_map_selection: '地图所选楼宇',
   search_knowledge_base: '知识库引用',
+  compare_brochure_clauses: '楼书条款对比',
   read_knowledge_passage: '原文片段',
   resolve_entities: '实体识别',
   search_buildings: '楼宇筛选',

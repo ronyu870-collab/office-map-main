@@ -3,7 +3,7 @@ import type { EvidenceAccessPolicy } from '@/src/lib/business-core';
 import type { DisclosureMode } from './disclosurePolicy';
 import type { Turn } from './conversations';
 import type { ToolReceipt } from './tools';
-import type { ToolInput, ToolName } from './tools/schemas';
+import { isKnowledgeTool, type ToolInput, type ToolName } from './tools/schemas';
 
 export type BusinessState = { tool: ToolName; input: ToolInput; mapBound?: true };
 export type EvidenceReference = {
@@ -70,7 +70,7 @@ export function conversationMemory(messages: UIMessage[], disclosure: Disclosure
   return messages.slice(-16).flatMap(message => {
     // Strict mode approvals bind a passage to its original destination.
     if (disclosure === 'strict' && message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
-      && ['search_knowledge_base', 'read_knowledge_passage'].includes(getToolName(part)))) return [];
+      && isKnowledgeTool(getToolName(part)))) return [];
     const parts = message.parts.filter(part => part.type === 'text');
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];
   });
@@ -116,7 +116,7 @@ export function structuredWorkingState(turns: readonly Turn[], restored: readonl
   const knowledgeTitles = restored.filter(message => recent.some(turn => turn.assistant.id === message.id))
     .flatMap(message => message.parts.flatMap(part => {
       if (!isToolUIPart(part) || part.state !== 'output-available'
-        || !['search_knowledge_base', 'read_knowledge_passage'].includes(getToolName(part))) return [];
+        || !isKnowledgeTool(getToolName(part))) return [];
       const output = part.output as { modelAllowed?: boolean; citations?: { title: string }[] } | undefined;
       return output?.modelAllowed ? (output.citations ?? []).slice(0, sourceLimit).map(item => citationLabel(item.title)) : [];
     }));

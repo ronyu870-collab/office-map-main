@@ -9,11 +9,10 @@ import {
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import type { DisclosureMode } from '../disclosurePolicy';
 import { ColliersError } from '../errors';
-import { toolSchemas, type ToolInput } from './schemas';
+import { brochureCell, brochureTopics } from './brochureClauses';
+import { toolSchemas, type KnowledgeTool, type ToolInput } from './schemas';
 
-export function isKnowledgeTool(name: string): name is 'search_knowledge_base' | 'read_knowledge_passage' {
-  return name === 'search_knowledge_base' || name === 'read_knowledge_passage';
-}
+export type KnowledgeScheduler = (task: () => Promise<void>) => void;
 
 function knowledgeContext({ client, request, actor }: BusinessQueryContext) {
   if (!actor) throw new ColliersError('FORBIDDEN');
@@ -62,6 +61,32 @@ function groupCitations(passages: readonly BoundPassage[]) {
 
 type AllowedKnowledgeSearch = Extract<Awaited<ReturnType<typeof searchHybridKnowledge>>, { allowed: true }>;
 type SearchCitation = AllowedKnowledgeSearch['citations'][number];
+type Context = ReturnType<typeof knowledgeContext>;
+type SearchFilters = NonNullable<HybridSearchInput['filters']>;
+const indexingActors = new Set<string>();
+
+function scheduleIndexing(schedule: KnowledgeScheduler | undefined, current: Context, filters: SearchFilters, revision: string) {
+  if (!schedule || current.signal.aborted) return;
+  const key = current.identity.actorId;
+  if (indexingActors.has(key)) return;
+  indexingActors.add(key);
+  try {
+    schedule(async () => {
+      try {
+        // The response signal has ended. Every RPC revalidates the captured session.
+        const signal = AbortSignal.timeout(20_000);
+        await synchronizePendingKnowledge({ ...current, signal }, configuredKnowledgeEmbeddingProvider(),
+          { filters, maxDocuments: 5, expectedPermissionRevision: revision });
+      } catch {
+        // Pending documents are eligible on the next authorized request.
+      } finally {
+        indexingActors.delete(key);
+      }
+    });
+  } catch {
+    indexingActors.delete(key);
+  }
+}
 
 function takeDistinctCitations(citations: readonly SearchCitation[], limit: number) {
   const distinct = new Map<string, SearchCitation>();
@@ -86,13 +111,7 @@ function balanceBuildingCitations(groups: readonly (readonly SearchCitation[])[]
   return takeDistinctCitations([...representatives, ...remaining], limit);
 }
 
-async function searchKnowledgeTool(current: ReturnType<typeof knowledgeContext>, input: ToolInput,
-  disclosure?: ModelDisclosure, queryClassification?: DataClassification) {
-  const { query, extraQueries = [], limit: requestedLimit, ...filters } = toolSchemas.search_knowledge_base.parse(input);
-  const limit = hybridSearchInputSchema.shape.limit.parse(requestedLimit);
-  const buildingIds = [...new Set(filters.buildingIds?.map(id => id.toLowerCase()))];
-  if (filters.buildingIds) filters.buildingIds = buildingIds;
-  const isComparison = buildingIds.length >= 2;
+function knowledgeSearch(current: Context, disclosure?: ModelDisclosure, queryClassification?: DataClassification) {
   const embeddingProvider = configuredKnowledgeEmbeddingProvider();
   const embeddings = new Map<string, ReturnType<typeof embeddingProvider.embed>>();
   const searchProvider = { ...embeddingProvider, embed: (request: Parameters<typeof embeddingProvider.embed>[0]) => {
@@ -104,29 +123,23 @@ async function searchKnowledgeTool(current: ReturnType<typeof knowledgeContext>,
     embeddings.set(key, pending);
     return pending;
   } };
-  const search = async (args: HybridSearchInput, revision?: string) => {
+  return async (args: HybridSearchInput, revision?: string) => {
     const result = await searchHybridKnowledge(current, args, {
       embeddingProvider: searchProvider, modelDisclosure: disclosure, queryClassification,
     });
     if (!result.allowed || (revision && result.permissionRevision !== revision)) throw new ColliersError('FORBIDDEN');
     return result;
   };
+}
+
+async function searchKnowledgeTool(current: Context, input: ToolInput, search: ReturnType<typeof knowledgeSearch>, schedule?: KnowledgeScheduler) {
+  const { query, extraQueries = [], limit: requestedLimit, ...filters } = toolSchemas.search_knowledge_base.parse(input);
+  const limit = hybridSearchInputSchema.shape.limit.parse(requestedLimit);
+  const buildingIds = [...new Set(filters.buildingIds?.map(id => id.toLowerCase()))];
+  if (filters.buildingIds) filters.buildingIds = buildingIds;
+  const isComparison = buildingIds.length >= 2;
   const primary = await search({ query, filters, limit: isComparison ? 1 : limit });
   const knowledgeRevision = primary.permissionRevision;
-  let indexed = 0;
-  if (primary.unindexedAuthorizedCount > 0) {
-    const syncSignal = AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]);
-    try {
-      indexed = await synchronizePendingKnowledge({ ...current, signal: syncSignal }, embeddingProvider, { filters, maxDocuments: 5 });
-    } catch (error) {
-      if (current.signal.aborted) throw error;
-      if (error instanceof Error && ['QUERY_DENIED', 'KNOWLEDGE_INDEX_AUTHORITY_CHANGED'].includes(error.message)) {
-        throw new ColliersError('FORBIDDEN');
-      }
-      // Keep searching indexed passages and preserve the outstanding count.
-    }
-  }
-
   const expanded = expandKnowledgeConcepts(query).join(' ').slice(0, 512).trimEnd();
   const searchScope = async (scope: typeof filters, quota: number, first?: AllowedKnowledgeSearch) => {
     const main = first ?? await search({ query, filters: scope, limit: quota }, knowledgeRevision);
@@ -139,8 +152,7 @@ async function searchKnowledgeTool(current: ReturnType<typeof knowledgeContext>,
       return true;
     });
     const results = await Promise.all(supplemental.map(term => search({ query: term, filters: scope, limit: quota }, knowledgeRevision)));
-    return { citations: mergeSearchCitations([main.citations, ...results.map(result => result.citations)], quota),
-      unindexedAuthorizedCount: main.unindexedAuthorizedCount };
+    return mergeSearchCitations([main.citations, ...results.map(result => result.citations)], quota);
   };
 
   const scopes: Awaited<ReturnType<typeof searchScope>>[] = [];
@@ -151,17 +163,43 @@ async function searchKnowledgeTool(current: ReturnType<typeof knowledgeContext>,
         .map(id => searchScope({ ...filters, buildingIds: [id] }, limit))));
     }
   } else {
-    scopes.push(await searchScope(filters, limit, indexed > 0 ? undefined : primary));
+    scopes.push(await searchScope(filters, limit, primary));
   }
-  const citations = isComparison ? balanceBuildingCitations(scopes.map(scope => scope.citations), limit) : scopes[0].citations;
-  return { knowledgeRevision, unindexedAuthorizedCount: scopes.reduce((count, scope) => count + scope.unindexedAuthorizedCount, 0),
+  const citations = isComparison ? balanceBuildingCitations(scopes, limit) : scopes[0];
+  if (primary.unindexedAuthorizedCount) scheduleIndexing(schedule, current, filters, knowledgeRevision);
+  return { knowledgeRevision, unindexedAuthorizedCount: primary.unindexedAuthorizedCount,
     evidence: { evidence: citations.map(item => item.evidence) } };
 }
 
-export async function readKnowledgeTool(context: BusinessQueryContext, name: 'search_knowledge_base' | 'read_knowledge_passage',
-  input: ToolInput, disclosure?: ModelDisclosure, queryClassification?: DataClassification) {
+async function compareBrochureClauses(current: Context, input: ToolInput, search: ReturnType<typeof knowledgeSearch>,
+  schedule?: KnowledgeScheduler) {
+  const { buildingIds: ids, topics } = toolSchemas.compare_brochure_clauses.parse(input);
+  const buildingIds = ids.map(id => id.toLowerCase());
+  const filters = { buildingIds };
+  const { permissionRevision: knowledgeRevision, unindexedAuthorizedCount } =
+    await search({ query: brochureTopics[topics[0]].query, filters, limit: 1 });
+  const cells = buildingIds.flatMap(buildingId => topics.map(topic => ({ buildingId, topic })));
+  const evidence = new Map<string, Evidence>();
+  const concurrency = 8;
+  for (let offset = 0; offset < cells.length; offset += concurrency) {
+    const results = await Promise.all(cells.slice(offset, offset + concurrency).map(async ({ buildingId, topic }) => {
+      const result = await search({ query: brochureTopics[topic].query, filters: { buildingIds: [buildingId] }, limit: 24 }, knowledgeRevision);
+      if (result.citations.some(citation => citation.buildingId !== buildingId)) throw new ColliersError('INVALID_EVIDENCE');
+      const cell = brochureCell(topic, groupCitations(result.citations));
+      const chunks = new Set(cell.sources.map(source => source.chunkId));
+      return result.citations.filter(citation => chunks.has(citation.chunkId));
+    }));
+    for (const citation of results.flat()) evidence.set(citation.chunkId, citation.evidence);
+  }
+  if (unindexedAuthorizedCount) scheduleIndexing(schedule, current, filters, knowledgeRevision);
+  return { knowledgeRevision, unindexedAuthorizedCount, evidence: { evidence: [...evidence.values()] } };
+}
+
+export async function readKnowledgeTool(context: BusinessQueryContext, name: KnowledgeTool,
+  input: ToolInput, disclosure?: ModelDisclosure, queryClassification?: DataClassification, schedule?: KnowledgeScheduler) {
   const current = knowledgeContext(context);
-  if (name === 'search_knowledge_base') return searchKnowledgeTool(current, input, disclosure, queryClassification);
+  if (name === 'search_knowledge_base') return searchKnowledgeTool(current, input, knowledgeSearch(current, disclosure, queryClassification), schedule);
+  if (name === 'compare_brochure_clauses') return compareBrochureClauses(current, input, knowledgeSearch(current, disclosure, queryClassification), schedule);
   const args = toolSchemas[name].parse(input);
   let bound;
   if (args.expectedSourceSha256) bound = { ...args, expectedSourceSha256: args.expectedSourceSha256 };
@@ -198,17 +236,27 @@ export async function restoreKnowledgeCitations(context: BusinessQueryContext, e
   const passages: BoundPassage[] = [];
   const accessibleEvidence: Evidence[] = [];
   let unavailable = 0;
-  for (const prior of evidence) {
+  const recheck = async (prior: Evidence) => {
     if (prior.accessPolicy.permissionRevision !== revision) throw new ColliersError('INVALID_EVIDENCE');
     const destination = prior.accessPolicy.externalModel === 'prohibited' ? undefined : options.disclosure;
     try {
-      const passage = await recheckKnowledgeEvidence(context, prior, destination, options.historical);
-      passages.push({ ...passage, modelAllowed: options.mode === 'open' || passage.modelAllowed });
-      accessibleEvidence.push(prior);
+      return await recheckKnowledgeEvidence(context, prior, destination, options.historical);
     } catch (error) {
       if (!options.historical || !(error instanceof ColliersError) || error.code !== 'FORBIDDEN') throw error;
-      unavailable++;
+      return undefined;
     }
+  };
+  const concurrency = 8;
+  for (let offset = 0; offset < evidence.length; offset += concurrency) {
+    const batch = evidence.slice(offset, offset + concurrency);
+    const current = await Promise.all(batch.map(recheck));
+    current.forEach((passage, index) => {
+      if (!passage) unavailable++;
+      else {
+        passages.push({ ...passage, modelAllowed: options.mode === 'open' || passage.modelAllowed });
+        accessibleEvidence.push(batch[index]);
+      }
+    });
   }
   if (!evidence.length && !options.historical) {
     // An empty search still binds to a grant. Check it without re-embedding the previous question.
@@ -247,9 +295,10 @@ export function knowledgeDisclosureLedger(mode: DisclosureMode) {
     async check(context: BusinessQueryContext, destination: Pick<ModelDisclosure, 'provider' | 'modelId'>) {
       if (mode === 'open') return;
       const policy = knowledgeDisclosure(destination);
-      for (const item of disclosed.values()) {
-        const current = await recheckKnowledgeEvidence(context, item, policy);
-        if (!current.modelAllowed) throw new ColliersError('POLICY_DENIED');
+      const items = [...disclosed.values()];
+      for (let offset = 0; offset < items.length; offset += 8) {
+        const current = await Promise.all(items.slice(offset, offset + 8).map(item => recheckKnowledgeEvidence(context, item, policy)));
+        if (current.some(item => !item.modelAllowed)) throw new ColliersError('POLICY_DENIED');
       }
     },
   };

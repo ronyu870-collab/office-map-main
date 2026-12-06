@@ -24,6 +24,12 @@ const leases = {
 };
 const namedBuildings = z.array(z.uuid()).min(2).max(10)
   .refine(ids => new Set(ids.map(id => id.toLowerCase())).size === ids.length);
+const brochureTopic = z.enum(['hvac', 'height', 'management', 'delivery', 'parking', 'power', 'fitout', 'security', 'elevator']);
+export type BrochureTopic = z.infer<typeof brochureTopic>;
+const brochureTopics = z.array(brochureTopic).min(1).max(brochureTopic.options.length)
+  .refine(topics => new Set(topics).size === topics.length)
+  .default(['hvac', 'height', 'management', 'delivery', 'parking'])
+  .describe('hvac 空调及加时费、height 净高、management 物业费、delivery 交付、parking 车位、power 电力、fitout 装修、security 安防、elevator 电梯');
 const comparisonPeriods = z.array(quarterSchema).min(2).max(8)
   .refine(periods => new Set(periods.map(quarterKey)).size === periods.length);
 const comparisonShape = {
@@ -53,6 +59,7 @@ export const toolSchemas = {
   }),
   read_knowledge_passage: passageReadInputSchema.pick({ documentId: true, chunkId: true, expectedSourceSha256: true })
     .partial({ expectedSourceSha256: true }),
+  compare_brochure_clauses: z.strictObject({ buildingIds: namedBuildings, topics: brochureTopics }),
   resolve_entities: z.strictObject({ name: z.string().trim().min(1).max(100), kind: z.enum(['building', 'submarket']), submarket: z.string().trim().min(1).max(80).optional() }),
   search_buildings: z.strictObject({ ...scope, ...followup, period: quarterSchema.optional(), limit: limit.optional(),
     minArea: z.number().min(0).max(1e9).optional().describe('同季度总面积下限，平方米'),
@@ -84,7 +91,8 @@ export const toolSchemas = {
   get_building_assets: z.strictObject({ building_id: z.uuid() }),
 };
 
-export const mapGroupTools = ['search_buildings', 'rank_buildings', 'compare_buildings', 'query_market_metrics', 'query_market_trend',
+export const mapComparisonTools = ['compare_buildings', 'compare_brochure_clauses'] as const;
+export const mapGroupTools = ['search_buildings', 'rank_buildings', ...mapComparisonTools, 'query_market_metrics', 'query_market_trend',
   'query_building_distribution', 'query_rent_vacancy_relationship', 'query_lease_expiry_leads',
   'check_period_coverage', 'query_transaction_summary', 'query_transaction_records'] as const;
 export const mapSingleTools = ['get_building_profile', 'query_inventory', 'query_floor_info', 'get_building_assets'] as const;
@@ -92,3 +100,7 @@ export const mapSingleTools = ['get_building_profile', 'query_inventory', 'query
 export const BUSINESS_TOOL_COUNT = Object.keys(toolSchemas).length;
 export type ToolName = keyof typeof toolSchemas | 'query_map_selection';
 export type ToolInput = Record<string, unknown>;
+export type KnowledgeTool = 'search_knowledge_base' | 'read_knowledge_passage' | 'compare_brochure_clauses';
+export function isKnowledgeTool(name: string): name is KnowledgeTool {
+  return name === 'search_knowledge_base' || name === 'read_knowledge_passage' || name === 'compare_brochure_clauses';
+}

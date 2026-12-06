@@ -1,10 +1,18 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
 import { createBusinessTools, type ToolReceipt } from './tools';
-import { inheritBusinessState, structuredWorkingState, type BusinessState } from './memory';
+import { conversationMemory, inheritBusinessState, structuredWorkingState, type BusinessState } from './memory';
 import { dataAuthority, fixture, identity, requestFor } from './testFixture';
 
 vi.mock('server-only', () => ({}));
+
+it('keeps synthesis based on a brochure comparison out of strict-mode follow-up prompts', () => {
+  const messages = [{ id: 'reply', role: 'assistant' as const, parts: [
+    { type: 'text' as const, text: '未经新一轮核验的楼书条款' },
+    { type: 'dynamic-tool' as const, toolName: 'compare_brochure_clauses', toolCallId: 'matrix', state: 'output-available' as const, input: {}, output: {} },
+  ] }];
+  expect(conversationMemory(messages, 'strict')).toEqual([]);
+});
 
 it('remembers effective tool scope, period, checked buildings and source names without result values', async () => {
   const receipts: ToolReceipt[] = [];

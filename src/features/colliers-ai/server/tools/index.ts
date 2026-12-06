@@ -10,9 +10,10 @@ import { errorDetails } from '../errors';
 import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
 import { resultContext } from '../../result-context';
 import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
-import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
+import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
+import { buildBrochureMatrix } from './brochureClauses';
 import { readBusinessTool } from './read';
-import { comparisonOptions, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
+import { comparisonOptions, isKnowledgeTool, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
@@ -20,6 +21,7 @@ const descriptions: Record<ToolName, string> = {
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
   search_knowledge_base: '按 query 检索已获权的原件片段。多个条款用 extraQueries 补充，多个楼宇用 buildingIds 均衡比对，也可按子市场和 MIME 类型限定。',
   read_knowledge_passage: '按引用的 documentId 和 chunkId 回查片段与定位。已知源哈希时传入 expectedSourceSha256。',
+  compare_brochure_clauses: '逐栋核对 2 至 10 栋楼宇已获权原件的条款，标出未披露和版本冲突，保留摘录、原件名称与页段定位。',
   resolve_entities: '按楼宇或子市场的中英文名称、正式别名和简称消歧。输入实体名称而非整句问题。返回多个候选时请确认。',
   search_buildings: '按区域、楼宇等级、正式季度总面积或净有效租金上下限筛选楼宇。租金单位为元/平方米/月。',
   get_building_profile: '按 building_id 查获权楼宇档案、楼书参数及缺值。省略 fields 返回当前全部获权参数。',
@@ -79,6 +81,7 @@ export function createBusinessTools(input: {
   beforeResult?: (receipt: ToolReceipt) => Promise<void>;
   onResult: (receipt: ToolReceipt, state: BusinessState | undefined) => void;
   onKnowledgeDisclosed?: (item: Evidence) => void;
+  scheduleKnowledge?: KnowledgeScheduler;
   onModelEvidence?: (input: { sources?: string[]; permissionDenied?: boolean; conflicting?: boolean }) => void;
   disclosureMode?: DisclosureMode;
   maxCalls?: number;
@@ -97,7 +100,8 @@ export function createBusinessTools(input: {
     const schema: z.ZodType<ToolInput> = input.mapSelection && single
       ? (name === 'get_building_profile' ? toolSchemas.get_building_profile.omit({ building_id: true }) : z.strictObject({}))
       : input.mapSelection && name === 'compare_buildings' ? comparisonOptions
-        : name === 'query_map_selection' ? z.strictObject({}) : toolSchemas[name];
+        : input.mapSelection && name === 'compare_brochure_clauses' ? toolSchemas.compare_brochure_clauses.omit({ buildingIds: true })
+          : name === 'query_map_selection' ? z.strictObject({}) : toolSchemas[name];
     return tool({
       description: descriptions[name],
       inputSchema: schema,
@@ -125,7 +129,7 @@ export function createBusinessTools(input: {
               message: `上一轮涉及${metric}。请分别为每个指标调用 query_market_trend，显式填写 metric，并沿用相同范围和起止季度。` };
           }
           const toolContext = { ...context, request };
-          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification);
+          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification, input.scheduleKnowledge);
           if (!('evidence' in data)) return { status: 'clarification' as const, reason: data.reason, detail: data.explicitFilter };
           const evidence = [...data.evidence.evidence, ...('additionalEvidence' in data ? data.additionalEvidence : [])];
           await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
@@ -179,6 +183,7 @@ export function createBusinessTools(input: {
             knowledgeReceipts.set(options.toolCallId, receipt);
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
               citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: evidence.map(summarizeEvidence),
+              ...(name === 'compare_brochure_clauses' && { matrix: buildBrochureMatrix(effective, citations) }),
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
@@ -219,11 +224,25 @@ export function createBusinessTools(input: {
           const receipt = knowledgeReceipts.get(toolCallId);
           if (receipt?.name === name) {
             try {
+              if (name === 'compare_brochure_clauses') {
+                const { citations } = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, disclosure });
+                if (citations.every(citation => citation.passages.every(passage => passage.modelAllowed))) {
+                  const matrix = buildBrochureMatrix(receipt.input, citations);
+                  if (mode === 'strict') receipt.evidence.forEach(item => input.onKnowledgeDisclosed?.(item));
+                  input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)),
+                    conflicting: matrix.buildings.some(row => row.clauses.some(cell => cell.status === 'conflict')) });
+                  return { type: 'json', value: { matrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
+                }
+                input.onModelEvidence?.({ permissionDenied: true });
+                return controlledReply;
+              }
               const citations = await modelKnowledgeCitations(context, receipt.evidence, mode, disclosure, input.onKnowledgeDisclosed);
               if (!receipt.evidence.length && receipt.unindexedAuthorizedCount) return { type: 'text', value: '部分获权资料尚未完成知识库索引同步。' };
               if (citations.length || !receipt.evidence.length) {
                 input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)) });
-                return { type: 'json', value: { citations } };
+                return { type: 'json', value: { citations, ...(receipt.unindexedAuthorizedCount && {
+                  unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
+                }) } };
               }
             } catch {
               context.request.signal.throwIfAborted();
@@ -260,6 +279,7 @@ export function createBusinessTools(input: {
   return {
     ...(input.mapAction && input.mapSelection ? { query_map_selection: make('query_map_selection') } : {}),
     search_knowledge_base: make('search_knowledge_base'), read_knowledge_passage: make('read_knowledge_passage'),
+    compare_brochure_clauses: make('compare_brochure_clauses'),
     resolve_entities: make('resolve_entities'), search_buildings: make('search_buildings'), get_building_profile: make('get_building_profile'),
     compare_buildings: make('compare_buildings'), query_submarket_profile: make('query_submarket_profile'),
     query_future_supply: make('query_future_supply'), search_research_reports: make('search_research_reports'),

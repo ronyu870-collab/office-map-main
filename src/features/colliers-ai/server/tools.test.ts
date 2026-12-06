@@ -2,7 +2,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import type { UIMessage } from 'ai';
 import { PDFDocument } from 'pdf-lib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalBusinessSubmarket, verifyEvidence } from '@/src/lib/business-core';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
@@ -45,16 +45,17 @@ describe('V2 rollout', () => {
 function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal, maxCalls?: number) {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
+  const jobs: (() => Promise<void>)[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools', undefined, { signal }), actor: identity() },
     mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
-    onResult: receipt => { receipts.push(receipt); }, maxCalls });
+    onResult: receipt => { receipts.push(receipt); }, scheduleKnowledge: job => { jobs.push(job); }, maxCalls });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
     const result = await tools[name]!.execute!(input, { toolCallId: name, messages: [], context: {} });
     if (Symbol.asyncIterator in result) throw new Error('Unexpected streaming tool fixture');
     return result;
   };
-  return { ...db, tools, receipts, call };
+  return { ...db, tools, receipts, call, jobs };
 }
 
 function customizeKnowledgeSearch({ client }: ReturnType<typeof toolsFixture>,
@@ -73,8 +74,8 @@ function customizeKnowledgeSearch({ client }: ReturnType<typeof toolsFixture>,
 }
 
 async function pendingKnowledgeFixture({ mode, signal, onPending }: {
-  mode?: 'denied' | 'revoked' | 'refresh-denied' | 'temporary' | 'unparseable' | 'restricted';
-  signal?: AbortSignal; onPending?: () => void;
+  mode?: 'denied' | 'revoked' | 'temporary' | 'unparseable' | 'restricted';
+  signal?: AbortSignal; onPending?: () => void | Promise<void>;
 } = {}) {
   const db = toolsFixture(undefined, 'profile', signal);
   const { client, knowledge } = db;
@@ -98,9 +99,11 @@ async function pendingKnowledgeFixture({ mode, signal, onPending }: {
   const response = (data: unknown, error: unknown = null) => ({ abortSignal: async () => ({ data, error }) }) as unknown as ReturnType<typeof send>;
   rpc.mockImplementation((name, args = {}) => {
     if (name === 'ai_knowledge_pending_sync_documents') {
-      onPending?.();
       if (mode === 'temporary') return response(null, { message: 'temporary failure' });
-      return response(mode === 'denied' ? { allowed: false } : { allowed: true, documents: items });
+      return { abortSignal: async () => {
+        await onPending?.();
+        return { data: mode === 'denied' || !knowledge.allowed ? { allowed: false } : { allowed: true, documents: items }, error: null };
+      } } as unknown as ReturnType<typeof send>;
     }
     if (name === 'ai_knowledge_access') return response({ allowed: true, revision: knowledge.revision, documents: [document] });
     if (name === 'ai_knowledge_upsert_chunk_embeddings') {
@@ -110,7 +113,6 @@ async function pendingKnowledgeFixture({ mode, signal, onPending }: {
       const [chunk] = args.p_chunks as { text: string; chunkSha256: string }[];
       knowledge.passages.push({ ...passage, excerpt: chunk.text, chunkSha256: chunk.chunkSha256 });
       knowledge.unindexedAuthorizedCount = 0;
-      if (mode === 'refresh-denied') knowledge.allowed = false;
       return response({ allowed: true, permission_revision: knowledge.revision, count: args.p_chunks.length });
     }
     return send(name, args);
@@ -123,6 +125,7 @@ const q2 = { year: 2026, quarter: 2 };
 const q3 = { year: 2026, quarter: 3 };
 const lease = { from: '2026-01-01', to: '2026-06-30', category: 'office', sort: 'area', direction: 'desc', limit: 10 };
 
+beforeEach(() => vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', ''));
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('native tools use authoritative reads and sign delivered results', () => {
@@ -760,7 +763,7 @@ describe('shared knowledge tools', () => {
     });
     const filters = { buildingIds: [buildingId], documentTypes: ['application/pdf'] };
     const output = await db.call('search_knowledge_base', { query: '技术条款', extraQueries: ['物业管理费', '技术条款', ' 物业管理费 '], ...filters });
-    expect(output.citations?.flatMap(citation => citation.passages.map(p => p.chunkId))).toEqual([first.chunkId, second.chunkId]);
+    expect('citations' in output && output.citations.flatMap(citation => citation.passages.map(p => p.chunkId))).toEqual([first.chunkId, second.chunkId]);
     const searches = db.calls.filter(({ name }) => name === 'ai_knowledge_hybrid_search');
     expect(searches.map(({ args }) => [args.p_query, args.p_filters])).toEqual([['技术条款', filters], ['物业管理费', filters]]);
   });
@@ -775,7 +778,7 @@ describe('shared knowledge tools', () => {
       if (args.p_query === query) result.candidates = result.candidates.slice(0, count);
     });
     const output = await db.call('search_knowledge_base', { query });
-    expect(output.citations?.flatMap(citation => citation.passages.map(p => p.chunkId))).toEqual([first.chunkId, second.chunkId]);
+    expect('citations' in output && output.citations.flatMap(citation => citation.passages.map(p => p.chunkId))).toEqual([first.chunkId, second.chunkId]);
     expect(db.calls.filter(({ name }) => name === 'ai_knowledge_hybrid_search').map(({ args }) => args.p_query))
       .toEqual(count < 2 ? [query, '空调加班费'] : [query]);
   });
@@ -795,7 +798,7 @@ describe('shared knowledge tools', () => {
       expect(output).toMatchObject({ status: 'error', code: 'FORBIDDEN' });
       expect(db.receipts).toHaveLength(0);
     } else {
-      expect(output.citations?.map(citation => [citation.buildingId, citation.passages.map(p => p.chunkId)]))
+      expect('citations' in output && output.citations.map(citation => [citation.buildingId, citation.passages.map(p => p.chunkId)]))
         .toEqual([[buildingId, [first.chunkId]], [cbdBuildingId, [other.chunkId]]]);
       expect(db.calls.filter(({ name }) => name === 'ai_knowledge_hybrid_search').map(({ args }) => [args.p_filters, args.p_limit]))
         .toEqual([[{ buildingIds: [buildingId, cbdBuildingId] }, 1], [{ buildingIds: [buildingId] }, 2], [{ buildingIds: [cbdBuildingId] }, 2]]);
@@ -821,80 +824,101 @@ describe('shared knowledge tools', () => {
     ]);
   });
 
-  it('synchronizes the shared scope once before fanning out across buildings', async () => {
-    const db = await pendingKnowledgeFixture();
-    const { call, rpc, download, passage, knowledge } = db;
+  it('returns indexed results before any sync work and suppresses concurrent jobs', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const db = await pendingKnowledgeFixture({ onPending: () => pending });
+    const { call, rpc, download, passage, knowledge, jobs } = db;
     knowledge.passages.push({ ...passage, buildingId: cbdBuildingId, documentId: randomUUID(), chunkId: randomUUID() });
     const ids = [buildingId, cbdBuildingId];
-    const output = await call('search_knowledge_base', { query: '中央空调', buildingIds: ids, limit: 2 });
-    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, citations: [{ buildingId }, { buildingId: cbdBuildingId }] });
-    expect(rpc.mock.calls.filter(([name]) => ['ai_knowledge_hybrid_search', 'ai_knowledge_pending_sync_documents'].includes(name))
-      .map(([name, args]) => [name, args?.p_filters])).toEqual([
-      ['ai_knowledge_hybrid_search', { buildingIds: ids }],
-      ['ai_knowledge_pending_sync_documents', { buildingIds: ids }],
-      ['ai_knowledge_hybrid_search', { buildingIds: [buildingId] }],
-      ['ai_knowledge_hybrid_search', { buildingIds: [cbdBuildingId] }],
-    ]);
+    const output = await call('search_knowledge_base', { query: '技术条款', buildingIds: ids, limit: 2 });
+    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 1, citations: [{ buildingId: cbdBuildingId }] });
+    expect(rpc.mock.calls.some(([name]) => name === 'ai_knowledge_pending_sync_documents')).toBe(false);
+    const job = jobs[0]();
+    try {
+      await expect(call('search_knowledge_base', { query: '技术条款', buildingIds: [buildingId] }))
+        .resolves.toMatchObject({ status: 'no_data', unindexedAuthorizedCount: 1 });
+      expect(jobs).toHaveLength(1);
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await job;
+    }
     expect(download).toHaveBeenCalledOnce();
-  });
-
-  it('returns newly indexed citations in the same tool call with the updated count and disclosure policy', async () => {
-    const { call, calls, rpc, download, tools, passage, excerpt } = await pendingKnowledgeFixture();
-    const input = { query: 'HVAC system', buildingIds: [buildingId], documentTypes: ['application/pdf'], limit: 2 };
-    const output = await call('search_knowledge_base', input);
-    expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, modelAllowed: true,
-      citations: [{ documentId: passage.documentId, passages: [expect.objectContaining({ excerpt, modelAllowed: true })] }] });
     expect(rpc.mock.calls.filter(([name]) => name === 'ai_knowledge_pending_sync_documents')).toEqual([
-      ['ai_knowledge_pending_sync_documents', { p_actor: buildingId, p_effective: buildingId, p_session: sessionId,
-        p_parser_version: 'local-text/1', p_embedding_model: 'local-deterministic-1024-v2',
-        p_filters: { buildingIds: input.buildingIds, documentTypes: input.documentTypes }, p_limit: 5 }],
+      ['ai_knowledge_pending_sync_documents', expect.objectContaining({ p_actor: buildingId, p_effective: buildingId, p_session: sessionId,
+        p_parser_version: 'local-text/1', p_embedding_model: 'local-deterministic-1024-v3',
+        p_filters: { buildingIds: ids }, p_limit: 5 })],
     ]);
-    const searches = calls.filter(({ name }) => name === 'ai_knowledge_hybrid_search');
-    expect(searches.map(({ args }) => args.p_query)).toEqual([input.query, input.query, '中央空调']);
-    expect(searches[0]).toEqual(searches[1]);
-    expect(download).toHaveBeenCalledOnce();
-    const model = await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' });
-    expect(JSON.stringify(model)).toContain(excerpt);
+    await expect(call('search_knowledge_base', { query: '技术条款', buildingIds: ids, limit: 2 }))
+      .resolves.toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, citations: [{ buildingId }, { buildingId: cbdBuildingId }] });
   });
 
-  it.each(['denied', 'revoked', 'refresh-denied'] as const)('fails closed when knowledge authority is %s', async mode => {
-    const { call, receipts, download } = await pendingKnowledgeFixture({ mode });
-    await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
-    if (mode !== 'refresh-denied') expect(download).not.toHaveBeenCalled();
-    expect(receipts).toHaveLength(0);
-  });
-
-  it.each(['temporary', 'unparseable', 'restricted'] as const)('preserves the pending count when a document is %s', async mode => {
+  it.each(['denied', 'revoked', 'temporary', 'unparseable', 'restricted'] as const)('preserves the pending count when background work is %s', async mode => {
     const fetcher = vi.fn(async () => Response.json({ data: [{ index: 0, embedding: [1, ...Array(1023).fill(0)] }] }));
     if (mode === 'restricted') {
       vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', 'https://bge.example.test/v1');
       vi.stubGlobal('fetch', fetcher);
     }
-    const { call, rpc } = await pendingKnowledgeFixture({ mode });
+    const { call, rpc, jobs, download } = await pendingKnowledgeFixture({ mode });
     await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'no_data', unindexedAuthorizedCount: 1 });
+    await jobs[0]();
     expect(rpc.mock.calls.some(([name, args]) => name === 'ai_knowledge_upsert_chunk_embeddings' && Array.isArray(args?.p_chunks))).toBe(false);
     if (mode === 'restricted') expect(fetcher).toHaveBeenCalledTimes(2);
+    if (mode === 'denied' || mode === 'revoked') expect(download).not.toHaveBeenCalled();
   });
 
-  it('does not substitute the initial result when the caller cancels synchronization', async () => {
+  it('uses a fresh background timeout while honoring the original session and grant revision', async () => {
     const controller = new AbortController();
-    const reason = new Error('caller cancelled');
-    const { call, receipts } = await pendingKnowledgeFixture({ signal: controller.signal, onPending: () => controller.abort(reason) });
-    await expect(call('search_knowledge_base', { query: 'HVAC' })).rejects.toBe(reason);
-    expect(receipts).toHaveLength(0);
+    const { call, jobs, download, knowledge } = await pendingKnowledgeFixture({ signal: controller.signal });
+    await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'no_data', unindexedAuthorizedCount: 1 });
+    controller.abort();
+    knowledge.revision = 'b'.repeat(64);
+    await jobs[0]();
+    expect(download).not.toHaveBeenCalled();
   });
 
-  it('keeps the initial result when the synchronization timer expires', async () => {
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
-    try {
-      const { call, download } = await pendingKnowledgeFixture({ onPending: () => controller.abort(new DOMException('Timed out', 'TimeoutError')) });
-      await expect(call('search_knowledge_base', { query: 'HVAC' })).resolves.toMatchObject({ status: 'no_data', unindexedAuthorizedCount: 1 });
-      expect(timeout).toHaveBeenCalledWith(20_000);
-      expect(download).not.toHaveBeenCalled();
-    } finally {
-      timeout.mockRestore();
-    }
+  it('builds a scoped matrix with version conflicts, disclosed terms and missing terms', async () => {
+    const db = toolsFixture();
+    const [first] = db.knowledge.passages.splice(0);
+    const make = (excerpt: string, overrides = {}) => ({ ...first, documentId: randomUUID(), chunkId: randomUUID(),
+      excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex'), ...overrides });
+    const older = make('工作日加班空调按区计费 400 元/区/小时。', { title: '2024 年楼书' });
+    const newer = make('工作日空调加时费按区计费 500 元/区/小时。', { title: '2025 年楼书', sourceVersion: 'a'.repeat(64), pageNumber: 4, locator: '第 4 页' });
+    const height = make('吊顶下净高 2.80 米。');
+    const weekend = make('周末加班空调按区计费 450 元/区/小时。', { buildingId: cbdBuildingId });
+    const weekday = make('工作日加班空调按区计费 550 元/区/小时。', { buildingId: cbdBuildingId });
+    const ungranted = make('吊顶下净高 99 米。', { buildingId: cbdBuildingId, title: '未获权原件' });
+    db.knowledge.passages.push(older, newer, height, weekend, weekday, ungranted);
+    customizeKnowledgeSearch(db, (_, result) => { result.candidates = result.candidates.filter(citation => citation.documentId !== ungranted.documentId); });
+    const input = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height', 'parking'] };
+    const output = await db.call('compare_brochure_clauses', input);
+    expect(output).toMatchObject({ matrix: { buildings: [
+      { buildingId, clauses: [
+        { topic: 'hvac', status: 'conflict', sources: [{ title: older.title, pageNumber: 3 }, { title: newer.title, locator: '第 4 页' }] },
+        { topic: 'height', status: 'disclosed', summary: '吊顶下净高 2.80 米' },
+        { topic: 'parking', status: 'undisclosed', summary: null, sources: [] },
+      ] },
+      { buildingId: cbdBuildingId, clauses: [{ status: 'disclosed' }, { status: 'undisclosed' }, { status: 'undisclosed' }] },
+    ] } });
+    expect(JSON.stringify(output)).not.toContain(ungranted.title);
+    expect(db.calls.filter(({ name }) => name === 'ai_knowledge_hybrid_search')).toHaveLength(7);
+    const toModel = () => db.tools.compare_brochure_clauses.toModelOutput!({ input, output, toolCallId: 'compare_brochure_clauses' });
+    await expect(toModel()).resolves.toMatchObject({ type: 'json', value: { matrix: expect.any(Object) } });
+    newer.sourceVersion = 'c'.repeat(64);
+    expect(JSON.stringify(await toModel())).not.toContain(older.title);
+  });
+
+  it('keeps restricted matrix excerpts and status out of model output', async () => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
+    const { call, knowledge, tools } = toolsFixture();
+    const excerpt = '物业管理费 30 元/平方米/月。';
+    Object.assign(knowledge.passages[0], { excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') });
+    const input = { buildingIds: [buildingId, cbdBuildingId], topics: ['management'] };
+    const output = await call('compare_brochure_clauses', input);
+    expect(JSON.stringify(output)).toContain(excerpt.trim());
+    const model = await tools.compare_brochure_clauses.toModelOutput!({ input, output, toolCallId: 'compare_brochure_clauses' });
+    expect(JSON.stringify(model)).not.toMatch(/matrix|物业管理费|disclosed/);
   });
 
   it('registers all native schemas and rejects forged disclosure or storage arguments', () => {
@@ -905,6 +929,8 @@ describe('shared knowledge tools', () => {
     expect(toolSchemas.search_knowledge_base.safeParse({ query: '资料', extraQueries: ['', '空调'] }).success).toBe(false);
     expect(toolSchemas.search_knowledge_base.safeParse({ query: '资料', extraQueries: ['A', 'B', 'C', 'D'] }).success).toBe(false);
     expect(toolSchemas.read_knowledge_passage.safeParse({ documentId: randomUUID(), chunkId: randomUUID(), storagePath: 'mine' }).success).toBe(false);
+    expect(toolSchemas.compare_brochure_clauses.parse({ buildingIds: [buildingId, cbdBuildingId] }).topics).toHaveLength(5);
+    expect(toolSchemas.compare_brochure_clauses.safeParse({ buildingIds: [buildingId, buildingId] }).success).toBe(false);
   });
 
   it.each([[2, 2], [undefined, 24], [28, 28], [40, 32]])('enforces a %s requested budget at %i calls', async (budget, limit) => {
@@ -922,7 +948,7 @@ describe('shared knowledge tools', () => {
     const input = { query: '技术条款', buildingIds: [p.buildingId], submarkets: ['金融街'], documentTypes: ['application/pdf'], limit: 2 };
     const output = await call('search_knowledge_base', input);
     expect(calls).toContainEqual({ name: 'ai_knowledge_hybrid_search', args: expect.objectContaining({
-      p_embedding_model: 'local-deterministic-1024-v2', p_limit: 2, p_filters: { buildingIds: input.buildingIds, submarkets: input.submarkets, documentTypes: input.documentTypes },
+      p_embedding_model: 'local-deterministic-1024-v3', p_limit: 2, p_filters: { buildingIds: input.buildingIds, submarkets: input.submarkets, documentTypes: input.documentTypes },
     }) });
     expect(output).toMatchObject({ status: 'ok', unindexedAuthorizedCount: 0, modelAllowed: false, citations: [{ documentId: p.documentId, sourceSha256: p.sourceSha256,
       sourceVersion: p.sourceVersion, passages: [expect.objectContaining({ pageNumber: 3, sectionLabel: p.sectionLabel, lineStart: 4,
@@ -933,7 +959,7 @@ describe('shared knowledge tools', () => {
     expect(model).toMatchObject({ type: 'text', value: expect.stringContaining('通过界面直接交付') });
     expect(JSON.stringify(model)).not.toContain(p.excerpt);
     expect(JSON.stringify(model)).not.toContain(p.title);
-    if (!output.citations) throw new Error('expected citations');
+    if (!('citations' in output)) throw new Error('expected citations');
     // A changed UI projection must never act as an external-model disclosure grant.
     output.citations[0].passages[0].modelAllowed = true;
     expect(await tools.search_knowledge_base.toModelOutput!({ output, input, toolCallId: 'search_knowledge_base' })).toEqual(model);
@@ -987,14 +1013,16 @@ describe('shared knowledge tools', () => {
   });
 
   it.each([0, 2])('distinguishes no matches from an incomplete index (pending %i)', async count => {
-    const { call, knowledge, tools } = toolsFixture();
+    const { call, knowledge, tools, jobs } = toolsFixture();
     const input = { query: '示例', documentTypes: ['text/plain'] };
     knowledge.unindexedAuthorizedCount = count;
     const output = await call('search_knowledge_base', input);
     expect(output).toMatchObject({ status: 'no_data', unindexedAuthorizedCount: count, citations: [] });
     const model = await tools.search_knowledge_base.toModelOutput!({ input, output, toolCallId: 'search_knowledge_base' });
-    if (count) expect(model).toEqual({ type: 'text', value: '部分获权资料尚未完成知识库索引同步。' });
-    else expect(model).toEqual({ type: 'json', value: { citations: [] } });
+    if (count) {
+      expect(model).toEqual({ type: 'text', value: '部分获权资料尚未完成知识库索引同步。' });
+      await jobs[0]();
+    } else expect(model).toEqual({ type: 'json', value: { citations: [] } });
   });
 
   it('uses the configured BGE adapter for the query alone', async () => {
