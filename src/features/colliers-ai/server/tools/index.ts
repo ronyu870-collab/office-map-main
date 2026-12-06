@@ -9,7 +9,7 @@ import { mayDiscloseToModel, type DataClassification, type ModelProvider } from 
 import { errorDetails } from '../errors';
 import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
 import { resultContext } from '../../result-context';
-import { inheritBusinessState, type BusinessState } from '../memory';
+import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
 import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
 import { readBusinessTool } from './read';
 import { mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
@@ -75,6 +75,7 @@ export function createBusinessTools(input: {
   beforeResult?: (receipt: ToolReceipt) => Promise<void>;
   onResult: (receipt: ToolReceipt, state: BusinessState | undefined) => void;
   onKnowledgeDisclosed?: (item: Evidence) => void;
+  onModelEvidence?: (input: { sources?: string[]; permissionDenied?: boolean; conflicting?: boolean }) => void;
   disclosureMode?: DisclosureMode;
   maxCalls?: number;
 }) {
@@ -163,7 +164,8 @@ export function createBusinessTools(input: {
           }) };
           await input.beforeResult?.(receipt);
           const restored = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, { mode, disclosure });
-          if (!knowledge && call > stateCall) {
+          // Entity resolution supplies a lookup result without replacing the current filter scope.
+          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state)) {
             stateCall = call;
             state = next;
           }
@@ -203,7 +205,10 @@ export function createBusinessTools(input: {
         }
       },
       toModelOutput: async ({ output, toolCallId }) => {
-        if (output.status === 'error') return { type: 'text', value: output.message };
+        if (output.status === 'error') {
+          if (output.code === 'FORBIDDEN') input.onModelEvidence?.({ permissionDenied: true });
+          return { type: 'text', value: output.message };
+        }
         if (output.status === 'clarification') return { type: 'text', value: output.message ?? '请明确行业范围。' };
         if (isKnowledgeTool(name)) {
           const receipt = knowledgeReceipts.get(toolCallId);
@@ -211,15 +216,22 @@ export function createBusinessTools(input: {
             try {
               const citations = await modelKnowledgeCitations(context, receipt.evidence, mode, disclosure, input.onKnowledgeDisclosed);
               if (!receipt.evidence.length && receipt.unindexedAuthorizedCount) return { type: 'text', value: '部分获权资料尚未完成知识库索引同步。' };
-              if (citations.length || !receipt.evidence.length) return { type: 'json', value: { citations } };
+              if (citations.length || !receipt.evidence.length) {
+                input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)) });
+                return { type: 'json', value: { citations } };
+              }
             } catch {
               context.request.signal.throwIfAborted();
             }
           }
           if (mode === 'open') return { type: 'text', value: '资料片段当前不可用。' };
+          input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
         }
-        if (!output.modelAllowed) return controlledReply;
+        if (!output.modelAllowed) {
+          input.onModelEvidence?.({ permissionDenied: true });
+          return controlledReply;
+        }
         const textLimit = name === 'query_submarket_profile' && (output.table?.rows.length ?? 0) > 4 ? 160 : 400;
         const table = output.table && {
           columns: output.table.columns,
@@ -229,7 +241,11 @@ export function createBusinessTools(input: {
           ) })),
           total: output.table.rows.length,
         };
-        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, table, period: output.evidence[0]?.period, coverage: output.coverage,
+        const sourceName = businessSourceNames[name];
+        const conflicting = table?.rows.some(row => Object.values(row.cells).some(cell =>
+          !!cell && typeof cell === 'object' && 'state' in cell && cell.state === 'conflict'));
+        input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [], conflicting });
+        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, sourceName, table, period: output.evidence[0]?.period, coverage: output.coverage,
           limitations: output.limitations, chartUnavailable: output.chartUnavailable })) as EvidenceValue };
       },
     });

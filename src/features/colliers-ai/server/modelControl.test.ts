@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { streamText, tool } from 'ai';
+import { isStepCount, streamText, tool } from 'ai';
 import { z } from 'zod';
 import { errorDetails } from './errors';
 import { controlledSdkModel, estimateRequestTokens, readModelControl } from './modelControl';
@@ -14,18 +14,21 @@ beforeEach(() => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'test-provider-token');
   vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
+  vi.stubEnv('AI_AGENT_PROVIDER_TIMEOUT_MS', undefined);
   vi.stubEnv('AI_OPENAI_ENABLED', '');
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 const usage = { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 };
 
-function modelResponse() {
+function modelResponse(deltas?: { delta: Record<string, unknown>; finish_reason: string | null }[]) {
   const chunk = { id: 'model-turn', object: 'chat.completion.chunk', created: 1, model: 'fixture' };
-  const data = [
-    { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: '结果' }, finish_reason: null }] },
-    { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage },
-  ].map(value => 'data: ' + JSON.stringify(value) + '\n\n').join('');
+  const choices = deltas ?? [
+    { delta: { role: 'assistant', content: '结果' }, finish_reason: null },
+    { delta: {}, finish_reason: 'stop' },
+  ];
+  const data = choices.map((value, index) => 'data: ' + JSON.stringify({ ...chunk, choices: [{ index: 0, ...value }],
+    ...(index === choices.length - 1 && { usage }) }) + '\n\n').join('');
   return new Response(data + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
@@ -43,6 +46,7 @@ it('reserves before the official compatible SDK sends its fetch and settles repo
   vi.stubGlobal('fetch', fetchProvider);
   const checkAuthority = vi.fn().mockResolvedValue(undefined);
   const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal, checkAuthority });
+  expect(runtime.timeout).toBe(18_000);
   const result = streamText({ model: runtime.model, prompt: '合成查询', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
   expect(await result.text).toBe('结果');
   await runtime.settle({ inputTokens: 20, outputTokens: 2 });
@@ -51,6 +55,45 @@ it('reserves before the official compatible SDK sends its fetch and settles repo
   expect(db.calls.find(call => call.args.p_action === 'settle')?.args).toMatchObject({
     p_input: { attempt: 1, usageStatus: 'provider_reported' },
   });
+});
+
+it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admitted SDK tool loop', async reasoningEffort => {
+  const db = fixture();
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '4096');
+  const bodies: Array<{ thinking: unknown; reasoning_effort: string; messages: { tool_calls?: unknown[]; reasoning_content?: string }[] }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    const index = bodies.length;
+    if (index === 3) return modelResponse();
+    return modelResponse([
+      { delta: { role: 'assistant', reasoning_content: 'provider-private-' + index }, finish_reason: null },
+      { delta: { tool_calls: [{ index: 0, id: 'call-' + index, type: 'function',
+        function: { name: 'lookup', arguments: index === 1 ? '{"scope":3}' : '{"scope":"CBD"}' } }] }, finish_reason: null },
+      { delta: {}, finish_reason: 'tool_calls' },
+    ]);
+  }));
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
+    complexity: { mode: 'slow', reasoningEffort }, checkAuthority: async () => undefined });
+  const execute = vi.fn(async () => '结果');
+  const response = streamText({
+    model: runtime.model, providerOptions: runtime.providerOptions, maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0,
+    tools: { lookup: tool({ inputSchema: z.strictObject({ scope: z.string() }), execute }) },
+    prompt: '对比两个片区', stopWhen: isStepCount(3),
+    onStepEnd: async ({ usage }) => {
+      await runtime.settle({ inputTokens: usage.inputTokens!, outputTokens: usage.outputTokens! });
+    },
+  });
+  expect(await response.text).toBe('结果');
+  expect(execute).toHaveBeenCalledOnce();
+  expect(bodies).toHaveLength(3);
+  expect(bodies.map(body => [body.thinking, body.reasoning_effort])).toEqual(Array(3).fill([{ type: 'enabled' }, reasoningEffort]));
+  expect(bodies[2].messages.filter(message => message.tool_calls).map(message => message.reasoning_content))
+    .toEqual(['provider-private-1', 'provider-private-2']);
+  expect(runtime.maxOutputTokens).toBe(4096);
+  expect(runtime.timeout).toBe(24_000);
+  expect(db.calls.filter(call => call.name === 'ai_model_budget' && call.args.p_action === 'reserve')).toHaveLength(3);
 });
 
 it('does not construct a model for restricted data or non-whitelisted OpenAI actors', async () => {
@@ -69,7 +112,7 @@ it('admits ten sequential model steps and rejects the eleventh with the default 
   const db = fixture();
   const actor = identity();
   const control = await readModelControl(db.client, actor, signal);
-  const fetchProvider = vi.fn(modelResponse);
+  const fetchProvider = vi.fn(() => modelResponse());
   vi.stubGlobal('fetch', fetchProvider);
   const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
     checkAuthority: async () => undefined });
@@ -121,7 +164,7 @@ it('allows complex multi-step synthesis beyond a single-request 60k token cap wh
   const db = fixture();
   const actor = identity();
   const control = await readModelControl(db.client, actor, signal);
-  const fetchProvider = vi.fn(modelResponse);
+  const fetchProvider = vi.fn(() => modelResponse());
   vi.stubGlobal('fetch', fetchProvider);
   const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
     checkAuthority: async () => undefined });

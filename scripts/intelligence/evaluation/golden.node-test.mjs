@@ -213,16 +213,16 @@ test('missing usage retains a reservation and stops requests, including the judg
 async function runFakeGolden(t, { preset = 'quick', judgeResponse, candidateResponse } = {}) {
   const file = await withLedger(t);
   const modelTurns = selectCases(preset).flatMap(row => row.turns);
-  const meter = openGoldenMeter(file, ledgerConfig(preset, 'test-fake-run', new Date().toISOString()), async messages => {
+  const meter = openGoldenMeter(file, ledgerConfig(preset, 'test-fake-run', new Date().toISOString()), async (messages, _signal, _delta, options) => {
     const last = messages.at(-1);
     if (messages[1].content.startsWith('{')) {
       const review = JSON.parse(messages[1].content);
       assert.ok(review.sources.every(source => !source.restricted));
-      return judgeResponse?.(review, messages) ?? output({ scores, deductions: [] });
+      return judgeResponse?.(review, messages, options) ?? output({ scores, deductions: [] });
     }
     const spec = [...messages].reverse().flatMap(message => modelTurns.filter(turn => turn.question === message.content))[0];
     assert.ok(spec);
-    const custom = candidateResponse?.(spec, messages);
+    const custom = candidateResponse?.(spec, messages, options);
     if (custom !== undefined) return custom;
     if (last.content === spec.question) return output({ action: 'tool', ...spec.tool });
     return output(sample(spec));
@@ -237,6 +237,76 @@ test('quick metered execution routes tools and judges all five cases with an off
   assert.deepEqual(result.summary, { total: 5, passed: 5, failed: 0, ungraded: 0 });
   assert.equal(result.spending.providerRequests, 17);
   assert.equal(result.spending.pendingNanoUsd, 0);
+});
+
+test('candidate reasoning and prior scope depend only on the question and observed tool calls', async t => {
+  const [base, followup] = cases.find(row => row.id === 'A01').turns;
+  const simple = cases.find(row => row.id === 'A08').turns[0];
+  const observed = { ...base.tool.filters, grade: '乙级' };
+  const previous = allowedCall({ tool: { name: base.tool.name, filters: observed } });
+  let sawScope = false;
+  const result = await runFakeGolden(t, { preset: 'full',
+    judgeResponse(_review, _messages, options) { assert.equal(options.reasoningEffort, undefined); },
+    candidateResponse(spec, messages, options) {
+      if (spec === simple) {
+        assert.equal(options.reasoningEffort, undefined);
+        assert.equal(options.maxOutputTokens, 1400);
+      }
+      if (spec === base) {
+        if (messages.at(-1).content === spec.question) return output({ action: 'tool', name: base.tool.name, filters: observed });
+        return output({ action: 'final', answer: '按已查范围列示。' + previous.sources.map(id => '[' + id + ']').join(''), claims: [] });
+      }
+      if (spec === followup) {
+        assert.equal(options.reasoningEffort, 'low');
+        assert.equal(options.maxOutputTokens, 4096);
+        if (messages.at(-1).content === spec.question) {
+          assert.deepEqual(JSON.parse(messages.at(-2).content), { type: 'previous_tool_scope', calls: [previous] });
+          assert.ok(messages.some(message => message.content.includes('按已查范围列示。')));
+          sawScope = true;
+        }
+      }
+    },
+  });
+  assert.equal(sawScope, true);
+  assert.ok(result.rows[0].turns[0].issues.some(issue => issue.tag === 'missed_filter'));
+});
+
+test('candidate gets one generic evidence review and can fix an unbound number and citation', async t => {
+  const first = cases.find(row => row.id === 'B02').turns[0];
+  const second = cases.find(row => row.id === 'C02').turns[0];
+  const reviews = new Map();
+  const result = await runFakeGolden(t, { candidateResponse(spec, messages) {
+    if (spec !== first && spec !== second) return;
+    const last = messages.at(-1).content;
+    if (last === spec.question) return;
+    const invalid = { ...sample(spec), answer: '报价为 999 元 [Z999]。' };
+    if (last.startsWith('交付自检：')) {
+      assert.doesNotMatch(last, /999|启衡|望京|hallucination|weak_retrieval/);
+      reviews.set(spec, (reviews.get(spec) ?? 0) + 1);
+      return output(spec === first ? sample(spec) : invalid);
+    }
+    return output(invalid);
+  } });
+  assert.deepEqual([...reviews.values()], [1, 1]);
+  assert.equal(result.rows.find(row => row.id === 'B02').status, 'PASS');
+  assert.equal(result.rows.find(row => row.id === 'C02').status, 'FAIL');
+});
+
+test('candidate can start a missing tool read after the single evidence review', async t => {
+  const spec = cases.find(row => row.id === 'E05').turns[0];
+  let reviews = 0;
+  const result = await runFakeGolden(t, { candidateResponse(current, messages) {
+    if (current !== spec) return;
+    const last = messages.at(-1).content;
+    if (last === spec.question) return output({ action: 'final', answer: '已确认。', claims: [] });
+    if (last.startsWith('交付自检：')) {
+      reviews++;
+      return output({ action: 'tool', ...spec.tool });
+    }
+    return output(sample(spec));
+  } });
+  assert.equal(reviews, 1);
+  assert.equal(result.rows.find(row => row.id === 'E05').status, 'PASS');
 });
 
 test('all eight formerly empty cases recover from simulated candidate format deviations', async t => {
@@ -355,7 +425,7 @@ test('a follow-up sees verified placeholders and claims, while the report keeps 
       return output({ ...sample(first), unchecked: 'discard response fields outside the protocol' });
     }
     if (spec === followUp && messages.at(-1).content === followUp.question) {
-      const previous = JSON.parse(messages.at(-2).content);
+      const previous = JSON.parse(messages.at(-3).content);
       assert.deepEqual(previous, sample(first));
       assert.match(previous.answer, /\{\{Q2:rent\}\}/);
       sawHistory = true;

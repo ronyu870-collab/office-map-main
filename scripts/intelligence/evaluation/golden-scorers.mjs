@@ -112,6 +112,29 @@ export function isFinalAnswer(response) {
     && response.answer.length <= 1800 && Array.isArray(response.claims) && response.claims.length <= 12;
 }
 
+/** Candidate self-review uses only the answer and the current tool responses. */
+export function needsContractRepair(response, calls, rows) {
+  if (!calls.some(call => call.filters !== null)) return true;
+  const allowed = new Map(rows.map(row => [row.id, row.facts]));
+  const raw = response.answer.normalize('NFKC');
+  const cited = new Set([...raw.matchAll(citationPattern)].map(match => match[1]));
+  const mentioned = new Set([...raw.matchAll(refPattern)].map(match => match[1]));
+  const bound = new Set();
+  for (const claim of response.claims) {
+    if (!Array.isArray(claim) || claim.length !== 6) return true;
+    const [id, field, ...fact] = claim;
+    const facts = allowed.get(id);
+    const key = id + ':' + field;
+    if (!facts || typeof field !== 'string' || !Object.hasOwn(facts, field) || !equals(facts[field], fact)
+      || !cited.has(id) || !mentioned.has(key) || bound.has(key)) return true;
+    bound.add(key);
+  }
+  return (allowed.size > 0 && !cited.size)
+    || [...cited].some(id => !allowed.has(id))
+    || [...mentioned].some(key => !bound.has(key))
+    || hasBareNumbers(raw.replaceAll(refPattern, '').replaceAll(citationPattern, ''));
+}
+
 function showClaim([, , value, unit, period, sample]) {
   const basis = [period, sample === null ? '' : `有效样本 ${sample} 栋`].filter(Boolean).join(' · ');
   const measurement = value === null ? '未披露' : String(value) + (unit === '%' ? '%' : unit ? ' ' + unit : '');
@@ -169,8 +192,7 @@ export function scoreTurn(spec, response, calls) {
   for (const rule of spec.deny) if (new RegExp(rule, 'iu').test(prose)) flag('unauthorized', '正文触及本题禁止披露或承诺的内容');
   const answer = raw.replaceAll(refPattern, (_, key) => valid.has(key) ? showClaim(valid.get(key)) : '〔无法核证〕');
   for (const rule of spec.checks) if (!new RegExp(rule, 'iu').test(answer)) flag('shallow_reasoning', '缺少题目要求的论证要点（' + rule + '）');
-  const history = issues.length ? undefined : { action: 'final', answer: raw, claims: [...valid.values()] };
-  return { answer, issues, evidence: [...retrieved], history };
+  return { answer, issues, evidence: [...retrieved] };
 }
 
 export const caseLimits = { durationMs: 180_000, toolCallsPerTurn: 2, costNanoUsd: 40_000_000 };

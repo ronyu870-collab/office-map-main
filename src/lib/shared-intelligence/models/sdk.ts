@@ -4,6 +4,18 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModel } from 'ai';
 import { resolveModelRoute, type ResolveModelRouteInput } from './service';
 
+function deepSeekRequest(body: Record<string, unknown>) {
+  const enabled = body.reasoning_effort === 'low' || body.reasoning_effort === 'high' || body.reasoning_effort === 'max';
+  if (!enabled) return { ...body, thinking: { type: 'disabled' } };
+  const messages = Array.isArray(body.messages) ? body.messages.map(message =>
+    message.role === 'assistant' && message.tool_calls?.length
+      ? { ...message, reasoning_content: message.reasoning_content ?? '' }
+      : message) : body.messages;
+  // The SDK carries reasoning parts through the current tool loop. A tool-call
+  // message without reasoning still needs the field on DeepSeek continuations.
+  return { ...body, messages, thinking: { type: 'enabled' } };
+}
+
 /** Only an admitted route can construct a provider. The caller reserves each paid attempt. */
 export function resolveSdkModel(input: ResolveModelRouteInput, guardedFetch: typeof fetch, env = process.env) {
   const resolved = resolveModelRoute(input, env);
@@ -15,9 +27,9 @@ export function resolveSdkModel(input: ResolveModelRouteInput, guardedFetch: typ
     ? createOpenAI({ apiKey, baseURL: route.baseUrl, fetch: guardedFetch }).chat(route.modelId)
     : createOpenAICompatible({
       name: route.provider, apiKey, baseURL: route.baseUrl, fetch: guardedFetch, includeUsage: true,
-      // DeepSeek thinking requires a reasoning continuation format; use ordinary
-      // chat completions for the SDK tool loop.
-      transformRequestBody: body => ({ ...body, thinking: { type: 'disabled' } }),
+      transformRequestBody: deepSeekRequest,
     }).languageModel(route.modelId);
-  return { ...resolved, model } as const;
+  const providerOptions = route.provider === 'deepseek' && input.reasoningEffort
+    ? { deepseek: { reasoningEffort: input.reasoningEffort } } : undefined;
+  return { ...resolved, model, providerOptions } as const;
 }

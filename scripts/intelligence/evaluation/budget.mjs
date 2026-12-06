@@ -142,7 +142,7 @@ export function budgetedAdapter(adapter, ledger, workflow, attemptPrefix) {
     signal.throwIfAborted();
     if (options.model !== ledger.config.model) throw Error('MODEL_CONFIG_CHANGED');
     const bound = envelope(messages, options, ledger.config.rates), id = `${attemptPrefix}:${++sequence}`;
-    ledger.reserve(id, workflow, bound.amount, { model: options.model, thinking: 'disabled', ...bound });
+    ledger.reserve(id, workflow, bound.amount, { model: options.model, thinking: options.reasoningEffort ?? 'disabled', ...bound });
     ledger.sent(id);
     let result;
     try { result = await adapter(messages, signal, onDelta, options); }

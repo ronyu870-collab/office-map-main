@@ -83,7 +83,7 @@ afterEach(() => vi.unstubAllEnvs());
 function installMockModel(model: MockLanguageModelV3) {
   const settle = vi.fn().mockResolvedValue(undefined);
   mocks.controlledSdkModel.mockReturnValue({ model, destination: { provider: 'deepseek', modelId: 'fixture' },
-    maxOutputTokens: 800, timeout: 3000, settle });
+    maxOutputTokens: 800, maxSteps: 10, timeout: 3000, settle });
   return settle;
 }
 
@@ -726,6 +726,9 @@ describe('V2 authenticated routes', () => {
     expect(await response.text()).toContain('tool-output-available');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('malicious spoofed history');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('金融街最高的楼多高');
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('近期工作状态');
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('合成金融大厦');
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'slow' } });
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
       conversation: { id, title: '金融街最高的楼多高' },
       businessState: { tool: 'rank_buildings', input: { field: 'height', submarkets: ['CBD'] } },

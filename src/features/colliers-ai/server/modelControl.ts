@@ -5,6 +5,7 @@ import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
 import { controlConfigSchema, modelSchema } from '@/src/lib/intelligence/control/config';
 import { estimateModelCharge, resolveModelRoute, type DataClassification, type ModelCharge, type ModelUsage } from '@/src/lib/shared-intelligence/models';
 import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
+import type { routeComplexity } from './complexityRouter.mjs';
 import { ColliersError } from './errors';
 
 const runtimeSchema = z.object({
@@ -55,6 +56,7 @@ export function controlledSdkModel(input: {
   client: SupabaseClient; identity: VerifiedQueryIdentity; requestId: string; classification: DataClassification;
   checkKnowledgeDisclosure?: (signal: AbortSignal, destination: { provider: 'deepseek' | 'openai'; modelId: string }) => Promise<void>;
   control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
+  complexity?: ReturnType<typeof routeComplexity>;
 }) {
   const { client, identity, control, requestId } = input;
   const policy = control.config?.modes.professional.limits;
@@ -70,14 +72,15 @@ export function controlledSdkModel(input: {
     signal.throwIfAborted();
     if (error || data?.allowed !== true) throw new ColliersError('BUDGET_EXCEEDED');
   };
-  const route = routeInput(control, identity.actorId, input.classification);
+  const reasoningEffort = input.complexity?.mode === 'slow' ? input.complexity.reasoningEffort : undefined;
+  const route = { ...routeInput(control, identity.actorId, input.classification), reasoningEffort };
   const sdk = resolveSdkModel({ ...route, budget: { inputTokens: 0, limits } }, async (url, init) => {
     const signal = AbortSignal.any([input.signal, ...(init?.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
     if (pending || attempt >= Math.min(policy?.attempts ?? 10, 10) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
-    const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification),
+    const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification), reasoningEffort,
       budget: { inputTokens: estimateRequestTokens(init.body), limits, taskUsed } });
     if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'
       ? 'BUDGET_EXCEEDED' : 'POLICY_DENIED');
@@ -93,8 +96,9 @@ export function controlledSdkModel(input: {
   });
   if (!sdk.ok) throw new ColliersError(sdk.code === 'POLICY_DENIED' || sdk.code === 'BUDGET_EXCEEDED' ? sdk.code : 'SERVICE_UNAVAILABLE');
   return {
-    model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens,
+    model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens, providerOptions: sdk.providerOptions,
     timeout: Math.min(sdk.route.timeoutMs, policy?.timeoutMs ?? Infinity),
+    maxSteps: Math.min(policy?.attempts ?? 10, 10),
     maxTools: policy?.tools ?? 24,
     async settle(usage?: ModelUsage) {
       if (!pending) return;
