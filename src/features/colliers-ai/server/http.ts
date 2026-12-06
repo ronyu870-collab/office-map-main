@@ -21,6 +21,7 @@ import { needsCurrentResult, refreshReceipt, restoreConversation, validateStored
 import { conversationMemory } from './memory';
 import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
+import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
 import { mapGroupTools, mapSingleTools } from './tools/schemas';
@@ -277,7 +278,7 @@ export const chat = withAiRequest(async data => {
       onError: () => { streamFailure = true; },
     });
     const stream = toUIMessageStream({
-      stream: response.stream, tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
+      stream: suppressPreToolNarration(response.stream), tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
       messageMetadata: ({ part }) => part.type === 'start' ? { conversationId: history.conversation.id } : undefined,
       onError: error => {
         streamFailure = true;

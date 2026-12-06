@@ -117,6 +117,30 @@ it('admits four cumulative steps with a large Chinese prompt and a JSON tool sch
   expect(db.calls.filter(call => call.args.p_action === 'settle')).toHaveLength(4);
 });
 
+it('allows complex multi-step synthesis beyond a single-request 60k token cap while enforcing per-request and task ceilings', async () => {
+  const db = fixture();
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const fetchProvider = vi.fn(modelResponse);
+  vi.stubGlobal('fetch', fetchProvider);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
+    checkAuthority: async () => undefined });
+  for (let step = 0; step < 6; step++) {
+    const result = streamText({ model: runtime.model, prompt: '望京选址综合分析'.repeat(200), maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
+    expect(await result.text).toBe('结果');
+    await runtime.settle({ inputTokens: 15_000, outputTokens: 500 });
+  }
+  expect(fetchProvider).toHaveBeenCalledTimes(6);
+  // Cumulative 93,000 > single-request 60,000 succeeded; now exceed the 240,000 task cap on step 7.
+  await runtime.settle();
+  const large = streamText({ model: runtime.model, prompt: '继续分析', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
+  expect(await large.text).toBe('结果');
+  await runtime.settle({ inputTokens: 150_000, outputTokens: 0 });
+  const blocked = await Array.fromAsync(streamText({ model: runtime.model, prompt: '超限步骤', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens }).fullStream);
+  const failure = blocked.find(part => part.type === 'error');
+  expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('BUDGET_EXCEEDED');
+});
+
 it('blocks the paid SDK fetch when the actual request exceeds the cumulative budget', async () => {
   const db = fixture();
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '1000');
