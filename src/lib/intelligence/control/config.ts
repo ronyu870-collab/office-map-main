@@ -48,7 +48,7 @@ export function deploymentLimits(env: NodeJS.ProcessEnv = process.env): Omit<Req
   };
   return { tokens: Math.floor(read('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)),
     usd: read('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5),
-    outputTokens: Math.floor(read('AI_AGENT_MAX_OUTPUT_TOKENS', 1800, 256, 4096)),
+    outputTokens: Math.floor(read('AI_AGENT_MAX_OUTPUT_TOKENS', 3072, 256, 4096)),
     timeoutMs: Math.floor(read('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 18000)) };
 }
 

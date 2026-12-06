@@ -965,6 +965,27 @@ describe('V2 authenticated routes', () => {
     expect(await replay.json()).toMatchObject({ error: { code: 'CONFLICT', retryNewAttempt: true } });
   });
 
+  it('persists a completed turn even after a recoverable invalid tool call in an earlier step', async () => {
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { field: 'not_a_valid_field' }),
+      firstStep('rank_buildings', rank),
+      secondStep(),
+    ] }));
+    const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('recoverable-tool', '查询楼宇排名') }));
+    const text = await response.text();
+    expect(text).toContain('"type":"tool-input-error"');
+    expect(text).toContain('data-turn-persisted');
+    const conversationId = response.headers.get('x-colliers-conversation-id')!;
+    const restored = await open(requestFor(endpoint), routes(conversationId));
+    expect(await restored.json()).toMatchObject({
+      confirmedMessageIds: ['recoverable-tool'],
+      messages: [
+        { id: 'recoverable-tool', role: 'user' },
+        { role: 'assistant', parts: expect.arrayContaining([expect.objectContaining({ type: 'text', text: '合成金融大厦高 210 米。' })]) },
+      ],
+    });
+  });
+
   it('validates a trusted evidence reference or complete summary and exports a parseable workbook', async () => {
     const { id, chunks } = await runRank();
     const evidence = chunks.find(chunk => chunk.type === 'tool-output-available').output.evidence[0];

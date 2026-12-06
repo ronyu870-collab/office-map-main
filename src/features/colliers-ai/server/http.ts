@@ -280,10 +280,9 @@ export const chat = withAiRequest(async data => {
     const stream = toUIMessageStream({
       stream: suppressPreToolNarration(response.stream), tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
       messageMetadata: ({ part }) => part.type === 'start' ? { conversationId: history.conversation.id } : undefined,
-      onError: error => {
-        streamFailure = true;
-        return turnErrorText(error);
-      },
+      // toUIMessageStream also calls onError to redact recoverable tool-input-error / tool-output-error chunks.
+      // Fatal stream errors are already flagged via streamText's onError and outcome.status === 'failed'.
+      onError: turnErrorText,
       async onEnd({ responseMessage, isAborted, isCancelled, finishReason, outcome }) {
         try {
           await runtime.settle();
