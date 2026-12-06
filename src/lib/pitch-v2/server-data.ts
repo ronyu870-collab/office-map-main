@@ -74,7 +74,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const pageSize = 500;
     for (let start = 0; ; start += pageSize) {
       const { data, error } = await userClient.from('buildings').select('id,name,submarket,grade,completion_year,former_names')
-        .eq('city', '北京').eq('is_active', true).eq('tracking_scope', 'tracked').is('merged_into_id', null)
+        .in('city', ['北京', '北京市']).eq('is_active', true).eq('tracking_scope', 'tracked').is('merged_into_id', null)
         .order('id').range(start, start + pageSize - 1).abortSignal(signal);
       if (error) throw new Error('QUERY_READ_UNAVAILABLE');
       rows.push(...(data ?? []).filter(row =>
@@ -190,7 +190,8 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       series,
       headlineMetrics: series.map(item => ({
         label: item.name + (item.metric === 'rent' ? '净有效租金' : '空置率'),
-        value: item.metric === 'rent' ? `${item.values.at(-1)} 元/㎡/月`
+        value: item.metric === 'rent'
+          ? `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(item.values.at(-1)!)} 元/㎡/月`
           : new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 }).format(item.values.at(-1)!),
         detail: item.categories.at(-1)!,
       })),

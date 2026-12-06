@@ -263,7 +263,8 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   if (options.write) {
     const result = await options.write({ stage: 'outline',
       brief: JSON.stringify({ format: intent.quick ? '办公选址简报' : intent.single ? '单楼推介' : '办公选址方案',
-        focus: pitchTopicGuidance(input.prompt).map(item => item.title), tasks: outline.slides.map(slide => slide.kind) }),
+        focus: pitchTopicGuidance(input.prompt).map(item => item.title),
+        slides: outline.slides.map(slide => ({ kind: slide.kind, role: slide.purpose, defaultTitle: slide.title })) }),
     }).catch(() => undefined);
     if (result && typeof result === 'object') {
       const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };

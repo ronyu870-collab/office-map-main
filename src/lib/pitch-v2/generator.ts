@@ -8,7 +8,7 @@ import { pitchDeckSchema, type LeaseCostCandidate, type PitchDeck, type PitchSli
 type SlideOf<K extends SlideKind> = Extract<PitchSlide, { kind: K }>;
 type Note = { heading: string; body: string };
 const pending = '待核实';
-const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 20 });
+const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 });
 const measure = (value: number | null | undefined, unit = '') => value == null ? pending : `${number.format(value)}${unit ? ` ${unit}` : ''}`;
 const vacancy = (value: number | null | undefined) => value == null ? pending : percent.format(value);
@@ -264,7 +264,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     if (!topicCache.has(topic)) topicCache.set(topic, ports.readTopic(topic, ids));
     return topicCache.get(topic);
   }));
-  const suggestions = Array.isArray(model) ? model : [];
+  const suggestions = Array.isArray(model) ? model
+    : model && typeof model === 'object' ? (Object.values(model).find(Array.isArray) ?? []) : [];
   const reservedIds = new Set(confirmed.slides.map(({ id }) => id));
   let chapter = 0;
   let topicIndex = 0;

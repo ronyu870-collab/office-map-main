@@ -306,4 +306,14 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     expect(generated.headers.get('Cache-Control')).toBe('private, no-store');
     expect(pitchDeckSchema.parse(await generated.json()).slides).toHaveLength(4);
   });
+
+  it('在线模型返回对象包裹的专题建议数组时仍可采用合规文案', async () => {
+    const ports = fixture();
+    const plan = await planPitchOutline({ prompt: '做一份四页的 CBD 写字楼简报，专题：会客动线与前台形象' }, ports);
+    const deck = await generateDeckFromOutline(plan, ports, {
+      write: async () => ({ actions: ['现场复核大堂落客区、独立梯厅与前台私密动线。'] }),
+    });
+    const topic = deck.slides.find(slide => slide.kind === 'freeform' && slide.title.includes('会客动线'));
+    expect(topic && topic.kind === 'freeform' && topic.sections.some(s => s.body.includes('大堂落客区'))).toBe(true);
+  });
 });
