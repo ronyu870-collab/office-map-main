@@ -736,5 +736,15 @@
     "cases": [
       "focuses invalid confirmation and returns to the original shared pitch after changing the password"
     ]
+  },
+  {
+    "id": "pitch-v2-outline-building-search",
+    "roots": [
+      "src/components/pitch-v2/OutlineEditor.tsx"
+    ],
+    "file": "src/components/pitch-v2/__tests__/OutlineEditor.search-focus.test.tsx",
+    "cases": [
+      "preserves building search focus, caret and Chinese composition across delayed, empty and added results"
+    ]
   }
 ]

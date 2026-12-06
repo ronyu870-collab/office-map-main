@@ -1,0 +1,109 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
+import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { MAX_LEASE_TERM_MONTHS, pitchVariants, type SlideKind } from '@/src/lib/pitch-v2/types';
+import { slideNames, themeNames } from './labels';
+import { pitchRequest } from './client';
+import styles from './workbench.module.css';
+
+type Props = { plan: PitchOutlinePlan; onChange: (value: PitchOutlinePlan) => void };
+
+function BuildingPicker({ plan, onChange }: Props) {
+  const [query, setQuery] = useState('');
+  const [rows, setRows] = useState<OutlineBuildingCandidate[]>([]);
+  const [message, setMessage] = useState('');
+  useEffect(() => {
+    if (!query.trim()) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setMessage('正在查找…');
+      try {
+        const result = await pitchRequest<{ buildings: OutlineBuildingCandidate[] }>('buildings?q=' + encodeURIComponent(query.trim()), undefined, controller.signal);
+        if (!controller.signal.aborted) { setRows(result.buildings); setMessage(result.buildings.length ? '' : '没有找到可加入的楼宇。'); }
+      } catch (e) { if (!controller.signal.aborted) setMessage(e instanceof Error ? e.message : '查找失败。'); }
+    }, 240);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query]);
+  function remove(id: string) {
+    const candidates = plan.candidates.filter(row => row.id !== id);
+    // Remove only pages explicitly bound to the removed property.
+    const slides = plan.slides.filter(s => s.buildingId !== id);
+    onChange({ ...plan, candidates, slides: slides.length ? slides : [{ id: crypto.randomUUID(), kind: 'freeform',
+      variant: 'two-column-story', title: '选址建议', purpose: '记录本轮需确认的事项。' }] });
+  }
+  return <section className={styles.buildings}><h2>候选楼宇 <span>{plan.candidates.length}</span></h2>
+    <ul>{plan.candidates.map(row => <li key={row.id}><div><strong>{row.name}</strong><small>{row.submarket}
+      {row.matchStatus === 'relaxed' && ' · ' + row.matchReason}</small></div>
+      <button type="button" aria-label={'移除' + row.name} onClick={() => remove(row.id)}><X size={17}/></button></li>)}</ul>
+    <label>查找楼宇<input type="search" value={query} maxLength={100} placeholder="输入楼名或商圈"
+      onChange={e => { setQuery(e.target.value); setRows([]); setMessage(''); }} /></label>
+    {message && <p role="status">{message}</p>}
+    {rows.length > 0 && <ul aria-label="搜索结果">{rows.map(row => {
+      const added = plan.candidates.some(c => c.id === row.id);
+      return <li key={row.id}><span>{row.name}</span><button type="button" disabled={added || plan.candidates.length >= MAX_PITCH_CANDIDATES}
+        onClick={() => onChange({ ...plan, candidates: [...plan.candidates, row] })}>{added ? '已加入' : '加入'}</button></li>;
+    })}</ul>}
+  </section>;
+}
+
+export function OutlineEditor({ plan, onChange }: Props) {
+  const [kind, setKind] = useState<SlideKind>('freeform');
+  const [after, setAfter] = useState('');
+  const inserted = useRef<string | null>(null);
+  const inputRefs = useRef(new Map<string, HTMLInputElement>());
+  useEffect(() => {
+    if (inserted.current) { inputRefs.current.get(inserted.current)?.focus(); inserted.current = null; }
+  }, [plan.slides]);
+  function updateSlide(id: string, changes: Partial<OutlineSlideDraft>) {
+    onChange({ ...plan, slides: plan.slides.map(s => s.id === id ? { ...s, ...changes } : s) });
+  }
+  function move(i: number, by: number) {
+    const slides = [...plan.slides];
+    [slides[i], slides[i + by]] = [slides[i + by], slides[i]];
+    onChange({ ...plan, slides });
+  }
+  function add() {
+    const id = crypto.randomUUID();
+    const slides = [...plan.slides];
+    const index = slides.findIndex(s => s.id === after);
+    slides.splice(index < 0 ? slides.length : index + 1, 0, { id, kind, variant: pitchVariants[kind][0],
+      title: kind === 'freeform' ? '自定义专题' : slideNames[kind], purpose: kind === 'freeform' ? '' : slideNames[kind] + '与本轮决策相关的要点。',
+      ...(kind === 'freeform' && { customTopic: '自定义专题' }) });
+    inserted.current = id; onChange({ ...plan, slides });
+  }
+  return <>
+    <h1>确认提案大纲</h1>
+    <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
+      onChange={e => onChange({ ...plan, title: e.target.value })}/></label>
+    <div className={styles.columns}><section className={styles.pages}><h2>页面顺序 <span>{plan.slides.length} 页</span></h2>
+      <ol>{plan.slides.map((slide, i) => <li key={slide.id}>
+        <span className={styles.number}>{String(i + 1).padStart(2, '0')}</span>
+        <div className={styles.pageFields}><input required aria-label={'第 ' + (i + 1) + ' 页标题'} value={slide.title} maxLength={160}
+          ref={el => { if (el) inputRefs.current.set(slide.id, el); else inputRefs.current.delete(slide.id); }}
+          onChange={e => updateSlide(slide.id, { title: e.target.value, ...(slide.customTopic && { customTopic: e.target.value }) })} />
+          <input required aria-label={'第 ' + (i + 1) + ' 页要点'} value={slide.purpose} placeholder="这一页希望回答什么问题？" maxLength={300}
+            onChange={e => updateSlide(slide.id, { purpose: e.target.value })} /></div>
+        <div className={styles.actions}>
+          <button type="button" aria-label={'上移第 ' + (i + 1) + ' 页'} disabled={!i} onClick={() => move(i, -1)}><ArrowUp size={16}/></button>
+          <button type="button" aria-label={'下移第 ' + (i + 1) + ' 页'} disabled={i === plan.slides.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16}/></button>
+          <button type="button" aria-label={'删除第 ' + (i + 1) + ' 页'} disabled={plan.slides.length === 1}
+            onClick={() => onChange({ ...plan, slides: plan.slides.filter(s => s.id !== slide.id) })}><Trash2 size={16}/></button>
+        </div></li>)}</ol>
+      <div className={styles.add}><select aria-label="新增页类型" value={kind} onChange={e => setKind(e.target.value as SlideKind)}>
+        {Object.entries(slideNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
+          <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>
+        <button type="button" onClick={add} disabled={plan.slides.length >= 30}>＋ 加一页</button></div>
+    </section><aside><BuildingPicker plan={plan} onChange={onChange}/>
+      <details><summary>配色与测算条件</summary>
+        <label>方案配色<select value={plan.themeId} onChange={e => onChange({ ...plan, themeId: e.target.value as PitchOutlinePlan['themeId'] })}>
+          {Object.entries(themeNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+        {([['areaSqm','租赁面积（㎡）'], ['termMonths','租期（月）'], ['fitOutPerSqm','装修单价（元/㎡）'], ['depositMonths','押金（月）']] as const).map(([key, label]) =>
+          <label key={key}>{label}<input type="number" required step="any" min={key === 'areaSqm' || key === 'termMonths' ? 0.01 : 0}
+            max={key === 'termMonths' ? MAX_LEASE_TERM_MONTHS : undefined} value={Number.isFinite(plan.assumptions[key]) ? plan.assumptions[key] : ''}
+            onChange={e => onChange({ ...plan, assumptions: { ...plan.assumptions, [key]: e.target.valueAsNumber } })} /></label>)}</details>
+      {plan.dataNotes.length > 0 && <details><summary>资料与口径</summary><ul>{plan.dataNotes.map(n => <li key={n}>{n}</li>)}</ul></details>}
+    </aside></div></>;
+}

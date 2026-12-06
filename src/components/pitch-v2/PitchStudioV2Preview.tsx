@@ -1,0 +1,454 @@
+'use client';
+
+import { ArrowDown, ArrowUp, Check, ChevronDown, LayoutTemplate, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { pitchThemes } from '@/src/lib/pitch-v2/themes';
+import {
+  MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchThemeIds, pitchVariants,
+  type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind,
+} from '@/src/lib/pitch-v2/types';
+import { samplePhotos, SlideCanvas } from './SlideCanvas';
+import styles from './pitch-v2.module.css';
+
+import { themeNames, slideNames } from './labels';
+
+const slideGroups = [
+  { name: '开篇与结构', kinds: ['cover', 'chapter-divider', 'key-points', 'timeline'] },
+  { name: '数据与决策', kinds: ['chart-insight', 'kpi-showcase', 'decision-matrix'] },
+  { name: '项目展示', kinds: ['spotlight', 'property-gallery', 'comparison'] },
+  { name: '财务与自由', kinds: ['cost-model', 'freeform'] },
+] satisfies { name: string; kinds: SlideKind[] }[];
+
+const layoutNames: Record<PitchSlide['variant'], string> = {
+  'editorial-split': '杂志分屏', 'full-bleed-hero': '全幅封面', 'architectural-frame': '建筑画框', 'minimal-center': '居中封面',
+  'structured-grid': '要点网格', 'anchor-split': '左侧主张', 'numbered-cards': '编号卡片', 'numbered-brief': '编号清单',
+  'dual-split': '图表与洞察', 'kpi-band-chart': '指标与趋势', 'wide-chart': '全宽图表',
+  'photo-left': '左图右文', 'banner-trio': '全景横幅', 'data-only': '核心参数', 'photo-top': '上图下文',
+  'cards-2-3': '楼宇卡片', 'matrix-table': '对照表', 'score-cards': '评分卡片',
+  'summary-breakdown': '费用构成', 'executive-ledger': '成本摘要', 'assumption-ledger': '楼宇条款',
+  'horizontal-milestones': '横向纪要', 'milestone-track': '里程碑轨道', 'phased-roadmap': '阶段卡片',
+  'two-column-story': '双栏图文', 'gallery-strip': '横向画廊', 'dark-quote-split': '金句分屏', 'photo-notes': '照片笔记',
+  'dark-split': '深色章节', 'oversized-numeral': '大号章码',
+  'hero-four-up': '并列指标', 'featured-metric': '突出主指标',
+  'three-up-cards': '并列楼宇', 'featured-plus-two': '突出首选',
+  'three-pillar-verdict': '三项权衡', 'weighted-bars': '加权评分',
+};
+type DecisionSlide = Extract<PitchSlide, { kind: 'decision-matrix' }>;
+const decisionPillars = () => ['核心优势', '潜在风险', '谈判重点'].map(heading => ({ heading, body: '填写判断依据' }));
+const decisionScores = () => ({
+  dimensions: [{ label: '空间适配', weight: 60 }, { label: '租赁成本', weight: 40 }],
+  options: ['方案一', '方案二'].map(name => ({ name, scores: [0, 0] })),
+});
+type CostSlide = Extract<PitchSlide, { kind: 'cost-model' }>;
+type ExportFormat = 'pptx' | 'pdf';
+
+function slideSummary(slide: PitchSlide) {
+  if (slide.subtitle?.trim()) return slide.subtitle;
+  switch (slide.kind) {
+    case 'cover': return slide.recommendation;
+    case 'key-points': return slide.points[0].heading;
+    case 'chart-insight': return slide.chart.unit;
+    case 'spotlight': return slide.buildingName;
+    case 'comparison': return slide.options.map(({ name }) => name).join(' · ');
+    case 'cost-model': return `${slide.candidates.length} 个方案 · ${slide.assumptions.termMonths} 个月`;
+    case 'timeline': return `${slide.milestones.length} 个关键节点`;
+    case 'freeform': return slide.sections[0].heading;
+    case 'chapter-divider': return slide.verdict;
+    case 'kpi-showcase': return slide.conclusion;
+    case 'property-gallery': return slide.properties.map(({ name }) => name).join(' · ');
+    case 'decision-matrix': return slide.conclusion;
+  }
+}
+
+function createSlide(kind: SlideKind): PitchSlide {
+  const base = { id: crypto.randomUUID(), title: slideNames[kind] };
+  const note = { heading: '要点标题', body: '在此填写内容。' };
+  switch (kind) {
+    case 'cover': return {
+      ...base, kind, variant: 'full-bleed-hero',
+      recommendation: '填写本次提案的核心建议。', image: samplePhotos[3],
+    };
+    case 'key-points': return { ...base, kind, variant: 'structured-grid', points: [note, { ...note }] };
+    case 'chart-insight': return {
+      ...base, kind, variant: 'kpi-band-chart', insights: [note],
+      chart: { type: 'bar', unit: '数量', categories: ['项目一'], series: [{ name: '数量', values: [0] }] },
+    };
+    case 'spotlight': return {
+      ...base, kind, variant: 'data-only', buildingName: '楼宇名称',
+      facts: [{ label: '区位', value: '—' }, { label: '目标单元', value: '—' }], highlights: [note],
+    };
+    case 'comparison': return {
+      ...base, kind, variant: 'matrix-table',
+      columns: [{ key: 'location', label: '商圈' }, { key: 'notes', label: '现场重点' }],
+      options: [{ name: '楼宇一', values: {} }, { name: '楼宇二', values: {} }],
+    };
+    case 'cost-model': return {
+      ...base, kind, variant: 'executive-ledger',
+      assumptions: { areaSqm: 900, termMonths: 36, fitOutPerSqm: 0, depositMonths: 3 },
+      candidates: ['方案一', '方案二'].map(buildingName => ({
+        buildingName, submarket: '—', quoteRentPerSqmDay: 0, managementFeePerSqmMonth: 0, rentFreeMonths: 0, annualEscalationPct: 0,
+      })),
+    };
+    case 'timeline': return {
+      ...base, kind, variant: 'milestone-track',
+      milestones: [{ period: '第 1 周', ...note }, { period: '第 2 周', ...note }],
+    };
+    case 'freeform': return { ...base, kind, variant: 'gallery-strip', sections: [note, { ...note }] };
+    case 'chapter-divider': return {
+      ...base, kind, variant: 'dark-split', chapter: 1, verdict: '填写本章主张', agenda: ['填写下一步关注重点'],
+    };
+    case 'kpi-showcase': return {
+      ...base, kind, variant: 'hero-four-up', conclusion: '填写指标结论',
+      metrics: ['面积', '租期', '月度预算', '交付日期'].map(label => ({ label, value: '—' })),
+    };
+    case 'property-gallery': return {
+      ...base, kind, variant: 'three-up-cards', properties: ['楼宇一', '楼宇二', '楼宇三'].map((name, i) => ({
+        name, recommended: i === 0, image: samplePhotos[i], facts: [{ label: '商圈', value: '—' }, { label: '面积', value: '—' }],
+      })),
+    };
+    case 'decision-matrix': return {
+      ...base, kind, variant: 'three-pillar-verdict', conclusion: '填写优先推进的方向',
+      pillars: decisionPillars(), matrix: decisionScores(),
+    };
+  }
+}
+
+const assumptionFields: { key: keyof LeaseCostAssumptions; label: string; positive?: boolean; max?: number }[] = [
+  { key: 'areaSqm', label: '面积 ㎡', positive: true },
+  { key: 'termMonths', label: '租期 月', positive: true, max: MAX_LEASE_TERM_MONTHS },
+  { key: 'fitOutPerSqm', label: '默认装修 元/㎡' },
+  { key: 'depositMonths', label: '押金 月' },
+];
+
+type CandidateRate = Exclude<keyof LeaseCostCandidate, 'buildingName' | 'submarket' | 'fitOutPerSqm'>;
+const candidateFields: { key: CandidateRate; label: string; min?: number }[] = [
+  { key: 'quoteRentPerSqmDay', label: '租金 元/㎡/天' },
+  { key: 'managementFeePerSqmMonth', label: '物业 元/㎡/月' },
+  { key: 'rentFreeMonths', label: '免租 月' },
+  { key: 'annualEscalationPct', label: '递增 %/年', min: -100 },
+];
+
+function NumberField({ label, name, value, min = 0, positive, max, placeholder, onChange }: {
+  label: string;
+  name?: string;
+  value?: number;
+  min?: number;
+  positive?: boolean;
+  max?: number;
+  placeholder?: string;
+  onChange: (value: number | undefined) => void;
+}) {
+  const [draft, setDraft] = useState(String(value ?? ''));
+  return <label className={styles.numberField}>
+    <span>{label}</span>
+    <input type="number" inputMode={min < 0 ? undefined : 'decimal'}
+      aria-label={name ?? label} value={draft} min={min} max={max} step="any" placeholder={placeholder}
+      onChange={event => {
+        const input = event.currentTarget;
+        setDraft(input.value);
+        if (!input.value && !input.validity.badInput && placeholder) {
+          onChange(undefined);
+          return;
+        }
+        const next = input.valueAsNumber;
+        if (Number.isFinite(next) && input.validity.valid && (!positive || next > 0)) onChange(next);
+      }}
+      onBlur={() => setDraft(String(value ?? ''))}
+    />
+  </label>;
+}
+
+function CostParameters({ slide, onChange }: { slide: CostSlide; onChange: (slide: CostSlide) => void }) {
+  function editCandidate(index: number, patch: Partial<LeaseCostCandidate>) {
+    onChange({ ...slide, candidates: slide.candidates.map((candidate, i) => i === index ? { ...candidate, ...patch } : candidate) });
+  }
+
+  return <div className={styles.costControls}>
+    <div className={styles.parameters} role="group" aria-label="成本测算参数">
+      {assumptionFields.map(({ key, label, positive, max }) => (
+        <NumberField key={key} label={label} positive={positive} max={max} value={slide.assumptions[key]}
+          onChange={value => {
+            if (value !== undefined) onChange({ ...slide, assumptions: { ...slide.assumptions, [key]: value } });
+          }} />
+      ))}
+    </div>
+    <details className={styles.candidateEditor}>
+      <summary className={styles.textButton}>调整楼宇条款<ChevronDown size={15} aria-hidden="true" /></summary>
+      <div className={styles.candidateFields}>
+        {slide.candidates.map((candidate, index) => <fieldset key={index}>
+          <legend>{candidate.buildingName || `方案 ${index + 1}`}</legend>
+          <label className={styles.numberField}>
+            <span>楼宇名称</span>
+            <input aria-label={`测算楼宇 ${index + 1} 名称`} defaultValue={candidate.buildingName}
+              onChange={event => {
+                if (event.target.value.trim()) editCandidate(index, { buildingName: event.target.value });
+              }}
+              onBlur={event => { event.currentTarget.value = candidate.buildingName; }} />
+          </label>
+          {candidateFields.map(({ key, label, min }) => <NumberField key={key} label={label}
+            name={`${candidate.buildingName} ${label}`} min={min} value={candidate[key]}
+            onChange={value => {
+              if (value !== undefined) editCandidate(index, { [key]: value });
+            }} />)}
+          <NumberField label="装修 元/㎡" name={`${candidate.buildingName} 装修 元/㎡`}
+            value={candidate.fitOutPerSqm} placeholder={String(slide.assumptions.fitOutPerSqm)}
+            onChange={fitOutPerSqm => editCandidate(index, { fitOutPerSqm })} />
+        </fieldset>)}
+      </div>
+    </details>
+  </div>;
+}
+
+function ToolbarMenu({ label, children }: {
+  label: ReactNode;
+  children: ReactNode;
+}) {
+  const menu = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) {
+        menu.current.open = false;
+      }
+    }
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, []);
+
+  function close() {
+    if (!menu.current) return;
+    menu.current.open = false;
+    menu.current.querySelector('summary')?.focus();
+  }
+
+  return <details ref={menu} name="pitch-studio-toolbar" className={styles.toolbarMenu} onKeyDown={event => {
+    if (event.key === 'Escape' && menu.current?.open) close();
+  }}>
+    <summary className={styles.button}>{label}</summary>
+    <div className={styles.toolbarOptions} onClick={event => {
+      if (event.target instanceof Element && event.target.closest('button')) close();
+    }}>{children}</div>
+  </details>;
+}
+
+function ThemeMenu({ themeId, onChange }: { themeId: PitchThemeId; onChange: (id: PitchThemeId) => void }) {
+  return <ToolbarMenu label={<>
+    <span className={styles.swatch} style={{ background: pitchThemes[themeId].accent }} aria-hidden="true" />
+    {themeNames[themeId]}<ChevronDown size={14} aria-hidden="true" />
+  </>}><div role="group" aria-label="方案配色">
+    {pitchThemeIds.map(id => {
+      const { accent, darkSurface, darkAccent } = pitchThemes[id];
+      return <button type="button" key={id} aria-pressed={themeId === id} onClick={() => onChange(id)}>
+        <span className={styles.swatches} aria-hidden="true">
+          {[darkSurface, accent, darkAccent].map(color => <span key={color} className={styles.swatch} style={{ background: color }} />)}
+        </span>
+        {themeNames[id]}
+        {themeId === id && <Check size={16} aria-hidden="true" />}
+      </button>;
+    })}
+  </div></ToolbarMenu>;
+}
+
+function LayoutMenu({ slide, onChange }: { slide: PitchSlide; onChange: (slide: PitchSlide) => void }) {
+  const variants: readonly PitchSlide['variant'][] = pitchVariants[slide.kind];
+  const visible = variants.slice(0, 3);
+  if (!visible.includes(slide.variant)) visible[2] = slide.variant;
+
+  function choose(variant: PitchSlide['variant']) {
+    if (variant === slide.variant) return;
+    if (slide.kind === 'decision-matrix') {
+      onChange({
+        ...slide, variant: variant as DecisionSlide['variant'],
+        pillars: variant === 'three-pillar-verdict' ? slide.pillars ?? decisionPillars() : slide.pillars,
+        matrix: variant === 'weighted-bars' ? slide.matrix ?? decisionScores() : slide.matrix,
+      });
+      return;
+    }
+    // Choices come from this slide kind's variant list.
+    onChange({ ...slide, variant } as PitchSlide);
+  }
+
+  return <ToolbarMenu label={<><LayoutTemplate size={17} aria-hidden="true" />换一种排法</>}>
+    <div role="group" aria-label="页面排法">
+      {visible.map(variant => <button type="button" key={variant} aria-pressed={slide.variant === variant}
+        onClick={() => choose(variant)}>
+        {layoutNames[variant]}{slide.variant === variant && <Check size={16} aria-hidden="true" />}
+      </button>)}
+    </div>
+  </ToolbarMenu>;
+}
+
+function filenameFrom(response: Response, format: ExportFormat) {
+  const encoded = response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try { return decodeURIComponent(encoded); } catch { /* Use the fallback filename. */ }
+  }
+  return `客户提案.${format}`;
+}
+
+export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
+  initialDeck: PitchDeck; onBack?: () => void;
+  exportDeck?: (deck: PitchDeck, format: ExportFormat) => Promise<Response>;
+}) {
+  const [deck, setDeck] = useState(initialDeck);
+  const [activeId, setActiveId] = useState(initialDeck.slides[0].id);
+  const [busy, setBusy] = useState<ExportFormat | null>(null);
+  const [message, setMessage] = useState('');
+  const addMenu = useRef<HTMLDetailsElement>(null);
+  const [showDirectory, setShowDirectory] = useState(false);
+  const activeIndex = Math.max(0, deck.slides.findIndex(({ id }) => id === activeId));
+  const active = deck.slides[activeIndex];
+  const selectedPage = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (typeof selectedPage.current?.scrollIntoView === 'function') {
+      selectedPage.current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeId]);
+
+  function updateSlide(next: PitchSlide) {
+    setDeck(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? next : slide) }));
+  }
+
+  function move(index: number, by: -1 | 1) {
+    const target = index + by;
+    if (target < 0 || target >= deck.slides.length) return;
+    setDeck(current => {
+      const slides = [...current.slides];
+      [slides[index], slides[target]] = [slides[target], slides[index]];
+      return { ...current, slides };
+    });
+  }
+
+  function remove(index: number) {
+    if (deck.slides.length <= 1) return;
+    if (deck.slides[index].id === active.id) setActiveId((deck.slides[index + 1] ?? deck.slides[index - 1]).id);
+    setDeck(current => ({ ...current, slides: current.slides.filter((_, i) => i !== index) }));
+  }
+
+  function insert(kind: SlideKind) {
+    const slide = createSlide(kind);
+    setDeck(current => ({ ...current, slides: [...current.slides, slide] }));
+    setActiveId(slide.id);
+    if (addMenu.current) {
+      addMenu.current.open = false;
+      addMenu.current.querySelector('summary')?.focus();
+    }
+  }
+
+  function pageActions(index: number) {
+    return <div className={styles.pageActions}>
+      <button type="button" aria-label={`上移第 ${index + 1} 页`} title="上移" disabled={index === 0} onClick={() => move(index, -1)}>
+        <ArrowUp size={16} aria-hidden="true" />
+      </button>
+      <button type="button" aria-label={`下移第 ${index + 1} 页`} title="下移" disabled={index === deck.slides.length - 1} onClick={() => move(index, 1)}>
+        <ArrowDown size={16} aria-hidden="true" />
+      </button>
+      <button type="button" aria-label={`删除第 ${index + 1} 页`} title="删除" className={styles.danger}
+        disabled={deck.slides.length === 1} onClick={() => remove(index)}>
+        <Trash2 size={16} aria-hidden="true" />
+      </button>
+    </div>;
+  }
+
+  async function download(format: ExportFormat) {
+    if (busy) return;
+    setMessage('');
+    const result = pitchDeckSchema.safeParse(deck);
+    if (!result.success) {
+      const path = result.error.issues[0]?.path;
+      if (path?.[0] === 'slides' && typeof path[1] === 'number') {
+        const index = path[1];
+        setActiveId(deck.slides[index].id);
+        setMessage(`请补全第 ${index + 1} 页内容后再下载。`);
+      } else setMessage('请填写方案标题后再下载。');
+      return;
+    }
+
+    setBusy(format);
+    try {
+      const response = exportDeck ? await exportDeck(result.data, format) : await fetch('/api/intelligence/pitch/v2/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deck: result.data, format }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(typeof body?.error === 'string' ? body.error : '下载失败，请重试。');
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filenameFrom(response, format);
+      document.body.appendChild(link);
+      try { link.click(); } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '下载失败，请重试。');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return <main className={styles.studio}>
+    <div className={styles.workspace}>
+      {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
+      <header className={styles.toolbar}>
+        <input className={styles.deckTitle} aria-label="方案标题" value={deck.title} spellCheck={false}
+          onChange={event => setDeck(current => ({ ...current, title: event.target.value }))} />
+        <div className={styles.topActions} role="group" aria-label="排版与下载">
+          <ThemeMenu themeId={deck.themeId} onChange={themeId => setDeck(current => ({ ...current, themeId }))} />
+          <LayoutMenu slide={active} onChange={updateSlide} />
+          <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
+            {busy === 'pptx' ? '生成中…' : '下载 PPT'}
+          </button>
+          <button type="button" className={styles.button} onClick={() => void download('pdf')} disabled={busy !== null}>
+            {busy === 'pdf' ? '生成中…' : '下载 PDF'}
+          </button>
+        </div>
+      </header>
+      {message && <p role="alert" className={styles.error}>{message}</p>}
+      <div className={styles.editor}>
+        <aside className={styles.sidebar} aria-label="方案页码">
+          <div className={styles.directoryHeading}><h1>方案目录</h1><span>{deck.slides.length} 页</span></div>
+          <button type="button" className={`${styles.button} ${styles.directoryToggle}`} aria-expanded={showDirectory}
+            onClick={() => setShowDirectory(open => !open)}>目录 · {activeIndex + 1}/{deck.slides.length}<ChevronDown size={15} aria-hidden="true" /></button>
+          <nav className={styles.directory} data-open={showDirectory} aria-label="切换页面">
+            <ol>
+              {deck.slides.map((slide, index) => <li key={slide.id} data-active={slide.id === active.id}>
+                <button type="button" className={styles.pageLink} aria-current={slide.id === active.id ? 'page' : undefined}
+                  ref={slide.id === active.id ? selectedPage : undefined}
+                  onClick={() => { setActiveId(slide.id); setShowDirectory(false); }}>
+                  <span className={styles.pageIndex}>{String(index + 1).padStart(2, '0')}</span>
+                  <span className={styles.pageDescription}>
+                    <strong>{slide.title.replace(/\s+/g, ' ') || '未命名页面'}</strong>
+                    <span>{slideSummary(slide)}</span>
+                  </span>
+                </button>
+                <div className={styles.directoryActions}>{pageActions(index)}</div>
+              </li>)}
+            </ol>
+          </nav>
+          <details className={styles.addPage} ref={addMenu}>
+            <summary className={styles.button}><Plus size={18} aria-hidden="true" />加一页<ChevronDown size={15} aria-hidden="true" /></summary>
+            <div className={styles.addOptions}>
+              {slideGroups.map(({ name, kinds }) => <div key={name} className={styles.addGroup}>
+                <h2>{name}</h2>
+                {kinds.map(kind => <button type="button" key={kind} onClick={() => insert(kind)}>{slideNames[kind]}</button>)}
+              </div>)}
+            </div>
+          </details>
+        </aside>
+        <div className={styles.stage}>
+          <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
+            <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
+            {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
+            <SlideCanvas slide={active} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1} onChange={updateSlide} />
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>;
+}
