@@ -746,5 +746,15 @@
     "cases": [
       "preserves building search focus, caret and Chinese composition across delayed, empty and added results"
     ]
+  },
+  {
+    "id": "pitch-v2-workbench-building-search",
+    "roots": [
+      "src/components/pitch-v2/PitchStudioV2Preview.tsx"
+    ],
+    "file": "src/components/pitch-v2/__tests__/PitchStudioV2Preview.stage3.test.tsx",
+    "cases": [
+      "preserves workbench building search focus, caret and Chinese composition across delayed and empty results"
+    ]
   }
 ]

@@ -1,14 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { PitchHandoffNavigation } from '../pitch/PitchHandoffLink';
-import { pitchOutlinePlanSchema, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from './PitchStudioV2Preview';
+import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
 import { pitchHeaders, pitchRequest } from './client';
 import styles from './workbench.module.css';
+
+const quickExamples = [
+  { label: 'CBD + 望京 1,500㎡ 律所选址', prompt: '为北京外企律所做选址方案，优先 CBD 和望京，约 1,500 ㎡，预算不超过 280 元/㎡/月，2027年第一季度搬迁。关注地铁通勤与谈判风险。' },
+  { label: '4 页急件对比 3 栋甲级楼', prompt: '只要 4 页给老板快速对比 CBD 3 栋甲级写字楼，重点看成本测算和同楼成交参照。' },
+  { label: '国贸单楼推介与成本测算', prompt: '为「国贸写字楼1座」做一份单楼办公推介，约 1,200 ㎡，突出地铁通勤与租赁成本测算。' },
+] as const;
 
 export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation | null }) {
   const source = handoff?.source;
@@ -23,6 +31,32 @@ export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation |
   const [step, setStep] = useState<'brief' | 'outline' | 'deck'>('brief');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const handleSyncBuildings = useCallback(async (currentDeck: PitchDeck, buildingIds: string[]) => {
+    const result = await pitchRequest<{ deck: PitchDeck; candidates: OutlineBuildingCandidate[]; summary: string }>('sync', {
+      deck: currentDeck,
+      buildingIds,
+    });
+    const parsedDeck = pitchDeckSchema.parse(result.deck);
+    setGeneratedFrom(prev => prev ? { ...prev, candidates: result.candidates } : prev);
+    setPlan(prev => prev ? { ...prev, candidates: result.candidates } : prev);
+    return { deck: parsedDeck, summary: result.summary };
+  }, []);
+
+  const handleRefine = useCallback(async (input: {
+    deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string;
+  }) => {
+    const result = await pitchRequest<RefinePitchResult>('refine', input);
+    return { ...result, deck: pitchDeckSchema.parse(result.deck) };
+  }, []);
+
+  const loadBuildingPhotos = useCallback(async (buildingIds: string[]) => {
+    if (!buildingIds.length) return [];
+    const result = await pitchRequest<{ photos: AuthorizedBuildingPhoto[] }>(
+      'photos?buildingIds=' + encodeURIComponent(buildingIds.join(',')),
+    );
+    return result.photos ?? [];
+  }, []);
   async function submit() {
     if (busy) return;
     setBusy(true); setError('');
@@ -43,6 +77,10 @@ export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation |
     finally { setBusy(false); }
   }
   return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck}
+    candidates={generatedFrom?.candidates}
+    onSyncBuildings={handleSyncBuildings}
+    onRefine={handleRefine}
+    loadBuildingPhotos={loadBuildingPhotos}
     onBack={() => setStep('outline')} exportDeck={async (edited, format) => fetch('/api/intelligence/pitch/v2/download', {
       method: 'POST', headers: { ...await pitchHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ deck: edited, format, plan: generatedFrom }),
@@ -60,6 +98,11 @@ export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation |
           <div className={styles.submit}><button className={styles.primary} disabled={busy || !prompt.trim()}>
             {busy ? '正在查资料、拟大纲…' : '生成大纲'} <ArrowRight size={18} /></button></div>
         </form>
+        {!ai && !pins && <div className={styles.examples} aria-label="快捷需求示例">
+          {quickExamples.map(item => (
+            <button key={item.label} type="button" disabled={busy} onClick={() => setPrompt(item.prompt)}>{item.label}</button>
+          ))}
+        </div>}
         {error && <p role="alert">{error}</p>}
       </div> : plan && <>
         <button className={styles.back} disabled={busy} onClick={() => { setStep('brief'); setError(''); }}>← 修改需求</button>

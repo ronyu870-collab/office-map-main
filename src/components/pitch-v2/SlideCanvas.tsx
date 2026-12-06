@@ -1,5 +1,5 @@
 import Image from 'next/image';
-import { ImagePlus, Plus } from 'lucide-react';
+import { ImagePlus, Plus, Upload, X } from 'lucide-react';
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
 import {
@@ -8,6 +8,14 @@ import {
 } from '@/src/lib/pitch-v2/themes';
 import type { PitchChart, PitchMedia, PitchSlide, PitchThemeId } from '@/src/lib/pitch-v2/types';
 import styles from './pitch-v2.module.css';
+
+export interface AuthorizedBuildingPhoto {
+  id: string;
+  buildingId: string;
+  buildingName: string;
+  caption: string;
+  dataUrl: string;
+}
 
 type Note = { heading: string; body: string };
 type Fact = { label: string; value: string };
@@ -78,21 +86,80 @@ function Photo({ media, className }: { media: PitchMedia; className?: string }) 
   </div>;
 }
 
-function PhotoPicker({ images, multiple = false, preview, label, onSelect }: {
+const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+const ALLOWED_UPLOAD_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+async function fileToPitchDataUrl(file: File): Promise<string> {
+  if (!ALLOWED_UPLOAD_TYPES.has(file.type)) throw new Error('请上传 PNG、JPG 或 WebP 格式的图片。');
+  if (file.size > MAX_UPLOAD_BYTES) throw new Error('图片体积超过 12MB，请压缩后重试。');
+  const raw = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('无法读取本地图片，请重试。'));
+    reader.readAsDataURL(file);
+  });
+  if (typeof window === 'undefined' || file.size <= 1.2 * 1024 * 1024) return raw;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode'));
+      el.src = raw;
+    });
+    const maxEdge = 1600;
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return raw;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const compressed = canvas.toDataURL('image/jpeg', 0.86);
+    return compressed.startsWith('data:image/') && compressed.length < raw.length ? compressed : raw;
+  } catch {
+    return raw;
+  }
+}
+
+function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos, buildingName, onSelect }: {
   images: PitchMedia[];
   multiple?: boolean;
   preview?: ReactNode;
   label?: string;
+  buildingPhotos?: AuthorizedBuildingPhoto[];
+  buildingName?: string;
   onSelect: (image?: PitchMedia) => void;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [uploadError, setUploadError] = useState('');
+
   function select(image?: PitchMedia) {
+    setUploadError('');
     onSelect(image);
     if (menu.current) {
       menu.current.open = false;
       menu.current.querySelector('summary')?.focus();
     }
   }
+
+  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await fileToPitchDataUrl(file);
+      const cleanName = file.name.replace(/\.[^.]+$/, '').trim() || '本地实拍图';
+      select({ src: dataUrl, alt: cleanName });
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : '图片上传失败，请重试。');
+    }
+  }
+
+  const scopedPhotos = (buildingPhotos ?? []).filter(item =>
+    !buildingName || item.buildingName === buildingName,
+  );
+  const realPhotos = scopedPhotos.length ? scopedPhotos : (buildingPhotos ?? []);
 
   return <details ref={menu} className={styles.photoPicker} data-preview={Boolean(preview)} onKeyDown={event => {
     if (event.key === 'Escape' && menu.current?.open) {
@@ -104,6 +171,22 @@ function PhotoPicker({ images, multiple = false, preview, label, onSelect }: {
       {preview ?? <><ImagePlus size={16} aria-hidden="true" />{images.length ? '换图片' : '加图片'}</>}
     </summary>
     <div className={styles.photoOptions}>
+      <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden
+        aria-label="选择本地图片文件" onChange={event => void handleFileChange(event)} />
+      <button type="button" className={styles.uploadPhotoBtn} onClick={() => fileInput.current?.click()}>
+        <Upload size={15} aria-hidden="true" />上传本地图片
+      </button>
+      {uploadError && <p role="alert" className={styles.photoError}>{uploadError}</p>}
+      {realPhotos.length > 0 && <>
+        <div className={styles.photoGroupLabel}>{buildingName && scopedPhotos.length ? `${buildingName}实景照` : '候选楼宇实景照'}</div>
+        {realPhotos.slice(0, 6).map(photo => (
+          <button type="button" key={photo.id} aria-pressed={images.some(item => item.src === photo.dataUrl)}
+            onClick={() => select({ src: photo.dataUrl, alt: photo.caption })}>
+            {photo.caption}
+          </button>
+        ))}
+      </>}
+      <div className={styles.photoGroupLabel}>建筑配图</div>
       {samplePhotos.map(image => (
         <button type="button" key={image.src} aria-pressed={images.some(item => item.src === image.src)} onClick={() => select(image)}>
           {image.alt}
@@ -214,14 +297,17 @@ function FactList({ items, onChange, label, className, primary }: {
   })}</dl>;
 }
 
-function Spotlight({ slide, onChange }: { slide: SlideOf<'spotlight'>; onChange: Update<SlideOf<'spotlight'>> }) {
+function Spotlight({ slide, onChange, buildingPhotos }: {
+  slide: SlideOf<'spotlight'>; onChange: Update<SlideOf<'spotlight'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
+}) {
   const variant = resolveSpotlightVariant(slide);
   const image = variant !== 'data-only' ? slide.image : undefined;
   const picker = <PhotoPicker images={slide.image ? [slide.image] : []}
+    buildingPhotos={buildingPhotos} buildingName={slide.buildingName}
     preview={image && <Photo media={image} />} label={image ? '更换楼宇图片' : undefined}
     onSelect={next => onChange({
       ...slide, image: next,
-      variant: next && slide.variant === 'data-only' ? 'photo-left' : slide.variant,
+      variant: !next ? 'data-only' : slide.variant === 'data-only' ? 'photo-left' : slide.variant,
     })} />;
 
   return <div className={styles.spotlight} data-layout={variant}>
@@ -258,18 +344,37 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
     onChange({ ...slide, options: options.map((option, i) => i === index ? { ...option, ...patch } : option) });
   }
 
+  function removeColumn(key: string) {
+    if (columns.length <= 1) return;
+    onChange({
+      ...slide,
+      columns: columns.filter(item => item.key !== key),
+      options: options.map(option => {
+        const nextValues = { ...option.values };
+        delete nextValues[key];
+        return { ...option, values: nextValues };
+      }),
+    });
+  }
+
   function columnLabel(column: (typeof columns)[number]) {
-    return <InlineText label={`对比项目：${column.label}`} value={column.label}
-      inputRef={element => {
-        if (element && focusColumn.current === column.key) {
-          focusColumn.current = null;
-          element.focus();
-          element.select();
-        }
-      }}
-      onChange={label => onChange({
-        ...slide, columns: columns.map(item => item.key === column.key ? { ...item, label } : item),
-      })} />;
+    return <span className={styles.columnHeaderCell}>
+      <InlineText label={`对比项目：${column.label}`} value={column.label}
+        inputRef={element => {
+          if (element && focusColumn.current === column.key) {
+            focusColumn.current = null;
+            element.focus();
+            element.select();
+          }
+        }}
+        onChange={label => onChange({
+          ...slide, columns: columns.map(item => item.key === column.key ? { ...item, label } : item),
+        })} />
+      {columns.length > 1 && <button type="button" className={styles.removeColBtn}
+        aria-label={`删除列 ${column.label}`} title="删除该列" onClick={() => removeColumn(column.key)}>
+        <X size={13} aria-hidden="true" />
+      </button>}
+    </span>;
   }
 
   function building(index: number) {
@@ -389,7 +494,9 @@ function Timeline({ slide, onChange }: { slide: SlideOf<'timeline'>; onChange: U
   </ol>;
 }
 
-function Freeform({ slide, onChange }: { slide: SlideOf<'freeform'>; onChange: Update<SlideOf<'freeform'>> }) {
+function Freeform({ slide, onChange, buildingPhotos }: {
+  slide: SlideOf<'freeform'>; onChange: Update<SlideOf<'freeform'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
+}) {
   const images = slide.images ?? [];
   const gallery = slide.variant === 'gallery-strip';
   const quote = slide.variant === 'dark-quote-split';
@@ -398,7 +505,7 @@ function Freeform({ slide, onChange }: { slide: SlideOf<'freeform'>; onChange: U
     <div className={styles.photoGrid} style={{ '--items': Math.max(1, images.length) } as CSSProperties}>
       {images.map((image, index) => <Photo key={index} media={image} />)}
     </div>
-    <PhotoPicker images={images} multiple onSelect={image => {
+    <PhotoPicker images={images} multiple buildingPhotos={buildingPhotos} onSelect={image => {
       const next = !image ? [] : images.some(item => item.src === image.src)
         ? images.filter(item => item.src !== image.src) : [...images.slice(-2), image];
       onChange({ ...slide, images: next });
@@ -463,7 +570,9 @@ function InlineNumber({ label, value, min, max, integer, pad, onChange }: {
     onBlur={() => setDraft(undefined)} />;
 }
 
-function PropertyGallery({ slide, onChange }: { slide: SlideOf<'property-gallery'>; onChange: Update<SlideOf<'property-gallery'>> }) {
+function PropertyGallery({ slide, onChange, buildingPhotos }: {
+  slide: SlideOf<'property-gallery'>; onChange: Update<SlideOf<'property-gallery'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
+}) {
   const { properties } = slide;
   const featured = slide.variant === 'featured-plus-two';
   const lead = Math.max(0, properties.findIndex(({ recommended }) => recommended));
@@ -480,6 +589,7 @@ function PropertyGallery({ slide, onChange }: { slide: SlideOf<'property-gallery
       return <section key={index} className={styles.property} data-recommended={item.recommended}>
         <div className={styles.propertyPhoto}>
           <PhotoPicker images={item.image ? [item.image] : []} label={`更换${item.name}图片`}
+            buildingPhotos={buildingPhotos} buildingName={item.name}
             preview={item.image && <Photo media={item.image} />} onSelect={image => edit({ image })} />
           {item.recommended && <span className={styles.recommended}>首选推荐</span>}
         </div>
@@ -534,12 +644,13 @@ function DecisionMatrix({ slide, onChange, colors }: {
   </>;
 }
 
-export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange }: {
+export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos }: {
   slide: PitchSlide;
   themeId: PitchThemeId;
   deckTitle: string;
   pageNumber: number;
   onChange: Update<PitchSlide>;
+  buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
   const theme = pitchThemes[themeId];
   const isDarkHeroCover = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
@@ -585,6 +696,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange }:
         </div>
         <div className={hero ? styles.heroPicker : styles.coverMedia}>
           <PhotoPicker images={image ? [image] : []} label={image ? '更换封面图片' : undefined}
+            buildingPhotos={buildingPhotos}
             preview={!hero && image ? <Photo media={image} className={styles.coverPhoto} /> : undefined}
             onSelect={next => onChange({ ...slide, image: next })} />
         </div>
@@ -608,11 +720,11 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange }:
         </div>
       </>;
       break;
-    case 'spotlight': body = <Spotlight slide={slide} onChange={onChange} />; break;
+    case 'spotlight': body = <Spotlight slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'comparison': body = <Comparison slide={slide} onChange={onChange} />; break;
     case 'cost-model': body = <CostModel slide={slide} colors={theme.chart} />; break;
     case 'timeline': body = <Timeline slide={slide} onChange={onChange} />; break;
-    case 'freeform': body = <Freeform slide={slide} onChange={onChange} />; break;
+    case 'freeform': body = <Freeform slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'chapter-divider':
       body = <div className={styles.chapter} data-layout={slide.variant}>
         <div className={styles.chapterNumber}>
@@ -637,7 +749,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange }:
         <Conclusion value={slide.conclusion} onChange={conclusion => onChange({ ...slide, conclusion })} />
       </>;
       break;
-    case 'property-gallery': body = <PropertyGallery slide={slide} onChange={onChange} />; break;
+    case 'property-gallery': body = <PropertyGallery slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'decision-matrix': body = <DecisionMatrix slide={slide} onChange={onChange} colors={theme.chart} />; break;
   }
   const source = [

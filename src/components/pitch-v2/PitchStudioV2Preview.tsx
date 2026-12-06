@@ -1,13 +1,18 @@
 'use client';
 
-import { ArrowDown, ArrowUp, Check, ChevronDown, LayoutTemplate, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, LayoutTemplate, Plus, Redo2, Sparkles, Trash2, Undo2, Wand2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
+import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
+import { refinePitchDeck, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { pitchThemes } from '@/src/lib/pitch-v2/themes';
 import {
   MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchThemeIds, pitchVariants,
   type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind,
 } from '@/src/lib/pitch-v2/types';
-import { samplePhotos, SlideCanvas } from './SlideCanvas';
+import { auditPitchDeck, autoFixPitchDeck, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
+import { samplePhotos, SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
+import { pitchRequest } from './client';
 import styles from './pitch-v2.module.css';
 
 import { themeNames, slideNames } from './labels';
@@ -286,19 +291,238 @@ function filenameFrom(response: Response, format: ExportFormat) {
   return `客户提案.${format}`;
 }
 
-export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
-  initialDeck: PitchDeck; onBack?: () => void;
+const MAX_HISTORY = 40;
+const quickRefinePrompts = ['精简文字', '拆成两页', '语气更克制', '加一页讲周边配套'] as const;
+
+function VisualAuditMenu({ issues, onJump, onAutoFix }: {
+  issues: VisualAuditIssue[];
+  onJump: (slideId: string) => void;
+  onAutoFix: () => void;
+}) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) {
+        menu.current.open = false;
+      }
+    }
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, []);
+
+  if (!issues.length) return null;
+  const fixableCount = issues.filter(i => i.autoFixable).length;
+  return <details ref={menu} name="pitch-studio-toolbar" className={styles.toolbarMenu} onKeyDown={event => {
+    if (event.key === 'Escape' && menu.current?.open) {
+      menu.current.open = false;
+      menu.current.querySelector('summary')?.focus();
+    }
+  }}>
+    <summary className={`${styles.button} ${styles.auditPill}`}>
+      <Wand2 size={15} aria-hidden="true" />{issues.length} 处排版可优化
+    </summary>
+    <div className={styles.auditPopover}>
+      <div className={styles.auditHeader}>
+        <strong>排版体检</strong>
+        {fixableCount > 0 && <button type="button" className={`${styles.button} ${styles.primary} ${styles.compactBtn}`}
+          onClick={() => { onAutoFix(); if (menu.current) menu.current.open = false; }}>一键优化</button>}
+      </div>
+      <ul className={styles.auditList}>
+        {issues.map(item => <li key={item.id}>
+          <button type="button" onClick={() => { onJump(item.slideId); if (menu.current) menu.current.open = false; }}>
+            <span>{item.message}</span>
+            <small>{item.suggestion}</small>
+          </button>
+        </li>)}
+      </ul>
+    </div>
+  </details>;
+}
+
+function BuildingSyncMenu({ candidates, busy, onSync }: {
+  candidates: OutlineBuildingCandidate[];
+  busy: boolean;
+  onSync: (buildingIds: string[]) => Promise<void>;
+}) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const [draft, setDraft] = useState<OutlineBuildingCandidate[]>(candidates);
+  const [query, setQuery] = useState('');
+  const [rows, setRows] = useState<OutlineBuildingCandidate[]>([]);
+  const [status, setStatus] = useState('');
+
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) {
+        menu.current.open = false;
+      }
+    }
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, []);
+
+  useEffect(() => {
+    if (!query.trim()) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setStatus('正在查找…');
+      try {
+        const result = await pitchRequest<{ buildings: OutlineBuildingCandidate[] }>(
+          'buildings?q=' + encodeURIComponent(query.trim()), undefined, controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setRows(result.buildings);
+          setStatus(result.buildings.length ? '' : '没有找到可加入的楼宇。');
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) setStatus(err instanceof Error ? err.message : '查找失败。');
+      }
+    }, 240);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query]);
+
+  const changed = draft.length !== candidates.length || draft.some((item, i) => item.id !== candidates[i]?.id);
+
+  async function applySync() {
+    if (!draft.length || busy) return;
+    await onSync(draft.map(item => item.id));
+    if (menu.current) menu.current.open = false;
+  }
+
+  return <details ref={menu} name="pitch-studio-toolbar" className={styles.toolbarMenu} onKeyDown={event => {
+    if (event.key === 'Escape' && menu.current?.open) {
+      menu.current.open = false;
+      menu.current.querySelector('summary')?.focus();
+    }
+  }}>
+    <summary className={styles.button}>
+      <Building2 size={16} aria-hidden="true" />候选楼宇 ({candidates.length})<ChevronDown size={14} aria-hidden="true" />
+    </summary>
+    <div className={styles.buildingPopover}>
+      <div className={styles.auditHeader}>
+        <strong>更换或增删楼宇</strong>
+        <button type="button" className={`${styles.button} ${styles.primary} ${styles.compactBtn}`}
+          disabled={!changed || !draft.length || busy} onClick={() => void applySync()}>
+          {busy ? '同步中…' : '同步方案'}
+        </button>
+      </div>
+      <ul className={styles.buildingDraftList}>
+        {draft.map(row => <li key={row.id}>
+          <div><strong>{row.name}</strong><small>{row.submarket}</small></div>
+          <button type="button" aria-label={`移除候选 ${row.name}`} disabled={draft.length <= 1 || busy}
+            onClick={() => setDraft(list => list.filter(item => item.id !== row.id))}><X size={15} /></button>
+        </li>)}
+      </ul>
+      <label className={styles.buildingSearchLabel}>
+        <span>添加楼宇</span>
+        <input type="search" value={query} maxLength={100} placeholder="搜楼名或商圈"
+          onChange={event => { setQuery(event.target.value); setRows([]); setStatus(''); }} />
+      </label>
+      {status && <p role="status" className={styles.buildingSearchStatus}>{status}</p>}
+      {rows.length > 0 && <ul className={styles.buildingSearchResults} aria-label="工作台楼宇搜索结果">
+        {rows.slice(0, 6).map(row => {
+          const added = draft.some(item => item.id === row.id);
+          return <li key={row.id}>
+            <span>{row.name}<small>{row.submarket}</small></span>
+            <button type="button" disabled={added || draft.length >= MAX_PITCH_CANDIDATES}
+              onClick={() => setDraft(list => [...list, row])}>{added ? '已加入' : '加入'}</button>
+          </li>;
+        })}
+      </ul>}
+    </div>
+  </details>;
+}
+
+export function PitchStudioV2Preview({
+  initialDeck, onBack, exportDeck, candidates, onSyncBuildings, onRefine, loadBuildingPhotos,
+}: {
+  initialDeck: PitchDeck;
+  onBack?: () => void;
   exportDeck?: (deck: PitchDeck, format: ExportFormat) => Promise<Response>;
+  candidates?: OutlineBuildingCandidate[];
+  onSyncBuildings?: (deck: PitchDeck, buildingIds: string[]) => Promise<{ deck: PitchDeck; summary: string }>;
+  onRefine?: (input: { deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string }) => Promise<RefinePitchResult>;
+  loadBuildingPhotos?: (buildingIds: string[]) => Promise<AuthorizedBuildingPhoto[]>;
 }) {
   const [deck, setDeck] = useState(initialDeck);
+  const [past, setPast] = useState<PitchDeck[]>([]);
+  const [future, setFuture] = useState<PitchDeck[]>([]);
   const [activeId, setActiveId] = useState(initialDeck.slides[0].id);
-  const [busy, setBusy] = useState<ExportFormat | null>(null);
+  const [busy, setBusy] = useState<ExportFormat | 'sync' | 'refine' | null>(null);
   const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState('');
+  const [refineScope, setRefineScope] = useState<'slide' | 'deck'>('slide');
+  const [refineInput, setRefineInput] = useState('');
+  const [pendingRefine, setPendingRefine] = useState<RefinePitchResult | null>(null);
+  const [buildingPhotos, setBuildingPhotos] = useState<AuthorizedBuildingPhoto[]>([]);
   const addMenu = useRef<HTMLDetailsElement>(null);
   const [showDirectory, setShowDirectory] = useState(false);
   const activeIndex = Math.max(0, deck.slides.findIndex(({ id }) => id === activeId));
   const active = deck.slides[activeIndex];
   const selectedPage = useRef<HTMLButtonElement>(null);
+  const auditIssues = useMemo(() => auditPitchDeck(deck), [deck]);
+
+  const commitDeck = useCallback((updater: PitchDeck | ((current: PitchDeck) => PitchDeck)) => {
+    setDeck(current => {
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      if (next === current) return current;
+      setPast(prev => [...prev.slice(-(MAX_HISTORY - 1)), current]);
+      setFuture([]);
+      return next;
+    });
+  }, []);
+
+  const undo = useCallback(() => {
+    setPast(prev => {
+      if (!prev.length) return prev;
+      const previous = prev[prev.length - 1];
+      setDeck(current => {
+        setFuture(fut => [current, ...fut.slice(0, MAX_HISTORY - 1)]);
+        return previous;
+      });
+      setPendingRefine(null);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const redo = useCallback(() => {
+    setFuture(prev => {
+      if (!prev.length) return prev;
+      const [next, ...rest] = prev;
+      setDeck(current => {
+        setPast(p => [...p.slice(-(MAX_HISTORY - 1)), current]);
+        return next;
+      });
+      setPendingRefine(null);
+      return rest;
+    });
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo(); else undo();
+      } else if (event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        redo();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undo, redo]);
+
+  const candidateIdsKey = (candidates ?? []).map(c => c.id).join(',');
+  useEffect(() => {
+    if (!loadBuildingPhotos || !candidateIdsKey) return;
+    let activeLoad = true;
+    void loadBuildingPhotos(candidateIdsKey.split(',')).then(photos => {
+      if (activeLoad) setBuildingPhotos(photos);
+    }).catch(() => undefined);
+    return () => { activeLoad = false; };
+  }, [candidateIdsKey, loadBuildingPhotos]);
 
   useEffect(() => {
     if (typeof selectedPage.current?.scrollIntoView === 'function') {
@@ -307,13 +531,13 @@ export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
   }, [activeId]);
 
   function updateSlide(next: PitchSlide) {
-    setDeck(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? next : slide) }));
+    commitDeck(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? next : slide) }));
   }
 
   function move(index: number, by: -1 | 1) {
     const target = index + by;
     if (target < 0 || target >= deck.slides.length) return;
-    setDeck(current => {
+    commitDeck(current => {
       const slides = [...current.slides];
       [slides[index], slides[target]] = [slides[target], slides[index]];
       return { ...current, slides };
@@ -323,17 +547,66 @@ export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
   function remove(index: number) {
     if (deck.slides.length <= 1) return;
     if (deck.slides[index].id === active.id) setActiveId((deck.slides[index + 1] ?? deck.slides[index - 1]).id);
-    setDeck(current => ({ ...current, slides: current.slides.filter((_, i) => i !== index) }));
+    commitDeck(current => ({ ...current, slides: current.slides.filter((_, i) => i !== index) }));
   }
 
   function insert(kind: SlideKind) {
     const slide = createSlide(kind);
-    setDeck(current => ({ ...current, slides: [...current.slides, slide] }));
+    commitDeck(current => ({ ...current, slides: [...current.slides, slide] }));
     setActiveId(slide.id);
     if (addMenu.current) {
       addMenu.current.open = false;
       addMenu.current.querySelector('summary')?.focus();
     }
+  }
+
+  function runAutoFix() {
+    const result = autoFixPitchDeck(deck);
+    if (!result.fixes.length) return;
+    commitDeck(result.deck);
+    setNotice(`已完成排版优化：${result.fixes.join('；')}。`);
+  }
+
+  async function handleSyncBuildings(buildingIds: string[]) {
+    if (!onSyncBuildings || busy) return;
+    setBusy('sync'); setMessage(''); setNotice('');
+    try {
+      const synced = await onSyncBuildings(deck, buildingIds);
+      commitDeck(synced.deck);
+      setNotice(synced.summary);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '同步楼宇失败，请重试。');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitRefine(customInstruction?: string) {
+    const text = (customInstruction ?? refineInput).trim();
+    if (!text || busy) return;
+    setBusy('refine'); setMessage(''); setNotice(''); setPendingRefine(null);
+    try {
+      const payload = { deck, activeSlideId: active.id, scope: refineScope, instruction: text };
+      const result = onRefine ? await onRefine(payload) : await refinePitchDeck(payload);
+      if (result.changes.length) {
+        setPendingRefine(result);
+      } else {
+        setNotice(result.summary);
+      }
+      if (!customInstruction) setRefineInput('');
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '改稿未能完成，请重试。');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function applyPendingRefine() {
+    if (!pendingRefine) return;
+    commitDeck(pendingRefine.deck);
+    if (pendingRefine.focusSlideId) setActiveId(pendingRefine.focusSlideId);
+    setNotice(pendingRefine.summary);
+    setPendingRefine(null);
   }
 
   function pageActions(index: number) {
@@ -397,9 +670,19 @@ export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
       {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={deck.title} spellCheck={false}
-          onChange={event => setDeck(current => ({ ...current, title: event.target.value }))} />
+          onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
         <div className={styles.topActions} role="group" aria-label="排版与下载">
-          <ThemeMenu themeId={deck.themeId} onChange={themeId => setDeck(current => ({ ...current, themeId }))} />
+          <div className={styles.historyGroup}>
+            <button type="button" className={styles.button} aria-label="撤销" title="撤销" disabled={!past.length || busy !== null} onClick={undo}>
+              <Undo2 size={16} aria-hidden="true" />
+            </button>
+            <button type="button" className={styles.button} aria-label="重做" title="重做" disabled={!future.length || busy !== null} onClick={redo}>
+              <Redo2 size={16} aria-hidden="true" />
+            </button>
+          </div>
+          {candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
+          <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
+          <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
           <LayoutMenu slide={active} onChange={updateSlide} />
           <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
             {busy === 'pptx' ? '生成中…' : '下载 PPT'}
@@ -410,6 +693,8 @@ export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
         </div>
       </header>
       {message && <p role="alert" className={styles.error}>{message}</p>}
+      {notice && <p role="status" className={styles.notice}><span>{notice}</span>
+        <button type="button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></p>}
       <div className={styles.editor}>
         <aside className={styles.sidebar} aria-label="方案页码">
           <div className={styles.directoryHeading}><h1>方案目录</h1><span>{deck.slides.length} 页</span></div>
@@ -445,7 +730,37 @@ export function PitchStudioV2Preview({ initialDeck, onBack, exportDeck }: {
           <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
             <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
-            <SlideCanvas slide={active} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1} onChange={updateSlide} />
+            <SlideCanvas slide={active} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
+              buildingPhotos={buildingPhotos} onChange={updateSlide} />
+          </section>
+          <section className={styles.refineBar} aria-label="一句话 AI 改稿">
+            {pendingRefine && <div className={styles.refinePreview} role="region" aria-label="改稿预览">
+              <div>
+                <strong>{pendingRefine.summary}</strong>
+                <ul>{pendingRefine.changes.map(item => <li key={item}>{item}</li>)}</ul>
+              </div>
+              <div className={styles.refinePreviewActions}>
+                <button type="button" className={`${styles.button} ${styles.primary} ${styles.compactBtn}`} onClick={applyPendingRefine}>应用改动</button>
+                <button type="button" className={`${styles.button} ${styles.compactBtn}`} onClick={() => setPendingRefine(null)}>放弃</button>
+              </div>
+            </div>}
+            <form className={styles.refineForm} onSubmit={event => { event.preventDefault(); void submitRefine(); }}>
+              <div className={styles.scopeToggle} role="group" aria-label="改稿范围">
+                <button type="button" aria-pressed={refineScope === 'slide'} onClick={() => setRefineScope('slide')}>改当前页</button>
+                <button type="button" aria-pressed={refineScope === 'deck'} onClick={() => setRefineScope('deck')}>改整套</button>
+              </div>
+              <input type="text" value={refineInput} maxLength={400} disabled={busy !== null}
+                aria-label="一句话改稿要求"
+                placeholder="一句话让 AI 调稿，如：拆成两页、精简文字、加一页讲地铁与周边配套"
+                onChange={event => setRefineInput(event.target.value)} />
+              <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={busy !== null || !refineInput.trim()}>
+                <Sparkles size={15} aria-hidden="true" />{busy === 'refine' ? '调整中…' : '调整'}
+              </button>
+            </form>
+            <div className={styles.refineChips} aria-label="常用改稿指令">
+              {quickRefinePrompts.map(chip => <button key={chip} type="button" disabled={busy !== null}
+                onClick={() => void submitRefine(chip)}>{chip}</button>)}
+            </div>
           </section>
         </div>
       </div>
