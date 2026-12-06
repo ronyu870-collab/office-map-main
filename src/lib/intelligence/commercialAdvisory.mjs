@@ -5,6 +5,21 @@ export const commercialAdvisory = {
   'quarterly-brief': '季度市场简报：先写同期间、同口径观察到的量价同向或背离，区分空置率、净吸纳、供应和成交覆盖。将供应、需求、样本构成和租金让利列为有待验证的成因，并交代核对证据。入市时点未锁定的供应分“按期入市”和“延期入市”推演，各写对租户议价窗口、业主调价或去化的影响及触发条件；预测供应不得计入已交付存量。',
 };
 
-export const commercialAdvisoryPrompt = Object.values(commercialAdvisory).join('\n');
+/** @type {[keyof typeof commercialAdvisory, RegExp][]} */
+const scenarioIntents = [
+  ['leasing-agency', /招商(?:代理|提案|竞标|策略|方案|定位)|业主.{0,12}(?:去化|定价|招租)|leasing agency/i],
+  ['quarterly-brief', /(?:季度|市场|[一二三四1-4]季度|Q[1-4]).{0,14}(?:简报|季报|快报)|季度市场简报|量价(?:背离|同向)|quarterly (?:market )?(?:brief|report)/i],
+  ['single-building', /(?:单楼|楼宇|项目).{0,8}推介|做推介|写.{0,16}推介|卖点.{0,10}异议|成本风险.{0,12}先谈|财务评估.{0,12}入驻|building pitch/i],
+  ['site-selection', /选址|短名单|首推谁|有候选吗|(?:直接签|优先看)哪[栋座]|合格候选|比较.{0,18}适合哪类客户|(?:扩租|搬迁).{0,24}(?:通勤|面积|预算|\d)|连续.{0,14}(?:租金|预算|步行|地铁)|(?:租金|预算).{0,18}(?:比较|至少.{0,7}平)|site selection|shortlist/i],
+];
+
+export function selectAdvisoryScenarios(queryText) {
+  const query = queryText.normalize('NFKC');
+  return scenarioIntents.filter(([, intent]) => intent.test(query)).slice(0, 2).map(([scenario]) => scenario);
+}
+
+export function buildScopedAdvisoryPrompt(queryText) {
+  return selectAdvisoryScenarios(queryText).map(scenario => commercialAdvisory[scenario]).join('\n');
+}
 
 export const evidenceNumberRule = '业务数字只能来自本轮工具、用户原题条件，或两者同口径数据的直接加减与涨跌幅。原题条件注明由用户给定；计算写明口径并标注全部输入来源。建议中的免租期限、折扣、节省比例、预算等如无依据，使用不带数字的谈判措辞，例如争取免租与装修补贴、按包时或封顶计费。缺值待核，零值照实。';

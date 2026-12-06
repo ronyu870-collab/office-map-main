@@ -23,7 +23,7 @@ import { conversationDisclosureMode } from './disclosurePolicy';
 import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
 import { conversationMemory, structuredWorkingState, workingScope } from './memory';
 import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
-import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
+import { buildColliersAiSystemPrompt } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
@@ -233,7 +233,8 @@ export const chat = withAiRequest(async data => {
     context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
   const disclosureMode = conversationDisclosureMode();
   const disclosed = knowledgeDisclosureLedger(disclosureMode);
-  const complexity = mapAction ? { mode: 'fast' as const } : routeComplexity(redactedParts.map(part => part.text).join('\n'),
+  const queryText = redactedParts.map(part => part.text).join('\n');
+  const complexity = mapAction ? { mode: 'fast' as const } : routeComplexity(queryText,
     { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
     control, signal: request.signal, checkAuthority, complexity,
@@ -279,7 +280,7 @@ export const chat = withAiRequest(async data => {
   });
   try {
     const messages = await convertToModelMessages([...conversationMemory(memory.messages, disclosureMode), current], { tools });
-    const system = COLLIERS_AI_SYSTEM_PROMPT + (selection
+    const system = buildColliersAiSystemPrompt(queryText) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
     const response = streamText({

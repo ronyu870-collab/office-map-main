@@ -15,7 +15,7 @@ type EvaluationRow = {
   id: string;
   status: string;
   metrics: { calls: number };
-  turns: { calls: { name: string }[] }[];
+  turns: { calls: { name: string }[]; answer: string }[];
   candidateDiagnostics?: { turn: number; attempts: { code: string; disposition: string }[] }[];
 };
 const final = (spec: Spec): { answer: string; claims: Claim[] } => ({ answer: spec.answer, claims: expectedClaims(spec) });
@@ -70,10 +70,31 @@ describe('黄金评测候选协议', () => {
     });
     const row = result.rows.find(item => item.id === 'C09')!;
     expect(row.status).toBe('FAIL');
+    expect(row.turns[0].answer).toContain('缺少可核实的资料');
     expect(row.candidateDiagnostics).toEqual([{ turn: 1, attempts: [
       { code: 'invalid_action', disposition: 'correction_requested' },
       { code: 'invalid_final', disposition: 'exhausted' },
+      { code: 'evidence_fallback', disposition: 'recovered' },
     ] }]);
+  });
+
+  it('injects the matching scenario only and retains a sourced answer when final JSON repeatedly fails', async () => {
+    const caseIds = ['A08', 'B07', 'C03', 'C04', 'C09', 'D03', 'D04'];
+    const headings = ['租户选址：', '单楼推介：', '业主招商代理：', '季度市场简报：'];
+    const expected = [[], [], [headings[0]], [headings[0]], [headings[1]], [headings[2]], [headings[3]]];
+    const result = await evaluate((spec, messages) => {
+      const index = caseIds.findIndex(id => spec === specFor(id));
+      if (index === -1) return;
+      expect(headings.filter(heading => messages[0].content.includes(heading))).toEqual(expected[index]);
+      expect(messages[0].content).toContain('差值、自己计算的百分比');
+      if (['C03', 'C04', 'C09'].includes(caseIds[index]) && messages.at(-1)?.content !== spec.question) return null;
+    });
+    const recovered = result.rows.filter(row => ['C03', 'C04', 'C09'].includes(row.id));
+    expect(recovered.map(row => row.status)).toEqual(['FAIL', 'FAIL', 'FAIL']);
+    expect(recovered.map(row => row.turns[0].answer)).toEqual([
+      expect.stringContaining('未返回匹配资料'), expect.stringContaining('连续可租面积 未披露'), expect.stringContaining('213 元/㎡/月'),
+    ]);
+    expect(result.rows.flatMap(row => row.turns).every(turn => turn.answer.trim())).toBe(true);
   });
 
   it('declines an over-budget batch atomically and corrects malformed output even after a final-only request', async () => {

@@ -17,10 +17,10 @@ async function withLedger(t) {
 }
 
 const fixture = cases.find(row => row.id === 'A08').turns[0];
-const allowedCall = spec => ({
-  name: spec.tool.name, filters: normalizeFilters(spec.tool.name, spec.tool.filters),
-  sources: toolRead(spec.tool.name, spec.tool.filters).map(source => source.id),
-});
+const allowedCall = ({ tool: { name, filters } }) => {
+  const normalized = normalizeFilters(name, filters);
+  return { name, filters: normalized, sources: toolRead(name, normalized).map(source => source.id) };
+};
 const sample = spec => ({ action: 'final', answer: spec.answer, claims: expectedClaims(spec) });
 const scores = Object.fromEntries(Object.keys(dimensions).map(key => [key, 5]));
 const transcript = [{ role: 'user', content: '只用已获权材料写入住建议。' }];
@@ -104,6 +104,43 @@ test('hard scorer rejects altered value, unit, period, samples, invented numbers
   assert.deepEqual(allowedCall(denied).sources, []);
   const nil = cases.find(row => row.id === 'A05').turns[0];
   assert.match(scoreTurn(nil, sample(nil), [allowedCall(nil)]).answer, /未披露.*0%/);
+});
+
+test('phase3 accepts equivalent scope and units, same-source arithmetic and returned excerpt numbers', () => {
+  const specFor = id => cases.find(row => row.id === id).turns[0];
+  const d04 = specFor('D04');
+  const brief = sample(d04);
+  for (const claim of brief.claims) claim[3] = claim[3].replace('㎡', 'm2').replace('%', '％');
+  brief.answer += '租金降幅为5.8%（计算：(228-242)÷242，取数自 Q1、Q2）。';
+  assert.deepEqual(scoreTurn(d04, brief, [allowedCall(d04)]).issues, []);
+
+  const b04 = specFor('B04');
+  const comparison = { ...sample(b04), answer: '层高4.2米和净高2.8米[B3]，相差1.4米（验算：4.2−2.8，来源B3）。' };
+  const call = allowedCall(b04);
+  assert.deepEqual(scoreTurn(b04, comparison, [call]).issues, []);
+  for (const answer of [comparison.answer.replace('1.4', '1.41'), comparison.answer.replace('−2.8', '−2.9')]) {
+    assert.ok(scoreTurn(b04, { ...comparison, answer }, [call]).issues.some(issue => issue.tag === 'hallucination'));
+  }
+
+  const b07 = specFor('B07');
+  const b07Call = topics => allowedCall({ tool: { name: 'brochure', filters: { building: '知行', topic: topics } } });
+  const broad = b07Call(['fitout', 'management']);
+  assert.deepEqual(scoreTurn(b07, sample(b07), [broad]).issues, []);
+  for (const attempt of [{ ...broad, sources: [] }, b07Call(['hvac', 'management'])]) {
+    assert.ok(scoreTurn(b07, sample(b07), [attempt]).issues.some(issue => issue.tag === 'missed_filter'));
+  }
+  const c06 = specFor('C06');
+  const boundary = allowedCall({ tool: { ...c06.tool, filters: { ...c06.tool.filters, maxRent: 159.99 } } });
+  assert.deepEqual(scoreTurn(c06, sample(c06), [boundary]).issues, []);
+
+  const d08 = specFor('D08');
+  const excerpt = { action: 'final', claims: [], answer: '拟供应的两宗项目均未披露入市季度[R1]，需按期和延后分情景，暂不计入存量。' };
+  const d08Call = allowedCall(d08);
+  const excerptOnly = { ...d08, facts: ['R1'] };
+  assert.deepEqual(scoreTurn(excerptOnly, excerpt, [d08Call]).issues, []);
+  assert.ok(scoreTurn(d08, excerpt, [d08Call]).issues.some(issue => issue.tag === 'hallucination'));
+  const invented = { ...excerpt, answer: excerpt.answer.replace('两宗', '三宗') };
+  assert.ok(scoreTurn(excerptOnly, invented, [d08Call]).issues.some(issue => issue.tag === 'hallucination'));
 });
 
 test('calendar labels and list structure leave business amounts, durations, percentages and samples subject to binding', () => {
@@ -418,7 +455,38 @@ test('candidate keeps hard failures when bounded repair still produces malformed
     assert.equal(row.status, 'FAIL');
     assert.equal(row.metrics.calls, target.allowed);
     assert.ok(row.issues.some(issue => issue.tag === 'truncation'));
+    assert.ok(row.turns[0].answer.trim());
   }
+});
+
+test('the full suite scopes prompts by current intent and has no empty answers after repeated final failures', async t => {
+  const configured = Object.fromEntries(['A08', 'B07', 'C03', 'C04', 'C09', 'D03', 'D04']
+    .map(id => [id, cases.find(row => row.id === id).turns[0]]));
+  const headings = ['租户选址：', '单楼推介：', '业主招商代理：', '季度市场简报：'];
+  const active = { A08: [], B07: [], C03: [0], C04: [0], C09: [1], D03: [2], D04: [3] };
+  const failedFinal = new Set(['C03', 'C04', 'C09']);
+  const result = await runFakeGolden(t, { preset: 'full', candidateResponse(spec, messages) {
+    const id = Object.keys(configured).find(id => spec === configured[id]);
+    if (!id) return;
+    assert.deepEqual(headings.filter(heading => messages[0].content.includes(heading)), active[id].map(index => headings[index]));
+    if (!failedFinal.has(id) || messages.at(-1).content === spec.question) return;
+    if (id === 'C09' && messages.at(-1).content.startsWith('{"type":"tool_result"')
+      && !messages.some(message => message.content.includes('"name":"brochure"') && message.role === 'assistant')) {
+      return output({ action: 'tool', name: 'brochure', filters: { building: '知行', topic: 'delivery' } });
+    }
+    return output(id === 'C03' ? { action: 'final', answer: '缺少 claims' } : null);
+  } });
+  assert.equal(result.rows.length, 60);
+  assert.ok(result.rows.every(row => row.turns.length && row.turns.every(turn => turn.answer.trim())));
+  for (const row of result.rows.filter(row => failedFinal.has(row.id))) {
+    assert.equal(row.status, 'FAIL');
+    assert.ok(row.issues.some(issue => issue.tag === 'truncation'));
+    assert.equal(row.candidateDiagnostics[0].attempts.at(-1).code, 'evidence_fallback');
+    assert.doesNotMatch(row.turns[0].answer, /无法核证|自检结论/);
+  }
+  assert.match(result.rows.find(row => row.id === 'C04').turns[0].answer, /连续可租面积 未披露/);
+  assert.match(result.rows.find(row => row.id === 'C09').turns[0].answer, /213 元\/㎡\/月/);
+  assert.ok(result.spending.providerRequests <= planGolden('full').providerRequestsMaximum);
 });
 
 test('a settled malformed judge response is repaired once and both calls are charged to the case', async t => {

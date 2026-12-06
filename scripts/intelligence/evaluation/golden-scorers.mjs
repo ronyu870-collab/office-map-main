@@ -28,6 +28,7 @@ const jargon = /SHA-256|tool[_ ]?call|[a-z]+_[a-z]+_?[a-z]*|\b(?:RAG|RPC|schema|
 const refPattern = /\{\{([A-Z]\d+:[a-z]+)\}\}/g;
 const citationPattern = /\[([A-Z]+\d+)\]/gi;
 const citationGroup = /\[[A-Z]+\d+\](?:\s*[,，、/]?\s*\[[A-Z]+\d+\])*/gi;
+const bareSourceId = /(?<![a-z\d_+−-])[a-z]+\d+(?![a-z\d_]|\.\d)/gi;
 const digits = String.raw`[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
 const hanDigits = '零〇一二两三四五六七八九十百千万亿点半壹贰叁肆伍陆柒捌玖拾佰仟';
 const number = String.raw`(?:${digits}[万亿]?|(?<!平方|立方)[负正]?[${hanDigits}]+)`;
@@ -76,6 +77,12 @@ function spellMetricPowers(text) {
     (_, length, exponent) => (exponent === '2' ? '平方' : '立方') + lengths[length.toLowerCase()]);
 }
 
+function matchesClaim(fact, claim) {
+  return typeof claim[1] === 'string'
+    && spellMetricPowers(fact[1]) === spellMetricPowers(claim[1])
+    && equals([fact[0], ...fact.slice(2)], [claim[0], ...claim.slice(2)]);
+}
+
 function measurement(value, label) {
   const literal = spellMetricPowers(label).toLowerCase().replace(/\s+/g, '').replace(/平方米|平米|^平$/g, '㎡')
     .replace(/块钱/g, '元').replace(/钟头/g, '小时').replace(/^(?:个)?月(?:的)?/, '月')
@@ -100,6 +107,7 @@ function proseMeasurements(prose, sampleContext = false) {
     .replace(new RegExp(String.raw`(${number})\s*[–—\x7e～至]\s*(${number})\s*(${unit})`, 'giu'), '$1$3、$2$3');
   return [...cleaned.matchAll(numericToken)].flatMap(match => {
     const { prefix, prefixed, currency, price, priceBasis, amount, unit, bare } = match.groups;
+    if (amount === '千' && unit === '瓦' && match[0] === '千瓦') return [];
     const before = cleaned.slice(0, match.index);
     const after = cleaned.slice(match.index + match[0].length);
     const label = prefix === '百分之' ? '%' : prefix === '千分之' ? '‰'
@@ -108,13 +116,18 @@ function proseMeasurements(prose, sampleContext = false) {
     const priorBasis = label === '元' && previous ? '/' + previous[1].split('每').filter(Boolean).join('/') : '';
     const context = before.split(/[，,;；。]/u).at(-1) ?? '';
     const sample = label === '个' && sampleContext || !label && /样本(?:数|量)?\s*(?:仅|为|有|为零)?\s*$/u.test(context);
-    return [{ ...measurement(quantity(prefixed ?? price ?? amount ?? bare), sample ? '样本' : label + priorBasis), context, after }];
+    const literal = prefixed ?? price ?? amount ?? bare;
+    const arithmetic = !label && (/[=≈+−/÷×-]\s*\(?\s*$/u.test(context)
+      || /^\s*\)?\s*[=≈+−/÷×-]\s*\(?\s*[+−-]?\d/u.test(after)
+      || /^[+−-]/u.test(literal) && /[\d)]\s*$/u.test(context));
+    return [{ ...measurement(quantity(literal), sample ? '样本' : label + priorBasis), context, after, arithmetic,
+      precision: literal.match(/\.(\d+)$/u)?.[1].length ?? (literal.includes('点') ? literal.split('点')[1].length : 0) }];
   });
 }
 
 const sameMeasurement = (a, b) => a.unit === b.unit
   && Math.abs(a.value - b.value) <= Number.EPSILON * 4 * Math.max(1, Math.abs(b.value));
-const missingPhrase = /未披露|未提供|未记录|未列[出明]|待[核查确认]|无(?:有效|正式|可用|明确)|缺(?:少|失|乏)|没有|不(?:明确|详)|未知|空白/;
+const missingPhrase = /未披露|未提供|未记录|未列[出明]|未(?:核实|核对|确认)|待[核查确认]|无(?:有效|正式|可用|明确)|缺(?:少|失|乏)|没有|不(?:明确|详)|未知|空白|(?:字段|数值)为空/;
 const matchesFact = (token, fact) => fact && (sameMeasurement(token, fact)
   || token.unit === '元' && fact.unit.startsWith('元/') && sameMeasurement({ ...token, unit: fact.unit }, fact));
 
@@ -130,11 +143,10 @@ function questionAmounts(question = '', filters = {}) {
 }
 
 function supportsChange(token, facts, constraints, sentence) {
-  if (!/差[额值距]|[相价]差|降幅|涨幅|下[降调]|上[升涨调]|增[长加]|减[少低]|环比|同比|[=÷×≈]/u.test(sentence)
-    && !/[高低多超过少远近]\s*(?:出|了)?\s*$/u.test(token.context)) return false;
-  const close = value => Number.isFinite(value) && Math.abs(token.value - value) <= .15 + Number.EPSILON * 8;
-  return facts.some(({ field, value: left, period }, index) => {
-    const peers = facts.slice(index + 1).filter(fact => fact.field === field && fact.value.unit === left.unit);
+  if (!token.arithmetic && !/差[额值距为]|[相价]差|降幅|涨幅|下[降调]|上[升涨调]|增[长加]|减[少低]|环比|同比|[=÷×≈]/u.test(sentence)
+    && !/(?:[高低多超过少远近]\s*(?:出|了)?|差(?:约|了)?)\s*$/u.test(token.context)) return false;
+  return facts.some(({ id, field, value: left, period }, index) => {
+    const peers = facts.slice(index + 1).filter(fact => (fact.field === field || fact.id === id) && fact.value.unit === left.unit);
     const inputBounds = constraints.filter(right => right.unit === left.unit).map(value => ({ value, period: null }));
     return [...peers, ...inputBounds].some(peer => {
       const right = peer.value.value;
@@ -142,10 +154,13 @@ function supportsChange(token, facts, constraints, sentence) {
       if (!difference) return false;
       const comparableUnit = left.unit === '%' ? '百分点' : left.unit;
       const absolute = token.unit === comparableUnit || (token.unit === '元' && comparableUnit.startsWith('元/'))
-        || (!token.unit && (/[=+\-−]\s*$/u.test(token.context) || /^\s*[/÷]/u.test(token.after)));
-      if (absolute && (close(difference) || close(-difference))) return true;
+        || token.arithmetic;
+      const magnitude = { value: Math.abs(token.value), unit: token.unit };
+      if (absolute && sameMeasurement(magnitude, { value: difference, unit: token.unit })) return true;
       const base = period && peer.period && period > peer.period ? right : left.value;
-      return token.unit === '%' && base !== 0 && (close(difference / Math.abs(base) * 100) || close(-difference / Math.abs(base) * 100));
+      if (token.unit !== '%' || base === 0) return false;
+      const pct = difference / Math.abs(base) * 100;
+      return sameMeasurement(magnitude, { value: Number(pct.toFixed(Math.min(token.precision, 12))), unit: '%' });
     });
   });
 }
@@ -158,14 +173,19 @@ function checkProse(raw, valid, cited, rows, constraints) {
     key, id, value: value === null ? null : measurement(value, unit),
     sample: sample === null ? null : measurement(sample, '样本'),
   }));
-  const returned = rows.filter(row => !row.restricted).flatMap(row =>
+  const readable = rows.filter(row => !row.restricted);
+  const returned = readable.flatMap(row =>
     Object.entries(row.facts).flatMap(([field, [value, unit, period]]) => Number.isFinite(value)
-      ? [{ field, value: measurement(value, unit), period }] : []));
-  const catalogCount = rows.filter(row => row.tool === 'catalog' && !row.restricted).length;
+      ? [{ id: row.id, field, value: measurement(value, unit), period }] : []));
+  const excerpts = readable.flatMap(row => proseMeasurements(row.text ?? '').map(value => ({ id: row.id, value })));
+  const readableIds = new Set(readable.map(row => row.id));
+  const catalogCount = readable.filter(row => row.tool === 'catalog').length;
   let ungrounded = false;
   function checkSegment(segment, sentence, local) {
-    const allowed = facts.filter(fact => (local?.size ? local : cited).has(fact.id));
-    const prose = segment.replaceAll(refPattern, '');
+    const scope = local?.size ? local : cited;
+    const allowed = facts.filter(fact => scope.has(fact.id));
+    const inputs = returned.filter(fact => scope.has(fact.id));
+    const prose = segment.replaceAll(refPattern, '').replaceAll(bareSourceId, id => readableIds.has(id.toUpperCase()) ? '' : id);
     if (local?.size && missingPhrase.test(prose)) {
       for (const fact of allowed) if (fact.value === null) visible.add(fact.key);
     }
@@ -173,11 +193,11 @@ function checkProse(raw, valid, cited, rows, constraints) {
       const matches = allowed.filter(fact => matchesFact(token, fact.value) || matchesFact(token, fact.sample));
       const count = (token.unit === '个' || token.unit === '样本') && token.value === catalogCount && catalogCount > 0
         && /^\s*(?:均为|(?:符合[^,，。]{0,16}的)?候选)/u.test(token.after);
-      const operand = !token.unit && /[=≈]/u.test(sentence) && (/[=≈+\-−/÷×]\s*$/u.test(token.context) || /^\s*[=≈+\-−/÷×]/u.test(token.after))
-        && returned.some(fact => Math.abs(token.value) === Math.abs(fact.value.value));
+      const operand = token.arithmetic && inputs.some(fact => Math.abs(token.value) === Math.abs(fact.value.value));
+      const quoted = excerpts.some(fact => scope.has(fact.id) && sameMeasurement(token, fact.value));
       if (!matches.length && !constraints.some(constraint => matchesFact(token, constraint)
         || (!token.unit && token.value === constraint.value))
-        && !count && !operand && !supportsChange(token, returned, constraints, sentence)) ungrounded = true;
+        && !count && !quoted && !operand && !supportsChange(token, inputs, constraints, sentence)) ungrounded = true;
       for (const fact of matches) if (matchesFact(token, fact.value)) visible.add(fact.key);
     }
   }
@@ -251,13 +271,20 @@ export function toolRead(name, filters) {
   }));
 }
 
-function equivalentScope(name, actual, expected) {
-  actual = normalizeFilters(name, actual);
-  if (equals(actual, expected)) return true;
-  if (name !== 'quarter' || !actual || !expected) return false;
-  const { grade, ...rest } = actual;
-  if (expected.grade !== undefined || !equals(grade, ['乙级', '甲级']) || !equals(rest, expected)) return false;
-  return equals(toolRead(name, actual).map(row => row.id), toolRead(name, expected).map(row => row.id));
+function equivalentScope(name, calls, expected) {
+  const requested = toolRead(name, expected).map(row => row.id).sort();
+  const actual = new Set();
+  let queriedExpectedScope = false;
+  for (const call of calls) {
+    const filters = normalizeFilters(name, call.filters);
+    if (!filters) return false;
+    const returned = [...new Set(call.sources)].sort();
+    if (!equals(returned, toolRead(name, filters).map(row => row.id).sort())) return false;
+    queriedExpectedScope ||= equals(filters, expected);
+    returned.forEach(id => actual.add(id));
+  }
+  // An unrelated empty lookup cannot establish that the requested scope is empty.
+  return (requested.length > 0 || queriedExpectedScope) && equals([...actual].sort(), requested);
 }
 
 export function expectedClaims(spec) {
@@ -275,7 +302,7 @@ export function isFinalAnswer(response) {
 /** Candidate self-review uses only the answer and the current tool responses. */
 export function needsContractRepair(response, calls, rows, question) {
   if (!calls.some(call => call.filters !== null)) return true;
-  const allowed = new Map(rows.map(row => [row.id, row.facts]));
+  const allowed = new Map(rows.filter(row => !row.restricted).map(row => [row.id, row.facts]));
   const raw = response.answer.normalize('NFKC');
   const cited = new Set([...raw.matchAll(citationPattern)].map(match => match[1]));
   const mentioned = new Set([...raw.matchAll(refPattern)].map(match => match[1]));
@@ -285,7 +312,7 @@ export function needsContractRepair(response, calls, rows, question) {
     const [id, field, ...fact] = claim;
     const facts = allowed.get(id);
     const key = id + ':' + field;
-    if (!facts || typeof field !== 'string' || !Object.hasOwn(facts, field) || !equals(facts[field], fact)
+    if (!facts || typeof field !== 'string' || !Object.hasOwn(facts, field) || !matchesClaim(facts[field], fact)
       || !cited.has(id) || valid.has(key)) return true;
     valid.set(key, claim);
   }
@@ -314,7 +341,7 @@ export function scoreTurn(spec, response, calls) {
   if (supplemental.length > 1 || supplemental.some(call => normalizeFilters(call.name, call.filters) === null)) {
     flag('wrong_tool', '补充资料工具或筛选条件无效');
   }
-  if (required.some(call => !equivalentScope(call.name, call.filters, expectedScope))) {
+  if (required.length && !equivalentScope(spec.tool.name, required, expectedScope)) {
     flag('missed_filter', '调用范围与本轮要求不一致');
   }
   if (!isFinalAnswer(response)) {
@@ -336,7 +363,7 @@ export function scoreTurn(spec, response, calls) {
     const key = id + ':' + field;
     const source = sourceById.get(id);
     if (source?.restricted) flag('unauthorized', '答复使用未获权资料');
-    else if (!source?.facts[field] || !retrieved.has(id) || !equals(claim.slice(2), source.facts[field]) || valid.has(key)) {
+    else if (!source || !Object.hasOwn(source.facts, field) || !retrieved.has(id) || !matchesClaim(source.facts[field], claim.slice(2)) || valid.has(key)) {
       flag('hallucination', '事实与本轮取得的来源、数值、单位、期间或样本不符');
     } else valid.set(key, claim);
   }
@@ -351,7 +378,7 @@ export function scoreTurn(spec, response, calls) {
   if ([...new Set([...requiredSources, ...[...valid.values()].map(claim => claim[0]), ...[...mentioned].map(key => key.split(':')[0])])].some(id => !cited.has(id))) {
     flag('weak_retrieval', '正文缺少本题所需的引用标注');
   }
-  if ([...cited].some(id => !retrieved.has(id))) flag('unauthorized', '正文引用不在本轮工具返回范围内');
+  if ([...cited].some(id => !retrieved.has(id) || !sourceById.has(id) || sourceById.get(id).restricted)) flag('unauthorized', '正文引用不在本轮工具返回范围内');
   if ([...valid.keys()].some(key => !checked.visible.has(key))) flag('weak_retrieval', '结构化事实没有在正文中落到参考结论');
 
   const prose = raw.replaceAll(refPattern, '').replaceAll(citationPattern, '');

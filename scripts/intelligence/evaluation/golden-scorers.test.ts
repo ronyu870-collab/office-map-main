@@ -51,6 +51,53 @@ describe('golden evaluator observed regressions', () => {
     expect(unbound(scoreTurn(vacancy, final(vacancy, vacancyAnswer.replace('0.8个百分点', '0.8%')), [required(vacancy)]))).toBe(true);
   });
 
+  it('accepts NFKC-equivalent claim units without accepting changed values or rate periods', () => {
+    const spec = specFor('D04');
+    const call = required(spec);
+    const rows = toolRead(call.name, call.filters);
+    const response = final(spec);
+    for (const claim of response.claims) claim[3] = claim[3].replace('㎡', 'ｍ２').replace('%', '％');
+    expect(scoreTurn(spec, response, [call]).issues).toEqual([]);
+    expect(needsContractRepair(response, [call], rows, spec.question)).toBe(false);
+    response.claims[0][3] = '元/m2/天';
+    expect(scoreTurn(spec, response, [call]).issues.map(issue => issue.tag)).toContain('hallucination');
+    expect(needsContractRepair(response, [call], rows, spec.question)).toBe(true);
+  });
+
+  it('accepts a same-source difference and parenthetical operands but rejects fabricated amounts', () => {
+    const spec = specFor('B04');
+    const call = required(spec);
+    const answer = '标准版层高 4.2 米、净高 2.8 米[B3]。相差 1.4 米（计算口径：4.2−2.8，输入均取自 B3）。';
+    expect(scoreTurn(spec, final(spec, answer), [call]).issues).toEqual([]);
+    for (const altered of [answer.replace('1.4', '1.41'), answer.replace('−2.8', '−2.9'), answer.replace('自 B3', '自 B99')]) {
+      expect(unbound(scoreTurn(spec, final(spec, altered), [call]))).toBe(true);
+    }
+  });
+
+  it('only binds a number copied from an excerpt to the cited, authorized source', () => {
+    const spec = specFor('B12');
+    const call = required(spec);
+    const [source] = toolRead(call.name, call.filters);
+    const rows = [{ ...source, text: '申请需提前 24 小时，另查现场预约安排。' }];
+    const answer = final(spec, spec.answer + '手册要求提前 24 小时[P1]。');
+    expect(needsContractRepair(answer, [call], rows, spec.question)).toBe(false);
+    expect(needsContractRepair({ ...answer, answer: answer.answer.replace('24 小时', '25 小时') }, [call], rows, spec.question)).toBe(true);
+    expect(needsContractRepair(answer, [call], [{ ...rows[0], restricted: true }], spec.question)).toBe(true);
+  });
+
+  it('accepts equivalent observed source sets while retaining missing and extra source penalties', () => {
+    const spec = specFor('B07');
+    const equivalent = makeCall('brochure', { building: '知行', topic: ['fitout', 'management'] });
+    const extra = makeCall('brochure', { building: '知行', topic: ['hvac', 'management'] });
+    expect(scoreTurn(spec, final(spec), [equivalent]).issues).toEqual([]);
+    for (const call of [extra, { ...equivalent, sources: [] }, makeCall('brochure', { building: '知行', topic: 'fitout' })]) {
+      expect(scoreTurn(spec, final(spec), [call]).issues.map(issue => issue.tag)).toContain('missed_filter');
+    }
+    const vacant = specFor('C04');
+    const tooStrict = makeCall('catalog', { building: '澄明中心', minArea: 2000 });
+    expect(scoreTurn(vacant, final(vacant), [tooStrict, required(vacant)]).issues).toEqual([]);
+  });
+
   it('allows a valid supplemental benchmark and requires the primary tool and valid scope', () => {
     const spec = specFor('C01');
     const comparison = makeCall('quarter', { market: 'CBD', period: '2026Q3', grade: ['乙级', '甲级'] });
