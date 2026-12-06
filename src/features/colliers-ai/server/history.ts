@@ -9,7 +9,8 @@ import { isKnowledgeTool, restoreKnowledgeCitations } from './tools/knowledge';
 import { readBusinessTool } from './tools/read';
 
 export function needsCurrentResult(name: ToolReceipt['name']) {
-  return name === 'query_submarket_profile' || name === 'query_future_supply' || name === 'compare_buildings' || name === 'search_research_reports';
+  return name === 'query_submarket_profile' || name === 'query_future_supply' || name === 'compare_buildings' || name === 'search_research_reports'
+    || name === 'query_building_distribution' || name === 'query_rent_vacancy_relationship' || name === 'query_lease_expiry_leads';
 }
 
 export function validateStoredReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
@@ -41,6 +42,8 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
   }
   // Return only data newly obtained under the active grants for exports.
   if (exporting && (!('result' in current) || !receipt.result)) throw new ColliersError('INVALID_EVIDENCE');
+  if (receipt.name === 'query_lease_expiry_leads' && 'result' in current
+    && receipt.result?.parameters.leaseRevision !== current.result?.parameters.leaseRevision) throw new ColliersError('FORBIDDEN');
   // Historic data is restored only when the currently authorized row/source
   // projection still contains the original evidence. Read timestamps are volatile.
   if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
@@ -71,10 +74,22 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   const receiptKey = (r: ToolReceipt) => JSON.stringify([r.name, r.input, r.knowledgeRevision, r.evidence.map(item => item.digest)]);
   const unique = [...new Map(receipts.filter(receipt => isKnowledgeTool(receipt.name)).map(receipt => [receiptKey(receipt), receipt])).entries()];
   const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>>>();
+  const unavailableExpiry = new Set<ToolReceipt>();
+  const expiry = receipts.filter(receipt => receipt.name === 'query_lease_expiry_leads');
   const mode = conversationDisclosureMode();
   for (let offset = 0; offset < unique.length; offset += 4) {
     await Promise.all(unique.slice(offset, offset + 4).map(async ([key, receipt]) => {
       refreshed.set(key, await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, historical: true }));
+    }));
+  }
+  for (let offset = 0; offset < expiry.length; offset += 4) {
+    await Promise.all(expiry.slice(offset, offset + 4).map(async receipt => {
+      try {
+        await refreshReceipt(context, receipt);
+      } catch {
+        context.request.signal.throwIfAborted();
+        unavailableExpiry.add(receipt);
+      }
     }));
   }
   let unavailableInHistory = false;
@@ -83,7 +98,12 @@ export async function restoreConversation(context: BusinessQueryContext, authori
     unavailableInHistory ||= turn.evidence.some(receipt =>
       isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0);
     const parts = turn.assistant.parts.map(part => {
-      if (!isToolUIPart(part) || part.state !== 'output-available' || !isKnowledgeTool(getToolName(part))) return part;
+      if (!isToolUIPart(part) || part.state !== 'output-available') return part;
+      if (getToolName(part) === 'query_lease_expiry_leads' && turn.evidence.some(receipt =>
+        receipt.toolCallId === part.toolCallId && unavailableExpiry.has(receipt))) {
+        return { ...part, output: { status: 'error', code: 'FORBIDDEN', message: '原到期线索已变化或不可访问，请重新查询。', evidence: [] } };
+      }
+      if (!isKnowledgeTool(getToolName(part))) return part;
       if (part.output && typeof part.output === 'object' && 'status' in part.output && part.output.status === 'error') return part;
       const receipt = turn.evidence.find(item => item.name === getToolName(part) && item.toolCallId === part.toolCallId);
       const read = receipt && refreshed.get(receiptKey(receipt));
@@ -99,7 +119,7 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   // Older turns could save the knowledge query as their last business scope.
   const businessState = history.turns.findLast(turn => !turn.businessState || !isKnowledgeTool(turn.businessState.tool))?.businessState;
   return { messages, businessState,
-    evidence: receipts.flatMap(receipt => (isKnowledgeTool(receipt.name)
+    evidence: receipts.filter(receipt => !unavailableExpiry.has(receipt)).flatMap(receipt => (isKnowledgeTool(receipt.name)
       ? refreshed.get(receiptKey(receipt))?.accessibleEvidence ?? [] : receipt.evidence).map(({ evidenceId, digest, accessPolicy }) => ({
       evidenceId, digest, permissionRevision: accessPolicy.permissionRevision,
     }))),

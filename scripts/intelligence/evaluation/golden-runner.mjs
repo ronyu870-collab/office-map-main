@@ -6,7 +6,7 @@ import {
   caseLimits, checkCaseMetrics, dimensions, expectedClaims, isFinalAnswer, judgeDetailLimit, labels, needsContractRepair, normalizeFilters, scoreTurn, toolRead, tools, validateJudge,
 } from './golden-scorers.mjs';
 
-export const judgeVersion = 'commercial-real-estate/3';
+export const judgeVersion = 'commercial-real-estate/4';
 export const suiteDigest = hash({ cases, sources, dimensions, caseLimits, judgeVersion });
 export const pricingSource = 'https://api-docs.deepseek.com/quick_start/pricing/';
 export const model = 'deepseek-flash';
@@ -27,10 +27,10 @@ catalog 查候选楼宇与连续可租面积、目录租金、步行到站距离
 research 查市场研究资料，topic 取 supply（未来供应预测）或 transactions（成交样本）。分别说明预测和已观察值、台账覆盖和全市场口径。
 每次只返回一个 JSON 对象。查资料返回 {"action":"tool","name":"工具名","filters":{}}，相同过滤项的多个值用数组。每轮最多两次工具调用。查完后返回 {"action":"final","answer":"商务中文短答","claims":[]}。
 filters 只使用所选工具列出的键。查租金、空置率等指标时，在答复中选择需要的结果字段。
-工具结果返回后，用已取得的资料直接作答；只在缺少必要资料且有剩余次数时补查。正文可写年份、季度和步骤编号。金额、面积、样本等业务数字使用下述引用格式，原问题的数值条件可用定性表述概括。
+工具结果返回后，用已取得的资料直接作答；只在缺少必要资料且有剩余次数时补查。正文可写年份、季度和步骤编号。原问题的数值条件可用定性表述概括。
 同主题追问以上一轮实际生效的工具和过滤项为起点，只替换用户改写的值。删除筛选时省略该字段；改片区时更新范围，换主题时重新选择工具。历史资料仅供确定查证范围。将本轮回答引用的每项事实放入 claims，每项为 [来源ID,字段,数值或null,单位,期间或null,有效样本数或null]，原样保留工具中的数字和口径。
-正文中将这些数值、单位、明确期间和样本一并写成 {{来源ID:字段}}，不要另写数字。缺值保留 null，对真实的零如实披露。正文每个引用处都需附带 [来源ID]，紧跟相应判断。没有结果可以用空 claims，直说待核与处理办法。
-抽象格式示例（虚构来源，仅示范结构）：{"action":"final","answer":"该指标为 {{X0:value}}[X0]。","claims":[["X0","value",null,"",null,null]]}
+正文用自然商务中文直接写真实数值及单位，引用处紧跟 [来源ID]。金额、面积、百分比、距离、收费与样本数须在本轮工具结果中逐值核对。同一个已查证的数字可以重复使用。缺值保留 null，对真实的零如实披露。没有结果可以用空 claims，直说待核与处理办法。
+格式示例（虚构来源，仅示范结构）：{"action":"final","answer":"该楼的步行距离为920米[X0]。","claims":[["X0","walk",920,"米",null,null]]}
 先写结论，再用来源支撑选择与排除理由。选址或提案说明候选怎样满足硬条件、需要牺牲的条件、现场由谁核对哪项风险，并从可比成交、替代楼或空置压力中找到可谈的免租期、装修补贴或压价依据。区分已观察现象与待核成因。原件口径冲突时并列各来源、单位和适用条件，再给核验动作。不要向业务读者暴露工程术语。`;
 const finalOnly = '工具次数已用完，请仅基于已取得资料立刻输出 final JSON。使用 {"action":"final","answer":"商务中文短答","claims":[]}，如有资料缺口请在答复中说明。';
 const candidateRepair = '上一条输出未符合约定。请只返回一个 JSON 对象：有必要补查时使用 {"action":"tool","name":"工具名","filters":{}}，同一筛选项的多个值用数组；资料已足够时使用 {"action":"final","answer":"商务中文短答","claims":[]} 并填写事实引用。';
@@ -85,7 +85,7 @@ export function openGoldenMeter(file, config, adapter) {
       // Do not send any more requests once exposure cannot be settled.
       if (unresolved || ledger.snapshot().pending) throw Error('GOLDEN_USAGE_UNSETTLED');
       const thinking = role === 'candidate' && reasoningEffort === 'low';
-      const timeoutMs = thinking ? 30_000 : 20_000;
+      const timeoutMs = thinking ? 35_000 : 20_000;
       const result = await generate[role](messages, AbortSignal.timeout(timeoutMs), undefined, {
         model, tools: [], responseFormat: 'json_object', maxOutputTokens: role === 'judge' ? 700 : thinking ? 4096 : 1400,
         timeoutMs, ...(thinking && { reasoningEffort }),

@@ -16,6 +16,8 @@ import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import { readKnowledgeTool } from './knowledge';
 import { resultBarChart } from './barChart';
 import { compareBuildings } from './compare';
+import { readLeaseExpiryLeads } from './leaseExpiry';
+import { readBuildingDistribution, readRentVacancyRelationship } from './quarterlyAnalysis';
 import { readFutureSupply, readSubmarketProfiles } from './project';
 import { readResearchReports } from './reports';
 import { toolSchemas, type ToolName, type ToolInput } from './schemas';
@@ -89,6 +91,15 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
     case 'compare_buildings': return compareBuildings(context, toolSchemas.compare_buildings.parse(input));
+    case 'query_lease_expiry_leads': return readLeaseExpiryLeads(context, toolSchemas.query_lease_expiry_leads.parse(input));
+    case 'query_building_distribution': {
+      const p = toolSchemas.query_building_distribution.parse(input);
+      return readBuildingDistribution(context, await scoped(context, p), p);
+    }
+    case 'query_rent_vacancy_relationship': {
+      const p = toolSchemas.query_rent_vacancy_relationship.parse(input);
+      return readRentVacancyRelationship(context, await scoped(context, p), p);
+    }
     case 'query_submarket_profile': return readSubmarketProfiles(context, toolSchemas.query_submarket_profile.parse(input).submarkets);
     case 'query_future_supply': return readFutureSupply(context, toolSchemas.query_future_supply.parse(input));
     case 'search_research_reports': return readResearchReports(context, toolSchemas.search_research_reports.parse(input));

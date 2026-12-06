@@ -1,4 +1,5 @@
 import 'server-only';
+import { SLOW_CHAT_OUTPUT_TOKENS, SLOW_CHAT_TIMEOUT_MS } from '../../intelligence/control/config';
 import { assessModelBudget, modelBudgetLimits, type ModelBudgetInput } from './budget';
 import { DATA_CLASSIFICATIONS, mayDiscloseToModel, type ConfidentialDisclosureApproval, type DataClassification, type ModelActor } from './policy';
 import { configuredModel, modelTarget, targetModelId, type RoleRoutingConfig } from './registry';
@@ -42,9 +43,9 @@ export function resolveModelRoute(input: ResolveModelRouteInput, env: NodeJS.Pro
     || roleProfile.supportsVision && !settings.capabilities.supportsVision) return failure('CAPABILITY_MISMATCH');
   try {
     const deepChat = role === 'chat.agent' && !!input.reasoningEffort && provider === 'deepseek';
-    const outputLimit = deepChat ? 4096 : roleProfile.defaultMaxOutputTokens;
+    const outputLimit = deepChat ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
     const { timeoutMs: deploymentTimeoutMs, ...limits } = modelBudgetLimits(outputLimit, settings.outputLimit, budget?.limits, env);
-    const timeoutMs = deepChat && env.AI_AGENT_PROVIDER_TIMEOUT_MS === undefined ? 24_000 : deploymentTimeoutMs;
+    const timeoutMs = Math.min(deploymentTimeoutMs, deepChat ? SLOW_CHAT_TIMEOUT_MS : 18_000);
     const maxOutputTokens = budget?.outputTokens ?? limits.maxOutputTokens;
     const reservation = budget ? assessModelBudget(budget, limits, settings.rates) : null;
     if (maxOutputTokens <= 0 || budget && (!reservation || settings.contextLimit !== null && reservation.tokens > settings.contextLimit)) {

@@ -5,6 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalBusinessSubmarket, verifyEvidence } from '@/src/lib/business-core';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
+import { buildXlsx } from '@/src/lib/intelligence/query/exports';
 import type { KnowledgeCandidate } from '@/src/lib/shared-intelligence/knowledge';
 import { getColliersAiV2Status, isColliersAiV2EnabledForActor } from './featureFlag';
 import { conversationMemory, inheritBusinessState } from './memory';
@@ -12,7 +13,7 @@ import { createBusinessTools, type ToolReceipt } from './tools';
 import { buildingId, cbdBuildingId, dataAuthority, fixture, identity, requestFor, sessionId, viewerId } from './testFixture';
 import { refreshReceipt, restoreConversation } from './history';
 import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
-import { toolSchemas, type ToolName } from './tools/schemas';
+import { mapGroupTools, toolSchemas, type ToolName } from './tools/schemas';
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
 vi.mock('server-only', () => ({}));
@@ -452,6 +453,156 @@ describe('site research tools', () => {
     settings.singleMetricPeriod = true;
     await expect(call('compare_buildings', { building_ids: [buildingId, cbdBuildingId], period: q3, fields: ['height'] }))
       .resolves.toMatchObject({ status: 'ok', chart: { kind: 'bar', orientation: 'horizontal', request: { field: 'height' } } });
+  });
+
+  it('compares every requested quarter in one bound snapshot and leaves gaps unknown', async () => {
+    const { call, receipts, calls, settings, client } = toolsFixture([buildingId, cbdBuildingId]);
+    const q4 = { year: 2026, quarter: 4 };
+    settings.missingMetricPeriod = q3;
+    settings.marketValues = (id, period) => period.quarter === 4
+      ? id === buildingId ? { netEffectiveRent: '207', vacantArea: '1300' } : { totalArea: null }
+      : {};
+    const output = await call('compare_buildings', { start: q2, end: q4, building_ids: [viewerId, buildingId] });
+    expect(output).toMatchObject({ status: 'ok', table: { id: 'compare_buildings' } });
+    const receipt = receipts[0];
+    const table = resultViewSchema.parse(receipt.result).table;
+    expect(table.rows.map(row => row.entityId)).toEqual([buildingId, cbdBuildingId]);
+    expect(table.rows[0].cells).toMatchObject({
+      '2026-Q2/rent': { value: { numeric: 230 } }, '2026-Q2/vacancy': { value: { numeric: 0.12 } },
+      '2026-Q3/rent': { kind: 'unknown', state: 'missing' }, '2026-Q3/vacancy': { kind: 'unknown', state: 'missing' },
+      '2026-Q4/rent': { value: { numeric: 207 } }, '2026-Q4/vacancy': { value: { numeric: 0.13 } },
+      rentChange: { value: { numeric: -0.1 } }, vacancyChange: { value: { numeric: 1 } },
+    });
+    expect(table.rows[1].cells).toMatchObject({ rentChange: { kind: 'unknown' }, vacancyChange: { kind: 'unknown' } });
+    expect(receipt.evidence[0].period).toEqual([q2, q3, q4]);
+    expect(calls.filter(call => call.name === 'ai_query_snapshot_read').map(call => call.args)).toEqual([
+      expect.objectContaining({ p_building_ids: [buildingId, cbdBuildingId], p_periods: [q2, q3, q4] }),
+    ]);
+    await expect(refreshReceipt({ actor: identity(), client, request: requestFor('/export') }, receipt, true))
+      .resolves.toMatchObject({ result: { table } });
+    await expect(call('compare_buildings', { periods: [q4, q2] })).resolves.toMatchObject({ status: 'ok' });
+    expect(receipts[1].evidence[0].period).toEqual([q2, q4]);
+    for (const input of [{ period: q2, periods: [q2, q4] }, { periods: [q2, q2] }, { start: q1, end: { year: 2028, quarter: 1 } }]) {
+      await expect(call('compare_buildings', input)).resolves.toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    settings.authorizedBuildings = [buildingId];
+    calls.length = 0;
+    await expect(call('compare_buildings', { periods: [q2, q4] })).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(calls.some(call => call.name === 'ai_query_snapshot_read')).toBe(false);
+  });
+
+  it('interpolates Type 7 including P90 and keeps the target and outliers separate from the sample scope', async () => {
+    const { call, settings, receipts, catalogBuildings, tools } = toolsFixture();
+    const high = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000070';
+    const middle = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000071';
+    const missing = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000072';
+    for (const [id, name] of [[high, '高租金'], [middle, '梯队楼宇'], [missing, '缺项楼宇']]) catalogBuildings.push({ id, name, submarket: 'CBD' });
+    settings.marketValues = id => ({ netEffectiveRent: ({ [high]: '1000', [middle]: '300', [cbdBuildingId]: '200', [buildingId]: '100',
+      [missing]: null })[id] });
+    catalogBuildings[0] = { ...catalogBuildings[0], submarket: 'CBD' };
+    const input = { submarkets: ['国贸'], grade: 'a', period: q2, metric: 'rent', building_id: middle };
+    const output = await call('query_building_distribution', input);
+    const primary = receipts[0].result!;
+    const table = resultViewSchema.parse({ ...primary, table: primary.parameters.conversationSummary }).table;
+    expect(table.rows.slice(0, 4).map(row => row.cells.value)).toEqual([175, 250, 475, 790]
+      .map(numeric => expect.objectContaining({ value: expect.objectContaining({ numeric }) })));
+    expect(table.rows[0].cells.detail).toMatchObject({ value: '有效样本 4 / 5 栋' });
+    expect(table.rows.slice(4).map(row => row.cells.detail)).toMatchObject([{ value: 'P50–P75' }, { value: '高于P90 · IQR离群' }]);
+    expect(verifyEvidence(receipts[0].evidence[0])).toBe(true);
+    const modelOutput = await tools.query_building_distribution.toModelOutput!({ input, output, toolCallId: 'distribution' });
+    expect(JSON.stringify(modelOutput)).toContain('IQR离群');
+    expect((await buildXlsx(primary)).byteLength).toBeGreaterThan(0);
+    await expect(call('query_building_distribution', { ...input, grade: 'b' })).resolves.toMatchObject({ code: 'NO_DATA' });
+    settings.missingMetricPeriod = q2;
+    await call('query_building_distribution', { ...input, building_id: missing });
+    const empty = receipts.at(-1)!.result!;
+    expect(resultViewSchema.parse({ ...empty, table: empty.parameters.conversationSummary }).table.rows[3].cells.value)
+      .toMatchObject({ kind: 'unknown', state: 'missing' });
+    settings.deniedFields = ['totalArea'];
+    await expect(call('query_building_distribution', input)).resolves.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('uses the joint same-quarter sample for Pearson and labels both kinds of rent-vacancy divergence', async () => {
+    const { call, settings, receipts, catalogBuildings } = toolsFixture();
+    const middle = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000073';
+    const rentOnly = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000074';
+    for (const [id, name] of [[middle, '中位楼宇'], [rentOnly, '仅租金楼宇']]) catalogBuildings.push({ id, name, submarket: 'CBD' });
+    catalogBuildings[0] = { ...catalogBuildings[0], submarket: 'CBD' };
+    settings.marketValues = id => ({ netEffectiveRent: ({ [buildingId]: '100', [middle]: '200', [cbdBuildingId]: '300', [rentOnly]: '900' })[id],
+      vacantArea: ({ [buildingId]: '0', [middle]: '1000', [cbdBuildingId]: '2000', [rentOnly]: null })[id] });
+    const input = { submarkets: ['CBD'], grade: 'a', period: q2 };
+    await expect(call('query_rent_vacancy_relationship', input)).resolves.toMatchObject({ status: 'ok' });
+    expect(receipts[0].result?.analysis).toMatchObject({ coverage: { jointValid: 3, rentValid: 4, vacancyValid: 3 },
+      correlation: { value: 1 } });
+    const primary = receipts[0].result!;
+    expect(resultViewSchema.parse({ ...primary, table: primary.parameters.conversationSummary }).table.rows.slice(5).map(row => row.cells.joint)).toMatchObject([
+      { value: '低租金、低空置' }, { value: '高租金、高空置' },
+    ]);
+    settings.authorizedBuildings = [buildingId, cbdBuildingId];
+    await call('query_rent_vacancy_relationship', input);
+    expect(receipts[1].result?.analysis).toMatchObject({ coverage: { jointValid: 2 }, correlation: { value: null } });
+    settings.authorizedBuildings = [];
+    await expect(call('query_rent_vacancy_relationship', { submarkets: ['CBD'], period: q3 })).resolves.toMatchObject({ status: 'no_data' });
+    settings.authorizedBuildings = [buildingId, cbdBuildingId];
+    settings.deniedFields = ['vacantArea'];
+    await expect(call('query_rent_vacancy_relationship', input)).resolves.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('limits expiry leads to the verified actor, keeps sources, and links only eligible local alternatives', async () => {
+    const local = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000075';
+    const small = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000076';
+    const secret = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000077';
+    const db = toolsFixture();
+    const { call, tools, settings, receipts, calls, catalogBuildings, client } = db;
+    const input = { submarkets: ['Financial Street'], industries: ['金融'], minArea: 800, maxArea: 1200, months: 3, includeAlternatives: true };
+    await expect(call('query_lease_expiry_leads', input)).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(calls.some(call => call.name === 'ai_lease_expiry_leads')).toBe(false);
+    vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', 'true');
+    settings.detail = false;
+    await expect(call('query_lease_expiry_leads', input)).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(receipts).toHaveLength(0);
+    settings.detail = true;
+    await expect(call('query_lease_expiry_leads', input)).resolves.toMatchObject({ status: 'no_data' });
+    for (const [id, name] of [[local, '同区获权楼'], [small, '空置过小楼'], [secret, '未获权楼']]) catalogBuildings.push({ id, name, submarket: '金融街' });
+    settings.authorizedBuildings = [buildingId, cbdBuildingId, local, small];
+    settings.marketValues = id => ({ vacantArea: id === small ? '300' : '1500' });
+    settings.expiryItems = [{ sourceKind: 'history', sourceId: viewerId, fingerprint: 'b'.repeat(64), tenant: '获权租户', building: '合成金融大厦',
+      buildingId, submarket: '金融街', industry: '金融', area: '1000', expiryStart: '2026-12-30', expiryEnd: '2027-01-20',
+      sourceDate: '2025-11-01', sourceFile: '历史台账', sourceSheet: '记录', sourceRow: 8 }];
+    const output = await call('query_lease_expiry_leads', input);
+    const receipt = receipts.at(-1)!;
+    expect(output).toMatchObject({ status: 'ok', modelAllowed: false, exportableRows: undefined });
+    const result = resultViewSchema.parse(receipt.result);
+    expect(result.table.rows[0].cells).toMatchObject({ tenant: { value: '获权租户' },
+      alternatives: { value: '同区获权楼（空置 1,500 ㎡）' }, area: { value: { numeric: 1000 } } });
+    expect(result.sources).toContainEqual(expect.objectContaining({ table: 'lease_transactions_history',
+      recordId: viewerId, original: expect.objectContaining({ documentId: '历史台账', sheet: '记录', row: 8 }) }));
+    expect(receipt.evidence.every(item => verifyEvidence(item))).toBe(true);
+    expect(calls).toContainEqual({ name: 'ai_lease_expiry_leads', args: expect.objectContaining({
+      p_actor: buildingId, p_effective: buildingId, p_session: sessionId, p_submarkets: ['金融街'],
+      p_months: 3, p_industries: ['金融'], p_min_area: 800, p_max_area: 1200,
+    }) });
+    const modelOutput = await tools.query_lease_expiry_leads.toModelOutput!({ input, output, toolCallId: 'expiry' });
+    expect(modelOutput).toMatchObject({ type: 'text', value: expect.stringContaining('界面直接交付') });
+    expect(JSON.stringify(modelOutput)).not.toContain('获权租户');
+    const context = { actor: identity(), client, request: requestFor('/history') };
+    settings.detail = false;
+    await expect(refreshReceipt(context, receipt)).rejects.toThrow('QUERY_DENIED');
+    expect(calls.some(call => call.name === 'ai_lease_research_snapshot')).toBe(false);
+  });
+
+  it('binds new analyses to the selected buildings and never treats a tool-supplied ID as map scope', async () => {
+    const { call, calls, receipts } = toolsFixture([buildingId]);
+    vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', 'true');
+    const names = ['query_building_distribution', 'query_rent_vacancy_relationship', 'query_lease_expiry_leads'] as const;
+    const args = [{ period: q2, metric: 'rent' }, { period: q2 }, { months: 3 }];
+    for (const [index, tool] of names.entries()) {
+      expect(mapGroupTools).toContain(tool);
+      await call(tool, { ...args[index], buildingIds: [cbdBuildingId] });
+    }
+    expect(receipts.map(receipt => receipt.input.buildingIds)).toEqual([[buildingId], [buildingId], [buildingId]]);
+    expect(calls.filter(call => ['ai_query_snapshot_read', 'ai_lease_expiry_leads'].includes(call.name))
+      .map(call => call.args.p_building_ids)).toEqual([[buildingId], [buildingId], [buildingId]]);
   });
 
   it('projects only published guides and complete legacy profiles without exposing editorial metadata', async () => {

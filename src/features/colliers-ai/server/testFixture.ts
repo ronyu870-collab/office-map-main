@@ -15,6 +15,7 @@ export const revision = 'a'.repeat(64);
 const date = '2026-11-20T00:00:00Z';
 const q2 = { year: 2026, quarter: 2 };
 const q3 = { year: 2026, quarter: 3 };
+type MarketValues = { netEffectiveRent?: string | null; totalArea?: string | null; vacantArea?: string | null };
 const buildings = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
   { id: cbdBuildingId, name: '合成 CBD 楼宇', submarket: 'CBD' }];
 
@@ -67,6 +68,9 @@ export function fixture() {
     statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
     failTitleWrite?: boolean; missingCbdRent?: boolean;
     beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; missingMetricPeriod?: typeof q2; submarketProfileMarkets?: string[];
+    deniedFields?: string[]; authorizedBuildings?: string[];
+    marketValues?: (id: string, period: typeof q2) => MarketValues;
+    expiryItems?: Record<string, unknown>[];
     coverageCounts?: { rent: number; vacancy: number; combined: number } } =
     { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
@@ -87,24 +91,26 @@ export function fixture() {
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
         policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants.filter(grant =>
           (settings.export || grant !== 'export:internal') && (settings.catalog || grant !== 'query:catalog')),
-        fields: dataAuthority.fields, all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] });
+        fields: dataAuthority.fields.filter(field => !settings.deniedFields?.includes(field)), all_submarkets: true, submarkets: [],
+        all_buildings: !settings.authorizedBuildings, building_ids: settings.authorizedBuildings ?? [] });
     }
     if (name === 'ai_query_snapshot_read') {
       const fields = args.p_fields as string[];
       const periods = args.p_periods as { year: number; quarter: number }[];
       const submarkets = args.p_submarkets as string[] | null;
       const ids = args.p_building_ids as string[] | null;
-      const project = (keys: string[], id: string) => {
+      const project = (keys: string[], id: string, period?: typeof q2) => {
         const values = { height: settings.height, netEffectiveRent: settings.missingCbdRent && id === cbdBuildingId ? null : '230',
-          totalArea: '10000', vacantArea: '1200' };
+          totalArea: '10000', vacantArea: '1200', ...(period && settings.marketValues?.(id, period)) };
         return Object.fromEntries(keys.map(key => [key, values[key as keyof typeof values]]));
       };
-      const rows = catalogBuildings.filter(row => (!submarkets || submarkets.includes(row.submarket)) && (!ids || ids.includes(row.id)))
+      const rows = catalogBuildings.filter(row => (!submarkets || submarkets.includes(row.submarket)) && (!ids || ids.includes(row.id))
+        && (!settings.authorizedBuildings || settings.authorizedBuildings.includes(row.id)))
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
           metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
             (period.year !== settings.missingMetricPeriod?.year || period.quarter !== settings.missingMetricPeriod.quarter)
             && (!settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter)).map(period => ({ id: row.id + '-q' + period.quarter,
-            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height'), row.id) })) : [],
+            year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height'), row.id, period) })) : [],
           brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height'], row.id) }] : [],
         }));
       return response({ snapshot_id: uuid(6), database_snapshot: '1:2:', read_at: date, expected_count: rows.length,
@@ -122,6 +128,9 @@ export function fixture() {
     if (name === 'ai_lease_research_snapshot') return response({ allowed: true, version: 'lease-research/1',
       permission_revision: settings.revision, sources: ['live', 'history'], details: settings.detail, financials: false,
       export: settings.export, minGroupSize: 3, rows: leaseRecords, links: [] });
+    if (name === 'ai_lease_expiry_leads') return response(settings.detail
+      ? { allowed: true, leaseRevision: settings.revision, windowEnd: '2027-01-31', items: settings.expiryItems ?? [] }
+      : { allowed: false });
     if (name === 'ai_business_research_snapshot') {
       const { tool, buildingIds, submarkets, fields, source, period } = args.p_plan as {
         tool: string; buildingIds?: string[]; submarkets?: string[]; fields?: string[]; source?: string; period?: typeof q2;

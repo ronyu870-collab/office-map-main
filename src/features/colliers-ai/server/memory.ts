@@ -14,6 +14,8 @@ export const businessSourceNames: Partial<Record<ToolName, string>> = {
   search_buildings: '楼宇目录与季度指标', rank_buildings: '楼宇排名资料', get_building_profile: '楼宇档案',
   compare_buildings: '楼宇对比资料', query_submarket_profile: '商圈专刊', query_future_supply: '未来供应资料',
   search_research_reports: '研究报告', query_market_metrics: '季度指标库', query_market_trend: '季度指标库',
+  query_building_distribution: '季度楼宇分布', query_rent_vacancy_relationship: '同季租金与空置率样本',
+  query_lease_expiry_leads: '租约到期线索',
   check_period_coverage: '季度覆盖核查', query_transaction_summary: '租赁成交台账', query_transaction_records: '租赁成交台账',
   query_inventory: '楼层销控', query_floor_info: '楼层资料', query_map_selection: '地图选区资料', get_building_assets: '项目资料目录',
 };
@@ -22,6 +24,7 @@ const families: Partial<Record<ToolName, string>> = {
   query_market_metrics: 'market', check_period_coverage: 'market', query_market_trend: 'market',
   query_transaction_summary: 'lease', query_transaction_records: 'lease',
   search_buildings: 'buildings', rank_buildings: 'buildings',
+  query_building_distribution: 'distribution', query_rent_vacancy_relationship: 'relationship',
 };
 const sharedScope = ['submarkets', 'districts', 'buildingIds', 'grade', 'period'];
 const sharedKeys: Record<string, string[]> = {
@@ -74,7 +77,7 @@ export function conversationMemory(messages: UIMessage[], disclosure: Disclosure
 }
 
 const filterKeys = new Set([...sharedScope, ...sharedKeys.lease, 'building_id', 'building_ids', 'fields', 'metric', 'metrics',
-  'start', 'end', 'mode', 'groupBy', 'sort', 'field', 'minArea', 'maxArea', 'minRent', 'maxRent', 'edition', 'reportType']);
+  'start', 'end', 'periods', 'mode', 'groupBy', 'sort', 'field', 'minArea', 'maxArea', 'minRent', 'maxRent', 'edition', 'reportType']);
 const buildingResultTools = new Set<ToolName>(['search_buildings', 'rank_buildings', 'compare_buildings', 'get_building_profile', 'resolve_entities']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const sourceLimit = 8;

@@ -27,10 +27,18 @@ const statsSchema = z.object({min:numeric,p05:numeric,q1:numeric,median:numeric,
 export const distributionAnalysisSchema = z.object({version:z.literal('building-distribution-type7/1'),measure:distributionMeasureSchema,unit:z.string(),
   coverage:z.object({total:z.number().int().nonnegative(),valid:z.number().int().nonnegative(),missing:z.number().int().nonnegative(),invalid:z.number().int().nonnegative(),conflict:z.number().int().nonnegative(),unverified:z.number().int().nonnegative()}),
   observations:z.array(z.object({entityId:z.string(),name:z.string(),value:numeric.nullable(),state:z.enum(['valid','missing','invalid','conflict','unverified']),reason:z.string().nullable(),sourceIds:z.array(z.string()),bin:z.number().int().nonnegative().nullable(),outlier:z.boolean().nullable()})),
-  stats:statsSchema.nullable(),outlierAssessment:z.enum(['iqr_1_5','insufficient_sample']),binRule:z.literal('sturges_equal_width_capped_20'),
+  stats:statsSchema.nullable(),p90:numeric.nullable().optional(),outlierAssessment:z.enum(['iqr_1_5','insufficient_sample']),binRule:z.literal('sturges_equal_width_capped_20'),
   bins:z.array(z.object({id:z.string(),lower:numeric,upper:numeric,upperInclusive:z.boolean(),count:z.number().int().nonnegative(),entityIds:z.array(z.string()),sourceIds:z.array(z.string())})).max(20),
 });
 export type DistributionAnalysis = z.infer<typeof distributionAnalysisSchema>;
+
+/** Type 7 for ascending, nonempty exact values and integer percentiles. */
+export function type7(sorted: readonly Decimal[], percent: number): Decimal {
+  const numerator = (sorted.length - 1) * percent;
+  const index = Math.floor(numerator / 100);
+  const weight = Decimal.fraction(BigInt(numerator % 100), BigInt(100));
+  return sorted[index].add(sorted[Math.min(index + 1, sorted.length - 1)].subtract(sorted[index]).multiply(weight));
+}
 
 /** Type 7: h=(n−1)p, linear interpolation of exact, sorted observations.
  * Each building is equally weighted; no outlier removal or display pagination. */
@@ -50,7 +58,7 @@ export function buildingDistribution(snapshot: FactSnapshot, measure: Distributi
   const values=valid.map(o=>from(o.value!));let stats:DistributionAnalysis['stats']=null;const bins:DistributionAnalysis['bins']=[];
   if(values.length){
     const n=values.length;
-    const quantile=(percent:number)=>{const numerator=(n-1)*percent,index=Math.floor(numerator/100),fraction=Decimal.fraction(BigInt(numerator%100),BigInt(100));return values[index].add((values[Math.min(index+1,n-1)].subtract(values[index])).multiply(fraction));};
+    const quantile=(percent:number)=>type7(values,percent);
     const min=values[0],max=values[n-1],q1=quantile(25),median=quantile(50),q3=quantile(75),iqr=q3.subtract(q1),distance=iqr.multiply(Decimal.parse('1.5')!);
     const lowerFence=q1.subtract(distance),upperFence=q3.add(distance);
     valid.forEach((o,i)=>{o.outlier=n<4?null:values[i].compare(lowerFence)<0||values[i].compare(upperFence)>0;});
@@ -62,5 +70,6 @@ export function buildingDistribution(snapshot: FactSnapshot, measure: Distributi
     valid.forEach(o=>{const v=from(o.value!);const index=bins.findIndex(b=>v.compare(from(b.lower))>=0&&(v.compare(from(b.upper))<0||b.upperInclusive&&v.compare(from(b.upper))===0));if(index<0)throw new Error('DISTRIBUTION_BIN_INVARIANT');o.bin=index;bins[index].count++;bins[index].entityIds.push(o.entityId);bins[index].sourceIds.push(...o.sourceIds);});
     bins.forEach(b=>{b.sourceIds=[...new Set(b.sourceIds)];});
   }
-  return {version:'building-distribution-type7/1',measure,unit:distributionUnit(measure),coverage,observations,stats,outlierAssessment:valid.length<4?'insufficient_sample':'iqr_1_5',binRule:'sturges_equal_width_capped_20',bins};
+  return {version:'building-distribution-type7/1',measure,unit:distributionUnit(measure),coverage,observations,stats,p90:stats?out(type7(values,90)):null,
+    outlierAssessment:valid.length<4?'insufficient_sample':'iqr_1_5',binRule:'sturges_equal_width_capped_20',bins};
 }

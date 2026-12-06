@@ -80,11 +80,12 @@ export function controlledSdkModel(input: {
     if (pending || attempt >= Math.min(policy?.attempts ?? 10, 10) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
+    if (!sdk.ok) throw new ColliersError('POLICY_DENIED');
     const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification), reasoningEffort,
-      budget: { inputTokens: estimateRequestTokens(init.body), limits, taskUsed } });
+      budget: { inputTokens: estimateRequestTokens(init.body), outputTokens: sdk.route.maxOutputTokens, limits, taskUsed } });
     if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'
       ? 'BUDGET_EXCEEDED' : 'POLICY_DENIED');
-    if (!sdk.ok || admission.route.provider !== sdk.route.provider || admission.route.modelId !== sdk.route.modelId) throw new ColliersError('POLICY_DENIED');
+    if (admission.route.provider !== sdk.route.provider || admission.route.modelId !== sdk.route.modelId) throw new ColliersError('POLICY_DENIED');
     const reserved = admission.route.reservation;
     await rpc('reserve', { attempt: ++attempt, provider: admission.route.provider, modelId: admission.route.registrationId,
       configurationVersion: live.version, reserveUsd: reserved.estimatedUsd }, signal);

@@ -52,8 +52,8 @@ function validateRaw(input:unknown,fields:readonly NumericField[],periods:readon
   return raw;
 }
 
-export function normalizeSnapshot(input:unknown,plan:QueryPlan,authority:DataAuthority):FactSnapshot[] {
-  const read=describePlanRead(plan),raw=validateRaw(input,read.fields,read.periods);
+export function normalizeSnapshot(input:unknown,plan:QueryPlan,authority:DataAuthority,read=describePlanRead(plan)):FactSnapshot[] {
+  const raw=validateRaw(input,read.fields,read.periods);
   const dataVersion=hash(raw);
   const scopeFingerprint=hash([authority.actorId,authority.effectiveUserId,authority.permissionRevision,plan.scope,plan.filter??null]);
   for(const row of raw.rows){
@@ -84,15 +84,28 @@ export function normalizeSnapshot(input:unknown,plan:QueryPlan,authority:DataAut
   });
 }
 
-export async function readQuerySnapshots(client:SupabaseClient,identity:VerifiedQueryIdentity,authority:DataAuthority,plan:QueryPlan,signal:AbortSignal):Promise<FactSnapshot[]> {
+async function readSnapshots(client:SupabaseClient,identity:VerifiedQueryIdentity,authority:DataAuthority,plan:QueryPlan,
+  signal:AbortSignal,read:ReturnType<typeof describePlanRead>):Promise<FactSnapshot[]> {
   authorizePlan(plan,authority);
   if(identity.actorId!==authority.actorId||identity.effectiveUserId!==authority.effectiveUserId||identity.sessionId!==authority.sessionId||identity.expiresAt<=Date.now())throw new Error('QUERY_DENIED');
-  const read=describePlanRead(plan);
   const {data,error}=await client.rpc('ai_query_snapshot_read',{
     p_actor:identity.actorId,p_effective:identity.effectiveUserId,p_session:identity.sessionId,p_permission_revision:authority.permissionRevision,
     p_fields:read.fields,p_periods:read.periods,p_inventory:plan.scope.inventory,p_submarkets:plan.scope.submarkets??null,p_building_ids:plan.scope.buildingIds??null,
   }).abortSignal(signal);
   signal.throwIfAborted();
   if(error)throw new Error(error.code==='42501'?'QUERY_DENIED':error.code==='54000'?'QUERY_SCOPE_REQUIRES_BACKGROUND_JOB':'QUERY_READ_UNAVAILABLE');
-  return normalizeSnapshot(data,plan,authority);
+  return normalizeSnapshot(data,plan,authority,read);
+}
+
+export function readQuerySnapshots(client:SupabaseClient,identity:VerifiedQueryIdentity,authority:DataAuthority,plan:QueryPlan,signal:AbortSignal) {
+  return readSnapshots(client,identity,authority,plan,signal,describePlanRead(plan));
+}
+
+/** The list plan carries the same field and catalog grants for every quarter.
+ * One RPC pins even nonconsecutive quarters to the same database snapshot. */
+export function readComparisonSnapshots(client:SupabaseClient,identity:VerifiedQueryIdentity,authority:DataAuthority,
+  plan:Extract<QueryPlan,{operation:'list'}>,periods:Quarter[],signal:AbortSignal) {
+  const parsed=z.array(quarterSchema).min(2).max(8).parse(periods);
+  if(new Set(parsed.map(quarterKey)).size!==parsed.length)throw new Error('DUPLICATE_QUERY_PERIOD');
+  return readSnapshots(client,identity,authority,plan,signal,{...describePlanRead(plan),periods:parsed});
 }

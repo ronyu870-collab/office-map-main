@@ -6,7 +6,7 @@ import test from 'node:test';
 import { cases, sources } from './golden-cases.mjs';
 import { loadAdapter } from './golden-cli.mjs';
 import { ledgerConfig, model, openGoldenMeter, planGolden, runGolden, selectCases } from './golden-runner.mjs';
-import { checkCaseMetrics, dimensions, expectedClaims, judgeDetailLimit, normalizeFilters, scoreTurn, toolRead, validateJudge } from './golden-scorers.mjs';
+import { checkCaseMetrics, dimensions, expectedClaims, judgeDetailLimit, needsContractRepair, normalizeFilters, scoreTurn, toolRead, validateJudge } from './golden-scorers.mjs';
 import { compareGolden, compareMarkdown, summarizeGolden } from './golden-report.mjs';
 import { BudgetLedger, usageCost } from './budget.mjs';
 
@@ -116,6 +116,37 @@ test('calendar labels and list structure leave business amounts, durations, perc
     '14', '首期有效样本三栋', '三栋有效样本', '成交两笔', '2026Q2增长0.8个百分点',
     '1.2万元', '2025年三季度成交价五百元', '第2条写了预算五十万元', '报价￥三百', '价格下调三成。',
   ]) assert.equal(hasUnboundNumber(prose), true, prose);
+});
+
+test('natural Chinese grounds quarter levels, samples and repeated distances with current structured facts', () => {
+  const [a09, c06] = ['A09', 'C06'].map(id => cases.find(row => row.id === id).turns[0]);
+  const answers = [
+    '望京甲级二季度空置率为17.2%，有效样本6栋[Q4]，三季度降至百分之十六点四，样本为七栋[Q5]。样本有变化。',
+    '致远大厦连续面积3,100平方米、租金每平方米每月153元、距地铁920米[L5]。建议团队晚高峰实走。若0.92公里的步行距离影响通勤，谈判落实接驳。',
+  ];
+  for (const [index, spec] of [a09, c06].entries()) {
+    const response = { ...sample(spec), answer: answers[index] };
+    const call = allowedCall(spec);
+    assert.deepEqual(scoreTurn(spec, response, [call]).issues, []);
+    assert.equal(needsContractRepair(response, [call], toolRead(call.name, call.filters)), false);
+  }
+  for (const [spec, answer] of [
+    [a09, answers[0].replace('样本为七栋', '样本为八栋')],
+    [a09, answers[0].replace('17.2%', '17.2个百分点')],
+    [a09, answers[0].replace('[Q4]', '[Q5]')],
+    [a09, answers[0].replace('[Q4]', '[Q5]').replace(/\[Q5\](?=。)/, '[Q4]')],
+    [c06, answers[1].replace('153元', '153元/小时')],
+    [c06, answers[1].replace('0.92公里', '0.93公里')],
+    [c06, answers[1] + '另需预留人民币两万元。'],
+  ]) {
+    const response = { ...sample(spec), answer };
+    const call = allowedCall(spec);
+    assert.ok(scoreTurn(spec, response, [call]).issues.some(issue => issue.tag === 'hallucination'), answer);
+    assert.equal(needsContractRepair(response, [call], toolRead(call.name, call.filters)), true, answer);
+  }
+  const zero = cases.find(row => row.id === 'A05').turns[0];
+  const response = { ...sample(zero), answer: '实际空置率为0%，有两栋有效样本[Q6]。净有效租金未披露[Q6]，需核实。' };
+  assert.deepEqual(scoreTurn(zero, response, [allowedCall(zero)]).issues, []);
 });
 
 test('all golden building scopes have short names, including the injection and revoked fixtures', () => {
@@ -259,6 +290,7 @@ test('candidate reasoning and prior scope depend only on the question and observ
       if (spec === followup) {
         assert.equal(options.reasoningEffort, 'low');
         assert.equal(options.maxOutputTokens, 4096);
+        assert.equal(options.timeoutMs, 35_000);
         if (messages.at(-1).content === spec.question) {
           assert.deepEqual(JSON.parse(messages.at(-2).content), { type: 'previous_tool_scope', calls: [previous] });
           assert.ok(messages.some(message => message.content.includes('按已查范围列示。')));

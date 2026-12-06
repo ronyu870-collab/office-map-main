@@ -169,8 +169,10 @@ export function createModelRuntime(input: { actorId: string; question: string; m
   };
   const maxTokens = Math.min(scoped?.maxTokens ?? Infinity, policy?.limits.tokens ?? Infinity, Math.floor(boundedNumber('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)));
   const maxUsd = Math.min(scoped?.maxUsd ?? Infinity, policy?.limits.usd ?? Infinity, boundedNumber('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5));
-  const maxOutputTokens = Math.min(scoped?.maxOutputTokens ?? Infinity, policy?.limits.outputTokens ?? Infinity, Math.floor(boundedNumber('AI_AGENT_MAX_OUTPUT_TOKENS', 1800, 256, 4096)));
-  const timeoutMs = Math.min(scoped?.timeoutMs ?? Infinity, policy?.limits.timeoutMs ?? Infinity, Math.floor(boundedNumber('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 18000)));
+  const maxOutputTokens = Math.min(scoped?.maxOutputTokens ?? Infinity, policy?.limits.outputTokens ?? Infinity, 4096,
+    Math.floor(boundedNumber('AI_AGENT_MAX_OUTPUT_TOKENS', 1800, 256, 8192)));
+  const timeoutMs = Math.min(scoped?.timeoutMs ?? Infinity, policy?.limits.timeoutMs ?? Infinity, 18000,
+    Math.floor(boundedNumber('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 35000)));
   const records: ModelAttempt[] = [];
   const openai = createOpenAIAdapter();
   const deepseek = createDeepSeekAdapter(input.legacyInvoke);

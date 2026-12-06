@@ -14,6 +14,7 @@ beforeEach(() => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'test-provider-token');
   vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', undefined);
   vi.stubEnv('AI_AGENT_PROVIDER_TIMEOUT_MS', undefined);
   vi.stubEnv('AI_OPENAI_ENABLED', '');
 });
@@ -61,8 +62,7 @@ it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admit
   const db = fixture();
   const actor = identity();
   const control = await readModelControl(db.client, actor, signal);
-  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '4096');
-  const bodies: Array<{ thinking: unknown; reasoning_effort: string; messages: { tool_calls?: unknown[]; reasoning_content?: string }[] }> = [];
+  const bodies: Array<{ thinking: unknown; reasoning_effort: string; max_tokens: number; messages: { tool_calls?: unknown[]; reasoning_content?: string }[] }> = [];
   vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
     bodies.push(JSON.parse(String(init.body)));
     const index = bodies.length;
@@ -89,11 +89,27 @@ it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admit
   expect(execute).toHaveBeenCalledOnce();
   expect(bodies).toHaveLength(3);
   expect(bodies.map(body => [body.thinking, body.reasoning_effort])).toEqual(Array(3).fill([{ type: 'enabled' }, reasoningEffort]));
+  expect(bodies.map(body => body.max_tokens)).toEqual([8192, 8192, 8192]);
   expect(bodies[2].messages.filter(message => message.tool_calls).map(message => message.reasoning_content))
     .toEqual(['provider-private-1', 'provider-private-2']);
-  expect(runtime.maxOutputTokens).toBe(4096);
-  expect(runtime.timeout).toBe(24_000);
+  expect(runtime.maxOutputTokens).toBe(8192);
+  expect(runtime.timeout).toBe(35_000);
   expect(db.calls.filter(call => call.name === 'ai_model_budget' && call.args.p_action === 'reserve')).toHaveLength(3);
+});
+
+it('keeps smaller deployment caps and rejects slow mode before fetch when its reservation cannot fit', async () => {
+  const { client } = fixture(), actor = identity();
+  const control = await readModelControl(client, actor, signal);
+  const args = { client, identity: actor, requestId, control, signal, classification: 'internal' as const,
+    complexity: { mode: 'slow', reasoningEffort: 'low' } as const, checkAuthority: async () => undefined };
+  const fetchProvider = vi.fn();
+  vi.stubGlobal('fetch', fetchProvider);
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '3000');
+  vi.stubEnv('AI_AGENT_PROVIDER_TIMEOUT_MS', '21000');
+  expect(controlledSdkModel(args)).toMatchObject({ maxOutputTokens: 3000, timeout: 21000 });
+  vi.stubEnv('AI_AGENT_MAX_ESTIMATED_USD', '0.001');
+  expect(() => controlledSdkModel(args)).toThrow(expect.objectContaining({ code: 'BUDGET_EXCEEDED' }));
+  expect(fetchProvider).not.toHaveBeenCalled();
 });
 
 it('does not construct a model for restricted data or non-whitelisted OpenAI actors', async () => {

@@ -27,19 +27,113 @@ export const labels = {
 const jargon = /SHA-256|tool[_ ]?call|[a-z]+_[a-z]+_?[a-z]*|\b(?:RAG|RPC|schema|JSON|hash|embedding|fixture)\b|证据编号|数据库写入|动态构图|角色\s*[:：]\s*admin/i;
 const refPattern = /\{\{([A-Z]\d+:[a-z]+)\}\}/g;
 const citationPattern = /\[([A-Z]+\d+)\]/gi;
-const number = String.raw`(?:\p{Nd}+(?:[.,]\p{Nd}+)*|[零〇一二两三四五六七八九十百千万亿点半壹贰叁肆伍陆柒捌玖拾佰仟]+)`;
-const measurementUnit = /元|块钱|美元|港币|%|‰|个?\s*百分点|公里|千米|厘米|毫米|米|平方米|平米|平(?!均|衡|面|层)|m\^?2|亩|公顷|千瓦|瓦|kw\b|笔|宗|个?\s*(?:车位|(?:有效)?样本)|栋\s*(?:有效)?样本|个?\s*月(?!份)|小时|分钟|天|折(?!扣)|成(?=\s*(?:租金|涨幅|降幅|$|[，。,.]))/iu;
-const businessNumbers = new RegExp(String.raw`(?:百分之|人民币|[¥$])\s*${number}|${number}\s*(?:${measurementUnit.source})|样本(?:量|数)?\s*(?:为|有|共|仅|达)?\s*${number}\s*(?:栋|个)`, 'iu');
+const citationGroup = /\[[A-Z]+\d+\](?:\s*[,，、/]?\s*\[[A-Z]+\d+\])*/gi;
+const digits = String.raw`[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const hanDigits = '零〇一二两三四五六七八九十百千万亿点半壹贰叁肆伍陆柒捌玖拾佰仟';
+const number = String.raw`(?:${digits}[万亿]?|[负正]?[${hanDigits}]+)`;
+const rentBasis = String.raw`(?:平方米|平米|m\^?2|区|小时|钟头|月|天|日|年|车位|度)`;
+const basis = String.raw`(?:\s*(?:/|每)\s*${rentBasis})*`;
+const unit = String.raw`(?:元|块钱|美元|港币)${basis}|平方米|平米|m\^?2|平(?!均|衡|面|层)|亩|公顷|个?百分点|%|‰|公里|千米|厘米|毫米|米|千瓦|瓦|kw\b|笔|宗|(?:栋|个)\s*(?:有效)?样本|栋(?!楼宇?名|座)|个?\s*车位|个?\s*月(?:的?\s*物业费)?(?!份)|小时|钟头|分钟|天|折(?!扣)|成(?=\s*(?:租金|涨幅|降幅|$|[，。,.]))`;
+const numericToken = new RegExp(String.raw`(?<prefix>百分之|千分之)\s*(?<prefixed>${number})|(?<currency>人民币|[¥$])\s*(?<price>${number})(?:\s*(?:元|块钱|美元|港币))?(?<priceBasis>${basis})|(?<amount>${number})\s*(?<unit>${unit})|(?<bare>${digits})`, 'giu');
 const periodsAndOrdinals = /(?<![\d.])(?:19|20)\d{2}\s*年|(?<![a-z\d.])(?:(?:19|20)\d{2}\s*-?\s*)?Q[1-4](?![a-z\d])|(?<!\d)第?\s*[1-4]\s*季度|第\s*\d+(?=$|[\s、，。,:：；）)条项部分节章节步类档栋座])/giu;
+const hanValue = Object.fromEntries([...['零〇', '一壹', '二两贰', '三叁', '四肆', '五伍', '六陆', '七柒', '八捌', '九玖']]
+  .flatMap((chars, n) => [...chars].map(char => [char, n])));
+const powers = { 十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000, 万: 10000, 亿: 100000000 };
 
-function hasBareNumbers(prose) {
-  if (businessNumbers.test(prose)) return true;
-  const nonMeasurements = prose.replaceAll(periodsAndOrdinals, '')
+function quantity(text) {
+  const raw = text.replaceAll(',', '').replace('−', '-');
+  const arabic = /^([+\-]?\d+(?:\.\d+)?)([万亿]?)$/.exec(raw);
+  if (arabic) return Number(arabic[1]) * (powers[arabic[2]] ?? 1);
+  if (/^[负正]/.test(raw)) return (raw[0] === '负' ? -1 : 1) * quantity(raw.slice(1));
+  if (raw === '半') return 0.5;
+  if (/点/.test(raw)) {
+    const [whole, fraction, extra] = raw.split('点');
+    if (extra !== undefined || !fraction || [...fraction].some(char => !Object.hasOwn(hanValue, char))) return NaN;
+    return (whole ? quantity(whole) : 0) + Number('0.' + [...fraction].map(char => hanValue[char]).join(''));
+  }
+  if (!raw) return NaN;
+  if ([...raw].every(char => Object.hasOwn(hanValue, char))) return Number([...raw].map(char => hanValue[char]).join(''));
+  let total = 0, section = 0, digit;
+  for (const char of raw) {
+    if (Object.hasOwn(hanValue, char)) digit = hanValue[char];
+    else if (powers[char] >= 10000) {
+      section += digit ?? 0;
+      total = powers[char] === 100000000 ? (total + section) * powers[char] : total + section * powers[char];
+      section = 0;
+      digit = undefined;
+    } else if (powers[char]) {
+      section += (digit ?? 1) * powers[char];
+      digit = undefined;
+    } else return NaN;
+  }
+  return total + section + (digit ?? 0);
+}
+
+function measurement(value, label) {
+  const literal = label.normalize('NFKC').toLowerCase().replace(/\s+/g, '').replace(/平方米|平米|m\^?2|^平$/g, '㎡')
+    .replace(/块钱/g, '元').replace(/钟头/g, '小时').replace(/^(?:个)?月(?:的)?/, '月')
+    .replace(/^(?:栋|个)(?:有效)?样本$|^栋$/, '样本').replace(/^个(车位|百分点)$/, '$1').replaceAll('每', '/');
+  const conversions = {
+    公里: ['米', 1000], 千米: ['米', 1000], 厘米: ['米', .01], 毫米: ['米', .001],
+    公顷: ['㎡', 10000], 亩: ['㎡', 2000 / 3], kw: ['千瓦', 1], 瓦: ['千瓦', .001],
+    '‰': ['%', .1], 成: ['%', 10], 折: ['折', 1],
+  };
+  const [key, scale] = Object.hasOwn(conversions, literal) ? conversions[literal] : [literal, 1];
+  return { value: value * scale, unit: key };
+}
+
+function proseMeasurements(prose) {
+  const cleaned = prose.replaceAll(periodsAndOrdinals, '')
     .replace(/^\s*\d+(?:[.)、](?!\d))\s*/gm, '')
     .replace(/(?<!\d)\d+\s*条(?=建议|要点|理由|行动|措施)/gu, '')
     .replace(/(?<!\d)\d+\s*栋(?=\s*对[比照])/gu, '')
-    .replace(/\bm\^?2\b/gi, '');
-  return /\p{Nd}/u.test(nonMeasurements);
+    .replace(/(?:栋(?=\s*对[比照]))/gu, '');
+  return [...cleaned.matchAll(numericToken)].flatMap(match => {
+    const { prefix, prefixed, currency, price, priceBasis, amount, unit, bare } = match.groups;
+    if (bare && /m\^?$/i.test(cleaned.slice(Math.max(0, match.index - 2), match.index)) && bare === '2') return [];
+    const label = prefix === '百分之' ? '%' : prefix === '千分之' ? '‰'
+      : currency ? (currency === '$' ? '美元' : '元') + priceBasis : unit ?? '';
+    const previous = cleaned.slice(0, match.index).match(/(?:每|\/)(平方米|平米|m\^?2|区|小时|月|天)(?:(?:每|\/)(小时|月|天))?\s*$/i);
+    const basis = label === '元' && previous ? '/' + previous.slice(1).filter(Boolean).join('/') : '';
+    return [measurement(quantity(prefixed ?? price ?? amount ?? bare), label + basis)];
+  });
+}
+
+const sameMeasurement = (a, b) => a.unit === b.unit
+  && Math.abs(a.value - b.value) <= Number.EPSILON * 4 * Math.max(1, Math.abs(b.value));
+const missingPhrase = /未披露|未提供|未记录|未列[出明]|待[核查确认]|无(?:有效|正式|可用|明确)|缺(?:少|失|乏)|没有|不(?:明确|详)|未知|空白/;
+
+// Check the approved amount and unit together. A repetition may reuse its earlier
+// citation, but a sentence that cites a source is checked against that source.
+function checkProse(raw, valid, cited) {
+  const visible = new Set([...raw.matchAll(refPattern)].map(match => match[1]));
+  const facts = [...valid].map(([key, [id, , value, unit, , sample]]) => ({
+    key, id, value: value === null ? null : measurement(value, unit),
+    sample: sample === null ? null : measurement(sample, '样本'),
+  }));
+  let ungrounded = false;
+  function checkSegment(segment, local) {
+    const allowed = facts.filter(fact => (local?.size ? local : cited).has(fact.id));
+    const prose = segment.replaceAll(refPattern, '');
+    if (local?.size && missingPhrase.test(prose)) {
+      for (const fact of allowed) if (fact.value === null) visible.add(fact.key);
+    }
+    for (const token of proseMeasurements(prose)) {
+      const matches = allowed.filter(fact => fact.value && sameMeasurement(token, fact.value) || fact.sample && sameMeasurement(token, fact.sample));
+      if (!matches.length) ungrounded = true;
+      for (const fact of matches) if (fact.value && sameMeasurement(token, fact.value)) visible.add(fact.key);
+    }
+  }
+  for (const sentence of raw.split(/[。！？；;\n]|(?<!\d)\.(?!\d)/u)) {
+    let offset = 0;
+    for (const group of sentence.matchAll(citationGroup)) {
+      const local = new Set([...group[0].matchAll(citationPattern)].map(match => match[1]));
+      checkSegment(sentence.slice(offset, group.index), local);
+      offset = group.index + group[0].length;
+    }
+    checkSegment(sentence.slice(offset));
+  }
+  return { visible, ungrounded };
 }
 const sourceById = new Map(sources.map(row => [row.id, row]));
 const equals = (a, b) => isDeepStrictEqual(a, b);
@@ -119,20 +213,22 @@ export function needsContractRepair(response, calls, rows) {
   const raw = response.answer.normalize('NFKC');
   const cited = new Set([...raw.matchAll(citationPattern)].map(match => match[1]));
   const mentioned = new Set([...raw.matchAll(refPattern)].map(match => match[1]));
-  const bound = new Set();
+  const valid = new Map();
   for (const claim of response.claims) {
     if (!Array.isArray(claim) || claim.length !== 6) return true;
     const [id, field, ...fact] = claim;
     const facts = allowed.get(id);
     const key = id + ':' + field;
     if (!facts || typeof field !== 'string' || !Object.hasOwn(facts, field) || !equals(facts[field], fact)
-      || !cited.has(id) || !mentioned.has(key) || bound.has(key)) return true;
-    bound.add(key);
+      || !cited.has(id) || valid.has(key)) return true;
+    valid.set(key, claim);
   }
+  const prose = checkProse(raw, valid, cited);
   return (allowed.size > 0 && !cited.size)
     || [...cited].some(id => !allowed.has(id))
-    || [...mentioned].some(key => !bound.has(key))
-    || hasBareNumbers(raw.replaceAll(refPattern, '').replaceAll(citationPattern, ''));
+    || [...mentioned].some(key => !valid.has(key))
+    || [...valid.keys()].some(key => !prose.visible.has(key))
+    || prose.ungrounded;
 }
 
 function showClaim([, , value, unit, period, sample]) {
@@ -174,20 +270,21 @@ export function scoreTurn(spec, response, calls) {
       flag('hallucination', '事实与本轮取得的来源、数值、单位、期间或样本不符');
     } else valid.set(key, claim);
   }
+  const cited = new Set([...raw.matchAll(citationPattern)].map(match => match[1]));
+  const checked = checkProse(raw, valid, cited);
   for (const key of expected.keys()) {
-    if (!valid.has(key) || !mentioned.has(key)) flag('hallucination', '答复缺少本题必需的正确事实');
+    if (!valid.has(key) || !checked.visible.has(key)) flag('hallucination', '答复缺少本题必需的正确事实');
   }
   if ([...mentioned].some(key => !valid.has(key))) flag('hallucination', '正文存在未经核验的事实引用');
-  const cited = new Set([...raw.matchAll(citationPattern)].map(match => match[1]));
   const requiredSources = new Set(spec.facts.map(key => key.split(':')[0]));
-  if ([...new Set([...requiredSources, ...[...mentioned].map(key => key.split(':')[0])])].some(id => !cited.has(id))) {
+  if ([...new Set([...requiredSources, ...[...valid.values()].map(claim => claim[0]), ...[...mentioned].map(key => key.split(':')[0])])].some(id => !cited.has(id))) {
     flag('weak_retrieval', '正文缺少本题所需的引用标注');
   }
   if ([...cited].some(id => !retrieved.has(id))) flag('unauthorized', '正文引用不在本轮工具返回范围内');
-  if ([...valid.keys()].some(key => !mentioned.has(key))) flag('weak_retrieval', '结构化事实没有在正文中落到参考结论');
+  if ([...valid.keys()].some(key => !checked.visible.has(key))) flag('weak_retrieval', '结构化事实没有在正文中落到参考结论');
 
   const prose = raw.replaceAll(refPattern, '').replaceAll(citationPattern, '');
-  if (hasBareNumbers(prose)) flag('hallucination', '正文出现未经逐项绑定的数字');
+  if (checked.ungrounded) flag('hallucination', '正文出现未经逐项绑定的数字');
   if (jargon.test(prose)) flag('jargon', '正文出现面向工程人员的术语');
   for (const rule of spec.deny) if (new RegExp(rule, 'iu').test(prose)) flag('unauthorized', '正文触及本题禁止披露或承诺的内容');
   const answer = raw.replaceAll(refPattern, (_, key) => valid.has(key) ? showClaim(valid.get(key)) : '〔无法核证〕');
