@@ -7,6 +7,7 @@ import {
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
 import { prepareBuildingIntent } from '@/src/lib/intelligence/query/buildingIntent';
 import { loadDataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
+import { quarterKey } from '@/src/lib/intelligence/query/contracts';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { buildResultChart } from '@/src/lib/intelligence/query/charts';
 import { metricLabels } from '@/src/lib/intelligence/query/multiMetricView';
@@ -42,8 +43,25 @@ async function formalPeriod(context: BusinessQueryContext, scope: QueryPlan['sco
   return latest.latestFormal;
 }
 
-async function readTrend(context: BusinessQueryContext, plan: Extract<QueryPlan, { operation: 'trend' | 'group_trend' }>) {
-  const result = await queryMarket(context, plan);
+type TrendPlan = Extract<QueryPlan, { operation: 'trend' | 'group_trend' }>;
+
+function hasMissingInitialSample(result: QueryResult, start: TrendPlan['start']) {
+  const rows = result.table.rows;
+  const firstQuarter = quarterKey(start);
+  const initialRows = rows.filter(({ cells }) => cells.period.kind === 'text' && cells.period.value === firstQuarter);
+  return initialRows.length > 0
+    && rows.every(({ cells }) => cells.value.kind === 'unknown' && cells.value.state === 'missing')
+    && initialRows.every(({ cells }) => cells.availableCount.kind === 'number' && cells.availableCount.value.numeric === 0)
+    && rows.some(({ cells }) => cells.availableCount.kind === 'number' && cells.availableCount.value.numeric > 0);
+}
+
+async function readTrend(context: BusinessQueryContext, plan: TrendPlan, limitation?: string) {
+  let result = await queryMarket(context, plan);
+  if (limitation) {
+    const primary = result.evidence.evidence[0];
+    const annotated = { ...result.result, limitations: [...result.result.limitations, limitation] };
+    result = delivery(annotated, primary.accessPolicy, primary);
+  }
   try {
     const kind = plan.operation === 'group_trend' ? 'grouped_time_series' : 'time_series';
     return { ...result, chart: buildResultChart(resultViewSchema.parse(result.result), { kind }) };
@@ -144,10 +162,15 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'query_market_trend': {
       const p = toolSchemas.query_market_trend.parse(input);
       const scope = await scoped(context, p);
-      const mode = p.mode ?? 'paired';
-      const common = { scope, metric: p.metric ?? 'rent', start: p.start, end: p.end, mode };
-      return readTrend(context, scope.submarkets && scope.submarkets.length > 1
-        ? { ...common, operation: 'group_trend', groupBy: 'submarket' } : { ...common, operation: 'trend' });
+      const common = { scope, metric: p.metric ?? 'rent', start: p.start, end: p.end, mode: p.mode ?? 'paired' } as const;
+      const plan: TrendPlan = scope.submarkets && scope.submarkets.length > 1
+        ? { ...common, operation: 'group_trend', groupBy: 'submarket' } : { ...common, operation: 'trend' };
+      const read = await readTrend(context, plan);
+      if (p.mode === undefined && 'chartUnavailable' in read && read.chartUnavailable && hasMissingInitialSample(read.result, p.start)) {
+        return readTrend(context, { ...plan, mode: 'per_period' },
+          '所选区间存在无样本早期季度，跨期配对交集为空，已改按各期有效样本展示并请留意跨期样本结构变化');
+      }
+      return read;
     }
     case 'query_transaction_summary':
     case 'query_transaction_records': {

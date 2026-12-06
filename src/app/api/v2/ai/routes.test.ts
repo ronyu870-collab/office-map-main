@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
@@ -53,6 +54,15 @@ const secondStep = (text = '合成金融大厦高 210 米。') => ({ stream: sim
 ] }) });
 
 const encryptionKey = 'a'.repeat(64);
+function sealStoredPayload(path: string, payload: Buffer) {
+  const key = createHash('sha256').update('colliers-ai-v2/conversations/1\0').update(Buffer.from(encryptionKey, 'hex')).digest();
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from(path));
+  const body = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return Buffer.concat([nonce, cipher.getAuthTag(), body]);
+}
+
 let db: ReturnType<typeof fixture>;
 beforeEach(() => {
   db = fixture();
@@ -810,6 +820,42 @@ describe('V2 authenticated routes', () => {
     const response = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('overflow', '继续查楼宇') }));
     expect(response.status).toBe(422);
     expect((await response.json()).error.code).toBe('LIMIT_REACHED');
+  });
+
+  it('persists a repeated evidence turn above the old 8 MiB JSON limit and restores a legacy plain JSON turn', async () => {
+    const { id } = await runRank();
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    const [legacyTurn] = (await store.read(id)).turns;
+    const turnPath = [...db.files.keys()].find(path => path.endsWith(`/${id}/turn-00.json`))!;
+    db.files.set(turnPath, sealStoredPayload(turnPath, Buffer.from(JSON.stringify(legacyTurn))));
+    const [receipt] = legacyTurn.evidence;
+    const rawLimit = 8 * 1024 * 1024;
+    const evidence = Array.from({ length: Math.ceil(rawLimit / Buffer.byteLength(JSON.stringify(receipt))) }, () => receipt);
+    const largeTurn: Turn = { ...legacyTurn, user: { ...legacyTurn.user, id: 'large-turn' }, evidence };
+    expect(Buffer.byteLength(JSON.stringify(largeTurn))).toBeGreaterThan(rawLimit);
+    await store.append(id, 1, largeTurn);
+    expect(db.files.get(turnPath.replace('turn-00.json', 'turn-01.json'))?.byteLength).toBeLessThan(400 * 1024);
+    const [legacy, compressed] = (await store.read(id)).turns;
+    expect(legacy).toEqual(legacyTurn);
+    expect(compressed.user.id).toBe('large-turn');
+    expect(compressed.evidence).toHaveLength(evidence.length);
+    expect(compressed.evidence.at(-1)).toEqual(receipt);
+  });
+
+  it('enforces the 32 MiB decoded size limit on both write and read', async () => {
+    const { id } = await runRank();
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    const [turn] = (await store.read(id)).turns;
+    const oversized: Turn = { ...turn, assistant: { ...turn.assistant,
+      parts: [{ type: 'text', text: 'a'.repeat(32 * 1024 * 1024) }] } };
+    const onUploadStart = vi.fn();
+    await expect(store.append(id, 1, oversized, onUploadStart)).rejects.toMatchObject({ code: 'LIMIT_REACHED' });
+    expect(onUploadStart).not.toHaveBeenCalled();
+    const firstTurnPath = [...db.files.keys()].find(path => path.endsWith(`/${id}/turn-00.json`))!;
+    const secondTurnPath = firstTurnPath.replace('turn-00.json', 'turn-01.json');
+    db.files.set(secondTurnPath, sealStoredPayload(secondTurnPath, gzipSync(JSON.stringify(oversized))));
+    const response = await open(requestFor(endpoint), routes(id));
+    expect(response.status).toBe(503);
   });
 
   it('runs four tools at once and keeps every receipt with a stable follow-up scope', async () => {

@@ -20,6 +20,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import { OWNER, OTHER, ADMIN } from '../../supabase/tests/lease-change-history/database.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
@@ -892,7 +893,8 @@ async function decryptedTurn(directory, actorId, conversation, turnNumber) {
   decrypt.setAuthTag(ciphertext.subarray(12, 28));
   const plain = Buffer.concat([decrypt.update(ciphertext.subarray(28)), decrypt.final()]);
   assert.ok(!ciphertext.includes(Buffer.from('businessState')));
-  return JSON.parse(plain);
+  const payload = plain[0] === 0x1f && plain[1] === 0x8b ? gunzipSync(plain) : plain;
+  return JSON.parse(payload.toString('utf8'));
 }
 
 function turnId(submitted, actorId = OWNER) {
