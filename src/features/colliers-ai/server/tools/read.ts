@@ -166,7 +166,7 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const plan: TrendPlan = scope.submarkets && scope.submarkets.length > 1
         ? { ...common, operation: 'group_trend', groupBy: 'submarket' } : { ...common, operation: 'trend' };
       const read = await readTrend(context, plan);
-      if (p.mode === undefined && read.chartUnavailable && hasMissingInitialSample(read.result, p.start)) {
+      if (p.mode === undefined && 'chartUnavailable' in read && read.chartUnavailable && hasMissingInitialSample(read.result, p.start)) {
         return readTrend(context, { ...plan, mode: 'per_period' },
           '所选区间存在无样本早期季度，跨期配对交集为空，已改按各期有效样本展示并请留意跨期样本结构变化');
       }
