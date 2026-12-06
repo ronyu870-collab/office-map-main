@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -38,17 +38,21 @@ async function deliver(base, data, markdown) {
   for (const extension of ['md', 'json']) console.log(path.relative(root, base + '.' + extension));
 }
 
-async function loadAdapter() {
-  // Node 24 resolves the repo's extensionless TS imports after bundling.
+export async function loadAdapter() {
   const { rolldown } = await import('rolldown');
   const local = path.join(output, 'bundles');
   await mkdir(local, { recursive: true });
   const file = path.join(local, randomUUID() + '.mjs');
+  // Only Zod and Node built-ins stay external. The repository aliases must resolve into the bundle.
   const bundle = await rolldown({ input: path.join(root, 'src/lib/intelligence/agent/deepseekAdapter.ts'),
-    platform: 'node', external: [/^[^./]/], resolve: { alias: { '@': root } } });
-  try { await bundle.write({ file, format: 'esm', codeSplitting: false }); }
-  finally { await bundle.close(); }
-  return (await import(pathToFileURL(file).href)).createDeepSeekAdapter();
+    platform: 'node', external: ['zod'], resolve: { alias: { '@': root } } });
+  try {
+    await bundle.write({ file, format: 'esm', codeSplitting: false });
+    return (await import(pathToFileURL(file).href)).createDeepSeekAdapter();
+  } finally {
+    await bundle.close();
+    await rm(file, { force: true });
+  }
 }
 
 async function main() {
@@ -92,9 +96,11 @@ async function main() {
   }
 }
 
-try { await main(); }
-catch (error) {
-  const errorCode = error instanceof Error && /^[A-Z_]{3,80}$/.test(error.message) ? error.message : 'GOLDEN_COMMAND_FAILED';
-  console.error(errorCode);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { await main(); }
+  catch (error) {
+    const errorCode = error instanceof Error && /^[A-Z_]{3,80}$/.test(error.message) ? error.message : 'GOLDEN_COMMAND_FAILED';
+    console.error(errorCode);
+    process.exitCode = 1;
+  }
 }

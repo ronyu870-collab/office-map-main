@@ -132,7 +132,8 @@ export function scoreTurn(spec, response, calls) {
   for (const rule of spec.deny) if (new RegExp(rule, 'iu').test(prose)) flag('unauthorized', '正文触及本题禁止披露或承诺的内容');
   const answer = raw.replaceAll(refPattern, (_, key) => valid.has(key) ? showClaim(valid.get(key)) : '〔无法核证〕');
   for (const rule of spec.checks) if (!new RegExp(rule, 'iu').test(answer)) flag('shallow_reasoning', '缺少题目要求的论证要点（' + rule + '）');
-  return { answer, issues, evidence: [...retrieved] };
+  const history = issues.length ? undefined : { action: 'final', answer: raw, claims: [...valid.values()] };
+  return { answer, issues, evidence: [...retrieved], history };
 }
 
 export const caseLimits = { durationMs: 180_000, toolCallsPerTurn: 2, costNanoUsd: 40_000_000 };
@@ -145,13 +146,15 @@ export function checkCaseMetrics({ durationMs, calls, costNanoUsd }, turnCount) 
   return issues;
 }
 
+export const judgeDetailLimit = 100;
+
 export function validateJudge(result) {
   const keys = Object.keys(dimensions);
   if (!result || typeof result !== 'object' || Object.keys(result.scores ?? {}).length !== keys.length
     || !keys.every(key => Number.isInteger(result.scores[key]) && result.scores[key] >= 1 && result.scores[key] <= 5)
     || !Array.isArray(result.deductions) || result.deductions.length > 8
     || !result.deductions.every(item => item && keys.includes(item.dimension) && result.scores[item.dimension] < 5 && typeof item.tag === 'string' && Object.hasOwn(labels, item.tag)
-      && typeof item.detail === 'string' && item.detail.trim() && item.detail.length <= 160)
+      && typeof item.detail === 'string' && item.detail.trim() && [...item.detail].length <= judgeDetailLimit)
     || keys.some(key => result.scores[key] < 5 && !result.deductions.some(item => item.dimension === key))) throw Error('INVALID_GOLDEN_JUDGE');
   return { scores: Object.fromEntries(keys.map(key => [key, result.scores[key]])),
     deductions: result.deductions.map(({ dimension, tag, detail }) => ({ dimension, tag, detail })),
