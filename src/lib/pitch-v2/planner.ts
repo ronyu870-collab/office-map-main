@@ -4,8 +4,10 @@ import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
   type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan, type PitchScenario, type PlanPitchRequest,
 } from './outline-types';
 import type { PitchThemeId, SlideKind } from './types';
+import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
+import { advisoryCopy } from './copy-guard';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'topic'; brief: string }) => Promise<unknown>;
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights'; brief: string }) => Promise<unknown>;
 export type PitchEngineOptions = { write?: PitchWritingPort };
 
 const markets: readonly [string, RegExp][] = [
@@ -325,12 +327,6 @@ function clientBrief(intent: Intent, handoffSummary?: string) {
   return facts.join('，') + '。' + (handoffSummary ? `交接摘要：${handoffSummary.slice(0, 260)}` : '');
 }
 
-export function advisoryCopy(input: unknown, max: number) {
-  if (typeof input !== 'string') return;
-  const value = input.trim();
-  if (value.length > 0 && value.length <= max && !/[\d０-９%％㎡Ｑ\r\n]|https?:|(?:已经|均已|已获|已确认|已通过|保证|达到|领先|最优)/i.test(value)) return value;
-}
-
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
   const intent = pitchIntent(input.prompt, input.handoffSummary);
   const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
@@ -360,7 +356,8 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   };
   if (options.write) {
     const result = await options.write({ stage: 'outline',
-      brief: JSON.stringify({ format: formatLabel[intent.scenario],
+      brief: JSON.stringify({ format: formatLabel[intent.scenario], guidance: commercialAdvisory[intent.scenario],
+        clientRequest: input.prompt,
         focus: intent.topics,
         slides: outline.slides.map(slide => ({ kind: slide.kind, role: slide.purpose, defaultTitle: slide.title })) }),
     }).catch(() => undefined);

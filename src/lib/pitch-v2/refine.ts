@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { advisoryCopy, pitchTopicGuidance } from './planner';
+import { advisoryCopy, safeRefinedText } from './copy-guard';
+import { pitchTopicGuidance } from './planner';
 import { pitchDeckSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
 import { autoFixPitchDeck, splitSlideIfDense } from './visual-audit';
 
@@ -26,20 +27,6 @@ export interface RefinePitchResult {
   focusSlideId?: string;
 }
 
-const forbiddenNumericOrFact = /(?:\d|０-９|%％|https?:|(?:已经|均已|已获|已确认|已通过|保证|达到|领先|最优))/i;
-
-function safeRefinedText(next: unknown, original: string, maxLength: number): string | undefined {
-  if (typeof next !== 'string') return undefined;
-  const trimmed = next.trim();
-  if (!trimmed || trimmed === original.trim() || trimmed.length > maxLength || /[\r\n]/.test(trimmed)) return undefined;
-  // Never allow the model to introduce new numbers or percentages that weren't in the original slot.
-  const origNumbers = new Set(original.match(/\d+(?:\.\d+)?%?/g) ?? []);
-  const nextNumbers = trimmed.match(/\d+(?:\.\d+)?%?/g) ?? [];
-  if (nextNumbers.some(token => !origNumbers.has(token))) return undefined;
-  if (!origNumbers.size && forbiddenNumericOrFact.test(trimmed)) return undefined;
-  return trimmed;
-}
-
 function collectEditableSlots(slide: PitchSlide): { path: string; text: string; maxLength: number }[] {
   const slots: { path: string; text: string; maxLength: number }[] = [
     { path: 'title', text: slide.title, maxLength: 32 },
@@ -63,12 +50,14 @@ function collectEditableSlots(slide: PitchSlide): { path: string; text: string; 
       break;
     case 'spotlight':
       slide.highlights.forEach((p, i) => {
+        if (slide.sourceNote && p.heading !== '现场核验') return;
         slots.push({ path: `highlights.${i}.heading`, text: p.heading, maxLength: 24 });
         slots.push({ path: `highlights.${i}.body`, text: p.body, maxLength: 110 });
       });
       break;
     case 'freeform':
       slide.sections.forEach((p, i) => {
+        if (slide.sourceNote && p.heading !== '带看核验' && p.heading !== '形成取舍') return;
         slots.push({ path: `sections.${i}.heading`, text: p.heading, maxLength: 24 });
         slots.push({ path: `sections.${i}.body`, text: p.body, maxLength: 110 });
       });
@@ -186,7 +175,9 @@ export async function refinePitchDeck(
   const usedIds = new Set(deck.slides.map(s => s.id));
 
   // 1. Structural intent: add a custom topic slide
-  const addTopicMatch = /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction);
+  const addTopicMatch = scope === 'deck'
+    ? /(?:加|新增|补|插入)(?:一页|1页)(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction)
+    : /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction);
   if (addTopicMatch && deck.slides.length < 30) {
     const rawTopic = addTopicMatch[1].replace(/^(?:关于|一下|一页|一个)/, '').trim();
     const guidance = pitchTopicGuidance(rawTopic);
@@ -238,7 +229,8 @@ export async function refinePitchDeck(
   }
 
   // 2. Structural intent: split current dense slide
-  if (/拆成两页|拆分|太挤|分两页/.test(instruction) && deck.slides.length < 30) {
+  const splitRequested = scope === 'deck' ? /拆成两页|拆分页|拆分当前页|分两页/ : /拆成两页|拆分|太挤|分两页/;
+  if (splitRequested.test(instruction) && deck.slides.length < 30) {
     const split = splitSlideIfDense(active);
     if (split) {
       const [first, second] = split;
@@ -283,80 +275,47 @@ export async function refinePitchDeck(
     }
   }
 
-  // 4. Online-model copy refinement (strictly non-factual/no-new-numbers)
-  const targetSlides = scope === 'deck'
-    ? deck.slides.map((slide, idx) => ({ slide, idx })).slice(0, 12)
-    : [{ slide: active, idx: activeIndex }];
+  const targets = deck.slides.flatMap((slide, index) => {
+    if (scope === 'slide' && index !== activeIndex) return [];
+    return [{ index, slide, slots: collectEditableSlots(slide), prefix: scope === 'deck' ? `s${index}.` : '' }];
+  });
+  const slots = targets.flatMap(({ slots, prefix }) => slots.map(slot => ({ ...slot, path: prefix + slot.path })));
+  const model = options.write
+    ? await options.write({ instruction, scope, slots }).catch(() => undefined) : undefined;
+  const record = model && typeof model === 'object' && !Array.isArray(model)
+    ? model as Record<string, string> : undefined;
 
-  if (options.write) {
-    const slots = scope === 'deck'
-      ? targetSlides.map(({ slide, idx }) => ({ path: `s${idx}.title`, text: slide.title, maxLength: 24 }))
-      : collectEditableSlots(active);
+  const apply = (mode: 'ai' | 'structured') => {
+    const slides = [...deck.slides];
+    const changes = targets.flatMap(({ slide, slots, index, prefix }) => {
+      const updates = Object.fromEntries(slots.flatMap(({ path, text }) => {
+        if (mode === 'ai') return record && Object.hasOwn(record, prefix + path) ? [[path, record[prefix + path]]] : [];
+        if (path === 'title') return [];
+        return [[path, compactText(text, Math.min(44, Math.max(24, Math.floor(text.length * 0.72))))]];
+      }));
+      if (!Object.keys(updates).length) return [];
+      const result = applySlotUpdates(slide, updates);
+      if (!result.count) return [];
+      slides[index] = result.slide;
+      return [`第 ${index + 1} 页调整 ${result.count} 处文字`];
+    });
+    if (!changes.length) return;
+    return {
+      deck: pitchDeckSchema.parse({ ...deck, slides }),
+      summary: `已${mode === 'ai' ? '按要求改写' : '精简'} ${changes.length} 页文案。`,
+      changes: changes.slice(0, 5),
+      mode,
+      focusSlideId: active.id,
+    } satisfies RefinePitchResult;
+  };
 
-    if (slots.length) {
-      const modelOut = await options.write({ instruction, scope, slots }).catch(() => undefined);
-      if (modelOut && typeof modelOut === 'object' && !Array.isArray(modelOut)) {
-        const record = modelOut as Record<string, string>;
-        if (scope === 'deck') {
-          let changed = 0;
-          const changes: string[] = [];
-          const slides = deck.slides.map((slide, idx) => {
-            const valid = safeRefinedText(record[`s${idx}.title`], slide.title, 24);
-            if (!valid) return slide;
-            changed++;
-            changes.push(`第 ${idx + 1} 页标题：「${slide.title}」→「${valid}」`);
-            return { ...slide, title: valid };
-          });
-          if (changed > 0) {
-            return {
-              deck: pitchDeckSchema.parse({ ...deck, slides }),
-              summary: `已按要求统一润色 ${changed} 页标题，所有正式楼宇数据保持原样。`,
-              changes: changes.slice(0, 5),
-              mode: 'ai',
-              focusSlideId: active.id,
-            };
-          }
-        } else {
-          const { slide: nextSlide, count } = applySlotUpdates(active, record);
-          if (count > 0) {
-            const slides = deck.slides.map((s, idx) => idx === activeIndex ? nextSlide : s);
-            return {
-              deck: pitchDeckSchema.parse({ ...deck, slides }),
-              summary: `已按要求优化第 ${activeIndex + 1} 页 ${count} 处文案，正式数据未改动。`,
-              changes: [`润色第 ${activeIndex + 1} 页 ${count} 处文字表达`],
-              mode: 'ai',
-              focusSlideId: active.id,
-            };
-          }
-        }
-      }
-    }
-  }
-
-  // 5. Deterministic concise tightening fallback when user asked to shorten/simplify
-  if (/精简|压缩|太长|简短|简洁/.test(instruction)) {
-    const updates: Record<string, string> = {};
-    for (const slot of collectEditableSlots(active)) {
-      if (slot.path === 'title') continue;
-      const tightened = compactText(slot.text, Math.min(44, Math.max(24, Math.floor(slot.text.length * 0.72))));
-      if (tightened !== slot.text) updates[slot.path] = tightened;
-    }
-    const { slide: nextSlide, count } = applySlotUpdates(active, updates);
-    if (count > 0) {
-      const slides = deck.slides.map((s, idx) => idx === activeIndex ? nextSlide : s);
-      return {
-        deck: pitchDeckSchema.parse({ ...deck, slides }),
-        summary: `已精简第 ${activeIndex + 1} 页 ${count} 处正文，页面更利落。`,
-        changes: [`精简第 ${activeIndex + 1} 页 ${count} 处文案`],
-        mode: 'structured',
-        focusSlideId: active.id,
-      };
-    }
-  }
+  const edited = (record ? apply('ai') : undefined)
+    ?? (/精简|压缩|太长|简短|简洁/.test(instruction) ? apply('structured') : undefined);
+  if (edited) return edited;
 
   return {
     deck,
-    summary: '当前页已经较简洁，暂无需改动；你可以直接点文字修改，或尝试“拆成两页”“加一页讲周边配套”。',
+    summary: scope === 'deck' ? '暂无可采用的整稿改写。' : '当前页暂无可采用的改写，可直接修改文字。',
     changes: [],
     mode: 'structured',
     focusSlideId: active.id,

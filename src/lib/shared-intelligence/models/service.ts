@@ -18,6 +18,7 @@ export type ResolveModelRouteInput = Readonly<{
   attempt?: 'primary' | 'fallback';
   budget?: ModelBudgetInput;
   reasoningEffort?: 'low' | 'high';
+  workload?: 'pitch-writing';
 }>;
 
 /** Resolve on the server for each attempt. Execution must admit/reserve before any provider call. */
@@ -43,9 +44,10 @@ export function resolveModelRoute(input: ResolveModelRouteInput, env: NodeJS.Pro
     || roleProfile.supportsVision && !settings.capabilities.supportsVision) return failure('CAPABILITY_MISMATCH');
   try {
     const deepChat = role === 'chat.agent' && !!input.reasoningEffort && provider === 'deepseek';
-    const outputLimit = deepChat ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
+    const pitchWriting = role === 'chat.agent' && input.workload === 'pitch-writing';
+    const outputLimit = pitchWriting ? 4096 : deepChat ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
     const { timeoutMs: deploymentTimeoutMs, ...limits } = modelBudgetLimits(outputLimit, settings.outputLimit, budget?.limits, env);
-    const timeoutMs = Math.min(deploymentTimeoutMs, deepChat ? SLOW_CHAT_TIMEOUT_MS : 18_000);
+    const timeoutMs = Math.min(deploymentTimeoutMs, deepChat || pitchWriting ? SLOW_CHAT_TIMEOUT_MS : 18_000);
     const maxOutputTokens = budget?.outputTokens ?? limits.maxOutputTokens;
     const reservation = budget ? assessModelBudget(budget, limits, settings.rates) : null;
     if (maxOutputTokens <= 0 || budget && (!reservation || settings.contextLimit !== null && reservation.tokens > settings.contextLimit)) {

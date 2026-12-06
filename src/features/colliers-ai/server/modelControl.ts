@@ -57,6 +57,7 @@ export function controlledSdkModel(input: {
   checkKnowledgeDisclosure?: (signal: AbortSignal, destination: { provider: 'deepseek' | 'openai'; modelId: string }) => Promise<void>;
   control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
   complexity?: ReturnType<typeof routeComplexity>;
+  workload?: 'pitch-writing';
 }) {
   const { client, identity, control, requestId } = input;
   const policy = control.config?.modes.professional.limits;
@@ -73,7 +74,8 @@ export function controlledSdkModel(input: {
     if (error || data?.allowed !== true) throw new ColliersError('BUDGET_EXCEEDED');
   };
   const reasoningEffort = input.complexity?.mode === 'slow' ? input.complexity.reasoningEffort : undefined;
-  const route = { ...routeInput(control, identity.actorId, input.classification), reasoningEffort };
+  const { workload } = input;
+  const route = { ...routeInput(control, identity.actorId, input.classification), reasoningEffort, workload };
   const sdk = resolveSdkModel({ ...route, budget: { inputTokens: 0, limits } }, async (url, init) => {
     const signal = AbortSignal.any([input.signal, ...(init?.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
@@ -81,7 +83,7 @@ export function controlledSdkModel(input: {
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
     if (!sdk.ok) throw new ColliersError('POLICY_DENIED');
-    const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification), reasoningEffort,
+    const admission = resolveModelRoute({ ...routeInput(live, identity.actorId, input.classification), reasoningEffort, workload,
       budget: { inputTokens: estimateRequestTokens(init.body), outputTokens: sdk.route.maxOutputTokens, limits, taskUsed } });
     if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'
       ? 'BUDGET_EXCEEDED' : 'POLICY_DENIED');
