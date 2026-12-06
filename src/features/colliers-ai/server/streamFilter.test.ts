@@ -91,4 +91,27 @@ describe('suppressPreToolNarration', () => {
     finish();
     await reader.cancel();
   });
+
+  it('drops trailing text-end emitted after tool-input-start by openai-compatible streams without breaking reused ids', async () => {
+    const chunks: TestChunk[] = [
+      { type: 'start-step' },
+      { type: 'text-start', id: 'txt-0' },
+      { type: 'text-delta', id: 'txt-0', text: '我会先核对望京商圈数据。' },
+      { type: 'tool-input-start', id: 'call-0', toolName: 'query_market_metrics' },
+      { type: 'tool-input-start', id: 'call-1', toolName: 'query_transaction_summary' },
+      { type: 'text-end', id: 'txt-0' },
+      { type: 'finish-step' },
+      { type: 'start-step' },
+      { type: 'text-start', id: 'txt-0' },
+      { type: 'text-delta', id: 'txt-0', text: '**核心判断**：望京适合科技企业选址。' },
+      { type: 'text-end', id: 'txt-0' },
+      { type: 'finish-step' },
+    ];
+    const output = await collect(suppressPreToolNarration(streamFrom(chunks)));
+    expect(output.filter(chunk => chunk.type === 'text-start')).toHaveLength(1);
+    expect(output.filter(chunk => chunk.type === 'text-end')).toHaveLength(1);
+    expect(output.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text)).toEqual([
+      '**核心判断**：望京适合科技企业选址。',
+    ]);
+  });
 });
