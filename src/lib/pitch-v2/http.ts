@@ -6,6 +6,7 @@ import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai
 import { loadDataAuthority, verifyQueryIdentity } from '@/src/lib/business-core';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
 import type { PitchWritingPort } from './planner';
+import type { PitchRefineWritingPort } from './refine';
 import { checkPitchAuthority, createPitchDataPort } from './server-data';
 
 const auth = { persistSession: false, autoRefreshToken: false };
@@ -108,6 +109,50 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
       return output;
     } catch {
       if (received) await audit.append(requestId, 'failed', { operation: 'pitch_copy' }).catch(() => undefined);
+      return undefined;
+    }
+  };
+}
+
+export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWritingPort {
+  return async ({ instruction, scope, slots }) => {
+    const keys = auditKeys();
+    if (!keys) return;
+    const { request, client, actor, authority } = context;
+    const requestId = randomUUID();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15000)]);
+    const audit = createRpcAuditPort(client, actor, keys);
+    let received = false;
+    try {
+      const control = await readModelControl(client, actor, signal);
+      const model = controlledSdkModel({
+        client, identity: actor, control, requestId, signal, classification: 'internal',
+        checkAuthority: current => checkPitchAuthority(context, current),
+      });
+      const system = '你是北京商业地产选址顾问编辑。仅输出一个扁平 JSON 对象，键名必须严格取自输入 slots 的 path，值为修改后的简体中文单行文字，不超过该项 maxLength。严禁新增原文没有的数字、百分比、面积、租金或认证结论，保持专业克制的咨询口吻。';
+      const brief = JSON.stringify({ scope, instruction: instruction.slice(0, 400), slots });
+      await audit.receive({ requestId, submittedText: brief, plan: { operation: 'pitch_refine', scope }, authority });
+      received = true;
+      await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });
+      const output = await (async () => {
+        let usage: { inputTokens: number; outputTokens: number } | undefined;
+        try {
+          const response = await generateText({
+            model: model.model, system, prompt: brief, abortSignal: signal,
+            timeout: { stepMs: model.timeout }, maxRetries: 0,
+            maxOutputTokens: Math.min(model.maxOutputTokens, 1200),
+          });
+          const { inputTokens, outputTokens } = response.totalUsage;
+          if (inputTokens !== undefined && outputTokens !== undefined) usage = { inputTokens, outputTokens };
+          return JSON.parse(response.text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')) as unknown;
+        } finally {
+          await model.settle(usage);
+        }
+      })();
+      await audit.append(requestId, 'succeeded', { operation: 'pitch_refine' });
+      return output;
+    } catch {
+      if (received) await audit.append(requestId, 'failed', { operation: 'pitch_refine' }).catch(() => undefined);
       return undefined;
     }
   };

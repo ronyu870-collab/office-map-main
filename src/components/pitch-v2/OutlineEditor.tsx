@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_LEASE_TERM_MONTHS, pitchVariants, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { slideNames, themeNames } from './labels';
 import { pitchRequest } from './client';
@@ -73,8 +74,23 @@ export function OutlineEditor({ plan, onChange }: Props) {
       ...(kind === 'freeform' && { customTopic: '自定义专题' }) });
     inserted.current = id; onChange({ ...plan, slides });
   }
+  const criteria = useMemo(() => {
+    const parsed = pitchIntent(plan.prompt);
+    const items: { label: string; value: string }[] = [];
+    if (parsed.submarkets.length) items.push({ label: '目标商圈', value: parsed.submarkets.join('、') });
+    items.push({ label: '测算面积', value: `${plan.assumptions.areaSqm.toLocaleString('zh-CN')} ㎡` });
+    if (parsed.unitBudget) items.push({ label: '预算上限', value: `${parsed.unitBudget} 元/㎡/${parsed.unitPeriod}` });
+    else if (parsed.monthlyTotal) items.push({ label: '月度预算', value: `${parsed.monthlyTotal.toLocaleString('zh-CN')} 元` });
+    if (parsed.move) items.push({ label: '目标迁入', value: parsed.move });
+    if (plan.quarterLabel) items.push({ label: '数据季度', value: plan.quarterLabel });
+    return items;
+  }, [plan.prompt, plan.assumptions.areaSqm, plan.quarterLabel]);
+
   return <>
     <h1>确认提案大纲</h1>
+    {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label="本轮选址硬条件">
+      {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
+    </dl>}
     <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
       onChange={e => onChange({ ...plan, title: e.target.value })}/></label>
     <div className={styles.columns}><section className={styles.pages}><h2>页面顺序 <span>{plan.slides.length} 页</span></h2>

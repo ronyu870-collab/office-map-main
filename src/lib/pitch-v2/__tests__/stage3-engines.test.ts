@@ -1,0 +1,158 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import { syncDeckWithCandidates } from '../deck-sync';
+import { refinePitchDeck } from '../refine';
+import { createSampleSiteSelectionDeck } from '../sample-deck';
+import type { PitchBuilding } from '../server-data';
+import { pitchDeckSchema, type PitchDeck } from '../types';
+import { auditPitchDeck, autoFixPitchDeck } from '../visual-audit';
+
+const b1: PitchBuilding = {
+  id: '11111111-1111-4111-8111-111111111111', name: '国贸大厦A座(三期)', submarket: 'CBD', grade: 'P',
+  effectiveRent: 351.33, rentPerSqmDay: 19.73, managementFee: 49, totalArea: 98_000, vacantArea: 9_800, vacancyRate: 0.1, quarterLabel: '2026-Q2',
+};
+const b2: PitchBuilding = {
+  id: '22222222-2222-4222-8222-222222222222', name: '宝钢大厦', submarket: 'CBD', grade: 'A',
+  effectiveRent: 157.5, rentPerSqmDay: 10.85, managementFee: 34, totalArea: 47_000, vacantArea: 1_800, vacancyRate: 0.0383, quarterLabel: '2026-Q2',
+};
+const b3: PitchBuilding = {
+  id: '33333333-3333-4333-8333-333333333333', name: '望京SOHO T1', submarket: '望京-酒仙桥', grade: 'A',
+  effectiveRent: 142.0, rentPerSqmDay: 6.5, managementFee: 32, totalArea: 62_000, vacantArea: 7_200, vacancyRate: 0.116, quarterLabel: '2026-Q2',
+};
+
+describe('Stage 3 自动视觉体检与一键优化', () => {
+  it('检测并自动修复无图空框、拥挤卡片对比、长小数与过密要点页', () => {
+    const denseDeck: PitchDeck = {
+      title: '测试视觉体检方案',
+      themeId: 'warm-editorial',
+      slides: [
+        {
+          id: 's-spot', kind: 'spotlight', variant: 'photo-left', title: '单楼精讲',
+          buildingName: '宝钢大厦',
+          facts: [{ label: '净有效租金', value: '133.333333 元/㎡/月' }],
+          highlights: [{ heading: '区位', body: '步行可达地铁站。' }],
+        },
+        {
+          id: 's-cmp', kind: 'comparison', variant: 'cards-2-3', title: '四楼对比',
+          columns: [
+            { key: 'market', label: '商圈' }, { key: 'rent', label: '租金' },
+            { key: 'vacancy', label: '空置率' }, { key: 'area', label: '面积' }, { key: 'note', label: '看房备注' },
+          ],
+          options: [
+            { name: '楼一', values: { market: 'CBD' } }, { name: '楼二', values: { market: 'CBD' } },
+            { name: '楼三', values: { market: '望京' } }, { name: '楼四', values: { market: '金融街' } },
+          ],
+        },
+        {
+          id: 's-dense', kind: 'key-points', variant: 'structured-grid', title: '核心需求拆解',
+          points: Array.from({ length: 6 }, (_, i) => ({
+            heading: `要点 ${i + 1}`,
+            body: '这是一段很长的客户选址要求描述，包含大堂品质、电梯分流、独立接待区、会议室声学隔音、加班空调计费、停车配比、新风过滤标准、机房承重预留以及夜间安保动线等多项具体现场核验标准，还需要逐栋对比免租期、提前进场、恢复原状与续租优先权条款。',
+          })),
+        },
+      ],
+    };
+
+    const issues = auditPitchDeck(denseDeck);
+    expect(issues.map(i => i.kind)).toEqual(expect.arrayContaining(['missing-photo', 'long-decimal', 'crowded-comparison', 'text-overflow']));
+
+    const fixed = autoFixPitchDeck(denseDeck);
+    expect(pitchDeckSchema.parse(fixed.deck)).toEqual(fixed.deck);
+    expect(fixed.fixes.length).toBeGreaterThanOrEqual(4);
+    const spot = fixed.deck.slides.find(s => s.id === 's-spot');
+    expect(spot?.kind === 'spotlight' && spot.variant).toBe('data-only');
+    expect(spot?.kind === 'spotlight' && spot.facts[0].value).toBe('133.33 元/㎡/月');
+    const cmp = fixed.deck.slides.find(s => s.id === 's-cmp');
+    expect(cmp?.kind === 'comparison' && cmp.variant).toBe('matrix-table');
+    expect(fixed.deck.slides.filter(s => s.kind === 'key-points')).toHaveLength(2);
+  });
+});
+
+describe('Stage 3 顶部换楼全文联动', () => {
+  it('替换候选楼宇后同步对比表、画廊、精讲、成本与封面，同时保留自定义列、手写备注与条款', () => {
+    const deck: PitchDeck = {
+      title: '北京办公选址方案',
+      themeId: 'warm-editorial',
+      slides: [
+        { id: 'cover', kind: 'cover', variant: 'full-bleed-hero', title: '北京办公选址方案', recommendation: '本轮核验 宝钢大厦、旧楼宇。\n保留顾问补充总结。' },
+        {
+          id: 'cmp', kind: 'comparison', variant: 'matrix-table', title: '候选楼宇对比',
+          columns: [
+            { key: 'market', label: '商圈' },
+            { key: 'rent', label: '净有效租金（元/㎡/月）', numeric: true },
+            { key: 'custom_feel', label: '现场看房体感' },
+          ],
+          options: [
+            { name: '宝钢大厦', values: { market: 'CBD', rent: 150, custom_feel: '大堂通透，梯厅安静' } },
+            { name: '旧楼宇', values: { market: 'CBD', rent: 120, custom_feel: '老旧' } },
+          ],
+        },
+        {
+          id: 'spot', kind: 'spotlight', variant: 'photo-left', title: '宝钢大厦｜重点核验', buildingName: '宝钢大厦',
+          image: { src: '/occupier-insights/office-cover.webp', alt: '自定义实拍图' },
+          facts: [{ label: '商圈', value: 'CBD' }],
+          highlights: [{ heading: '顾问判断', body: '优先争取 6 个月免租期。' }],
+        },
+        {
+          id: 'cost', kind: 'cost-model', variant: 'executive-ledger', title: '租赁成本测算',
+          assumptions: { areaSqm: 1800, termMonths: 48, fitOutPerSqm: 1200, depositMonths: 3 },
+          candidates: [
+            { buildingName: '宝钢大厦', submarket: 'CBD', quoteRentPerSqmDay: 10.5, managementFeePerSqmMonth: 34, rentFreeMonths: 5, annualEscalationPct: 3 },
+          ],
+        },
+      ],
+    };
+
+    const { deck: synced, summary } = syncDeckWithCandidates(deck, [b1, b2, b3]);
+    expect(summary).toContain('对比表');
+    expect(summary).toContain('成本测算');
+
+    const cover = synced.slides[0];
+    expect(cover.kind === 'cover' && cover.recommendation).toContain('国贸大厦A座(三期)、宝钢大厦、望京SOHO T1');
+    expect(cover.kind === 'cover' && cover.recommendation).toContain('保留顾问补充总结。');
+
+    const cmp = synced.slides[1];
+    expect(cmp.kind === 'comparison' && cmp.options.map(o => o.name)).toEqual(['国贸大厦A座(三期)', '宝钢大厦', '望京SOHO T1']);
+    const baosteelRow = cmp.kind === 'comparison' ? cmp.options.find(o => o.name === '宝钢大厦') : undefined;
+    expect(baosteelRow?.values.rent).toBe(157.5);
+    expect(baosteelRow?.values.custom_feel).toBe('大堂通透，梯厅安静');
+
+    const spot = synced.slides[2];
+    expect(spot.kind === 'spotlight' && spot.image?.alt).toBe('自定义实拍图');
+    expect(spot.kind === 'spotlight' && spot.highlights[0].body).toBe('优先争取 6 个月免租期。');
+
+    const cost = synced.slides[3];
+    expect(cost.kind === 'cost-model' && cost.assumptions).toEqual({ areaSqm: 1800, termMonths: 48, fitOutPerSqm: 1200, depositMonths: 3 });
+    const baosteelCost = cost.kind === 'cost-model' ? cost.candidates.find(c => c.buildingName === '宝钢大厦') : undefined;
+    expect(baosteelCost?.rentFreeMonths).toBe(5);
+    expect(baosteelCost?.annualEscalationPct).toBe(3);
+  });
+});
+
+describe('Stage 3 一句话 AI 改稿引擎', () => {
+  it('支持新增专题页、拆页与模型润色，且严禁模型捏造新数字', async () => {
+    const sample = createSampleSiteSelectionDeck();
+    const added = await refinePitchDeck({
+      deck: sample, activeSlideId: sample.slides[0].id, scope: 'slide', instruction: '加一页讲地铁与周边商业配套',
+    });
+    expect(added.deck.slides.length).toBe(sample.slides.length + 1);
+    expect(added.deck.slides[1].title).toContain('地铁与周边商业配套');
+
+    const refined = await refinePitchDeck({
+      deck: sample, activeSlideId: sample.slides[2].id, scope: 'slide', instruction: '语气更克制专业',
+    }, {
+      write: async () => ({
+        title: '围绕核心办公诉求界定选楼边界',
+        'points.0.body': '捏造了 999 元每平米的虚假数据。',
+        'points.1.body': '兼顾总部形象、日常通勤效率与长期财务稳健性。',
+      }),
+    });
+    expect(refined.mode).toBe('ai');
+    const slide = refined.deck.slides[2];
+    expect(slide.title).toBe('围绕核心办公诉求界定选楼边界');
+    if (slide.kind === 'key-points') {
+      expect(slide.points[0].body).not.toContain('999');
+      expect(slide.points[1].body).toBe('兼顾总部形象、日常通勤效率与长期财务稳健性。');
+    }
+  });
+});

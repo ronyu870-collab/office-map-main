@@ -48,6 +48,13 @@
 .columns details ul { padding-left:20px; color:var(--muted) }
 .footer { border-top:1px solid var(--line); margin-top:12px; padding-top:18px }
 .shell [role=alert] { color:#923420 }
+.examples { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px }
+.examples button { background:#fcfbf7; border:1px solid var(--line); border-radius:999px; padding:8px 15px; font-size:14px; color:var(--ink); line-height:1.4 }
+.examples button:hover:not(:disabled) { border-color:var(--brand); color:var(--brand); background:#f0f4f7 }
+.criteriaStrip { display:flex; flex-wrap:wrap; gap:10px 24px; margin:0 0 22px; padding:14px 18px; border-radius:10px; background:#ecece4 }
+.criteriaStrip div { display:flex; align-items:baseline; gap:8px }
+.criteriaStrip dt { font-size:13px; color:var(--muted) }
+.criteriaStrip dd { margin:0; font-size:15px; font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums }
 @media(max-width:760px) {
 .bar { height:58px }.bar span { font-size:21px }
 .brief { min-height:auto; width:90%; padding:32px 0 28px; display:block }.composer { width:100% }
