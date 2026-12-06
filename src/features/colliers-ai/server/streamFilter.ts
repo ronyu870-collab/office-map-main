@@ -22,8 +22,15 @@ export function suppressPreToolNarration<T extends { type: string }>(
   const reader = stream.getReader();
   let closed = false;
   let pending: T[] | null = null;
+  let pendingId: string | null = null;
   let pendingText = '';
+  const droppedTextIds = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const chunkId = (chunk: T) => {
+    const id = (chunk as { id?: unknown }).id;
+    return typeof id === 'string' ? id : null;
+  };
 
   const clearTimer = () => {
     if (timer !== undefined) {
@@ -39,13 +46,18 @@ export function suppressPreToolNarration<T extends { type: string }>(
         if (!pending || closed) return;
         const chunks = pending;
         pending = null;
+        pendingId = null;
         pendingText = '';
         for (const chunk of chunks) controller.enqueue(chunk);
       };
 
       const drop = () => {
         clearTimer();
+        if (pending && pendingId && !pending.some(chunk => chunk.type === 'text-end')) {
+          droppedTextIds.add(pendingId);
+        }
         pending = null;
+        pendingId = null;
         pendingText = '';
       };
 
@@ -63,30 +75,51 @@ export function suppressPreToolNarration<T extends { type: string }>(
             }
             if (closed) return;
 
+            if (value.type === 'start-step') {
+              flush();
+              droppedTextIds.clear();
+              controller.enqueue(value);
+              continue;
+            }
+
             if (value.type === 'text-start') {
               flush();
+              const id = chunkId(value);
+              if (id) droppedTextIds.delete(id);
               pending = [value];
+              pendingId = id;
               pendingText = '';
               continue;
             }
 
-            if (value.type === 'text-delta' && pending) {
-              pending.push(value);
-              const delta = (value as { text?: unknown }).text;
-              if (typeof delta === 'string') pendingText += delta;
-              clearTimer();
-              if (pendingText.length >= MAX_BUFFERED_NARRATION_CHARS) {
-                flush();
-              } else if (pendingText.trim().length > 0 && !looksLikePreToolNarration(pendingText)) {
-                timer = setTimeout(() => { flush(); }, idleFlushMs);
+            if (value.type === 'text-delta') {
+              const id = chunkId(value);
+              if (id && droppedTextIds.has(id)) continue;
+              if (pending) {
+                pending.push(value);
+                const delta = (value as { text?: unknown }).text;
+                if (typeof delta === 'string') pendingText += delta;
+                clearTimer();
+                if (pendingText.length >= MAX_BUFFERED_NARRATION_CHARS) {
+                  flush();
+                } else if (pendingText.trim().length > 0 && !looksLikePreToolNarration(pendingText)) {
+                  timer = setTimeout(() => { flush(); }, idleFlushMs);
+                }
+                continue;
               }
-              continue;
             }
 
-            if (value.type === 'text-end' && pending) {
-              clearTimer();
-              pending.push(value);
-              continue;
+            if (value.type === 'text-end') {
+              const id = chunkId(value);
+              if (id && droppedTextIds.has(id)) {
+                droppedTextIds.delete(id);
+                continue;
+              }
+              if (pending) {
+                clearTimer();
+                pending.push(value);
+                continue;
+              }
             }
 
             if (value.type === 'tool-input-start' || value.type === 'tool-call') {
@@ -112,7 +145,9 @@ export function suppressPreToolNarration<T extends { type: string }>(
       closed = true;
       clearTimer();
       pending = null;
+      pendingId = null;
       pendingText = '';
+      droppedTextIds.clear();
       return reader.cancel(reason);
     },
   });
