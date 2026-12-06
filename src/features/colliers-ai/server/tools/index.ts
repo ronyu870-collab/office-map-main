@@ -20,7 +20,7 @@ const descriptions: Record<ToolName, string> = {
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
   search_knowledge_base: '按 query 检索已获权的原件片段。多个条款用 extraQueries 补充，多个楼宇用 buildingIds 均衡比对，也可按子市场和 MIME 类型限定。',
   read_knowledge_passage: '按引用的 documentId 和 chunkId 回查片段与定位。已知源哈希时传入 expectedSourceSha256。',
-  resolve_entities: '按楼宇或子市场的中英文名称、正式别名消歧。输入实体名称而非整句问题。',
+  resolve_entities: '按楼宇或子市场的中英文名称、正式别名和简称消歧。输入实体名称而非整句问题。返回多个候选时请确认。',
   search_buildings: '按区域、楼宇等级、正式季度总面积或净有效租金上下限筛选楼宇。租金单位为元/平方米/月。',
   get_building_profile: '按 building_id 查获权楼宇档案、楼书参数及缺值。省略 fields 返回当前全部获权参数。',
   compare_buildings: '一次横向对比 2 至 10 栋楼宇的档案、楼书参数、正式季度净有效租金、面积和空置率。building_ids 使用楼宇 UUID；地图选区由服务端填写。省略 period 自动查同范围最新正式期。',
@@ -152,7 +152,10 @@ export function createBusinessTools(input: {
           }
           if (name === 'resolve_entities' && result) {
             const row = result.table.rows[0];
-            if (row && result.parameters.resolution === 'exact' && effective.kind === 'building') next.input = { ...effective, buildingIds: [row.entityId] };
+            const resolution = result.parameters.resolution;
+            if (row && (resolution === 'exact' || resolution === 'short_name') && effective.kind === 'building') {
+              next.input = { ...effective, buildingIds: [row.entityId] };
+            }
           }
           const knowledge = 'knowledgeRevision' in data ? data : undefined;
           const receipt = { name, input: effective, evidence, result, ...(knowledge && {

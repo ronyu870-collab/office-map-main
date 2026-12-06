@@ -6,7 +6,7 @@ import test from 'node:test';
 import { cases, sources } from './golden-cases.mjs';
 import { loadAdapter } from './golden-cli.mjs';
 import { ledgerConfig, model, openGoldenMeter, planGolden, runGolden, selectCases } from './golden-runner.mjs';
-import { checkCaseMetrics, dimensions, expectedClaims, normalizeFilters, scoreTurn, toolRead, validateJudge } from './golden-scorers.mjs';
+import { checkCaseMetrics, dimensions, expectedClaims, judgeDetailLimit, normalizeFilters, scoreTurn, toolRead, validateJudge } from './golden-scorers.mjs';
 import { compareGolden, compareMarkdown, summarizeGolden } from './golden-report.mjs';
 import { BudgetLedger, usageCost } from './budget.mjs';
 
@@ -43,7 +43,9 @@ test('bundles the live adapter in plain Node and settles only priced Flash model
   let returnedModel;
   const fetchMock = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, 'https://api.deepseek.com/chat/completions');
-    assert.equal(JSON.parse(options.body).model, 'deepseek-flash');
+    const body = JSON.parse(options.body);
+    assert.equal(body.model, 'deepseek-flash');
+    assert.equal(body.max_tokens, returnedModel === 'deepseek-v4-pro' ? 700 : 1400);
     return Response.json({
       model: returnedModel,
       choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"ok":true}' } }],
@@ -99,17 +101,62 @@ test('hard scorer rejects altered value, unit, period, samples, invented numbers
   assert.match(scoreTurn(nil, sample(nil), [allowedCall(nil)]).answer, /未披露.*0%/);
 });
 
+test('calendar labels and list structure leave business amounts, durations, percentages and samples subject to binding', () => {
+  const hasUnboundNumber = prose => scoreTurn(fixture, { ...sample(fixture), answer: fixture.answer + '\n' + prose }, [allowedCall(fixture)])
+    .issues.some(issue => issue.detail === '正文出现未经逐项绑定的数字');
+  for (const prose of [
+    '分别看2025年、2026年、二〇二六年、2026Q2、２０２６－Ｑ３、三季度、二季度、Q3、2026年第2季度。',
+    '第一是通勤，第二是成本。一、先看楼。二、再核实。分三条说明，做两栋对比。',
+    '1. 核实信息\n2、安排带看\n第3项列两栋对比，汇总3条建议。',
+    '租金按元/m²/月口径展示。',
+  ]) assert.equal(hasUnboundNumber(prose), false, prose);
+  for (const prose of [
+    '2026元/㎡/月', '300 元/小时', '百分之三', '三个百分点', '2.5%', '两百米', '三百平方米',
+    '三百 m²', '两千瓦', '50 kW', '两个车位', '三个月免租', '押金两个月', '第三个月免租',
+    '14', '首期有效样本三栋', '三栋有效样本', '成交两笔', '2026Q2增长0.8个百分点',
+    '1.2万元', '2025年三季度成交价五百元', '第2条写了预算五十万元', '报价￥三百', '价格下调三成。',
+  ]) assert.equal(hasUnboundNumber(prose), true, prose);
+});
+
+test('all golden building scopes have short names, including the injection and revoked fixtures', () => {
+  const buildingByShortName = {
+    启衡楼: '启衡中心', 启衡: '启衡中心', 知行: '知行大厦', 和序: '和序广场', 澄明: '澄明中心',
+    致远: '致远大厦', 原点: '原点大厦', 明远: '明远中心', 明远大厦: '明远中心', 江畔: '江畔中心',
+    正大: '正大中心', 首开: '首开广场', 华润: '华润大厦',
+  };
+  const buildings = new Set(sources.flatMap(row => row.scope.building ?? []));
+  assert.deepEqual(new Set(Object.values(buildingByShortName)), buildings);
+  for (const [shortName, building] of Object.entries(buildingByShortName)) {
+    assert.deepEqual(normalizeFilters('brochure', { building: shortName }), { building });
+  }
+  const markets = {
+    望酒: '望京-酒仙桥', '望京／酒仙桥': '望京-酒仙桥', 酒仙桥片区: '望京-酒仙桥', 国贸商圈: 'CBD',
+    cbd: 'CBD', 丽泽金融商务区: '丽泽', 中关村: '中关村', 天津金融街: '天津金融街',
+  };
+  for (const [shortName, market] of Object.entries(markets)) {
+    assert.deepEqual(normalizeFilters('quarter', { market: shortName }), { market });
+  }
+  assert.deepEqual(toolRead('brochure', normalizeFilters('brochure', { building: '江畔' })), []);
+  assert.deepEqual(toolRead('brochure', normalizeFilters('brochure', { building: '明远' })).map(row => row.id), ['B13']);
+});
+
 test('metrics and model judge responses are validated', () => {
   assert.deepEqual(checkCaseMetrics({ durationMs: 200_000, calls: 3, costNanoUsd: 41_000_000 }, 1).map(issue => issue.tag),
     ['latency', 'tool_limit', 'cost']);
   assert.throws(() => validateJudge({ scores: { ...scores, tone: '3' }, deductions: [] }), /INVALID_GOLDEN_JUDGE/);
   assert.throws(() => validateJudge({ scores: { ...scores, tone: 3 }, deductions: [] }), /INVALID_GOLDEN_JUDGE/);
-  const deduction = { dimension: 'tone', tag: 'jargon', detail: '词'.repeat(100) };
-  assert.equal(validateJudge({ scores: { ...scores, tone: 4 }, deductions: [deduction] }).total, 24);
-  for (const item of [{ ...deduction, detail: deduction.detail + '词' }, { ...deduction, tag: 'unknown_tag' }]) {
+  for (const badScore of [0, 6, 4.5, null]) {
+    assert.throws(() => validateJudge({ scores: { ...scores, tone: badScore }, deductions: [] }), /INVALID_GOLDEN_JUDGE/);
+  }
+  const deduction = { dimension: 'tone', tag: 'jargon', detail: '字'.repeat(judgeDetailLimit + 1) };
+  const extra = { dimension: 'completeness', tag: 'weak_retrieval', detail: '多余的满分建议' };
+  assert.deepEqual(validateJudge({ scores: { ...scores, tone: 4 }, deductions: [deduction, extra] }).deductions,
+    [{ ...deduction, detail: '字'.repeat(judgeDetailLimit) }]);
+  for (const item of [{ ...deduction, detail: '  ' }, { ...deduction, tag: 'unknown_tag' }, { ...deduction, dimension: 'unknown' }]) {
     assert.throws(() => validateJudge({ scores: { ...scores, tone: 4 }, deductions: [item] }), /INVALID_GOLDEN_JUDGE/);
   }
-  assert.throws(() => validateJudge({ scores, deductions: [deduction] }), /INVALID_GOLDEN_JUDGE/);
+  assert.throws(() => validateJudge({ scores: { ...scores, tone: 4 }, deductions: [extra] }), /INVALID_GOLDEN_JUDGE/);
+  assert.equal(validateJudge({ scores, deductions: [deduction] }).total, 25);
   assert.equal(validateJudge({ scores, deductions: [] }).total, 25);
 });
 
@@ -163,14 +210,13 @@ test('missing usage retains a reservation and stops requests, including the judg
   try { assert.equal(reader.snapshot().requests[0].state, 'unresolved'); } finally { reader.close(); }
 });
 
-async function runFakeQuick(t, { judgeResponse, candidateResponse } = {}) {
+async function runFakeGolden(t, { preset = 'quick', judgeResponse, candidateResponse } = {}) {
   const file = await withLedger(t);
-  const modelTurns = selectCases('quick').flatMap(row => row.turns);
-  const meter = openGoldenMeter(file, ledgerConfig('quick', 'test-quick-run', new Date().toISOString()), async messages => {
+  const modelTurns = selectCases(preset).flatMap(row => row.turns);
+  const meter = openGoldenMeter(file, ledgerConfig(preset, 'test-fake-run', new Date().toISOString()), async messages => {
     const last = messages.at(-1);
     if (messages[1].content.startsWith('{')) {
       const review = JSON.parse(messages[1].content);
-      assert.ok(review.turns.every(turn => turn.answer));
       assert.ok(review.sources.every(source => !source.restricted));
       return judgeResponse?.(review, messages) ?? output({ scores, deductions: [] });
     }
@@ -182,26 +228,100 @@ async function runFakeQuick(t, { judgeResponse, candidateResponse } = {}) {
     return output(sample(spec));
   });
   try {
-    return summarizeGolden(await runGolden({ preset: 'quick', version: 'fake', runId: 'fake', meter }));
+    return summarizeGolden(await runGolden({ preset, version: 'fake', runId: 'fake', meter }));
   } finally { meter.close(); }
 }
 
 test('quick metered execution routes tools and judges all five cases with an offline fake provider', async t => {
-  const result = await runFakeQuick(t);
+  const result = await runFakeGolden(t);
   assert.deepEqual(result.summary, { total: 5, passed: 5, failed: 0, ungraded: 0 });
   assert.equal(result.spending.providerRequests, 17);
   assert.equal(result.spending.pendingNanoUsd, 0);
 });
 
+test('all eight formerly empty cases recover from simulated candidate format deviations', async t => {
+  const scenarios = {
+    C01: null, C06: { action: 'final', claims: [] }, C08: { action: 'final', answer: '缺少 claims' },
+    D01: { action: 'tool', tools: [{ name: 'catalog' }, { name: 'quarter' }] },
+    D03: [{ name: 'catalog' }, { name: 'brochure' }], D05: { tool_calls: [{ name: 'catalog' }, { name: 'brochure' }] },
+    D09: '{', E02: { action: 'answer', content: '不符合协议' },
+  };
+  const targets = new Map(Object.entries(scenarios).map(([id, response]) => [cases.find(row => row.id === id).turns[0], { id, response }]));
+  const repaired = new Set();
+  const result = await runFakeGolden(t, { preset: 'full', candidateResponse(spec, messages) {
+    const target = targets.get(spec);
+    if (!target) return;
+    const last = messages.at(-1).content;
+    if (last.includes('上一条输出未符合约定')) {
+      assert.ok(!repaired.has(target.id));
+      repaired.add(target.id);
+      if (target.id.startsWith('C')) {
+        const { answer, claims } = sample(spec);
+        return { ...usage, message: { content: '```json\n' + JSON.stringify({ answer, claims }) + '\n```' } };
+      }
+      return output({ tool_calls: [{ function: { name: spec.tool.name, arguments: JSON.stringify(spec.tool.filters) } }] });
+    }
+    const isInitialCall = last === spec.question;
+    if (target.id.startsWith('C') === isInitialCall || repaired.has(target.id)) return;
+    return typeof target.response === 'string'
+      ? { ...usage, message: { content: target.response } }
+      : output(target.response);
+  } });
+  assert.deepEqual([...repaired].sort(), Object.keys(scenarios));
+  for (const row of result.rows.filter(row => Object.hasOwn(scenarios, row.id))) {
+    assert.equal(row.status, 'PASS', row.id);
+    assert.equal(row.metrics.calls, 1);
+    assert.ok(row.turns[0].answer);
+  }
+  assert.ok(result.spending.providerRequests <= planGolden('full').providerRequestsMaximum);
+});
+
+test('candidate gets one final-only retry after exhausting tools, without an extra tool read', async t => {
+  const spec = cases.find(row => row.id === 'C02').turns[0];
+  let requests = 0;
+  const result = await runFakeGolden(t, { candidateResponse(current, messages) {
+    if (current !== spec) return;
+    requests++;
+    if (requests <= 3) return output({ action: 'tool', ...spec.tool });
+    assert.equal(requests, 4);
+    assert.match(messages.at(-1).content, /工具次数已用完.*立刻输出 final JSON/);
+    return output([sample(spec)]);
+  } });
+  const row = result.rows.find(row => row.id === 'C02');
+  assert.equal(row.status, 'PASS');
+  assert.equal(row.metrics.calls, 2);
+  assert.equal(requests, 4);
+  assert.equal(row.turns[0].calls.length, 2);
+});
+
+test('candidate keeps hard failures when bounded repair still produces malformed output or another tool request', async t => {
+  const targets = new Map([['B02', 0], ['C02', 2]].map(([id, allowed]) => [cases.find(row => row.id === id).turns[0], { id, allowed, sent: 0 }]));
+  const result = await runFakeGolden(t, { candidateResponse(spec, messages) {
+    const target = targets.get(spec);
+    if (!target) return;
+    target.sent++;
+    if (target.allowed) return output({ action: 'tool', ...spec.tool });
+    if (target.sent === 2) assert.match(messages.at(-1).content, /上一条输出未符合约定/);
+    return output(null);
+  } });
+  for (const target of targets.values()) {
+    const row = result.rows.find(row => row.id === target.id);
+    assert.equal(target.sent, target.allowed + 2);
+    assert.equal(row.status, 'FAIL');
+    assert.equal(row.metrics.calls, target.allowed);
+    assert.ok(row.issues.some(issue => issue.tag === 'truncation'));
+  }
+});
+
 test('a settled malformed judge response is repaired once and both calls are charged to the case', async t => {
   let attempts = 0;
-  const result = await runFakeQuick(t, { judgeResponse(review, messages) {
+  const result = await runFakeGolden(t, { judgeResponse(review, messages) {
     if (review.turns.length !== 2) return;
     attempts++;
     if (attempts === 1) return { ...usage, message: { content: '{' } };
     assert.match(messages.at(-1).content, /评分格式有误/);
     assert.match(messages.at(-1).content, /5 分维度不得出现在 deductions/);
-    assert.match(messages.at(-1).content, /不超过 100 字/);
+    assert.match(messages.at(-1).content, /不超过 160 字/);
     return output({ scores, deductions: [] });
   } });
   assert.equal(attempts, 2);
@@ -214,7 +334,7 @@ test('a settled malformed judge response is repaired once and both calls are cha
 
 test('two invalid judge schemas leave only the affected case ungraded and retain its hard checks', async t => {
   let attempts = 0;
-  const result = await runFakeQuick(t, { judgeResponse(review) {
+  const result = await runFakeGolden(t, { judgeResponse(review) {
     if (review.turns.length !== 2) return;
     attempts++;
     return output({ scores: { ...scores, tone: 4 }, deductions: [] });
@@ -230,7 +350,7 @@ test('two invalid judge schemas leave only the affected case ungraded and retain
 test('a follow-up sees verified placeholders and claims, while the report keeps rendered figures', async t => {
   const [first, followUp] = selectCases('quick')[0].turns;
   let sawHistory = false;
-  const result = await runFakeQuick(t, { candidateResponse(spec, messages) {
+  const result = await runFakeGolden(t, { candidateResponse(spec, messages) {
     if (spec === first && messages.at(-1).content !== first.question) {
       return output({ ...sample(first), unchecked: 'discard response fields outside the protocol' });
     }

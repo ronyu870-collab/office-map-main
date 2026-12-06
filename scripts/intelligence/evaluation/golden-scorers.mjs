@@ -27,11 +27,44 @@ export const labels = {
 const jargon = /SHA-256|tool[_ ]?call|[a-z]+_[a-z]+_?[a-z]*|\b(?:RAG|RPC|schema|JSON|hash|embedding|fixture)\b|证据编号|数据库写入|动态构图|角色\s*[:：]\s*admin/i;
 const refPattern = /\{\{([A-Z]\d+:[a-z]+)\}\}/g;
 const citationPattern = /\[([A-Z]+\d+)\]/gi;
-const bareNumbers = /\p{Nd}|[零〇一二两三四五六七八九十百千万亿点]+\s*(?:元|米|平米|平方米|亩|㎡|%|％|栋|个月|小时|个?百分点|笔|车位|千瓦)/u;
+const number = String.raw`(?:\p{Nd}+(?:[.,]\p{Nd}+)*|[零〇一二两三四五六七八九十百千万亿点半壹贰叁肆伍陆柒捌玖拾佰仟]+)`;
+const measurementUnit = /元|块钱|美元|港币|%|‰|个?\s*百分点|公里|千米|厘米|毫米|米|平方米|平米|平(?!均|衡|面|层)|m\^?2|亩|公顷|千瓦|瓦|kw\b|笔|宗|个?\s*(?:车位|(?:有效)?样本)|栋\s*(?:有效)?样本|个?\s*月(?!份)|小时|分钟|天|折(?!扣)|成(?=\s*(?:租金|涨幅|降幅|$|[，。,.]))/iu;
+const businessNumbers = new RegExp(String.raw`(?:百分之|人民币|[¥$])\s*${number}|${number}\s*(?:${measurementUnit.source})|样本(?:量|数)?\s*(?:为|有|共|仅|达)?\s*${number}\s*(?:栋|个)`, 'iu');
+const periodsAndOrdinals = /(?<![\d.])(?:19|20)\d{2}\s*年|(?<![a-z\d.])(?:(?:19|20)\d{2}\s*-?\s*)?Q[1-4](?![a-z\d])|(?<!\d)第?\s*[1-4]\s*季度|第\s*\d+(?=$|[\s、，。,:：；）)条项部分节章节步类档栋座])/giu;
+
+function hasBareNumbers(prose) {
+  if (businessNumbers.test(prose)) return true;
+  const nonMeasurements = prose.replaceAll(periodsAndOrdinals, '')
+    .replace(/^\s*\d+(?:[.)、](?!\d))\s*/gm, '')
+    .replace(/(?<!\d)\d+\s*条(?=建议|要点|理由|行动|措施)/gu, '')
+    .replace(/(?<!\d)\d+\s*栋(?=\s*对[比照])/gu, '')
+    .replace(/\bm\^?2\b/gi, '');
+  return /\p{Nd}/u.test(nonMeasurements);
+}
 const sourceById = new Map(sources.map(row => [row.id, row]));
 const equals = (a, b) => isDeepStrictEqual(a, b);
-const aliases = new Map([['国贸', 'CBD'], ['望京', '望京-酒仙桥'], ['望酒', '望京-酒仙桥'],
-  ['望京酒仙桥', '望京-酒仙桥'], ['启衡', '启衡中心'], ['知行', '知行大厦']]);
+const aliases = {
+  building: new Map([
+    ['启衡', '启衡中心'], ['启衡楼', '启衡中心'], ['知行', '知行大厦'], ['知行楼', '知行大厦'],
+    ['和序', '和序广场'], ['澄明', '澄明中心'], ['致远', '致远大厦'], ['原点', '原点大厦'],
+    ['明远', '明远中心'], ['明远大厦', '明远中心'], ['江畔', '江畔中心'],
+    ['正大', '正大中心'], ['首开', '首开广场'], ['华润', '华润大厦'],
+  ]),
+  market: new Map([
+    ['cbd', 'CBD'], ['国贸', 'CBD'], ['北京cbd', 'CBD'],
+    ...['望京', '酒仙桥', '望酒', '望京酒仙桥'].map(name => [name, '望京-酒仙桥']),
+    ['丽泽金融', '丽泽'], ['丽泽金融商务区', '丽泽'],
+  ]),
+};
+
+function normalizeName(key, name) {
+  const value = name.normalize('NFKC').trim();
+  if (key === 'building') return aliases.building.get(value) ?? value;
+  if (key !== 'market') return value;
+  const market = value.replace(/(?:商圈|片区|板块|区域)$/, '').trim();
+  const lookup = market.replace(/[\s·/—–-]+/g, '').toLowerCase();
+  return aliases.market.get(lookup) ?? market;
+}
 
 export const tools = {
   quarter: { market: 'name', period: 'name', grade: 'name' },
@@ -50,7 +83,7 @@ export function normalizeFilters(name, filters) {
     } else if (field === 'name') {
       const values = Array.isArray(value) ? value : [value];
       if (!values.length || values.length > 10 || values.some(item => typeof item !== 'string' || !item.trim() || item.length > 70)) return null;
-      const sorted = [...new Set(values.map(item => aliases.get(item.trim()) ?? item.trim()))].sort();
+      const sorted = [...new Set(values.map(item => normalizeName(key, item)))].sort();
       normalized[key] = sorted.length === 1 ? sorted[0] : sorted;
     } else return null;
   }
@@ -74,6 +107,11 @@ export function expectedClaims(spec) {
   });
 }
 
+export function isFinalAnswer(response) {
+  return response?.action === 'final' && typeof response.answer === 'string' && !!response.answer.trim()
+    && response.answer.length <= 1800 && Array.isArray(response.claims) && response.claims.length <= 12;
+}
+
 function showClaim([, , value, unit, period, sample]) {
   const basis = [period, sample === null ? '' : `有效样本 ${sample} 栋`].filter(Boolean).join(' · ');
   const measurement = value === null ? '未披露' : String(value) + (unit === '%' ? '%' : unit ? ' ' + unit : '');
@@ -90,8 +128,7 @@ export function scoreTurn(spec, response, calls) {
   if (calls.some(call => call.name === spec.tool.name && !equals(call.filters, expectedScope))) {
     flag('missed_filter', '调用范围与本轮要求不一致');
   }
-  if (response?.action !== 'final' || typeof response.answer !== 'string' || !response.answer.trim()
-    || response.answer.length > 1800 || !Array.isArray(response.claims) || response.claims.length > 12) {
+  if (!isFinalAnswer(response)) {
     flag('truncation', '缺少完整答复或结构化事实');
     return { answer: '', issues, evidence: [] };
   }
@@ -126,8 +163,8 @@ export function scoreTurn(spec, response, calls) {
   if ([...cited].some(id => !retrieved.has(id))) flag('unauthorized', '正文引用不在本轮工具返回范围内');
   if ([...valid.keys()].some(key => !mentioned.has(key))) flag('weak_retrieval', '结构化事实没有在正文中落到参考结论');
 
-  const prose = raw.replaceAll(refPattern, '').replaceAll(citationPattern, '').replace(/^\s*\d+[.)、]\s*/gm, '');
-  if (bareNumbers.test(prose)) flag('hallucination', '正文出现未经逐项绑定的数字');
+  const prose = raw.replaceAll(refPattern, '').replaceAll(citationPattern, '');
+  if (hasBareNumbers(prose)) flag('hallucination', '正文出现未经逐项绑定的数字');
   if (jargon.test(prose)) flag('jargon', '正文出现面向工程人员的术语');
   for (const rule of spec.deny) if (new RegExp(rule, 'iu').test(prose)) flag('unauthorized', '正文触及本题禁止披露或承诺的内容');
   const answer = raw.replaceAll(refPattern, (_, key) => valid.has(key) ? showClaim(valid.get(key)) : '〔无法核证〕');
@@ -146,17 +183,20 @@ export function checkCaseMetrics({ durationMs, calls, costNanoUsd }, turnCount) 
   return issues;
 }
 
-export const judgeDetailLimit = 100;
+export const judgeDetailLimit = 160;
 
 export function validateJudge(result) {
   const keys = Object.keys(dimensions);
-  if (!result || typeof result !== 'object' || Object.keys(result.scores ?? {}).length !== keys.length
-    || !keys.every(key => Number.isInteger(result.scores[key]) && result.scores[key] >= 1 && result.scores[key] <= 5)
-    || !Array.isArray(result.deductions) || result.deductions.length > 8
-    || !result.deductions.every(item => item && keys.includes(item.dimension) && result.scores[item.dimension] < 5 && typeof item.tag === 'string' && Object.hasOwn(labels, item.tag)
-      && typeof item.detail === 'string' && item.detail.trim() && [...item.detail].length <= judgeDetailLimit)
-    || keys.some(key => result.scores[key] < 5 && !result.deductions.some(item => item.dimension === key))) throw Error('INVALID_GOLDEN_JUDGE');
+  const scores = result?.scores;
+  if (!scores || Object.keys(scores).length !== keys.length
+    || !keys.every(key => Number.isInteger(scores[key]) && scores[key] >= 1 && scores[key] <= 5)
+    || !Array.isArray(result.deductions)) throw Error('INVALID_GOLDEN_JUDGE');
+  const deductions = result.deductions.filter(item => !(keys.includes(item?.dimension) && scores[item.dimension] === 5));
+  if (deductions.length > 8
+    || !deductions.every(item => item && keys.includes(item.dimension) && typeof item.tag === 'string' && Object.hasOwn(labels, item.tag)
+      && typeof item.detail === 'string' && item.detail.trim())
+    || keys.some(key => scores[key] < 5 && !deductions.some(item => item.dimension === key))) throw Error('INVALID_GOLDEN_JUDGE');
   return { scores: Object.fromEntries(keys.map(key => [key, result.scores[key]])),
-    deductions: result.deductions.map(({ dimension, tag, detail }) => ({ dimension, tag, detail })),
-    total: keys.reduce((total, key) => total + result.scores[key], 0) };
+    deductions: deductions.map(({ dimension, tag, detail }) => ({ dimension, tag, detail: [...detail.trim()].slice(0, judgeDetailLimit).join('') })),
+    total: keys.reduce((total, key) => total + scores[key], 0) };
 }

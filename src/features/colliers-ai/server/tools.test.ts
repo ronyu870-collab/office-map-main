@@ -292,13 +292,31 @@ describe('AI comparison charts and building handoffs', () => {
     await expect(call('resolve_entities', { name: '金融街', kind: 'submarket' })).resolves.toMatchObject({ buildings: undefined });
   });
 
-  it.each(['望京', '望京商圈', '酒仙桥片区', 'ＷＡＮＧＪＩＮＧ'])('resolves %s to the canonical Wangjing market', async name => {
+  it.each(['望京', '望京商圈', '酒仙桥片区', '望酒', '望酒片区', 'ＷＡＮＧＪＩＮＧ'])('resolves %s to the canonical Wangjing market', async name => {
     const { call, catalogBuildings, receipts } = toolsFixture();
     catalogBuildings.push({ id: viewerId, name: '合成望京楼宇', submarket: '望京-酒仙桥' });
     await expect(call('resolve_entities', { name, kind: 'submarket' })).resolves.toMatchObject({
       status: 'ok', table: { rows: [{ entityId: '望京-酒仙桥', cells: { name: { value: '望京-酒仙桥' } } }] },
     });
     expect(receipts[0].result?.parameters.resolution).toBe('exact');
+  });
+
+  it('resolves a unique scoped building short name and retains ambiguity across candidates', async () => {
+    const { call, catalogBuildings, receipts } = toolsFixture();
+    const cbdId = randomUUID(), wangjingId = randomUUID();
+    catalogBuildings.push({ id: cbdId, name: '合成校准中心', submarket: 'CBD' });
+    const resolve = (name: string, submarket?: string) => call('resolve_entities', { name, kind: 'building', submarket });
+    await expect(resolve('合成校准')).resolves.toMatchObject({
+      buildings: [{ buildingId: cbdId, name: '合成校准中心' }], limitations: [],
+    });
+    await resolve('校准');
+    catalogBuildings.push({ id: wangjingId, name: '合成校准大厦', submarket: '望京-酒仙桥' });
+    const ambiguous = await resolve('合成校准');
+    expect(ambiguous.buildings?.map(({ buildingId }) => buildingId)).toEqual(expect.arrayContaining([cbdId, wangjingId]));
+    await expect(resolve('合成校准', '望酒')).resolves.toMatchObject({
+      buildings: [{ buildingId: wangjingId, name: '合成校准大厦' }], limitations: [],
+    });
+    expect(receipts.map(receipt => receipt.result?.parameters.resolution)).toEqual(['short_name', 'candidate', 'candidate', 'short_name']);
   });
 
   it('deduplicates real submarkets and returns multiple candidates only for ambiguous substrings', async () => {
@@ -316,7 +334,7 @@ describe('AI comparison charts and building handoffs', () => {
 
 describe('site research tools', () => {
   it.each([
-    ['望京酒仙桥', '望京-酒仙桥'], ['jiuxianqiao', '望京-酒仙桥'], ['国贸商圈', 'CBD'], ['cbD', 'CBD'],
+    ['望京酒仙桥', '望京-酒仙桥'], ['jiuxianqiao', '望京-酒仙桥'], ['望酒', '望京-酒仙桥'], ['国贸商圈', 'CBD'], ['cbD', 'CBD'],
     ['东城商务区', '东城商务区'], ['东城区', '东城区'], ['东城区域', '东城商务区'], ['丽泽金融商务区', '丽泽'],
     ['奥运村板块', '亚奥'], ['北京经开区片区', '亦庄'], ['运河商务区', '通州'], ['丰科区域', '丰台科技园'],
   ])('canonicalizes %s as %s', (name, market) => {

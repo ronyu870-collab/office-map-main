@@ -30,7 +30,7 @@ const submarketAliases: Readonly<Record<string, string>> = {
   'zhongguancun': '中关村', 'wangjing-jiuxianqiao': '望京-酒仙桥', 'wangjing jiuxianqiao': '望京-酒仙桥',
   'lufthansa': '燕莎', 'dongzhimen': '东直门', 'east second ring': '东二环', 'yizhuang': '亦庄',
   'olympic area': '亚奥', 'lishuiqiao': '立水桥', 'lize': '丽泽', 'tongzhou': '通州',
-  望京: '望京-酒仙桥', 酒仙桥: '望京-酒仙桥', 望京酒仙桥: '望京-酒仙桥', wangjing: '望京-酒仙桥', jiuxianqiao: '望京-酒仙桥',
+  望京: '望京-酒仙桥', 酒仙桥: '望京-酒仙桥', 望京酒仙桥: '望京-酒仙桥', 望酒: '望京-酒仙桥', wangjing: '望京-酒仙桥', jiuxianqiao: '望京-酒仙桥',
   国贸: 'CBD', cbd: 'CBD', 中关村: '中关村', 金融街: '金融街', 燕莎: '燕莎', 东二环: '东二环',
   亚奥: '亚奥', 奥运村: '亚奥', 丽泽: '丽泽', 丽泽金融: '丽泽', 丽泽金融商务区: '丽泽', 上地: '上地',
   亦庄: '亦庄', 北京经开区: '亦庄', 北清路: '北清路', 东城: '东城商务区', 东城商务区: '东城商务区',
@@ -87,7 +87,7 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
         aliases.set(row.building_id, [...(aliases.get(row.building_id) ?? []), ...names]);
       }
     }
-    const resolved = resolveBuildingEntity({ name }, buildings.map(row => ({ ...row, aliases: aliases.get(row.id) })),
+    const resolved = resolveBuildingEntity({ name, allowShortName: true }, buildings.map(row => ({ ...row, aliases: aliases.get(row.id) })),
       aliasPairs[0].data ?? [], aliasPairs[1].data ?? []);
     candidates = resolved.candidates.slice(0, 30).map(row => ({ id: row.id, name: row.name, submarket: row.submarket }));
     reason = candidates.length ? resolved.reason : 'missing';
@@ -101,7 +101,7 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
     table: { id: 'entities', columns: [{ key: 'name', label: '名称', unit: null }, { key: 'submarket', label: '子市场', unit: null }],
       rows: candidates.map(row => ({ entityId: row.id, cells: { name: text(row.name), submarket: row.submarket ? text(row.submarket)
         : { kind: 'unknown', state: 'missing', reason: 'submarket_missing', sourceIds: [] } } })) },
-    limitations: reason === 'exact' ? [] : ['候选仅用于消歧，无唯一匹配时请确认名称。'],
+    limitations: reason === 'exact' || reason === 'short_name' ? [] : ['候选仅用于消歧，无唯一匹配时请确认名称。'],
   };
   return delivery(result, accessPolicy(actor, { ...authority, classification: 'internal', exportAllowedAtRead: false }),
     { sourceType: 'authorized-entity-catalog', observedAt: null, period: null, metric: 'entity_resolution' });
