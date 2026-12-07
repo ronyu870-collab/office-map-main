@@ -807,6 +807,48 @@ describe('V2 authenticated routes', () => {
     });
   });
 
+  it('inherits the saved CBD ranking filters after export access is restored', async () => {
+    const period = { year: 2026, quarter: 1 };
+    const filters = { submarkets: ['CBD'], field: 'netEffectiveRent', direction: 'desc', limit: 3 };
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { ...filters, period: { year: 2026, quarter: 2 } }), secondStep('请查看 CBD 楼宇排名。'),
+    ] }));
+    const started = await chat(requestFor(endpoint, { message: userMessage('cbd-rank', '按净有效租金列出 CBD 前三栋楼宇') }));
+    expect(await started.text()).toContain('data-turn-persisted');
+    const id = started.headers.get('x-colliers-conversation-id')!;
+
+    // Restoring the original export grant rotates the revision without changing query access.
+    db.settings.revision = 'c'.repeat(64);
+    const restored = await open(requestFor(endpoint), routes(id));
+    expect((await restored.json()).businessState.input.submarkets).toEqual(['CBD']);
+
+    const model = new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { inherit: true, period }), secondStep('请查看一季度的排名。'),
+    ] });
+    installMockModel(model);
+    const followup = await chat(requestFor(endpoint, { conversationId: id,
+      message: userMessage('cbd-followup', '沿用上一轮的楼宇排名条件，只把期别改为 2026Q1。') }));
+    expect(await followup.text()).toContain('data-turn-persisted');
+    const history = await (await open(requestFor(endpoint), routes(id))).json();
+    expect(history.businessState.input.submarkets).toEqual(['CBD']);
+    expect(history.businessState).toEqual({ tool: 'rank_buildings', input: { ...filters, period } });
+    expect(db.calls.filter(call => call.name === 'ai_query_snapshot_read').at(-1)?.args).toMatchObject({
+      p_submarkets: ['CBD'], p_periods: [period], p_permission_revision: db.settings.revision,
+    });
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('近期工作状态');
+
+    db.settings.deniedFields = ['netEffectiveRent'];
+    db.settings.revision = 'd'.repeat(64);
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { inherit: true, period }), secondStep('请查看权限提示。'),
+    ] }));
+    const denied = await chat(requestFor(endpoint, { conversationId: id,
+      message: userMessage('cbd-denied', '再按相同条件查一次。') }));
+    expect(await denied.text()).toContain('FORBIDDEN');
+    expect(db.calls.some(call => call.name === 'ai_query_snapshot_read'
+      && call.args.p_permission_revision === db.settings.revision)).toBe(false);
+  });
+
   it.each(['open', 'legacy', 'strict'])('applies %s memory policy to knowledge follow-ups', async mode => {
     const { id } = await runRank();
     const answer = '楼书上一轮答复：四管制空调。';

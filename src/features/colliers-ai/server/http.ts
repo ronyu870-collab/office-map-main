@@ -272,9 +272,10 @@ export const chat = withAiRequest(async data => {
   const scopeCurrent = history.conversation.permissionRevision === authority.permissionRevision || history.turns.slice(-4).some(turn =>
     isDeepStrictEqual(turn.businessState, memory.businessState) && turn.evidence.some(receipt => receipt.name === turn.businessState?.tool
       && receipt.evidence.length > 0 && receipt.evidence.every(item => item.accessPolicy.permissionRevision === authority.permissionRevision)));
-  const priorState = isolatePriorScope || !scopeCurrent ? undefined : memory.businessState;
+  // Inherited filters are query inputs. The tool checks them against live grants before reading data.
+  const priorState = isolatePriorScope ? undefined : memory.businessState;
   let state = priorState;
-  const workingState = structuredWorkingState(history.turns, memory.messages, state, disclosureMode, authority.permissionRevision);
+  const workingState = structuredWorkingState(history.turns, memory.messages, scopeCurrent ? priorState : undefined, disclosureMode, authority.permissionRevision);
   const text = submitted.parts.map(part => part.text).join('\n');
   const conversationId = history.conversation.id;
   const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id),
