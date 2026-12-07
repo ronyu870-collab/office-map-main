@@ -1,6 +1,7 @@
 import { pitchCopy, type PitchLanguage } from './locale';
-import { isAdvancedChart, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
+import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
+import { estimatePitchTextWidth, wrapPitchParagraph } from './text-layout';
 import type { PitchChart, PitchDeck, PitchMedia, PitchSlide, PitchThemeId } from './types';
 
 interface PitchPalette {
@@ -212,13 +213,13 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader, highlightRows });
   }
   function chart(data: PitchChart, box: PitchBox) {
-    if (isAdvancedChart(data)) {
-      if (data.type !== 'waterfall') write(data.unit, { ...box, h: 19 }, type.caption, secondary);
+    if (data.type === 'waterfall') {
       marks.push({ kind: 'chart', chart: data, box });
-      return;
+    } else {
+      write(data.unit, { ...box, h: 19 }, type.caption, secondary);
+      const inset = 23;
+      marks.push({ kind: 'chart', chart: data, box: { ...box, y: box.y + inset, h: box.h - inset } });
     }
-    write(data.unit, { ...box, h: 19 }, type.caption, secondary);
-    marks.push({ kind: 'chart', chart: data, box: { ...box, y: box.y + 21, h: box.h - 21 } });
   }
   function note(item: Note, { x, y, w, h }: PitchBox, dark = false) {
     const gap = bilingual && h >= 70 ? 36 : h < 70 ? 21 : 29;
@@ -375,13 +376,23 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       write(tr('推进路线', 'Next steps'), { x: right, y: 40, w: rightWidth, h: 24 }, 14, ink, true);
       rule(right, 66, rightWidth);
       write(slide.verdict, { x: right, y: 80, w: rightWidth, h: 64 }, 14, ink);
-      slide.actions.forEach((item, i) => {
-        const y = 155 + i * 71;
-        write(item.tag ?? String(i + 1).padStart(2, '0'), { x: right, y, w: 62, h: 22 }, 14, accent, true);
-        write(item.heading, { x: right + 67, y, w: rightWidth - 67, h: 37 }, 14, ink, true);
-        write(item.body, { x: right + 67, y: y + 25, w: rightWidth - 67, h: 42 }, 14, secondary);
-      });
       const target = slide.target ?? slide.metrics.at(2);
+      const stepTop = 155;
+      const stepBottom = target ? 445 : 520;
+      const stepHeight = Math.min(bilingual ? 90 : 75, (stepBottom - stepTop) / slide.actions.length);
+      const actionWidth = rightWidth - 67;
+      const size = bilingual && slide.actions.length === 4 ? 12 : 14;
+      const leading = size * 1.31;
+      slide.actions.forEach((item, i) => {
+        const y = stepTop + i * stepHeight;
+        const lines = item.heading.replace(/\r\n?/g, '\n').split('\n').flatMap(line =>
+          wrapPitchParagraph(line, actionWidth - 2, text => estimatePitchTextWidth(text, size)));
+        const headingHeight = Math.min(Math.ceil(lines.length * leading), stepHeight - 29);
+        const bodyY = y + headingHeight + 4;
+        write(item.tag ?? String(i + 1).padStart(2, '0'), { x: right, y, w: 62, h: 22 }, size, accent, true);
+        write(lines.join('\n'), { x: right + 67, y, w: actionWidth, h: headingHeight }, size, ink, true);
+        write(item.body, { x: right + 67, y: bodyY, w: actionWidth, h: y + stepHeight - bodyY - 5 }, size, secondary);
+      });
       if (target) {
         rule(right, 450, rightWidth, accent);
         write(target.label, { x: right, y: 466, w: rightWidth * .56, h: 26 }, 14, ink, true);

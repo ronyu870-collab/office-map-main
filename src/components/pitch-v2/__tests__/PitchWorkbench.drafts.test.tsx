@@ -7,7 +7,7 @@ import { PitchWorkbench } from '../PitchWorkbench';
 vi.mock('../client', () => ({ pitchRequest: vi.fn(), pitchHeaders: vi.fn() }));
 
 beforeEach(() => { localStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
   const store = createPitchDraftStore('owner');
@@ -80,4 +80,23 @@ it('恢复成稿并保存编辑，地图导入另起草稿', async () => {
   await waitFor(async () => expect(await store.getActiveDraftId()).not.toBe(original.id), { timeout: 1700 });
   expect(await store.loadDraft(original.id)).toMatchObject({ deck: { title: '已修改的客户提案' } });
   expect(await store.listDrafts()).toHaveLength(2);
+});
+
+it('IndexedDB 不可用且浏览器存储已满时，继续新建、切预设及找回本页编辑', async () => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('存储已满', 'QuotaExceededError'); });
+  render(<PitchWorkbench userId="owner" />);
+  const brief = await screen.findByRole('textbox', { name: '客户需求' });
+  fireEvent.change(brief, { target: { value: '手写需求' } });
+  fireEvent.click(screen.getByRole('button', { name: /国际律所 CBD 升级选址/ }));
+  const title = await screen.findByRole('textbox', { name: '方案标题' });
+  expect(screen.getByText(/草稿仅保留在当前页面/)).toBeInTheDocument();
+  fireEvent.change(title, { target: { value: '手写律所标题' } });
+  fireEvent.click(screen.getByRole('button', { name: '新建提案' }));
+  expect(await screen.findByRole('textbox', { name: '客户需求' })).toHaveValue('');
+  expect(screen.getByText(/草稿仅保留在当前页面/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(pitchPresets[1].title) }));
+  expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(pitchPresets[1].title);
+  fireEvent.click(screen.getByRole('button', { name: '新建提案' }));
+  fireEvent.click(await screen.findByRole('button', { name: '手写律所标题' }));
+  expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('手写律所标题');
 });
