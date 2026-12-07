@@ -244,4 +244,21 @@ describe('方案工作台', () => {
       candidates: expect.arrayContaining([expect.objectContaining({ buildingName: '正大中心', rentFreeMonths: 36, fitOutPerSqm: 2000 })]),
     });
   });
+
+  it('面积输入框随撤销重做同步，输入过程中可暂时清空', () => {
+    const onDeckChange = vi.fn();
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} onDeckChange={onDeckChange} />);
+    selectPage('三年期租金与装修总成本');
+    const area = screen.getByRole('spinbutton', { name: '面积 ㎡' });
+    expect(area).toHaveValue(1500);
+    fireEvent.change(area, { target: { value: '' } });
+    expect(area).toHaveValue(null);
+    expect(onDeckChange).toHaveBeenCalledTimes(1);
+    fireEvent.change(area, { target: { value: '8888' } });
+    expect(area).toHaveValue(8888);
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    expect(area).toHaveValue(1500);
+    fireEvent.click(screen.getByRole('button', { name: '重做' }));
+    expect(area).toHaveValue(8888);
+  });
 });

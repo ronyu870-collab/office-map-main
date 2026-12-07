@@ -1,4 +1,7 @@
 import { DAYS_PER_RENT_MONTH } from './cost-model';
+import { pitchCopy } from './locale';
+import { localizedNameForms, localizedTerm } from './localized-copy';
+import { matchPitchPhoto, pitchMediaCatalog } from './media-catalog';
 import type { PitchMarketSnapshot } from './outline-types';
 import type { PitchBuilding } from './server-data';
 import { pitchDeckSchema, type LeaseCostCandidate, type PitchDeck, type PitchSlide } from './types';
@@ -52,7 +55,44 @@ export function syncDeckWithCandidates(
     return { deck, summary: '至少保留 1 栋候选楼宇后再同步方案。' };
   }
   const byName = new Map(candidates.map(b => [b.name, b]));
+  const candidateByDisplayName = new Map(candidates.flatMap(row => [...localizedNameForms(row.name)].map(name => [name, row] as const)));
+  const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  const nameFor = (row: PitchBuilding) => localizedTerm(row.name, deck.language, 'name');
+  const marketFor = (row: PitchBuilding) => localizedTerm(row.submarket, deck.language, 'submarket');
+  const photoFor = (row: PitchBuilding) => row.photoSrc ? { src: row.photoSrc, alt: row.name } : undefined;
+  const leaseTerms = deck.slides.filter(slide => slide.kind === 'cost-model').flatMap(slide => slide.candidates);
+  const linkedNames = [...new Set(deck.slides.flatMap(slide => {
+    switch (slide.kind) {
+      case 'dual-showcase': return slide.properties.map(item => item.name);
+      case 'property-gallery': return slide.properties.map(item => item.name);
+      case 'comparison': return slide.options.map(item => item.name);
+      case 'cost-model': return slide.candidates.map(item => item.buildingName);
+      case 'spotlight': return [slide.buildingName];
+      default: return [];
+    }
+  }))];
   const updatedAreas = new Set<string>();
+
+  function references(oldNames: string[], nextRows: readonly PitchBuilding[]) {
+    const retained = new Set(oldNames.map(name => candidateByDisplayName.get(name)));
+    const additions = nextRows.filter(row => !retained.has(row));
+    const replacements = new Map<string, string>();
+    oldNames.filter(name => !nextRows.some(row => row === candidateByDisplayName.get(name))).forEach((name, index) => {
+      const replacement = additions[index];
+      for (const alias of localizedNameForms(name)) {
+        const eastAsian = /\p{Script=Han}/u.test(alias);
+        replacements.set(alias, replacement
+          ? (eastAsian ? replacement.name : localizedTerm(replacement.name, 'en', 'name'))
+          : (eastAsian ? '本轮候选楼宇' : 'current shortlist'));
+      }
+    });
+    const patterns = [...replacements.keys()].sort((a, b) => b.length - a.length).map(name => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return /\p{Script=Han}/u.test(name) ? escaped : `(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`;
+    });
+    const matcher = patterns.length ? new RegExp(patterns.join('|'), 'gu') : undefined;
+    return (text: string) => matcher ? text.replace(matcher, match => replacements.get(match) ?? match) : text;
+  }
 
   const nextSlides: PitchSlide[] = deck.slides.map(slide => {
     switch (slide.kind) {
@@ -91,6 +131,82 @@ export function syncDeckWithCandidates(
         });
         updatedAreas.add('对比表');
         return { ...slide, options };
+      }
+
+      case 'dual-showcase': {
+        const subset = candidates.slice(0, 3);
+        const oldNames = slide.properties.map(item => item.name);
+        const replace = references(oldNames, subset);
+        const previous = new Map(slide.properties.map(item => [candidateByDisplayName.get(item.name), item]));
+        const priorPreferred = slide.properties.find(item => item.recommended);
+        const priorPreferredRow = priorPreferred && candidateByDisplayName.get(priorPreferred.name);
+        const preferred = priorPreferred && (priorPreferredRow && subset.includes(priorPreferredRow) ? priorPreferredRow : subset[0]);
+        const changed = oldNames.length !== subset.length || subset.some(row => !previous.has(row));
+        const properties = subset.map(row => {
+          const prior = previous.get(row);
+          const terms = leaseTerms.find(item => candidateByDisplayName.get(item.buildingName) === row);
+          const area = row.vacantArea ?? row.totalArea;
+          const knownArea = row.vacantArea != null
+            ? (deck.language === 'bilingual' ? '空置 / Vacant area' : tr('空置面积', 'Vacant area'))
+            : (deck.language === 'bilingual' ? '总面积 / Total area' : tr('季度总面积', 'Total area'));
+          const rent = row.rentPerSqmDay == null
+            ? measure(row.effectiveRent, deck.language === 'en' ? 'RMB/m²/mo' : '元/㎡/月')
+            : measure(row.rentPerSqmDay, deck.language === 'en' ? 'RMB/m²/day' : '元/㎡/天');
+          const freeRent = prior?.facts.find(fact => /免租|rent.free/i.test(fact.label))?.value;
+          const facts = [
+            { label: area == null ? tr('面积', 'Area') : knownArea, value: measure(area, deck.language === 'en' ? 'm²' : '㎡') },
+            { label: row.rentPerSqmDay == null ? tr('净有效租金', 'Eff. rent') : tr('日租金', 'Daily rent'), value: rent },
+            prior?.facts.find(fact => !/面积|area|租金|rent|物业费|mgmt fee/i.test(fact.label)) ??
+              { label: tr('物业费', 'Mgmt fee'), value: measure(row.managementFee, deck.language === 'en' ? 'RMB/m²/mo' : '元/㎡/月') },
+            { label: tr('免租期', 'Rent-free'), value: terms ? measure(terms.rentFreeMonths, deck.language === 'en' ? 'mo' : '个月') : freeRent ?? pending },
+          ].map(fact => fact.value === pending ? { ...fact, value: tr(pending, 'Pending') } : fact);
+          return {
+            ...prior, name: nameFor(row), submarket: marketFor(row),
+            tagline: prior?.tagline ?? marketFor(row), recommended: row === preferred,
+            role: row === preferred && !prior?.recommended ? undefined : prior?.role,
+            image: prior?.image ?? matchPitchPhoto({ use: 'market', submarket: row.submarket, authorized: photoFor(row) }),
+            specs: [marketFor(row), row.metroSummary].filter(Boolean).join(' · '),
+            headlineMetric: rent === pending ? undefined : rent,
+            facts,
+          };
+        });
+        updatedAreas.add('楼宇对标画册');
+        const takeaway = replace(slide.takeaway);
+        const quarter = quarterNote(subset);
+        const hasCatalogPhoto = properties.some(item => pitchMediaCatalog.some(photo => photo.src === item.image.src));
+        const sourceNote = [quarter && localizedTerm(quarter, deck.language),
+          hasCatalogPhoto && tr('图库图片为环境参考', 'Reference photography')].filter(Boolean).join(' · ');
+        return { ...slide, title: replace(slide.title), properties,
+          takeaway: takeaway === slide.takeaway ? takeaway : tr('核对候选楼宇报价、免租期与交付条件', 'Verify asking rents, rent-free periods and handover terms'),
+          takeawayMetric: changed ? undefined : slide.takeawayMetric,
+          speakerNotes: slide.speakerNotes && replace(slide.speakerNotes) === slide.speakerNotes ? slide.speakerNotes : undefined,
+          sourceNote: sourceNote || (!changed ? slide.sourceNote : undefined) };
+      }
+
+      case 'executive-summary': {
+        const barNames = slide.bars?.map(item => item.name) ?? [];
+        const oldNames = linkedNames.length ? linkedNames : barNames;
+        const replace = references(oldNames, candidates);
+        const title = replace(slide.title);
+        const verdict = replace(slide.verdict);
+        const rationale = slide.rationale.map(item => ({ heading: replace(item.heading), body: replace(item.body) }));
+        const actions = slide.actions.map(item => ({ ...item, heading: replace(item.heading), body: replace(item.body) }));
+        const metrics = slide.metrics.map(item => {
+          const label = replace(item.label);
+          const detail = item.detail && replace(item.detail);
+          return label === item.label && detail === item.detail ? item : { ...item, label, detail, value: '—', delta: undefined };
+        });
+        const bars = slide.bars?.flatMap(item => {
+          const row = candidateByDisplayName.get(item.name);
+          if (row) return [{ ...item, name: nameFor(row), sub: marketFor(row) }];
+          // A previous building's cost cannot be attributed to its replacement.
+          return oldNames.includes(item.name) ? [] : [item];
+        });
+        const speakerNotes = slide.speakerNotes && replace(slide.speakerNotes) === slide.speakerNotes ? slide.speakerNotes : undefined;
+        const next = { ...slide, title, verdict, rationale, actions, metrics, speakerNotes, bars: bars?.length ? bars : undefined };
+        if (JSON.stringify(next) === JSON.stringify(slide)) return slide;
+        updatedAreas.add('执行摘要');
+        return next;
       }
 
       case 'property-gallery': {

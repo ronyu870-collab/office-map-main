@@ -351,6 +351,10 @@ export function localizedTerm(value: string, language?: PitchLanguage, field?: s
   return pitchCopy(language, value.replace(/\n/g, ''), english.replace(/\n/g, ' '));
 }
 
+export function localizedNameForms(name: string) {
+  return new Set([name, englishTerm(name), ...[...terms].flatMap(([zh, en]) => en === name ? [zh] : [])]);
+}
+
 const shortBilingual = new Map<string, string>([
   ["租户选址咨询", "选址 / Selection"],
   ["租金物业", "租金 / Rent"],

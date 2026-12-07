@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { syncDeckWithCandidates } from '../deck-sync';
 import { refinePitchDeck, type PitchRefineWritingPort } from '../refine';
-import { createSampleSiteSelectionDeck } from '../sample-deck';
+import { createPitchPreset, createSampleSiteSelectionDeck } from '../sample-deck';
 import type { PitchBuilding } from '../server-data';
 import { pitchDeckSchema, type PitchDeck } from '../types';
 import { auditPitchDeck, autoFixPitchDeck } from '../visual-audit';
@@ -69,6 +69,37 @@ describe('Stage 3 自动视觉体检与一键优化', () => {
 });
 
 describe('Stage 3 顶部换楼全文联动', () => {
+  it('律所双语画册换楼刷新楼名、地区、条款和推荐图片，摘要清理旧楼名与成本', () => {
+    const { deck } = createPitchPreset('law-firm', 'bilingual');
+    const retained = { ...b2, name: '财富金融中心' };
+    const replacement = { ...b1, name: '新科中心', submarket: '金融街', photoSrc: '/pitch-studio/submarket-lize-atrium.webp' };
+    const { deck: synced, summary } = syncDeckWithCandidates(deck, [replacement, retained, b3]);
+    const original = deck.slides.find(slide => slide.kind === 'dual-showcase')!;
+    const showcase = synced.slides.find(slide => slide.kind === 'dual-showcase')!;
+    expect(showcase.properties.map(item => item.name)).toEqual(['新科中心', 'FFC', b3.name]);
+    expect(showcase.properties[0]).toMatchObject({
+      submarket: 'Financial Street', headlineMetric: '19.73 元/㎡/天', recommended: true,
+      image: { src: replacement.photoSrc, alt: replacement.name },
+    });
+    expect(showcase.properties[0].facts).toEqual(expect.arrayContaining([
+      { label: '空置 / Vacant area', value: '9,800 ㎡' },
+      { label: '日租金 / Daily rent', value: '19.73 元/㎡/天' },
+      { label: '免租期 / Rent-free', value: '待核实 / Pending' },
+    ]));
+    expect(showcase.properties[1].image).toEqual(original.properties[1].image);
+    expect(showcase.properties[1].facts.find(fact => fact.label.includes('免租'))?.value).toBe(original.properties[1].facts[3].value);
+    expect(showcase.properties[2].image?.src).toBe('/pitch-studio/submarket-wangjing-tech.webp');
+    const executive = synced.slides.find(slide => slide.kind === 'executive-summary')!;
+    expect(executive.title).toContain(replacement.name);
+    expect(executive.bars?.map(bar => bar.name)).toEqual(['FFC']);
+    expect(JSON.stringify([showcase, executive])).not.toMatch(/正大中心|CP Center|望京浦项中心|POSCO/);
+    expect(summary).toContain('楼宇对标画册');
+    expect(summary).toContain('执行摘要');
+
+    const reduced = syncDeckWithCandidates(synced, [replacement]).deck.slides.find(slide => slide.kind === 'dual-showcase')!;
+    expect(reduced.properties.map(item => item.name)).toEqual([replacement.name]);
+  });
+
   it('替换候选楼宇后同步对比表、画廊、精讲、成本与封面，同时保留自定义列、手写备注与条款', () => {
     const deck: PitchDeck = {
       title: '北京办公选址方案',

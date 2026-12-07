@@ -27,6 +27,7 @@ const quickExamples = [
 ] as const;
 
 const formatDraftTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
 
 function newDraft(handoff?: PitchHandoffNavigation | null, projectId?: string, language = handoff?.language): PitchDraftContent {
   const source = handoff?.source;
@@ -98,12 +99,13 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const task = queue.current.catch(() => undefined).then(async () => {
       if (pending.current !== snapshot) return;
       await store.saveDraft(namedDraft(snapshot));
+      const sessionOnly = store.hasSessionOnlyDrafts();
       if (pending.current === snapshot) {
         pending.current = null;
         saved.current = snapshot;
-        if (mounted.current) setSaveStatus('已自动保存');
+        if (mounted.current) setSaveStatus(sessionOnly ? sessionOnlyStatus : '已自动保存');
       }
-      if (mounted.current && snapshot.id === entry.current.id && window.location.hash === importedHash.current) {
+      if (!sessionOnly && mounted.current && snapshot.id === entry.current.id && window.location.hash === importedHash.current) {
         const url = new URL(window.location.href);
         if (importedHash.current.startsWith('#add-to-pitch=')) url.hash = '';
         if (entry.current.projectId) {
@@ -136,9 +138,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }, [draft, flush, ready]);
 
   useEffect(() => {
-    if (saveStatus !== '正在保存…' && saveStatus !== '草稿未保存') return;
+    if (saveStatus !== '正在保存…' && saveStatus !== '草稿未保存' && saveStatus !== sessionOnlyStatus) return;
     function protect(event: BeforeUnloadEvent) {
-      if (!pending.current) return;
+      if (!pending.current && !store.hasSessionOnlyDrafts()) return;
       event.preventDefault();
       event.returnValue = '';
     }
@@ -151,7 +153,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       window.removeEventListener('beforeunload', protect);
       document.removeEventListener('visibilitychange', saveWhenHidden);
     };
-  }, [flush, saveStatus]);
+  }, [flush, saveStatus, store]);
 
   const editDeck = useCallback((next: PitchDeck) => setDraft(current =>
     current.deck === next ? current : { ...current, deck: next }), []);
@@ -176,6 +178,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
           setSaveStatus(action === 'continue' ? '已自动保存' : '');
         }
       }
+      if (store.hasSessionOnlyDrafts()) setSaveStatus(sessionOnlyStatus);
       setRecent(await store.listDrafts());
     } catch {
       setError('当前草稿尚未保存，请保留本页并重试。');
@@ -196,7 +199,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       saved.current = next;
       setDraft(next);
       setEdition(value => value + 1);
-      setSaveStatus('已自动保存');
+      setSaveStatus(store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存');
       setRecent(await store.listDrafts());
     } catch {
       setError('无法保存场景提案，请重试。');

@@ -138,8 +138,6 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
   const options: PptxGenJS.IChartOpts = {
     ...toInches(box),
     chartColors: (mark.showLegend === false && stacked ? stackedLegendColors(page) : [...chartColors]).map(hex),
-    chartArea: { fill: { color: hex(palette.canvas) } },
-    plotArea: { fill: { color: hex(palette.canvas) } },
     showLegend: mark.showLegend ?? true, legendPos: 'b', legendFontFace: fontFor(chart.series.map(({ name }) => name).join('')),
     legendColor: hex(palette.secondary), legendFontSize: pitchTypography.caption,
     catAxisLabelColor: hex(palette.secondary), catAxisLabelFontSize: pitchTypography.caption,

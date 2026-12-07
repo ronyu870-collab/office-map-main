@@ -177,22 +177,25 @@ function NumberField({ label, name, value, min = 0, positive, max, placeholder, 
   placeholder?: string;
   onChange: (value: number | undefined) => void;
 }) {
-  const [draft, setDraft] = useState(String(value ?? ''));
+  const [draft, setDraft] = useState(() => ({ value, text: String(value ?? '') }));
+  if (draft.value !== value) setDraft({ value, text: String(value ?? '') });
   return <label className={styles.numberField}>
     <span>{label}</span>
     <input type="number" inputMode={min < 0 ? undefined : 'decimal'}
-      aria-label={name ?? label} value={draft} min={min} max={max} step="any" placeholder={placeholder}
+      aria-label={name ?? label} value={draft.text} min={min} max={max} step="any" placeholder={placeholder}
       onChange={event => {
         const input = event.currentTarget;
-        setDraft(input.value);
         if (!input.value && !input.validity.badInput && placeholder) {
+          setDraft({ value: undefined, text: '' });
           onChange(undefined);
           return;
         }
         const next = input.valueAsNumber;
-        if (Number.isFinite(next) && input.validity.valid && (!positive || next > 0)) onChange(next);
+        const valid = Number.isFinite(next) && input.validity.valid && (!positive || next > 0);
+        setDraft({ value: valid ? next : value, text: input.value });
+        if (valid) onChange(next);
       }}
-      onBlur={() => setDraft(String(value ?? ''))}
+      onBlur={() => setDraft({ value, text: String(value ?? '') })}
     />
   </label>;
 }
@@ -518,7 +521,7 @@ export function PitchStudioV2Preview({
   loadBuildingPhotos?: (buildingIds: string[], signal: AbortSignal) => Promise<AuthorizedBuildingPhoto[]>;
 }) {
   const lifetime = usePitchRequestLifetime();
-  const [{ deck, past, future }, setHistory] = useState({ deck: initialDeck, past: [] as PitchDeck[], future: [] as PitchDeck[] });
+  const [{ deck, past, future, revision }, setHistory] = useState({ deck: initialDeck, past: [] as PitchDeck[], future: [] as PitchDeck[], revision: 0 });
   useEffect(() => { onDeckChange?.(deck); }, [deck, onDeckChange]);
   const [activeId, setActiveId] = useState(initialDeck.slides[0].id);
   const [presenting, setPresenting] = useState(false);
@@ -529,7 +532,8 @@ export function PitchStudioV2Preview({
   const [notice, setNotice] = useState('');
   const [refineScope, setRefineScope] = useState<'slide' | 'deck'>('slide');
   const [refineInput, setRefineInput] = useState('');
-  const [pendingRefine, setPendingRefine] = useState<RefinePitchResult | null>(null);
+  const [pendingRefine, setPendingRefine] = useState<(RefinePitchResult & { revision: number }) | null>(null);
+  const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
   const [buildingPhotos, setBuildingPhotos] = useState<AuthorizedBuildingPhoto[]>([]);
   const [showDirectory, setShowDirectory] = useState(false);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' }>();
@@ -551,18 +555,19 @@ export function PitchStudioV2Preview({
     }
   }, [presenting]);
 
-  const commitDeck = useCallback((updater: PitchDeck | ((current: PitchDeck) => PitchDeck)) => {
+  const commitDeck = useCallback((updater: PitchDeck | ((current: PitchDeck) => PitchDeck), expectedRevision?: number) => {
     setHistory(current => {
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) return current;
       const next = typeof updater === 'function' ? updater(current.deck) : updater;
       if (next === current.deck) return current;
-      return { deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: [] };
+      return { deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: [], revision: current.revision + 1 };
     });
   }, []);
 
   const undo = useCallback(() => {
     setHistory(current => {
       const prior = current.past.at(-1);
-      return prior ? { deck: prior, past: current.past.slice(0, -1), future: [current.deck, ...current.future.slice(0, MAX_HISTORY - 1)] } : current;
+      return prior ? { deck: prior, past: current.past.slice(0, -1), future: [current.deck, ...current.future.slice(0, MAX_HISTORY - 1)], revision: current.revision + 1 } : current;
     });
     setPendingRefine(null);
   }, []);
@@ -570,7 +575,7 @@ export function PitchStudioV2Preview({
   const redo = useCallback(() => {
     setHistory(current => {
       const [next, ...rest] = current.future;
-      return next ? { deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: rest } : current;
+      return next ? { deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: rest, revision: current.revision + 1 } : current;
     });
     setPendingRefine(null);
   }, []);
@@ -729,7 +734,7 @@ export function PitchStudioV2Preview({
       const result = onRefine ? await onRefine(payload, signal) : await refinePitchDeck(payload);
       signal.throwIfAborted();
       if (result.changes.length) {
-        setPendingRefine(result);
+        setPendingRefine({ ...result, revision });
       } else {
         setNotice(result.summary);
       }
@@ -742,8 +747,8 @@ export function PitchStudioV2Preview({
   }
 
   function applyPendingRefine() {
-    if (!pendingRefine) return;
-    commitDeck(pendingRefine.deck);
+    if (!pendingRefine || staleRefine) return;
+    commitDeck(pendingRefine.deck, pendingRefine.revision);
     if (pendingRefine.focusSlideId) setActiveId(pendingRefine.focusSlideId);
     setNotice(pendingRefine.summary);
     setPendingRefine(null);
@@ -913,11 +918,13 @@ export function PitchStudioV2Preview({
           <section className={styles.refineBar} aria-label="一句话 AI 改稿">
             {pendingRefine && <div className={styles.refinePreview} role="region" aria-label="改稿预览">
               <div>
-                <strong>{pendingRefine.summary}</strong>
-                <ul>{pendingRefine.changes.map(item => <li key={item}>{item}</li>)}</ul>
+                {staleRefine ? <strong role="status">稿件已更新，请重新生成预览</strong> : <>
+                  <strong>{pendingRefine.summary}</strong>
+                  <ul>{pendingRefine.changes.map(item => <li key={item}>{item}</li>)}</ul>
+                </>}
               </div>
               <div className={styles.refinePreviewActions}>
-                <button type="button" className={`${styles.button} ${styles.primary} ${styles.compactBtn}`} onClick={applyPendingRefine}>应用改动</button>
+                <button type="button" className={`${styles.button} ${styles.primary} ${styles.compactBtn}`} disabled={staleRefine} onClick={applyPendingRefine}>应用改动</button>
                 <button type="button" className={`${styles.button} ${styles.compactBtn}`} onClick={() => setPendingRefine(null)}>放弃</button>
               </div>
             </div>}

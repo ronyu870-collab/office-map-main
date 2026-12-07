@@ -155,7 +155,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       strength: text.optional(),
       watchout: text.optional(),
       role: text.optional(),
-    })).min(2).max(3),
+    })).min(1).max(3),
     takeaway: text,
     takeawayMetric: text.optional(),
   }),

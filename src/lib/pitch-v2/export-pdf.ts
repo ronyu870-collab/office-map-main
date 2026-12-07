@@ -10,6 +10,7 @@ import {
 import { preparePitchExportImage } from './export-pptx';
 import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
+import { wrapPitchParagraph } from './text-layout';
 import { pitchDeckSchema, type PitchDeck } from './types';
 
 const { width, height } = pitchCanvas;
@@ -18,10 +19,6 @@ const color = (hex: string) => rgb(
   parseInt(hex.slice(3, 5), 16) / 255,
   parseInt(hex.slice(5, 7), 16) / 255,
 );
-const closing = /^[，。！？；：、）】》〉」』％…,.!?;:%)\]}]/u;
-const opening = /[（【《〈「『(\[{]$/u;
-const wordOrGlyph = /[\p{Script=Latin}\d]+(?:[.\-/'’][\p{Script=Latin}\d]+)*|[^\S\n]+|./gu;
-
 type TextMark = Extract<PitchMark, { kind: 'text' }>;
 
 interface GlyphBytes extends Uint8Array {
@@ -61,28 +58,6 @@ const pitchFontkit = {
   },
 };
 
-function wrapParagraph(text: string, available: number, measure: (text: string) => number): string[] {
-  const words = (text.match(wordOrGlyph) ?? []).flatMap(word => measure(word) > available ? Array.from(word) : [word]);
-  const lines: string[] = [];
-  let start = 0;
-  while (start < words.length) {
-    let candidate = '';
-    let end = start;
-    let breakAt = start;
-    for (; end < words.length; end++) {
-      candidate += words[end];
-      const trimmed = candidate.trim();
-      if (measure(trimmed) > available) break;
-      if (!opening.test(trimmed) && !closing.test(words[end + 1] ?? '')) breakAt = end + 1;
-    }
-    const next = end === words.length ? end : Math.max(breakAt > start ? breakAt : end, start + 1);
-    lines.push(words.slice(start, next).join('').trim());
-    start = next;
-    while (start < words.length && !words[start].trim()) start++;
-  }
-  return lines.length ? lines : [''];
-}
-
 function pdfPainter(page: PDFPage, font: PDFFont) {
   const sizes = new Map<string, number>();
   const measure = (text: string, size: number) => {
@@ -103,7 +78,7 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
     if (maxLines < 1) return;
     const available = box.w - (bold ? .5 : .1);
     const lineWidth = (line: string) => measure(line, size);
-    const lines = mark.text.replace(/\r\n?/g, '\n').split('\n').flatMap(line => wrapParagraph(line, available, lineWidth));
+    const lines = mark.text.replace(/\r\n?/g, '\n').split('\n').flatMap(line => wrapPitchParagraph(line, available, lineWidth));
     if (lines.length > maxLines) {
       lines.length = maxLines;
       const last = Array.from(lines[maxLines - 1]);
@@ -155,7 +130,7 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
-        const lines = cell.split('\n').flatMap(value => wrapParagraph(value, width - 2 * inset, line => measure(line, size)));
+        const lines = cell.split('\n').flatMap(value => wrapPitchParagraph(value, width - 2 * inset, line => measure(line, size)));
         const textHeight = size * 1.21 + (lines.length - 1) * size * 1.31;
         const padding = Math.max((rowHeight - textHeight) / 2, 1);
         write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 },
