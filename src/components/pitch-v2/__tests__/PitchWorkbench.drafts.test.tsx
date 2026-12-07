@@ -4,7 +4,10 @@ import { createPitchDraftStore } from '@/src/lib/pitch-v2/draft-store';
 import { createSampleSiteSelectionDeck, pitchPresets } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchWorkbench } from '../PitchWorkbench';
 
-vi.mock('../client', () => ({ pitchRequest: vi.fn(), pitchHeaders: vi.fn() }));
+vi.mock('../client', async original => ({
+  ...await original<typeof import('../client')>(),
+  pitchRequest: vi.fn(),
+}));
 
 beforeEach(() => { localStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });

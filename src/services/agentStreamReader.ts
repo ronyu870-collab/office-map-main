@@ -1,3 +1,4 @@
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { agentStreamEventSchema, type AgentProgressEvent } from '@/src/lib/intelligence/agent/agentStreamProtocol';
 import { QueryClientError } from './queryClientErrors';
 
@@ -14,6 +15,7 @@ export type AgentStreamFinal =
 export async function readAgentEventStream(
   response: Response, signal: AbortSignal,
   onProgress: (event: AgentProgressEvent) => void,
+  idleTimeoutMs = 30_000,
 ): Promise<AgentStreamFinal> {
   if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
     const failureCode = response.status === 403 ? 'access_denied' : response.status === 429 ? 'rate_limited' : undefined;
@@ -25,7 +27,8 @@ export async function readAgentEventStream(
   let buffer = '', size = 0, terminal: AgentStreamFinal | undefined;
   let started: string | undefined;
   const consume = (frame: string) => {
-    const lines = frame.split('\n');
+    const lines = frame.split('\n').filter(line => line && !line.startsWith(':'));
+    if (!lines.length) return;
     const eventLines = lines.filter(line => line.startsWith('event: '));
     const dataLines = lines.filter(line => line.startsWith('data: '));
     if (eventLines.length !== 1 || dataLines.length < 1 || terminal)
@@ -56,8 +59,13 @@ export async function readAgentEventStream(
   };
   try {
     while (!terminal) {
-      signal.throwIfAborted();
-      const chunk = await reader.read().catch(() => {
+      const chunk = await withRequestTimeout(idleTimeoutMs, signal, async readSignal => {
+        for (;;) {
+          const next = await reader.read();
+          readSignal.throwIfAborted();
+          if (next.done || next.value.byteLength > 0) return next;
+        }
+      }).catch(() => {
         throw new QueryClientError('network', errorMessage, undefined, 'stream_interrupted', started);
       });
       if (chunk.done) break;
@@ -80,7 +88,7 @@ export async function readAgentEventStream(
     if (error instanceof QueryClientError) throw error;
     throw new QueryClientError('protocol', errorMessage);
   } finally {
-    await reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

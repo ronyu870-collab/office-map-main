@@ -1180,14 +1180,14 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     replayConflictPages.add(page);
     let replacement;
     try {
-      const [oldResponse, newResponse] = await Promise.all([
+      const [confirmation, newResponse] = await Promise.all([
         page.waitForResponse(response => chatPath(response.url()) && response.status() === 409
-          && response.request().postDataJSON()?.message?.id === cancelled.message.id),
+          && response.request().postDataJSON()?.message?.id === cancelled.message.id)
+          .then(async response => (await response.json()).error),
         page.waitForResponse(response => chatPath(response.url()) && response.status() === 200
           && response.request().postDataJSON()?.message?.id !== cancelled.message.id),
         composerButton(page, '重试').click(),
       ]);
-      const confirmation = (await oldResponse.json()).error;
       assert.equal(confirmation.retryNewAttempt, true);
       replacement = newResponse.request().postDataJSON();
       assert.equal(replacement.message.id, confirmation.retryMessageId);
@@ -1204,7 +1204,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
 
 
     // Real Next.js completes the request and saves it. Only client delivery
-    // drops, so the browser's retry must recover exactly the original turn.
+    // drops, so the browser automatically recovers exactly the original turn.
     let disconnectError;
     await page.route('**' + api + '/chat', async route => {
       try {
@@ -1215,14 +1215,13 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       await route.abort('connectionreset');
     }, { times: 1 });
     const retried = await send(page, prompts.retry[0]);
-    await page.getByRole('alert').getByText(/连接已中断/).waitFor();
+    await until(async () => await promptInput(page).inputValue() === '', '断线后自动回读成功');
+    await question(page, prompts.retry[0]).waitFor();
+    await answers(page).last().waitFor();
     if (disconnectError) throw disconnectError;
     assert.equal(report.errors.simulatedDisconnects, 1, 'simulatedDisconnects count');
-    const recoveryBefore = modelRequests.filter(entry => entry.text === prompts.retry[0]).length;
-    assert.equal(recoveryBefore, 1);
-    await composerButton(page, '重试').click();
-    await question(page, prompts.retry[0]).waitFor();
-    await until(async () => await promptInput(page).inputValue() === '', '原消息重试回读成功');
+    assert.equal(await page.locator('main').getByRole('alert').count(), 0, '断线自动恢复后不应显示报错');
+    assert.equal(modelRequests.filter(entry => entry.text === prompts.retry[0]).length, 1);
     const duplicate = () => apiRequest(app, owner, '/chat', 'POST', retried);
     await Promise.all([rejected(duplicate(), 409, 'CONFLICT'), rejected(duplicate(), 409, 'CONFLICT')]);
     assert.equal(modelRequests.filter(entry => entry.text === prompts.retry[0]).length, 1);

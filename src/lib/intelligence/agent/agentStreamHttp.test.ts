@@ -35,6 +35,36 @@ describe('authenticated Agent streaming HTTP envelope', () => {
     expect(state.run).toHaveBeenCalledOnce();
   });
 
+  it.each(['finish', 'cancel'])('sends a heartbeat and clears it on %s', async ending => {
+    vi.useFakeTimers();
+    const release = Promise.withResolvers<Response>();
+    const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const terminal = Response.json({ requestId, status: 'already_received' }, { status: 202 });
+    try {
+      state.run.mockReset().mockReturnValueOnce(release.promise);
+      const response = handleAgentStream(request(), fakeDeps);
+      expect(response.headers.get('cache-control')).toBe('private, no-cache, no-store, no-transform');
+      const reader = response.body!.getReader();
+      const tick = reader.read();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await tick).value)).toBe(': keep-alive\n\n');
+      if (ending === 'cancel') {
+        await reader.cancel();
+        expect((state.run.mock.calls[0][0] as Request).signal.aborted).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } else {
+        release.resolve(terminal);
+        expect(decoder.decode((await reader.read()).value)).toContain('event: run_already_received');
+        expect(await reader.read()).toEqual({ done: true, value: undefined });
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    } finally {
+      release.resolve(terminal);
+      vi.useRealTimers();
+    }
+  });
+
   it('returns an identified pending response for a duplicate durable receipt', async () => {
     const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     state.run.mockReset().mockResolvedValueOnce(Response.json({ requestId, status: 'already_received' }, { status: 202 }));

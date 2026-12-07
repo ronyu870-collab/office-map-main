@@ -8,6 +8,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
+import { runAbortable } from '@/src/lib/requestTimeout';
 import {
   ColliersAiClientError, createConversation, createConversationChat, deleteConversationById, errorCode,
   fetchAiStatus, fetchMapSelection, fetchConversationDetail, fetchConversations, friendlyError, renameConversationById, retryMessageIdFromConflict,
@@ -30,6 +31,7 @@ const HISTORY_GROUPS = ['今天', '昨天', '近 7 天', '更早'] as const;
 const shanghaiDay = (date: Date) => Date.parse(SHANGHAI_DATE.format(date)) / 86_400_000;
 const MAP_LABELS = { profile: '楼宇概况', compare: '楼宇对比', rent_trend: '租金趋势', peers: '同类楼宇' };
 const WIDE = '(min-width: 60rem)';
+const RECONCILE_DELAY_MS = 1200;
 const subscribeWide = (change: () => void) => {
   const query = window.matchMedia(WIDE);
   query.addEventListener('change', change);
@@ -367,7 +369,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     async function reconcile(target: ActiveConversation, messageId: string) {
       const id = target.reference.id;
       const restored = await fetchConversationDetail(id, signal).catch(error => {
-        if (!signal.aborted) markUnreadable(id, error);
+        if (!signal.aborted && ['NOT_FOUND', 'FORBIDDEN'].includes(errorCode(error) ?? '')) markUnreadable(id, error);
         throw error;
       });
       signal.throwIfAborted();
@@ -389,14 +391,38 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, selection);
       if (!confirmation) {
         signal.throwIfAborted();
-        throw target.chat.error ?? new TypeError('Network stream ended before persistence receipt');
+        const error = target.chat.error;
+        if (error instanceof ColliersAiClientError || errorCode(error)) throw error;
+        throw new ColliersAiClientError('未收到回答保存确认。', 503, 'DISCONNECTED');
       }
       if (operation.current === controller) updateTitle(target.reference.id, confirmation.title);
     }
     async function sendOrRecover(target: ActiveConversation, questionId: string) {
       try { await sendTurn(target, questionId); }
       catch (error) {
-        if (errorCode(error) !== 'CONFLICT' || retryMessageIdFromConflict(error) || !await reconcile(target, questionId)) throw error;
+        signal.throwIfAborted();
+        if (operation.current !== controller || retryMessageIdFromConflict(error)
+          || !['CONFLICT', 'DISCONNECTED', 'TIMEOUT', 'TURN_CONFIRMATION_PENDING'].includes(errorCode(error) ?? '')) throw error;
+        let failure = error;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          signal.throwIfAborted();
+          if (operation.current !== controller) throw failure;
+          try {
+            if (await reconcile(target, questionId)) return;
+          } catch (recoveryError) {
+            if (!['CONFLICT', 'DISCONNECTED', 'TIMEOUT'].includes(errorCode(recoveryError) ?? '')) throw recoveryError;
+            failure = recoveryError;
+          }
+          if (attempt === 0) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await runAbortable(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, RECONCILE_DELAY_MS); }));
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+        }
+        throw failure;
       }
     }
     try {

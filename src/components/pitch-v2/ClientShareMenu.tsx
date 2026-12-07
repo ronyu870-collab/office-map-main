@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { clientShareDays, clientShareReceiptSchema } from '@/src/lib/pitch-v2/client-share';
 import type { ApprovedShareSource } from '@/src/lib/pitch/workspace/client-share-source';
 import { pitchClientSharePath } from '@/src/lib/pitch/workspace/shareLink';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
 import styles from './pitch-v2.module.css';
 
@@ -52,17 +53,21 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
     const requestId = request.current.id;
     setBusy(true);
     try {
-      let headers: Awaited<ReturnType<typeof pitchHeaders>>;
-      try { headers = await pitchHeaders(); }
-      catch { setError('请先登录工作台，再创建客户链接。'); return; }
-      const response = await fetch('/api/intelligence/pitch/workspace?action=share_v2_create', {
-        method: 'POST', cache: 'no-store',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          expiresInDays: days, clientApproved: true, requestId, sourceProject,
-        }),
+      const shared = await withRequestTimeout(60_000, undefined, async signal => {
+        const headers = await pitchHeaders().catch(() => null);
+        signal.throwIfAborted();
+        if (!headers) return null;
+        const response = await fetch('/api/intelligence/pitch/workspace?action=share_v2_create', {
+          method: 'POST', cache: 'no-store', signal,
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            expiresInDays: days, clientApproved: true, requestId, sourceProject,
+          }),
+        });
+        return { response, payload: await response.json().catch(() => null) };
       });
-      const payload = await response.json().catch(() => null);
+      if (!shared) { setError('请先登录工作台，再创建客户链接。'); return; }
+      const { response, payload } = shared;
       if (!response.ok) {
         setError(response.status === 401 ? '请先登录工作台，再创建客户链接。'
           : response.status >= 500 ? '分享服务暂不可用，请稍后重试。'

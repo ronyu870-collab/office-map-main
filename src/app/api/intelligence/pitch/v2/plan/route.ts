@@ -3,6 +3,7 @@ import { planRequestSchema } from '@/src/lib/pitch-v2/outline-types';
 import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export const POST = withPitchRequest(async context => {
   const input = planRequestSchema.safeParse(await context.request.json().catch(() => null));

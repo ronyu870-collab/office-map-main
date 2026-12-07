@@ -16,7 +16,7 @@ import { PitchStudioV2Preview } from './PitchStudioV2Preview';
 import { scenarioNames } from './labels';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
-import { pitchHeaders, pitchRequest } from './client';
+import { pitchRequest, usePitchRequestLifetime } from './client';
 import styles from './workbench.module.css';
 
 const quickExamples = [
@@ -56,6 +56,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const [busy, setBusy] = useState(false);
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState('');
+  const lifetime = usePitchRequestLifetime();
   const [saveStatus, setSaveStatus] = useState('');
   const saved = useRef<PitchDraftContent | null>(null);
   const pending = useRef<PitchDraftContent | null>(null);
@@ -207,10 +208,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     }
   }
 
-  const handleSyncBuildings = useCallback(async (currentDeck: PitchDeck, buildingIds: string[]) => {
+  const handleSyncBuildings = useCallback(async (currentDeck: PitchDeck, buildingIds: string[], signal: AbortSignal) => {
     const result = await pitchRequest<{ deck: PitchDeck; candidates: OutlineBuildingCandidate[]; summary: string }>('sync', {
-      deck: currentDeck, buildingIds,
-    });
+      deck: currentDeck,
+      buildingIds,
+    }, signal);
+    signal.throwIfAborted();
     const parsedDeck = pitchDeckSchema.parse(result.deck);
     setDraft(prev => ({
       ...prev,
@@ -222,38 +225,47 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   const handleRefine = useCallback(async (input: {
     deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string;
-  }) => {
-    const result = await pitchRequest<RefinePitchResult>('refine', input);
+  }, signal: AbortSignal) => {
+    const result = await pitchRequest<RefinePitchResult>('refine', input, signal);
     return { ...result, deck: pitchDeckSchema.parse(result.deck) };
   }, []);
 
-  const loadBuildingPhotos = useCallback(async (buildingIds: string[]) => {
+  const loadBuildingPhotos = useCallback(async (buildingIds: string[], signal: AbortSignal) => {
     if (!buildingIds.length) return [];
     const result = await pitchRequest<{ photos: AuthorizedBuildingPhoto[] }>(
-      'photos?buildingIds=' + encodeURIComponent(buildingIds.join(',')),
+      'photos?buildingIds=' + encodeURIComponent(buildingIds.join(',')), undefined, signal,
     );
     return result.photos ?? [];
   }, []);
 
   async function submit() {
     if (busy || changing) return;
+    const { signal } = lifetime.current;
     setBusy(true); setError('');
     try {
       if (step === 'brief') {
         if (!plan || prompt.trim() !== plan.prompt || draft.language !== plan.language || draft.tone !== plan.tone) {
-          const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', { prompt: prompt.trim(), pinnedBuildingIds: pins, aiEvidence: ai, handoff: draft.handoff, projectId: draft.projectId, language: draft.language, tone: draft.tone }));
+          const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', {
+            prompt: prompt.trim(), pinnedBuildingIds: pins, aiEvidence: ai, handoff: draft.handoff,
+            projectId: draft.projectId, language: draft.language, tone: draft.tone,
+          }, signal));
+          signal.throwIfAborted();
           edit({ plan: next, language: next.language, tone: next.tone, step: 'outline', matchesPlan: false });
         } else edit({ step: 'outline' });
       } else {
         if (!pitchOutlinePlanSchema.safeParse(plan).success) throw new Error('请补全方案标题、每页标题和要点，并检查测算条件。');
         if (canResumeDeck) { edit({ step: 'deck' }); return; }
         if (deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
-        const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan }));
+        const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan }, signal));
+        signal.throwIfAborted();
         edit({ deck: next, generatedFrom: plan, matchesPlan: true, step: 'deck' });
         setEdition(value => value + 1);
       }
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '请求未完成，请重试。'); }
-    finally { setBusy(false); }
+    } catch (failure) {
+      if (!signal.aborted) setError(failure instanceof Error ? failure.message : '请求未完成，请重试。');
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
   }
 
   if (!ready) return <p role="status">正在打开提案…</p>;
@@ -266,10 +278,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     onDeckChange={editDeck}
     onNew={() => void manage('new')}
     saveStatus={error || saveStatus}
-    onBack={() => edit({ step: 'outline' })} exportDeck={async (edited, format) => fetch('/api/intelligence/pitch/v2/download', {
-      method: 'POST', headers: { ...await pitchHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deck: edited, format, plan: generatedFrom }),
-    })} /></div>}{step !== 'deck' && <main className={styles.shell}>
+    onBack={() => edit({ step: 'outline' })} downloadPlan={generatedFrom ?? null} /></div>}{step !== 'deck' && <main className={styles.shell}>
     <header className={styles.bar}><span>Pitch Studio</span>
       <div className={styles.workbenchActions}>
         {saveStatus && <small role="status">{saveStatus}</small>}

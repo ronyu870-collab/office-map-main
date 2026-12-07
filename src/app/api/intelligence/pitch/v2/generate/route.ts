@@ -3,6 +3,7 @@ import { pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/ht
 import { generateRequestSchema } from '@/src/lib/pitch-v2/outline-types';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export const POST = withPitchRequest(async context => {
   const input = generateRequestSchema.safeParse(await context.request.json().catch(() => null));

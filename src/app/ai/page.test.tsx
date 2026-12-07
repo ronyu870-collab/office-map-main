@@ -7,6 +7,7 @@ import { createUIMessageStreamResponse, type UIMessageChunk } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import { createConversationChat } from '@/src/features/colliers-ai/client/api';
 import { createQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
 import { STARTER_PROMPTS, type ConversationSummary, type ToolOutputPayload } from '@/src/features/colliers-ai/client/types';
 import AiPage from './page';
@@ -37,6 +38,8 @@ const chatBody = (init?: RequestInit) => JSON.parse(String(init?.body)) as {
   conversationId: string; message: { id: string; role: 'user'; parts: { type: 'text'; text: string }[] };
 };
 const chatCalls = () => fetchMock.mock.calls.filter(([path]) => path === `${api}/chat`);
+const detailCalls = () => fetchMock.mock.calls.filter(([path]) => path === `${api}/conversations/${conversation.id}`);
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 
 function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
@@ -44,16 +47,16 @@ function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
 }
 
 function mockApi(options: {
-  status?: () => Response; chat?: (init?: RequestInit) => Response; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: () => Response;
+  status?: () => Response | Promise<Response>; chat?: (init?: RequestInit) => Response | Promise<Response>; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: () => Response;
   feedback?: (init?: RequestInit) => Response;
   rename?: (init?: RequestInit) => Response | Promise<Response>;
-  document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[];
+  document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[]; list?: () => Response | Promise<Response>;
 } = {}) {
   fetchMock.mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === `${api}/status`) return options.status?.() ?? Response.json(status);
     if (path === `${api}/conversations` && init?.method === 'POST') return Response.json({ conversation }, { status: 201 });
-    if (path === `${api}/conversations`) return Response.json({ conversations: options.conversations ?? (options.existing ? [conversation] : []) });
+    if (path === `${api}/conversations`) return options.list?.() ?? Response.json({ conversations: options.conversations ?? (options.existing ? [conversation] : []) });
     if (path === `${api}/conversations/${conversation.id}` && init?.method === 'DELETE') return new Response(null, { status: 204 });
     if (path === `${api}/conversations/${conversation.id}` && init?.method === 'PATCH' && options.rename) return options.rename(init);
     if (path === `${api}/conversations/${conversation.id}`) return options.detail?.(init) ?? Response.json({ conversation, messages: [], evidence: [] });
@@ -747,6 +750,296 @@ describe('/ai', () => {
     expect(fetchMock.mock.calls.some(([path]) => path === `${api}/conversations/${conversation.id}`)).toBe(true);
   });
 
+  it.each(['saved', 'pending', 'missing', 'stopped', 'network', 'timeout', 'forbidden'] as const)('只收到 start 后静默 30 秒，处理 %s', async outcome => {
+    let question!: ReturnType<typeof chatBody>['message'];
+    let requestSignal: AbortSignal | null | undefined;
+    const cancel = vi.fn();
+    const detail = vi.fn<() => Response | Promise<Response>>(() => outcome === 'missing'
+      ? Response.json({ conversation, messages: [], evidence: [] })
+      : Response.json({ conversation: { ...conversation, title: '已保存会话标题' },
+        confirmedMessageIds: [question.id], evidence: [], messages: [question,
+          { id: 'recovered', role: 'assistant', parts: [{ type: 'text', text: '已保存的完整答复。' }] }],
+      }));
+    if (outcome === 'pending' || outcome === 'stopped') detail.mockImplementationOnce(() => apiError('CONFLICT', 409));
+    if (outcome === 'network') detail.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    if (outcome === 'timeout') detail.mockImplementationOnce(() => new Promise<Response>(() => {}));
+    if (outcome === 'forbidden') detail.mockImplementationOnce(() => apiError('FORBIDDEN', 403));
+    mockApi({ detail, chat: init => {
+      question = chatBody(init).message;
+      requestSignal = init?.signal;
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"type":"start","messageId":"partial"}\n\n'));
+        },
+        cancel,
+      }), { headers: { 'Content-Type': 'text/event-stream' } });
+    } });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '核查 CBD 第三季度数据' } });
+    const send = screen.getByRole('button', { name: '发送' });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    await advance(29_999);
+    expect(screen.getByText('正在整理查询结果…')).toBeVisible();
+    expect(detail).not.toHaveBeenCalled();
+    expect(requestSignal?.aborted).toBe(false);
+    await advance(1);
+    expect(detail).toHaveBeenCalledOnce();
+    expect(requestSignal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    if (outcome === 'timeout') {
+      await advance(20_000);
+      expect(detailCalls()[0][1]?.signal?.aborted).toBe(true);
+    }
+    if (outcome !== 'saved' && outcome !== 'forbidden') {
+      await advance(1199);
+      expect(detail).toHaveBeenCalledOnce();
+      if (outcome === 'stopped') fireEvent.click(screen.getByRole('button', { name: '停止' }));
+      await advance(1);
+      expect(detail).toHaveBeenCalledTimes(outcome === 'stopped' ? 1 : 2);
+    }
+    expect(screen.queryByText('正在整理查询结果…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+    if (outcome === 'forbidden') {
+      expect(screen.getByRole('alert')).toHaveTextContent('当前账号已无法查看此会话');
+    } else if (outcome === 'missing' || outcome === 'stopped') {
+      expect(screen.getByText(outcome === 'missing' ? '查询超时，请稍后重试。' : '已停止生成。')).toBeVisible();
+      expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('核查 CBD 第三季度数据');
+      expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
+    } else {
+      expect(screen.getByText('已保存的完整答复。')).toBeVisible();
+      expect(screen.getByRole('heading', { name: '已保存会话标题' })).toBeVisible();
+      expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    }
+    expect(chatCalls()).toHaveLength(1);
+    await advance(95_000);
+    if (outcome === 'forbidden') expect(detail).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([35_000, 95_000])('原始 SSE 心跳可跨过 30 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
+    let writer!: ReadableStreamDefaultController<Uint8Array>;
+    let questionId!: string;
+    let requestSignal: AbortSignal | null | undefined;
+    const cancel = vi.fn();
+    const encoder = new TextEncoder();
+    const write = (chunk: UIMessageChunk) => writer.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+    mockApi({ chat: init => {
+      questionId = chatBody(init).message.id;
+      requestSignal = init?.signal;
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { writer = controller; write({ type: 'start', messageId: 'heartbeat' }); },
+        cancel,
+      }), { headers: { 'Content-Type': 'text/event-stream' } });
+    } });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '核查 CBD 第三季度数据' } });
+    const send = screen.getByRole('button', { name: '发送' });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    for (let elapsed = 10_000; elapsed < duration; elapsed += 10_000) {
+      await advance(10_000);
+      writer.enqueue(encoder.encode(': keep-alive\n\n'));
+      await advance(0);
+    }
+    await advance(duration % 10_000 - 1);
+    expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
+    expect(detailCalls()).toHaveLength(0);
+    if (duration === 35_000) {
+      await act(async () => {
+        write({ type: 'text-start', id: 'text' });
+        write({ type: 'text-delta', id: 'text', delta: '慢工具已完成。' });
+        write({ type: 'text-end', id: 'text' });
+        write({ type: 'finish', finishReason: 'stop' });
+        write({ type: 'data-turn-persisted', transient: true, data: { conversationId: conversation.id, messageId: questionId } });
+        writer.close();
+      });
+      expect(screen.getByText('慢工具已完成。')).toBeVisible();
+      await advance(95_000);
+      expect(requestSignal?.aborted).toBe(false);
+      expect(detailCalls()).toHaveLength(0);
+    } else {
+      await advance(1);
+      expect(cancel).toHaveBeenCalledOnce();
+      await advance(1200);
+      expect(screen.getByRole('alert')).toHaveTextContent('查询超时');
+      expect(detailCalls()).toHaveLength(2);
+    }
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('45 秒首包超时包含建连等待，能中止请求并补拉', async () => {
+    mockApi({ chat: () => new Promise<Response>(() => {}) });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '核查季度数据' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await advance(44_999);
+    expect(chatCalls()[0][1]?.signal?.aborted).toBe(false);
+    expect(detailCalls()).toHaveLength(0);
+    await advance(1);
+    expect(chatCalls()[0][1]?.signal?.aborted).toBe(true);
+    expect(detailCalls()).toHaveLength(1);
+    await advance(1200);
+    expect(screen.getByRole('alert')).toHaveTextContent('查询超时');
+    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
+    expect(detailCalls()).toHaveLength(2);
+  });
+
+  it('响应头 40 秒才到时，字节静默从收到响应头开始计时', async () => {
+    const headers = Promise.withResolvers<Response>();
+    const cancel = vi.fn();
+    mockApi({ chat: () => headers.promise });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '核查季度数据' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await advance(40_000);
+    const signal = chatCalls()[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    headers.resolve(new Response(new ReadableStream<Uint8Array>({ cancel }), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    await advance(0);
+    await advance(29_999);
+    expect(signal?.aborted).toBe(false);
+    expect(detailCalls()).toHaveLength(0);
+    await advance(1);
+    expect(signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(detailCalls()).toHaveLength(1);
+    await advance(1200);
+    expect(screen.getByRole('alert')).toHaveTextContent('查询超时');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('包装响应体前已停止时，以原取消原因关闭读取并清理计时器', async () => {
+    vi.useFakeTimers();
+    const target = createConversationChat(conversation.id);
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const getReader = body.getReader.bind(body);
+    vi.spyOn(body, 'getReader').mockImplementation(() => {
+      const reader = getReader();
+      void target.chat.stop();
+      return reader;
+    });
+    mockApi({ chat: () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }) });
+    await expect(target.send({ id: 'stop-before-start', role: 'user', parts: [{ type: 'text', text: '查询资料' }] }))
+      .resolves.toBeUndefined();
+    const signal = chatCalls()[0][1]?.signal;
+    expect(signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(signal?.reason);
+    expect(body.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('收到拒绝响应头后仍能读出稍迟到达的权限错误', async () => {
+    const headers = Promise.withResolvers<Response>();
+    mockApi({ chat: () => headers.promise });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '核查季度数据' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await advance(40_000);
+    let writer!: ReadableStreamDefaultController<Uint8Array>;
+    headers.resolve(new Response(new ReadableStream<Uint8Array>({ start: controller => { writer = controller; } }), { status: 403 }));
+    await advance(10_000);
+    expect(chatCalls()[0][1]?.signal?.aborted).toBe(false);
+    writer.enqueue(new TextEncoder().encode(JSON.stringify({ error: { code: 'FORBIDDEN' } })));
+    writer.close();
+    await advance(0);
+    expect(screen.getByRole('alert')).toHaveTextContent('当前账号已无法查看此会话');
+    expect(detailCalls()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([true, false])('快捷追问断流后自动收尾，保留正在编辑的草稿（已保存 %s）', async saved => {
+    let first!: ReturnType<typeof chatBody>['message'];
+    let followUp!: ReturnType<typeof chatBody>['message'];
+    const answer = { id: 'first-answer', role: 'assistant', parts: [{ type: 'text', text: '第一轮答复。' }] };
+    const restored = { id: 'follow-up-answer', role: 'assistant', parts: [{ type: 'text', text: '已恢复的追问答复。' }] };
+    mockApi({ chat: init => stream(writer => {
+      if (chatCalls().length === 1) {
+        first = chatBody(init).message;
+        writer.enqueue({ type: 'start', messageId: answer.id });
+        sendText(writer, answer.parts[0].text);
+        finishTurn(writer, first.id);
+      } else {
+        followUp = chatBody(init).message;
+        writer.close();
+      }
+    }), detail: () => Response.json({
+      conversation, evidence: [], confirmedMessageIds: saved ? [first.id, followUp.id] : [first.id],
+      messages: saved ? [first, answer, followUp, restored] : [first, answer],
+    }) });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    const input = screen.getByRole('textbox', { name: '输入问题' });
+    fireEvent.change(input, { target: { value: '核查季度数据' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await advance(0);
+    fireEvent.change(input, { target: { value: '还在编辑的问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '把刚才的结论整理成客户简报' }));
+    await advance(1200);
+    if (saved) {
+      expect(screen.getByText('已恢复的追问答复。')).toBeVisible();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByRole('alert')).toHaveTextContent('连接已中断');
+    }
+    expect(input).toHaveValue('还在编辑的问题');
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
+    expect(detailCalls()).toHaveLength(saved ? 1 : 2);
+  });
+
+  it.each(['status', 'conversations', 'export'] as const)('%s 超时后解除等待并允许重试', async endpoint => {
+    const never = () => new Promise<Response>(() => {});
+    mockApi({
+      status: endpoint === 'status' ? never : undefined,
+      list: endpoint === 'conversations' ? never : undefined,
+      existing: endpoint === 'export',
+      detail: () => Response.json({ conversation, evidence: [], messages: [{
+        id: 'saved', role: 'assistant', parts: [{ type: 'tool-query_market_trend', toolCallId: 'saved-trend', state: 'output-available',
+          input: {}, output: { ...output, chart: undefined } }],
+      }] }),
+      export: () => new Response(new ReadableStream()),
+    });
+    vi.useFakeTimers();
+    render(<AiPage />);
+    await advance(0);
+    if (endpoint === 'export') {
+      fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: emptyHistoryLabel }));
+      await advance(0);
+      fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+      expect(screen.getByRole('button', { name: '正在准备 Excel…' })).toBeDisabled();
+    }
+    await advance(endpoint === 'export' ? 45_000 : 20_000);
+    const request = fetchMock.mock.calls.find(([path]) => path === `${api}/${endpoint}`);
+    expect(request?.[1]?.signal?.aborted).toBe(true);
+    if (endpoint === 'status') {
+      expect(screen.getByText('暂时无法检查访问权限')).toBeVisible();
+      expect(screen.getByRole('button', { name: '重新检查' })).toBeEnabled();
+    } else if (endpoint === 'conversations') {
+      fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
+      expect(screen.getByRole('button', { name: '重新加载列表' })).toBeEnabled();
+    } else {
+      expect(screen.getByRole('alert')).toHaveTextContent('查询超时');
+      expect(screen.getByRole('button', { name: '导出 Excel' })).toBeEnabled();
+    }
+  });
+
   it('断线后优先恢复已保存的回答，避免重复提交', async () => {
     let userMessage: { id: string };
     mockApi({ chat: init => {
@@ -761,10 +1054,10 @@ describe('/ai', () => {
     }], evidence: [] }) });
     render(<AiPage />);
     await sendQuestion();
-    expect(await screen.findByRole('alert')).toHaveTextContent('连接已中断');
-    expect(screen.queryByText('本地不完整')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('服务器已保存的回答。')).toBeInTheDocument();
+    expect(screen.queryByText('本地不完整')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(detailCalls()).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([path]) => path === `${api}/chat`)).toHaveLength(1);
   });
 
@@ -778,8 +1071,8 @@ describe('/ai', () => {
       messages: [userMessage, { id: 'answer', role: 'assistant', parts: [{ type: 'text', text: '审计确认的回答' }] }], evidence: [] }) });
     render(<AiPage />);
     await sendQuestion();
-    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
-    await screen.findByText('本轮提交尚未确认，可重试核实原请求。');
+    await screen.findByText('本轮提交尚未确认，可重试核实原请求。', {}, { timeout: 2500 });
+    expect(detailCalls()).toHaveLength(2);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('核查 CBD 第三季度数据');
     expect(screen.queryByText('审计确认的回答')).not.toBeInTheDocument();
     confirmed = true;
@@ -803,7 +1096,7 @@ describe('/ai', () => {
     const view = render(<AiPage />);
     await openHistory();
     await sendQuestion('保持幂等的问题');
-    expect(await screen.findByRole('alert')).toHaveTextContent('连接已中断');
+    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('连接已中断');
     expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
     view.unmount();
     render(<AiPage />);
@@ -811,9 +1104,9 @@ describe('/ai', () => {
     await waitFor(() => expect(retry).toBeEnabled());
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('保持幂等的问题');
     fireEvent.click(retry);
-    expect(await screen.findByRole('alert')).toHaveTextContent('本轮提交尚未确认');
+    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('本轮提交尚未确认');
     fireEvent.click(await screen.findByRole('button', { name: '重试' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('本轮提交尚未确认');
+    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('本轮提交尚未确认');
     const ids = chatCalls().map(([, init]) => chatBody(init).message.id);
     expect(ids).toEqual([ids[0], ids[0], ids[0]]);
   });
@@ -865,7 +1158,7 @@ describe('/ai', () => {
     fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: '另一份新会话草稿' } });
     await openHistory();
     await sendQuestion('原历史追问');
-    await screen.findByRole('alert');
+    await screen.findByRole('alert', {}, { timeout: 2500 });
     if (code === 'CONFLICT') {
       expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('原历史追问');
       fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '新建会话' }));
@@ -886,7 +1179,7 @@ describe('/ai', () => {
     }) });
     render(<AiPage />);
     await sendQuestion('失败的旧问题');
-    await screen.findByRole('button', { name: '重试' });
+    await screen.findByRole('button', { name: '重试' }, { timeout: 2500 });
     const example = screen.getByRole('button', { name: /筛选 CBD 甲级写字楼/ });
     fireEvent.click(example);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -895,20 +1188,22 @@ describe('/ai', () => {
     const [first, second] = chatCalls().map(([, init]) => chatBody(init));
     expect(second.message.id).not.toBe(first.message.id);
     expect(second.message.parts[0].text).toBe(STARTER_PROMPTS[0]);
-    expect(fetchMock.mock.calls.some(([path]) => path === `${api}/conversations/${conversation.id}`)).toBe(false);
+    expect(detailCalls()).toHaveLength(2);
   });
 
   it('断线后重选相同示例，保留原 ID 并回读已经保存的回答', async () => {
     let userMessage: { id: string };
+    let saved = false;
     mockApi({ chat: init => {
       userMessage = chatBody(init).message;
       return stream(writer => writer.close());
-    }, detail: () => Response.json({ conversation, confirmedMessageIds: [userMessage.id], messages: [userMessage, {
+    }, detail: () => !saved ? Response.json({ conversation, messages: [], evidence: [] }) : Response.json({ conversation, confirmedMessageIds: [userMessage.id], messages: [userMessage, {
       id: 'saved-example', role: 'assistant', parts: [{ type: 'text', text: '已经保存的示例答案。' }],
     }], evidence: [] }) });
     render(<AiPage />);
     await sendQuestion(STARTER_PROMPTS[0]);
-    await screen.findByRole('button', { name: '重试' });
+    await screen.findByRole('button', { name: '重试' }, { timeout: 2500 });
+    saved = true;
     fireEvent.click(screen.getByRole('button', { name: /筛选 CBD 甲级写字楼/ }));
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('已经保存的示例答案。')).toBeVisible();

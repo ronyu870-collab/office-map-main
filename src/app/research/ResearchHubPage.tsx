@@ -1,5 +1,6 @@
 'use client';
 
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -48,6 +49,7 @@ export function ResearchHubPage() {
 
   const [payload, setPayload] = useState<ResearchHubPayload | null>(null);
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [aiFilter, setAiFilter] = useState<AiFilterKey>('all');
   const [activeScene, setActiveScene] = useState<string>('hub-flagships');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -84,22 +86,26 @@ export function ResearchHubPage() {
 
     async function load() {
       try {
-        const res = await fetch('/api/research/ai', {
-          headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
-          signal: controller.signal,
-          cache: 'no-store',
-        });
-        if (!res.ok) {
-          throw new Error(res.status === 403 ? '当前账号无权访问研究报告中心。' : '研究报告中心暂时无法加载，请重试。');
-        }
-        const data = (await res.json()) as { payload?: ResearchHubPayload };
-        if (stopped || !data.payload) return;
-        setPayload(data.payload);
+        const current = await withRequestTimeout(25_000, controller.signal, async signal => {
+          const res = await fetch('/api/research/ai', {
+            headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
+            signal,
+            cache: 'no-store',
+          });
+          if (!res.ok) {
+            throw new Error(res.status === 403 ? '当前账号无权访问研究报告中心。' : '研究报告中心暂时无法加载，请重试。');
+          }
+          const data = (await res.json()) as { payload?: ResearchHubPayload };
+          if (!data.payload) throw new Error('研究报告中心暂时无法加载，请重试。');
+          return data.payload;
+        }, '读取研报列表超时，请重试。');
+        if (stopped) return;
+        setPayload(current);
         setError('');
         if (!loggedRef.current) {
           loggedRef.current = true;
           trackReportDisplayed(
-            { ...descriptor, edition: data.payload.generatedAt.slice(0, 10) },
+            { ...descriptor, edition: current.generatedAt.slice(0, 10) },
             true,
             'v2_research_hub',
           );
@@ -115,7 +121,7 @@ export function ResearchHubPage() {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, token, targetUserId]);
+  }, [allowed, token, targetUserId, attempt]);
 
   const jumpToScene = (id: string) => {
     setActiveScene(id);
@@ -144,6 +150,7 @@ export function ResearchHubPage() {
       <main className={styles.statusPage}>
         <h1>高力研究报告中心</h1>
         <p role="status">{error || '正在载入最新研究刊物与专题研报…'}</p>
+        {error && <button type="button" onClick={() => { setError(''); setAttempt(value => value + 1); }}>重新读取</button>}
         <Link href={origin.href} className={styles.statusLink}>
           {origin.label}
         </Link>

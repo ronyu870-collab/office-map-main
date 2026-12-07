@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
 import type { AiWebReportPayload, ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
@@ -158,10 +158,25 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
+  it.each(['hub', 'detail'] as const)('研报 %s 读取超时后显示错误，重试可加载', async page => {
+    vi.useFakeTimers();
+    fetcher.mockResolvedValueOnce(new Response(new ReadableStream()));
+    render(page === 'hub' ? <ResearchHubPage /> : <AiWebReportPage reportId={aiReportFixture.id} />);
+    const loading = page === 'hub' ? '正在载入最新研究刊物与专题研报…' : '正在读取报告…';
+    expect(screen.getByRole('status')).toHaveTextContent(loading);
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(screen.getByRole('status')).toHaveTextContent('超时，请重试。');
+    expect(screen.queryByText(loading)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('heading', { name: page === 'hub' ? '北京写字楼市场季度研究' : aiReportFixture.headline })).toBeVisible();
+  });
+
   it('renders ResearchHubPage with all 3 flagship cards, filters AI reports, and exposes quick submarket links', async () => {
     render(<ResearchHubPage />);
 

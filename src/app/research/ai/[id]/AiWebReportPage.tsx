@@ -1,5 +1,6 @@
 'use client';
 
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -60,14 +61,17 @@ function ReportLoader({ id, token }: { id: string; token: string }) {
     const abort = new AbortController();
     async function load() {
       try {
-        const res = await fetch(`/api/research/ai/${encodeURIComponent(id)}`, {
-          headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
-          signal: abort.signal, cache: 'no-store',
-        });
-        if (res.status === 404 || res.status === 403) throw new Error('报告不存在，或当前账号没有查看权限。');
-        if (!res.ok) throw new Error('暂时无法读取报告。');
-        const { payload } = await res.json() as { payload?: AiWebReportPayload };
-        if (!payload) throw new Error('暂时无法读取报告。');
+        const payload = await withRequestTimeout(25_000, abort.signal, async signal => {
+          const res = await fetch(`/api/research/ai/${encodeURIComponent(id)}`, {
+            headers: withImpersonationHeaders({ Authorization: `Bearer ${token}` }),
+            signal, cache: 'no-store',
+          });
+          if (res.status === 404 || res.status === 403) throw new Error('报告不存在，或当前账号没有查看权限。');
+          if (!res.ok) throw new Error('暂时无法读取报告。');
+          const { payload } = await res.json() as { payload?: AiWebReportPayload };
+          if (!payload) throw new Error('暂时无法读取报告。');
+          return payload;
+        }, '读取报告超时，请重试。');
         if (abort.signal.aborted) return;
         setReport(payload);
         setError('');

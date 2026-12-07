@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
@@ -6,14 +6,15 @@ import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { pitchCostWan } from '@/src/lib/pitch-v2/themes';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
+import { PitchWorkbench } from '../PitchWorkbench';
 
-vi.mock('../client', async original => ({
-  ...await original<typeof import('../client')>(),
-  pitchHeaders: async () => ({ Authorization: 'Bearer test-session' }),
+vi.mock('@/src/services/supabaseClient', () => ({
+  supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 'test-session' } } }) } },
 }));
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -33,6 +34,42 @@ function openLayout() {
 }
 
 describe('方案工作台', () => {
+  it('规划超过 60 秒后停止等待并可再次生成', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<PitchWorkbench userId="timeout-test" />);
+    const prompt = await screen.findByLabelText('客户需求');
+    vi.useFakeTimers();
+    fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
+    fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
+    expect(screen.getByRole('button', { name: '正在查资料、拟大纲…' })).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
+    expect(screen.getByRole('button', { name: '生成大纲' })).toBeEnabled();
+  });
+
+  it('下载响应体挂起时解除按钮锁定，并在卸载时中止后续下载', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => new Response(new ReadableStream()));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.useFakeTimers();
+    const { unmount } = render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    expect(screen.getByRole('button', { name: '生成中…' })).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
+    expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled();
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const signal = fetchMock.mock.calls[1][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    unmount();
+    await act(async () => {});
+    expect(signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('执行摘要输入中文时保留焦点，切换九套配色和排法后保留内容', async () => {
     const user = userEvent.setup();
     render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);

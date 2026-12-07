@@ -4,7 +4,12 @@ import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
-import { POST } from './route';
+import { POST, maxDuration as exportDuration } from './route';
+import { maxDuration as planDuration } from '../plan/route';
+import { maxDuration as generateDuration } from '../generate/route';
+import { maxDuration as refineDuration } from '../refine/route';
+import { maxDuration as downloadDuration } from '../download/route';
+import { maxDuration as syncDuration } from '../sync/route';
 
 const mocks = vi.hoisted(() => ({ verify: vi.fn(), authority: vi.fn() }));
 vi.mock('server-only', () => ({}));
@@ -32,6 +37,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  ['plan', planDuration], ['generate', generateDuration], ['refine', refineDuration],
+  ['export', exportDuration], ['download', downloadDuration], ['sync', syncDuration],
+])('allows 60 seconds for Pitch Studio V2 %s', (_route, duration) => {
+  expect(duration).toBe(60);
 });
 
 describe('Pitch Studio V2 export security', () => {
