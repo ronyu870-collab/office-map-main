@@ -1799,6 +1799,8 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                       pageIds={detail.slides.map(slide => slide.id)} active={active} selected={selected} call={call} flush={flush}
                       beforeOpen={() => fromProjectMenu(() => {})}
                       canCreate={!conflict && !generationPending} />
+                    {!projectCanExportClient && <ClientShareMenu key={`share-history:${detail.project.id}:${detail.project.version}`}
+                      sourceProject={{ projectId: detail.project.id, revision: detail.project.version }} historyOnly />}
                   </div>
                   {draft.context.buildingIds.length > 0 && <Button variant="ghost"
                     disabled={busy || saving || conflict || generationPending}

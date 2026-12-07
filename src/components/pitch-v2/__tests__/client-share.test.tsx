@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientShareMenu } from '../ClientShareMenu';
 import { pitchHeaders } from '../client';
@@ -17,6 +17,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.clearAllMocks();
   if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
   else Reflect.deleteProperty(navigator, 'clipboard');
@@ -41,7 +42,7 @@ it('生成有期限的快照链接、复制并可新窗口预览，请求中没�
   expect(screen.getByRole('link', { name: '预览' })).toHaveAttribute('href', path);
   expect(screen.getByRole('link', { name: '预览' })).toHaveAttribute('target', '_blank');
   expect(copied).toHaveBeenCalledWith(new URL(path, window.location.origin).href);
-  const request = fetch.mock.calls[0];
+  const request = fetch.mock.calls.find(([, options]) => options?.method === 'POST')!;
   expect(request[0]).toBe('/api/intelligence/pitch/workspace?action=share_v2_create');
   expect(JSON.parse(String(request[1]?.body))).toMatchObject({ expiresInDays: 1, clientApproved: true, sourceProject, requestId: expect.any(String) });
   expect(JSON.parse(String(request[1]?.body))).not.toHaveProperty('deck');
@@ -77,11 +78,90 @@ it('网络回执丢失后重试复用请求 ID，主动新建才换 ID', async (
   await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', { name: publish }));
   await waitFor(() => expect(copied).toHaveBeenCalledTimes(1));
-  const payload = (i: number) => JSON.parse(String(fetch.mock.calls[i][1]?.body));
+  const payload = (i: number) => JSON.parse(String(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')[i][1]?.body));
   expect(payload(0)).toEqual(payload(1));
   fireEvent.click(screen.getByRole('button', { name: '创建新链接' }));
   fireEvent.click(screen.getByRole('checkbox', { name: /获准对客分享/ }));
   fireEvent.click(screen.getByRole('button', { name: publish }));
   await waitFor(() => expect(copied).toHaveBeenCalledTimes(2));
   expect(payload(2).requestId).not.toBe(payload(1).requestId);
+});
+
+it('重开分享弹窗可看现有链接、阅读统计和预约详情', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+    activeLink: { id: shareId, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), visits: 4, longestPage: 4 },
+    tourCount: 1, tours: [{ requestId: shareId, shareId, createdAt: new Date().toISOString(), buildings: ['正大中心'],
+      slot: 'weekday-afternoon', name: '陈女士', contact: '13812345678' }],
+  }));
+  vi.stubGlobal('fetch', fetch);
+  render(<ClientShareMenu sourceProject={sourceProject} />);
+  const menu = screen.getByText('分享链接', { selector: 'summary' }).parentElement as HTMLDetailsElement;
+  menu.open = true;
+  fireEvent(menu, new Event('toggle'));
+  expect(await screen.findByText('已看 4 次 · 停留最久：第 4 页')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '客户分享链接' })).toHaveValue(window.location.origin + '/intelligence/pitch/shared/' + shareId + '?view=client');
+  fireEvent.click(screen.getByText('收到 1 条带看预约'));
+  expect(screen.getByText('正大中心')).toBeVisible();
+  expect(screen.getByText('工作日下午 · 陈女士')).toBeVisible();
+  expect(screen.getByText(/^13812345678/)).toBeVisible();
+});
+
+it('可在签发时开启预约，并把开关保存到签发请求', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, options) => Response.json(options?.method === 'POST'
+    ? { id: shareId, expiresAt: new Date(Date.now() + 86_400_000).toISOString() } : null));
+  vi.stubGlobal('fetch', fetch);
+  render(<ClientShareMenu sourceProject={sourceProject} />);
+  openShare();
+  fireEvent.click(screen.getByLabelText('允许客户在封底预约带看'));
+  fireEvent.click(screen.getByRole('button', { name: publish }));
+  await waitFor(() => expect(copied).toHaveBeenCalledTimes(1));
+  const post = fetch.mock.calls.find(([, options]) => options?.method === 'POST');
+  expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ allowTourBooking: true });
+});
+
+it('无生效链接或失去新签发资格时，仍可看当前项目的历史预约', async () => {
+  const oldLink = '22222222-2222-4222-8222-222222222222';
+  const tour = { requestId: shareId, shareId: oldLink, createdAt: new Date().toISOString(),
+    buildings: ['历史预约楼宇'], slot: 'weekday-morning', name: '林女士', contact: 'lin@example.test' };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ activeLink: null, tourCount: 1, tours: [tour] }));
+  vi.stubGlobal('fetch', fetch);
+  render(<ClientShareMenu sourceProject={{ ...sourceProject, revision: 8 }} historyOnly />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  fireEvent.click(await screen.findByText('收到 1 条带看预约'));
+  expect(screen.getByText('历史预约楼宇')).toBeVisible();
+  expect(screen.getByText(/^lin@example\.test/)).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: '客户分享链接' })).toBeNull();
+  expect(screen.queryByRole('button', { name: publish })).toBeNull();
+  expect(String(fetch.mock.calls[0][0])).toContain('revision=8');
+});
+
+it('确认的链接到期后用同样条件重签也会换请求 ID', async () => {
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  let issuance = 0;
+  let active: { id: string; expiresAt: string; visits: number; longestPage: null } | null = null;
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, options) => {
+    if (options?.method === 'POST') {
+      issuance++;
+      active = { id: shareId, expiresAt: new Date(now + issuance * 60_000).toISOString(), visits: 0, longestPage: null };
+      return Response.json(active, { status: 201 });
+    }
+    return Response.json({ activeLink: active, tourCount: 0, tours: [] });
+  });
+  vi.stubGlobal('fetch', fetch);
+  try {
+    render(<ClientShareMenu sourceProject={sourceProject} />);
+    openShare();
+    fireEvent.click(screen.getByRole('button', { name: publish }));
+    await waitFor(() => expect(copied).toHaveBeenCalledTimes(1));
+    active = null;
+    vi.mocked(Date.now).mockReturnValue(now + 61_000);
+    act(() => window.dispatchEvent(new Event('focus')));
+    const publishAgain = await screen.findByRole('button', { name: publish });
+    fireEvent.click(publishAgain);
+    await waitFor(() => expect(copied).toHaveBeenCalledTimes(2));
+    const posts = fetch.mock.calls.filter(([, options]) => options?.method === 'POST').map(([, options]) => JSON.parse(String(options?.body)));
+    expect(posts[0]).toMatchObject({ expiresInDays: posts[1].expiresInDays, allowTourBooking: posts[1].allowTourBooking });
+    expect(posts[0].requestId).not.toBe(posts[1].requestId);
+  } finally { vi.mocked(Date.now).mockRestore(); }
 });

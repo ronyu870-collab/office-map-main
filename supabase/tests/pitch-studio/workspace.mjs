@@ -1060,11 +1060,139 @@ try {
         "select public.pitch_workspace_v2_share_read($1) as result", [published.id]
       )).rows[0].result.status;
       assert.equal(await findShare(), "ready");
+      const service = async (name, args) => {
+        await db.setup.query("begin");
+        try {
+          await db.setup.query("set local role service_role");
+          const parameters = args.map((_, index) => `$${index + 1}`).join(",");
+          const { rows } = await db.setup.query(`select public.${name}(${parameters}) result`, args);
+          await db.setup.query("commit");
+          return rows[0].result;
+        } catch (error) {
+          await db.setup.query("rollback");
+          throw error;
+        }
+      };
+      const bookingSnapshot = { ...frozen, tourBuildings: ["隔离写字楼", "隔离备选楼"],
+        slides: frozen.slides.map(slide => ({ ...slide, interaction: { kind: "closing-contact" } })) };
+      const issueBooking = (requestId, enabled, snapshot = bookingSnapshot) => service("pitch_workspace_v2_share_create",
+        [OTHER, sessionFor(OTHER), requestId, composedId, original.project.version, 7, snapshot, enabled]);
+      const bookingId = randomUUID();
+      const booked = await issueBooking(bookingId, true);
+      assert.deepEqual(await issueBooking(bookingId, true), booked);
+      await assert.rejects(issueBooking(bookingId, false), /PITCH_CONFLICT/);
+      await assert.rejects(issueBooking(randomUUID(), true, { ...bookingSnapshot, speakerNotes: "隔离讲稿" }), /PITCH_INVALID/);
+      assert.equal((await service("pitch_workspace_v2_share_read", [booked.id])).allowTourBooking, true);
+      assert.equal((await service("pitch_workspace_v2_share_read", [published.id])).allowTourBooking, false);
+
+      const visit = randomUUID(), visitAgain = randomUUID(), tourId = randomUUID();
+      const heartbeat = (share, visitId, page, seconds, requestId = randomUUID()) =>
+        service("pitch_v2_share_telemetry", [share, visitId, requestId, page, seconds]);
+      await heartbeat(booked.id, visit, 1, 0);
+      const heartbeatId = randomUUID();
+      await heartbeat(booked.id, visit, 1, 25, heartbeatId);
+      await heartbeat(booked.id, visit, 1, 25, heartbeatId);
+      await assert.rejects(heartbeat(booked.id, visit, 1, 24, heartbeatId), /PITCH_CONFLICT/);
+      await heartbeat(booked.id, visit, 1, 12);
+      await heartbeat(booked.id, visitAgain, 1, 10);
+      await assert.rejects(heartbeat(booked.id, visit, 2, 1), /PITCH_INVALID/);
+      await assert.rejects(heartbeat(booked.id, visit, 1, 3601), /PITCH_INVALID/);
+      await assert.rejects(heartbeat(randomUUID(), visit, 1, 1), /PITCH_SHARE_UNAVAILABLE/);
+
+      const requestTour = (share, buildings = ["隔离写字楼"], slot = "weekday-morning") =>
+        service("pitch_v2_tour_request", [share, tourId, buildings, slot, "隔离称呼", "123456789"]);
+      await assert.rejects(requestTour(published.id), /PITCH_DENIED/);
+      await assert.rejects(requestTour(booked.id, ["稿件以外楼宇"]), /PITCH_INVALID/);
+      await assert.rejects(requestTour(booked.id, ["隔离写字楼", "隔离写字楼"]), /PITCH_INVALID/);
+      await requestTour(booked.id);
+      await requestTour(booked.id);
+      await assert.rejects(requestTour(booked.id, ["隔离备选楼"]), /PITCH_CONFLICT/);
+      const getInsights = (revision = original.project.version, share = null, offset = 0) =>
+        service("pitch_v2_share_insights", [OTHER, sessionFor(OTHER), composedId, revision, share, offset]);
+      const insights = await getInsights(original.project.version, booked.id);
+      assert.equal(insights.activeLink.visits, 2);
+      assert.equal(insights.activeLink.longestPage, 1);
+      assert.equal(insights.tourCount, 1);
+      assert.equal(insights.tours.length, 1);
+      assert.deepEqual(insights.tours[0].buildings, ["隔离写字楼"]);
+      const direct = (user, table) => db.asUser(user, `select * from private.${table} where share_id=$1`, [booked.id]);
+      const visits = await direct(OTHER, "pitch_workspace_v2_share_visits");
+      assert.equal(visits.rows.filter(row => row.visit_id === visit).reduce((total, row) => total + row.seconds, 0), 37);
+      assert.equal((await direct(OTHER, "pitch_workspace_v2_tour_requests")).rowCount, 1);
+      assert.equal((await direct(OWNER, "pitch_workspace_v2_share_visits")).rowCount, 0);
+      assert.equal((await direct(ADMIN, "pitch_workspace_v2_tour_requests")).rowCount, 0);
+      await assert.rejects(service("pitch_v2_share_insights",
+        [OWNER, sessionFor(OWNER), composedId, original.project.version, booked.id, 0]), /PITCH_DENIED/);
+      await assert.rejects(db.asUser(OTHER, "select public.pitch_v2_tour_request($1,$2,$3,$4,$5,$6)",
+        [booked.id, randomUUID(), ["隔离写字楼"], "weekday-morning", "隔离称呼", "123456789"]), /permission denied/);
+      const latest = await issueBooking(randomUUID(), false);
+      const afterReshare = await getInsights();
+      assert.equal(afterReshare.activeLink.id, latest.id);
+      assert.equal(afterReshare.tours[0].shareId, booked.id);
+      assert.equal(afterReshare.tours[0].contact, "123456789");
+      assert.deepEqual((await getInsights(original.project.version, null, 1)).tours, []);
+      const clientGrants = (await db.setup.query(
+        "update private.pitch_grants set can_client_export=false where user_id=$1 and can_client_export returning id", [OTHER]
+      )).rows.map(grant => grant.id);
+      try {
+        const withoutClientGrant = await getInsights();
+        assert.equal(withoutClientGrant.activeLink, null);
+        assert.equal(withoutClientGrant.tours[0].contact, "123456789");
+        assert.equal((await direct(OTHER, "pitch_workspace_v2_tour_requests")).rowCount, 1);
+      } finally {
+        await db.setup.query("update private.pitch_grants set can_client_export=true where id=any($1::uuid[])", [clientGrants]);
+      }
+
+      const limited = await issueBooking(randomUUID(), true);
+      const limitedVisit = randomUUID(), initialPulse = randomUUID();
+      await heartbeat(limited.id, limitedVisit, 1, 0, initialPulse);
+      await assert.rejects(heartbeat(limited.id, limitedVisit, 1, 300), error => error.code === "PT429");
+      await db.setup.query("update private.pitch_workspace_v2_share_visits set created_at=clock_timestamp()-interval '2 hours' where share_id=$1",
+        [limited.id]);
+      await heartbeat(limited.id, limitedVisit, 1, 3600);
+      await assert.rejects(heartbeat(limited.id, limitedVisit, 1, 1), error => error.code === "PT429");
+      await db.setup.query(`insert into private.pitch_workspace_v2_share_visits(share_id,visit_id,request_id,page,seconds)
+        select $1,gen_random_uuid(),gen_random_uuid(),1,0 from generate_series(1,119)`, [limited.id]);
+      await heartbeat(limited.id, limitedVisit, 1, 0, initialPulse);
+      await assert.rejects(heartbeat(limited.id, randomUUID(), 1, 0), error => error.code === "PT429");
+
+      await requestTour(limited.id);
+      await db.setup.query(`insert into private.pitch_workspace_v2_tour_requests(share_id,request_id,buildings,slot,name,contact)
+        select $1,gen_random_uuid(),array['隔离写字楼'],'weekday-morning','频控夹具','123456789' from generate_series(1,4)`, [limited.id]);
+      await requestTour(limited.id);
+      const anotherTour = () => service("pitch_v2_tour_request",
+        [limited.id, randomUUID(), ["隔离写字楼"], "weekday-morning", "独立提交", "123456789"]);
+      await assert.rejects(anotherTour(), error => error.code === "PT429");
+      await db.setup.query("update private.pitch_workspace_v2_tour_requests set created_at=clock_timestamp()-interval '11 minutes' where share_id=$1",
+        [limited.id]);
+      await anotherTour();
+      await db.setup.query(`insert into private.pitch_workspace_v2_tour_requests(share_id,request_id,buildings,slot,name,contact,created_at)
+        select $1,gen_random_uuid(),array['隔离写字楼'],'weekday-morning','日限额夹具','123456789',
+          clock_timestamp()-interval '11 minutes' from generate_series(1,14)`, [limited.id]);
+      await assert.rejects(anotherTour(), error => error.code === "PT429");
+      await db.setup.query("delete from private.pitch_workspace_v2_shares where id=$1", [limited.id]);
+
+      await db.setup.query("update private.pitch_workspace_v2_shares set created_at=now()-interval '8 days', expires_at=now()-interval '1 day' where id=$1",
+        [booked.id]);
+      await assert.rejects(issueBooking(bookingId, true), /PITCH_CONFLICT/);
+      await assert.rejects(heartbeat(booked.id, visit, 1, 26), /PITCH_SHARE_UNAVAILABLE/);
+      await assert.rejects(requestTour(booked.id), /PITCH_SHARE_UNAVAILABLE/);
+      assert.equal((await direct(OTHER, "pitch_workspace_v2_share_visits")).rowCount, 0);
+      assert.equal((await direct(OTHER, "pitch_workspace_v2_tour_requests")).rowCount, 1);
+      const expiredBooking = await getInsights(original.project.version, booked.id);
+      assert.equal(expiredBooking.activeLink, null);
+      assert.equal(expiredBooking.tourCount, 1);
+      assert.equal(expiredBooking.tours[0].contact, "123456789");
+
       const mixed = await workspace.customWorkspace(ordinary, { action: "custom", projectId: composedId,
         expectedVersion: 1, title: "仅内部说明", body: "这段内容属于另一页，仅限公司内部。" });
       const mixedSnapshot = { ...frozen, slides: mixed.slides.map(slide => ({ id: slide.id, marks: [] })) };
       await assert.rejects(publish(randomUUID(), mixed.project.version, mixedSnapshot), /PITCH_DENIED/);
       assert.equal(await findShare(), "unavailable");
+      await assert.rejects(heartbeat(published.id, visit, 1, 26), /PITCH_SHARE_UNAVAILABLE/);
+      const afterNewRevision = await getInsights(mixed.project.version);
+      assert.equal(afterNewRevision.activeLink, null);
+      assert.equal(afterNewRevision.tours[0].contact, "123456789");
 
       const command = { action: "export_start", projectId: composedId, exportId: randomUUID(), audience: "client", format: "pdf" };
       const report = await db.rpc(OTHER, { action: "export_eligibility", projectId: composedId, audience: "client" });

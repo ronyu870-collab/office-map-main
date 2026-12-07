@@ -17,7 +17,7 @@ const params = Promise.resolve({ shareId: id.toUpperCase() });
 it('同一路径打开 V2 快照并能逐页浏览', async () => {
   const { deck } = createPitchPreset('law-firm');
   vi.mocked(readV2ClientShare).mockResolvedValue({
-    status: 'ready', deck: presentationFromDeck(deck), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    status: 'ready', allowTourBooking: false, deck: presentationFromDeck(deck), expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
   render(await SharedPitchPage({ params }));
   expect(readV2ClientShare).toHaveBeenCalledWith(id);

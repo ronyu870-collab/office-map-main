@@ -845,7 +845,7 @@ export function PitchStudioV2Preview({
     '--work-muted': theme.secondary, '--work-line': theme.line, '--brand': theme.accent, '--selected': theme.highlightSoft,
   } as CSSProperties : undefined;
 
-  if (presenting && staticDeck) return <PitchPresentation mode="studio" deck={staticDeck} initialIndex={activeIndex}
+  if (presenting && staticDeck) return <PitchPresentation mode="present" deck={staticDeck} initialIndex={activeIndex}
     notes={deck.slides.map(slide => slide.speakerNotes)} onExit={index => {
       returningFromPresentation.current = true;
       setActiveId(deck.slides[index]?.id ?? active.id);

@@ -7,6 +7,7 @@ import { designThemeSchema } from '../design/theme';
 import { loadMedia } from '../data/renderWorkflow';
 import { mediaRowSchema, pitchRpc, type PitchContext } from '../data/store';
 import { pitchCanvas } from '@/src/lib/pitch-v2/themes';
+import { approvedClientInteractions } from './client-share-interactions';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 
 export const approvedShareSourceSchema = z.strictObject({ projectId: z.uuid(), revision: z.number().int().positive() });
@@ -46,8 +47,9 @@ export async function renderApprovedShare(ctx: PitchContext, source: ApprovedSha
 
   const { renderScenePng } = await import('../render/svg');
   const slides: PresentationDeck['slides'] = [];
+  const { interactions, tourBuildings } = approvedClientInteractions(stored.slides);
   let bytes = 0;
-  for (const { id, content, scene } of stored.slides) {
+  for (const [index, { id, content, scene }] of stored.slides.entries()) {
     const theme = stored.themes.find(({ definition }) => definition.id === scene.themeId && definition.version === scene.themeVersion)?.definition;
     if (!theme) throw new Error('PITCH_THEME_UNAVAILABLE');
     const media = await loadMedia(ctx, stored.media, [scene]);
@@ -55,13 +57,15 @@ export async function renderApprovedShare(ctx: PitchContext, source: ApprovedSha
       .webp({ quality: 84 }).toBuffer();
     bytes += image.length;
     if (bytes > 2_100_000) throw new Error('PITCH_SHARE_TOO_LARGE');
-    slides.push({ id, title: content.title, palette: {
-      canvas: '#ffffff', ink: '#141517', accent: '#8b6239', line: '#ddd4c5', soft: '#faf8f4',
+    slides.push({ id, title: content.title, interaction: interactions[index], palette: {
+      canvas: '#' + theme.colors.background, ink: '#' + theme.colors.text, accent: '#' + theme.colors.primary,
+      line: '#' + theme.table.border, soft: '#' + theme.table.headerFill,
     }, marks: [{ kind: 'image', box: { x: 0, y: 0, w: pitchCanvas.width, h: pitchCanvas.height },
       media: { src: `data:image/webp;base64,${image.toString('base64')}`, alt: content.title, fit: 'contain' } }] });
   }
   const current = eligibility.parse(await pitchRpc(ctx, { action: 'export_eligibility', projectId, audience: 'client' }));
   assertBoundSharePages(stored.slides, validateApprovedSharePages(current, revision));
   return { format: 'pitch-v2-presentation/1', title: stored.slides[0].content.title,
-    language: stored.slides[0].content.locale.startsWith('en') ? 'en' : 'zh', slides };
+    language: stored.slides[0].content.locale.startsWith('en') ? 'en' : 'zh',
+    ...(tourBuildings.length > 0 && { tourBuildings }), slides };
 }

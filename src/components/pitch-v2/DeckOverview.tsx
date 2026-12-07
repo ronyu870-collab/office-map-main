@@ -1,7 +1,7 @@
 import { GripVertical } from 'lucide-react';
 import { useRef, useState, type PointerEvent } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
-import { SlideFrame } from './PitchPresentation';
+import { SlideFrame } from './SlideFrame';
 import styles from './pitch-v2.module.css';
 
 type Drop = { id: string; after: boolean };

@@ -87,3 +87,135 @@
 }
 
 .slide[data-thumbnail="true"] { width: 100%; pointer-events: none; }
+
+.presentation[data-reader-tools="true"] {
+  height: auto;
+  grid-template-rows: auto minmax(0,1fr) auto;
+}
+.readerTools {
+  width: min(100%, 1380px, max(640px, calc((100dvh - 200px) * 16 / 9)));
+  min-width: 0;
+  align-self: center;
+  margin: 12px auto;
+}
+.readerTools > .slide { width: 100%; }
+.trialBar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: center;
+  gap: 10px 28px;
+  margin-top: 10px;
+  min-height: 64px;
+}
+.trialBar label { display: grid; gap: 3px; min-width: 0; font-weight: 600; }
+.trialBar label span { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+.trialBar output { font-variant-numeric: tabular-nums; }
+.trialBar input { min-width: 0; width: 100%; margin: 0; min-height: 26px; accent-color: #5b5034; }
+.trialBar button { border: 1px solid var(--rule); }
+.slide:has(.floorTargets) { overflow: visible; }
+.floorTargets { position: absolute; inset: 0; pointer-events: none; }
+.presentation .floorTarget {
+  position: absolute;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 0;
+  padding: 0;
+  pointer-events: auto;
+}
+.presentation .floorTarget:hover:not([aria-expanded="true"]) { background: transparent; }
+.presentation .floorTarget[aria-expanded="true"] { background: #7d6c4226; }
+.floorDetail {
+  position: absolute;
+  width: min(258px, 81%);
+  z-index: 3;
+  display: grid;
+  gap: 3px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  color: #1f211c;
+  background: #fbf8f0;
+  box-shadow: 0 6px 20px #1b1a1640;
+  font: 15px/1.35 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+}
+.floorDetail strong { font-size: 17px; }
+.tourBooking, .tourConfirmation {
+  margin: 12px 0 0;
+  padding: 12px 0;
+  border-block-start: 1px solid var(--rule);
+}
+.tourBooking summary { width: fit-content; cursor: pointer; font-size: 17px; font-weight: 600; }
+.tourForm { display: grid; gap: 16px; margin-top: 13px; }
+.tourForm fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.tourForm legend { padding: 0; font-weight: 600; }
+.tourBuildings { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; }
+.tourBuildings label { display: flex; gap: 6px; align-items: center; min-height: 36px; overflow-wrap: anywhere; }
+.tourBuildings input { flex: none; accent-color: #5b5034; }
+.tourFields { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; }
+.tourFields label { display: grid; gap: 3px; font-weight: 600; }
+.tourFields :is(input, select) { min-width: 0; width: 100%; min-height: 42px; padding-inline: 9px; border: 1px solid var(--rule);
+  border-radius: 6px; background: #fbf8f0; color: inherit; font: inherit; }
+.tourForm button[type="submit"] { justify-self: start; padding-inline: 15px; background: #353b2e; color: #f7f4eb; }
+.tourForm button[type="submit"]:hover:not(:disabled) { background: #4a5140; }
+.tourForm p { margin: 0; color: #812f27; }
+.tourConfirmation { font-weight: 600; }
+
+.presenterWindow {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  overflow: auto;
+  background: #121210;
+  color: #f4f1e9;
+}
+.presenterWindow > p { padding: 20px; margin: 0; font-size: 17px; }
+.presenter {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 18px;
+  min-height: 100%;
+  width: min(100%, 1680px);
+  margin-inline: auto;
+  padding: 22px clamp(16px, 3vw, 44px);
+  color: #f4f1e9;
+  background: #121210;
+  font: 16px/1.5 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+}
+.presenterPreviews { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 18px; max-width: 158dvh; align-items: start; }
+.presenterPreviews figure { display: grid; gap: 7px; margin: 0; min-width: 0; }
+.presenterPreviews figcaption { font-size: 15px; font-weight: 600; }
+.presenterPreviews .slide, .presenterLast { width: 100%; }
+.presenterLast { display: grid; place-items: center; aspect-ratio: 16 / 9; background: #272622; }
+.presenterNotes {
+  min-height: 4em;
+  max-height: 42dvh;
+  margin: 0;
+  padding: 14px 2px;
+  border-block-start: 1px solid #55514a;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: clamp(24px, 3vw, 44px);
+}
+.presenterBar { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-block-start: 1px solid #55514a; padding-top: 9px; }
+.presenterTimer, .presenterPageButtons { display: flex; align-items: center; gap: 6px; }
+.presenterTimer output { min-width: 5ch; font-size: 25px; font-variant-numeric: tabular-nums; }
+.presenter button {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px;
+  border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer;
+}
+.presenter button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.presenter button:hover:not(:disabled) { background: #39372f; }
+.presenter button:disabled { opacity: .38; cursor: default; }
+.inlinePresenter { min-height: 0; overflow: auto; }
+.pagination[hidden] { display: none; }
+.pagination[hidden] + .playbackActions { margin-inline-start: auto; }
+
+@media (max-width: 600px) {
+  .trialBar { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 14px; }
+  .trialBar button { grid-column: 1 / -1; justify-self: end; }
+  .tourFields { grid-template-columns: minmax(0, 1fr); }
+  .presenterPreviews { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 10px; }
+  .presenterNotes { max-height: none; }
+}

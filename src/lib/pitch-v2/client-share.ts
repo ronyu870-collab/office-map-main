@@ -2,3 +2,40 @@ import { z } from 'zod';
 
 export const clientShareDays = [1, 7, 30] as const;
 export const clientShareReceiptSchema = z.object({ id: z.uuid(), expiresAt: z.iso.datetime({ offset: true }) });
+
+export const tourSlots = ['weekday-morning', 'weekday-afternoon', 'flexible'] as const;
+export const tourSlotLabels = {
+  'weekday-morning': ['工作日上午', 'Weekday morning'],
+  'weekday-afternoon': ['工作日下午', 'Weekday afternoon'],
+  flexible: ['时间灵活', 'Flexible'],
+} as const;
+
+const contactText = (min: number, max: number) => z.string().trim().min(min).max(max)
+  .refine(value => !/\p{Cc}/u.test(value));
+export const tourBuildingSchema = contactText(1, 100);
+const tourFields = {
+  buildings: z.array(tourBuildingSchema).min(1).max(2).refine(values => new Set(values).size === values.length),
+  slot: z.enum(tourSlots),
+  name: contactText(1, 60),
+  contact: contactText(3, 120),
+};
+export const tourRequestSchema = z.strictObject({ requestId: z.uuid(), ...tourFields });
+
+export const shareTelemetrySchema = z.strictObject({
+  visitId: z.uuid(),
+  requestId: z.uuid(),
+  page: z.number().int().min(1).max(50),
+  seconds: z.number().int().min(0).max(3600),
+});
+
+export const shareInsightsSchema = z.object({
+  activeLink: clientShareReceiptSchema.extend({
+    visits: z.number().int().nonnegative(),
+    longestPage: z.number().int().min(1).max(50).nullable(),
+  }).nullable(),
+  tourCount: z.number().int().nonnegative(),
+  tours: z.array(tourRequestSchema.extend({
+    shareId: z.uuid(), createdAt: z.iso.datetime({ offset: true }),
+  })).max(25),
+});
+export type ShareInsights = z.infer<typeof shareInsightsSchema>;

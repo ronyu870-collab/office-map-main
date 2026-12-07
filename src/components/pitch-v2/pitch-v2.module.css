@@ -120,17 +120,25 @@
 .layoutOptions button { min-height: 64px; white-space: normal; padding-block: 6px; }
 .layoutThumbnail { display: block; width: 100%; aspect-ratio: 16/9; border: .75px solid var(--work-line); }
 .layoutOptions button .layoutThumbnail { width: 81px; margin-inline-start: 0; flex: none; }
+.shareMenu {
+  --share-surface: var(--work-surface,var(--cd-color-surface));
+  --share-ink: var(--work-ink,var(--cd-color-text-primary));
+  --share-line: var(--work-line,var(--cd-color-border));
+  --share-brand: var(--brand,var(--cd-color-brand));
+}
+.shareMenu .button { background: var(--share-surface); border-color: var(--share-line); }
+.shareMenu .button.primary { background: var(--share-brand); border-color: var(--share-brand); }
 .sharePanel { position: absolute; inset-block-start: calc(100% + 7px); inset-inline-end: 0; z-index: 8;
-  display: grid; width: min(340px,calc(100vw - 28px)); gap: 11px; padding: 15px; color: var(--work-ink);
-  background: var(--work-surface); border: .75px solid var(--work-line); border-radius: 8px; }
+  display: grid; width: min(340px,calc(100vw - 28px)); gap: 11px; padding: 15px; color: var(--share-ink);
+  background: var(--share-surface); border: .75px solid var(--share-line); border-radius: 8px; }
 .sharePanel h2 { margin: 0; font-size: 17px; font-weight: 600; }
-.sharePanel p { margin: 0; color: var(--work-muted); overflow-wrap: anywhere; }
-.sharePanel .shareError { color: var(--danger); }
-.sharePanel :is(select,input[readonly]) { min-width: 0; padding: 7px; border: .75px solid var(--work-line);
-  border-radius: 4px; background: var(--work-bg); color: var(--work-ink); font: inherit; }
+.sharePanel p { margin: 0; color: var(--work-muted,var(--cd-color-text-secondary)); overflow-wrap: anywhere; }
+.sharePanel .shareError { color: var(--danger,var(--cd-color-danger)); }
+.sharePanel :is(select,input[readonly]) { min-width: 0; padding: 7px; border: .75px solid var(--share-line);
+  border-radius: 4px; background: var(--work-bg,var(--cd-color-surface-alt)); color: var(--share-ink); font: inherit; }
 .shareExpiry, .shareApproval { display: flex; gap: 9px; align-items: center; }
 .shareExpiry { justify-content: space-between; }
-.shareApproval > input { flex: none; accent-color: var(--brand); }
+.shareApproval > input { flex: none; accent-color: var(--share-brand); }
 .shareActions { display: flex; flex-wrap: wrap; gap: 5px; }
 .shareActions a { text-decoration: none; }
 .sharePanel .button { min-width: 0; }
@@ -1515,3 +1523,12 @@ span.itemRow { display: block; }
 @media (pointer: coarse) {
   .selectionBar button, .brandMark { min-height: 44px; }
 }
+
+.sharePanel .shareInsight { color: var(--share-ink); font-weight: 600; }
+.shareTours { border-block-start: 1px solid var(--share-line); padding-top: 8px; }
+.shareTours summary { cursor: pointer; font-weight: 600; }
+.shareTours ul { list-style: none; max-height: min(36dvh, 290px); overflow: auto; padding: 0; margin: 6px 0; }
+.shareTours li { display: grid; gap: 2px; padding-block: 8px; overflow-wrap: anywhere; }
+.shareTours li + li { border-block-start: 1px solid var(--share-line); }
+
+.shareMenu[data-share-history] .sharePanel { position: static; width: 100%; margin-block: 5px; }

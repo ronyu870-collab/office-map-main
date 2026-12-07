@@ -1,3 +1,5 @@
+import { clientInteractionSchema } from './client-interactions';
+import { tourBuildingSchema } from './client-share';
 import { plainPitchText } from './emphasis';
 import { pitchMediaSchema, pitchClientLogoSchema } from './types';
 import { pitchLanguageSchema } from './locale';
@@ -24,14 +26,16 @@ const mark = z.discriminatedUnion('kind', [
     ctx.addIssue({ code: 'custom', path: ['media', 'src'], message: '客户标志无效' });
   }
 });
-export const presentationDeckSchema = z.object({
+export const presenterDeckSchema = z.object({
   format: z.literal('pitch-v2-presentation/1'),
   title: z.string(),
   language: pitchLanguageSchema.optional(),
+  tourBuildings: z.array(tourBuildingSchema).min(1).max(30).optional(),
   slides: z.array(z.object({ id: z.string(), title: z.string(), palette: z.object({ canvas: color, ink: color, accent: color, line: color, soft: color }),
-    marks: z.array(mark).max(650) })).min(1).max(50),
+    interaction: clientInteractionSchema.optional(), marks: z.array(mark).max(650) })).min(1),
 });
-export type PresentationDeck = z.infer<typeof presentationDeckSchema>;
+export const presentationDeckSchema = presenterDeckSchema.extend({ slides: presenterDeckSchema.shape.slides.max(50) });
+export type PresentationDeck = z.infer<typeof presenterDeckSchema>;
 
 type Mark = z.infer<typeof mark>;
 

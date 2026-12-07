@@ -1,0 +1,159 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
+import { PitchPresentation } from '../PitchPresentation';
+
+const id = '12345678-abcd-4123-8123-123456789abc';
+const expiry = () => new Date(Date.now() + 120_000).toISOString();
+const palette = { canvas: '#faf9f6', ink: '#141517', accent: '#8b6239', line: '#ddd4c5', soft: '#faf8f4' };
+const deck: PresentationDeck = { format: 'pitch-v2-presentation/1', title: '客户提案', tourBuildings: ['正大中心', '财富金融中心', '望京浦项中心'],
+  slides: [
+    { id: 'cost', title: '三年支出', palette, marks: [], interaction: { kind: 'cost-model', areaSqm: 1000,
+      box: { x: 48, y: 105, w: 552, h: 390 }, candidates: [{ buildingName: '正大中心', quoteRentPerSqmDay: 8,
+        managementFeePerSqmMonth: 20, annualEscalationPct: 0, fitOutPerSqm: 500, rentFreeMonths: 2 }] } },
+    { id: 'stack', title: '可租楼层', palette, marks: [], interaction: { kind: 'stacking-plan', floors: [
+      { label: '20F', area: 800, status: 'target', box: { x: 48, y: 110, w: 500, h: 46 } },
+      { label: '19F', area: 900, status: 'available', box: { x: 48, y: 157, w: 500, h: 46 } },
+      { label: '16F', status: 'available', box: { x: 48, y: 260, w: 500, h: 46 } },
+    ] } },
+    { id: 'closing', title: '联系顾问', palette, marks: [], interaction: { kind: 'closing-contact' } },
+  ],
+};
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it('拖动两条滑杆立即重绘堆叠柱，可归零回原稿，放映时无试算', () => {
+  const original = JSON.stringify(deck);
+  render(<PitchPresentation mode="client" deck={deck} expiresAt={expiry()} />);
+  const area = screen.getByRole('slider', { name: '面积' });
+  fireEvent.change(area, { target: { value: '1600' } });
+  expect(screen.getByText('1,600 ㎡')).toBeVisible();
+  expect(screen.getByText('试算三年总支出（万元）')).toBeVisible();
+  const rentFree = screen.getByRole('slider', { name: '免租月数' });
+  fireEvent.change(rentFree, { target: { value: '36' } });
+  expect(screen.getByText('36 个月')).toBeVisible();
+  expect(screen.getByRole('article')).not.toHaveTextContent(/NaN|Infinity/);
+  fireEvent.click(screen.getByRole('button', { name: '恢复原方案' }));
+  expect(area).toHaveValue('1000');
+  expect(rentFree).toHaveValue('2');
+  expect(screen.queryByText('试算三年总支出（万元）')).toBeNull();
+  expect(JSON.stringify(deck)).toBe(original);
+  fireEvent.click(screen.getByRole('button', { name: '全屏播放' }));
+  expect(screen.queryByRole('slider')).toBeNull();
+});
+
+it('点楼层才显示邻近详情和连片，Esc、点别处、换页均可关闭', () => {
+  render(<PitchPresentation mode="client" deck={deck} initialIndex={1} expiresAt={expiry()} />);
+  expect(screen.queryByText('20F', { selector: 'strong' })).toBeNull();
+  const floor = screen.getByRole('button', { name: '20F' });
+  fireEvent.click(floor);
+  expect(screen.getByRole('status')).toHaveTextContent('800 ㎡ · 目标整层');
+  expect(screen.getByText('连片 · 19F–20F · 1,700 ㎡')).toBeVisible();
+  fireEvent.keyDown(floor, { key: 'Escape' });
+  expect(screen.queryByText('20F', { selector: 'strong' })).toBeNull();
+  expect(floor).toHaveFocus();
+  fireEvent.click(screen.getByRole('button', { name: '16F' }));
+  expect(screen.getByText('连片 · —')).toBeVisible();
+  fireEvent.pointerDown(screen.getByRole('heading', { name: '客户提案' }));
+  expect(screen.queryByText('连片 · —')).toBeNull();
+  fireEvent.click(floor);
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  expect(screen.queryByText('20F', { selector: 'strong' })).toBeNull();
+});
+
+it('匿名心跳记录可见停留和翻页，失败不影响翻页', () => {
+  vi.useFakeTimers();
+  const requests = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('network'));
+  vi.stubGlobal('fetch', requests);
+  render(<PitchPresentation mode="client" deck={deck} shareId={id} expiresAt={expiry()} />);
+  act(() => vi.advanceTimersByTime(15_001));
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  const events = requests.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+  expect(events).toEqual([{ visitId: expect.any(String), requestId: expect.any(String), page: 1, seconds: 0 },
+    { visitId: events[0].visitId, requestId: expect.any(String), page: 1, seconds: 15 },
+    { visitId: events[0].visitId, requestId: expect.any(String), page: 2, seconds: 0 }]);
+  expect(requests.mock.calls.every(([url, options]) => String(url).endsWith('/telemetry') && options?.credentials === 'omit')).toBe(true);
+  expect(screen.getByRole('article', { name: '可租楼层' })).toBeVisible();
+});
+
+it('仅开启预约的封底显示表单，最多两栋，重试复用请求 ID，成功后保留回执', async () => {
+  const requests = vi.fn<typeof fetch>().mockImplementation(async url => String(url).endsWith('/telemetry')
+    ? new Response(null, { status: 204 }) : new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', requests);
+  const view = render(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} />);
+  expect(screen.queryByText('预约带看')).toBeNull();
+  view.rerender(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} allowTourBooking />);
+  fireEvent.click(screen.getByText('预约带看'));
+  fireEvent.click(screen.getByLabelText('正大中心'));
+  fireEvent.click(screen.getByLabelText('财富金融中心'));
+  expect(screen.getByLabelText('望京浦项中心')).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('意向时段'), { target: { value: 'weekday-morning' } });
+  fireEvent.change(screen.getByLabelText('称呼'), { target: { value: '陈先生' } });
+  fireEvent.change(screen.getByLabelText('联系方式'), { target: { value: '13812345678' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法提交');
+  requests.mockResolvedValue(new Response(null, { status: 204 }));
+  fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
+  expect(await screen.findByText('已收到，顾问将尽快联系')).toBeVisible();
+  const bodies = requests.mock.calls.filter(([url]) => String(url).endsWith('/tour-request')).map(([, options]) => options?.body);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0]).toBe(bodies[1]);
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  await waitFor(() => expect(screen.getByText('已收到，顾问将尽快联系')).toBeVisible());
+});
+
+it('异构免租以各楼原方案为基准显示增减和带符号的月数', () => {
+  const first = deck.slides[0];
+  const model = first.interaction;
+  if (model?.kind !== 'cost-model') throw new Error('Fixture must include costs');
+  const different = { ...deck, slides: [{ ...first, interaction: { ...model, candidates: [
+    model.candidates[0], { ...model.candidates[0], buildingName: '财富金融中心', rentFreeMonths: 6 },
+  ] } }] };
+  render(<PitchPresentation mode="client" deck={different} expiresAt={expiry()} />);
+  const slider = screen.getByRole('slider', { name: '免租增减' });
+  expect(screen.queryByRole('slider', { name: '免租月数' })).toBeNull();
+  expect(slider).toHaveValue('0');
+  expect(slider).toHaveAttribute('min', '-2');
+  expect(slider).toHaveAttribute('max', '30');
+  fireEvent.change(slider, { target: { value: '2' } });
+  expect(slider).toHaveAttribute('aria-valuetext', '+2 个月');
+  expect(screen.getByText('+2 个月')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '恢复原方案' }));
+  expect(slider).toHaveValue('0');
+});
+
+it('翻页和全屏来回保留四个预约字段和处理中状态，空格交给原生摘要控件', async () => {
+  let resolve: (response: Response) => void = () => {};
+  const request = new Promise<Response>(done => { resolve = done; });
+  const fetcher = vi.fn<typeof fetch>(url => String(url).endsWith('/telemetry')
+    ? Promise.resolve(new Response(null, { status: 204 })) : request);
+  vi.stubGlobal('fetch', fetcher);
+  render(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} allowTourBooking />);
+  const summary = screen.getByText('预约带看');
+  summary.focus();
+  const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+  fireEvent(summary, space);
+  expect(space.defaultPrevented).toBe(false);
+  fireEvent.click(summary);
+  fireEvent.click(screen.getByLabelText('正大中心'));
+  fireEvent.change(screen.getByLabelText('意向时段'), { target: { value: 'weekday-afternoon' } });
+  fireEvent.change(screen.getByLabelText('称呼'), { target: { value: '林女士' } });
+  fireEvent.change(screen.getByLabelText('联系方式'), { target: { value: 'lin@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+  expect(summary).not.toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  fireEvent.click(screen.getByRole('button', { name: '全屏播放' }));
+  expect(summary).not.toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '退出演示' }));
+  expect(screen.getByLabelText('正大中心')).toBeChecked();
+  expect(screen.getByLabelText('意向时段')).toHaveValue('weekday-afternoon');
+  expect(screen.getByLabelText('称呼')).toHaveValue('林女士');
+  expect(screen.getByLabelText('联系方式')).toHaveValue('lin@example.test');
+  fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  expect(screen.getByRole('button', { name: '提交中…' })).toBeDisabled();
+  await act(async () => { resolve(new Response(null, { status: 204 })); });
+  expect(screen.getByText('已收到，顾问将尽快联系')).toBeVisible();
+});
