@@ -143,10 +143,11 @@ async function streamFetch(input: RequestInfo | URL, init?: RequestInit) {
   try {
     const response = await runAbortable(signal, () => authenticatedFetch(input, { ...init, signal }));
     clearTimeout(firstByte);
-    if (!response.body) {
-      await requireSuccess(response);
-      throw disconnectedError();
+    if (!response.ok) {
+      idle = setTimeout(expire, STREAM_IDLE_TIMEOUT_MS);
+      await runAbortable(signal, () => requireSuccess(response));
     }
+    if (!response.body) throw disconnectedError();
     const reader = response.body.getReader();
     let finished = false;
     let onAbort: () => void;
@@ -191,7 +192,7 @@ async function streamFetch(input: RequestInfo | URL, init?: RequestInit) {
       },
       cancel(reason) { finish(true, reason); },
     });
-    return await requireSuccess(new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }));
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
   } catch (error) {
     clearTimers();
     if (signal.aborted) throw signal.reason;

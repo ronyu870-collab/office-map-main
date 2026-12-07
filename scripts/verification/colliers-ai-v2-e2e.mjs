@@ -1180,14 +1180,14 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     replayConflictPages.add(page);
     let replacement;
     try {
-      const [oldResponse, newResponse] = await Promise.all([
+      const [confirmation, newResponse] = await Promise.all([
         page.waitForResponse(response => chatPath(response.url()) && response.status() === 409
-          && response.request().postDataJSON()?.message?.id === cancelled.message.id),
+          && response.request().postDataJSON()?.message?.id === cancelled.message.id)
+          .then(async response => (await response.json()).error),
         page.waitForResponse(response => chatPath(response.url()) && response.status() === 200
           && response.request().postDataJSON()?.message?.id !== cancelled.message.id),
         composerButton(page, '重试').click(),
       ]);
-      const confirmation = (await oldResponse.json()).error;
       assert.equal(confirmation.retryNewAttempt, true);
       replacement = newResponse.request().postDataJSON();
       assert.equal(replacement.message.id, confirmation.retryMessageId);
