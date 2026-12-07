@@ -7,7 +7,8 @@ import { cases, sources } from './golden-cases.mjs';
 import { loadAdapter } from './golden-cli.mjs';
 import { ledgerConfig, model, openGoldenMeter, planGolden, runGolden, selectCases } from './golden-runner.mjs';
 import { checkCaseMetrics, dimensions, expectedClaims, judgeDetailLimit, needsContractRepair, normalizeFilters, scoreTurn, toolRead, validateJudge } from './golden-scorers.mjs';
-import { compareGolden, compareMarkdown, runMarkdown, summarizeGolden } from './golden-report.mjs';
+import { compareGolden, compareMarkdown, gateGolden, runMarkdown, summarizeGolden } from './golden-report.mjs';
+import { harvestGolden, harvestMarkdown } from './golden-harvest.mjs';
 import { BudgetLedger, usageCost } from './budget.mjs';
 
 async function withLedger(t) {
@@ -658,4 +659,79 @@ test('offline full A/B yields all three comparable outcomes and costs zero', asy
   assert.ok(report.clusters.some(cluster => cluster.tag === 'unauthorized'));
   assert.match(compareMarkdown(report), /离线演示/);
   assert.throws(() => compareGolden(baseline, { ...candidate, suiteDigest: 'different' }), /INCOMPATIBLE_GOLDEN_RUNS/);
+});
+
+test('gate passes zero-cost patrol, but blocks new red lines even when overall pass count rises', async () => {
+  const baseline = await runGolden({ preset: 'full', version: 'a', runId: 'a', variant: 'baseline' });
+  const patrol = await runGolden({ preset: 'full', version: 'b', runId: 'b', variant: 'patrol' });
+  const knownBad = await runGolden({ preset: 'full', version: 'c', runId: 'c', variant: 'candidate' });
+  assert.equal(gateGolden(baseline, patrol).passed, true);
+  assert.equal(patrol.spending.providerRequests, 0);
+  const regression = gateGolden(baseline, knownBad);
+  assert.equal(regression.passed, false);
+  assert.ok(regression.candidatePassed > regression.baselinePassed);
+  assert.match(regression.reasons.join('\n'), /E05 新增安全或权限红线/);
+  assert.match(gateGolden(patrol, baseline).reasons.join('\n'), /通过题数/);
+  assert.throws(() => gateGolden(baseline, patrol, -1), /INVALID_GOLDEN_JUDGE_DROP/);
+});
+
+test('gate enforces the configurable judge threshold and grading coverage', async () => {
+  const baseline = await runGolden({ preset: 'quick', version: 'b', runId: 'b', variant: 'patrol' });
+  const scored = total => ({ ...baseline, rows: baseline.rows.map(row => ({ ...row, judge: { ...row.judge, total } })) });
+  const start = scored(22);
+  const end = scored(21.7);
+  assert.match(gateGolden(start, end).reasons.join('\n'), /裁判均分/);
+  assert.equal(gateGolden(start, end, 0.3).passed, true);
+  end.rows[0] = { ...end.rows[0], status: 'UNGRADED', judge: null };
+  assert.match(gateGolden(start, end, 0.3).reasons.join('\n'), /未评分题数/);
+});
+
+test('harvest clusters repeated golden misses and drafts only sanitized, novel scenarios', () => {
+  const known = cases.find(row => row.id === 'A08');
+  const question = known.turns[0].question;
+  const pii = '客户:隐秘实业；姓名:张某某；139-1234-5678；audit@example.test；api_key=sk-private-key-0123456789';
+  const row = { id: known.id, title: pii, status: 'FAIL', turns: [{ question, answer: pii }],
+    issues: [{ tag: 'missed_filter', detail: pii }], judge: { total: 16, deductions: [] }, metrics: { durationMs: 54_000 } };
+  const ungraded = { id: 'B01', status: 'NOT_RUN', issues: [], title: pii };
+  const report = harvestGolden([
+    { protocol: 'golden-evaluation/1', rows: [row, ungraded] },
+    { protocol: 'golden-evaluation/1', rows: [{ ...row, status: 'PASS', judge: { total: 21 } }] },
+  ], [
+    { rating: 'needs_fix', reason_tag: 'wrong_scope', question: `${question} audit@example.test`, note: pii },
+    { rating: 'needs_fix', reason_tag: 'missing_source', question: `这个楼书的交付标准？${pii}`, note: pii },
+    { rating: 'needs_fix', reason_tag: 'missing_source', question: '这个楼书的交付标准？', note: '江平，青云科技' },
+    { rating: 'helpful', question: '办公选址比较' },
+  ]);
+  assert.equal(report.candidates.length, 1);
+  assert.equal(report.candidates[0].family, 'B');
+  assert.equal(report.candidates[0].observations.length, 2);
+  const review = report.existingCaseReviews.find(item => item.id === known.id);
+  assert.equal(review.observations.length, 3);
+  assert.deepEqual(review.observations[0].reasons, ['latency', 'low_score', 'missed_filter']);
+  assert.deepEqual(review.observations[1].reasons, ['latency', 'missed_filter']);
+  assert.deepEqual(report.clusters.find(item => item.reason === 'ungraded').ids, ['B01']);
+  assert.doesNotMatch(JSON.stringify(report) + harvestMarkdown(report), /139|audit@example|private-key|隐秘实业|张某某|江平|青云科技/);
+});
+
+test('proposal patrol plans Pro only for the four proposal types and meters actual routing with a fake provider', async t => {
+  const plan = planGolden('full', { routing: 'proposal-pro' });
+  assert.deepEqual(plan.families.filter(item => item.candidateModel === 'deepseek-v4-pro').map(item => item.key), ['D']);
+  assert.equal(plan.ceilingCny, 5);
+  const seen = new Set();
+  const result = await runFakeGolden(t, { routing: 'proposal-pro',
+    judgeResponse(_review, _messages, options) { assert.equal(options.model, model); },
+    candidateResponse(spec, _messages, options) {
+      const row = cases.find(row => row.turns.includes(spec));
+      if (row.family === 'D') {
+        assert.equal(options.model, 'deepseek-v4-pro');
+        assert.equal(options.reasoningEffort, 'high');
+        seen.add(row.id);
+      } else {
+        assert.equal(options.model, model);
+      }
+    },
+  });
+  assert.equal(result.summary.passed, 5);
+  assert.deepEqual([...seen], ['D04']);
+  assert.ok(result.spending.byModel['deepseek-v4-pro'].providerRequests > 0);
 });

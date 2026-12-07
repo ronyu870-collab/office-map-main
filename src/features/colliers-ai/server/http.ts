@@ -30,6 +30,7 @@ import { readMapSelection } from './mapSelection';
 import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
 import { knowledgeDisclosureLedger } from './tools/knowledge';
+import { feedbackReasons, type FeedbackReason } from '../feedback';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
@@ -52,6 +53,13 @@ const exportSchema = z.strictObject({
   conversationId: z.uuid(),
   evidence: z.object({ evidenceId: evidenceIdSchema, digest: digestSchema }).passthrough(),
 });
+const feedbackSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.string().min(1).max(128),
+  rating: z.enum(['helpful', 'needs_fix']),
+  reasonTag: z.enum(Object.keys(feedbackReasons) as FeedbackReason[]).optional(),
+  note: z.string().optional(),
+}).refine(({ rating, reasonTag, note }) => rating === 'needs_fix' ? reasonTag !== undefined : reasonTag === undefined && note === undefined);
 const account = (d: { client: SupabaseClient; keys?: AuditKeys }, actor: VerifiedQueryIdentity) => privateConversationStore(d.client, actor, d.keys?.encryptionKey);
 const context = (client: SupabaseClient, request: Request, actor: VerifiedQueryIdentity) => ({ client, request, actor });
 
@@ -151,6 +159,25 @@ export const renameConversation = (id: string) => withAiRequest(async data => {
   const { title } = renameSchema.parse(await body(data.request, 'INVALID_INPUT'));
   const conversation = await account(data, data.actor).rename(id, title);
   return json({ conversation: conversationRef(conversation) });
+});
+
+export const submitFeedback = withAiRequest(async data => {
+  const { request, actor, client } = data;
+  if (actor.actorId !== actor.effectiveUserId) throw new ColliersError('FORBIDDEN');
+  const { conversationId, messageId, rating, reasonTag, note } = feedbackSchema.parse(await body(request, 'INVALID_INPUT'));
+  const { turns } = await account(data, actor).read(conversationId);
+  const turn = turns.find(({ assistant }) => assistant.role === 'assistant' && assistant.id === messageId);
+  if (!turn) throw new ColliersError('NOT_FOUND');
+  if (!await confirmStoredTurn(data, conversationId, turn)) throw new ColliersError('TURN_CONFIRMATION_PENDING');
+  const safeNote = note === undefined ? null
+    : Array.from(redactSubmittedCredentials(note.replaceAll('\0', '').normalize('NFKC').trim()).text).slice(0, 280).join('') || null;
+  const { data: saved, error } = await client.rpc('save_ai_turn_feedback', {
+    p_actor: actor.actorId, p_conversation: conversationId, p_message: messageId,
+    p_rating: rating, p_reason: reasonTag ?? null, p_note: safeNote,
+  }).abortSignal(request.signal);
+  if (error) throw new ColliersError('SERVICE_UNAVAILABLE');
+  if (saved !== true) throw new ColliersError('CONFLICT');
+  return json({ status: 'saved' });
 });
 
 async function auditRequest(data: RequestContext, requestId: string, text: string, operation: string, replayReplacement?: () => Promise<string | undefined>, metadata?: Record<string, unknown>) {

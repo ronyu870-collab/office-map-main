@@ -216,7 +216,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         try {
           const restored = await fetchConversationDetail(id, restoring.signal);
           if (restoring.signal.aborted || restoreSlot.current !== id) return;
-          setActive({ reference: restored.conversation, ...createConversationChat(id, restored.messages) });
+          setActive({ reference: restored.conversation, ...createConversationChat(id, restored.messages, restored.confirmedMessageIds) });
           updateTitle(id, restored.conversation.title);
         } catch (error) {
           if (restoring.signal.aborted || restoreSlot.current !== id || onAccessError(error)) return;
@@ -319,7 +319,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         const restored = await fetchConversationDetail(id, controller.signal);
         if (!controller.signal.aborted) {
           markReadable(id);
-          setActive({ reference: restored.conversation, ...createConversationChat(id, restored.messages) });
+          setActive({ reference: restored.conversation, ...createConversationChat(id, restored.messages, restored.confirmedMessageIds) });
           updateTitle(id, restored.conversation.title);
           selectDraft(id);
         }
@@ -376,7 +376,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       if (stored && !restored.confirmedMessageIds?.includes(messageId)) {
         throw new ColliersAiClientError('本轮提交尚未确认。', 409, 'CONFLICT');
       }
-      target.restore(restored.messages);
+      target.restore(restored.messages, restored.confirmedMessageIds);
       updateTitle(id, restored.conversation.title);
       return stored;
     }
@@ -774,7 +774,8 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
     pinned.current = scrollHeight - scrollTop - clientHeight < 70;
   }}>
     <div className={`${styles.reading} ${styles.transcript}`}>
-      {messages.map(message => <MessageContent key={message.id} message={message} conversationId={active.reference.id}
+      {messages.map((message, index) => <MessageContent key={message.id} message={message} conversationId={active.reference.id}
+        confirmed={active.isConfirmed(messages[index - 1]?.id)}
         streaming={streaming && recent?.id === message.id} onAccessError={onAccessError}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />)}
       {suggestions.length > 0 && <div className={styles.followUps} role="group" aria-label="下一步追问">

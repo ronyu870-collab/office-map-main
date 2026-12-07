@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ledgerConfig, openGoldenMeter, planGolden, runGolden } from './golden-runner.mjs';
-import { compareGolden, compareMarkdown, runMarkdown, summarizeGolden } from './golden-report.mjs';
+import { compareGolden, compareMarkdown, gateGolden, runMarkdown, summarizeGolden } from './golden-report.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const output = path.join(root, 'verification/ai-evaluation');
@@ -13,6 +13,7 @@ const supported = {
   'golden-offline': ['preset', 'version', 'variant', 'run-id'],
   'golden-live': ['preset', 'version', 'run-id', 'pricing-checked-at', 'candidate-instructions', 'routing', 'ceiling-cny'],
   'golden-compare': ['baseline', 'candidate', 'report-id'],
+  'golden-gate': ['baseline', 'candidate', 'max-judge-drop'],
 };
 
 function flags() {
@@ -61,10 +62,23 @@ async function main() {
   const runOptions = { routing: options.routing, ceilingCny: options['ceiling-cny'] };
   if (command === 'golden-plan') return console.log(JSON.stringify(planGolden(preset, runOptions), null, 2));
   await mkdir(output, { recursive: true });
-  if (command === 'golden-compare') {
+  if (command === 'golden-compare' || command === 'golden-gate') {
     if (!options.baseline || !options.candidate) throw Error('GOLDEN_RUN_IDS_REQUIRED');
-    const read = async id => JSON.parse(await readFile(path.join(output, 'golden-' + name(id), 'run.json'), 'utf8'));
+    const read = async id => JSON.parse(await readFile(id.endsWith('.json') ? path.resolve(id)
+      : path.join(output, 'golden-' + name(id), 'run.json'), 'utf8'));
     const [before, after] = await Promise.all([read(options.baseline), read(options.candidate)]);
+    if (command === 'golden-gate') {
+      const threshold = options['max-judge-drop'];
+      if (threshold !== undefined && !/^\d+(?:\.\d+)?$/.test(threshold)) throw Error('INVALID_GOLDEN_JUDGE_DROP');
+      const gate = gateGolden(before, after, threshold === undefined ? undefined : Number(threshold));
+      if (!gate.passed) {
+        for (const reason of gate.reasons) console.error(`拦截 · ${reason}`);
+        process.exitCode = 1;
+      } else {
+        console.log(`放行 · 通过题数 ${gate.baselinePassed} → ${gate.candidatePassed} · ${gate.comparableScores} 题裁判均分 ${gate.baselineMean.toFixed(2)} → ${gate.candidateMean.toFixed(2)} / 25`);
+      }
+      return;
+    }
     const report = compareGolden(before, after);
     await deliver(path.join(output, 'golden-comparison-' + name(options['report-id'] ?? randomUUID())), report, compareMarkdown(report));
     return;
@@ -72,7 +86,7 @@ async function main() {
   const offline = command === 'golden-offline';
   if (offline) planGolden(preset);
   const variant = options.variant ?? 'baseline';
-  if (offline && !['baseline', 'candidate'].includes(variant)) throw Error('UNKNOWN_GOLDEN_SCRIPTED_VARIANT');
+  if (offline && !['baseline', 'candidate', 'patrol'].includes(variant)) throw Error('UNKNOWN_GOLDEN_SCRIPTED_VARIANT');
   const runId = name(options['run-id'] ?? randomUUID());
   const version = name(options.version ?? (offline ? variant : runId));
   const config = offline ? null : ledgerConfig(preset, runId, options['pricing-checked-at'], Date.now(), runOptions);

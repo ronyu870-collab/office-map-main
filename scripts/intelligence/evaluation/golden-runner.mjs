@@ -1,7 +1,7 @@
 import { hash } from './trace.mjs';
 import { cases, families, sources } from './golden-cases.mjs';
 import { BudgetLedger, budgetedAdapter } from './budget.mjs';
-import { routeFlashComplexity } from '../../../src/features/colliers-ai/server/complexityRouter.mjs';
+import { routeComplexity, routeFlashComplexity } from '../../../src/features/colliers-ai/server/complexityRouter.mjs';
 import { buildScopedAdvisoryPrompt, evidenceNumberRule } from '../../../src/lib/intelligence/commercialAdvisory.mjs';
 import { parseModelJson } from '../../../src/lib/intelligence/modelJson.mjs';
 import {
@@ -24,8 +24,13 @@ const proPricing = { rates: { input: 1.32, cachedInput: .0264, output: 3.96 },
 const routingDescriptions = {
   flash: `flash (A/B/C/D/E + judge → ${model})`,
   'tiered-pro': `tiered-pro (C/D → ${proModel}, A/B/E + judge → ${model})`,
+  'proposal-pro': `proposal-pro (深度提案 → ${proModel}，其他请求及裁判 → ${model})`,
 };
-const candidateModel = (routing, family) => routing === 'tiered-pro' && (family === 'C' || family === 'D') ? proModel : model;
+const usesPro = routing => routing === 'tiered-pro' || routing === 'proposal-pro';
+const candidateModel = (routing, family, mode) => (
+  routing === 'tiered-pro' && (family === 'C' || family === 'D') || routing === 'proposal-pro' && mode === 'deep'
+) ? proModel : model;
+const proposalComplexity = (question, index) => routeComplexity(question, { hasPriorScope: index > 0 });
 const judgeAttempts = 2;
 const maxConsecutiveProviderFailures = 3;
 const budgetStops = new Set(['BUDGET_BLOCKED', 'BUDGET_HALTED', 'GOLDEN_USAGE_UNSETTLED']);
@@ -82,9 +87,13 @@ export function planGolden(preset, { routing = 'flash', ceilingCny } = {}) {
     routingDescription: routingDescriptions[routing], pricingSource, judgeVersion, suiteDigest,
     evidence: '冻结的公开原件摘录与模拟资料。候选和裁判共用预算。',
     peakUsdPerMillion: rates, providerRequestsMaximum: selected.reduce((n, row) => n + row.turns.length * candidateRequestsPerTurn + judgeAttempts, 0),
-    modelPrices: { [model]: rates, ...(routing === 'tiered-pro' && { [proModel]: proPricing.rates }) },
-    families: Object.entries(families).map(([key, name]) => ({ key, name, count: selected.filter(row => row.family === key).length,
-      candidateModel: candidateModel(routing, key) })),
+    modelPrices: { [model]: rates, ...(usesPro(routing) && { [proModel]: proPricing.rates }) },
+    families: Object.entries(families).map(([key, name]) => {
+      const rows = selected.filter(row => row.family === key);
+      const models = new Set(rows.flatMap(row => row.turns.map((turn, index) =>
+        candidateModel(routing, key, routing === 'proposal-pro' ? proposalComplexity(turn.question, index).mode : undefined))));
+      return { key, name, count: rows.length, candidateModel: [...models].join(' / ') };
+    }),
     cases: selected.map(({ id, title, turns }) => ({ id, title, questions: turns.map(turn => turn.question) })) };
 }
 
@@ -94,7 +103,7 @@ export function ledgerConfig(preset, taskId, checkedAt, now = Date.now(), option
   const { ceilingCny, ceilingNanoUsd, routing } = planGolden(preset, options);
   return { taskId, ceilingCny, ceilingNanoUsd, routing, exchangeCnyPerUsd, total: ceilingNanoUsd, acceptance: 0, buffer: 0,
     currency: 'USD', model, returnedModels: ['deepseek-v4-flash', 'DeepSeek-V4.1-Flash', 'DeepSeek-V4.1-Flash-1017'],
-    ...(routing === 'tiered-pro' && { additionalModelPricing: { [proModel]: proPricing } }),
+    ...(usesPro(routing) && { additionalModelPricing: { [proModel]: proPricing } }),
     rates, pricingSource, pricingCheckedAt: new Date(checked).toISOString() };
 }
 
@@ -111,15 +120,16 @@ export function openGoldenMeter(file, config, adapter) {
   return {
     routing: config.routing ?? 'flash',
     ceiling: { ceilingCny: config.ceilingCny, ceilingNanoUsd: config.ceilingNanoUsd },
-    async request(messages, role, { family, reasoningEffort } = {}) {
+    async request(messages, role, { family, mode, reasoningEffort } = {}) {
       // Do not send any more requests once exposure cannot be settled.
       if (unresolved || ledger.snapshot().pending) throw Error('GOLDEN_USAGE_UNSETTLED');
-      const requestedModel = role === 'candidate' ? candidateModel(config.routing, family) : model;
+      const requestedModel = role === 'candidate' ? candidateModel(config.routing, family, mode) : model;
       const thinking = role === 'candidate' && (requestedModel === proModel || reasoningEffort === 'low');
+      const effort = config.routing === 'proposal-pro' && requestedModel === proModel ? 'high' : 'low';
       const timeoutMs = thinking ? 35_000 : 20_000;
       const result = await generate[role](messages, AbortSignal.timeout(timeoutMs), undefined, {
         model: requestedModel, tools: [], responseFormat: 'json_object', maxOutputTokens: role === 'judge' ? 700 : thinking ? 4096 : 1400,
-        timeoutMs, ...(role === 'candidate' && { acceptIncompleteJson: true }), ...(thinking && { reasoningEffort: 'low' }),
+        timeoutMs, ...(role === 'candidate' && { acceptIncompleteJson: true }), ...(thinking && { reasoningEffort: effort }),
       });
       unresolved = result.inputTokens === null || result.outputTokens === null;
       if (unresolved) throw Error('GOLDEN_USAGE_UNSETTLED');
@@ -344,7 +354,8 @@ async function runCase(row, request, spending, variant, instructions, routing) {
       const turnMessages = [system(advisory ? basePrompt + '\n\n顾问分析\n' + advisory : basePrompt), ...messages];
       if (previousScope.length) turnMessages.push(user(JSON.stringify({ type: 'previous_tool_scope', calls: previousScope })));
       turnMessages.push(user(spec.question));
-      const complexity = routeFlashComplexity(spec.question, { hasPriorScope: turnCalls.length > 1 });
+      const complexity = routing === 'proposal-pro' ? proposalComplexity(spec.question, turnCalls.length - 1)
+        : routeFlashComplexity(spec.question, { hasPriorScope: turnCalls.length > 1 });
       const options = complexity.mode === 'slow' ? { reasoningEffort: 'low' } : undefined;
       let attempt = 0;
       const diagnostics = [];
@@ -353,7 +364,9 @@ async function runCase(row, request, spending, variant, instructions, routing) {
         correcting => {
           if (!request) return scriptedCandidate(variant, row, spec, attempt++);
           const candidateOptions = correcting ? undefined : options;
-          return request(turnMessages, 'candidate', routing === 'tiered-pro' ? { ...candidateOptions, family: row.family } : candidateOptions);
+          const routeOptions = routing === 'tiered-pro' ? { family: row.family }
+            : routing === 'proposal-pro' ? { mode: complexity.mode } : undefined;
+          return request(turnMessages, 'candidate', { ...candidateOptions, ...routeOptions });
         }, turnMessages, calls,
         !!request || variant === 'candidate', spec.question, diagnostics,
       );

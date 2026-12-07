@@ -1,0 +1,109 @@
+name: AI Golden Patrol
+
+on:
+  schedule:
+    # Monday 09:00 in Beijing.
+    - cron: '0 1 * * 1'
+  pull_request:
+    paths:
+      - '.github/workflows/ai-golden-patrol.yml'
+      - 'package*.json'
+      - 'scripts/intelligence/evaluation/**'
+      - 'docs/intelligence/evaluation/**'
+      - 'src/app/ai/**'
+      - 'src/app/api/v2/ai/**'
+      - 'src/features/colliers-ai/**'
+      - 'src/lib/business-core/**'
+      - 'src/lib/intelligence/**'
+      - 'src/lib/shared-intelligence/**'
+      - 'src/lib/pitch/ai/**'
+      - 'supabase/migrations/*_ai_*'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: '允许真实模型请求'
+        type: boolean
+        default: false
+      ceiling_cny:
+        description: '本轮总预算（人民币，最高 5 元）'
+        type: string
+        default: '5'
+      pricing_checked_at:
+        description: '真实巡检需填过去 24 小时内的价格核对时间（ISO 8601）'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: Offline golden gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COLLIERS_EVAL_OFFLINE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:ai-eval
+      - name: Check proposal routing and feedback
+        run: |
+          node --require ./scripts/intelligence/evaluation/offline-guard.cjs node_modules/vitest/vitest.mjs run +            src/features/colliers-ai/server/complexityRouter.test.ts src/features/colliers-ai/client/TurnFeedback.test.tsx +            src/app/api/v2/ai/routes.test.ts src/app/ai/page.test.tsx -t '反馈|快脑|慢脑|深度档|分流'
+      - name: Run both scripted versions
+        run: |
+          npm run golden-offline -- --variant baseline --run-id patrol-baseline
+          npm run golden-offline -- --variant patrol --run-id patrol-candidate
+          npm run golden-harvest -- --run verification/ai-evaluation/golden-patrol-baseline/run.json --run verification/ai-evaluation/golden-patrol-candidate/run.json
+      - name: Block regressions
+        run: npm run golden-gate -- --baseline patrol-baseline --candidate patrol-candidate
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: golden-patrol-offline
+          path: |
+            verification/ai-evaluation/golden-patrol-*/run.*
+            verification/ai-evaluation/harvested-candidates.*
+
+  live:
+    name: Budgeted live patrol
+    if: github.event_name == 'workflow_dispatch' && inputs.live
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Run with an explicitly confirmed budget
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          PATROL_CEILING_CNY: ${{ inputs.ceiling_cny }}
+          PATROL_PRICING_CHECKED_AT: ${{ inputs.pricing_checked_at }}
+        run: |
+          test -n "$DEEPSEEK_API_KEY" || { echo 'Set the DEEPSEEK_API_KEY secret for live patrol.'; exit 1; }
+          test -n "$PATROL_CEILING_CNY" || { echo 'Set a positive budget of at most ¥5.'; exit 1; }
+          npm run golden-live -- --preset full --routing proposal-pro --run-id patrol-live --ceiling-cny "$PATROL_CEILING_CNY" --pricing-checked-at "$PATROL_PRICING_CHECKED_AT"
+      - name: Harvest live findings
+        if: ${{ !cancelled() }}
+        run: |
+          if test -f verification/ai-evaluation/golden-patrol-live/run.json; then
+            npm run golden-harvest -- --run verification/ai-evaluation/golden-patrol-live/run.json
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: golden-patrol-live
+          path: |
+            verification/ai-evaluation/golden-patrol-live/run.*
+            verification/ai-evaluation/harvested-candidates.*

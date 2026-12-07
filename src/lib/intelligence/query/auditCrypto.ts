@@ -55,9 +55,11 @@ export function redactSubmittedCredentials(submitted: string) {
       return `${prefix ? first : ''}[已脱敏:${type}]`;
     });
   };
-  replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g, 'private_key');
+  replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g, 'private_key');
   replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'bearer_token');
-  replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|sb_secret_[A-Za-z0-9_-]{16,})\b/g, 'api_key');
-  replace(/(["']?(?:password|passwd|密码|api[_ -]?key|secret[_ -]?key)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,，;；}\]]+)/gi, 'explicit_credential', true);
+  replace(/\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}/gi, 'basic_auth');
+  replace(/\b(?:sk-|sb_secret_|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{16,}/g, 'api_key');
+  replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/g, 'jwt');
+  replace(/(["']?(?:password|passwd|密码|(?:api|secret|service[_ -]?role)[_ -]?key|(?:access|refresh|auth)[_ -]?token|client[_ -]?secret|密钥)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,，;；}\]]+)/gi, 'explicit_credential', true);
   return { text, redactionTypes: [...types].sort(), redacted: types.size > 0 };
 }

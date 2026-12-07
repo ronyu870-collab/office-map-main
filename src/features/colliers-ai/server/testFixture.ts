@@ -81,11 +81,19 @@ export function fixture() {
   const storageReads: { action: 'download' | 'list'; path: string }[] = [];
   const auditStates = new Map<string, string>();
   const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const feedback = new Map<string, Record<string, unknown>>();
   const control = { allowed: true, version: null, revision: uuid(5), paused: false,
     disabledProviders: [], disabledModels: [], config: null, models: null };
   const rpc = vi.fn((name: string, args: Record<string, unknown>) => {
     calls.push({ name, args });
     const response = (data: unknown) => ({ abortSignal: async () => ({ data, error: null }) });
+    if (name === 'save_ai_turn_feedback') {
+      const key = JSON.stringify([args.p_actor, args.p_message]);
+      const previous = feedback.get(key);
+      if (previous && previous.p_conversation !== args.p_conversation) return response(false);
+      feedback.set(key, args);
+      return response(true);
+    }
     if (name === 'ai_query_authority') {
       return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
@@ -248,5 +256,5 @@ export function fixture() {
     },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, catalogBuildings, submarketProfiles, supplyRecords };
+  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, catalogBuildings, submarketProfiles, supplyRecords, feedback };
 }

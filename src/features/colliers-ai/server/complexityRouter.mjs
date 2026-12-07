@@ -3,13 +3,13 @@ const analysis = /选址|短名单|候选|扩租|搬迁|首推|提案|推介|招
 const boundary = /冲突|矛盾|缺口|缺失|待核|未授权|不(?:知道|确定|同口径)|没(?:填|有).{0,12}(?:零|品牌)|查无|算零|报零|(?:今日|今天|实时).{0,12}(?:报价|底价)|承诺|标准楼书.{0,12}补充|全市场|市场(?:份额|占有率)|供应.{0,20}存量|\b(?:conflict\w*|unauthori[sz]ed|missing data|live quot\w*)\b/i;
 const scopeChange = /改(?:成|为|期|到)|更换|换|删|去掉|不(?:再)?限|取消|其余|其他不动|只看|沿用|保持|接着|再查|那.{0,12}呢|\b(?:instead|same|change|switch|remove|keep|drop|exclude)\b/i;
 const leasingConstraints = /(?:连(?:续|租)|整层|步行|地铁|通勤).{0,50}(?:租金|预算|平|地铁|通勤)|(?:租金|预算).{0,50}(?:连(?:续|租)|整层|步行|地铁)/i;
-const proposal = /提案|选址方案|推介|招商(?:代理|竞标|策略|方案)|简报|季报|\b(?:proposal|building pitch|quarterly (?:market )?brief)\b/i;
-const drafting = /起草|写|改稿|优化|拟定|生成|做|编制|出一(?:份|版|套)|给.{0,20}一(?:份|版|套)|\b(?:draft|write|rewrite|revise|prepare)\b/i;
-const proposalStrategy = /招商(?:竞标|策略)|招商代理.{0,16}(?:竞品|策略)|(?:推介|提案|简报).{0,18}(?:卖点|异议|策略)|(?:调整|修改|重做).{0,18}(?:去化|竞品|议价)策略/i;
-const siting = /选址|短名单|候选|搬迁|扩租|首选|首推|\b(?:site selection|shortlist|relocation)\b/i;
-const tradeoff = /综合|权衡|取舍|决策|优先级|淘汰|推荐理由|风险.{0,16}(?:排序|建议|对策)|\b(?:weigh|trade.?offs?|prioriti[sz]\w*)\b/i;
-const conflictingSources = /冲突|矛盾|对不上|不一致|\b(?:conflict\w*|discrepanc\w*)\b/i;
-const sourceJudgment = /多源|联合研判|综合|怎么判断|以.{0,12}为准|核对两份|核对.{0,12}冲突|交叉核验|(?:楼书|台账|销控|报价|原件|资料|文件|数据|报告).{0,18}(?:楼书|台账|销控|报价|原件|资料|文件|数据|报告)|\b(?:reconcile|cross.check)\b/i;
+const commercialProposal = /(?:选址|搬迁)(?:提案|方案)|(?:单楼)?推介|招商(?:代理|竞标|策略|方案|提案)|(?:市场|季度|商圈|甲级|乙级).{0,12}简报|季报|\b(?:site.selection proposal|building pitch|leasing proposal|quarterly (?:market )?brief)\b/i;
+const drafting = /起草|撰写|写(?!字楼|到|入|进|在|过)|改稿|改写|重做|拟定|生成|编制|做.{0,8}推介|(?:出|给).{0,10}一(?:份|版|套)|\b(?:draft|write|rewrite|revise|prepare)\b/i;
+const proposalSection = /(?:提案|推介|简报|竞标)(?:的|里)?(?:开头|开篇|首页|交付页|未来供应页|供应页|市场依据|决策顺序)|选址提案.{0,50}(?:先决定|先定什么|为什么暂不递交|按.{0,12}讲)|推介.{0,14}(?:卖点|异议)/i;
+const specificProposal = /提案|\b(?:proposal|pitch)\b/i;
+const depthOrRevision = /深度|深入|完整|详细|整稿|全稿|整份|重写|改稿|重做|(?:改写|调整|重构|修改|优化).{0,22}策略|\b(?:in.depth|full|comprehensive|rewrite)\b/i;
+const proposalLookup = /(?:查|找|读|看|检索|引用|下载|打开|对比|比较|总结|核对)(?:(?!起草|写(?!字楼)|改稿|重做|生成|编制)[^，。；？！!?;\n]){0,24}(?:提案|选址方案|推介|招商代理|简报|季报)|(?:提案|简报)(?:原文)?(?:在哪|在哪里|查一下|有吗|下载)|\b(?:find|open|download|look up|compare|summari[sz]e)\b(?:(?!\b(?:draft|write|rewrite|revise|prepare)\b)[^.!?]){0,32}\b(?:proposal|pitch|brief)\b/i;
+const skipsDraft = /(?:不用|无需|不必|不要|别|暂不|先不)(?:写|起草|撰写|改稿|改写|编制|生成|做)/;
 
 /**
  * Phase 3 Flash control arm. Preserve the original thinking triggers for A/B runs.
@@ -40,8 +40,11 @@ function legacyComplexity(query, { hasPriorScope = false, selectedBuildings = 0 
  */
 export function routeComplexity(text, context = {}) {
   const query = text.normalize('NFKC');
-  if (proposal.test(query) && drafting.test(query) || proposalStrategy.test(query) || siting.test(query) && tradeoff.test(query)
-    || conflictingSources.test(query) && sourceJudgment.test(query)) {
+  const clauses = query.split(/[，。；？！!?;\n]+/);
+  if (clauses.some(clause => !proposalLookup.test(clause) && !skipsDraft.test(clause) && (
+    commercialProposal.test(clause) && (drafting.test(clause) || proposalSection.test(clause))
+    || specificProposal.test(clause) && depthOrRevision.test(clause)
+  )) || commercialProposal.test(query) && proposalSection.test(query) && !proposalLookup.test(query) && !skipsDraft.test(query)) {
     return { mode: 'deep', reasoningEffort: 'high' };
   }
   return legacyComplexity(query, context).mode === 'fast' ? { mode: 'fast' } : { mode: 'slow', reasoningEffort: 'low' };

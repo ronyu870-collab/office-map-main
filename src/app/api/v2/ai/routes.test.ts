@@ -22,6 +22,7 @@ import { GET as list, POST as create } from './conversations/route';
 import { GET as open, DELETE as remove, PATCH as rename } from './conversations/[id]/route';
 import { POST as documentProxy } from './knowledge/document/route';
 import { POST as download } from './export/route';
+import { POST as feedback } from './feedback/route';
 
 vi.mock('server-only', () => ({}));
 const mocks = vi.hoisted(() => ({ createClient: vi.fn(), controlledSdkModel: vi.fn(), after: vi.fn() }));
@@ -101,6 +102,53 @@ async function runRank(question = '金融街最高的楼多高？') {
   const id = response.headers.get('x-colliers-conversation-id')!;
   return { id, text, chunks, response, model };
 }
+
+describe('回答反馈', () => {
+  const path = `${endpoint}/feedback`;
+  async function savedReply() {
+    const { id, chunks } = await runRank();
+    const messageId = chunks.find(chunk => chunk.type === 'start')?.messageId;
+    expect(messageId).toEqual(expect.any(String));
+    return { conversationId: id, messageId, rating: 'helpful' };
+  }
+
+  it('反馈沿用登录、灰度和业务权限，拒绝其他账号和伪造的消息', async () => {
+    const payload = await savedReply();
+    expect((await feedback(requestFor(path, payload, { signed: false }))).status).toBe(401);
+    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'false');
+    expect((await feedback(requestFor(path, payload))).status).toBe(403);
+    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'true');
+    db.settings.catalog = false;
+    expect((await feedback(requestFor(path, payload))).status).toBe(403);
+    db.settings.catalog = true;
+    expect((await feedback(requestFor(path, payload, { actor: viewerId }))).status).toBe(404);
+    expect((await feedback(requestFor(path, { ...payload, messageId: 'rank-user' }))).status).toBe(404);
+    expect((await feedback(requestFor(path, { ...payload, actorId: viewerId }))).status).toBe(400);
+    expect(db.feedback.size).toBe(0);
+  });
+
+  it('反馈先脱敏再截断，同一账号的同一回答可幂等更新', async () => {
+    const payload = await savedReply();
+    const negative = { ...payload, rating: 'needs_fix', reasonTag: 'inaccurate_data',
+      note: 'password="example-credential"；access_token="example-token"；' + '核'.repeat(300) };
+    expect((await feedback(requestFor(path, { ...negative, reasonTag: 'invalid' }))).status).toBe(400);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await feedback(requestFor(path, negative));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'saved' });
+    }
+    expect(db.feedback.size).toBe(1);
+    const [saved] = db.feedback.values();
+    expect(saved).toMatchObject({ p_actor: buildingId, p_conversation: payload.conversationId,
+      p_message: payload.messageId, p_rating: 'needs_fix', p_reason: 'inaccurate_data' });
+    expect(saved.p_note).toContain('[已脱敏:explicit_credential]');
+    expect(saved.p_note).not.toContain('example-credential');
+    expect(saved.p_note).not.toContain('example-token');
+    expect(Array.from(String(saved.p_note))).toHaveLength(280);
+    expect((await feedback(requestFor(path, payload))).status).toBe(200);
+    expect([...db.feedback.values()]).toEqual([expect.objectContaining({ p_rating: 'helpful', p_reason: null, p_note: null })]);
+  });
+});
 
 describe('V2 authenticated routes', () => {
   it.each([true, false])('renames a saved conversation and reads back both titles (upsert=%s)', async indexUpsert => {
