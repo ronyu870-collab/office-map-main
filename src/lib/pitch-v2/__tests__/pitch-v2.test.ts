@@ -131,7 +131,9 @@ describe('北京选址样板', () => {
       throw new Error('样稿前三页不匹配');
     }
     expect(pitchSlideSchema.safeParse({ ...summary, metrics: summary.metrics.slice(0, 1) }).success).toBe(false);
-    expect(pitchSlideSchema.safeParse({ ...showcase, properties: showcase.properties.slice(0, 1) }).success).toBe(false);
+    expect(pitchSlideSchema.safeParse({ ...showcase, properties: [] }).success).toBe(false);
+    expect(pitchSlideSchema.safeParse({ ...showcase, properties: showcase.properties.slice(0, 1) }).success).toBe(true);
+    expect(pitchSlideSchema.safeParse({ ...showcase, properties: [...showcase.properties, showcase.properties[0]] }).success).toBe(false);
     summary.metrics[0].value = '1500.12345 ㎡';
     showcase.properties[0].image = undefined;
     const deck = { ...sample, slides: [cover, summary, showcase] };

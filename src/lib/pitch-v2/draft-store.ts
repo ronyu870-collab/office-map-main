@@ -75,6 +75,12 @@ export function createPitchDraftStore(userId: string) {
   if (!userId.trim()) throw new Error('草稿需要当前账号');
   const localKey = `${databaseName}:${encodeURIComponent(userId)}`;
   let lastRead = readAccount(null);
+  let sessionOnly = false;
+
+  function latest(stored: AccountDrafts) {
+    // Continue from the in-memory revision if a previous write failed.
+    return lastRead.revision > stored.revision ? lastRead : stored;
+  }
 
   function getLocal(): AccountDrafts {
     try { return readAccount(JSON.parse(window.localStorage.getItem(localKey) ?? 'null')); }
@@ -94,11 +100,12 @@ export function createPitchDraftStore(userId: string) {
         transaction.onabort = () => reject(transaction.error ?? new Error('草稿保存中断'));
         transaction.oncomplete = () => {
           lastRead = outcome.next ?? lastRead;
+          if (outcome.next) sessionOnly = false;
           resolve(outcome.result);
         };
         request.onsuccess = () => {
           const stored = readAccount(request.result);
-          lastRead = local.revision > stored.revision ? local : stored;
+          lastRead = latest(local.revision > stored.revision ? local : stored);
           try {
             outcome = edit(lastRead);
             if (outcome.next) target.put(outcome.next, userId);
@@ -109,10 +116,16 @@ export function createPitchDraftStore(userId: string) {
         };
       });
     } catch {
-      const snapshot = getLocal();
-      const current = snapshot.revision >= lastRead.revision ? snapshot : lastRead;
+      const current = latest(getLocal());
       const outcome = edit(current);
-      if (outcome.next) window.localStorage.setItem(localKey, JSON.stringify(outcome.next));
+      if (outcome.next) {
+        try {
+          window.localStorage.setItem(localKey, JSON.stringify(outcome.next));
+          sessionOnly = false;
+        } catch {
+          sessionOnly = true;
+        }
+      }
       lastRead = outcome.next ?? current;
       return outcome.result;
     } finally {
@@ -129,6 +142,7 @@ export function createPitchDraftStore(userId: string) {
   }
 
   return {
+    hasSessionOnlyDrafts: () => sessionOnly,
     listDrafts: () => transact(current => ({ result: current.drafts })),
     loadDraft: (id: string) => transact(current => ({ result: current.drafts.find(item => item.id === id) })),
     saveDraft: (content: PitchDraftContent) => transact(current => insert(current, content, true), true),

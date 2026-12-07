@@ -12,38 +12,44 @@ export const signedChartNumber = (amount: number) => amount > 0 ? '+' + chartNum
 export const isAdvancedChart = (chart: PitchChart) => chart.type !== 'line' && chart.type !== 'bar';
 const total = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0);
 const niceStep = (size: number) => {
-  const base = 10 ** Math.floor(Math.log10(size || 1));
+  const base = Math.max(Number.MIN_VALUE, 10 ** Math.floor(Math.log10(size || 1)));
   return base * ([1, 2, 2.5, 5, 10].find(step => step * base >= size) ?? 10);
 };
+const finiteValue = (value: number) => Number.isFinite(value) ? value : 0;
+const addWaterfallValue = (sum: number, value: number) => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, sum + value));
 
 export function waterfallChart(slide: Extract<PitchSlide, { kind: 'cost-waterfall' }>): PitchChart {
-  const changes = slide.adjustments.map(item => item.value);
+  const start = finiteValue(slide.start.value);
+  const changes = slide.adjustments.map(item => finiteValue(item.value));
   return {
-    type: 'waterfall', unit: slide.unit, budget: slide.budget,
+    type: 'waterfall', unit: slide.unit, budget: Number.isFinite(slide.budget) ? slide.budget : undefined,
     categories: [slide.start.label, ...slide.adjustments.map(item => item.label), slide.endLabel],
-    series: [{ name: slide.unit, values: [slide.start.value, ...changes, slide.start.value + total(changes)] }],
+    series: [{ name: slide.unit, values: [start, ...changes, changes.reduce(addWaterfallValue, start)] }],
   };
 }
 
 export function waterfallScale(chart: PitchChart) {
-  const values = chart.series[0].values;
-  let running = values[0];
-  const steps = values.map((amount, i) => {
+  const values = chart.series[0]?.values ?? [];
+  let running = finiteValue(values[0]);
+  const steps = values.map((value, i) => {
+    const amount = finiteValue(value);
     const boundary = i === 0 || i === values.length - 1;
     if (boundary) return { start: 0, end: amount, amount, boundary };
     const start = running;
-    running += amount;
+    running = addWaterfallValue(running, amount);
     return { start, end: running, amount, boundary };
   });
   const levels = steps.flatMap(step => step.boundary ? [step.end] : [step.start, step.end]);
-  if (chart.budget !== undefined) levels.push(chart.budget);
-  const low = Math.min(...levels);
-  const high = Math.max(...levels);
-  const spread = Math.max(1, high - low);
+  if (chart.budget !== undefined && Number.isFinite(chart.budget)) levels.push(chart.budget);
+  const low = levels.length ? Math.min(...levels) : 0;
+  const high = levels.length ? Math.max(...levels) : 0;
+  const spread = Math.max(1, Math.min(Number.MAX_VALUE, high - low));
   // Leave a continuous baseline under the shortest total bar and expose the actual起算值.
   const interval = 10 ** Math.floor(Math.log10(spread));
-  const floor = low > spread * 3 ? Math.max(0, Math.floor((low - spread * .34) / interval) * interval) : Math.min(low, 0);
-  return { steps, floor, ceiling: Math.max(high + spread * .21, floor + 1), broken: floor > 0 };
+  const padding = Math.max(spread * .34, low * Number.EPSILON);
+  const floor = low / spread > 3 ? Math.max(0, Math.floor((low - padding) / interval) * interval) : Math.min(low, 0);
+  const ceiling = Math.min(Number.MAX_VALUE, Math.max(high + spread * .21, floor + 1));
+  return { steps, floor, ceiling, broken: floor > 0 };
 }
 
 function painter(colors: CommercialColors) {
@@ -82,12 +88,26 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   const plotHeight = bottom - top;
   const step = width / chart.categories.length;
   const center = (i: number) => left + (i + .5) * step;
-  const scale = (minimum: number, maximum: number) => (value: number) =>
-    bottom - (value - minimum) / (maximum - minimum || 1) * plotHeight;
+  const scale = (minimum: number, maximum: number) => {
+    const divisor = Number.isFinite(maximum - minimum) ? 1 : 2;
+    const start = minimum / divisor;
+    const range = maximum / divisor - start || 1;
+    return (value: number) => bottom - (value / divisor - start) / range * plotHeight;
+  };
   const ticks = (map: (value: number) => number, min: number, max: number, rightAxis = false) => {
-    const step = niceStep((max - min) / 4);
-    for (let i = Math.ceil(min / step); i <= Math.floor(max / step + 1e-8); i++) {
-      const value = i * step;
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return;
+    const maxTicks = 9;
+    const interval = niceStep(max / 4 - min / 4);
+    const first = Math.ceil(min / interval);
+    const last = Math.floor(max / interval + 1e-8);
+    const useNiceTicks = Number.isFinite(interval) && Number.isSafeInteger(first) && Number.isSafeInteger(last) && last >= first;
+    const count = useNiceTicks ? Math.min(maxTicks, last - first + 1) : 5;
+    let previous: number | undefined;
+    for (let index = 0; index < count; index++) {
+      const fraction = index / Math.max(1, count - 1);
+      const value = useNiceTicks ? (first + index) * interval : min * (1 - fraction) + max * fraction;
+      if (!Number.isFinite(value) || value === previous) continue;
+      previous = value;
       const at = map(value);
       if (!rightAxis) p.line(left, at, right, at);
       p.text(chartNumber(value), rightAxis ? right + 5 : x, at - 9, axisWidth, rightAxis ? 'left' : 'right', false, palette.secondary);
@@ -118,7 +138,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
       [0, 5].forEach(offset => p.line(left - 5, bottom - 6 + offset, left + 5, bottom - 13 + offset, palette.ink, 1.3));
       p.text(pitchCopy(colors.language, `纵轴从 ${chartNumber(floor)} ${chart.unit} 起算`, `Axis starts at ${chartNumber(floor)} ${chart.unit}`), x + 3, y + h - 22, w - 6, 'left', false, palette.secondary);
     }
-    if (chart.budget !== undefined) {
+    if (chart.budget !== undefined && Number.isFinite(chart.budget)) {
       const at = map(chart.budget);
       p.line(left, at, right, at, palette.accent, 1, true);
       p.text(pitchCopy(colors.language, '预算上限', 'Budget cap') + ' ' + chartNumber(chart.budget), x + w - 212, y, 206, 'right', true, palette.accent);
@@ -252,6 +272,7 @@ type RouteSegment = readonly [DiagramPoint, DiagramPoint];
 const labelWidth = (name: string) => commercialBody * Math.max(3,
   Math.ceil(Array.from(name).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? .6 : 1), .1)));
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+const overlaps = (a: PitchBox, b: PitchBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
 function intersectsRoute([a, b]: RouteSegment, box: PitchBox) {
   const lo = box.y - 3;
@@ -276,7 +297,6 @@ function mapLabel(p: ReturnType<typeof painter>, name: string, point: DiagramPoi
     const ty = clamp(y + offset, bounds.y, bounds.y + bounds.h - 20);
     return tx >= bounds.x && tx + w <= bounds.x + bounds.w ? [{ x: tx, y: ty, w, h: 20, left }] : [];
   }));
-  const overlaps = (a: PitchBox, b: PitchBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   const clear = candidates.filter(box => routes.every(route => !intersectsRoute(route, box)));
   const box = clear.find(box => occupied.every(other => !overlaps(box, other))) ?? clear[0];
   if (box) {
@@ -381,12 +401,19 @@ export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: Pitc
     });
     slide.routes.forEach(route => route.points.forEach(station => {
       if (!station.station) return;
-      p.dot(dx(station.x), dy(station.y), 3, palette.surface);
-      const label = labelWidth(station.station);
-      const x = dx(station.x) - label / 2;
-      const y = dy(station.y) + 4;
-      p.text(station.station, x, y, label, 'center');
-      occupied.push({ x, y, w: label, h: 20 });
+      const pinX = dx(station.x);
+      p.dot(pinX, dy(station.y), 3, palette.surface);
+      const labelW = Math.min(w - 16, Math.ceil(labelWidth(station.station) * 1.25) + 8);
+      const labelY = clamp(dy(station.y) + 4, y + 5, y + h - 52);
+      const positions = [pinX - labelW / 2, pinX + 7, pinX - labelW - 7].map((left, index) => ({
+        x: clamp(left, x + 8, x + w - 8 - labelW), y: labelY, w: labelW, h: 20,
+        align: (['center', 'left', 'right'] as const)[index],
+      }));
+      const position = positions.find(box => routes.every(route => !intersectsRoute(route, box)) && occupied.every(other => !overlaps(box, other)));
+      const label = position ?? positions[0];
+      if (!position) p.box(label.x, label.y, label.w, label.h, palette.soft);
+      p.text(station.station, label.x, label.y, label.w, label.align);
+      occupied.push(label);
     }));
     slide.properties.forEach((point, i) => {
       const px = dx(point.x);

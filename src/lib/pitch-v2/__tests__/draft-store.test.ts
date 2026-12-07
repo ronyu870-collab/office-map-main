@@ -6,7 +6,7 @@ import { createSampleSiteSelectionDeck } from '../sample-deck';
 const content = { id: 'brief', title: '北京办公室选址', scenario: 'site-selection', step: 'brief', prompt: '对比正大中心与望京浦项中心' } satisfies PitchDraftContent;
 
 beforeEach(() => localStorage.clear());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('提案草稿', () => {
   it('通过 IndexedDB 重开同账号草稿，隔离账号，复制和删除独立生效', async () => {
@@ -44,5 +44,20 @@ describe('提案草稿', () => {
     expect(await createPitchDraftStore('fallback').loadDraft('damaged')).toBeUndefined();
     vi.stubGlobal('indexedDB', new IDBFactory());
     expect(await createPitchDraftStore('fallback').getActiveDraftId()).toBe('draft-21');
+  });
+
+  it('双存储故障时保留内存草稿，IndexedDB 恢复后写回全部草稿', async () => {
+    vi.stubGlobal('indexedDB', { open: () => { throw new DOMException('无法使用', 'SecurityError'); } });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('已满', 'QuotaExceededError'); });
+    const store = createPitchDraftStore('recover');
+    await store.saveDraft(content);
+    expect(store.hasSessionOnlyDrafts()).toBe(true);
+    expect(await store.getActiveDraftId()).toBe(content.id);
+
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    expect(await store.loadDraft(content.id)).toMatchObject(content);
+    await store.saveDraft({ ...content, id: 'another' });
+    expect(store.hasSessionOnlyDrafts()).toBe(false);
+    expect((await createPitchDraftStore('recover').listDrafts()).map(draft => draft.id)).toEqual(['another', content.id]);
   });
 });
