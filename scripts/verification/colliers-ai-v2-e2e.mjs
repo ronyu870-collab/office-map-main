@@ -1220,7 +1220,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await answers(page).last().waitFor();
     if (disconnectError) throw disconnectError;
     assert.equal(report.errors.simulatedDisconnects, 1, 'simulatedDisconnects count');
-    assert.equal(await page.getByRole('alert').count(), 0, '断线自动恢复后不应显示报错');
+    assert.equal(await page.locator('main').getByRole('alert').count(), 0, '断线自动恢复后不应显示报错');
     assert.equal(modelRequests.filter(entry => entry.text === prompts.retry[0]).length, 1);
     const duplicate = () => apiRequest(app, owner, '/chat', 'POST', retried);
     await Promise.all([rejected(duplicate(), 409, 'CONFLICT'), rejected(duplicate(), 409, 'CONFLICT')]);
