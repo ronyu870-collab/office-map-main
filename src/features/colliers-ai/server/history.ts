@@ -96,9 +96,11 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   }
   let unavailableInHistory = false;
   const messages: UIMessage[] = history.turns.flatMap(turn => {
-    // A follow-up may reuse prior synthesis without making another tool call.
-    unavailableInHistory ||= turn.evidence.some(receipt =>
+    const turnUnavailable = turn.evidence.some(receipt =>
       isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0);
+    // A follow-up without new tool evidence may reuse prior revoked synthesis; an independent grounded turn keeps its answer.
+    const stripText = turnUnavailable || (unavailableInHistory && turn.evidence.length === 0);
+    unavailableInHistory ||= turnUnavailable;
     const parts = turn.assistant.parts.map(part => {
       if (!isToolUIPart(part) || part.state !== 'output-available') return part;
       if (getToolName(part) === 'query_lease_expiry_leads' && turn.evidence.some(receipt =>
@@ -119,7 +121,7 @@ export async function restoreConversation(context: BusinessQueryContext, authori
         modelAllowed: citations.length > 0 && mode === 'open' } };
     });
     // A saved synthesis can quote a withdrawn passage. Keep the available result cards.
-    return [turn.user, { ...turn.assistant, parts: unavailableInHistory ? parts.filter(part => part.type !== 'text') : parts }];
+    return [turn.user, { ...turn.assistant, parts: stripText ? parts.filter(part => part.type !== 'text') : parts }];
   });
   // Older turns could save the knowledge query as their last business scope.
   const businessState = history.turns.findLast(turn => !turn.businessState || !isKnowledgeTool(turn.businessState.tool))?.businessState;
