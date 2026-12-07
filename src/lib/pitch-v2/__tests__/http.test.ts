@@ -1,0 +1,92 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
+import { pitchRefineWriting, pitchWriting } from '../http';
+
+vi.mock('server-only', () => ({}));
+
+beforeEach(() => {
+  vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', 'test-pitch');
+  vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', '1'.repeat(64));
+  vi.stubEnv('AI_QUERY_AUDIT_DIGEST_KEY', '2'.repeat(64));
+  vi.stubEnv('DEEPSEEK_API_KEY', 'test-provider-token');
+  vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
+  vi.stubEnv('AI_AGENT_MAX_TOKENS', undefined);
+  vi.stubEnv('AI_AGENT_MAX_ESTIMATED_USD', undefined);
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', undefined);
+  vi.stubEnv('AI_AGENT_PROVIDER_TIMEOUT_MS', undefined);
+});
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+function setup() {
+  const db = fixture();
+  const response = vi.fn<() => Response>();
+  const bodies: { messages: { content: string }[]; max_tokens: number; reasoning_effort: string; thinking: { type: string } }[] = [];
+  const fetchProvider = vi.fn(async (_url, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return response();
+  });
+  vi.stubGlobal('fetch', fetchProvider);
+  return {
+    db, response, bodies, fetchProvider,
+    context: { client: db.client, actor: identity(), authority: dataAuthority,
+      request: new Request('https://example.test/pitch'), ports: vi.fn() },
+  };
+}
+
+function completion(text: string) {
+  return () => Response.json({
+    id: 'mock-completion', model: 'fixture', created: 1, object: 'chat.completion',
+    choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 25, completion_tokens: 12, total_tokens: 37 },
+  });
+}
+
+it('纠正一次不完整 JSON，接受单个有围栏的对象，每次发送独立结算', async () => {
+  const { db, response, bodies, context } = setup();
+  const valid = { insights: { 'opening.summary': '按机房配电条件筛选。' }, actions: [] };
+  response.mockImplementationOnce(completion('{"insights":'))
+    .mockImplementationOnce(completion('写作结果\n```json\n' + JSON.stringify(valid) + '\n```'));
+  await expect(pitchWriting(context)({ stage: 'insights', brief: '{}' })).resolves.toEqual(valid);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0]).toMatchObject({ max_tokens: 4096, reasoning_effort: 'low', thinking: { type: 'enabled' } });
+  expect(bodies[1].messages[0].content).toContain('输出格式需要纠正');
+  expect(bodies[1].messages.slice(1)).toEqual(bodies[0].messages.slice(1));
+  const budget = db.calls.filter(call => call.name === 'ai_model_budget');
+  expect(budget.map(call => call.args.p_action)).toEqual(['reserve', 'settle', 'reserve', 'settle']);
+  expect(new Set(budget.map(call => call.args.p_request_id)).size).toBe(1);
+});
+
+it('形状持续错误时停止纠偏，预算上限继续约束整稿慢脑', async () => {
+  const { response, bodies, context } = setup();
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '1700');
+  response.mockImplementation(completion('{"s0.title":{"nested":true}}'));
+  await expect(pitchRefineWriting(context)({
+    scope: 'deck', instruction: '突出交付风险', slots: [{ path: 's0.title', text: '租赁建议', maxLength: 32 }],
+  })).resolves.toBeUndefined();
+  expect(bodies.map(body => [body.max_tokens, body.reasoning_effort])).toEqual([[1700, 'low'], [1700, 'low']]);
+});
+
+it('超时、提供方故障或未配置时直接降级', async () => {
+  const { response, fetchProvider, context } = setup();
+  response.mockImplementation(() => { throw new DOMException('mock timeout', 'TimeoutError'); });
+  await expect(pitchWriting(context)({ stage: 'outline', brief: '{}' })).resolves.toBeUndefined();
+  expect(fetchProvider).toHaveBeenCalledOnce();
+  vi.stubEnv('DEEPSEEK_API_KEY', '');
+  await expect(pitchWriting(context)({ stage: 'outline', brief: '{}' })).resolves.toBeUndefined();
+  expect(fetchProvider).toHaveBeenCalledOnce();
+});
+
+it('保留慢脑整稿和语言语气，并在构造模型请求时再次剔除讲稿槽位', async () => {
+  const { response, bodies, context } = setup();
+  response.mockImplementation(completion('{"s0.title":"Verify the shortlist"}'));
+  await expect(pitchRefineWriting(context)({
+    scope: 'deck', instruction: 'Tighten the brief', language: 'en', tone: 'technology',
+    slots: [{ path: 's0.title', text: 'Office choices', maxLength: 32 },
+      { path: 's0.speakerNotes', text: 'Private presenter text', maxLength: 64 }],
+  })).resolves.toEqual({ 's0.title': 'Verify the shortlist' });
+  expect(bodies[0].messages[0].content).toContain('commercial real estate English');
+  expect(bodies[0].messages[0].content).toContain('phased cutover');
+  expect(JSON.stringify(bodies[0].messages)).not.toMatch(/speakerNotes|Private presenter text/);
+  expect(bodies[0].reasoning_effort).toBe('low');
+});

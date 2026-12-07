@@ -4,6 +4,7 @@ import { createModelRuntime } from './agent/modelRuntime';
 import { bindRuntimeControl } from './control/runtimeControl';
 import { IntelligenceAIError, type requireIntelligenceAccess } from './serverContext';
 import type { createRpcAuditPort } from './query/auditStore';
+import { parseModelJson } from './modelJson.mjs';
 
 export async function parseRequirementWithDeepSeek(
   requirement: string,
@@ -31,6 +32,7 @@ export async function parseRequirementWithDeepSeek(
     { role: 'system', content: [
       `Beijing date: ${today}. Extract the user's Beijing office leasing requirements into one JSON object.`,
       'Extract only stated facts. Never invent buildings, rents, vacancy, availability or preferences.',
+      'Retain distinct operating and fit-out requirements as concise separate otherPreferences entries. Keep ambiguous conditions in unresolved.',
       'Use exact vocabulary matches for normalized locations and grades, otherwise preserve raw wording and mark unresolved.',
       'Convert area to square metres and rent to RMB/sqm/day only if unambiguous. If rent basis is unstated, use unspecified.',
       'Use YYYY-MM for relative months. Set metro.preferred for a stated metro preference and maxDistanceMeters only for explicit distances.',
@@ -38,11 +40,10 @@ export async function parseRequirementWithDeepSeek(
       `JSON schema: ${JSON.stringify(REQUIREMENT_JSON_SCHEMA)}`,
     ].join('\n') },
     { role: 'user', content: requirement },
-  ], signal);
+  ], signal, { maxOutputTokens: 2400, timeoutMs: 18_000 });
 
-  let json: unknown;
-  try { json = JSON.parse(completion.message.content ?? ''); }
-  catch { throw new IntelligenceAIError('模型返回内容无法解析为 JSON，请重试。'); }
+  const json: unknown = parseModelJson(completion.message.content);
+  if (json === null) throw new IntelligenceAIError('模型返回内容无法解析为 JSON，请重试。');
   const parsed = ParsedRequirementSchema.safeParse(json);
   if (!parsed.success || completion.message.calls?.length)
     throw new IntelligenceAIError('模型返回结构未通过业务校验，请重试。');

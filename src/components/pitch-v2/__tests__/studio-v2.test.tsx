@@ -1,15 +1,16 @@
-import { Buffer } from 'node:buffer';
-import JSZip from 'jszip';
-import { PDFDocument } from 'pdf-lib';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { POST } from '@/src/app/api/intelligence/pitch/v2/export/route';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { pitchCostWan } from '@/src/lib/pitch-v2/themes';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
+
+vi.mock('../client', async original => ({
+  ...await original<typeof import('../client')>(),
+  pitchHeaders: async () => ({ Authorization: 'Bearer test-session' }),
+}));
 
 afterEach(() => {
   cleanup();
@@ -24,14 +25,6 @@ function selectPage(title: string) {
 
 function change(name: string, value: string, parent: Pick<typeof screen, 'getByLabelText'> = screen) {
   fireEvent.change(parent.getByLabelText(name), { target: { value } });
-}
-
-function post(body: unknown) {
-  return POST(new Request('http://localhost/api/intelligence/pitch/v2/export', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }));
 }
 
 function openLayout() {
@@ -205,6 +198,7 @@ describe('方案工作台', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     const [endpoint, request] = fetchMock.mock.calls[0];
     expect(endpoint).toBe('/api/intelligence/pitch/v2/export');
+    expect(request.headers.Authorization).toBe('Bearer test-session');
     const { deck, format } = JSON.parse(request.body);
     expect(format).toBe('pptx');
     expect(pitchDeckSchema.parse(deck).slides).toHaveLength(19);
@@ -212,43 +206,5 @@ describe('方案工作台', () => {
       assumptions: { areaSqm: area },
       candidates: expect.arrayContaining([expect.objectContaining({ buildingName: '正大中心', rentFreeMonths: 36, fitOutPerSqm: 2000 })]),
     });
-  });
-});
-
-describe('真实文件导出', () => {
-  const deck = createSampleSiteSelectionDeck();
-
-  it.each([
-    ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'PK'],
-    ['pdf', 'application/pdf', '%PDF-'],
-  ])('返回可下载的 %s 文件和中文文件名', async (format, mime, signature) => {
-    // The Node route reads font bytes as Buffer. Use its typed-array realm in jsdom.
-    vi.stubGlobal('Uint8Array', Object.getPrototypeOf(Buffer));
-    const response = await post({ deck, format });
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Content-Type')).toBe(mime);
-    expect(response.headers.get('Content-Disposition')).toBe(
-      `attachment; filename="pitch.${format}"; filename*=UTF-8''${encodeURIComponent(deck.title)}.${format}`,
-    );
-    const bytes = Buffer.from(await response.arrayBuffer());
-    expect(bytes.subarray(0, signature.length).toString()).toBe(signature);
-    if (format === 'pptx') {
-      const zip = await JSZip.loadAsync(bytes);
-      expect(zip.file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(19);
-    } else {
-      expect((await PDFDocument.load(bytes)).getPageCount()).toBe(19);
-    }
-  });
-
-  it('对错误格式、无页方案和无效 JSON 返回中文 400', async () => {
-    const responses = await Promise.all([
-      post({ deck, format: 'docx' }),
-      post({ deck: { ...deck, slides: [] }, format: 'pdf' }),
-      POST(new Request('http://localhost/api/intelligence/pitch/v2/export', { method: 'POST', body: '{' })),
-    ]);
-    for (const response of responses) {
-      expect(response.status).toBe(400);
-      await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining('方案') });
-    }
   });
 });

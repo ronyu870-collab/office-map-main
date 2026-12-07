@@ -19,7 +19,7 @@ import { samplePhotos, SlideCanvas, type AuthorizedBuildingPhoto } from './Slide
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
-import { pitchRequest } from './client';
+import { pitchHeaders, pitchRequest } from './client';
 import styles from './pitch-v2.module.css';
 
 import { themeNames, slideNames } from './labels';
@@ -780,7 +780,7 @@ export function PitchStudioV2Preview({
     try {
       const response = exportDeck ? await exportDeck(result.data, format) : await fetch('/api/intelligence/pitch/v2/export', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...await pitchHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ deck: result.data, format }),
       });
       if (!response.ok) {

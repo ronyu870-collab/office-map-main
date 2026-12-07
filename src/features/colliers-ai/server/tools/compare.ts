@@ -1,22 +1,103 @@
 import 'server-only';
 import type { z } from 'zod';
 import {
-  delivery, numericFields, projectResultRows, queryLatestFormalPeriods, queryMarket, queryProject,
-  type BusinessQueryContext, type NumericField, type QueryPlan,
+  accessPolicy, authorizeScopedPlan, delivery, loadDataAuthority, numericFields, projectResultRows, queryLatestFormalPeriods, queryMarket, queryProject,
+  type BusinessQueryContext, type NumericField, type Quarter, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
 import { profileFields } from '@/src/lib/intelligence/business/protocol';
 import { businessCapabilities } from '@/src/lib/intelligence/business/research';
-import type { ResultCell } from '@/src/lib/intelligence/query/result';
+import { buildListResult, type ResultCell } from '@/src/lib/intelligence/query/result';
+import { quarterRange } from '@/src/lib/intelligence/query/plan';
+import { quarterKey } from '@/src/lib/intelligence/query/contracts';
+import { readComparisonSnapshots } from '@/src/lib/intelligence/query/snapshotReader';
+import { Decimal } from '@/src/lib/intelligence/query/decimal';
 import { resultBarChart } from './barChart';
 import { readDigest, requireCatalog } from './project';
+import { asNumber, exactValue, numberCell } from './quarterlyAnalysis';
 import type { toolSchemas } from './schemas';
 
 const coreFields = ['submarket', 'grade', 'completionYear', 'standardFloorArea', 'height', 'floors', 'parking',
   'metro', 'leed', 'propertyManagement', 'hvac', 'delivery'] as const;
 const quarterFields: NumericField[] = ['netEffectiveRent', 'totalArea', 'vacantArea'];
+const missing: ResultCell = { kind: 'unknown', state: 'missing', reason: 'comparison_field_missing', sourceIds: [] };
+type Comparison = z.infer<typeof toolSchemas.compare_buildings>;
 
-export async function compareBuildings(context: BusinessQueryContext, input: z.infer<typeof toolSchemas.compare_buildings>) {
+function requestedPeriods(input: Comparison): Quarter[] | undefined {
+  if (input.periods) return [...input.periods].sort((a, b) => a.year - b.year || a.quarter - b.quarter);
+  if (input.start && input.end) return quarterRange(input.start, input.end);
+}
+
+function change(first: ResultCell, last: ResultCell, relative: boolean): ResultCell {
+  const sourceIds = [...new Set([...first.sourceIds, ...last.sourceIds])];
+  if (first.kind !== 'number' || last.kind !== 'number') return numberCell(null, sourceIds, 'comparison_endpoint_missing');
+  const base = exactValue(first.value);
+  const difference = exactValue(last.value).subtract(base);
+  return numberCell(asNumber(relative ? difference.divide(base) : difference.multiply(Decimal.parse(100)!)), sourceIds);
+}
+
+async function compareAcrossQuarters(context: BusinessQueryContext, buildingIds: string[], periods: Quarter[], input: Comparison) {
+  const { actor, authority } = await requireCatalog(context);
+  const { client, request: { signal } } = context;
+  const plan = { operation: 'list', scope: { inventory: 'tracked', buildingIds }, fields: quarterFields, period: periods[0] } as const;
+  authorizeScopedPlan(plan, authority);
+  const [snapshots, dossiers] = await Promise.all([
+    readComparisonSnapshots(client, actor, authority, plan, periods, signal),
+    input.fields && queryProject(context, { tool: 'query_building_dossier', buildingIds, fields: [...new Set(input.fields)] }),
+  ]);
+  const current = await loadDataAuthority(client, actor, signal);
+  const dossierPolicy = dossiers?.evidence.evidence[0].accessPolicy;
+  if (current.permissionRevision !== authority.permissionRevision || current.policyVersion !== authority.policyVersion
+    || dossierPolicy && dossierPolicy.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+  const reads = snapshots.map(snapshot => buildListResult(snapshot, quarterFields, true));
+  const byPeriod = reads.map(result => new Map(result.table.rows.map(row => [row.entityId, row.cells])));
+  const dossierById = new Map(dossiers?.result.table.rows.map(row => [row.entityId, row.cells]));
+  const profile = [...new Set(input.fields ?? [])];
+  const columns = [
+    { key: 'name', label: '楼宇', unit: null },
+    { key: 'rentChange', label: '首末季租金变化', unit: 'ratio' },
+    { key: 'vacancyChange', label: '首末季空置率变化', unit: 'percentage_point' },
+    ...periods.flatMap(period => [
+      { key: `${quarterKey(period)}/rent`, label: `${quarterKey(period)} 净有效租金`, unit: numericFields.netEffectiveRent.unit },
+      { key: `${quarterKey(period)}/vacancy`, label: `${quarterKey(period)} 空置率`, unit: 'ratio' },
+    ]),
+    ...profile.map(key => ({ key, label: profileFields[key][0], unit: profileFields[key][1] })),
+  ];
+  const rows = buildingIds.filter(id => byPeriod[0].has(id)).map(entityId => {
+    const readings = byPeriod.map(quarter => {
+      const { netEffectiveRent, totalArea, vacancy } = quarter.get(entityId)!;
+      const rent = totalArea.kind === 'number' ? netEffectiveRent
+        : { ...totalArea, sourceIds: [...new Set([...totalArea.sourceIds, ...netEffectiveRent.sourceIds])] };
+      return { rent, vacancy };
+    });
+    const first = readings[0], last = readings[readings.length - 1];
+    return { entityId, cells: {
+      name: byPeriod[0].get(entityId)!.name, rentChange: change(first.rent, last.rent, true),
+      vacancyChange: change(first.vacancy, last.vacancy, false),
+      ...Object.fromEntries(periods.flatMap((period, index) => Object.entries(readings[index])
+        .map(([metric, value]) => [`${quarterKey(period)}/${metric}`, value]))),
+      ...Object.fromEntries(profile.map(key => [key, dossierById.get(entityId)?.[key] ?? missing])),
+    } };
+  });
+  const result: QueryResult = projectResultRows({
+    ...reads[0], dataVersion: readDigest([reads[0].dataVersion, dossiers?.result.dataVersion]),
+    parameters: { businessTool: 'compare_buildings', buildingIds, fields: profile, periods },
+    table: { id: 'compare_buildings', columns, rows },
+    sources: [...new Map([...reads.flatMap(read => read.sources), ...dossiers?.result.sources ?? []].map(source => [source.id, source])).values()],
+    limitations: [...new Set([...reads[0].limitations, ...dossiers?.result.limitations ?? [],
+      '租金抗跌性按首末季净有效租金变化率比较，跌幅越小越抗跌；空置率变化按百分点计算。缺失值留空，需首末季均有效才计算变化。',
+    ])],
+  }, rows);
+  return { ...delivery(result, accessPolicy(actor, { ...authority,
+    classification: dossierPolicy?.classification ?? 'internal',
+    exportAllowedAtRead: authority.grants.includes('export:internal') && (dossierPolicy?.exportAllowedAtRead ?? true),
+  }), { sourceType: 'compare_buildings', observedAt: snapshots[0].queryScope!.readAt as string, period: periods, metric: 'compare_buildings' }),
+    additionalEvidence: dossiers?.evidence.evidence ?? [], chart: undefined };
+}
+
+export async function compareBuildings(context: BusinessQueryContext, input: Comparison) {
   const buildingIds = input.building_ids.map(id => id.toLowerCase());
+  const periods = requestedPeriods(input);
+  if (periods) return compareAcrossQuarters(context, buildingIds, periods, input);
   const scope: QueryPlan['scope'] = { inventory: 'tracked', buildingIds };
   const requestedFields = [...new Set(input.fields ?? coreFields)];
   async function readDossiers() {
@@ -50,7 +131,6 @@ export async function compareBuildings(context: BusinessQueryContext, input: z.i
   ];
   const dossierById = new Map(dossiers.result.table.rows.map(row => [row.entityId, row.cells]));
   const marketById = new Map(market.result.table.rows.map(row => [row.entityId, row.cells]));
-  const missing: ResultCell = { kind: 'unknown', state: 'missing', reason: 'comparison_field_missing', sourceIds: [] };
   const rows = buildingIds.filter(id => dossierById.has(id) || marketById.has(id)).map(entityId => ({
     entityId, cells: Object.fromEntries(columns.map(({ key }) => [
       key, dossierById.get(entityId)?.[key] ?? marketById.get(entityId)?.[key] ?? missing,

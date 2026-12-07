@@ -2,7 +2,7 @@ import { normalizeMapSubmarket, submarketDatabaseNames as databaseNames } from '
 
 const normalized = (value: string) => value.normalize('NFKC').replace(/[\s·•._,，。()（）\-—/\\]+/g, '').toLowerCase();
 export type BuildingIdentity = { id: string; name: string; submarket: string | null; aliases?: string[] };
-/** Similarity may offer candidates; only canonical or governed exact identities select automatically. */
+/** Similarity offers candidates. Callers may opt in to unique suffix-stripped names. */
 export function resolveBuildingCandidates(name: string, rows: BuildingIdentity[], exactAliases: { building_id: string }[] = [], projectAliases: { building_id: string }[] = [], allowShortName = false) {
   const target = normalized(name), byId = new Map(rows.map(row => [row.id, row]));
   const projects = [...new Set(projectAliases.map(row => row.building_id))].flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
@@ -30,6 +30,7 @@ export type BuildingLookup = Readonly<{
   building_id?: string;
   name?: string;
   submarket?: string;
+  allowShortName?: boolean;
 }>;
 
 /** The catalog and governed alias hits must already be scoped to the caller. */
@@ -50,5 +51,5 @@ export function resolveBuildingEntity(
     return { unique: row ?? null, candidates: row ? [row] : [], reason: row ? 'id' as const : 'candidate' as const };
   }
   if (!lookup.name || !normalized(lookup.name)) return { unique: null, candidates: [], reason: 'candidate' as const };
-  return resolveBuildingCandidates(lookup.name, scoped, exactAliases, projectAliases);
+  return resolveBuildingCandidates(lookup.name, scoped, exactAliases, projectAliases, lookup.allowShortName);
 }

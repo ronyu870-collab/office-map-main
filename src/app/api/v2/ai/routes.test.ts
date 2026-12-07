@@ -22,9 +22,13 @@ import { GET as list, POST as create } from './conversations/route';
 import { GET as open, DELETE as remove, PATCH as rename } from './conversations/[id]/route';
 import { POST as documentProxy } from './knowledge/document/route';
 import { POST as download } from './export/route';
+import { POST as feedback } from './feedback/route';
 
 vi.mock('server-only', () => ({}));
-const mocks = vi.hoisted(() => ({ createClient: vi.fn(), controlledSdkModel: vi.fn() }));
+const mocks = vi.hoisted(() => ({ createClient: vi.fn(), controlledSdkModel: vi.fn(), after: vi.fn() }));
+vi.mock('next/server', async importOriginal => ({
+  ...await importOriginal<typeof import('next/server')>(), after: mocks.after,
+}));
 vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.createClient }));
 vi.mock('@/src/features/colliers-ai/server/modelControl', async importOriginal => ({
   ...await importOriginal<typeof import('@/src/features/colliers-ai/server/modelControl')>(),
@@ -66,6 +70,7 @@ function sealStoredPayload(path: string, payload: Buffer) {
 let db: ReturnType<typeof fixture>;
 beforeEach(() => {
   db = fixture();
+  mocks.after.mockClear();
   mocks.createClient.mockReturnValue(db.client);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-key');
@@ -73,6 +78,7 @@ beforeEach(() => {
   vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', '');
   vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', '');
   vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', '');
+  vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', '');
   vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-provider-key');
   vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', 'fixture');
   vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', encryptionKey);
@@ -83,7 +89,7 @@ afterEach(() => vi.unstubAllEnvs());
 function installMockModel(model: MockLanguageModelV3) {
   const settle = vi.fn().mockResolvedValue(undefined);
   mocks.controlledSdkModel.mockReturnValue({ model, destination: { provider: 'deepseek', modelId: 'fixture' },
-    maxOutputTokens: 800, timeout: 3000, settle });
+    maxOutputTokens: 800, maxSteps: 10, timeout: 3000, settle });
   return settle;
 }
 
@@ -96,6 +102,53 @@ async function runRank(question = '金融街最高的楼多高？') {
   const id = response.headers.get('x-colliers-conversation-id')!;
   return { id, text, chunks, response, model };
 }
+
+describe('回答反馈', () => {
+  const path = `${endpoint}/feedback`;
+  async function savedReply() {
+    const { id, chunks } = await runRank();
+    const messageId = chunks.find(chunk => chunk.type === 'start')?.messageId;
+    expect(messageId).toEqual(expect.any(String));
+    return { conversationId: id, messageId, rating: 'helpful' };
+  }
+
+  it('反馈沿用登录、灰度和业务权限，拒绝其他账号和伪造的消息', async () => {
+    const payload = await savedReply();
+    expect((await feedback(requestFor(path, payload, { signed: false }))).status).toBe(401);
+    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'false');
+    expect((await feedback(requestFor(path, payload))).status).toBe(403);
+    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'true');
+    db.settings.catalog = false;
+    expect((await feedback(requestFor(path, payload))).status).toBe(403);
+    db.settings.catalog = true;
+    expect((await feedback(requestFor(path, payload, { actor: viewerId }))).status).toBe(404);
+    expect((await feedback(requestFor(path, { ...payload, messageId: 'rank-user' }))).status).toBe(404);
+    expect((await feedback(requestFor(path, { ...payload, actorId: viewerId }))).status).toBe(400);
+    expect(db.feedback.size).toBe(0);
+  });
+
+  it('反馈先脱敏再截断，同一账号的同一回答可幂等更新', async () => {
+    const payload = await savedReply();
+    const negative = { ...payload, rating: 'needs_fix', reasonTag: 'inaccurate_data',
+      note: 'password="example-credential"；access_token="example-token"；' + '核'.repeat(300) };
+    expect((await feedback(requestFor(path, { ...negative, reasonTag: 'invalid' }))).status).toBe(400);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await feedback(requestFor(path, negative));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'saved' });
+    }
+    expect(db.feedback.size).toBe(1);
+    const [saved] = db.feedback.values();
+    expect(saved).toMatchObject({ p_actor: buildingId, p_conversation: payload.conversationId,
+      p_message: payload.messageId, p_rating: 'needs_fix', p_reason: 'inaccurate_data' });
+    expect(saved.p_note).toContain('[已脱敏:explicit_credential]');
+    expect(saved.p_note).not.toContain('example-credential');
+    expect(saved.p_note).not.toContain('example-token');
+    expect(Array.from(String(saved.p_note))).toHaveLength(280);
+    expect((await feedback(requestFor(path, payload))).status).toBe(200);
+    expect([...db.feedback.values()]).toEqual([expect.objectContaining({ p_rating: 'helpful', p_reason: null, p_note: null })]);
+  });
+});
 
 describe('V2 authenticated routes', () => {
   it.each([true, false])('renames a saved conversation and reads back both titles (upsert=%s)', async indexUpsert => {
@@ -295,9 +348,27 @@ describe('V2 authenticated routes', () => {
     } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); }
   });
 
-  it.each(['search_knowledge_base', 'read_knowledge_passage'])('rechecks each saved %s passage before restoring UI or continuing chat', async name => {
+  it('registers one post-response indexing job without querying pending documents on the chat request', async () => {
+    db.knowledge.unindexedAuthorizedCount = 1;
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+    const response = await chat(requestFor(endpoint, { message: userMessage('pending', '查看资料') }));
+    expect(await response.text()).toContain('"unindexedAuthorizedCount":1');
+    expect(mocks.after).toHaveBeenCalledOnce();
+    const count = () => db.calls.filter(call => call.name === 'ai_knowledge_pending_sync_documents').length;
+    expect(count()).toBe(0);
+    await mocks.after.mock.calls[0][0]();
+    expect(count()).toBe(1);
+  });
+
+  it.each(['search_knowledge_base', 'read_knowledge_passage', 'compare_brochure_clauses'])('rechecks each saved %s passage before restoring UI or continuing chat', async name => {
     const p = db.knowledge.passages[0];
-    const args = name === 'search_knowledge_base' ? { query: '楼书' } : { documentId: p.documentId, chunkId: p.chunkId };
+    const comparison = name === 'compare_brochure_clauses';
+    if (comparison) {
+      p.excerpt = '吊顶下净高 2.8 米';
+      p.chunkSha256 = createHash('sha256').update(p.excerpt).digest('hex');
+    }
+    const args = name === 'search_knowledge_base' ? { query: '楼书' } : comparison
+      ? { buildingIds: [buildingId, cbdBuildingId], topics: ['height'] } : { documentId: p.documentId, chunkId: p.chunkId };
     const model = new MockLanguageModelV3({ doStream: [firstStep(name, args), secondStep('原文摘录：' + p.excerpt)] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint, { message: userMessage('source', '查看资料') }));
@@ -316,6 +387,7 @@ describe('V2 authenticated routes', () => {
       expect(denied.status).toBe(200);
       const body = await denied.text();
       expect(body).toContain('"unavailableCitationCount":1');
+      if (comparison) expect(body).not.toContain('"matrix":');
       for (const secret of [p.excerpt, p.title, p.locator]) expect(body).not.toContain(secret);
       Object.assign(db.knowledge, snapshot);
       Object.assign(p, originalPassage);
@@ -726,10 +798,55 @@ describe('V2 authenticated routes', () => {
     expect(await response.text()).toContain('tool-output-available');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('malicious spoofed history');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('金融街最高的楼多高');
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('近期工作状态');
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('合成金融大厦');
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'slow' } });
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
       conversation: { id, title: '金融街最高的楼多高' },
       businessState: { tool: 'rank_buildings', input: { field: 'height', submarkets: ['CBD'] } },
     });
+  });
+
+  it('inherits the saved CBD ranking filters after export access is restored', async () => {
+    const period = { year: 2026, quarter: 1 };
+    const filters = { submarkets: ['CBD'], field: 'netEffectiveRent', direction: 'desc', limit: 3 };
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { ...filters, period: { year: 2026, quarter: 2 } }), secondStep('请查看 CBD 楼宇排名。'),
+    ] }));
+    const started = await chat(requestFor(endpoint, { message: userMessage('cbd-rank', '按净有效租金列出 CBD 前三栋楼宇') }));
+    expect(await started.text()).toContain('data-turn-persisted');
+    const id = started.headers.get('x-colliers-conversation-id')!;
+
+    // Restoring the original export grant rotates the revision without changing query access.
+    db.settings.revision = 'c'.repeat(64);
+    const restored = await open(requestFor(endpoint), routes(id));
+    expect((await restored.json()).businessState.input.submarkets).toEqual(['CBD']);
+
+    const model = new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { inherit: true, period }), secondStep('请查看一季度的排名。'),
+    ] });
+    installMockModel(model);
+    const followup = await chat(requestFor(endpoint, { conversationId: id,
+      message: userMessage('cbd-followup', '沿用上一轮的楼宇排名条件，只把期别改为 2026Q1。') }));
+    expect(await followup.text()).toContain('data-turn-persisted');
+    const history = await (await open(requestFor(endpoint), routes(id))).json();
+    expect(history.businessState.input.submarkets).toEqual(['CBD']);
+    expect(history.businessState).toEqual({ tool: 'rank_buildings', input: { ...filters, period } });
+    expect(db.calls.filter(call => call.name === 'ai_query_snapshot_read').at(-1)?.args).toMatchObject({
+      p_submarkets: ['CBD'], p_periods: [period], p_permission_revision: db.settings.revision,
+    });
+    expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('近期工作状态');
+
+    db.settings.deniedFields = ['netEffectiveRent'];
+    db.settings.revision = 'd'.repeat(64);
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('rank_buildings', { inherit: true, period }), secondStep('请查看权限提示。'),
+    ] }));
+    const denied = await chat(requestFor(endpoint, { conversationId: id,
+      message: userMessage('cbd-denied', '再按相同条件查一次。') }));
+    expect(await denied.text()).toContain('FORBIDDEN');
+    expect(db.calls.some(call => call.name === 'ai_query_snapshot_read'
+      && call.args.p_permission_revision === db.settings.revision)).toBe(false);
   });
 
   it.each(['open', 'legacy', 'strict'])('applies %s memory policy to knowledge follow-ups', async mode => {

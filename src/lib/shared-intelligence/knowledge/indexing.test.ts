@@ -213,7 +213,7 @@ describe('knowledge indexing', () => {
     expect(writes[0][1]).toMatchObject({
       p_expected_permission_revision: hash('grant'), p_expected_classification: 'internal',
       p_document_id: input.documentId, p_source_sha256: input.expectedSourceSha256, p_source_version: input.expectedSourceVersion,
-      p_parser_version: 'local-text/1', p_embedding_model: 'local-deterministic-1024-v2',
+      p_parser_version: 'local-text/1', p_embedding_model: 'local-deterministic-1024-v3',
       p_chunks: [{ ordinal: 0, location: '正文第 1 段', page: null,
         chunkSha256: hash('示例楼宇空调采用四管制'), embedding: expect.any(Array) }],
     });

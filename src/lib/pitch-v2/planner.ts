@@ -7,8 +7,10 @@ import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
   type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan, type PitchScenario, type PlanPitchRequest,
 } from './outline-types';
 import type { PitchThemeId, SlideKind } from './types';
+import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
+import { advisoryCopy } from './copy-guard';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'topic'; brief: string; language?: PitchLanguage; tone?: PitchTone }) => Promise<unknown>;
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights'; brief: string; language?: PitchLanguage; tone?: PitchTone }) => Promise<unknown>;
 export type PitchEngineOptions = { write?: PitchWritingPort };
 
 const markets: readonly [string, RegExp][] = [
@@ -352,12 +354,6 @@ function clientBrief(intent: Intent) {
   return facts.join('，') + '。';
 }
 
-export function advisoryCopy(input: unknown, max: number) {
-  if (typeof input !== 'string') return;
-  const value = input.trim();
-  if (value.length > 0 && value.length <= max && !/[\d０-９%％㎡Ｑ\r\n]|https?:|(?:已经|均已|已获|已确认|已通过|保证|达到|领先|最优)/i.test(value)) return value;
-}
-
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
   const language = input.language ?? referral?.language;
@@ -411,9 +407,10 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   };
   if (options.write) {
     const result = await options.write({ stage: 'outline', language, tone,
-      brief: JSON.stringify({ format: formatLabel[intent.scenario],
-        focus: publicIntent.topics,
-        slides: outline.slides.map(slide => ({ kind: slide.kind })) }),
+      brief: JSON.stringify({ format: formatLabel[intent.scenario], guidance: commercialAdvisory[intent.scenario],
+        clientRequest: input.prompt, focus: publicIntent.topics,
+        slides: outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
+          ? { kind: slide.kind } : { kind: slide.kind, role: slide.purpose, defaultTitle: slide.title }) }),
     }).catch(() => undefined);
     if (result && typeof result === 'object') {
       const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };
@@ -423,7 +420,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       if (summary) clientSummary = `${clientSummary}\n${summary}`;
       const titles = Array.isArray(copy.titles) ? copy.titles : [];
       const proposed = outline.slides.map((slide, i) =>
-        slide.aiEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
+        slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
       outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
       if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
     }

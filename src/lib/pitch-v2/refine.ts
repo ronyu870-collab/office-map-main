@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { advisoryCopy, pitchTopicGuidance } from './planner';
+import { advisoryCopy, safeRefinedText } from './copy-guard';
+import { pitchTopicGuidance } from './planner';
 import { createCommercialTemplate, isCommercialKind } from './commercial-templates';
-import { localizePitchContent } from './localized-copy';
+import { localizePitchContent, localizedTerm } from './localized-copy';
 import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
 import { pitchDeckSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
 import { auditPitchDeck, autoFixPitchDeck, splitSlideIfDense } from './visual-audit';
@@ -31,22 +32,17 @@ export interface RefinePitchResult {
   focusSlideId?: string;
 }
 
-const numericTokens = (text: string) => text.normalize('NFKC').match(/[+−-]?\d[\d,]*(?:\.\d+)?%?/g) ?? [];
-const newClaims = /https?:|(?:已经|均已|已获|已确认|已通过|保证|达到|领先|最优)|\b(?:guaranteed|certified|approved)\b/i;
-
-function safeRefinedText(next: unknown, original: string, max: number) {
-  if (typeof next !== 'string') return;
-  const value = next.trim();
-  if (!value || value === original.trim() || value.length > max || /[\r\n]/.test(value)) return;
-  if (!newClaims.test(original) && newClaims.test(value)) return;
-  if (JSON.stringify(numericTokens(value).sort()) !== JSON.stringify(numericTokens(original).sort())) return;
-  return value;
-}
-
 type EditCopy = (path: string, text: string, max: number) => string;
 
+const translatedHeadings = (headings: readonly string[]) =>
+  new Set(headings.flatMap(heading => [heading, ...(['en', 'bilingual'] as const).map(language => localizedTerm(heading, language))]));
+const spotlightCopyHeadings = translatedHeadings(['现场核验']);
+const freeformCopyHeadings = translatedHeadings(['带看核验', '形成取舍']);
+
 function visitCopy(slide: PitchSlide, edit: EditCopy) {
-  const notes = (key: string, items?: { heading: string; body: string }[], short = false) => items?.forEach((item, index) => {
+  if (slide.id.startsWith('handoff-reference-') || (slide.kind === 'stacking-plan' && slide.stackingReference)) return;
+  const notes = (key: string, items?: { heading: string; body: string }[], short = false, editable?: ReadonlySet<string>) => items?.forEach((item, index) => {
+    if (editable && !editable.has(item.heading)) return;
     item.heading = edit(`${key}.${index}.heading`, item.heading, short ? 32 : 38);
     item.body = edit(`${key}.${index}.body`, item.body, short ? 100 : 132);
   });
@@ -85,8 +81,12 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
       break;
     case 'key-points': notes('points', slide.points); break;
     case 'chart-insight': notes('insights', slide.insights); break;
-    case 'spotlight': notes('highlights', slide.highlights); break;
-    case 'freeform': notes('sections', slide.sections); break;
+    case 'spotlight':
+      notes('highlights', slide.highlights, false, slide.sourceNote ? spotlightCopyHeadings : undefined);
+      break;
+    case 'freeform':
+      notes('sections', slide.sections, false, slide.sourceNote ? freeformCopyHeadings : undefined);
+      break;
     case 'timeline': notes('milestones', slide.milestones); break;
     case 'chapter-divider':
       slide.verdict = edit('verdict', slide.verdict, 80);
@@ -114,7 +114,8 @@ function applySlotUpdates(deck: PitchDeck, slide: PitchSlide, updates: Record<st
   const next = structuredClone(slide);
   const before = new Set(auditPitchDeck({ ...deck, slides: [slide] }).map(issue => issue.id));
   visitCopy(next, (path, original, max) => {
-    const value = safeRefinedText(updates[prefix + path], original, max);
+    const key = prefix + path;
+    const value = Object.hasOwn(updates, key) ? safeRefinedText(updates[key], original, max) : undefined;
     if (value === undefined) return original;
     count++;
     return value;
@@ -189,8 +190,12 @@ export async function refinePitchDeck(
   const usedIds = new Set(deck.slides.map(s => s.id));
 
   // 1. Structural intent: add a custom topic slide
-  const addTopicMatch = /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction);
-  const addEnglish = /\b(?:add|insert|include)\s+(?:a |an )?(?:slide (?:on |for )?)?(.{2,75})/i.exec(instruction);
+  const addTopicMatch = scope === 'deck'
+    ? /(?:加|新增|补|插入)(?:一页|1页)(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction)
+    : /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction);
+  const addEnglish = scope === 'deck'
+    ? /\b(?:add|insert|include)\s+(?:a |an )?slide\s+(?:(?:on|for|about)\s+)?(.{2,75})/i.exec(instruction)
+    : /\b(?:add|insert|include)\s+(?:a |an )?(?:slide (?:on |for |about )?)?(.{2,75})/i.exec(instruction);
   if ((addTopicMatch || addEnglish) && deck.slides.length < 30) {
     const rawTopic = (addTopicMatch ?? addEnglish)![1].replace(/^(?:关于|一下|一页|一个)/, '').trim();
     const guidance = pitchTopicGuidance(rawTopic);
@@ -252,7 +257,8 @@ export async function refinePitchDeck(
   }
 
   // 2. Structural intent: split current dense slide
-  if (/拆成两页|拆分|太挤|分两页/.test(instruction) && deck.slides.length < 30) {
+  const splitRequested = scope === 'deck' ? /拆成两页|拆分页|拆分当前页|分两页/ : /拆成两页|拆分|太挤|分两页/;
+  if (splitRequested.test(instruction) && deck.slides.length < 30) {
     const split = splitSlideIfDense(active);
     if (split) {
       const [first, second] = split;
@@ -306,6 +312,7 @@ export async function refinePitchDeck(
       const slots = group.flatMap((slide, i) => collectEditableSlots(slide).map(slot => ({
         ...slot, path: scope === 'slide' ? slot.path : `s${start + i}.${slot.path}`,
       })));
+      if (!slots.length) continue;
       const output = await options.write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
       if (!output || typeof output !== 'object' || Array.isArray(output)) continue;
       group.forEach((slide, i) => edits.set(slide.id, applySlotUpdates(deck, slide, output as Record<string, unknown>,
@@ -329,7 +336,7 @@ export async function refinePitchDeck(
 
   return {
     deck,
-    summary: '当前页已经较简洁，暂无需改动；你可以直接点文字修改，或尝试“拆成两页”“加一页讲周边配套”。',
+    summary: scope === 'deck' ? '暂无可采用的整稿改写。' : '当前页暂无可采用的改写，可直接修改文字。',
     changes: [],
     mode: 'structured',
     focusSlideId: active.id,

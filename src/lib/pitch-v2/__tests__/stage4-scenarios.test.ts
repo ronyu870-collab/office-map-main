@@ -4,7 +4,7 @@ import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
 import type { PitchMarketSnapshot } from '../outline-types';
-import { planPitchOutline } from '../planner';
+import { planPitchOutline, type PitchWritingPort } from '../planner';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
 import { pitchDeckSchema } from '../types';
 
@@ -146,5 +146,74 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
     const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(deck), exportPitchV2Pdf(deck)]);
     expect(pptx.byteLength).toBeGreaterThan(20_000);
     expect(Buffer.from(pdf.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
+  });
+});
+
+describe('四类提案的定制策略落到成稿正文', () => {
+  it.each([
+    ['site-selection', '为律所做 CBD 选址方案，关注来访动线与进驻审批', {
+      'opening.summary': '先看具备独立接待动线的方案，审批无法按期落地再转备选。',
+      'decision.choice': '优先推进接待区可隔离的方案，访客与员工必须同梯则淘汰。',
+      'decision.inspect': '请行政实走落客至前台，请物业确认会议区私密性及审批时点。',
+      'decision.terms': '用同商圈可比成交争取压价，以提前确认交付换装修补贴。',
+    }, 'decision', '请行政实走落客至前台'],
+    ['single-building', '为「国贸写字楼1座」做单楼推介并回应租金溢价', {
+      'opening.summary': '先看早高峰到岗时效和交付改造支出能否接受，再判断租金溢价。',
+      'next.0': '由客户行政按早高峰实走员工通勤和访客落客路线。',
+      'next.1': '按计费时段核加时空调账单，争取包时或封顶并写明超额规则。',
+      'next.2': '请工程与物业同场复尺，书面约定机电改造和恢复责任。',
+    }, 'next', '争取包时或封顶'],
+    ['leasing-agency', '为「国贸写字楼1座」做招商代理提案，对标同商圈竞品', {
+      'opening.summary': '先邀约有整合面积需求的同片区专业服务企业。',
+      'agency-strategy.0': '优先邀约租约临期的律所，先核独立接待动线和保密条件。',
+      'agency-strategy.1': '对照同等级同交付竞品，保留面价并为扩租客群谈交付和免租弹性。',
+    }, 'agency-strategy', '租约临期的律所'],
+    ['quarterly-brief', '做 CBD 季度市场简报并评估入市时点未定的新增供应', {
+      'opening.summary': '租户先复核续租与替代楼条件，按实际交付进展调整谈判窗口。',
+      'rent-trend.action': '核对样本构成、成交和优惠条款，确认租金变动是否源于让利。',
+      'market-horizon.1': '新增项目如按期入市，租户可同步询价，业主优先稳租。',
+      'market-horizon.2': '新增项目若延期，先推进续租比选，待交付状态确认再调整。',
+    }, 'rent-trend', '净有效租金下行、空置率上行'],
+  ] as const)('用真实底表策略写入 %s', async (scenario, prompt, insights, pageId, expected) => {
+    const ports = makePorts();
+    const plan = await planPitchOutline({ prompt }, ports);
+    expect(plan.scenario).toBe(scenario);
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ insights });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    const [call] = write.mock.calls[0];
+    expect(call.stage).toBe('insights');
+    expect(JSON.parse(call.brief)).toMatchObject({ scenario, clientRequest: prompt, candidates: expect.any(Array) });
+    const cover = deck.slides[0];
+    expect(cover.kind === 'cover' && cover.variant === 'atelier-editorial' ? cover.recommendation : cover.subtitle)
+      .toBe(insights['opening.summary']);
+    expect(JSON.stringify(deck.slides.find(slide => slide.id === pageId))).toContain(expected);
+
+    if (scenario === 'quarterly-brief') {
+      const rent = deck.slides.find(slide => slide.id === 'rent-trend');
+      expect(rent?.kind === 'chart-insight' && rent.insights.map(note => note.heading)).toEqual(['同口径走势', '成因待核']);
+      expect(rent?.sourceNote).toBe(market.sourceNote);
+      expect(rent?.kind === 'chart-insight' && rent.chart.series[0].values).toEqual(market.series[0].values);
+      const timeline = deck.slides.find(slide => slide.id === 'market-horizon');
+      expect(timeline?.kind === 'timeline' && timeline.milestones.slice(1).map(item => item.heading)).toEqual(['按期入市', '延期入市']);
+    }
+  });
+
+  it('拒收新数字、认证、承诺和越权字段，超时降回原有文案', async () => {
+    const ports = makePorts();
+    const plan = await planPitchOutline({ prompt: '为「国贸写字楼1座」做招商代理提案' }, ports);
+    const baseline = await generateDeckFromOutline(plan, ports);
+    const invalid = {
+      insights: {
+        'opening.summary': '建议给予三 个月免租。',
+        'agency-strategy.0': '项目获得 LEED 铂金认证。',
+        'agency-strategy.1': '确保签约并保底去化。',
+        'agency-strategy.2': '二〇二七年一月交付，租金下浮１０％。',
+        'project-baseline.metrics.0.value': '999',
+      },
+    };
+    await expect(generateDeckFromOutline(plan, ports, { write: async () => invalid })).resolves.toEqual(baseline);
+    await expect(generateDeckFromOutline(plan, ports, {
+      write: async () => { throw new DOMException('timeout', 'TimeoutError'); },
+    })).resolves.toEqual(baseline);
   });
 });

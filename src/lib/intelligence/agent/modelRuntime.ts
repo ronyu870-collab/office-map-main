@@ -169,8 +169,11 @@ export function createModelRuntime(input: { actorId: string; question: string; m
   };
   const maxTokens = Math.min(scoped?.maxTokens ?? Infinity, policy?.limits.tokens ?? Infinity, Math.floor(boundedNumber('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)));
   const maxUsd = Math.min(scoped?.maxUsd ?? Infinity, policy?.limits.usd ?? Infinity, boundedNumber('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5));
-  const maxOutputTokens = Math.min(scoped?.maxOutputTokens ?? Infinity, policy?.limits.outputTokens ?? Infinity, Math.floor(boundedNumber('AI_AGENT_MAX_OUTPUT_TOKENS', 1800, 256, 4096)));
-  const timeoutMs = Math.min(scoped?.timeoutMs ?? Infinity, policy?.limits.timeoutMs ?? Infinity, Math.floor(boundedNumber('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 18000)));
+  const configuredOutput = process.env.AI_AGENT_MAX_OUTPUT_TOKENS === undefined ? undefined
+    : Math.floor(boundedNumber('AI_AGENT_MAX_OUTPUT_TOKENS', 1800, 256, 8192));
+  const maxOutputTokens = Math.min(scoped?.maxOutputTokens ?? Infinity, policy?.limits.outputTokens ?? Infinity, 4096);
+  const timeoutMs = Math.min(scoped?.timeoutMs ?? Infinity, policy?.limits.timeoutMs ?? Infinity, 18000,
+    Math.floor(boundedNumber('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 35000)));
   const records: ModelAttempt[] = [];
   const openai = createOpenAIAdapter();
   const deepseek = createDeepSeekAdapter(input.legacyInvoke);
@@ -191,7 +194,9 @@ export function createModelRuntime(input: { actorId: string; question: string; m
       : { input: .3, output: 1.2, basis: 'deepseek_planning_upper_range_2026-11-19_not_invoice' };
     return { model, rates };
   };
-  const invokeInternal = async (originalMessages: AgentMessage[], signal: AbortSignal, onDelta?: (delta: string) => Promise<void>, purpose: 'agent' | 'semantic_intent' | 'synthesis' = 'agent'): Promise<AgentCompletion> => {
+  type InterpretationLimits = { maxOutputTokens: number; timeoutMs: number };
+  const invokeInternal = async (originalMessages: AgentMessage[], signal: AbortSignal, onDelta?: (delta: string) => Promise<void>,
+    purpose: 'agent' | 'semantic_intent' | 'synthesis' = 'agent', interpretation?: InterpretationLimits): Promise<AgentCompletion> => {
     if (!['deepseek', 'openai'].includes(configured)) throw new ModelProviderError('invalid_configuration');
     if (externalModelForbidden(input.question)) throw new ModelProviderError('disclosure_denied');
     const messages = compactModelContext(originalMessages);
@@ -221,8 +226,8 @@ export function createModelRuntime(input: { actorId: string; question: string; m
           : undefined;
       const tools = scoped ? [] : input.protocolTest ? input.protocolTest === 'tools' ? [{name:'synthetic_sum',description:'Return the sum of the two synthetic integers.',parameters:{type:'object',properties:{a:{type:'integer'},b:{type:'integer'}},required:['a','b'],additionalProperties:false}}] : [] : purpose === 'semantic_intent' ? [] : modelToolCatalogue(input.question, mode, messages, input.hasChartContext, input.contextDomains)
         .filter(tool => !snapshot?.config.disabledTools.includes(tool.name));
-      const governedOutput = Math.min(maxOutputTokens, selected?.outputLimit ?? Infinity);
-      const outputLimit = purpose === 'semantic_intent' ? Math.min(1200, governedOutput) : governedOutput;
+      const requestedOutput = purpose === 'semantic_intent' ? interpretation?.maxOutputTokens ?? 1200 : configuredOutput ?? 1800;
+      const outputLimit = Math.min(requestedOutput, configuredOutput ?? Infinity, maxOutputTokens, selected?.outputLimit ?? Infinity);
       const context = modelContextEnvelope(provider, messages, tools);
       const upperInput = context.inputUpperTokens;
       if (selected?.contextLimit !== null && selected?.contextLimit !== undefined && upperInput + outputLimit > selected.contextLimit) throw new ModelProviderError('invalid_configuration');
@@ -247,7 +252,7 @@ export function createModelRuntime(input: { actorId: string; question: string; m
         sent = true;
         result = await (input.adapters?.[provider] ?? (provider === 'deepseek' ? deepseek : openai))(messages, signal,
           onDelta ? async delta => { deltas.push(delta); if (deltas.join('').length > 12000) throw new ModelProviderError('invalid_response'); } : undefined,
-          { model, maxOutputTokens: outputLimit, reasoningEffort, timeoutMs: purpose === 'semantic_intent' ? Math.min(12000, timeoutMs) : timeoutMs, tools,
+          { model, maxOutputTokens: outputLimit, reasoningEffort, timeoutMs: purpose === 'semantic_intent' ? Math.min(interpretation?.timeoutMs ?? 12000, timeoutMs) : timeoutMs, tools,
             ...(purpose === 'semantic_intent' && provider === 'deepseek' || input.protocolTest === 'structured' ? { responseFormat: 'json_object' as const, maxResponseBytes: 32768 } : {}) });
         if (result.provider !== provider || !Number.isSafeInteger(result.inputTokens ?? 0) || !Number.isSafeInteger(result.outputTokens ?? 0)
           || (result.inputTokens ?? 0) < 0 || (result.outputTokens ?? 0) < 0
@@ -294,15 +299,17 @@ export function createModelRuntime(input: { actorId: string; question: string; m
       active = alternate; fallbackUsed = true;
     }
   };
-  const invoke = async (messages: AgentMessage[], signal: AbortSignal, onDelta?: (delta: string) => Promise<void>, purpose: 'agent' | 'semantic_intent' | 'synthesis' = 'agent') => {
+  const invoke = async (messages: AgentMessage[], signal: AbortSignal, onDelta?: (delta: string) => Promise<void>,
+    purpose: 'agent' | 'semantic_intent' | 'synthesis' = 'agent', interpretation?: InterpretationLimits) => {
     // Serialize ownership, including nested interpretation and fallback. A
     // caller cannot race two reservations against the same remaining balance.
     if (busy) throw new ModelProviderError('invalid_configuration');
     busy = true;
-    try { return await invokeInternal(messages, signal, onDelta, purpose); }
+    try { return await invokeInternal(messages, signal, onDelta, purpose, interpretation); }
     finally { busy = false; }
   };
-  return { mode, interpret: (messages: AgentMessage[], signal: AbortSignal) => invoke(messages, signal, undefined, 'semantic_intent'), limits: runtimeLimits, invoke, records,
+  return { mode, interpret: (messages: AgentMessage[], signal: AbortSignal, interpretation?: InterpretationLimits) =>
+    invoke(messages, signal, undefined, 'semantic_intent', interpretation), limits: runtimeLimits, invoke, records,
     summary: () => ({ configurationVersion: snapshot?.version ?? 'environment/1', mode, attempts, paidCalls:records.filter(r=>r.usageStatus!=='not_sent').length, estimatedUpperUsd: spent, chargedTokens: tokens, maxTokens, maxEstimatedUsd: maxUsd,
       budgetRejection, providers: [...new Set(records.map(r => r.provider))], fallbackUsed, actualBilledUsd: null, billingStatus: 'not_reconciled' as const }) };
 }

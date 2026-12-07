@@ -1,6 +1,6 @@
 import type { PitchDeck } from './types';
 import { exportPitchV2Pdf } from '@/src/lib/pitch-v2/export-pdf';
-import { exportPitchV2Pptx } from '@/src/lib/pitch-v2/export-pptx';
+import { exportPitchV2Pptx, isPitchExportImageSource } from '@/src/lib/pitch-v2/export-pptx';
 const mime = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   pdf: 'application/pdf',
@@ -19,6 +19,14 @@ function attachment(title: string, format: keyof typeof mime) {
 }
 
 export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
+  const images = deck.slides.flatMap(slide => {
+    if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') return slide.properties.map(property => property.image);
+    if (slide.kind === 'freeform') return slide.images ?? [];
+    return 'image' in slide ? [slide.image] : [];
+  });
+  if (images.some(image => image && !isPitchExportImageSource(image.src))) {
+    return Response.json({ error: '请使用工作台图库或上传 PNG、JPEG、WebP 图片。' }, { status: 400, headers: noStore });
+  }
   try {
     const bytes = await (format === 'pptx' ? exportPitchV2Pptx(deck) : exportPitchV2Pdf(deck));
     return new Response(Uint8Array.from(bytes), {

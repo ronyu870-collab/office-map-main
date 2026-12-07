@@ -1,4 +1,5 @@
 import 'server-only';
+import { SLOW_CHAT_OUTPUT_TOKENS, SLOW_CHAT_TIMEOUT_MS } from '../../intelligence/control/config';
 import { assessModelBudget, modelBudgetLimits, type ModelBudgetInput } from './budget';
 import { DATA_CLASSIFICATIONS, mayDiscloseToModel, type ConfidentialDisclosureApproval, type DataClassification, type ModelActor } from './policy';
 import { configuredModel, modelTarget, targetModelId, type RoleRoutingConfig } from './registry';
@@ -16,6 +17,8 @@ export type ResolveModelRouteInput = Readonly<{
   overrideConfig?: RoleRoutingConfig;
   attempt?: 'primary' | 'fallback';
   budget?: ModelBudgetInput;
+  reasoningEffort?: 'low' | 'high';
+  workload?: 'pitch-writing';
 }>;
 
 /** Resolve on the server for each attempt. Execution must admit/reserve before any provider call. */
@@ -40,7 +43,11 @@ export function resolveModelRoute(input: ResolveModelRouteInput, env: NodeJS.Pro
     || roleProfile.supportsStructuredOutput && !settings.capabilities.supportsStructuredOutput
     || roleProfile.supportsVision && !settings.capabilities.supportsVision) return failure('CAPABILITY_MISMATCH');
   try {
-    const { timeoutMs, ...limits } = modelBudgetLimits(roleProfile.defaultMaxOutputTokens, settings.outputLimit, budget?.limits, env);
+    const deepChat = role === 'chat.agent' && !!input.reasoningEffort && provider === 'deepseek';
+    const pitchWriting = role === 'chat.agent' && input.workload === 'pitch-writing';
+    const outputLimit = pitchWriting ? 4096 : deepChat ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
+    const { timeoutMs: deploymentTimeoutMs, ...limits } = modelBudgetLimits(outputLimit, settings.outputLimit, budget?.limits, env);
+    const timeoutMs = Math.min(deploymentTimeoutMs, deepChat || pitchWriting ? SLOW_CHAT_TIMEOUT_MS : 18_000);
     const maxOutputTokens = budget?.outputTokens ?? limits.maxOutputTokens;
     const reservation = budget ? assessModelBudget(budget, limits, settings.rates) : null;
     if (maxOutputTokens <= 0 || budget && (!reservation || settings.contextLimit !== null && reservation.tokens > settings.contextLimit)) {

@@ -28,6 +28,22 @@ function textRuns(text: string, serif?: boolean): PptxGenJS.TextProps[] {
 const maxImageBytes = 20 * 1024 * 1024;
 const dataImage = /^data:image\/(png|jpeg|webp);base64,([a-z\d+/]+={0,2})$/i;
 
+function localPitchImagePath(src: string) {
+  const relative = decodeURIComponent(src).replace(/^\/(?!\/)/, '');
+  if (/[:\\?#\x00-\x1f]/.test(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw new Error('图片路径必须位于 public 目录下');
+  }
+  return relative;
+}
+
+export function isPitchExportImageSource(src: string) {
+  if (/^data:/i.test(src)) {
+    const match = dataImage.exec(src);
+    return !!match && match[2].length <= Math.ceil(maxImageBytes / 3) * 4 && match[2].length % 4 === 0;
+  }
+  try { return !!localPitchImagePath(src); } catch { return false; }
+}
+
 async function readPitchImage(src: string) {
   if (/^data:/i.test(src)) {
     const match = dataImage.exec(src);
@@ -39,10 +55,7 @@ async function readPitchImage(src: string) {
     return { buffer, format: match[1].toLowerCase() };
   }
 
-  const relative = decodeURIComponent(src).replace(/^\/(?!\/)/, '');
-  if (/[:\\?#\x00-\x1f]/.test(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) {
-    throw new Error('图片路径必须位于 public 目录下');
-  }
+  const relative = localPitchImagePath(src);
   const root = await realpath(path.join(process.cwd(), 'public'));
   const file = await realpath(path.join(root, relative));
   const fromRoot = path.relative(root, file);

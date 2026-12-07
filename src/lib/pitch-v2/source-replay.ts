@@ -11,3 +11,9 @@ export function assertHandoffReplay(plan: PitchOutlinePlan, current: ResolvedPit
     throw new Error('PITCH_HANDOFF_CHANGED');
   }
 }
+
+export function requiresPitchSourceReplay(deck: PitchDeck) {
+  return !!(deck.handoffFingerprint || deck.restrictedSource || deck.slides.some(page =>
+    page.id.startsWith('handoff-reference-') || page.id === 'ai-reference' || (page.kind === 'stacking-plan' &&
+      (page.stackingReference || page.sourceNote?.includes('楼层销控来源快照')))));
+}
