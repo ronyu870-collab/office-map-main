@@ -1,4 +1,5 @@
 import { layoutPitchPage } from './themes';
+import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
 
 export interface VisualAuditIssue {
@@ -41,7 +42,24 @@ function roundLongDecimals(value: string): string {
 function slideHasLongDecimal(slide: PitchSlide): boolean {
   const texts: string[] = [slide.title, slide.subtitle ?? '', slide.sourceNote ?? ''];
   switch (slide.kind) {
-    case 'cover': texts.push(slide.recommendation); break;
+    case 'cover':
+      texts.push(slide.recommendation);
+      slide.meta?.forEach(item => texts.push(item.label, item.value));
+      break;
+    case 'executive-summary':
+      texts.push(slide.verdict);
+      slide.metrics.forEach(m => texts.push(m.label, m.value, m.detail ?? '', m.delta ?? ''));
+      slide.rationale.forEach(p => texts.push(p.heading, p.body));
+      slide.actions.forEach(p => texts.push(p.heading, p.body, p.tag ?? ''));
+      slide.bars?.forEach(bar => texts.push(bar.name, bar.sub ?? '', bar.totalLabel, bar.note ?? ''));
+      break;
+    case 'dual-showcase':
+      texts.push(slide.takeaway, slide.takeawayMetric ?? '');
+      slide.properties.forEach(p => {
+        texts.push(p.name, p.submarket, p.tagline, p.note ?? '', p.specs ?? '', p.role ?? '', p.headlineMetric ?? '', p.strength ?? '', p.watchout ?? '');
+        p.facts.forEach(f => texts.push(f.label, f.value));
+      });
+      break;
     case 'key-points': slide.points.forEach(p => texts.push(p.heading, p.body)); break;
     case 'chart-insight':
       slide.insights.forEach(p => texts.push(p.heading, p.body));
@@ -69,12 +87,39 @@ function slideHasLongDecimal(slide: PitchSlide): boolean {
       slide.pillars?.forEach(p => texts.push(p.heading, p.body));
       break;
     case 'cost-model': break;
+    case 'cost-waterfall':
+      texts.push(slide.start.label, slide.endLabel, ...slide.adjustments.map(item => item.label));
+      slide.actions.forEach(item => texts.push(item.heading, item.body));
+      break;
+    case 'positioning-matrix':
+      texts.push(...Object.values(slide.axes), ...slide.points.map(point => point.name));
+      slide.insights.forEach(item => texts.push(item.heading, item.body));
+      break;
+    case 'location-schematic':
+      texts.push(...slide.properties.map(point => point.name), ...slide.routes.map(route => route.name));
+      slide.insights.forEach(item => texts.push(item.heading, item.body));
+      slide.commutes.forEach(item => texts.push(item.label, item.value));
+      break;
+    case 'stacking-plan':
+      slide.specs.forEach(item => texts.push(item.label, item.value));
+      if (slide.delivery) texts.push(slide.delivery.label, slide.delivery.value);
+      break;
+    case 'credentials-team':
+      slide.method.forEach(item => texts.push(item.heading, item.body));
+      slide.trackRecord?.forEach(item => texts.push(item.label, item.value));
+      if (slide.commitment) texts.push(slide.commitment.label, slide.commitment.value);
+      break;
+    case 'closing-contact': texts.push(slide.message ?? ''); break;
   }
   return texts.some(t => /\d+\.\d{4,}/.test(t));
 }
 
 function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
   const cleanText = (s?: string) => (s === undefined ? undefined : roundLongDecimals(s));
+  const cleanNote = ({ heading, body }: { heading: string; body: string }) => ({
+    heading: roundLongDecimals(heading), body: roundLongDecimals(body),
+  });
+  const cleanFact = ({ label, value }: { label: string; value: string }) => ({ label: roundLongDecimals(label), value: roundLongDecimals(value) });
   const base = {
     ...slide,
     title: roundLongDecimals(slide.title),
@@ -82,7 +127,23 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
     ...(slide.sourceNote !== undefined && { sourceNote: cleanText(slide.sourceNote) }),
   };
   switch (base.kind) {
-    case 'cover': return { ...base, recommendation: roundLongDecimals(base.recommendation) };
+    case 'cover': return { ...base, recommendation: roundLongDecimals(base.recommendation),
+      meta: base.meta?.map(item => ({ label: roundLongDecimals(item.label), value: roundLongDecimals(item.value) })) };
+    case 'executive-summary': return {
+      ...base, verdict: roundLongDecimals(base.verdict),
+      metrics: base.metrics.map(m => ({ ...m, label: roundLongDecimals(m.label), value: roundLongDecimals(m.value), detail: cleanText(m.detail), delta: cleanText(m.delta) })),
+      rationale: base.rationale.map(cleanNote), actions: base.actions.map(item => ({ ...cleanNote(item), tag: cleanText(item.tag) })),
+      bars: base.bars?.map(bar => ({ ...bar, name: roundLongDecimals(bar.name), sub: cleanText(bar.sub), note: cleanText(bar.note), totalLabel: roundLongDecimals(bar.totalLabel) })),
+    };
+    case 'dual-showcase': return {
+      ...base, takeaway: roundLongDecimals(base.takeaway), takeawayMetric: cleanText(base.takeawayMetric),
+      properties: base.properties.map(p => ({
+        ...p, name: roundLongDecimals(p.name), submarket: roundLongDecimals(p.submarket),
+        tagline: roundLongDecimals(p.tagline), note: cleanText(p.note), specs: cleanText(p.specs), role: cleanText(p.role),
+        strength: cleanText(p.strength), watchout: cleanText(p.watchout), headlineMetric: cleanText(p.headlineMetric),
+        facts: p.facts.map(f => ({ ...f, label: roundLongDecimals(f.label), value: roundLongDecimals(f.value) })),
+      })),
+    };
     case 'key-points': return { ...base, points: base.points.map(p => ({ heading: roundLongDecimals(p.heading), body: roundLongDecimals(p.body) })) };
     case 'chart-insight': return {
       ...base,
@@ -119,6 +180,19 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
       ...(base.pillars && { pillars: base.pillars.map(p => ({ heading: roundLongDecimals(p.heading), body: roundLongDecimals(p.body) })) }),
     };
     case 'cost-model': return base;
+    case 'cost-waterfall': return { ...base, start: { ...base.start, label: roundLongDecimals(base.start.label) },
+      endLabel: roundLongDecimals(base.endLabel), adjustments: base.adjustments.map(item => ({ ...item, label: roundLongDecimals(item.label) })),
+      actions: base.actions.map(cleanNote) };
+    case 'positioning-matrix': return { ...base, axes: {
+      xLow: roundLongDecimals(base.axes.xLow), xHigh: roundLongDecimals(base.axes.xHigh),
+      yLow: roundLongDecimals(base.axes.yLow), yHigh: roundLongDecimals(base.axes.yHigh),
+    }, points: base.points.map(point => ({ ...point, name: roundLongDecimals(point.name) })), insights: base.insights.map(cleanNote) };
+    case 'location-schematic': return { ...base, insights: base.insights.map(cleanNote), commutes: base.commutes.map(cleanFact),
+      properties: base.properties.map(point => ({ ...point, name: roundLongDecimals(point.name) })),
+      routes: base.routes.map(route => ({ ...route, name: roundLongDecimals(route.name) })) };
+    case 'stacking-plan': return { ...base, specs: base.specs.map(cleanFact), delivery: base.delivery && cleanFact(base.delivery) };
+    case 'credentials-team': return { ...base, method: base.method.map(cleanNote), trackRecord: base.trackRecord?.map(cleanFact), commitment: base.commitment && cleanFact(base.commitment) };
+    case 'closing-contact': return { ...base, message: cleanText(base.message) };
   }
 }
 
@@ -148,6 +222,16 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
         message: `第 ${pageNum} 页为配图版式但尚未选择图片。`,
         suggestion: '自动切换为双栏文字版式，避免画面留空框。',
         autoFixable: true,
+      });
+    }
+    const missingEditorialImage = (slide.kind === 'cover' && slide.variant === 'atelier-editorial' && !slide.image)
+      || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image));
+    if (missingEditorialImage) {
+      issues.push({
+        id: `${slide.id}:missing-photo`, slideId: slide.id, slideIndex, kind: 'missing-photo',
+        message: `第 ${pageNum} 页的画册版式缺少配图。`,
+        suggestion: '为封面或楼宇选择一张照片。',
+        autoFixable: false,
       });
     }
 
@@ -180,7 +264,9 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
     // 4. Text overflow check against real slide layout geometry
     const page = layoutPitchPage(deck, slide, slideIndex);
     let overflowCount = 0;
-    for (const mark of page.marks) {
+    const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
+      ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
+    for (const mark of marks) {
       if (mark.kind !== 'text') continue;
       const leading = mark.size * 1.31;
       const baseline = mark.size * 1.02;

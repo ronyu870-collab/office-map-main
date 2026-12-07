@@ -76,3 +76,17 @@ it('超时、提供方故障或未配置时直接降级', async () => {
   await expect(pitchWriting(context)({ stage: 'outline', brief: '{}' })).resolves.toBeUndefined();
   expect(fetchProvider).toHaveBeenCalledOnce();
 });
+
+it('保留慢脑整稿和语言语气，并在构造模型请求时再次剔除讲稿槽位', async () => {
+  const { response, bodies, context } = setup();
+  response.mockImplementation(completion('{"s0.title":"Verify the shortlist"}'));
+  await expect(pitchRefineWriting(context)({
+    scope: 'deck', instruction: 'Tighten the brief', language: 'en', tone: 'technology',
+    slots: [{ path: 's0.title', text: 'Office choices', maxLength: 32 },
+      { path: 's0.speakerNotes', text: 'Private presenter text', maxLength: 64 }],
+  })).resolves.toEqual({ 's0.title': 'Verify the shortlist' });
+  expect(bodies[0].messages[0].content).toContain('commercial real estate English');
+  expect(bodies[0].messages[0].content).toContain('phased cutover');
+  expect(JSON.stringify(bodies[0].messages)).not.toMatch(/speakerNotes|Private presenter text/);
+  expect(bodies[0].reasoning_effort).toBe('low');
+});

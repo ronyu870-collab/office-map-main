@@ -1,3 +1,5 @@
+import { pitchCopy, type PitchLanguage } from './locale';
+import { isAdvancedChart, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
 import type { PitchChart, PitchDeck, PitchMedia, PitchSlide, PitchThemeId } from './types';
 
@@ -22,6 +24,30 @@ interface PitchTheme extends PitchPalette {
 }
 
 export const pitchThemes: Record<PitchThemeId, PitchTheme> = {
+  'warm-atelier': {
+    canvas: '#F7F5F0', surface: '#FFFFFF', soft: '#EFECE5', ink: '#151618',
+    secondary: '#575550', accent: '#9A713C', line: '#DCD7CD',
+    darkSurface: '#141517', darkInk: '#FAF8F4', darkMuted: '#D6D1C8', darkAccent: '#D7B57E', highlightSoft: '#F2E8D9',
+    chart: ['#141517', '#9A713C', '#7C776F', '#255947'],
+  },
+  'pine-editorial': {
+    canvas: '#FAFAF8', surface: '#FFFFFF', soft: '#F1F2EE', ink: '#131B18',
+    secondary: '#4D5954', accent: '#1B5E4A', line: '#D8DDD9',
+    darkSurface: '#122923', darkInk: '#F7FAF8', darkMuted: '#C9D7D1', darkAccent: '#9FD4BF', highlightSoft: '#E5F0EC',
+    chart: ['#122923', '#2D7A63', '#8B9A94', '#9A713C'],
+  },
+  'obsidian-bronze': {
+    canvas: '#F3F3F1', surface: '#FFFFFF', soft: '#E8E7E3', ink: '#14171D',
+    secondary: '#4F5561', accent: '#8F4F32', line: '#D5D6D2',
+    darkSurface: '#111318', darkInk: '#F6F5F2', darkMuted: '#C9CDD6', darkAccent: '#E0A888', highlightSoft: '#F2E6DF',
+    chart: ['#111318', '#8F4F32', '#6D7482', '#255447'],
+  },
+  'swiss-slate': {
+    canvas: '#F5F6F4', surface: '#FAFAF8', soft: '#E8ECEC', ink: '#242E34',
+    secondary: '#4F5D64', accent: '#38666C', line: '#D3DCDD',
+    darkSurface: '#233035', darkInk: '#F4F6F5', darkMuted: '#CAD4D5', darkAccent: '#A8D0CF', highlightSoft: '#E1EDEC',
+    chart: ['#242E34', '#38666C', '#79898C', '#ACB8B9'],
+  },
   'warm-editorial': {
     canvas: '#F6F4EE', surface: '#FCFBF8', soft: '#EDE9DF', ink: '#1C2028',
     secondary: '#575E6B', accent: '#003E7E', line: '#DFD9CC',
@@ -59,11 +85,17 @@ export const pitchThemes: Record<PitchThemeId, PitchTheme> = {
 };
 
 export const pitchTypography = {
-  fonts: { web: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif', zh: 'DengXian', latin: 'Arial' },
-  title: 30, section: 16, body: 14, table: 12, caption: 12, footer: 12,
+  fonts: {
+    web: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif', zh: 'DengXian', latin: 'Arial',
+    serifWeb: '"Songti SC", "STSong", "Noto Serif SC", Georgia, serif', serifZh: 'SimSun', serifLatin: 'Georgia',
+  },
+  title: 25, section: 14, body: 14, table: 14, caption: 14, footer: 14,
 } as const;
 
 export const pitchHeroShade = [[0, .22], [23, .24], [50, .76], [69, .92], [100, .94]] as const;
+export const pitchAtelierShade = [[0, .93], [34, .85], [62, .49], [86, .13], [100, .28]] as const;
+export const isFlagshipTheme = (id: PitchThemeId) => id === 'warm-atelier' || id === 'pine-editorial' || id === 'obsidian-bronze' || id === 'swiss-slate';
+export const usesSerifTitle = (id: PitchThemeId) => id === 'warm-atelier' || id === 'obsidian-bronze';
 
 export const pitchCanvas = { width: 960, height: 540, margin: 48 } as const;
 const { width, margin } = pitchCanvas;
@@ -73,12 +105,13 @@ const contentTop = 135;
 export type PitchBox = { x: number; y: number; w: number; h: number };
 type Alignment = 'left' | 'center' | 'right';
 export type PitchMark =
-  | { kind: 'text'; box: PitchBox; text: string; size: number; color: string; align: Alignment; bold: boolean }
+  | { kind: 'text'; box: PitchBox; text: string; size: number; color: string; align: Alignment; bold: boolean; serif?: boolean }
   | { kind: 'surface'; box: PitchBox; color: string; shape?: 'rectangle' | 'circle'; opacity?: number }
-  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string }
-  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string }
+  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; thickness?: number; dashed?: boolean }
+  | { kind: 'polygon'; points: { x: number; y: number }[]; color: string }
+  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string; shadeDirection?: 'horizontal' }
   | { kind: 'table'; box: PitchBox; columns: PitchTableColumn[]; rows: string[][]; rowHeight: number; showHeader: boolean; highlightRows?: number[] }
-  | { kind: 'chart'; box: PitchBox; chart: PitchChart };
+  | { kind: 'chart'; box: PitchBox; chart: PitchChart; showLegend?: boolean };
 
 interface PitchTableColumn {
   label: string;
@@ -87,6 +120,7 @@ interface PitchTableColumn {
 }
 
 export interface PitchPage {
+  language?: PitchLanguage;
   palette: PitchPalette;
   chartColors: PitchTheme['chart'];
   highlightSoft: string;
@@ -103,12 +137,12 @@ export const pitchCostDecimal = (value: number) => value.toLocaleString('en-US',
 });
 export const pitchCostWan = (yuan: number) => pitchCostDecimal(yuan / YUAN_PER_WAN);
 
-export function pitchCostChart(rows: ReturnType<typeof computeLeaseCostModel>['rows']): PitchChart {
+export function pitchCostChart(rows: ReturnType<typeof computeLeaseCostModel>['rows'], language?: PitchLanguage): PitchChart {
   return {
-    type: 'bar', unit: '成本构成（万元）', stacked: true, categories: rows.map(row => row.buildingName),
+    type: 'bar', unit: pitchCopy(language, '成本构成（万元）', 'Occupancy cost (RMB 10k)'), stacked: true, categories: rows.map(row => row.buildingName),
     series: [
-      { name: '租金与物业费', values: rows.map(row => row.recurringCost / YUAN_PER_WAN) },
-      { name: '一次性装修', values: rows.map(row => row.fitOutCost / YUAN_PER_WAN) },
+      { name: pitchCopy(language, '租金与物业费', 'Rent & fees'), values: rows.map(row => row.recurringCost / YUAN_PER_WAN) },
+      { name: pitchCopy(language, '一次性装修', 'Fit-out'), values: rows.map(row => row.fitOutCost / YUAN_PER_WAN) },
     ],
   };
 }
@@ -124,36 +158,70 @@ export function resolveSpotlightVariant(slide: Extract<PitchSlide, { kind: 'spot
   return slide.image ? slide.variant : 'data-only';
 }
 
+export function showcasePropertyOrder(slide: Extract<PitchSlide, { kind: 'dual-showcase' }>) {
+  const order = slide.properties.map((_, i) => i);
+  if (slide.variant !== 'editorial-feature') return order;
+  const preferred = order.find(i => slide.properties[i].recommended);
+  return preferred === undefined ? order : [preferred, ...order.filter(i => i !== preferred)];
+}
+
+export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executive-summary' }>, language?: PitchLanguage): PitchChart | undefined {
+  const bars = slide.bars;
+  if (!bars?.length || bars.every(bar => !bar.primary && !bar.secondary)) return undefined;
+  const costsInWan = bars.every(bar => /万元|× 10k|RMB 10k/.test(bar.totalLabel));
+  const unit = slide.barsUnit ?? (costsInWan ? '万元' : '数值');
+  const divisor = /万元|RMB 10k/.test(unit) ? 10000 : 1;
+  return {
+    type: 'stacked-bar', unit: unit === '万元' ? pitchCopy(language, '万元', 'RMB 10k') : unit === '数值' ? pitchCopy(language, '数值', 'Value') : unit,
+    focusIndex: Math.max(0, bars.findIndex(bar => !bar.muted)),
+    categories: bars.map(bar => bar.name),
+    series: [
+      { name: slide.barsLegend?.[0] ?? pitchCopy(language, '第一项', 'Series 1'), values: bars.map(bar => bar.primary / divisor) },
+      { name: slide.barsLegend?.[1] ?? pitchCopy(language, '第二项', 'Series 2'), values: bars.map(bar => (bar.secondary ?? 0) / divisor) },
+    ],
+  };
+}
+
 /** Builds one layout in points for both native export formats. */
 export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: number): PitchPage {
+  const { language } = deck;
+  const bilingual = language === 'bilingual';
+  const international = bilingual || language === 'en';
+  const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[deck.themeId];
-  const palette = slide.kind === 'cover' ? theme.cover ?? theme : theme;
+  const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
+  const palette = slide.kind === 'cover' && !atelierCover ? theme.cover ?? theme : theme;
   const { ink, secondary, accent, line, soft, surface } = palette;
   const { darkSurface, darkInk, darkMuted, darkAccent, highlightSoft } = theme;
   const type = pitchTypography;
   const marks: PitchMark[] = [];
 
-  function write(text: string, box: PitchBox, size: number = type.body, color = ink, bold = false, align: Alignment = 'left') {
-    marks.push({ kind: 'text', text, box, size, color, bold, align });
+  function write(text: string, box: PitchBox, size: number = type.body, color = ink, bold = false, align: Alignment = 'left', serif = false) {
+    marks.push({ kind: 'text', text, box, size, color, bold, align, ...(serif && { serif }) });
   }
-  function rule(x: number, y: number, w: number, color = line) {
-    marks.push({ kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color });
+  function rule(x: number, y: number, w: number, color = line, thickness = .75) {
+    marks.push({ kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color, thickness });
   }
   function fill(box: PitchBox, color: string, options?: SurfaceOptions) {
-    marks.push({ kind: 'surface', box, color, ...options });
+    marks.push({ kind: 'surface', box, color, ...(isFlagshipTheme(deck.themeId) && { shape: 'rectangle' as const }), ...options });
   }
-  function photo(media: PitchMedia, box: PitchBox, background = palette.canvas, shade?: string) {
-    marks.push({ kind: 'image', media, box, background, shade });
+  function photo(media: PitchMedia, box: PitchBox, background = palette.canvas, shade?: string, shadeDirection?: 'horizontal') {
+    marks.push({ kind: 'image', media, box, background, shade, shadeDirection });
   }
   function table(box: PitchBox, columns: PitchTableColumn[], rows: string[][], rowHeight: number, showHeader = true, highlightRows?: number[]) {
     marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader, highlightRows });
   }
   function chart(data: PitchChart, box: PitchBox) {
+    if (isAdvancedChart(data)) {
+      if (data.type !== 'waterfall') write(data.unit, { ...box, h: 19 }, type.caption, secondary);
+      marks.push({ kind: 'chart', chart: data, box });
+      return;
+    }
     write(data.unit, { ...box, h: 19 }, type.caption, secondary);
     marks.push({ kind: 'chart', chart: data, box: { ...box, y: box.y + 21, h: box.h - 21 } });
   }
   function note(item: Note, { x, y, w, h }: PitchBox, dark = false) {
-    const gap = h < 70 ? 21 : 29;
+    const gap = bilingual && h >= 70 ? 36 : h < 70 ? 21 : 29;
     write(item.heading, { x, y, w, h: gap }, type.section, dark ? darkInk : ink, true);
     write(item.body, { x, y: y + gap, w, h: h - gap }, gap === 21 ? type.table : type.body, dark ? darkMuted : secondary);
   }
@@ -189,6 +257,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
   }
   function band(value: string, y = 398, dark = true) {
+    if (isFlagshipTheme(deck.themeId)) {
+      rule(margin, y, contentWidth);
+      write(value, { x: margin, y: y + 11, w: contentWidth, h: 34 }, type.body, ink, true);
+      return;
+    }
     fill({ x: margin, y, w: contentWidth, h: 46 }, dark ? darkSurface : soft);
     write(value, { x: margin + 18, y: y + 12, w: contentWidth - 36, h: 34 }, type.body, dark ? darkInk : ink, true);
   }
@@ -198,14 +271,37 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   }
 
   const fullBleed = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
-  if (slide.kind !== 'cover' && slide.kind !== 'chapter-divider') {
-    write(slide.title, { x: margin, y: 46, w: contentWidth, h: slide.subtitle ? 40 : 75 }, type.title, ink, true);
+  const serifTitle = usesSerifTitle(deck.themeId);
+  if (slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact') {
+    write(slide.title, { x: margin, y: 46, w: contentWidth, h: slide.subtitle ? 40 : 75 }, type.title, ink, true, 'left', serifTitle);
+    if (isFlagshipTheme(deck.themeId)) rule(margin, 37, contentWidth, accent, 1.5);
     if (slide.subtitle) write(slide.subtitle, { x: margin, y: 92, w: contentWidth, h: 33 }, type.body, secondary);
   }
 
   switch (slide.kind) {
     case 'cover': {
-      if (fullBleed) {
+      if (atelierCover) {
+        const split = 413;
+        const panel = { x: split, y: 0, w: width - split, h: pitchCanvas.height };
+        fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, soft);
+        fill(panel, palette.surface);
+        if (slide.image) photo(slide.image, panel, palette.surface);
+        write(tr('高力国际', 'Colliers'), { x: 37, y: 40, w: 333, h: 26 }, 14, ink, true);
+        write(slide.title, { x: 37, y: international ? 251 : 268, w: 342, h: international ? 121 : 105 }, international ? 30 : 40, ink, false, 'left', serifTitle);
+        write(slide.recommendation, { x: 37, y: international ? 371 : 383, w: 340, h: international ? 55 : 38 }, 14, secondary);
+        rule(37, 427, 339);
+        const meta = slide.meta ?? [];
+        meta.forEach((item, i) => {
+          const x = 37 + (i % 2) * 172;
+          const y = 440 + Math.floor(i / 2) * 36;
+          if (international) {
+            write(item.label, { x, y: y - 3, w: 168, h: 18 }, 14, secondary);
+            write(item.value, { x, y: y + 14, w: 168, h: 20 }, 14, ink, true);
+          } else write(`${item.label}  ${item.value}`, { x, y, w: 165, h: 35 }, 14, ink);
+        });
+        if (slide.subtitle) write(slide.subtitle, { x: 37, y: meta.length ? 512 : 441, w: 339, h: 23 }, 14, secondary);
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      } else if (fullBleed) {
         const frame = { x: 0, y: 0, w: width, h: pitchCanvas.height };
         fill(frame, darkSurface, { shape: 'rectangle' });
         if (slide.image) photo({ ...slide.image, fit: 'cover' }, frame, darkSurface, darkSurface);
@@ -235,6 +331,189 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         if (slide.image) photo(slide.image, { x: 154, y: 246, w: 652, h: 193 });
       }
       break;
+    }
+    case 'executive-summary': {
+      const side = 595.2;
+      const left = 38;
+      const leftWidth = 523;
+      const right = side + 28;
+      const rightWidth = width - right - 32;
+      fill({ x: side, y: 0, w: width - side, h: 540 }, soft);
+      write(slide.title, { x: left, y: bilingual ? 23 : 34, w: leftWidth, h: bilingual ? 74 : 60 }, 25, ink, true, 'left', serifTitle);
+      const metrics = slide.metrics.slice(0, 2);
+      metrics.forEach((item, i) => {
+        const span = leftWidth / metrics.length;
+        const x = left + i * span;
+        if (i) marks.push({ kind: 'line', x1: x - 14, y1: 103, x2: x - 14, y2: 170, color: line, thickness: .75 });
+        write(item.value, { x, y: 101, w: span - 20, h: 47 }, 37, i ? ink : accent, true);
+        write(item.delta ? item.label + ' · ' + item.delta : item.label, { x, y: bilingual ? 147 : 155, w: span - 21, h: bilingual ? 36 : 24 }, 14, secondary);
+      });
+      const data = summaryStackedChart(slide, language);
+      if (data) {
+        const legendGaps = international ? 8 : 13;
+        const legendWidths = data.series.map(({ name }) => Math.min(international ? 136 : 100, Math.max(55, Array.from(name).reduce((sum, ch) => sum + (/\p{Script=Han}/u.test(ch) ? 14 : 8), 24))));
+        const legendW = legendWidths.reduce((sum, item) => sum + item, legendGaps);
+        write([slide.barsHeading ?? tr('方案对比', 'Cost comparison'), data.unit].join(' · '), { x: left, y: 194, w: leftWidth - legendW - 14, h: bilingual ? 37 : 21 }, 14, secondary);
+        const colors = { language, palette, chartColors: theme.chart, highlightSoft };
+        const legendColors = stackedLegendColors(colors);
+        let x = left + leftWidth - legendW;
+        data.series.forEach(({ name }, i) => {
+          fill({ x, y: 199, w: 9, h: 9 }, legendColors[i], { shape: 'rectangle' });
+          write(name, { x: x + 14, y: 194, w: legendWidths[i] - 14, h: 21 }, 14);
+          x += legendWidths[i] + legendGaps;
+        });
+        marks.push({ kind: 'chart', chart: data, showLegend: false,
+          box: { x: left, y: bilingual ? 228 : 215, w: leftWidth, h: bilingual ? 266 : 279 } });
+      } else {
+        if (slide.image) photo(slide.image, { x: left, y: 196, w: leftWidth, h: 129 });
+        slide.rationale.forEach((item, i) => {
+          const y = (slide.image ? 337 : 199) + i * 50;
+          write(item.heading, { x: left, y, w: leftWidth, h: 20 }, 14, ink, true);
+          write(item.body, { x: left, y: y + 21, w: leftWidth, h: 32 }, 14, secondary);
+        });
+      }
+      write(tr('推进路线', 'Next steps'), { x: right, y: 40, w: rightWidth, h: 24 }, 14, ink, true);
+      rule(right, 66, rightWidth);
+      write(slide.verdict, { x: right, y: 80, w: rightWidth, h: 64 }, 14, ink);
+      slide.actions.forEach((item, i) => {
+        const y = 155 + i * 71;
+        write(item.tag ?? String(i + 1).padStart(2, '0'), { x: right, y, w: 62, h: 22 }, 14, accent, true);
+        write(item.heading, { x: right + 67, y, w: rightWidth - 67, h: 37 }, 14, ink, true);
+        write(item.body, { x: right + 67, y: y + 25, w: rightWidth - 67, h: 42 }, 14, secondary);
+      });
+      const target = slide.target ?? slide.metrics.at(2);
+      if (target) {
+        rule(right, 450, rightWidth, accent);
+        write(target.label, { x: right, y: 466, w: rightWidth * .56, h: 26 }, 14, ink, true);
+        write(target.value, { x: right + rightWidth * .57, y: 466, w: rightWidth * .43, h: 36 }, 14, accent, true, 'right');
+      }
+      if (slide.sourceNote) write(slide.sourceNote, { x: left, y: bilingual ? 499 : 508, w: leftWidth, h: bilingual ? 39 : 23 }, 14, secondary);
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+    }
+    case 'dual-showcase': {
+      const x = 40;
+      const w = 880;
+      const gap = 17;
+      const count = slide.properties.length;
+      const span = (w - gap * (count - 1)) / count;
+      write(slide.title, { x, y: bilingual ? 12 : 28, w, h: bilingual ? 67 : 48 }, 25, ink, true, 'left', serifTitle);
+      showcasePropertyOrder(slide).forEach((index, column) => {
+        const item = slide.properties[index];
+        const left = x + column * (span + gap);
+        const frame = { x: left, y: 85, w: span, h: 155 };
+        if (item.image) photo(item.image, frame, soft);
+        else fill(frame, soft);
+        if (item.recommended) rule(left, 80, span, accent, 1.5);
+        write(item.name, { x: left, y: 253, w: span - (international ? 132 : 100), h: 23 }, 14, ink, true);
+        if (item.role || item.recommended) write(item.role ?? (bilingual ? '首选 / First' : tr('首选推进', 'Preferred')), { x: left + span - (international ? 130 : 98), y: 253, w: international ? 130 : 98, h: 23 }, 14, item.recommended ? accent : secondary, true, 'right');
+        const quote = item.headlineMetric;
+        write(item.specs ?? item.submarket, { x: left, y: bilingual ? 271 : 276, w: quote ? span * (international ? .60 : .53) : span, h: bilingual ? 36 : 21 }, 14, secondary);
+        if (quote) write(quote, { x: left + span * (international ? .60 : .53), y: 276, w: span * (international ? .40 : .47), h: 21 }, 14, item.recommended ? accent : ink, true, 'right');
+        item.facts.forEach((fact, i) => {
+          const y = 305 + i * 23;
+          rule(left, y, span);
+          write(fact.label, { x: left, y: y + 3, w: span * (international ? .50 : .58), h: 19 }, 14, secondary);
+          write(fact.value, { x: left + span * (international ? .50 : .58), y: y + 3, w: span * (international ? .50 : .42), h: 19 }, 14, ink, true, 'right');
+        });
+        const strength = item.strength ?? item.note;
+        if (strength) write(strength, { x: left, y: 405, w: span, h: 37 }, 14, ink, true);
+        if (item.watchout) write(item.watchout, { x: left, y: 446, w: span, h: 37 }, 14, secondary);
+        if (item.recommended && slide.takeawayMetric) write(slide.takeawayMetric, { x: left, y: 489, w: span, h: 20 }, 14, accent, true);
+      });
+      if (slide.sourceNote) write(slide.sourceNote, { x, y: 514, w, h: 22 }, 14, secondary);
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+    }
+    case 'cost-waterfall':
+    case 'positioning-matrix':
+    case 'location-schematic':
+    case 'stacking-plan': {
+      const railX = 630;
+      const railW = width - margin - railX;
+      const graphic = { x: margin, y: 105, w: 552, h: 378 };
+      marks.push(...layoutCommercialGraphic(slide, graphic, { language, palette, chartColors: theme.chart, highlightSoft }));
+      let y = 111;
+      const stackNotes = (items: Note[]) => items.forEach(item => {
+        write(item.heading, { x: railX, y, w: railW, h: bilingual ? 36 : 22 }, 14, ink, true);
+        write(item.body, { x: railX, y: y + (bilingual ? 37 : 24), w: railW, h: bilingual ? 40 : 43 }, 14, secondary);
+        y += bilingual ? 83 : 73;
+      });
+      const stackFacts = (items: Fact[], step = 28, emphasis = false) => items.forEach(item => {
+        rule(railX, y, railW);
+        write(item.label, { x: railX, y: y + 4, w: railW * (international ? .47 : .45), h: bilingual && (step >= 40 || emphasis) ? 38 : 22 }, 14, secondary);
+        write(item.value, { x: railX + railW * (international ? .48 : .46), y: y + 4, w: railW * (international ? .52 : .54), h: step >= 40 || emphasis ? 38 : 22 }, 14, emphasis ? accent : ink, true, 'right');
+        y += step;
+      });
+      if (slide.kind === 'cost-waterfall') {
+        stackNotes(slide.actions);
+        const end = waterfallChart(slide).series[0].values.at(-1)!;
+        const delta = end - slide.start.value;
+        rule(railX, 437, railW);
+        write((bilingual ? '净变动 / Net' : tr('合计变动', 'Net change')), { x: railX, y: 449, w: railW * (international ? .57 : .45), h: 30 }, 14, ink, true);
+        write(`${signedChartNumber(delta)} ${slide.unit}`, { x: railX + railW * (international ? .57 : .46), y: 449, w: railW * (international ? .43 : .54), h: 30 }, 14, accent, true, 'right');
+      } else if (slide.kind === 'positioning-matrix') {
+        stackNotes(slide.insights);
+      } else if (slide.kind === 'location-schematic') {
+        stackNotes(slide.insights);
+        y = graphic.y + graphic.h - slide.commutes.length * 28;
+        stackFacts(slide.commutes);
+      } else {
+        stackFacts(slide.specs, 47);
+        if (slide.delivery) {
+          y = graphic.y + graphic.h - 28;
+          stackFacts([slide.delivery], 28, true);
+        }
+      }
+      break;
+    }
+    case 'credentials-team': {
+      const side = 595.2;
+      const right = 626;
+      const railW = width - margin - right;
+      const step = 262;
+      const columnWidth = step - 21;
+      fill({ x: side, y: 0, w: width - side, h: 540 }, soft);
+      write(slide.title, { x: margin, y: 34, w: side - margin - 35, h: bilingual ? 74 : 62 }, 25, ink, true, 'left', serifTitle);
+      slide.method.forEach((item, i) => {
+        const x = margin + (i % 2) * step;
+        const y = 116 + Math.floor(i / 2) * 176;
+        rule(x, y, columnWidth, i === 0 ? accent : line);
+        write(String(i + 1).padStart(2, '0'), { x, y: y + 13, w: 72, h: 50 }, 35, accent, true);
+        write(item.heading, { x, y: y + 70, w: columnWidth, h: bilingual ? 36 : 23 }, 14, ink, true);
+        write(item.body, { x, y: y + (bilingual ? 105 : 101), w: columnWidth, h: bilingual ? 56 : 48 }, 14, secondary);
+      });
+      write(tr('顾问团队', 'Advisory team'), { x: right, y: 40, w: railW, h: 24 }, 14, ink, true);
+      rule(right, 68, railW);
+      slide.team.forEach((item, i) => {
+        const y = 88 + i * 69;
+        write(`${item.name} · ${item.role}`, { x: right, y, w: railW, h: bilingual ? 36 : 22 }, 14, ink, true);
+        write(item.experience, { x: right, y: y + (bilingual ? 37 : 24), w: railW, h: 41 }, 14, secondary);
+      });
+      slide.trackRecord?.forEach((item, i) => {
+        const span = railW / 2 - 8;
+        const x = right + (i % 2) * (span + 16);
+        const y = 91 + slide.team.length * 69 + Math.floor(i / 2) * 32;
+        rule(x, y, span);
+        write(`${item.label}  ${item.value}`, { x, y: y + 5, w: span, h: 22 }, 14, secondary);
+      });
+      if (slide.commitment) {
+        rule(right, 438, railW, accent);
+        write(slide.commitment.label, { x: right, y: 454, w: 90, h: bilingual ? 36 : 22 }, 14, ink, true);
+        write(slide.commitment.value, { x: right + 94, y: 454, w: railW - 94, h: bilingual ? 58 : 38 }, 14, accent, true, 'right');
+      }
+      break;
+    }
+    case 'closing-contact': {
+      const split = 432;
+      fill({ x: 0, y: 0, w: width, h: 540 }, soft);
+      if (slide.image) photo(slide.image, { x: split, y: 0, w: width - split, h: 540 }, soft);
+      const span = (slide.image ? split : 680) - 2 * margin;
+      write(slide.title, { x: margin, y: international ? 231 : 260, w: span, h: international ? 115 : 91 }, international ? 29 : 40, ink, false, 'left', serifTitle);
+      if (slide.message) write(slide.message, { x: margin, y: international ? 334 : 355, w: span, h: international ? 65 : 45 }, 14, secondary);
+      if (slide.contacts.length) rule(margin, 404, span);
+      slide.contacts.forEach((item, i) => write(`${item.label}  ${item.value}`, {
+        x: margin, y: 415 + i * (bilingual ? 29 : 22), w: span, h: bilingual ? 38 : 22,
+      }, 14, ink));
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
     case 'key-points': {
       if (slide.variant === 'anchor-split' || slide.variant === 'numbered-cards') {
@@ -283,15 +562,13 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           label: name, value: decimal(values[values.length - 1], 2),
         }));
         const w = contentWidth / metrics.length;
-        fill({ x: margin, y: 123, w: contentWidth, h: 94 }, soft);
+        rule(margin, 122, contentWidth);
         metrics.forEach((item, i) => metric(item, { x: margin + i * w + 17, y: 132, w: w - 34, h: 83 }, 25));
         chart(slide.chart, { x: margin, y: 230, w: 540, h: 212 });
-        fill({ x: 603, y: 230, w: 309, h: 212 }, darkSurface);
-        notes(slide.insights, { x: 624, y: 248, w: 267, h: 183 }, false, true);
+        notes(slide.insights, { x: 614, y: 245, w: 298, h: 174 }, false);
       } else if (slide.variant === 'dual-split') {
         chart(slide.chart, { x: margin, y: contentTop, w: 552, h: 302 });
-        fill({ x: 630, y: contentTop, w: 282, h: 302 }, surface);
-        notes(slide.insights, { x: 653, y: 155, w: 236, h: 278 });
+        notes(slide.insights, { x: 638, y: 149, w: 274, h: 256 });
       } else {
         chart(slide.chart, { x: margin, y: 122, w: contentWidth, h: 209 });
         const step = contentWidth / slide.insights.length;
@@ -352,11 +629,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const nameWidth = 156;
         const remaining = contentWidth - nameWidth;
         const totalWeight = weights.reduce((a, b) => a + b, 0);
-        const columns = [{ label: '楼宇', width: nameWidth }, ...slide.columns.map((column, i) => ({
+        const columns = [{ label: tr('楼宇', 'Building'), width: nameWidth }, ...slide.columns.map((column, i) => ({
           ...column, width: remaining * weights[i] / totalWeight,
         }))];
         const highlights = slide.options.flatMap(({ recommended }, index) => recommended ? [index] : []);
-        const rows = optionRows.map(([name, ...values], i) => [highlights.includes(i) ? `${name}\n首选推荐` : name, ...values]);
+        const rows = optionRows.map(([name, ...values], i) => [highlights.includes(i) ? `${name}\n${tr('首选推荐', 'Preferred')}` : name, ...values]);
         table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * 55 }, columns, rows, 55, true, highlights);
       } else if (slide.variant === 'score-cards') {
         const gap = 14;
@@ -367,7 +644,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           const cells = slide.columns.map(({ label }, index) => [label.replace('\n', ' '), values[index]]);
           fill({ x, y: contentTop, w, h: 307 }, recommended ? highlightSoft : surface);
           write(name, { x: x + 14, y: 151, w: w - 28, h: 26 }, type.section, accent, true);
-          if (recommended) write('首选推荐', { x: x + 14, y: 180, w: w - 28, h: 18 }, type.caption, accent, true);
+          if (recommended) write(tr('首选推荐', 'Preferred'), { x: x + 14, y: 180, w: w - 28, h: 18 }, type.caption, accent, true);
           if (score !== undefined) {
             scoreBar(score, { x: x + 14, y: 211, w: w - 78, h: 7 });
             write(decimal(score), { x: x + w - 57, y: 200, w: 43, h: 26 }, 17, accent, true, 'right');
@@ -375,7 +652,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           const step = Math.min(43, 201 / cells.length);
           const labelWidth = (w - 26) * .49;
           table({ x: x + 13, y: 232, w: w - 26, h: step * cells.length }, [
-            { label: '项目', width: labelWidth }, { label: '条件', width: w - 26 - labelWidth, numeric: true },
+            { label: tr('项目', 'Item'), width: labelWidth }, { label: tr('条件', 'Terms'), width: w - 26 - labelWidth, numeric: true },
           ], cells, step, false);
         });
       } else {
@@ -392,7 +669,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           const labelWidth = (w - 30) * .48;
           const cells = slide.columns.map(({ label }, i) => [label.replace('\n', ' '), values[i]]);
           table({ x: x + 13, y: y + 37, w: w - 26, h: step * cells.length }, [
-            { label: '项目', width: labelWidth }, { label: '条件', width: w - 26 - labelWidth, numeric: true },
+            { label: tr('项目', 'Item'), width: labelWidth }, { label: tr('条件', 'Terms'), width: w - 26 - labelWidth, numeric: true },
           ], cells, step, false);
         });
       }
@@ -402,29 +679,36 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const { assumptions, candidates } = slide;
       const { rows, summary } = computeLeaseCostModel(assumptions, candidates);
       const ledger = slide.variant === 'assumption-ledger';
+      const areaUnit = language === 'en' ? 'm²' : '㎡';
+      const termUnit = tr('月', 'mo');
+      const currency = tr('万元', 'RMB 10k');
+      const costs = (zh: string, en: string) => `${tr(zh, en)}\n${currency}`;
       const executive = slide.variant === 'executive-ledger';
-      const roof = `${decimal(assumptions.areaSqm)} ㎡  ·  ${decimal(assumptions.termMonths)} 个月  ·  默认装修 ${decimal(assumptions.fitOutPerSqm)} 元/㎡  ·  押金 ${decimal(assumptions.depositMonths)} 个月`;
+      const allowance = `${tr('装修', 'Fit-out')} ${decimal(assumptions.fitOutPerSqm)} ${tr('元/㎡', 'RMB/m²')} · ${tr('押金', 'Deposit')} ${decimal(assumptions.depositMonths)} ${termUnit}`;
+      const roof = `${decimal(assumptions.areaSqm)} ${areaUnit} · ${decimal(assumptions.termMonths)} ${termUnit} · ${allowance}`;
       if (executive && summary.lowestTotalCost !== null) {
-        fill({ x: margin, y: 123, w: contentWidth, h: 85 }, darkSurface);
+        rule(margin, 122, contentWidth);
         const metrics = [
-          { label: '最低总成本', value: `${pitchCostWan(summary.lowestTotalCost)} 万元`, detail: summary.lowestCostBuilding ?? undefined },
-          { label: '方案最大差额', value: `${pitchCostDecimal(summary.spreadWan)} 万元` },
-          { label: '测算口径', value: `${decimal(assumptions.areaSqm)} ㎡ / ${decimal(assumptions.termMonths)} 个月`, detail: `默认装修 ${decimal(assumptions.fitOutPerSqm)} 元/㎡ · 押金 ${decimal(assumptions.depositMonths)} 个月` },
+          { label: tr('最低总成本', 'Lowest cost'), value: `${pitchCostWan(summary.lowestTotalCost)} ${currency}`, detail: summary.lowestCostBuilding ?? undefined },
+          { label: tr('方案最大差额', 'Cost spread'), value: `${pitchCostDecimal(summary.spreadWan)} ${currency}` },
+          { label: tr('测算口径', 'Basis'), value: `${decimal(assumptions.areaSqm)} ${areaUnit} / ${decimal(assumptions.termMonths)} ${termUnit}`, detail: allowance },
         ];
-        metrics.forEach((item, i) => metric(item, { x: margin + i * 285 + 17, y: 130, w: 266, h: 76 }, 22, true));
+        metrics.forEach((item, i) => metric(item, { x: margin + i * 285 + 17, y: 130, w: 266, h: 76 }, 25));
       } else {
         write(roof, { x: margin, y: slide.subtitle ? 113 : 92, w: contentWidth, h: 21 }, type.caption, secondary);
       }
       const chartWidth = executive ? 425 : ledger ? 356 : 386;
       const chartTop = executive ? 220 : 151;
-      chart(pitchCostChart(rows), { x: margin, y: chartTop, w: chartWidth, h: executive ? 224 : 273 });
+      chart(pitchCostChart(rows, language), { x: margin, y: chartTop, w: chartWidth, h: executive ? 224 : 273 });
       const x = margin + chartWidth + 20;
       const tableWidth = width - margin - x;
-      const heading = ledger ? '楼宇条款' : '方案支出与排名';
+      const heading = ledger ? tr('楼宇条款', 'Lease terms') : tr('方案支出与排名', 'Cost ranking');
       if (!executive) write(heading, { x, y: chartTop, w: tableWidth, h: 21 }, type.section, ink, true);
       const headers = ledger
-        ? ['楼宇', '报价\n元/㎡/天', '物业费\n元/㎡/月', '免租\n月', '递增\n%/年', '装修\n元/㎡', '押金\n万元']
-        : ['楼宇', '经常性\n万元', '装修\n万元', '合计\n万元', '月均\n万元', '较最低\n万元'];
+        ? [tr('楼宇', 'Building'), `${tr('报价','Rent')}\n${tr('元/㎡/天','RMB/m²/day')}`, `${tr('物业','Fees')}\n${tr('元/㎡/月','RMB/m²/mo')}`,
+          `${tr('免租','Rent-free')}\n${termUnit}`, `${tr('递增','Escalation')}\n${tr('%/年','%/yr')}`,
+          `${tr('装修','Fit-out')}\n${tr('元/㎡','RMB/m²')}`, costs('押金','Deposit')]
+        : [tr('楼宇', 'Building'), costs('经常性','Recurring'), costs('装修','Fit-out'), costs('合计','Total'), costs('月均','Monthly'), costs('较最低','Gap')];
       const nameWidth = executive ? 98 : 112;
       const columns = headers.map((label, i) => ({ label, width: i ? (tableWidth - nameWidth) / (headers.length - 1) : nameWidth, numeric: i > 0 }));
       const cells = rows.map(row => ledger
@@ -434,7 +718,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       table({ x, y: executive ? 222 : 181, w: tableWidth, h: (cells.length + 1) * rowHeight }, columns, cells, rowHeight, true,
         executive ? rows.flatMap(({ rank }, i) => rank === 1 ? [i] : []) : undefined);
       if (!executive && summary.lowestTotalCost !== null) {
-        write(`${summary.lowestCostBuilding}最低，为 ${pitchCostWan(summary.lowestTotalCost)} 万元`, { x, y: 186 + (cells.length + 1) * rowHeight, w: tableWidth, h: 23 }, type.body, accent, true);
+        write(`${tr('最低总成本', 'Lowest cost')} · ${summary.lowestCostBuilding} · ${pitchCostWan(summary.lowestTotalCost)} ${currency}`, { x, y: 186 + (cells.length + 1) * rowHeight, w: tableWidth, h: 23 }, type.body, accent, true);
       }
       break;
     }
@@ -446,8 +730,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           const x = margin + i * step;
           write(item.period, { x, y: 151, w: step, h: 34 }, type.section, accent, true, 'center');
           fill({ x: x + step / 2 - 5, y: 197, w: 10, h: 10 }, accent, { shape: 'circle' });
-          fill({ x: x + 5, y: 224, w: step - 10, h: 180 }, i % 2 ? surface : soft);
-          note(item, { x: x + 17, y: 248, w: step - 34, h: 145 });
+          note(item, { x: x + 9, y: 224, w: step - 18, h: 150 });
         });
       } else if (slide.variant === 'horizontal-milestones') {
         rule(margin, 187, contentWidth);
@@ -549,8 +832,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const others = slide.metrics.slice(1);
       const featuredWidth = others.length ? 418 : contentWidth;
       if (featured) {
-        fill({ x: margin, y: contentTop, w: featuredWidth, h: 245 }, darkSurface);
-        metric(slide.metrics[0], { x: margin + 26, y: 180, w: featuredWidth - 52, h: 175 }, 64, true);
+        metric(slide.metrics[0], { x: margin, y: 140, w: featuredWidth - 24, h: 194 }, 41);
       }
       const items = featured ? others : slide.metrics;
       const left = featured ? margin + featuredWidth + 15 : margin;
@@ -560,10 +842,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       items.forEach((item, i) => {
         const x = featured ? left : left + i * (w + gap);
         const y = contentTop + (featured ? i * (h + gap) : 0);
-        fill({ x, y, w, h }, i % 2 ? surface : soft);
+        rule(x, y, w - 8);
         if (featured) {
           write(item.label, { x: x + 16, y: y + 13, w: w * .40, h: 22 }, type.body, secondary);
-          write(item.value, { x: x + w * .46, y: y + 12, w: w * .54 - 16, h: 38 }, 25, accent, true, 'right');
+          write(item.value, { x: x + w * .46, y: y + 12, w: w * .54 - 16, h: 38 }, 14, accent, true, 'right');
           if (item.detail) write(item.detail, { x: x + 16, y: y + 44, w: w - 32, h: 25 }, type.caption, secondary);
         } else {
           metric(item, { x: x + 18, y: y + 44, w: w - 36, h: 170 }, 41);
@@ -589,7 +871,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         if (image) photo(image, frame, i % 2 ? soft : darkSurface);
         if (recommended) {
           fill({ x: x + 12, y: contentTop + 12, w: 78, h: 24 }, darkSurface, { shape: 'rectangle' });
-          write('首选推荐', { x: x + 12, y: contentTop + 16, w: 78, h: 17 }, type.caption, darkInk, true, 'center');
+          write(tr('首选推荐', 'Preferred'), { x: x + 12, y: contentTop + 16, w: 78, h: 17 }, type.caption, darkInk, true, 'center');
         }
         write(name, { x: x + 13, y: 320, w: w - 26, h: 27 }, 18, ink, true);
         details.forEach(({ label, value }, j) => {
@@ -616,11 +898,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const w = (contentWidth - 155) / options.length;
         const step = Math.min(54, 206 / dimensions.length);
         fill({ x: margin, y: 128, w: contentWidth, h: 49 }, soft);
-        write('维度 / 权重', { x: margin + 12, y: 145, w: 129, h: 23 }, type.caption, secondary, true);
+        write(tr('维度 / 权重', 'Criteria / weight'), { x: margin + 12, y: 145, w: 129, h: 23 }, type.caption, secondary, true);
         options.forEach(({ name }, i) => {
           const x = margin + 155 + i * w;
           write(name, { x: x + 7, y: 134, w: w - 14, h: 21 }, type.section, ink, true);
-          write(`综合 ${decimal(totals[i])}`, { x: x + 7, y: 156, w: w - 14, h: 18 }, type.caption, accent, true);
+          write(`${tr('综合', 'Score')} ${decimal(totals[i])}`, { x: x + 7, y: 156, w: w - 14, h: 18 }, type.caption, accent, true);
         });
         dimensions.forEach(({ label }, j) => {
           const y = 180 + j * step;
@@ -640,14 +922,20 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
   }
 
-  const costNote = slide.kind === 'cost-model' ? '报价为情景假设。按 365 天/年计租，物业费计全租期，押金单列。' : undefined;
+  if (['cost-waterfall', 'positioning-matrix', 'location-schematic', 'stacking-plan', 'credentials-team'].includes(slide.kind)) {
+    if (slide.sourceNote) write(slide.sourceNote, { x: margin, y: 506, w: 805, h: 24 }, 14, secondary);
+    write(String(pageIndex + 1).padStart(2, '0'), { x: 876, y: 506, w: 36, h: 24 }, 14, secondary, false, 'right');
+    return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+  }
+
+  const costNote = slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined;
   const source = [slide.sourceNote, costNote].filter(Boolean).join(' ');
   const footerColor = fullBleed ? darkMuted : secondary;
   if (source) write(source, { x: margin, y: 450, w: contentWidth, h: 26 }, type.caption, footerColor);
   rule(margin, 478, contentWidth, fullBleed ? darkMuted : line);
   write(deck.title, { x: margin, y: 484, w: 740, h: 18 }, type.footer, footerColor);
   write(String(pageIndex + 1).padStart(2, '0'), { x: 872, y: 484, w: 40, h: 18 }, type.footer, footerColor, false, 'right');
-  return { palette, chartColors: theme.chart, highlightSoft, marks };
+  return { language, palette, chartColors: theme.chart, highlightSoft, marks };
 }
 
 export function pitchChartScale(chart: PitchChart) {

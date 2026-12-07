@@ -17,7 +17,7 @@
 .submit,.footer { display:flex; justify-content:flex-end; align-items:center; gap:12px }
 .primary { border:none; border-radius:9px; color:#fff; background:var(--brand); padding:12px 22px; display:inline-flex; align-items:center; justify-content:center; gap:12px; font-family:inherit; font-size:16px; font-weight:600; line-height:1.45; min-height:46px }
 .primary:hover:not(:disabled) { background:#24556a }
-.photo { position:absolute; z-index:-1; right:0; top:76px; bottom:0; width:44%; background:#d7d6ce url('/occupier-insights/office-cover.webp') center / cover no-repeat }
+.photo { position:absolute; z-index:-1; right:0; top:76px; height:calc(78dvh - 54px); width:44%; background:#d7d6ce url('/pitch-studio/cover-cbd-dawn.webp') center / cover no-repeat }
 .outline { width:min(90%,1720px); margin:0 auto; padding:32px 0 60px }
 .back { background:none; border:0; margin:0 0 20px; padding:0 }
 .outline h1 { font-size:clamp(32px,3vw,48px); margin-bottom:24px }
@@ -64,5 +64,46 @@
 }
 @media(max-width:760px) {
   .shell:has(.brief) { display:flex; flex-direction:column }
-  .shell:has(.brief) .photo { flex:1; min-height:clamp(170px,49vw,310px) }
+}
+
+.workbenchActions, .draftActions { display:flex; flex-wrap:wrap; align-items:center; gap:7px 16px }
+.workbenchActions small { color:var(--muted); font-size:13px }
+.textAction, .draftTitle { border:0; padding:0; background:none; color:var(--brand); font:inherit; text-align:start }
+.textAction { font-size:14px; text-decoration:underline; text-underline-offset:3px; min-height:40px }
+.presets, .recent { width:min(90%,1760px); margin:auto; padding:26px 0 54px; border-top:1.5px solid var(--ink) }
+.presets h2 { margin:0 0 17px; font-size:24px }
+.presetGrid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:25px clamp(14px,1.7vw,26px) }
+.preset { display:grid; gap:4px; justify-items:start; min-width:0; padding:0; border:0; background:transparent; color:var(--ink); text-align:start; font:inherit }
+.presetPhoto { display:block; width:100%; aspect-ratio:16/9; overflow:hidden; background:#e2ded4 }
+.presetPhoto img { display:block; width:100%; height:100%; object-fit:cover }
+.preset strong { margin-top:7px; font-weight:600 }
+.presetDetails { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; color:var(--muted) }
+.preset:hover:not(:disabled) strong { text-decoration:underline; text-underline-offset:5px }
+@media(max-width:1000px) { .presetGrid { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+@media(max-width:490px) { .presetGrid { grid-template-columns:minmax(0,1fr) } }
+.recent h2 { margin:0 0 10px; font-size:24px }
+.recent ul { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 32px }
+.recent li { display:flex; align-items:center; justify-content:space-between; gap:10px 18px; padding:11px 0; border-top:.75px solid var(--line) }
+.draftTitle { font-weight:600; font-size:16px; line-height:1.35; overflow-wrap:anywhere }
+.draftTitle:hover { text-decoration:underline }
+.draftDetails { display:flex; flex-wrap:wrap; gap:2px 10px; font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums }
+.draftActions { flex:none; gap:2px 10px }
+.draftActions button:last-child { color:#923420 }
+@media(max-width:760px) {
+  .bar { height:auto; min-height:62px; gap:8px }
+  .workbenchActions { justify-content:flex-end; gap:0 9px }
+  .workbenchActions a, .workbenchActions .textAction { font-size:13px }
+  .photo { height:clamp(170px,49vw,310px); margin-bottom:22px; }
+  .recent ul { grid-template-columns:minmax(0,1fr) }
+}
+
+.preferences { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 14px; }
+.preferences label { display: grid; gap: 6px; min-inline-size: 0; }
+.preferences select { inline-size: 100%; min-inline-size: 0; min-block-size: 44px; padding-inline: 8px; border: 1px solid #d8d3c9; background: #faf8f4; color: #242321; font: inherit; }
+
+@media (max-width: 440px) {
+  .preferences { gap: 8px; }
+  .preferences select { font-size: 16px; }
+  .workbenchActions { flex-wrap: wrap; }
+  .draftActions { flex-wrap: wrap; }
 }

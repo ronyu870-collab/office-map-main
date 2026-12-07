@@ -78,6 +78,7 @@ import { SlideFilmstrip, SlideNavigator } from "./workspace/SlideNavigator";
 import { Presentation } from "./workspace/Presentation";
 import { buildingProposalPresets, ProposalPreview, proposalScenarioForBuildings,
   type BuildingProposalScenario, type ProposalProjectInput } from "./workspace/ProposalPreview";
+import { ClientShareMenu } from "../pitch-v2/ClientShareMenu";
 import { SharePanel } from "./workspace/SharePanel";
 import { ClientProposal } from "./workspace/ClientProposal";
 import { WorkspaceRecovery } from "./workspace/WorkspaceRecovery";
@@ -1774,6 +1775,9 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                   disabled={busy || conflict || generationPending}
                   outlineReady={task?.outline && task.state === "completed"}
                 />
+                {projectCanExportClient && <ClientShareMenu key={`approved-share:${detail.project.id}:${detail.project.version}`}
+                  sourceProject={{ projectId: detail.project.id, revision: detail.project.version }}
+                  disabled={dirty || saving || busy || conflict || generationPending || objectSelection.dirty} />}
                 </div>
                 <IconButton ref={shortcutTrigger} variant="ghost" label="更多项目操作"
                   popoverTarget={nativeMenu ? "pitch-project-actions" : undefined}

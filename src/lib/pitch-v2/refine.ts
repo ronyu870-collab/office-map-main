@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { advisoryCopy, safeRefinedText } from './copy-guard';
 import { pitchTopicGuidance } from './planner';
+import { createCommercialTemplate, isCommercialKind } from './commercial-templates';
+import { localizePitchContent, localizedTerm } from './localized-copy';
+import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
 import { pitchDeckSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
-import { autoFixPitchDeck, splitSlideIfDense } from './visual-audit';
+import { auditPitchDeck, autoFixPitchDeck, splitSlideIfDense } from './visual-audit';
 
 export const refineRequestSchema = z.object({
   deck: pitchDeckSchema,
@@ -16,7 +19,9 @@ export type RefinePitchRequest = z.infer<typeof refineRequestSchema>;
 export type PitchRefineWritingPort = (input: {
   instruction: string;
   scope: 'slide' | 'deck';
-  slots: { path: string; text: string; maxLength: number }[];
+  slots: { path: string; text: string; maxLength: number; kind?: PitchSlide['kind'] }[];
+  language?: PitchLanguage;
+  tone?: PitchTone;
 }) => Promise<unknown>;
 
 export interface RefinePitchResult {
@@ -27,134 +32,128 @@ export interface RefinePitchResult {
   focusSlideId?: string;
 }
 
-function collectEditableSlots(slide: PitchSlide): { path: string; text: string; maxLength: number }[] {
-  const slots: { path: string; text: string; maxLength: number }[] = [
-    { path: 'title', text: slide.title, maxLength: 32 },
-  ];
-  if (slide.subtitle) slots.push({ path: 'subtitle', text: slide.subtitle, maxLength: 80 });
+type EditCopy = (path: string, text: string, max: number) => string;
+
+const translatedHeadings = (headings: readonly string[]) =>
+  new Set(headings.flatMap(heading => [heading, ...(['en', 'bilingual'] as const).map(language => localizedTerm(heading, language))]));
+const spotlightCopyHeadings = translatedHeadings(['现场核验']);
+const freeformCopyHeadings = translatedHeadings(['带看核验', '形成取舍']);
+
+function visitCopy(slide: PitchSlide, edit: EditCopy) {
+  if (slide.id.startsWith('handoff-reference-') || (slide.kind === 'stacking-plan' && slide.stackingReference)) return;
+  const notes = (key: string, items?: { heading: string; body: string }[], short = false, editable?: ReadonlySet<string>) => items?.forEach((item, index) => {
+    if (editable && !editable.has(item.heading)) return;
+    item.heading = edit(`${key}.${index}.heading`, item.heading, short ? 32 : 38);
+    item.body = edit(`${key}.${index}.body`, item.body, short ? 100 : 132);
+  });
+  slide.title = edit('title', slide.title, 85);
+  if (slide.subtitle) slide.subtitle = edit('subtitle', slide.subtitle, 110);
   switch (slide.kind) {
-    case 'cover':
-      slots.push({ path: 'recommendation', text: slide.recommendation, maxLength: 160 });
+    case 'cover': slide.recommendation = edit('recommendation', slide.recommendation, 160); break;
+    case 'executive-summary':
+      slide.verdict = edit('verdict', slide.verdict, 115);
+      if (slide.barsHeading) slide.barsHeading = edit('barsHeading', slide.barsHeading, 38);
+      notes('rationale', slide.rationale, true); notes('actions', slide.actions, true);
       break;
-    case 'key-points':
-      slide.points.forEach((p, i) => {
-        slots.push({ path: `points.${i}.heading`, text: p.heading, maxLength: 24 });
-        slots.push({ path: `points.${i}.body`, text: p.body, maxLength: 110 });
+    case 'dual-showcase':
+      slide.takeaway = edit('takeaway', slide.takeaway, 110);
+      slide.properties.forEach((item, index) => {
+        item.tagline = edit(`properties.${index}.tagline`, item.tagline, 45);
+        for (const key of ['note', 'strength', 'watchout'] as const) {
+          if (item[key]) item[key] = edit(`properties.${index}.${key}`, item[key], 66);
+        }
       });
       break;
-    case 'chart-insight':
-      slide.insights.forEach((p, i) => {
-        slots.push({ path: `insights.${i}.heading`, text: p.heading, maxLength: 24 });
-        slots.push({ path: `insights.${i}.body`, text: p.body, maxLength: 110 });
-      });
+    case 'cost-waterfall': notes('actions', slide.actions, true); break;
+    case 'positioning-matrix': case 'location-schematic': notes('insights', slide.insights, true); break;
+    case 'stacking-plan':
+      if (slide.delivery) slide.delivery.value = edit('delivery.value', slide.delivery.value, 55);
       break;
+    case 'credentials-team':
+      notes('method', slide.method, true);
+      slide.team.forEach((member, index) => {
+        member.experience = edit(`team.${index}.experience`, member.experience, 65);
+      });
+      if (slide.commitment) slide.commitment.value = edit('commitment.value', slide.commitment.value, 65);
+      break;
+    case 'closing-contact':
+      if (slide.message) slide.message = edit('message', slide.message, 100);
+      break;
+    case 'key-points': notes('points', slide.points); break;
+    case 'chart-insight': notes('insights', slide.insights); break;
     case 'spotlight':
-      slide.highlights.forEach((p, i) => {
-        if (slide.sourceNote && p.heading !== '现场核验') return;
-        slots.push({ path: `highlights.${i}.heading`, text: p.heading, maxLength: 24 });
-        slots.push({ path: `highlights.${i}.body`, text: p.body, maxLength: 110 });
-      });
+      notes('highlights', slide.highlights, false, slide.sourceNote ? spotlightCopyHeadings : undefined);
       break;
     case 'freeform':
-      slide.sections.forEach((p, i) => {
-        if (slide.sourceNote && p.heading !== '带看核验' && p.heading !== '形成取舍') return;
-        slots.push({ path: `sections.${i}.heading`, text: p.heading, maxLength: 24 });
-        slots.push({ path: `sections.${i}.body`, text: p.body, maxLength: 110 });
-      });
+      notes('sections', slide.sections, false, slide.sourceNote ? freeformCopyHeadings : undefined);
       break;
-    case 'timeline':
-      slide.milestones.forEach((m, i) => {
-        slots.push({ path: `milestones.${i}.heading`, text: m.heading, maxLength: 24 });
-        slots.push({ path: `milestones.${i}.body`, text: m.body, maxLength: 100 });
-      });
-      break;
+    case 'timeline': notes('milestones', slide.milestones); break;
     case 'chapter-divider':
-      slots.push({ path: 'verdict', text: slide.verdict, maxLength: 80 });
-      slide.agenda.forEach((item, i) => slots.push({ path: `agenda.${i}`, text: item, maxLength: 36 }));
+      slide.verdict = edit('verdict', slide.verdict, 80);
+      slide.agenda = slide.agenda.map((item, index) => edit(`agenda.${index}`, item, 36));
       break;
-    case 'kpi-showcase':
-      slots.push({ path: 'conclusion', text: slide.conclusion, maxLength: 100 });
+    case 'kpi-showcase': case 'decision-matrix':
+      slide.conclusion = edit('conclusion', slide.conclusion, 115);
+      if (slide.kind === 'decision-matrix') notes('pillars', slide.pillars);
       break;
-    case 'decision-matrix':
-      slots.push({ path: 'conclusion', text: slide.conclusion, maxLength: 100 });
-      slide.pillars?.forEach((p, i) => {
-        slots.push({ path: `pillars.${i}.heading`, text: p.heading, maxLength: 24 });
-        slots.push({ path: `pillars.${i}.body`, text: p.body, maxLength: 100 });
-      });
-      break;
-    case 'comparison':
-    case 'property-gallery':
-    case 'cost-model':
-      break;
+    case 'comparison': case 'property-gallery': case 'cost-model': break;
   }
+}
+
+function collectEditableSlots(slide: PitchSlide) {
+  const slots: Parameters<PitchRefineWritingPort>[0]['slots'] = [];
+  visitCopy(structuredClone(slide), (path, text, maxLength) => {
+    slots.push({ path, text, maxLength, kind: slide.kind });
+    return text;
+  });
   return slots;
 }
 
-function applySlotUpdates(slide: PitchSlide, updates: Record<string, string>): { slide: PitchSlide; count: number } {
+function applySlotUpdates(deck: PitchDeck, slide: PitchSlide, updates: Record<string, unknown>, prefix = '') {
   let count = 0;
   const next = structuredClone(slide);
-  const pick = (path: string, current: string, max: number) => {
-    const valid = safeRefinedText(updates[path], current, max);
-    if (valid) { count++; return valid; }
-    return current;
-  };
-  next.title = pick('title', next.title, 32);
-  if (next.subtitle) next.subtitle = pick('subtitle', next.subtitle, 80);
-
-  switch (next.kind) {
-    case 'cover':
-      next.recommendation = pick('recommendation', next.recommendation, 160);
-      break;
-    case 'key-points':
-      next.points.forEach((p, i) => {
-        p.heading = pick(`points.${i}.heading`, p.heading, 24);
-        p.body = pick(`points.${i}.body`, p.body, 110);
-      });
-      break;
-    case 'chart-insight':
-      next.insights.forEach((p, i) => {
-        p.heading = pick(`insights.${i}.heading`, p.heading, 24);
-        p.body = pick(`insights.${i}.body`, p.body, 110);
-      });
-      break;
-    case 'spotlight':
-      next.highlights.forEach((p, i) => {
-        p.heading = pick(`highlights.${i}.heading`, p.heading, 24);
-        p.body = pick(`highlights.${i}.body`, p.body, 110);
-      });
-      break;
-    case 'freeform':
-      next.sections.forEach((p, i) => {
-        p.heading = pick(`sections.${i}.heading`, p.heading, 24);
-        p.body = pick(`sections.${i}.body`, p.body, 110);
-      });
-      break;
-    case 'timeline':
-      next.milestones.forEach((m, i) => {
-        m.heading = pick(`milestones.${i}.heading`, m.heading, 24);
-        m.body = pick(`milestones.${i}.body`, m.body, 100);
-      });
-      break;
-    case 'chapter-divider':
-      next.verdict = pick('verdict', next.verdict, 80);
-      next.agenda = next.agenda.map((item, i) => pick(`agenda.${i}`, item, 36));
-      break;
-    case 'kpi-showcase':
-      next.conclusion = pick('conclusion', next.conclusion, 100);
-      break;
-    case 'decision-matrix':
-      next.conclusion = pick('conclusion', next.conclusion, 100);
-      next.pillars?.forEach((p, i) => {
-        p.heading = pick(`pillars.${i}.heading`, p.heading, 24);
-        p.body = pick(`pillars.${i}.body`, p.body, 100);
-      });
-      break;
-    case 'comparison':
-    case 'property-gallery':
-    case 'cost-model':
-      break;
-  }
+  const before = new Set(auditPitchDeck({ ...deck, slides: [slide] }).map(issue => issue.id));
+  visitCopy(next, (path, original, max) => {
+    const key = prefix + path;
+    const value = Object.hasOwn(updates, key) ? safeRefinedText(updates[key], original, max) : undefined;
+    if (value === undefined) return original;
+    count++;
+    return value;
+  });
+  if (!count || auditPitchDeck({ ...deck, slides: [next] }).some(issue => !before.has(issue.id))) return { slide, count: 0 };
   return { slide: next, count };
+}
+
+const namedTemplates = [
+  ['cost-waterfall', /瀑布|waterfall/i, '谈判成本桥接', 'Negotiation cost bridge'],
+  ['positioning-matrix', /四象限|定位矩阵|positioning matrix|quadrant/i, '候选楼宇定位', 'Shortlist positioning'],
+  ['location-schematic', /区位(?:交通|示意)|交通示意|transit schematic|location map/i, '区位与通勤核验', 'Location and commute checks'],
+  ['stacking-plan', /叠楼|楼层销控|stacking plan|floor availability/i, '楼层面积与交付', 'Floor availability and handover'],
+  ['credentials-team', /顾问团队|方法论|advisory team|credentials/i, '顾问团队与服务安排', 'Team and scope of services'],
+  ['closing-contact', /封底|联系方式|closing|contact page/i, '联系项目顾问', 'Contact your advisor'],
+  ['executive-summary', /执行摘要|executive summary/i, '决策与推进建议', 'Decision and next steps'],
+  ['dual-showcase', /楼宇对标|双楼|楼宇画册|building comparison|building showcase/i, '候选楼宇对比', 'Building comparison'],
+] as const;
+
+function commercialInsert(topic: string, deck: PitchDeck, id: string): PitchSlide | undefined {
+  const template = namedTemplates.find(([, pattern]) => pattern.test(topic));
+  if (!template) return;
+  const [kind, , zh, en] = template;
+  const title = pitchCopy(deck.language, zh, en);
+  if (isCommercialKind(kind)) return { ...localizePitchContent(createCommercialTemplate(kind, id, zh), deck.language), title };
+  const existing = deck.slides.find(slide => slide.kind === kind);
+  if (existing) return { ...structuredClone(existing), id, title };
+  const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  if (kind === 'executive-summary') return { id, title, kind, variant: 'board-brief',
+    verdict: tr('先确认可交付面积与报价', 'Verify deliverable area and written terms'),
+    metrics: [{ label: tr('面积', 'Area'), value: '—' }, { label: tr('预算', 'Budget'), value: '—' }],
+    rationale: [{ heading: tr('首轮核验', 'Site checks'), body: tr('确认现状交付', 'Confirm handover scope') },
+      { heading: tr('统一询价', 'Matched offers'), body: tr('以同一租期询价', 'Request prices on one term') }],
+    actions: [{ heading: tr('确认带看', 'Book tours'), body: tr('与业主核对可租面积', 'Verify availability with landlords') }],
+  };
+  return { id, title, kind, variant: 'side-by-side', takeaway: tr('按统一条件核验报价', 'Compare offers on matched terms'),
+    properties: [1, 2].map(index => ({ name: `${tr('候选', 'Option')} ${index}`, submarket: '—', tagline: tr('待核验', 'To verify'),
+      facts: [tr('面积', 'Area'), tr('日租金', 'Rent'), tr('免租期', 'Rent-free')].map(label => ({ label, value: '—' })) })) };
 }
 
 function compactText(text: string, max: number): string {
@@ -170,6 +169,22 @@ export async function refinePitchDeck(
   options: { write?: PitchRefineWritingPort } = {},
 ): Promise<RefinePitchResult> {
   const { deck, activeSlideId, scope, instruction } = refineRequestSchema.parse(input);
+  const includeNotes = /讲稿|备注|speaker notes/i.test(instruction);
+  if (includeNotes) {
+    const target = scope === 'slide' ? deck.slides.find(slide => slide.id === activeSlideId) ?? deck.slides[0] : undefined;
+    const slides = deck.slides.map(slide => {
+      if ((target && slide.id !== target.id) || !slide.speakerNotes) return slide;
+      const speakerNotes = slide.speakerNotes.split(/\r?\n/).map(line => line.trim().replace(/[ \t]+/g, ' '))
+        .join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      return speakerNotes === slide.speakerNotes ? slide : { ...slide, speakerNotes };
+    });
+    const changed = slides.filter((slide, i) => slide !== deck.slides[i]);
+    return { deck: changed.length ? { ...deck, slides } : deck, mode: 'structured',
+      summary: changed.length ? '已整理讲稿段落与空格。' : '讲稿可在备注栏直接改写。',
+      changes: changed.map(slide => slide.title), focusSlideId: target?.id ?? activeSlideId };
+  }
+  const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  const tone = /语气|口吻|风格|tone|style/i.test(instruction) ? inferPitchTone(instruction) ?? deck.tone : deck.tone;
   const activeIndex = Math.max(0, deck.slides.findIndex(s => s.id === activeSlideId));
   const active = deck.slides[activeIndex];
   const usedIds = new Set(deck.slides.map(s => s.id));
@@ -178,20 +193,33 @@ export async function refinePitchDeck(
   const addTopicMatch = scope === 'deck'
     ? /(?:加|新增|补|插入)(?:一页|1页)(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction)
     : /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction);
-  if (addTopicMatch && deck.slides.length < 30) {
-    const rawTopic = addTopicMatch[1].replace(/^(?:关于|一下|一页|一个)/, '').trim();
+  const addEnglish = scope === 'deck'
+    ? /\b(?:add|insert|include)\s+(?:a |an )?slide\s+(?:(?:on|for|about)\s+)?(.{2,75})/i.exec(instruction)
+    : /\b(?:add|insert|include)\s+(?:a |an )?(?:slide (?:on |for |about )?)?(.{2,75})/i.exec(instruction);
+  if ((addTopicMatch || addEnglish) && deck.slides.length < 30) {
+    const rawTopic = (addTopicMatch ?? addEnglish)![1].replace(/^(?:关于|一下|一页|一个)/, '').trim();
     const guidance = pitchTopicGuidance(rawTopic);
     let newId = `topic-${Date.now().toString(36)}`;
     while (usedIds.has(newId)) newId += 'x';
 
-    let bodyOne: string = guidance[0]?.action ?? `结合本轮候选楼宇现场踏勘，逐项核对「${rawTopic}」的落地条件与差异。`;
-    let bodyTwo: string = guidance[1]?.action ?? '请各业主按同一口径提供书面确认，作为首轮入围与议价依据。';
+    const commercial = commercialInsert(rawTopic, deck, newId);
+    if (commercial) {
+      const slides = [...deck.slides];
+      slides.splice(activeIndex + 1, 0, commercial);
+      return { deck: pitchDeckSchema.parse({ ...deck, slides }), summary: `已新增「${commercial.title}」。`, changes: [commercial.title],
+        mode: 'structured', focusSlideId: newId };
+    }
+    const commute = /通勤|地铁|commute|transit/i.test(rawTopic);
+    let bodyOne = tr(guidance[0]?.action ?? `现场核对「${rawTopic}」的条件与差异`,
+      commute ? 'Time the commute during peak hours and confirm the visitor route' : 'Verify the relevant conditions at each shortlisted building');
+    let bodyTwo = tr(guidance[1]?.action ?? '请各业主按同一口径提供书面确认',
+      'Request written confirmations on the same basis from each landlord');
     let mode: 'ai' | 'structured' = 'structured';
 
     if (options.write) {
       const modelOut = await options.write({
         instruction: `围绕「${rawTopic}」写两句客观具体的办公选址现场核验或对比建议`,
-        scope: 'slide',
+        scope: 'slide', language: deck.language, tone,
         slots: [
           { path: 'bodyOne', text: bodyOne, maxLength: 80 },
           { path: 'bodyTwo', text: bodyTwo, maxLength: 80 },
@@ -211,10 +239,10 @@ export async function refinePitchDeck(
       kind: 'freeform',
       variant: 'two-column-story',
       title: rawTopic.slice(0, 24),
-      subtitle: `围绕「${rawTopic}」梳理核验要点与取舍建议。`,
+      subtitle: tr('核对条件并记录首轮取舍', 'Verify conditions before shortlisting'),
       sections: [
-        { heading: '现场核验重点', body: bodyOne },
-        { heading: '决策与谈判建议', body: bodyTwo },
+        { heading: tr('现场核验', 'Site checks'), body: bodyOne },
+        { heading: tr('谈判依据', 'Negotiation basis'), body: bodyTwo },
       ],
     };
     const slides = [...deck.slides];
@@ -275,43 +303,36 @@ export async function refinePitchDeck(
     }
   }
 
-  const targets = deck.slides.flatMap((slide, index) => {
-    if (scope === 'slide' && index !== activeIndex) return [];
-    return [{ index, slide, slots: collectEditableSlots(slide), prefix: scope === 'deck' ? `s${index}.` : '' }];
-  });
-  const slots = targets.flatMap(({ slots, prefix }) => slots.map(slot => ({ ...slot, path: prefix + slot.path })));
-  const model = options.write
-    ? await options.write({ instruction, scope, slots }).catch(() => undefined) : undefined;
-  const record = model && typeof model === 'object' && !Array.isArray(model)
-    ? model as Record<string, string> : undefined;
-
-  const apply = (mode: 'ai' | 'structured') => {
-    const slides = [...deck.slides];
-    const changes = targets.flatMap(({ slide, slots, index, prefix }) => {
-      const updates = Object.fromEntries(slots.flatMap(({ path, text }) => {
-        if (mode === 'ai') return record && Object.hasOwn(record, prefix + path) ? [[path, record[prefix + path]]] : [];
-        if (path === 'title') return [];
-        return [[path, compactText(text, Math.min(44, Math.max(24, Math.floor(text.length * 0.72))))]];
-      }));
-      if (!Object.keys(updates).length) return [];
-      const result = applySlotUpdates(slide, updates);
-      if (!result.count) return [];
-      slides[index] = result.slide;
-      return [`第 ${index + 1} 页调整 ${result.count} 处文字`];
-    });
-    if (!changes.length) return;
-    return {
-      deck: pitchDeckSchema.parse({ ...deck, slides }),
-      summary: `已${mode === 'ai' ? '按要求改写' : '精简'} ${changes.length} 页文案。`,
-      changes: changes.slice(0, 5),
-      mode,
-      focusSlideId: active.id,
-    } satisfies RefinePitchResult;
-  };
-
-  const edited = (record ? apply('ai') : undefined)
-    ?? (/精简|压缩|太长|简短|简洁/.test(instruction) ? apply('structured') : undefined);
-  if (edited) return edited;
+  const targets = scope === 'deck' ? deck.slides : [active];
+  const edits = new Map<string, { slide: PitchSlide; count: number }>();
+  if (options.write) {
+    // Keep each response within the model's copy-editing token budget.
+    for (let start = 0; start < targets.length; start += 4) {
+      const group = targets.slice(start, start + 4);
+      const slots = group.flatMap((slide, i) => collectEditableSlots(slide).map(slot => ({
+        ...slot, path: scope === 'slide' ? slot.path : `s${start + i}.${slot.path}`,
+      })));
+      if (!slots.length) continue;
+      const output = await options.write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
+      if (!output || typeof output !== 'object' || Array.isArray(output)) continue;
+      group.forEach((slide, i) => edits.set(slide.id, applySlotUpdates(deck, slide, output as Record<string, unknown>,
+        scope === 'slide' ? '' : `s${start + i}.`)));
+    }
+  }
+  const aiUpdated = [...edits.values()].some(item => item.count > 0);
+  if (!aiUpdated && /精简|压缩|太长|简短|简洁|shorten|condense|concise/i.test(instruction)) {
+    for (const slide of targets) {
+      const updates = Object.fromEntries(collectEditableSlots(slide).filter(slot => slot.path !== 'title')
+        .map(slot => [slot.path, compactText(slot.text, Math.min(70, Math.max(24, Math.floor(slot.text.length * .72))))]));
+      edits.set(slide.id, applySlotUpdates(deck, slide, updates));
+    }
+  }
+  const changes = [...edits.values()].filter(item => item.count);
+  if (changes.length) {
+    return { deck: pitchDeckSchema.parse({ ...deck, slides: deck.slides.map(slide => edits.get(slide.id)?.slide ?? slide) }),
+      summary: `已调整 ${changes.length} 页文案，保留原有数据。`, changes: changes.map(({ slide }) => slide.title),
+      mode: aiUpdated ? 'ai' : 'structured', focusSlideId: active.id };
+  }
 
   return {
     deck,

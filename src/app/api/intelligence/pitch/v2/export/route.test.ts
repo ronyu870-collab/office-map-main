@@ -83,11 +83,20 @@ describe('Pitch Studio V2 export security', () => {
     ['http://127.0.0.1/image.png', 'freeform'],
     ['https%3a%2f%2fexample.invalid%2fimage.png', 'property-gallery'],
     ['data:image/svg+xml;base64,AAAA', 'cover'],
+    ['https://example.invalid/image.png', 'executive-summary'],
+    ['//example.invalid/image.png', 'dual-showcase'],
+    ['data:image/svg+xml;base64,AAAA', 'closing-contact'],
   ])('rejects unsupported image sources in %s before rendering', async (src, kind) => {
     const image = { src, alt: '图片' };
     const base = { id: 'image', title: '图片' };
     const slides = {
       cover: { ...base, kind, variant: 'minimal-center', recommendation: '建议', image },
+      'executive-summary': { ...deck.slides.find(page => page.kind === 'executive-summary')!, image },
+      'dual-showcase': (() => {
+        const page = deck.slides.find(page => page.kind === 'dual-showcase')!;
+        return { ...page, properties: page.properties.map((property, i) => i ? property : { ...property, image }) };
+      })(),
+      'closing-contact': { ...base, kind, variant: 'contact', contacts: [], image },
       spotlight: { ...base, kind, variant: 'data-only', buildingName: '楼宇', image,
         facts: [{ label: '位置', value: '望京' }], highlights: [{ heading: '交通', body: '到站' }] },
       freeform: { ...base, kind, variant: 'gallery-strip', sections: [{ heading: '交通', body: '到站' }], images: [image] },
@@ -102,6 +111,14 @@ describe('Pitch Studio V2 export security', () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('图片') });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it.each([{ handoffFingerprint: 'a'.repeat(64) }, { restrictedSource: true }])(
+    '受限稿件通过简化导出入口仍须复核来源', async binding => {
+      const response = await post({ deck: { ...deck, ...binding, slides: [deck.slides[0]] }, format: 'pdf' });
+      expect(response.status).toBe(409);
+      expect(response.headers.get('Content-Disposition')).toBeNull();
+    },
+  );
 
   it.each([
     ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'PK'],
@@ -121,9 +138,21 @@ describe('Pitch Studio V2 export security', () => {
     );
     const bytes = Buffer.from(await response.arrayBuffer());
     expect(bytes.subarray(0, signature.length).toString()).toBe(signature);
-    if (format === 'pptx') expect((await JSZip.loadAsync(bytes)).file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(14);
-    else expect((await PDFDocument.load(bytes)).getPageCount()).toBe(14);
+    if (format === 'pptx') expect((await JSZip.loadAsync(bytes)).file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(deck.slides.length + 1);
+    else expect((await PDFDocument.load(bytes)).getPageCount()).toBe(deck.slides.length + 1);
     expect(mocks.authority).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([['pptx', 'PK'], ['pdf', '%PDF-']])('returns the full 19-page sample as %s', async (format, signature) => {
+    const response = await post({ deck, format });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Disposition')).toBe(
+      `attachment; filename="pitch.${format}"; filename*=UTF-8''${encodeURIComponent(deck.title)}.${format}`,
+    );
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(bytes.subarray(0, signature.length).toString()).toBe(signature);
+    if (format === 'pptx') expect((await JSZip.loadAsync(bytes)).file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(19);
+    else expect((await PDFDocument.load(bytes)).getPageCount()).toBe(19);
   });
 
   it('returns 400 for unsupported formats, empty decks and malformed JSON', async () => {

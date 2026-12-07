@@ -3,7 +3,7 @@ import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { supabase } from '@/src/services/supabaseClient';
 import { getImpersonationRequestHeaders } from '@/src/services/impersonationHeaders';
 
-async function pitchHeaders() {
+export async function pitchHeaders() {
   const { data } = await supabase.auth.getSession();
   if (!data.session) throw new Error('请先登录工作台。');
   return { Authorization: 'Bearer ' + data.session.access_token, ...getImpersonationRequestHeaders() };

@@ -1,0 +1,87 @@
+.presentation {
+  --matte: #121210;
+  --reading-ink: #1f211c;
+  --rule: #d5cfc2;
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr) auto;
+  min-height: 100dvh;
+  height: 100dvh;
+  min-width: 0;
+  padding-inline: max(18px,env(safe-area-inset-left)) max(18px,env(safe-area-inset-right));
+  padding-block-end: env(safe-area-inset-bottom);
+  color: var(--reading-ink);
+  background: #f3f0e9;
+  font: 15px/1.5 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+  outline: none;
+}
+
+.presentation[data-playing="true"] {
+  --rule: #49463e;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  grid-template-rows: minmax(0,1fr) auto auto;
+  width: 100%;
+  color: #f4f1e9;
+  background: var(--matte);
+  padding-block-start: max(14px,env(safe-area-inset-top));
+}
+
+.readerHeader, .controls {
+  width: min(100%, 1380px);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px 20px;
+}
+.readerHeader { min-height: 68px; padding-block: 12px; border-block-end: 1px solid var(--rule); }
+.readerHeader > span { font-weight: 600; flex: none; }
+.readerHeader h1 { flex: 1; min-width: 0; margin: 0; font-size: clamp(17px,2.2vw,25px); font-weight: 600; overflow-wrap: anywhere; }
+.presentation button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.presentation button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.presentation button:is(:hover,[aria-pressed="true"]):not(:disabled) { background: #92887828; }
+.presentation button:disabled { opacity: .38; cursor: default; }
+.screen { display: grid; place-items: center; min-width: 0; min-height: 0; container-type: size; margin-block: 10px; }
+.slide { position: relative; width: min(100cqw, 177.777778cqh); aspect-ratio: 16 / 9; container-type: inline-size; overflow: hidden; }
+.slideMark, .slideText { position: absolute; overflow: hidden; }
+.slideText { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.24; font-variant-numeric: tabular-nums; }
+.slideMark img, .slideVector, .slideShade { position: absolute; inset: 0; width: 100%; height: 100%; }
+.slideVector, .slideShade { pointer-events: none; }
+.slideTable { width: 100%; table-layout: fixed; border-collapse: collapse; line-height: 1.2; white-space: pre-line; }
+.slideTable :is(td,th) { text-align: left; padding: 0 .6cqw; border-block-end: .075cqw solid var(--page-rule); white-space: pre-line; overflow-wrap: anywhere; }
+.slideTable [data-numeric="true"] { text-align: right; }
+.slideTable tr[data-highlight="true"] td:first-child { color: var(--page-accent); font-weight: 600; }
+.controls { justify-content: space-between; min-height: 55px; padding-block: 5px; border-block-start: 1px solid var(--rule); }
+.pagination, .playbackActions { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; }
+.pageNumber { text-align: center; min-width: 7ch; font-variant-numeric: tabular-nums; }
+.notes { width: min(100%, 1380px); max-height: min(22dvh, 155px); overflow: auto; margin-inline: auto;
+  padding: 11px 5px; border-block-start: 1px solid var(--rule); color: #e6dfd4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.unavailable { min-height: 100dvh; display: grid; place-content: center; align-items: start; padding: 30px; color: #24231f; background: #f3f0e9; }
+.unavailable > span { font-weight: 600; }
+.unavailable h1 { margin-block: 8px 5px; font-size: clamp(27px,5vw,46px); line-height: 1.2; }
+.unavailable p { margin-block: 0; color: #555148; }
+
+@media (max-width: 600px) {
+  .presentation { padding-inline: max(9px,env(safe-area-inset-left)) max(9px,env(safe-area-inset-right)); }
+  .readerHeader { padding-inline: 4px; gap: 6px; display: grid; grid-template-columns: 1fr auto; }
+  .readerHeader h1 { grid-column: 1 / -1; grid-row: 2; }
+  .readerHeader button { grid-column: 2; grid-row: 1; }
+  .controls { gap: 3px; }
+  .pagination, .playbackActions { gap: 0; }
+  .presentation button { min-width: 35px; min-height: 44px; padding-inline: 5px; }
+}

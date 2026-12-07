@@ -4,7 +4,7 @@ const quantity = new RegExp(
   'u',
 );
 const certification = /LEED|WELL|BREEAM|BOMA BEST|绿建星级|[一二两三四五]星(?:级)?|绿色建筑.{0,6}(?:认证|星级|标识)|铂金级?|金级|银级|认证.{0,6}(?:通过|获批|有效|达标)|(?:获得|已获|获评|通过|持有).{0,12}(?:认证|证书|标识)/iu;
-const unsupportedFact = /https?:|已经|均已|已获|已确认|已通过|已交付|已入市|已签约|确保签约|保证|保底|必成|达到|领先|最优/iu;
+const unsupportedFact = /https?:|已经|均已|已获|已确认|已通过|已交付|已入市|已签约|确保签约|保证|保底|必成|达到|领先|最优|\b(?:guaranteed|certified|approved)\b/iu;
 
 function protectedClause(text: string) {
   const normalized = text.normalize('NFKC');
@@ -22,7 +22,7 @@ export function safeRefinedText(next: unknown, original: string, maxLength: numb
   const trimmed = next.trim();
   if (!trimmed || trimmed === original.trim() || trimmed.length > maxLength || /[\r\n]/.test(trimmed)) return;
   // Lock the whole fact-bearing clause so the same numeral cannot get a different sign, unit or building.
-  const facts = (text: string) => text.split(/[。！？；;\r\n]+/).map(clause => clause.trim()).filter(protectedClause);
+  const facts = (text: string) => text.split(/[。！？；;\r\n]+|(?<=[.!?])\s+(?=\p{Lu})/u).map(clause => clause.trim()).filter(protectedClause);
   const before = facts(original);
   const after = facts(trimmed);
   if (after.length === before.length && after.every((clause, i) => clause === before[i])) return trimmed;

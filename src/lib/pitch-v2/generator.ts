@@ -1,8 +1,13 @@
+import { assertHandoffReplay } from './source-replay';
+import { localizePitchDeck, localizedTerm } from './localized-copy';
+import { pitchCopy, pitchTones } from './locale';
 import { outlineEvidenceTopic } from './outline-types';
 import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from './cost-model';
+import { matchPitchPhoto, pitchPhotos } from './media-catalog';
+import { createCommercialTemplate } from './commercial-templates';
 import { pitchOutlinePlanSchema, type OutlineSlideDraft, type PitchKnowledgeHighlight, type PitchMarketSnapshot, type PitchOutlinePlan } from './outline-types';
 import { advisoryCopy } from './copy-guard';
-import { pitchIntent, pitchMarketTargets, pitchTopicGuidance, type PitchEngineOptions } from './planner';
+import { readPitchCandidates, pitchIntent, pitchMarketTargets, pitchTopicGuidance, type PitchEngineOptions } from './planner';
 import { pairedMarketObservation, writeScenarioInsights } from './scenario-copy';
 import type { PitchBuilding, PitchDataPort } from './server-data';
 import { pitchDeckSchema, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type SlideKind } from './types';
@@ -54,14 +59,18 @@ function contextualNotes(draft: OutlineSlideDraft, buildings: PitchBuilding[], h
 function decisionNotes(buildings: PitchBuilding[], plan: PitchOutlinePlan): Note[] {
   return [
     { heading: '推进对象', body: buildings.length ? buildings.slice(0, 4).map(row => row.name).join('、') : '补齐候选楼宇后再安排首轮带看。' },
-    { heading: '空间核验', body: `按 ${number.format(plan.assumptions.areaSqm)} ㎡核对连续可租单元、交付日期和装修条件。` },
-    { heading: '报价核验', body: '让业主按相同租期书面确认租金、物业费、免租、递增及提前进场。' },
+    { heading: '空间核验', body: pitchCopy(plan.language,
+      `按 ${number.format(plan.assumptions.areaSqm)} ㎡核对连续可租单元、交付日期和装修条件。`,
+      `Check contiguous ${number.format(plan.assumptions.areaSqm)} m², handover and fit-out.`) },
+    plan.tone ? { heading: pitchCopy(plan.language, '本轮决策重点', 'Decision priority'),
+      body: pitchCopy(plan.language, pitchTones[plan.tone].zh, pitchTones[plan.tone].focus) }
+      : { heading: '报价核验', body: '让业主按相同租期书面确认租金、物业费、免租、递增及提前进场。' },
   ];
 }
 
 function marketChart(market: PitchMarketSnapshot | undefined, topic: string): Pick<SlideOf<'chart-insight'>, 'chart' | 'metrics' | 'sourceNote'> | undefined {
   if (!market?.series.length) return;
-  const preferVacancy = /空置率|空置走势/.test(topic) && !/租金/.test(topic);
+  const preferVacancy = /空置率|空置走势|vacancy/i.test(topic) && !/租金|rent/i.test(topic);
   const wanted = preferVacancy ? 'vacancy' : 'rent';
   const preferred = market.series.filter(series => (series.metric ?? 'rent') === wanted);
   const metric = preferred.length ? wanted : market.series[0].metric ?? 'rent';
@@ -104,12 +113,20 @@ function costSlide(buildings: PitchBuilding[], plan: PitchOutlinePlan, market?: 
   if (rows.some(row => !Number.isFinite(row.totalCost) || !Number.isFinite(row.estimatedDeposit))) {
     throw new Error('PITCH_ASSUMPTIONS_OUT_OF_RANGE');
   }
-  const sourceNote = [
-    quarterNote(buildings),
-    ...[bases.size ? `缺报价用${[...bases].join('、')}估算` : null,
-      buildings.some(row => row.managementFee == null) ? `缺物业费按 ${scenarioFee} 元/㎡/月估算` : null,
-      '免租及递增暂按 0'].filter(Boolean),
-  ].filter(Boolean).join('；') + '。';
+  const noQuote = bases.size > 0;
+  const noFee = buildings.some(row => row.managementFee == null);
+  const chinese = [
+    noQuote ? `缺报价用${[...bases].join('、')}估算` : '',
+    noFee ? `缺物业费按 ${scenarioFee} 元/㎡/月估算` : '',
+    '免租及递增暂按 0',
+  ].filter(Boolean).join('；');
+  const english = [
+    noQuote ? 'Gaps in asking rent use effective rent or scenario benchmarks' : '',
+    noFee ? `Missing fees estimated at RMB ${scenarioFee}/m²/mo` : '',
+    'Rent-free and escalation at zero',
+  ].filter(Boolean).join('. ');
+  const sourceNote = [localizedTerm(quarterNote(buildings) ?? '', plan.language),
+    pitchCopy(plan.language, chinese, english)].filter(Boolean).join(' · ');
   return { assumptions: plan.assumptions, candidates, sourceNote };
 }
 
@@ -146,6 +163,11 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
   const intent = pitchIntent(plan.prompt);
   const advised = contextualNotes(draft, buildings, highlights, suggestion);
   const decision = decisionNotes(buildings, plan);
+  const scene = (use: 'cover' | 'market' | 'space' | 'divider', building?: PitchBuilding) => matchPitchPhoto({
+    use, scenario: plan.scenario, submarket: building?.submarket ?? intent.submarkets[0],
+    topic: `${draft.title} ${draft.customTopic ?? ''} ${plan.prompt}`,
+    authorized: building ? picture(building) : undefined,
+  });
   const unavailable = (heading: string, body: string): SlideOf<'key-points'> =>
     ({ ...base, kind: 'key-points', variant: 'structured-grid', points: [{ heading, body }, decision[2]] });
 
@@ -156,14 +178,101 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         : plan.scenario === 'leasing-agency'
           ? (buildings.length ? `核心项目 ${buildings[0].name}${buildings.length > 1 ? `，对标 ${buildings.slice(1, 4).map(item => item.name).join('、')}` : ''}。` : '')
           : (buildings.length ? `本轮核验 ${buildings.slice(0, 3).map(item => item.name).join('、')}${buildings.length > 3 ? `等 ${buildings.length} 栋楼宇` : ''}。` : '');
+      const localizedLead = buildings.length && plan.scenario !== 'quarterly-brief'
+        ? `Shortlist: ${buildings.slice(0, 3).map(item => localizedTerm(item.name, 'en')).join(', ')}.`
+        : market?.quarterLabel ? `Beijing office market through ${market.quarterLabel}.` : purpose;
+      const intro = plan.language && plan.language !== 'zh' ? pitchCopy(plan.language, lead || purpose, localizedLead) : lead;
       const summaryLine = plan.clientSummary.split('\n')[0]?.trim() ?? '';
+      if (draft.variant === 'atelier-editorial') return {
+        id, title, kind, variant: 'atelier-editorial', subtitle: plan.quarterLabel,
+        image: scene('cover', row), recommendation: insight('summary') ?? short(intro || summaryLine, plan.language === 'bilingual' ? 88 : 80),
+        meta: [
+          { label: '目标面积', value: measure(plan.assumptions.areaSqm, '㎡') },
+          { label: '测算租期', value: measure(plan.assumptions.termMonths, '个月') },
+          { label: '候选楼宇', value: `${buildings.length} 栋` },
+          { label: '目标迁入', value: intent.move || pending },
+        ],
+      };
       return { ...base, kind, variant: draft.variant as SlideOf<'cover'>['variant'],
-        image: { src: '/occupier-insights/office-cover.webp', alt: '办公街区建筑环境' },
-        recommendation: lead ? `${lead}\n${short(summaryLine, 64)}` : short(summaryLine, 90) };
+        image: scene('cover', row),
+        recommendation: intro ? `${intro}\n${short(summaryLine, 64)}` : short(summaryLine, 90) };
     }
     case 'chapter-divider':
       return { ...base, kind, variant: draft.variant as SlideOf<'chapter-divider'>['variant'], chapter: index,
         verdict: purpose, agenda: ['核对选址优先级', '比较候选楼宇', '明确首轮谈判事项'] };
+    case 'executive-summary': {
+      const shortlist = buildings.slice(0, 4);
+      const cost = shortlist.length >= 2 && plan.scenario !== 'quarterly-brief' ? costSlide(shortlist, plan, market) : undefined;
+      const model = cost ? computeLeaseCostModel(cost.assumptions, cost.candidates) : undefined;
+      return {
+        id, title, kind, variant: draft.variant as SlideOf<'executive-summary'>['variant'],
+        verdict: short(plan.clientSummary.split('\n')[0]?.trim() || purpose, 75),
+        metrics: [
+          { label: '测算面积', value: measure(plan.assumptions.areaSqm, '㎡') },
+          { label: '测算租期', value: measure(plan.assumptions.termMonths, '个月') },
+          { label: '目标迁入', value: intent.move || pending },
+          { label: '候选楼宇', value: `${buildings.length} 栋` },
+        ],
+        rationale: decision.slice(0, 2).map(item => ({ ...item, body: short(item.body, 45) })),
+        image: scene('space'),
+        ...(model && {
+          barsHeading: `${plan.assumptions.termMonths} 个月总成本`,
+          barsLegend: ['租金物业', '装修投入'] as [string, string],
+          bars: model.rows.map(row => ({ name: row.buildingName, sub: row.submarket, primary: row.recurringCost,
+            secondary: row.fitOutCost, totalLabel: `${number.format(row.totalCost / 10_000)} 万元` })),
+          sourceNote: cost?.sourceNote && short(cost.sourceNote, 73),
+        }),
+        actions: [
+          { tag: '带看', heading: '安排带看', body: '对齐可租面积与访客动线。' },
+          { tag: '询价', heading: '统一询价', body: '书面确认租金、免租和交付条款。' },
+          { tag: '进场', heading: '倒排进场', body: '核对审批、装修与迁入时间。' },
+        ],
+      };
+    }
+    case 'dual-showcase': {
+      const shortlist = buildings.slice(0, 3);
+      if (shortlist.length < 2) return unavailable('候选楼宇', '请补充第二栋楼宇，再比较两处办公空间。');
+      return {
+        id, title, kind, variant: draft.variant as SlideOf<'dual-showcase'>['variant'],
+        takeaway: '用同一租期、进场时间与交付标准，核对两栋楼宇。',
+        properties: shortlist.map(item => ({
+          name: item.name, submarket: item.submarket, tagline: `${gradeName(item.grade)}写字楼`,
+          image: scene('market', item), facts: metricFacts(item), note: short(item.metroSummary || '带看时核对访客动线及可租单元。', 45),
+        })),
+        sourceNote: [quarterNote(shortlist), shortlist.some(item => !picture(item)) && '图库图片为商圈环境参考。'].filter(Boolean).join(' · ') || undefined,
+      };
+    }
+    case 'cost-waterfall': {
+      const page = createCommercialTemplate(kind, id, title);
+      if (!row) return page;
+      const model = costSlide([row], plan, market);
+      const [cost] = computeLeaseCostModel(model.assumptions, model.candidates).rows;
+      return { ...page, start: { label: '租金物业', value: cost.recurringCost / 10000 },
+        adjustments: [{ label: '装修投入', value: cost.fitOutCost / 10000 }], endLabel: '测算总额',
+        sourceNote: short(model.sourceNote, 55) };
+    }
+    case 'positioning-matrix': {
+      const page = createCommercialTemplate(kind, id, title);
+      const valid = buildings.filter(row => row.effectiveRent != null && row.vacancyRate != null).slice(0, 6);
+      const rent = Math.max(1, ...valid.map(row => row.effectiveRent!));
+      const normalizeRent = (value: number) => 100 * (1 - value / rent);
+      return { ...page, axes: { xLow: '租金较高', xHigh: '租金较低', yLow: '空置率较低', yHigh: '空置率较高' },
+        points: valid.map(row => ({ name: row.name, x: normalizeRent(row.effectiveRent!), y: row.vacancyRate! * 100 })),
+        insights: [{ heading: '核对议价空间', body: '空置率用于辅助判断议价空间，实际可租面积须逐楼核验' }],
+        sourceNote: quarterNote(valid) };
+    }
+    case 'location-schematic': {
+      const page = createCommercialTemplate(kind, id, title);
+      const transit = buildings.filter(item => item.metroSummary).slice(0, 3);
+      return { ...page, insights: transit.length
+        ? transit.map(item => ({ heading: item.name, body: short(item.metroSummary!, 36) })) : page.insights };
+    }
+    case 'stacking-plan':
+      return createCommercialTemplate(kind, id, title);
+    case 'credentials-team':
+      return createCommercialTemplate(kind, id, title);
+    case 'closing-contact':
+      return { ...createCommercialTemplate(kind, id, title), image: pitchPhotos.closing };
     case 'key-points':
       return { ...base, kind, variant: draft.variant as SlideOf<'key-points'>['variant'],
         points: draft.customTopic ? advised.points
@@ -182,7 +291,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
       const isVacancy = chart.chart.unit.includes('空置');
       const action = insight('action');
       const observation = plan.scenario === 'quarterly-brief' && action && !isVacancy
-        ? pairedMarketObservation(market, chart.chart) : undefined;
+        ? pairedMarketObservation(market, chart.chart, plan.language) : undefined;
       return { ...base, kind, variant: draft.variant as SlideOf<'chart-insight'>['variant'], ...chart,
         insights: [...(observation ? [{ heading: '同口径走势', body: observation }] : []),
           { heading: plan.scenario === 'quarterly-brief' ? (action ? '成因待核' : isVacancy ? '空置率走势解读' : '租金走势解读')
@@ -225,8 +334,8 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
     case 'spotlight': {
       if (!row) return unavailable('请确认精讲楼宇', '当前清单没有这页绑定的楼宇。');
       const evidence = notesForBuilding(row, highlights).slice(0, 2);
-      const photo = picture(row);
-      return { ...base, kind, variant: photo ? draft.variant as SlideOf<'spotlight'>['variant'] : 'data-only',
+      const photo = draft.variant === 'data-only' ? undefined : scene('market', row);
+      return { ...base, kind, variant: draft.variant as SlideOf<'spotlight'>['variant'],
         buildingName: row.name, facts: [
           { label: '商圈', value: row.submarket }, { label: '楼宇等级', value: gradeName(row.grade) }, ...metricFacts(row),
           ...(row.metroSummary ? [{ label: '轨道通勤', value: row.metroSummary }]
@@ -234,7 +343,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         ], highlights: [
           ...evidence.map(item => ({ heading: short(item.title, 40), body: short(item.excerpt, 115) })),
           { heading: '现场核验', body: insight('action') ?? '确认连续可租面积、团队与访客动线，并核对可进场日期。' },
-        ], image: photo, sourceNote: [quarterNote([row]), sourceNotes(evidence)].filter(Boolean).join('；') || undefined };
+        ], image: photo, sourceNote: [quarterNote([row]), sourceNotes(evidence), photo && !picture(row) && '配图为商圈环境参考。'].filter(Boolean).join('；') || undefined };
     }
     case 'comparison':
       return buildings.length >= 2 ? { ...base, kind, variant: draft.variant as SlideOf<'comparison'>['variant'], ...comparison(buildings) }
@@ -242,9 +351,9 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
     case 'property-gallery':
       return buildings.length >= 2 ? { ...base, kind, variant: draft.variant as SlideOf<'property-gallery'>['variant'],
         properties: buildings.map(item => ({
-          name: item.name, image: picture(item), facts: [{ label: '商圈', value: item.submarket },
+          name: item.name, image: scene('market', item), facts: [{ label: '商圈', value: item.submarket },
             { label: '楼宇等级', value: gradeName(item.grade) }, metricFacts(item)[0]],
-        })), sourceNote: quarterNote(buildings) }
+        })), sourceNote: [quarterNote(buildings), buildings.some(item => !picture(item)) && '图库图片为商圈环境参考。'].filter(Boolean).join(' · ') || undefined }
         : unavailable('首轮带看对象', buildings[0]?.name ?? '待补充候选楼宇。');
     case 'decision-matrix': {
       const pillars = draft.customTopic ? advised.points.slice(0, 3)
@@ -296,7 +405,8 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         }) };
     }
     case 'freeform':
-      return { ...base, kind, variant: draft.variant as SlideOf<'freeform'>['variant'], sections: advised.points, sourceNote: advised.sourceNote };
+      return { ...base, kind, variant: draft.variant as SlideOf<'freeform'>['variant'], sections: advised.points, sourceNote: advised.sourceNote,
+        ...(draft.variant !== 'two-column-story' && { images: [scene('space')] }) };
   }
 }
 
@@ -315,7 +425,10 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const intent = pitchIntent(confirmed.prompt);
   confirmed.scenario ??= intent.scenario;
   const ids = confirmed.candidates.map(item => item.id);
-  const rows = ids.length ? await ports.searchBuildings({ buildingIds: ids, limit: ids.length }) : [];
+  const handoff = confirmed.handoff || confirmed.projectId ? await ports.readHandoff?.(confirmed) : undefined;
+  assertHandoffReplay(confirmed, handoff);
+  const rows = await readPitchCandidates(ports, ids, handoff?.period, handoff?.periods);
+  const handoffPages = new Map(handoff?.pages.map(page => [page.id, page]));
   const current = new Map(rows.map(row => [row.id, row]));
   const buildings = ids.map(id => {
     const row = current.get(id) ?? current.get(id.toLowerCase());
@@ -324,8 +437,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   });
   const topics = confirmed.slides.flatMap(slide => slide.customTopic ?? []);
   const [market, highlights] = await Promise.all([
-    confirmed.slides.some(slide => slide.kind === 'chart-insight' || slide.kind === 'cost-model')
-      ? ports.getMarketTrends(pitchMarketTargets(intent, buildings)) : undefined,
+    confirmed.slides.some(slide => slide.kind === 'chart-insight' || slide.kind === 'cost-model' || slide.kind === 'cost-waterfall')
+      ? ports.getMarketTrends(pitchMarketTargets(intent, buildings), ...(handoff?.period ? [handoff.period] : [])) : undefined,
     buildings.length ? ports.searchBrochureHighlights(
       buildings.map(row => row.name), [...topics, confirmed.prompt].join('；'), buildings.map(row => row.id),
     ) : [],
@@ -333,22 +446,47 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const topicCache = new Map<string, ReturnType<PitchDataPort['readTopic']>>();
   const evidenceReads = Promise.all(confirmed.slides.map(async slide => {
     if (slide.aiEvidence) return ports.readAiReference(slide.aiEvidence);
+    if (slide.kind === 'stacking-plan') return;
     const topic = outlineEvidenceTopic(slide);
     if (!topic) return;
     if (!topicCache.has(topic)) topicCache.set(topic, ports.readTopic(topic, ids));
     return topicCache.get(topic);
   }));
-  const [evidencePages, model] = await Promise.all([
-    evidenceReads,
+  const stackingReads = Promise.all(confirmed.slides.filter(slide => slide.kind === 'stacking-plan' && !slide.handoffEvidence)
+    .map(async slide => {
+      const buildingId = slide.buildingId && ids.includes(slide.buildingId) ? slide.buildingId : ids[0];
+      return [slide.id, buildingId && ports.readStacking ? await ports.readStacking(buildingId, confirmed.language).catch(error => {
+        if (error instanceof Error && error.message === 'QUERY_DENIED') return [];
+        throw error;
+      }) : []] as const;
+    }));
+  const [evidencePages, stackedPages, model] = await Promise.all([
+    evidenceReads, stackingReads,
     options.write && writeScenarioInsights(options.write, confirmed.scenario, confirmed, buildings, market),
   ]);
+  const stacking = new Map(stackedPages);
   const reservedIds = new Set(confirmed.slides.map(({ id }) => id));
   let chapter = 0;
   let topicIndex = 0;
   const slides = confirmed.slides.flatMap((draft, position) => {
+    if (draft.handoffEvidence) {
+      const page = handoffPages.get(draft.id);
+      if (!page) throw new Error('PITCH_HANDOFF_CHANGED');
+      return [{ ...page, title: draft.title }];
+    }
     if (draft.kind === 'chapter-divider') chapter++;
-    const suggestion = draft.customTopic ? advisoryCopy(model?.actions[topicIndex++], 82) : undefined;
+    const suggestion = draft.customTopic && !draft.aiEvidence && !outlineEvidenceTopic(draft)
+      ? advisoryCopy(model?.actions[topicIndex++], 82) : undefined;
     const source = evidencePages[position];
+    const history = stacking.get(draft.id);
+    if (history?.length) return history.map((page, index) => {
+      let id = index === 0 ? draft.id : `${draft.id}-floors-${index + 1}`;
+      if (index) {
+        while (reservedIds.has(id)) id += '-';
+        reservedIds.add(id);
+      }
+      return { ...page, id, title: draft.title };
+    });
     if (source) return [{ id: draft.id, title: draft.title, subtitle: draft.purpose, kind: 'freeform' as const,
       variant: draft.kind === 'freeform' ? draft.variant as SlideOf<'freeform'>['variant'] : 'two-column-story' as const,
       sections: source.sections, sourceNote: source.caption }];
@@ -361,5 +499,10 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       return buildSlide({ ...draft, id, title: `${draft.title}（续）` }, confirmed, group, market, highlights, chapter, undefined, suggestion);
     });
   });
-  return pitchDeckSchema.parse({ title: confirmed.title, themeId: confirmed.themeId, slides });
+  const explanatory = slides.map(slide => slide.kind === 'executive-summary' || slide.kind === 'cost-waterfall'
+    ? { ...slide, speakerNotes: confirmed.tone ? pitchCopy(confirmed.language, pitchTones[confirmed.tone].zh, pitchTones[confirmed.tone].focus)
+      : pitchCopy(confirmed.language, '用同一面积和租期比较业主报价。确认交付与施工进场。', 'Compare offers on matched area and lease term. Confirm handover and early access.') }
+    : slide);
+  return pitchDeckSchema.parse(localizePitchDeck({ title: confirmed.title, themeId: confirmed.themeId, tone: confirmed.tone,
+    slides: explanatory, handoffFingerprint: confirmed.handoffFingerprint, ...(handoffPages.size > 0 || explanatory.some(page => page.kind === 'stacking-plan' && page.stackingReference) || confirmed.slides.some(page => page.aiEvidence || outlineEvidenceTopic(page)) ? { restrictedSource: true } : {}) }, confirmed.language));
 }

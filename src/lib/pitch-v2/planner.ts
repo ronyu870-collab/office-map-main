@@ -1,3 +1,6 @@
+import { inferPitchTone, pitchCopy, pitchTones, type PitchLanguage, type PitchTone } from './locale';
+import { outlineCopy } from './outline-copy';
+import { localizedTerm } from './localized-copy';
 import type { PitchBuilding, PitchDataPort } from './server-data';
 import { DAYS_PER_RENT_MONTH } from './cost-model';
 import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
@@ -7,7 +10,7 @@ import type { PitchThemeId, SlideKind } from './types';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
 import { advisoryCopy } from './copy-guard';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'insights'; brief: string }) => Promise<unknown>;
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights'; brief: string; language?: PitchLanguage; tone?: PitchTone }) => Promise<unknown>;
 export type PitchEngineOptions = { write?: PitchWritingPort };
 
 const markets: readonly [string, RegExp][] = [
@@ -44,7 +47,7 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
   const text = [original, handoffSummary?.normalize('NFKC')].filter(Boolean).join('；');
   const digits = '[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?';
   const count = '[0-9]{1,2}|[一二两三四五六七八九十]';
-  const area = new RegExp(`(${digits})\\s*(万)?(?:\\s*(?:[-–—~～至到])\\s*(${digits})\\s*(万)?)?\\s*(?:平方米|平米|㎡|m2|平)(?![/\\d])`, 'i').exec(text);
+  const area = new RegExp(`(${digits})\\s*(万)?(?:\\s*(?:[-–—~～至到])\\s*(${digits})\\s*(万)?)?\\s*(?:平方米|平米|㎡|m2|sqm|sq\\.?\\s*m|平)(?![/\\d])`, 'i').exec(text);
   const areaMin = numberValue(area?.[1]);
   const areaMax = numberValue(area?.[3]);
   const minAreaSqm = areaMin === undefined ? undefined : areaMin * (area?.[2] || area?.[4] && areaMax && areaMin <= areaMax ? 10_000 : 1);
@@ -59,7 +62,7 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
   const maxRentPerMonth = unitBudget !== undefined ? unitBudget * (areaBudget?.[3] === '月' ? 1 : DAYS_PER_RENT_MONTH)
     : monthlyTotal && minAreaSqm ? monthlyTotal / areaForCost : undefined;
 
-  const pageMatch = new RegExp(`(${count})(?:\\s*[-–—~～至到]\\s*(${count}))?\\s*页`).exec(original);
+  const pageMatch = new RegExp(`(${count})(?:\\s*[-–—~～至到]\\s*(${count}))?\\s*(?:页|slides?|pages?)`, 'i').exec(original);
   const explicitPages = numberValue(pageMatch?.[2] || pageMatch?.[1]);
   const pageCount = explicitPages && explicitPages <= 30 ? explicitPages : undefined;
   const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼|写字楼|办公楼)`).exec(original)?.[1]);
@@ -73,9 +76,9 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
     ?? new RegExp(`(?:推介|介绍|单楼精讲)\\s*[:：]?\\s*(?:一下)?\\s*([\\p{L}\\p{N}·]{2,22}?${buildingToken})`, 'iu').exec(original)?.[1]
     ?? new RegExp(`(?:给|为|对|^)([\\p{L}\\p{N}·]{2,22}?${buildingToken})\\s*(?:做|出|写)?\\s*(?:一份)?\\s*(?:楼宇|项目|招商|业主)?(?:推介|介绍|单楼方案|代理提案|招商代理|去化方案|业主提案)`, 'iu').exec(original)?.[1];
   const extra = /(?:自定义(?:专题|页)?|专题(?:页)?|专门(?:一页)?(?:讲|分析|看))\s*[:：为：是]?\s*[「“《]?([^」”》；;。！？\n，,]{2,80})/.exec(original)?.[1]?.trim();
-  const quarterlyBrief = /季度(?:市场)?(?:简报|研报|报告|回顾|行情)|市场季报|写字楼(?:市场)?季报|商圈行情(?:简报|分析)/.test(original);
-  const leasingAgency = !quarterlyBrief && /招商代理|业主提案|招租策略|去化方案|代理提案|业主汇报|招租推广|租赁代理/.test(original);
-  const single = !quarterlyBrief && !leasingAgency && (Boolean(named) || /单楼|单个楼宇|一栋(?:楼|写字楼)|单栋|项目推介/.test(original));
+  const quarterlyBrief = /季度(?:市场)?(?:简报|研报|报告|回顾|行情)|市场季报|写字楼(?:市场)?季报|商圈行情(?:简报|分析)|quarterly (?:market |office )?(?:brief|report|review)/i.test(original);
+  const leasingAgency = !quarterlyBrief && /招商代理|业主提案|招租策略|去化方案|代理提案|业主汇报|招租推广|租赁代理|leasing agency|landlord (?:pitch|mandate)/i.test(original);
+  const single = !quarterlyBrief && !leasingAgency && (Boolean(named) || /单楼|单个楼宇|一栋(?:楼|写字楼)|单栋|项目推介|single-building|building proposal/i.test(original));
   const quick = !quarterlyBrief && !leasingAgency && ((pageCount !== undefined && pageCount <= 5) || /快报|速览|快速对比|精简|简报|一页纸/.test(original));
   const scenario: PitchScenario = quarterlyBrief ? 'quarterly-brief'
     : leasingAgency ? 'leasing-agency'
@@ -87,8 +90,19 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
     ...(maxRentPerMonth ? { maxRentPerMonth } : {}),
     ...(minAreaSqm ? { minAreaSqm } : {}),
   };
+  const duration = /(?:租(?:赁)?期|lease term|lease length)\s*(?:为|of|is)?\s*[:：=]?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(个?月|年|months?|years?)/i.exec(text)
+    ?? /(?<![0-9])([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(个?月|年)\s*(?:的)?租(?:赁)?期/i.exec(text)
+    ?? /\b(?:lease(?:d)?\b[^.;,]{0,24}\bfor|for)\s+(\d{1,3})\s*(months?|years?)\b/i.exec(text);
+  const durationText = duration?.[1];
+  const tens = durationText?.split('十');
+  const durationCount = tens?.length === 2
+    ? (numberWords[tens[0]] ?? 1) * 10 + (numberWords[tens[1]] ?? 0)
+    : numberValue(durationText);
+  const parsedMonths = durationCount === undefined ? undefined : durationCount * (/年|year/i.test(duration![2]) ? 12 : 1);
+  const assumedTerm = parsedMonths === undefined || parsedMonths < 1 || parsedMonths > 240;
+  const termMonths = assumedTerm ? 36 : parsedMonths;
   return {
-    scope, submarkets: effectiveSubmarkets, minAreaSqm, maxAreaSqm, areaForCost, monthlyTotal, unitBudget,
+    termMonths, assumedTerm, scope, submarkets: effectiveSubmarkets, minAreaSqm, maxAreaSqm, areaForCost, monthlyTotal, unitBudget,
     unitPeriod: areaBudget?.[3], includesManagement: /(?:预算|成本).{0,16}(?:含|包含)物业费|租金及物业费|租金和物业费/.test(text),
     move, pageCount, candidateCount, named, scenario, quick, single, leasingAgency, quarterlyBrief,
     topics: [...new Set([...pitchTopicGuidance(text).filter(item => !item.title.startsWith('租赁成本') || /成本专题|现金流/.test(text))
@@ -98,7 +112,10 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
 type Intent = ReturnType<typeof pitchIntent>;
 
 const formats = {
-  cover: 'full-bleed-hero', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
+  cover: 'atelier-editorial', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
+  'executive-summary': 'board-brief', 'dual-showcase': 'side-by-side',
+  'cost-waterfall': 'bridge', 'positioning-matrix': 'quadrants', 'location-schematic': 'transit',
+  'stacking-plan': 'vertical', 'credentials-team': 'method-team', 'closing-contact': 'contact',
   'chart-insight': 'kpi-band-chart', 'kpi-showcase': 'hero-four-up', 'property-gallery': 'three-up-cards',
   spotlight: 'data-only', comparison: 'matrix-table', 'decision-matrix': 'three-pillar-verdict',
   'cost-model': 'executive-ledger', timeline: 'milestone-track', freeform: 'two-column-story',
@@ -126,12 +143,22 @@ function candidateReasons(row: PitchBuilding, intent: Intent) {
   return reasons;
 }
 
-async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, intent: Intent) {
+export async function readPitchCandidates(ports: PitchDataPort, ids: string[], period?: string, periods?: Record<string, string | null | undefined>) {
+  const groups = new Map<string | undefined, string[]>();
+  for (const id of ids) {
+    const key = periods?.[id] || period;
+    groups.set(key, [...groups.get(key) ?? [], id]);
+  }
+  return (await Promise.all([...groups].map(([key, buildingIds]) =>
+    ports.searchBuildings({ buildingIds, limit: buildingIds.length, ...(key && { period: key }) })))).flat();
+}
+
+async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, intent: Intent, period = input.handoff?.period, periods?: Record<string, string>) {
   const pinned = [...new Set(input.pinnedBuildingIds ?? [])];
-  const desired = Math.min(MAX_PITCH_CANDIDATES, Math.max(pinned.length, intent.single ? 1 : intent.candidateCount || (intent.quick ? 3 : 4)));
+  const desired = input.handoff?.source.kind === 'buildings' ? pinned.length : Math.min(MAX_PITCH_CANDIDATES, Math.max(pinned.length, intent.single ? 1 : intent.candidateCount || (intent.quick ? 3 : 4)));
   const [explicit, pinnedRows] = await Promise.all([
     pinned.length >= desired || !intent.named ? [] : ports.searchBuildings({ keyword: intent.named, limit: 4 }),
-    pinned.length ? ports.searchBuildings({ buildingIds: pinned, limit: pinned.length }) : [],
+    readPitchCandidates(ports, pinned, period, periods),
   ]);
   const byId = new Map(pinnedRows.map(row => [row.id, row]));
   const selected: OutlineBuildingCandidate[] = pinned.flatMap(id => {
@@ -242,7 +269,7 @@ function buildSlides(intent: Intent, candidates: OutlineBuildingCandidate[], mar
   const cost = draft('cost', 'cost-model', '按统一租期比较租赁成本', '用确认后的面积、租期及费用假设比较支出。');
   const next = draft('next', 'timeline', '从带看到签约的推进安排', '安排带看、方案征询、谈判和迁入确认。');
   const spotlight = one && draft('spotlight', 'spotlight', `${one.name}｜重点核验`, '结合楼宇数据和楼书梳理看楼及交付核验项。',
-    { buildingId: one.id, variant: one.photoSrc ? 'photo-left' : 'data-only' });
+    { buildingId: one.id, variant: 'photo-left' });
   const topics = intent.topics.map((topic, i) =>
     draft(`topic-${i + 1}`, 'freeform', topic, `围绕「${topic}」汇总证据与待确认事项。`, { customTopic: topic }));
 
@@ -269,7 +296,7 @@ function buildSlides(intent: Intent, candidates: OutlineBuildingCandidate[], mar
       ? draft('peer-compare', 'comparison', '同商圈核心竞品横向对标', '对照直接竞品的租金、空置率与楼宇等级。') : undefined;
     const positioning = one
       ? draft('project-positioning', 'spotlight', `${one.name}｜核心卖点与差异化定位`, '提炼楼宇核心参数与面向目标租户的差异化卖点。',
-          { buildingId: one.id, variant: one.photoSrc ? 'photo-left' : 'data-only' })
+          { buildingId: one.id, variant: 'photo-left' })
       : undefined;
     const strategy = draft('agency-strategy', 'key-points', '目标租户画像与招租定价策略', '明确主力客群、免租递增杠杆与渠道激励抓手。', { variant: 'numbered-cards' });
     const agencyTimeline = draft('agency-timeline', 'timeline', '招商推广与去化推进节奏', '安排包装上线、渠道联动、定向带看与签约复盘。');
@@ -315,7 +342,7 @@ export function pitchMarketTargets(intent: Intent, candidates: readonly PitchBui
   return intent.submarkets.length ? intent.submarkets : [...new Set(candidates.map(candidate => candidate.submarket))];
 }
 
-function clientBrief(intent: Intent, handoffSummary?: string) {
+function clientBrief(intent: Intent) {
   const facts = [
     intent.submarkets.length ? `重点商圈 ${intent.submarkets.join('、')}` : '北京写字楼',
     intent.minAreaSqm ? `目标面积 ${intent.minAreaSqm}${intent.maxAreaSqm ? `–${intent.maxAreaSqm}` : ''} ㎡` : '',
@@ -324,19 +351,25 @@ function clientBrief(intent: Intent, handoffSummary?: string) {
     intent.move ? `计划 ${intent.move}迁入` : '',
     intent.topics.length ? `重点核对${intent.topics.join('、')}` : '',
   ].filter(Boolean);
-  return facts.join('，') + '。' + (handoffSummary ? `交接摘要：${handoffSummary.slice(0, 260)}` : '');
+  return facts.join('，') + '。';
 }
 
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
-  const intent = pitchIntent(input.prompt, input.handoffSummary);
+  const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
+  const language = input.language ?? referral?.language;
+  const tone = input.tone ?? inferPitchTone(input.prompt);
+  const handoffSummary = [input.handoffSummary, referral?.brief].filter(Boolean).join(' · ');
+  const intent = pitchIntent(input.prompt, handoffSummary);
+  if (input.handoff?.source.kind === 'submarket') intent.submarkets = [input.handoff.source.key];
+
   const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
-  const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? [])])].slice(0, MAX_PITCH_CANDIDATES);
+  const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? []), ...(referral?.buildingIds ?? [])])].slice(0, MAX_PITCH_CANDIDATES);
   const selection = source && !pinnedBuildingIds.length && !intent.submarkets.length && !intent.named
     ? { selected: [], missingPins: false }
-    : await selectCandidates({ ...input, pinnedBuildingIds }, ports, intent);
+    : await selectCandidates({ ...input, pinnedBuildingIds }, ports, intent, referral?.period, referral?.periods);
   const { selected: candidates, missingPins } = selection;
   const [marketSnapshot, knowledgeHighlights] = await Promise.all([
-    ports.getMarketTrends(pitchMarketTargets(intent, candidates)),
+    ports.getMarketTrends(pitchMarketTargets(intent, candidates), ...(referral?.period ? [referral.period] : [])),
     ports.searchBrochureHighlights(candidates.map(row => row.name), input.prompt, candidates.map(row => row.id)),
   ]);
   const outline = buildSlides(intent, candidates, marketSnapshot);
@@ -345,8 +378,26 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     if (outline.slides.length === intent.pageCount) outline.slides.splice(outline.slides.length > 1 ? 1 : 0, 1, slide);
     else outline.slides.splice(1, 0, slide);
   }
-  let title = outline.title;
-  let clientSummary = clientBrief(intent, input.handoffSummary);
+  if (referral?.pages.length) {
+    const room = Math.min(29, referral.pages.length);
+    const slots = referral.pages.slice(0, room).map((page): OutlineSlideDraft => ({
+      id: page.id, kind: page.kind, variant: page.variant, title: page.title.slice(0, 120),
+      purpose: page.sourceNote ?? '来源资料', handoffEvidence: true,
+    }));
+    outline.slides = [outline.slides[0], ...slots, ...outline.slides.slice(1)].slice(0, 30);
+  }
+  const titles: Record<PitchScenario, string> = {
+    'site-selection': 'Beijing Office Selection', 'single-building': 'Building Leasing Proposal',
+    'leasing-agency': 'Leasing Agency Proposal', 'quarterly-brief': 'Beijing Office Market Brief',
+  };
+  let title = pitchCopy(language, outline.title, titles[intent.scenario]);
+  const publicIntent = pitchIntent(input.prompt);
+  let clientSummary = pitchCopy(language, clientBrief(publicIntent),
+    [publicIntent.submarkets.map(market => localizedTerm(market, 'en')).join(', ') || 'Beijing office leasing',
+      publicIntent.minAreaSqm ? `${publicIntent.areaForCost.toLocaleString('en-US')} m²` : undefined, publicIntent.move,
+      tone ? pitchTones[tone].focus : undefined].filter(Boolean).join(' · '));
+  if (language && language !== 'zh') outline.slides = outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
+    ? slide : { ...slide, ...outlineCopy(slide.kind, language, slide.title, slide.purpose, slide.id) });
   let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
   const formatLabel: Record<PitchScenario, string> = {
     'site-selection': intent.quick ? '办公选址简报' : '办公选址方案',
@@ -355,11 +406,11 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     'quarterly-brief': '季度市场简报',
   };
   if (options.write) {
-    const result = await options.write({ stage: 'outline',
+    const result = await options.write({ stage: 'outline', language, tone,
       brief: JSON.stringify({ format: formatLabel[intent.scenario], guidance: commercialAdvisory[intent.scenario],
-        clientRequest: input.prompt,
-        focus: intent.topics,
-        slides: outline.slides.map(slide => ({ kind: slide.kind, role: slide.purpose, defaultTitle: slide.title })) }),
+        clientRequest: input.prompt, focus: publicIntent.topics,
+        slides: outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
+          ? { kind: slide.kind } : { kind: slide.kind, role: slide.purpose, defaultTitle: slide.title }) }),
     }).catch(() => undefined);
     if (result && typeof result === 'object') {
       const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };
@@ -369,7 +420,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       if (summary) clientSummary = `${clientSummary}\n${summary}`;
       const titles = Array.isArray(copy.titles) ? copy.titles : [];
       const proposed = outline.slides.map((slide, i) =>
-        slide.aiEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
+        slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
       outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
       if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
     }
@@ -383,20 +434,21 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       ? ['部分楼宇缺报价或物业费，成本页会集中标明情景参考。'] : []),
     ...(candidates.some(row => row.effectiveRent == null || row.totalArea == null || row.vacancyRate == null)
       ? ['部分正式季度指标待核实。'] : []),
+    ...(intent.assumedTerm ? [pitchCopy(language, '未明确租期，测算暂按 36 个月。', 'Lease term unspecified. Estimates assume 36 months.')] : []),
     ...(!intent.minAreaSqm ? ['测算暂按 1,000 ㎡，可在确认大纲时修改。'] : []),
     ...(!marketSnapshot ? ['当前无足够正式季度市场样本可绘制趋势。'] : []),
   ];
   const defaultTheme: Record<PitchScenario, PitchThemeId> = {
-    'site-selection': 'warm-editorial',
+    'site-selection': 'warm-atelier',
     'single-building': 'architectural-stone',
     'leasing-agency': 'executive-navy',
     'quarterly-brief': 'colliers-ink',
   };
   return pitchOutlinePlanSchema.parse({
-    title, prompt: input.prompt, clientSummary, scenario: intent.scenario,
+    title, prompt: input.prompt, clientSummary, scenario: intent.scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
     themeId: input.themeId ?? defaultTheme[intent.scenario], candidates,
     quarterLabel: candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
-    assumptions: { areaSqm: intent.areaForCost, termMonths: 36, fitOutPerSqm: 0, depositMonths: 3 },
+    assumptions: { areaSqm: intent.areaForCost, termMonths: intent.termMonths, fitOutPerSqm: 0, depositMonths: 3 },
     slides: outline.slides, marketSnapshot, knowledgeHighlights, dataNotes, engineMode,
   });
 }

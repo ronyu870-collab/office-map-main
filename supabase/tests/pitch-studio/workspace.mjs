@@ -1043,8 +1043,29 @@ try {
       await render.composeProject(ordinary, { action: "project_compose", projectId: composedId,
         title: "页面披露隔离测试", themeId: "colliers-default-v1", themeVersion: 2,
         parts: [{ assetId: approvedAsset, layoutId: "two-columns", variant: "standard" }] });
+      const publishRequest = randomUUID();
+      const original = await workspace.getWorkspace(ordinary, composedId);
+      const frozen = { format: "pitch-v2-presentation/1", title: original.project.title,
+        slides: original.slides.map(slide => ({ id: slide.id, marks: [] })) };
+      const publish = (requestId, revision, snapshot, days = 7) => db.setup.query(
+        "select public.pitch_workspace_v2_share_create($1,$2,$3,$4,$5,$6,$7) as receipt",
+        [OTHER, sessionFor(OTHER), requestId, composedId, revision, days, JSON.stringify(snapshot)],
+      ).then(({ rows }) => rows[0].receipt);
+      const published = await publish(publishRequest, original.project.version, frozen);
+      assert.deepEqual(await publish(publishRequest, original.project.version, frozen), published);
+      await assert.rejects(publish(publishRequest, original.project.version, frozen, 1), /PITCH_CONFLICT/);
+      const shareRows = await db.setup.query("select id from private.pitch_workspace_v2_shares where request_id=$1", [publishRequest]);
+      assert.equal(shareRows.rowCount, 1);
+      const findShare = async () => (await db.setup.query(
+        "select public.pitch_workspace_v2_share_read($1) as result", [published.id]
+      )).rows[0].result.status;
+      assert.equal(await findShare(), "ready");
       const mixed = await workspace.customWorkspace(ordinary, { action: "custom", projectId: composedId,
         expectedVersion: 1, title: "仅内部说明", body: "这段内容属于另一页，仅限公司内部。" });
+      const mixedSnapshot = { ...frozen, slides: mixed.slides.map(slide => ({ id: slide.id, marks: [] })) };
+      await assert.rejects(publish(randomUUID(), mixed.project.version, mixedSnapshot), /PITCH_DENIED/);
+      assert.equal(await findShare(), "unavailable");
+
       const command = { action: "export_start", projectId: composedId, exportId: randomUUID(), audience: "client", format: "pdf" };
       const report = await db.rpc(OTHER, { action: "export_eligibility", projectId: composedId, audience: "client" });
       assert.equal(report.projectVersion, mixed.project.version);

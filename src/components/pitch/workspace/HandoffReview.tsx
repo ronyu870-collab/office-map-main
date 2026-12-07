@@ -160,7 +160,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
         source: source.source,
         ...(!source.caseSubset && source.caseProject && source.caseProject === projectId && source.source.kind === "buildings" && source.source.comparison ? { syncCaseCandidates: true as const } : {}),
         ...(period && !carriesSourceDate ? { period } : {}),
-        ...(source.language ? { language: source.language } : {}),
+        ...(source.language ? { language: source.language === "en" ? "en" : "zh" } : {}),
         ...(projectId ? { projectId } : {}),
       };
       const selected = projectId
@@ -277,7 +277,7 @@ export function HandoffReview({ source, call, grants, theme, destination, buildi
     title="加入 Pitch" size="md" footer={<>
       {canPlanBuildings && <Button variant="ghost" disabled={!!busy || submitted || !validPeriod}
         onClick={() => buildingProposals.open({ buildingIds: pickedBuildings, scenario: buildingScenario,
-          scope: selectedScope, language: source.language ?? "zh", period })}>
+          scope: selectedScope, language: source.language === "en" ? "en" : "zh", period })}>
         {buildingProposalPresets[buildingScenario].label}
       </Button>}
       {review ? <Button disabled={busy === "review" || (!projectId && (!title.trim() || !canCreate))}

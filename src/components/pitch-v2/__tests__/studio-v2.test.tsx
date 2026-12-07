@@ -37,9 +37,10 @@ describe('方案工作台', () => {
   it('规划超过 60 秒后停止等待并可再次生成', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}));
     vi.stubGlobal('fetch', fetchMock);
+    render(<PitchWorkbench userId="timeout-test" />);
+    const prompt = await screen.findByLabelText('客户需求');
     vi.useFakeTimers();
-    render(<PitchWorkbench />);
-    fireEvent.change(screen.getByLabelText('客户需求'), { target: { value: '为律所拟选址提案。' } });
+    fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
     fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
     expect(screen.getByRole('button', { name: '正在查资料、拟大纲…' })).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -69,13 +70,13 @@ describe('方案工作台', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('输入中文时保留焦点，切换五套配色和排法后保留标题与正文', async () => {
+  it('执行摘要输入中文时保留焦点，切换九套配色和排法后保留内容', async () => {
     const user = userEvent.setup();
     render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
-    selectPage('把访客体验与团队协作放在选址首位');
-    const slide = within(screen.getByRole('region', { name: '第 3 页' }));
+    selectPage('首轮推进正大中心');
+    const slide = within(screen.getByRole('region', { name: '第 2 页' }));
     const title = slide.getByRole('textbox', { name: '页面标题' });
-    const body = slide.getByRole('textbox', { name: '要点 1 正文' });
+    const body = slide.getByRole('textbox', { name: '总体判断' });
     fireEvent.change(title, { target: { value: '先锁定会谈空间' } });
     body.focus();
     fireEvent.compositionStart(body);
@@ -83,29 +84,48 @@ describe('方案工作台', () => {
     fireEvent.compositionEnd(body);
     expect(document.activeElement).toBe(body);
 
-    const choices = ['现代清爽灰', '沉稳商务蓝灰', '建筑暖石', '高力墨蓝', '暖纸咨询风'];
-    let current = '暖纸咨询风';
+    const choices = ['国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '现代清爽灰', '沉稳商务蓝灰', '建筑暖石', '高力墨蓝', '暖纸咨询风', '暖石金画册'];
+    let current = '暖石金画册';
     for (const label of choices) {
       await user.click(screen.getByText(current, { selector: 'summary' }));
       const palette = within(screen.getByRole('group', { name: '方案配色' }));
-      expect(palette.getAllByRole('button')).toHaveLength(5);
+      expect(palette.getAllByRole('button')).toHaveLength(choices.length);
       expect(palette.getByRole('button', { name: current, pressed: true })).toBeTruthy();
       await user.click(palette.getByRole('button', { name: label }));
       expect(screen.getByText(label, { selector: 'summary' })).toBeTruthy();
       current = label;
     }
     const layouts = openLayout();
-    expect(layouts.getByRole('button', { name: '左侧主张', pressed: true })).toBeTruthy();
-    await user.click(layouts.getByRole('button', { name: '编号卡片' }));
+    expect(layouts.getByRole('button', { name: '一页决策', pressed: true })).toBeTruthy();
+    await user.click(layouts.getByRole('button', { name: '侧重行动' }));
     expect((title as HTMLTextAreaElement).value).toBe('先锁定会谈空间');
     expect((body as HTMLTextAreaElement).value).toBe('保留两间独立会谈室。');
-    expect(slide.getByText('01', { selector: 'section span' })).toBeTruthy();
+    expect(slide.getByLabelText('行动 1 阶段')).toHaveValue('W1–W2');
+  });
+
+  it('封面显示全部版式，双楼画册可编辑参数、切换首选并保留点评', async () => {
+    const user = userEvent.setup();
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    const coverLayouts = openLayout();
+    expect(coverLayouts.getAllByRole('button')).toHaveLength(5);
+    await user.click(coverLayouts.getByRole('button', { name: '居中封面' }));
+
+    selectPage('正大中心优先，望京保留');
+    const page = within(screen.getByRole('region', { name: '第 3 页' }));
+    change('画册楼宇 3 参数 2 数值', '5.65', page);
+    change('画册楼宇 3 核心优势', '确认标准层交付。', page);
+    await user.click(page.getByRole('button', { name: '望京浦项中心首选推荐', pressed: false }));
+    await user.click(openLayout().getByRole('button', { name: '首选在前' }));
+    expect(page.getAllByRole('img')[0]).toHaveAccessibleName('望京科技园区');
+    expect(page.getByRole('button', { name: '望京浦项中心首选推荐', pressed: true })).toBeInTheDocument();
+    expect(page.getByLabelText('画册楼宇 3 参数 2 数值')).toHaveValue('5.65');
+    expect(page.getByLabelText('画册楼宇 3 核心优势')).toHaveValue('确认标准层交付。');
   });
 
   it('对比自定义列在表格和评分卡片间保留', async () => {
     const user = userEvent.setup();
     render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
-    selectPage('四栋候选楼宇');
+    selectPage('三栋候选楼宇');
     const comparison = within(screen.getByRole('region', { name: '第 10 页' }));
     expect(comparison.getByText('首选推荐')).toBeTruthy();
     await user.click(comparison.getByRole('button', { name: '加一列' }));
@@ -116,24 +136,44 @@ describe('方案工作台', () => {
     expect((comparison.getByLabelText('正大中心 · 停车配比') as HTMLTextAreaElement).value).toBe('1:120');
   });
 
-  it('四组页面菜单能添加全部十二种积木并切到新页', () => {
+  it('能编辑瀑布变动，并将普通柱图切换为真实圆环占比', async () => {
+    const user = userEvent.setup();
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    selectPage('以免租和补贴争取压降');
+    await user.click(screen.getByText('编辑图形数据'));
+    fireEvent.change(screen.getByRole('spinbutton', { name: '变动 1金额' }), { target: { value: '-72' } });
+    expect(screen.getByText('-109 万元')).toBeInTheDocument();
+
+    selectPage('CBD 与望京都有议价空间');
+    await user.click(screen.getByText('编辑图表', { selector: 'summary' }));
+    const panel = screen.getByText('编辑图表', { selector: 'summary' }).parentElement!;
+    await user.selectOptions(within(panel).getByLabelText('图表类型'), 'donut');
+    expect(screen.getByRole('img', { name: /^CBD$/ }).querySelector('polygon')).toBeInTheDocument();
+  });
+
+  it('四组页面菜单能添加全部二十种模板并切到新页', () => {
     const sample = createSampleSiteSelectionDeck();
     render(<PitchStudioV2Preview initialDeck={sample} />);
     const names = ['方案封面', '章节扉页', '关键要点', '执行时间轴', '图表洞察', '指标大屏', '决策矩阵', '楼宇精讲',
-      '多楼画廊', '候选对比', '成本测算', '自由图文'];
+      '多楼画廊', '候选对比', '成本测算', '自由图文', '执行摘要', '楼宇深度对标', '租赁成本瀑布', '双维定位矩阵', '区位交通核验', '楼层可租分布', '顾问团队与方法', '封底与联系'];
     const directory = within(screen.getByRole('navigation', { name: '切换页面' }));
     expect(directory.getAllByRole('button', { current: 'page' })).toHaveLength(1);
-    expect(directory.getAllByRole('listitem')).toHaveLength(13);
+    expect(directory.getAllByRole('listitem')).toHaveLength(19);
     for (const [index, name] of names.entries()) {
-      fireEvent.click(screen.getByText('加一页', { selector: 'summary' }));
-      const option = screen.getByRole('button', { name });
+      fireEvent.click(screen.getByRole('button', { name: '加一页' }));
+      const gallery = screen.getByRole('dialog', { name: '选择页面模板' });
+      const option = within(gallery).getByRole('button', { name });
+      expect(option.querySelector('svg')).toBeInTheDocument();
       fireEvent.click(option);
-      const inserted = within(screen.getByRole('region', { name: `第 ${14 + index} 页` }));
+      expect(gallery).not.toHaveAttribute('open');
+      const inserted = within(screen.getByRole('region', { name: `第 ${20 + index} 页` }));
       expect((inserted.getByLabelText('页面标题') as HTMLTextAreaElement).value).toBe(name);
+      if (name === '租赁成本瀑布') expect(inserted.getByLabelText('起点金额')).toHaveValue(1980);
+      if (name === '楼层可租分布') expect(within(inserted.getByRole('img', { name })).getByText('24F')).toBeInTheDocument();
       change('页面标题', `新增${name}`, inserted);
       expect(directory.getByRole('button', { name: new RegExp(`新增${name}`), current: 'page' })).toBeTruthy();
     }
-    expect(directory.getAllByRole('listitem')).toHaveLength(25);
+    expect(directory.getAllByRole('listitem')).toHaveLength(39);
     expect(screen.queryByLabelText('页面副标题')).toBeNull();
   });
 
@@ -146,9 +186,14 @@ describe('方案工作台', () => {
     await user.click(photo);
     const picker = photo.closest('details')!;
     expect(picker.open).toBe(true);
-    await user.click(within(picker).getByRole('button', { name: '办公楼连廊' }));
-    await user.click(openLayout().getByRole('button', { name: '突出首选' }));
-    expect(screen.getByRole('img', { name: '办公楼连廊' })).toBeTruthy();
+    await user.click(within(picker).getByRole('button', { name: '行业配套' }));
+    await user.click(within(picker).getByRole('button', { name: '电梯厅与垂直动线' }));
+    await user.click(photo);
+    await user.click(within(picker).getByRole('button', { name: '靠下' }));
+    const featured = openLayout().getByRole('button', { name: '突出首选' });
+    expect(featured.querySelector('svg rect')).toBeInTheDocument();
+    await user.click(featured);
+    expect(screen.getByRole('img', { name: '电梯厅与垂直动线' })).toHaveStyle({ objectPosition: 'center bottom' });
     expect((screen.getByLabelText('候选楼宇 1 名称') as HTMLTextAreaElement).value).toBe('首看楼宇');
 
     selectPage('正大中心优先，财富金融中心保留交付备选');
@@ -193,7 +238,7 @@ describe('方案工作台', () => {
     expect(request.headers.Authorization).toBe('Bearer test-session');
     const { deck, format } = JSON.parse(request.body);
     expect(format).toBe('pptx');
-    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(13);
+    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(19);
     expect(deck.slides.find((slide: { kind: string }) => slide.kind === 'cost-model')).toMatchObject({
       assumptions: { areaSqm: area },
       candidates: expect.arrayContaining([expect.objectContaining({ buildingName: '正大中心', rentFreeMonths: 36, fitOutPerSqm: 2000 })]),

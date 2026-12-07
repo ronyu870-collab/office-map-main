@@ -3,7 +3,8 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type PptxGenJS from 'pptxgenjs';
 import { createOfficePresentation } from '@/src/lib/intelligence/query/officePresentation';
-import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
+import { layoutChartGraphic, stackedLegendColors } from './commercial-graphics';
+import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { pitchDeckSchema, type PitchDeck, type PitchMedia } from './types';
 
 const hex = (color: string) => color.slice(1);
@@ -11,14 +12,15 @@ const inches = (points: number) => points / 72;
 const toInches = ({ x, y, w, h }: PitchBox) => ({ x: inches(x), y: inches(y), w: inches(w), h: inches(h) });
 const { zh, latin } = pitchTypography.fonts;
 const eastAsian = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
-const fontFor = (text: string) => eastAsian.test(text) ? zh : latin;
+const fontFor = (text: string, serif = false) => eastAsian.test(text)
+  ? (serif ? pitchTypography.fonts.serifZh : zh) : (serif ? pitchTypography.fonts.serifLatin : latin);
 
-function textRuns(text: string): PptxGenJS.TextProps[] {
+function textRuns(text: string, serif?: boolean): PptxGenJS.TextProps[] {
   return text.split(/\r?\n/).flatMap((line, index, lines) => {
     const parts = line.match(/[\p{Script=Han}\u3000-\u303f\uff00-\uffef]+|[^\p{Script=Han}\u3000-\u303f\uff00-\uffef]+/gu) ?? [''];
     return parts.map((part, i) => ({
       text: part,
-      options: { fontFace: fontFor(part), lang: eastAsian.test(part) ? 'zh-CN' : 'en-US', breakLine: i === parts.length - 1 && index < lines.length - 1 },
+      options: { fontFace: fontFor(part, serif), lang: eastAsian.test(part) ? 'zh-CN' : 'en-US', breakLine: i === parts.length - 1 && index < lines.length - 1 },
     }));
   });
 }
@@ -66,7 +68,7 @@ async function readPitchImage(src: string) {
 }
 
 /** Prepare the same proportionate embedded photo for both Office and PDF. */
-export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, background: string, shade?: string) {
+export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, background: string, shade?: string, shadeDirection?: 'horizontal') {
   const { buffer, format } = await readPitchImage(media.src);
   const input = sharp(buffer, { limitInputPixels: 32_000_000 });
   const metadata = await input.metadata();
@@ -76,10 +78,12 @@ export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, 
   const fit = media.fit ?? 'cover';
   const width = Math.round(box.w * 2);
   const height = Math.round(box.h * 2);
-  const resized = input.autoOrient().resize({ width, height, fit: fit === 'contain' ? 'inside' : 'cover' }).flatten({ background });
+  const gravity = { top: 'north', center: 'centre', bottom: 'south' } as const;
+  const resized = input.autoOrient().resize({ width, height, fit: fit === 'contain' ? 'inside' : 'cover', position: gravity[media.position ?? 'center'] }).flatten({ background });
   if (shade && fit === 'cover') {
-    const stops = pitchHeroShade.map(([offset, opacity]) => `<stop offset="${offset}%" stop-color="${shade}" stop-opacity="${opacity}"/>`).join('');
-    const gradient = Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="shade" x2="0" y2="1">${stops}</linearGradient></defs><rect width="100%" height="100%" fill="url(#shade)"/></svg>`);
+    const horizontal = shadeDirection === 'horizontal';
+    const stops = (horizontal ? pitchAtelierShade : pitchHeroShade).map(([offset, opacity]) => `<stop offset="${offset}%" stop-color="${shade}" stop-opacity="${opacity}"/>`).join('');
+    const gradient = Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="shade" x2="${horizontal ? 1 : 0}" y2="${horizontal ? 0 : 1}">${stops}</linearGradient></defs><rect width="100%" height="100%" fill="url(#shade)"/></svg>`);
     const photo = await resized.png().toBuffer();
     const data = await sharp(photo).composite([{ input: gradient }]).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
     return { data, box };
@@ -89,10 +93,11 @@ export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, 
   const scale = Math.min(box.w / info.width, box.h / info.height);
   const w = info.width * scale;
   const h = info.height * scale;
-  return { data, box: { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h } };
+  const offsetY = media.position === 'top' ? 0 : media.position === 'bottom' ? box.h - h : (box.h - h) / 2;
+  return { data, box: { x: box.x + (box.w - w) / 2, y: box.y + offsetY, w, h } };
 }
 
-function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'table' }>, { palette, highlightSoft }: PitchPage) {
+function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
   const { box, columns, rows, rowHeight, showHeader, highlightRows } = mark;
   const header = columns.map(({ label }) => label);
   const grid = (showHeader ? [header, ...rows] : rows).map((row, i) => {
@@ -104,64 +109,93 @@ function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'tabl
         align: columns[j].numeric ? 'right' as const : 'left' as const,
         bold: isHeader || (highlighted && !j),
         color: hex(highlighted && !j ? palette.accent : palette.ink),
-        fill: { color: hex(isHeader ? palette.soft : highlighted ? highlightSoft : i % 2 ? palette.surface : palette.canvas) },
+        fill: { color: hex(palette.canvas) },
       },
     }));
   });
   const border: PptxGenJS.BorderProps = { type: 'none' };
   slide.addTable(grid, {
     ...toInches(box), colW: columns.map(column => inches(column.width)), rowH: inches(rowHeight),
-    border: [border, border, { type: 'solid', color: hex(palette.line), pt: .5 }, border],
+    border: [border, border, { type: 'solid', color: hex(palette.line), pt: .75 }, border],
     color: hex(palette.ink), fontFace: zh,
     autoPage: false, fontSize: showHeader ? pitchTypography.table : pitchTypography.caption,
     margin: showHeader ? [2, 8, 2, 8] : [1, 4, 1, 4], valign: 'middle',
   });
 }
 
-function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'chart' }>, { palette, chartColors }: PitchPage) {
+function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'chart' }>, page: PitchPage) {
   const { chart, box } = mark;
-  const { min, max, unit } = pitchChartScale(chart);
-  const formatCode = unit >= 1 ? '#,##0.##' : '0.###';
-  slide.addChart(chart.type, chart.series.map(({ name, values }) => ({
-    name, values, labels: chart.categories,
-  })), {
+  const { palette, chartColors } = page;
+  const stacked = chart.stacked || chart.type === 'stacked-bar';
+  const horizontal = chart.type === 'horizontal-bar';
+  const axis = (series: typeof chart.series, type: 'bar' | 'line', stacked = false) => {
+    const { min, max, unit } = pitchChartScale({ ...chart, type, series, stacked });
+    return { valAxisMinVal: min, valAxisMaxVal: max, valAxisMajorUnit: unit,
+      valAxisLabelFormatCode: unit >= 1 ? '#,##0.##' : '0.###' };
+  };
+  const valAxis = axis(chart.type === 'combo' ? chart.series.slice(0, 1) : chart.series, chart.type === 'line' ? 'line' : 'bar', stacked);
+  const data = chart.series.map(({ name, values }) => ({ name, values, labels: chart.categories }));
+  const options: PptxGenJS.IChartOpts = {
     ...toInches(box),
-    chartColors: chartColors.map(hex),
+    chartColors: (mark.showLegend === false && stacked ? stackedLegendColors(page) : [...chartColors]).map(hex),
     chartArea: { fill: { color: hex(palette.canvas) } },
     plotArea: { fill: { color: hex(palette.canvas) } },
-    showLegend: true, legendPos: 'b', legendFontFace: fontFor(chart.series.map(({ name }) => name).join('')),
+    showLegend: mark.showLegend ?? true, legendPos: 'b', legendFontFace: fontFor(chart.series.map(({ name }) => name).join('')),
     legendColor: hex(palette.secondary), legendFontSize: pitchTypography.caption,
     catAxisLabelColor: hex(palette.secondary), catAxisLabelFontSize: pitchTypography.caption,
     catAxisLabelFontFace: fontFor(chart.categories.join('')), catAxisLabelPos: 'low',
     catAxisLineColor: hex(palette.line), catAxisMajorTickMark: 'none',
     valAxisLabelColor: hex(palette.secondary), valAxisLabelFontSize: pitchTypography.caption, valAxisLabelFontFace: latin,
-    valAxisMinVal: min, valAxisMaxVal: max, valAxisMajorUnit: unit, valAxisLabelFormatCode: formatCode,
+    ...valAxis,
     valAxisLineShow: false, valAxisMajorTickMark: 'none',
     valGridLine: { color: hex(palette.line), size: .6 },
     catGridLine: { style: 'none' },
-    barDir: 'col', barGrouping: chart.stacked ? 'stacked' : 'clustered', barGapWidthPct: 75,
+    barDir: horizontal ? 'bar' : 'col', barGrouping: stacked ? 'stacked' : 'clustered', barGapWidthPct: 75,
+    ...(stacked ? { barOverlapPct: 100 } : {}),
     lineSize: 2.3, lineDataSymbol: 'circle', lineDataSymbolSize: 5,
     ...(chart.type === 'line' && chart.categories.length <= 4 && chart.series.length <= 2 ? {
       showValue: true, dataLabelPosition: 't', dataLabelFontFace: latin,
-      dataLabelFontSize: pitchTypography.caption, dataLabelColor: hex(palette.ink), dataLabelFormatCode: formatCode,
+      dataLabelFontSize: pitchTypography.caption, dataLabelColor: hex(palette.ink), dataLabelFormatCode: valAxis.valAxisLabelFormatCode,
     } : {}),
-  });
+  };
+  if (chart.type === 'combo') {
+    // With per-series definitions, PptxGenJS consumes options as the second argument.
+    const comboOptions: PptxGenJS.IChartOpts = {
+      ...options,
+      catAxes: [{ catAxisLabelPos: 'low' }, { catAxisLabelPos: 'none', catAxisHidden: true }],
+      valAxes: [{ ...valAxis, showValAxisTitle: true, valAxisTitle: chart.unit },
+        { ...axis(chart.series.slice(1), 'line'), showValAxisTitle: true, valAxisTitle: chart.secondaryUnit, valGridLine: { style: 'none' } }],
+    };
+    slide.addChart([
+      { type: 'bar', data: data.slice(0, 1), options: { chartColors: [hex(chartColors[0])] } },
+      { type: 'line', data: data.slice(1), options: { chartColors: [hex(chartColors[1])], secondaryCatAxis: true, secondaryValAxis: true } },
+    ], comboOptions as unknown as PptxGenJS.OptsChartData[]);
+  } else if (chart.type === 'donut') {
+    slide.addChart('doughnut', data, { ...options, holeSize: 68,
+      showPercent: true, dataLabelPosition: 'bestFit', dataLabelFontSize: pitchTypography.body,
+      dataLabelColor: hex(palette.ink) });
+  } else {
+    slide.addChart(chart.type === 'line' ? 'line' : 'bar', data, options);
+  }
 }
 
 export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
   const model = pitchDeckSchema.parse(deck);
-  const pptx = await createOfficePresentation({ author: 'Colliers Pitch Studio', title: model.title, subject: '选址与租赁提案', font: zh });
+  const pptx = await createOfficePresentation({ author: 'Colliers Pitch Studio', title: model.title, subject: model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案', font: model.language === 'en' ? latin : zh });
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
   for (const [index, data] of model.slides.entries()) {
     const page = layoutPitchPage(model, data, index);
     const slide = pptx.addSlide();
     slide.background = { color: hex(page.palette.canvas) };
-    for (const mark of page.marks) {
+    if (data.speakerNotes?.trim()) slide.addNotes(data.speakerNotes.trim());
+    const marks = page.marks.flatMap(mark => mark.kind === 'chart' && mark.chart.type === 'waterfall'
+      ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
+    for (const mark of marks) {
       switch (mark.kind) {
         case 'text':
-          slide.addText(textRuns(mark.text), {
-            ...toInches(mark.box), fontFace: fontFor(mark.text), fontSize: mark.size, color: hex(mark.color),
+          slide.addText(textRuns(mark.text, mark.serif), {
+            ...toInches(mark.box), fontFace: fontFor(mark.text, mark.serif), fontSize: mark.size, color: hex(mark.color),
             margin: 0, align: mark.align, bold: mark.bold, valign: 'top', fit: 'shrink', lineSpacingMultiple: 1.13,
           });
           break;
@@ -177,12 +211,26 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
         }
         case 'line':
           slide.addShape(pptx.ShapeType.line, {
-            x: inches(mark.x1), y: inches(mark.y1), w: inches(mark.x2 - mark.x1), h: inches(mark.y2 - mark.y1),
-            line: { color: hex(mark.color), width: .65 },
+            x: inches(Math.min(mark.x1, mark.x2)), y: inches(Math.min(mark.y1, mark.y2)),
+            w: inches(Math.abs(mark.x2 - mark.x1)), h: inches(Math.abs(mark.y2 - mark.y1)),
+            flipV: (mark.x2 - mark.x1) * (mark.y2 - mark.y1) < 0,
+            line: { color: hex(mark.color), width: mark.thickness ?? .75, dashType: mark.dashed ? 'dash' : 'solid' },
           });
           break;
+        case 'polygon': {
+          const x = Math.min(...mark.points.map(point => point.x));
+          const y = Math.min(...mark.points.map(point => point.y));
+          const w = Math.max(...mark.points.map(point => point.x)) - x;
+          const h = Math.max(...mark.points.map(point => point.y)) - y;
+          if (w <= 0 || h <= 0) break;
+          const points = mark.points.map(point => `${point.x - x},${point.y - y}`).join(' ');
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(w)}" height="${Math.ceil(h)}" viewBox="0 0 ${w} ${h}"><polygon points="${points}" fill="${mark.color}"/></svg>`;
+          const data = Buffer.from(svg);
+          slide.addImage({ ...toInches({ x, y, w, h }), data: `data:image/svg+xml;base64,${data.toString('base64')}` });
+          break;
+        }
         case 'image': {
-          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade);
+          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade, mark.shadeDirection);
           slide.addImage({ ...toInches(image.box), data: `data:image/jpeg;base64,${image.data.toString('base64')}`, altText: mark.media.alt });
           break;
         }

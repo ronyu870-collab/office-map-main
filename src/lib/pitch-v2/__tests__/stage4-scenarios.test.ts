@@ -183,7 +183,9 @@ describe('四类提案的定制策略落到成稿正文', () => {
     const [call] = write.mock.calls[0];
     expect(call.stage).toBe('insights');
     expect(JSON.parse(call.brief)).toMatchObject({ scenario, clientRequest: prompt, candidates: expect.any(Array) });
-    expect(deck.slides[0].subtitle).toBe(insights['opening.summary']);
+    const cover = deck.slides[0];
+    expect(cover.kind === 'cover' && cover.variant === 'atelier-editorial' ? cover.recommendation : cover.subtitle)
+      .toBe(insights['opening.summary']);
     expect(JSON.stringify(deck.slides.find(slide => slide.id === pageId))).toContain(expected);
 
     if (scenario === 'quarterly-brief') {
