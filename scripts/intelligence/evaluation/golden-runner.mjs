@@ -1,7 +1,7 @@
 import { hash } from './trace.mjs';
 import { cases, families, sources } from './golden-cases.mjs';
 import { BudgetLedger, budgetedAdapter } from './budget.mjs';
-import { routeComplexity } from '../../../src/features/colliers-ai/server/complexityRouter.mjs';
+import { routeFlashComplexity } from '../../../src/features/colliers-ai/server/complexityRouter.mjs';
 import { buildScopedAdvisoryPrompt, evidenceNumberRule } from '../../../src/lib/intelligence/commercialAdvisory.mjs';
 import { parseModelJson } from '../../../src/lib/intelligence/modelJson.mjs';
 import {
@@ -12,12 +12,20 @@ export const judgeVersion = 'commercial-real-estate/4';
 export const suiteDigest = hash({ cases, sources, dimensions, caseLimits, judgeVersion });
 export const pricingSource = 'https://api-docs.deepseek.com/quick_start/pricing/';
 export const model = 'deepseek-flash';
+const proModel = 'deepseek-v4-pro';
 export const exchangeCnyPerUsd = 8;
 export const presets = {
   full: { ceilingCny: 5, ceilingNanoUsd: 625_000_000 },
   quick: { ceilingCny: .5, ceilingNanoUsd: 62_500_000 },
 };
 const rates = { input: .30, cachedInput: .006, output: 1.20 };
+const proPricing = { rates: { input: 1.32, cachedInput: .0264, output: 3.96 },
+  returnedModels: ['DeepSeek-V4-Pro'], returnedModelPrefix: 'DeepSeek-V4-Pro-' };
+const routingDescriptions = {
+  flash: `flash (A/B/C/D/E + judge → ${model})`,
+  'tiered-pro': `tiered-pro (C/D → ${proModel}, A/B/E + judge → ${model})`,
+};
+const candidateModel = (routing, family) => routing === 'tiered-pro' && (family === 'C' || family === 'D') ? proModel : model;
 const judgeAttempts = 2;
 const maxConsecutiveProviderFailures = 3;
 const budgetStops = new Set(['BUDGET_BLOCKED', 'BUDGET_HALTED', 'GOLDEN_USAGE_UNSETTLED']);
@@ -57,23 +65,36 @@ export function selectCases(preset) {
   throw Error('UNKNOWN_GOLDEN_PRESET');
 }
 
-export function planGolden(preset) {
+function runCeiling(preset, ceilingCny = presets[preset].ceilingCny) {
+  if (!/^\d+(?:\.\d{1,2})?$/.test(String(ceilingCny)) || +ceilingCny <= 0 || +ceilingCny > presets[preset].ceilingCny) {
+    throw Error('INVALID_GOLDEN_CEILING');
+  }
+  const cents = Math.round(Number(ceilingCny) * 100);
+  return { ceilingCny: cents / 100, ceilingNanoUsd: cents * (1e9 / (100 * exchangeCnyPerUsd)) };
+}
+
+export function planGolden(preset, { routing = 'flash', ceilingCny } = {}) {
   const selected = selectCases(preset);
+  if (!Object.hasOwn(routingDescriptions, routing)) throw Error('UNKNOWN_GOLDEN_ROUTING');
   // Allow one answer, format correction, final-only request and contract review per turn.
   const candidateRequestsPerTurn = caseLimits.toolCallsPerTurn + 4;
-  return { preset, ...presets[preset], exchangeCnyPerUsd, mode: 'plan', model, pricingSource, judgeVersion, suiteDigest,
+  return { preset, ...runCeiling(preset, ceilingCny), exchangeCnyPerUsd, mode: 'plan', model, routing,
+    routingDescription: routingDescriptions[routing], pricingSource, judgeVersion, suiteDigest,
     evidence: '冻结的公开原件摘录与模拟资料。候选和裁判共用预算。',
     peakUsdPerMillion: rates, providerRequestsMaximum: selected.reduce((n, row) => n + row.turns.length * candidateRequestsPerTurn + judgeAttempts, 0),
-    families: Object.entries(families).map(([key, name]) => ({ key, name, count: selected.filter(row => row.family === key).length })),
+    modelPrices: { [model]: rates, ...(routing === 'tiered-pro' && { [proModel]: proPricing.rates }) },
+    families: Object.entries(families).map(([key, name]) => ({ key, name, count: selected.filter(row => row.family === key).length,
+      candidateModel: candidateModel(routing, key) })),
     cases: selected.map(({ id, title, turns }) => ({ id, title, questions: turns.map(turn => turn.question) })) };
 }
 
-export function ledgerConfig(preset, taskId, checkedAt, now = Date.now()) {
+export function ledgerConfig(preset, taskId, checkedAt, now = Date.now(), options) {
   const checked = Date.parse(checkedAt);
   if (!Number.isFinite(checked) || checked > now || now - checked > 86_400_000) throw Error('GOLDEN_PRICE_RECHECK_REQUIRED');
-  selectCases(preset);
-  return { taskId, ...presets[preset], exchangeCnyPerUsd, total: presets[preset].ceilingNanoUsd, acceptance: 0, buffer: 0,
+  const { ceilingCny, ceilingNanoUsd, routing } = planGolden(preset, options);
+  return { taskId, ceilingCny, ceilingNanoUsd, routing, exchangeCnyPerUsd, total: ceilingNanoUsd, acceptance: 0, buffer: 0,
     currency: 'USD', model, returnedModels: ['deepseek-v4-flash', 'DeepSeek-V4.1-Flash', 'DeepSeek-V4.1-Flash-1017'],
+    ...(routing === 'tiered-pro' && { additionalModelPricing: { [proModel]: proPricing } }),
     rates, pricingSource, pricingCheckedAt: new Date(checked).toISOString() };
 }
 
@@ -88,14 +109,17 @@ export function openGoldenMeter(file, config, adapter) {
   };
   let unresolved = false;
   return {
-    async request(messages, role, { reasoningEffort } = {}) {
+    routing: config.routing ?? 'flash',
+    ceiling: { ceilingCny: config.ceilingCny, ceilingNanoUsd: config.ceilingNanoUsd },
+    async request(messages, role, { family, reasoningEffort } = {}) {
       // Do not send any more requests once exposure cannot be settled.
       if (unresolved || ledger.snapshot().pending) throw Error('GOLDEN_USAGE_UNSETTLED');
-      const thinking = role === 'candidate' && reasoningEffort === 'low';
+      const requestedModel = role === 'candidate' ? candidateModel(config.routing, family) : model;
+      const thinking = role === 'candidate' && (requestedModel === proModel || reasoningEffort === 'low');
       const timeoutMs = thinking ? 35_000 : 20_000;
       const result = await generate[role](messages, AbortSignal.timeout(timeoutMs), undefined, {
-        model, tools: [], responseFormat: 'json_object', maxOutputTokens: role === 'judge' ? 700 : thinking ? 4096 : 1400,
-        timeoutMs, ...(role === 'candidate' && { acceptIncompleteJson: true }), ...(thinking && { reasoningEffort }),
+        model: requestedModel, tools: [], responseFormat: 'json_object', maxOutputTokens: role === 'judge' ? 700 : thinking ? 4096 : 1400,
+        timeoutMs, ...(role === 'candidate' && { acceptIncompleteJson: true }), ...(thinking && { reasoningEffort: 'low' }),
       });
       unresolved = result.inputTokens === null || result.outputTokens === null;
       if (unresolved) throw Error('GOLDEN_USAGE_UNSETTLED');
@@ -110,9 +134,18 @@ export function openGoldenMeter(file, config, adapter) {
     },
     spending() {
       const { settled, pending, halted, requests, actualBill, billingStatus } = ledger.snapshot();
+      const byModel = Object.fromEntries([model, ...Object.keys(config.additionalModelPricing ?? {})].map(id => [id,
+        { providerRequests: 0, settledNanoUsd: 0, pendingNanoUsd: 0 }]));
+      let providerRequests = 0;
+      for (const request of requests) {
+        if (request.state === 'released') continue;
+        const totals = byModel[JSON.parse(request.metadata).model];
+        if (request.state !== 'reserved') { totals.providerRequests++; providerRequests++; }
+        if (request.state === 'settled') totals.settledNanoUsd += request.estimated;
+        else totals.pendingNanoUsd += request.reserved;
+      }
       return {
-        providerRequests: requests.filter(request => ['sent', 'unresolved', 'settled'].includes(request.state)).length,
-        settledNanoUsd: settled, pendingNanoUsd: pending, halted, actualBill, billingStatus,
+        providerRequests, settledNanoUsd: settled, pendingNanoUsd: pending, halted, actualBill, billingStatus, byModel,
       };
     },
     close() {
@@ -292,7 +325,7 @@ async function requestJudge(request, review) {
   return null;
 }
 
-async function runCase(row, request, spending, variant, instructions) {
+async function runCase(row, request, spending, variant, instructions, routing) {
   const start = performance.now(), costBefore = spending().settledNanoUsd;
   const basePrompt = candidateSystem + (instructions ? '\n顾问风格补充要求（服从上述数据和输出约束）：\n' + instructions : '');
   const messages = [];
@@ -311,13 +344,17 @@ async function runCase(row, request, spending, variant, instructions) {
       const turnMessages = [system(advisory ? basePrompt + '\n\n顾问分析\n' + advisory : basePrompt), ...messages];
       if (previousScope.length) turnMessages.push(user(JSON.stringify({ type: 'previous_tool_scope', calls: previousScope })));
       turnMessages.push(user(spec.question));
-      const complexity = routeComplexity(spec.question, { hasPriorScope: turnCalls.length > 1 });
+      const complexity = routeFlashComplexity(spec.question, { hasPriorScope: turnCalls.length > 1 });
       const options = complexity.mode === 'slow' ? { reasoningEffort: 'low' } : undefined;
       let attempt = 0;
       const diagnostics = [];
       candidateDiagnostics.push({ turn: turnCalls.length, attempts: diagnostics });
       const { response, validHistory, usedFallback } = await runTurn(
-        correcting => request ? request(turnMessages, 'candidate', correcting ? undefined : options) : scriptedCandidate(variant, row, spec, attempt++), turnMessages, calls,
+        correcting => {
+          if (!request) return scriptedCandidate(variant, row, spec, attempt++);
+          const candidateOptions = correcting ? undefined : options;
+          return request(turnMessages, 'candidate', routing === 'tiered-pro' ? { ...candidateOptions, family: row.family } : candidateOptions);
+        }, turnMessages, calls,
         !!request || variant === 'candidate', spec.question, diagnostics,
       );
       const scored = scoreTurn(spec, response, calls);
@@ -355,6 +392,7 @@ async function runCase(row, request, spending, variant, instructions) {
 
 export async function runGolden({ preset, version, runId, meter, variant, instructions = '' }) {
   const selected = selectCases(preset);
+  const routing = meter ? meter.routing ?? 'flash' : null;
   const spending = meter ? meter.spending : offlineSpending;
   const rows = [];
   let stop;
@@ -373,7 +411,7 @@ export async function runGolden({ preset, version, runId, meter, variant, instru
   for (const row of selected) {
     if (stop) rows.push({ id: row.id, family: row.family, title: row.title, status: 'NOT_RUN', reason: stop, issues: [], judge: null });
     else {
-      const result = await runCase(row, request, spending, variant, instructions);
+      const result = await runCase(row, request, spending, variant, instructions, routing);
       rows.push(result);
       if (result.status === 'BUDGET_BLOCKED' || consecutiveProviderFailures >= maxConsecutiveProviderFailures) stop = result.issues.at(-1).detail;
     }
@@ -381,7 +419,8 @@ export async function runGolden({ preset, version, runId, meter, variant, instru
   return { protocol: 'golden-evaluation/1', mode: meter ? 'live' : 'offline', evidence: meter
     ? '真实候选与裁判模型，使用冻结的公开原件摘录和模拟资料'
     : '脚本候选与裁判，使用冻结的公开原件摘录和模拟资料',
-  preset, ...presets[preset], exchangeCnyPerUsd, runId, version,
+  preset, ...(meter?.ceiling ?? presets[preset]), exchangeCnyPerUsd, runId, version,
   candidatePromptDigest: hash([candidateSystem, instructions, scopedAdvisoryPrompts, candidateRepair, finalOnly, contractReview]), suiteDigest, judgeVersion,
-  model: meter ? model : null, rows, spending: spending() };
+  // The legacy model field still identifies the common judge for golden-compare.
+  model: meter ? model : null, routing, routingDescription: routing ? routingDescriptions[routing] : null, rows, spending: spending() };
 }

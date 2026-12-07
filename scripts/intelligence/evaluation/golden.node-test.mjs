@@ -7,7 +7,7 @@ import { cases, sources } from './golden-cases.mjs';
 import { loadAdapter } from './golden-cli.mjs';
 import { ledgerConfig, model, openGoldenMeter, planGolden, runGolden, selectCases } from './golden-runner.mjs';
 import { checkCaseMetrics, dimensions, expectedClaims, judgeDetailLimit, needsContractRepair, normalizeFilters, scoreTurn, toolRead, validateJudge } from './golden-scorers.mjs';
-import { compareGolden, compareMarkdown, summarizeGolden } from './golden-report.mjs';
+import { compareGolden, compareMarkdown, runMarkdown, summarizeGolden } from './golden-report.mjs';
 import { BudgetLedger, usageCost } from './budget.mjs';
 
 async function withLedger(t) {
@@ -269,6 +269,53 @@ test('CNY ceilings stay fixed and both candidate and judge reserve in the same d
   } finally { reader.close(); }
 });
 
+test('tiered-pro reserves and settles both peak rates against one tightened budget', async t => {
+  const file = await withLedger(t);
+  const now = Date.now();
+  const config = ledgerConfig('full', 'two-rates', new Date(now).toISOString(), now, { routing: 'tiered-pro', ceilingCny: '3' });
+  assert.equal(config.total, 375_000_000);
+  assert.equal(planGolden('full', { routing: 'tiered-pro' }).ceilingNanoUsd, 625_000_000);
+  for (const [preset, ceilingCny] of [['full', '5.01'], ['full', '5.0001'], ['quick', '.51'], ['full', '0'], ['full', 'NaN']]) {
+    assert.throws(() => planGolden(preset, { ceilingCny }), /INVALID_GOLDEN_CEILING/);
+  }
+  assert.throws(() => planGolden('full', { routing: 'auto' }), /UNKNOWN_GOLDEN_ROUTING/);
+
+  const pro = 'deepseek-v4-pro';
+  const reportedUsage = { inputTokens: 200, cachedInputTokens: 100, outputTokens: 50, reasoningTokens: 20 };
+  let returnedModel, sends = 0;
+  const meter = openGoldenMeter(file, config, async (_messages, _signal, _delta, options) => {
+    sends++;
+    const reader = new BudgetLedger(file);
+    try {
+      const { settled, pending, held, requests } = reader.snapshot();
+      assert.equal(settled + pending + held, config.total);
+      const entry = requests.at(-1), bound = JSON.parse(entry.metadata);
+      assert.equal(bound.model, options.model);
+      const [input, output] = options.model === pro ? [1.32, 3.96] : [.3, 1.20];
+      assert.equal(entry.reserved, Math.ceil((bound.input * input + bound.output * output) / 1e6 * 1e9));
+    } finally { reader.close(); }
+    return { ...output({ ok: true }), ...reportedUsage, model: returnedModel };
+  });
+  try {
+    for (const alias of [pro, 'DeepSeek-V4-Pro', 'DeepSeek-V4-Pro-20261207']) {
+      returnedModel = alias;
+      await meter.request(transcript, 'candidate', { family: 'C' });
+    }
+    returnedModel = 'DeepSeek-V4.1-Flash';
+    await meter.request(transcript, 'judge', { family: 'D', reasoningEffort: 'low' });
+    assert.deepEqual(meter.spending().byModel, {
+      [pro]: { providerRequests: 3, settledNanoUsd: 3 * 332_640, pendingNanoUsd: 0 },
+      [model]: { providerRequests: 1, settledNanoUsd: 90_600, pendingNanoUsd: 0 },
+    });
+    await assert.rejects(meter.request([{ role: 'user', content: '测'.repeat(100_000) }], 'candidate', { family: 'D' }), /BUDGET_BLOCKED/);
+    assert.equal(sends, 4);
+    // A priced Flash alias is still invalid for an attempt reserved at the Pro rate.
+    await assert.rejects(meter.request(transcript, 'candidate', { family: 'D' }), /UNPRICED_RETURNED_MODEL/);
+    assert.ok(meter.spending().byModel[pro].pendingNanoUsd > 0);
+    assert.equal(meter.spending().halted, 'invalid_usage');
+  } finally { meter.close(); }
+});
+
 test('missing usage retains a reservation and stops requests, including the judge', async t => {
   const file = await withLedger(t);
   const config = ledgerConfig('quick', 'test-missing', new Date().toISOString());
@@ -283,10 +330,11 @@ test('missing usage retains a reservation and stops requests, including the judg
   try { assert.equal(reader.snapshot().requests[0].state, 'unresolved'); } finally { reader.close(); }
 });
 
-async function runFakeGolden(t, { preset = 'quick', judgeResponse, candidateResponse } = {}) {
+async function runFakeGolden(t, { preset = 'quick', routing = 'flash', judgeResponse, candidateResponse } = {}) {
   const file = await withLedger(t);
   const modelTurns = selectCases(preset).flatMap(row => row.turns);
-  const meter = openGoldenMeter(file, ledgerConfig(preset, 'test-fake-run', new Date().toISOString()), async (messages, _signal, _delta, options) => {
+  const config = ledgerConfig(preset, 'test-fake-run', new Date().toISOString(), Date.now(), { routing });
+  const meter = openGoldenMeter(file, config, async (messages, _signal, _delta, options) => {
     const last = messages.at(-1);
     if (messages[1].content.startsWith('{')) {
       const review = JSON.parse(messages[1].content);
@@ -297,13 +345,59 @@ async function runFakeGolden(t, { preset = 'quick', judgeResponse, candidateResp
     assert.ok(spec);
     const custom = candidateResponse?.(spec, messages, options);
     if (custom !== undefined) return custom;
-    if (last.content === spec.question) return output({ action: 'tool', ...spec.tool });
-    return output(sample(spec));
+    return { ...output(last.content === spec.question ? { action: 'tool', ...spec.tool } : sample(spec)), model: options.model };
   });
   try {
     return summarizeGolden(await runGolden({ preset, version: 'fake', runId: 'fake', meter }));
   } finally { meter.close(); }
 }
+
+test('tiered-pro routes all 22 C/D candidates including retries, and compares with the frozen phase3-final suite', async t => {
+  const baselineDigest = 'd6980ecf7e965dc561ad2fde4f0d5ccb9990b7b549d3432f3a48caee1c9bdaef';
+  const pro = 'deepseek-v4-pro';
+  const plan = planGolden('full', { routing: 'tiered-pro' });
+  assert.equal(plan.suiteDigest, baselineDigest);
+  assert.equal(planGolden('full').suiteDigest, baselineDigest);
+  assert.equal(plan.families.filter(family => family.candidateModel === pro).reduce((total, family) => total + family.count, 0), 22);
+  const seen = new Set();
+  let corrected = false, judges = 0;
+  const result = await runFakeGolden(t, { preset: 'full', routing: 'tiered-pro',
+    judgeResponse(_review, _messages, options) {
+      judges++;
+      assert.equal(options.model, model);
+      assert.equal(options.reasoningEffort, undefined);
+    },
+    candidateResponse(spec, messages, options) {
+      const row = cases.find(row => row.turns.includes(spec));
+      const wantsPro = ['C', 'D'].includes(row.family);
+      assert.equal(options.model, wantsPro ? pro : model);
+      if (wantsPro) {
+        seen.add(row.id);
+        assert.equal(options.reasoningEffort, 'low');
+      }
+      if (row.id === 'D01' && messages.at(-1).content === spec.question) return { ...output({ action: 'invalid' }), model: pro };
+      if (row.id === 'D01' && messages.at(-1).content.includes('上一条输出未符合约定')) {
+        corrected = true;
+        return { ...output({ action: 'tool', ...spec.tool }), model: pro };
+      }
+    },
+  });
+  assert.equal(corrected, true);
+  assert.equal(seen.size, 22);
+  assert.equal(judges, 60);
+  assert.equal(result.summary.ungraded, 0);
+  assert.equal(result.suiteDigest, baselineDigest);
+  assert.equal(result.routing, 'tiered-pro');
+  assert.equal(result.spending.byModel[pro].providerRequests, 45);
+  assert.equal(result.spending.byModel[model].providerRequests, 144);
+  assert.match(runMarkdown(result), /tiered-pro.*deepseek-v4-pro.*deepseek-flash/);
+  assert.match(runMarkdown(result), /deepseek-v4-pro\*\* · 供应商请求 45 次/);
+
+  const legacyBaseline = await runFakeGolden(t, { preset: 'full' });
+  delete legacyBaseline.routing;
+  delete legacyBaseline.routingDescription;
+  assert.equal(compareGolden(legacyBaseline, result).rows.length, 60);
+});
 
 test('quick metered execution routes tools and judges all five cases with an offline fake provider', async t => {
   const result = await runFakeGolden(t);

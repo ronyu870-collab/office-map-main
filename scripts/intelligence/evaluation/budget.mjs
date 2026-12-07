@@ -22,6 +22,13 @@ export function usageCost(value, rates) {
   return nanos(((input - cached) * rates.input + cached * rates.cachedInput + output * rates.output) / 1e6);
 }
 
+function validateRates(rates) {
+  for (const key of ['input', 'cachedInput', 'output']) {
+    if (!Number.isFinite(rates?.[key]) || rates[key] < 0) throw Error('INVALID_RATES');
+  }
+  if (rates.cachedInput > rates.input) throw Error('INVALID_RATES');
+}
+
 export class BudgetLedger {
   constructor(file, config) {
     mkdirSync(dirname(file), { recursive: true });
@@ -37,8 +44,8 @@ export class BudgetLedger {
       integer(config.total); integer(config.acceptance); integer(config.buffer);
       if (config.acceptance + config.buffer > config.total || !['USD', 'CNY'].includes(config.currency)) throw Error('INVALID_BUDGET');
       if (!config.taskId || !config.model || !config.pricingSource || !config.pricingCheckedAt) throw Error('PRICING_METADATA_REQUIRED');
-      for (const r of ['input', 'cachedInput', 'output']) if (!Number.isFinite(config.rates?.[r]) || config.rates[r] < 0) throw Error('INVALID_RATES');
-      if (config.rates.cachedInput > config.rates.input) throw Error('INVALID_RATES');
+      validateRates(config.rates);
+      for (const pricing of Object.values(config.additionalModelPricing ?? {})) validateRates(pricing.rates);
       this.db.prepare('INSERT INTO settings VALUES(1,?,NULL)').run(JSON.stringify(config));
       this.db.prepare('INSERT INTO pools(id,kind,remaining) VALUES(?,?,?)').run('acceptance-hold', 'hold', config.acceptance);
       this.db.prepare('INSERT INTO pools(id,kind,remaining) VALUES(?,?,?)').run('buffer-hold', 'hold', config.buffer);
@@ -46,6 +53,11 @@ export class BudgetLedger {
     const row = this.db.prepare('SELECT config FROM settings WHERE id=1').get();
     if (!row) throw Error('BUDGET_NOT_INITIALIZED');
     this.config = JSON.parse(row.config);
+  }
+  pricing(model) {
+    if (model === this.config.model) return this.config;
+    if (Object.hasOwn(this.config.additionalModelPricing ?? {}, model)) return this.config.additionalModelPricing[model];
+    throw Error('MODEL_CONFIG_CHANGED');
   }
   tx(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -105,22 +117,35 @@ export class BudgetLedger {
     });
   }
   settle(id, usage, bound) {
-    // Invalid usage leaves the existing reservation intact and stops all workers.
-    let amount;
-    try {
-      if (usage.model && ![this.config.model, ...(this.config.returnedModels ?? [])].includes(usage.model)) throw Error('UNPRICED_RETURNED_MODEL');
-      amount = usageCost(usage, this.config.rates);
-    }
-    catch (e) { this.tx(() => this.db.prepare('UPDATE settings SET halted=? WHERE id=1').run('invalid_usage')); throw e; }
-    return this.tx(() => {
+    let invalidUsage;
+    const settled = this.tx(() => {
       const row = this.db.prepare('SELECT * FROM requests WHERE id=?').get(id);
       if (!row || !['sent', 'unresolved'].includes(row.state)) throw Error('INVALID_TRANSITION');
+      let amount;
+      try {
+        const model = JSON.parse(row.metadata).model ?? this.config.model;
+        const pricing = this.pricing(model);
+        const returned = usage.model;
+        if (returned && returned !== model && !pricing.returnedModels?.includes(returned)
+          && !(pricing.returnedModelPrefix && typeof returned === 'string'
+            && returned.startsWith(pricing.returnedModelPrefix) && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(returned.slice(pricing.returnedModelPrefix.length)))) {
+          throw Error('UNPRICED_RETURNED_MODEL');
+        }
+        amount = usageCost(usage, pricing.rates);
+      } catch (error) {
+        // Retain the original reservation and persist the halt for all workers.
+        this.db.prepare('UPDATE settings SET halted=? WHERE id=1').run('invalid_usage');
+        invalidUsage = error;
+        return;
+      }
       this.db.prepare('UPDATE requests SET state=\'settled\',estimated=?,usage=? WHERE id=?').run(amount, JSON.stringify(usage), id);
       this.db.prepare('UPDATE pools SET remaining=remaining+? WHERE id=?').run(Math.max(0, row.reserved - amount), row.pool);
       if (amount > row.reserved || usage.inputTokens > bound.input || usage.outputTokens > bound.output)
         this.db.prepare('UPDATE settings SET halted=? WHERE id=1').run('usage_exceeded_reservation');
       return amount;
     });
+    if (invalidUsage) throw invalidUsage;
+    return settled;
   }
   finishWorkflow(id) {
     return this.tx(() => {
@@ -140,8 +165,7 @@ export function budgetedAdapter(adapter, ledger, workflow, attemptPrefix) {
   let sequence = 0;
   return async (messages, signal, onDelta, options) => {
     signal.throwIfAborted();
-    if (options.model !== ledger.config.model) throw Error('MODEL_CONFIG_CHANGED');
-    const bound = envelope(messages, options, ledger.config.rates), id = `${attemptPrefix}:${++sequence}`;
+    const bound = envelope(messages, options, ledger.pricing(options.model).rates), id = `${attemptPrefix}:${++sequence}`;
     ledger.reserve(id, workflow, bound.amount, { model: options.model, thinking: options.reasoningEffort ?? 'disabled', ...bound });
     ledger.sent(id);
     let result;

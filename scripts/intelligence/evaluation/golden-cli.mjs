@@ -9,9 +9,9 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const output = path.join(root, 'verification/ai-evaluation');
 const [command, ...args] = process.argv.slice(2);
 const supported = {
-  'golden-plan': ['preset'],
+  'golden-plan': ['preset', 'routing', 'ceiling-cny'],
   'golden-offline': ['preset', 'version', 'variant', 'run-id'],
-  'golden-live': ['preset', 'version', 'run-id', 'pricing-checked-at', 'candidate-instructions'],
+  'golden-live': ['preset', 'version', 'run-id', 'pricing-checked-at', 'candidate-instructions', 'routing', 'ceiling-cny'],
   'golden-compare': ['baseline', 'candidate', 'report-id'],
 };
 
@@ -58,7 +58,8 @@ export async function loadAdapter() {
 async function main() {
   const options = flags();
   const preset = options.preset ?? 'full';
-  if (command === 'golden-plan') return console.log(JSON.stringify(planGolden(preset), null, 2));
+  const runOptions = { routing: options.routing, ceilingCny: options['ceiling-cny'] };
+  if (command === 'golden-plan') return console.log(JSON.stringify(planGolden(preset, runOptions), null, 2));
   await mkdir(output, { recursive: true });
   if (command === 'golden-compare') {
     if (!options.baseline || !options.candidate) throw Error('GOLDEN_RUN_IDS_REQUIRED');
@@ -68,13 +69,13 @@ async function main() {
     await deliver(path.join(output, 'golden-comparison-' + name(options['report-id'] ?? randomUUID())), report, compareMarkdown(report));
     return;
   }
-  planGolden(preset);
   const offline = command === 'golden-offline';
+  if (offline) planGolden(preset);
   const variant = options.variant ?? 'baseline';
   if (offline && !['baseline', 'candidate'].includes(variant)) throw Error('UNKNOWN_GOLDEN_SCRIPTED_VARIANT');
   const runId = name(options['run-id'] ?? randomUUID());
   const version = name(options.version ?? (offline ? variant : runId));
-  const config = offline ? null : ledgerConfig(preset, runId, options['pricing-checked-at']);
+  const config = offline ? null : ledgerConfig(preset, runId, options['pricing-checked-at'], Date.now(), runOptions);
   if (!offline && (process.env.COLLIERS_EVAL_OFFLINE === '1' || !process.env.DEEPSEEK_API_KEY?.trim())) {
     throw Error('GOLDEN_LIVE_KEY_OR_NETWORK_MODE_UNAVAILABLE');
   }

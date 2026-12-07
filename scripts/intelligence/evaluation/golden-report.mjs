@@ -74,7 +74,11 @@ export function runMarkdown(run) {
     `**${md(run.version)}** · ${s.passed}/${s.total} 题通过，${s.failed} 题失分，${s.ungraded} 题未评分。`, '',
     run.mode === 'offline' ? run.evidence + '。供应商请求与费用均为零。'
       : run.evidence + `。本轮预算 ¥${run.ceilingCny.toFixed(2)}。供应商账单待核对。`,
-    ...(run.mode === 'live' ? [cost(run.spending)] : []), '',
+    ...(run.mode === 'live' ? [
+      ...(run.routingDescription ? [`分流模式 ${md(run.routingDescription)}`] : []),
+      cost(run.spending),
+      ...Object.entries(run.spending.byModel ?? {}).map(([model, spending]) => `- **${md(model)}** · ${cost(spending)}`),
+    ] : []), '',
     '## 分题族结果', '', '| 题族 | 通过 | 失分 | 未评分 |', '| --- | ---: | ---: | ---: |',
     ...run.byFamily.map(item => `| ${item.name} | ${item.passed}/${item.total} | ${item.failed} | ${item.ungraded} |`),
     '', '## 裁判评分', '', '| 维度 | 平均分 / 5 |', '| --- | ---: |',

@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { isStepCount, streamText, tool } from 'ai';
 import { z } from 'zod';
+import type { RegisteredModel } from '@/src/lib/intelligence/control/config';
+import { routeComplexity } from './complexityRouter.mjs';
 import { errorDetails } from './errors';
 import { controlledSdkModel, estimateRequestTokens, readModelControl } from './modelControl';
 import { fixture, identity, sessionId } from './testFixture';
@@ -12,11 +14,16 @@ const requestId = sessionId;
 const signal = new AbortController().signal;
 beforeEach(() => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'test-provider-token');
+  vi.stubEnv('DEEPSEEK_API_BASE_URL', undefined);
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-flash');
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL_PROFESSIONAL', undefined);
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', undefined);
   vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
   vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', undefined);
   vi.stubEnv('AI_AGENT_PROVIDER_TIMEOUT_MS', undefined);
   vi.stubEnv('AI_OPENAI_ENABLED', '');
+  vi.stubGlobal('fetch', vi.fn(() => { throw Error('UNMOCKED_PROVIDER_REQUEST'); }));
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
@@ -95,6 +102,99 @@ it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admit
   expect(runtime.maxOutputTokens).toBe(8192);
   expect(runtime.timeout).toBe(35_000);
   expect(db.calls.filter(call => call.name === 'ai_model_budget' && call.args.p_action === 'reserve')).toHaveLength(3);
+});
+
+function publishModels(db: ReturnType<typeof fixture>, proOverride: Partial<RegisteredModel> = {}) {
+  const flash: RegisteredModel = { id: 'approved-flash', provider: 'deepseek', model: 'deepseek-flash', name: 'Flash',
+    enabled: true, verification: 'verified', verifiedAt: '2026-12-07T00:00:00Z', tools: true, structured: true, streaming: true,
+    reasoning: true, continuation: true, contextLimit: null, outputLimit: 8192, inputRate: .3, cachedInputRate: null,
+    outputRate: 1.2, currency: 'USD', priceSource: 'fixture', priceDate: null };
+  const pro = { ...flash, id: 'approved-pro', model: 'deepseek-v4-pro', name: 'Pro', ...proOverride };
+  const limits = { tokens: 20000, usd: .1, outputTokens: 4096, timeoutMs: 32_000, attempts: 4, tools: 4 };
+  const normal = { model: flash.id, fallback: null, limits };
+  Object.assign(db.control, { version: sessionId, models: [flash, pro], config: { protocol: 'ai-control-config/1',
+    modes: { quick: normal, professional: normal, deep: { ...normal, model: pro.id, limits: { ...limits, usd: .20 } } },
+    purposes: { semantic_intent: null, synthesis: null },
+    budget: { kind: 'hard', dailyUsd: 1, monthlyUsd: 5, testDailyUsd: 0, warningPercent: [80] }, disabledTools: [] } });
+}
+
+it.each([
+  ['环境启用', false, 'environment-deepseek-deepseek-v4-pro'],
+  ['控制中心批准', true, 'approved-pro'],
+] as const)('%s 时只给深度任务用 Pro，并用峰时费率预留结算', async (_scenario, published, registrationId) => {
+  const db = fixture(), actor = identity();
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', 'deepseek-v4-pro');
+  if (published) publishModels(db);
+  const control = await readModelControl(db.client, actor, signal);
+  const args = { client: db.client, identity: actor, requestId, control, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined };
+  const fetchProvider = vi.fn<typeof fetch>(async () => modelResponse());
+  vi.stubGlobal('fetch', fetchProvider);
+  const runtime = controlledSdkModel({ ...args, complexity: routeComplexity('写一份企业选址提案') });
+  expect(runtime.destination).toMatchObject({ modelId: 'deepseek-v4-pro', registrationId,
+    rates: { inputUsdPerMillion: 1.32, outputUsdPerMillion: 3.96 } });
+  if (published) expect(runtime.destination.limits.maxTaskUsd).toBe(.1);
+  const response = streamText({ model: runtime.model, providerOptions: runtime.providerOptions,
+    prompt: '分析选址取舍', maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0 });
+  expect(await response.text).toBe('结果');
+  const body = String(fetchProvider.mock.calls[0][1]?.body);
+  expect(JSON.parse(body)).toMatchObject({ model: 'deepseek-v4-pro', thinking: { type: 'enabled' }, reasoning_effort: 'high' });
+  expect(db.calls.find(call => call.args.p_action === 'reserve')?.args.p_input).toMatchObject({ modelId: registrationId,
+    reserveUsd: (estimateRequestTokens(body) * 1.32 + runtime.maxOutputTokens * 3.96) / 1e6 });
+  await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+  expect(db.calls.find(call => call.args.p_action === 'settle')?.args.p_input).toMatchObject({ estimateUsd: (20 * 1.32 + 2 * 3.96) / 1e6 });
+  for (const [query, options] of [['你好', undefined], ['对比两楼的租金', { deepseek: { reasoningEffort: 'low' } }]] as const) {
+    const ordinary = controlledSdkModel({ ...args, complexity: routeComplexity(query) });
+    expect(ordinary.destination.modelId).toBe('deepseek-flash');
+    expect(ordinary.providerOptions).toEqual(options);
+  }
+});
+
+it.each(['unconfigured', 'unverified', 'disabled'])('falls back to low-thinking Flash when Pro is %s', async availability => {
+  const db = fixture(), actor = identity();
+  if (availability !== 'unconfigured') {
+    vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', 'deepseek-v4-pro');
+    publishModels(db, availability === 'unverified' ? { verification: 'unverified' } : {});
+    if (availability === 'disabled') Object.assign(db.control, { disabledModels: ['approved-pro'] });
+  }
+  const control = await readModelControl(db.client, actor, signal);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, control, signal, classification: 'internal',
+    checkAuthority: async () => undefined, complexity: routeComplexity('重写提案里的招商策略') });
+  expect(runtime.destination).toMatchObject({ modelId: 'deepseek-flash', rates: { inputUsdPerMillion: .3, outputUsdPerMillion: 1.2 } });
+  const fetchProvider = vi.fn<typeof fetch>(async () => modelResponse());
+  vi.stubGlobal('fetch', fetchProvider);
+  expect(await streamText({ model: runtime.model, providerOptions: runtime.providerOptions, prompt: '重写策略',
+    maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0 }).text).toBe('结果');
+  expect(JSON.parse(String(fetchProvider.mock.calls[0][1]?.body))).toMatchObject({ model: 'deepseek-flash',
+    thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+  await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+});
+
+it('blocks a prepared Pro request when the control center disables it before admission', async () => {
+  const db = fixture(), actor = identity();
+  publishModels(db);
+  const control = await readModelControl(db.client, actor, signal);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, control, signal, classification: 'internal',
+    checkAuthority: async () => undefined, complexity: routeComplexity('企业选址综合权衡预算和交付') });
+  expect(runtime.destination.modelId).toBe('deepseek-v4-pro');
+  Object.assign(db.control, { disabledModels: ['approved-pro'] });
+  const parts = await Array.fromAsync(streamText({ model: runtime.model, providerOptions: runtime.providerOptions,
+    prompt: '综合比较选址', maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0 }).fullStream);
+  const failure = parts.find(part => part.type === 'error');
+  expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('POLICY_DENIED');
+  expect(fetch).not.toHaveBeenCalled();
+  expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
+});
+
+it('keeps Pro behind the explicit deep setting when a legacy chat setting names Pro', async () => {
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-v4-pro');
+  const db = fixture(), actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const args = { client: db.client, identity: actor, requestId, control, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined };
+  for (const query of ['你好', '两栋楼各自的租金', '写季度市场简报']) {
+    expect(controlledSdkModel({ ...args, complexity: routeComplexity(query) }).destination.modelId).toBe('deepseek-flash');
+  }
 });
 
 it('keeps smaller deployment caps and rejects slow mode before fetch when its reservation cannot fit', async () => {
