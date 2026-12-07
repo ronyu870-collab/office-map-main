@@ -1,11 +1,22 @@
+import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
+import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
 
 export const pitchThemeIds = [
+  'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate',
   'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
 ] as const;
 export const pitchVariants = {
   // Keep the original variant IDs valid for saved decks.
-  cover: ['editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
+  cover: ['atelier-editorial', 'editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
+  'executive-summary': ['board-brief', 'decision-split'],
+  'dual-showcase': ['side-by-side', 'building-compare', 'editorial-feature'],
+  'cost-waterfall': ['bridge'],
+  'positioning-matrix': ['quadrants'],
+  'location-schematic': ['transit'],
+  'stacking-plan': ['vertical'],
+  'credentials-team': ['method-team'],
+  'closing-contact': ['contact'],
   'key-points': ['structured-grid', 'anchor-split', 'numbered-cards', 'numbered-brief'],
   'chart-insight': ['dual-split', 'kpi-band-chart', 'wide-chart'],
   spotlight: ['photo-left', 'banner-trio', 'data-only', 'photo-top'],
@@ -26,12 +37,22 @@ const amount = z.number().nonnegative();
 const pct = z.number().min(-100);
 const note = z.object({ heading: text, body: text });
 const fact = z.object({ label: text, value: text });
-const metric = fact.extend({ detail: text.optional() });
+const metric = fact.extend({ detail: text.optional(), delta: text.optional() });
 const score = z.number().min(0).max(100);
+const point = z.object({ x: score, y: score });
+const namedPoint = point.extend({ name: text });
+const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall'] as const;
+export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
 const media = z.object({
   src: text,
   alt: text,
   fit: z.enum(['cover', 'contain']).optional(),
+  position: z.enum(['top', 'center', 'bottom']).optional(),
+});
+
+const summaryBar = z.object({
+  name: text, sub: text.optional(), primary: amount, secondary: amount.optional(),
+  totalLabel: text, note: text.optional(), muted: z.boolean().optional(),
 });
 
 export const MAX_LEASE_TERM_MONTHS = 1200;
@@ -54,7 +75,7 @@ export const leaseCostCandidateSchema = z.object({
 });
 
 export const pitchChartSchema = z.object({
-  type: z.enum(['bar', 'line']),
+  type: z.enum(chartTypes),
   unit: text,
   categories: z.array(text).min(1).max(8),
   series: z.array(z.object({
@@ -62,6 +83,9 @@ export const pitchChartSchema = z.object({
     values: z.array(z.number()),
   })).min(1).max(4),
   stacked: z.boolean().optional(),
+  secondaryUnit: text.optional(),
+  budget: z.number().optional(),
+  focusIndex: z.number().int().min(0).optional(),
 }).superRefine((chart, ctx) => {
   chart.series.forEach((series, index) => {
     if (series.values.length !== chart.categories.length) {
@@ -71,6 +95,18 @@ export const pitchChartSchema = z.object({
   if (chart.type === 'line' && chart.stacked) {
     ctx.addIssue({ code: 'custom', path: ['stacked'], message: '仅柱状图可堆叠' });
   }
+  const issue = (field: string, message: string) => ctx.addIssue({ code: 'custom', path: [field], message });
+  if (chart.type === 'combo' && (chart.series.length !== 2 || !chart.secondaryUnit)) issue('series', '组合图须有两组数据和两轴单位');
+  if (chart.type === 'donut' && (chart.series.length !== 1 || chart.series[0].values.some(value => value < 0)
+    || !chart.series[0].values.some(value => value > 0))) issue('series', '圆环图须有一组非负数且总和大于零');
+  if (chart.type === 'waterfall') {
+    const [first, ...rest] = chart.series[0].values;
+    const end = rest.pop();
+    const expected = rest.reduce((sum, value) => sum + value, first);
+    if (chart.series.length !== 1 || !rest.length || end === undefined || !Number.isFinite(expected)
+      || Math.abs(expected - end) > Math.max(1, Math.abs(expected)) * 1e-9) issue('series', '瀑布图终值须等于起点与变动项之和');
+  }
+  if (chart.focusIndex !== undefined && chart.focusIndex >= chart.categories.length) issue('focusIndex', '高亮项须对应图表分类');
 });
 
 const baseSlide = z.object({
@@ -78,6 +114,7 @@ const baseSlide = z.object({
   title: text,
   subtitle: text.optional(),
   sourceNote: text.optional(),
+  speakerNotes: z.string().optional(),
 });
 
 export const pitchSlideSchema = z.discriminatedUnion('kind', [
@@ -86,6 +123,73 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     variant: z.enum(pitchVariants.cover),
     recommendation: text,
     image: media.optional(),
+    meta: z.array(fact).min(1).max(4).optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('executive-summary'),
+    variant: z.enum(pitchVariants['executive-summary']),
+    verdict: text,
+    metrics: z.array(metric).min(2).max(4),
+    rationale: z.array(note).min(2).max(3),
+    image: media.optional(),
+    bars: z.array(summaryBar).min(1).max(4).optional(),
+    barsUnit: text.optional(),
+    barsHeading: text.optional(),
+    barsLegend: z.tuple([text, text]).optional(),
+    actions: z.array(note.extend({ tag: text.optional() })).min(1).max(4),
+    target: fact.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('dual-showcase'),
+    variant: z.enum(pitchVariants['dual-showcase']),
+    properties: z.array(z.object({
+      name: text,
+      submarket: text,
+      tagline: text,
+      recommended: z.boolean().optional(),
+      image: media.optional(),
+      facts: z.array(fact.extend({ ratio: score.optional() })).min(3).max(4),
+      note: text.optional(),
+      specs: text.optional(),
+      headlineMetric: text.optional(),
+      strength: text.optional(),
+      watchout: text.optional(),
+      role: text.optional(),
+    })).min(2).max(3),
+    takeaway: text,
+    takeawayMetric: text.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('cost-waterfall'), variant: z.literal('bridge'), unit: text,
+    start: z.object({ label: text, value: amount }),
+    adjustments: z.array(z.object({ label: text, value: z.number() })).min(1).max(5),
+    endLabel: text, budget: amount.optional(), actions: z.array(note).min(1).max(4),
+  }).refine(({ start, adjustments }) => Number.isFinite(adjustments.reduce((total, item) => total + item.value, start.value)), { message: '合计超出数值范围' }),
+  baseSlide.extend({
+    kind: z.literal('positioning-matrix'), variant: z.literal('quadrants'),
+    axes: z.object({ xLow: text, xHigh: text, yLow: text, yHigh: text }),
+    preferred: z.enum(['upper-left', 'upper-right', 'lower-left', 'lower-right']).default('upper-right'),
+    points: z.array(namedPoint).max(6), insights: z.array(note).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('location-schematic'), variant: z.literal('transit'),
+    routes: z.array(z.object({ name: text, points: z.array(point.extend({ station: text.optional() })).min(2).max(8) })).max(4),
+    properties: z.array(namedPoint).max(6), commutes: z.array(fact).max(4), insights: z.array(note).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('stacking-plan'), variant: z.literal('vertical'),
+    floors: z.array(z.object({ label: text, area: amount.optional(), status: z.enum(floorStatuses) })).max(14),
+    stackingReference: pinnedVisualInput.refine(pin => pin.kind === 'stacking-plan' && pin.origin.type === 'stacking-snapshot').optional(),
+    specs: z.array(fact).max(5), delivery: fact.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('credentials-team'), variant: z.literal('method-team'),
+    method: z.array(note).length(4), team: z.array(z.object({ name: text, role: text, experience: text })).max(4),
+    trackRecord: z.array(fact).max(4).optional(), commitment: fact.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('closing-contact'), variant: z.literal('contact'),
+    message: text.optional(), contacts: z.array(fact).max(4), image: media.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('key-points'),
@@ -203,6 +307,10 @@ export const pitchDeckSchema = z.object({
   title: text,
   themeId: pitchThemeIdSchema.default('warm-editorial'),
   slides: z.array(pitchSlideSchema).min(1),
+  language: pitchLanguageSchema.optional(),
+  tone: pitchToneSchema.optional(),
+  restrictedSource: z.literal(true).optional(),
+  handoffFingerprint: visualSha256.optional(),
 }).superRefine(({ slides }, ctx) => {
   if (new Set(slides.map(({ id }) => id)).size !== slides.length) {
     ctx.addIssue({ code: 'custom', path: ['slides'], message: '页面标识须唯一' });

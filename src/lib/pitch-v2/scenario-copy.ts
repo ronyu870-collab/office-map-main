@@ -3,6 +3,8 @@ import { advisoryCopy } from './copy-guard';
 import { outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { PitchWritingPort } from './planner';
 import type { PitchBuilding } from './server-data';
+import { pitchCopy, type PitchLanguage } from './locale';
+import { localizedTerm } from './localized-copy';
 import type { PitchChart } from './types';
 
 const copyByScenario: Record<PitchScenario, Record<string, string>> = {
@@ -53,13 +55,13 @@ export async function writeScenarioInsights(
   market: PitchMarketSnapshot | undefined,
 ) {
   const slots = Object.entries(copyByScenario[scenario]).filter(([key]) =>
-    plan.slides.some(slide => key.startsWith(`${slide.id}.`) && !slide.aiEvidence && !outlineEvidenceTopic(slide)));
-  const topics = plan.slides.flatMap(slide => slide.customTopic ?? []);
+    plan.slides.some(slide => key.startsWith(`${slide.id}.`) && !slide.aiEvidence && !slide.handoffEvidence && !outlineEvidenceTopic(slide)));
+  const topics = plan.slides.flatMap(slide => slide.handoffEvidence || slide.aiEvidence || outlineEvidenceTopic(slide) ? [] : slide.customTopic ?? []);
   if (!slots.length && !topics.length) return;
   // Use the freshly read catalog and statistics. Source excerpts and AI reference pages stay in the deck.
   const candidates = buildings.map(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>
     ({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }));
-  const output = await write({ stage: 'insights', brief: JSON.stringify({
+  const output = await write({ stage: 'insights', language: plan.language, tone: plan.tone, brief: JSON.stringify({
     scenario, guidance: commercialAdvisory[scenario], clientRequest: plan.prompt,
     series: market?.series, candidates, slots: Object.fromEntries(slots), topics,
   }) }).catch(() => undefined);
@@ -76,8 +78,9 @@ export async function writeScenarioInsights(
   };
 }
 
-export function pairedMarketObservation(market: PitchMarketSnapshot | undefined, chart: PitchChart) {
-  const direction = (delta: number) => delta > 0 ? '上行' : delta < 0 ? '下行' : '持平';
+export function pairedMarketObservation(market: PitchMarketSnapshot | undefined, chart: PitchChart, language?: PitchLanguage) {
+  const direction = (delta: number, en = false) => delta > 0 ? (en ? 'rose' : '上行')
+    : delta < 0 ? (en ? 'fell' : '下行') : (en ? 'held steady' : '持平');
   const observations = chart.series.flatMap(({ name }) => {
     const rent = market?.series.find(row => row.name === name && (row.metric ?? 'rent') === 'rent');
     const vacancy = market?.series.find(row => row.name === name && row.metric === 'vacancy');
@@ -86,7 +89,8 @@ export function pairedMarketObservation(market: PitchMarketSnapshot | undefined,
       rent.categories.includes(period) && vacancy.categories.includes(period)).slice(-2);
     if (!start || !end) return [];
     const change = (row: typeof rent) => row.values[row.categories.indexOf(end)] - row.values[row.categories.indexOf(start)];
-    return [`${name}（${start} 至 ${end}）净有效租金${direction(change(rent))}、空置率${direction(change(vacancy))}`];
+    return [pitchCopy(language, `${name}（${start} 至 ${end}）净有效租金${direction(change(rent))}、空置率${direction(change(vacancy))}`,
+      `${localizedTerm(name, 'en')} (${start}–${end}): effective rent ${direction(change(rent), true)}; vacancy ${direction(change(vacancy), true)}`)];
   });
   return observations[0];
 }

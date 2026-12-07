@@ -1,0 +1,66 @@
+import type { PitchScenario } from './outline-types';
+import type { PitchMedia } from './types';
+
+export const pitchMediaCategories = {
+  cover: '封面与章节', market: '北京商圈', interior: '大堂空间', industry: '行业配套',
+} as const;
+export type PitchMediaCategory = keyof typeof pitchMediaCategories;
+
+const entries = {
+  dawn: ['cover', 'cover-cbd-dawn', 'CBD 清晨天际线'],
+  twilight: ['cover', 'cover-cbd-twilight', 'CBD 蓝调夜景'],
+  headquarters: ['cover', 'cover-headquarters-facade', '核心区总部立面'],
+  facade: ['cover', 'cover-architectural-facade', '现代建筑立面'],
+  closing: ['cover', 'closing-city-dusk', '城市黄昏'],
+  divider: ['cover', 'divider-minimal-stone', '极简石材光影'],
+  cbd: ['market', 'submarket-cbd-towers', 'CBD 商务楼群'],
+  wangjing: ['market', 'submarket-wangjing-tech', '望京科技园区'],
+  lize: ['market', 'submarket-lize-atrium', '丽泽商务中庭'],
+  yansha: ['market', 'submarket-yansha-embassy', '燕莎使馆区街景'],
+  lobby: ['interior', 'interior-grand-lobby', '写字楼抵达大堂'],
+  boardroom: ['interior', 'interior-boardroom-skyline', '高空董事会议室'],
+  lounge: ['interior', 'interior-executive-lounge', '行政会客厅'],
+  law: ['industry', 'industry-law-reception', '律所接待空间'],
+  finance: ['industry', 'industry-finance-trading', '金融交易办公空间'],
+  tech: ['industry', 'industry-tech-collaboration', '科技协作办公空间'],
+  lifeScience: ['industry', 'industry-life-science', '生命科学办公空间'],
+  terrace: ['industry', 'space-esg-terrace', '绿色屋顶露台'],
+  elevators: ['industry', 'space-elevator-core', '电梯厅与垂直动线'],
+} as const satisfies Record<string, readonly [PitchMediaCategory, string, string]>;
+
+type PhotoKey = keyof typeof entries;
+type CatalogPhoto = PitchMedia & { category: PitchMediaCategory };
+
+export const pitchPhotos = Object.fromEntries(Object.entries(entries).map(([id, [category, file, alt]]) => [
+  id, { category, src: `/pitch-studio/${file}.webp`, alt },
+])) as Record<PhotoKey, CatalogPhoto>;
+
+export const pitchMediaCatalog = Object.values(pitchPhotos);
+
+export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 'space', authorized }: {
+  scenario?: PitchScenario;
+  submarket?: string;
+  topic?: string;
+  use?: 'cover' | 'market' | 'space' | 'closing' | 'divider';
+  authorized?: PitchMedia;
+}): PitchMedia {
+  if (authorized) return authorized;
+  if (use === 'closing') return pitchPhotos.closing;
+  if (use === 'divider') return pitchPhotos.divider;
+  const market = /望京|酒仙桥|Wangjing/i.test(submarket) ? pitchPhotos.wangjing
+    : /丽泽|Lize/i.test(submarket) ? pitchPhotos.lize : /燕莎|使馆|Yansha/i.test(submarket) ? pitchPhotos.yansha
+      : /CBD|国贸|建国门/i.test(submarket) ? pitchPhotos.cbd : undefined;
+  if (use === 'market') return market ?? pitchPhotos.headquarters;
+  if (use === 'cover') {
+    if (scenario === 'quarterly-brief') return pitchPhotos.twilight;
+    if (scenario === 'single-building' || scenario === 'leasing-agency') return market ?? pitchPhotos.headquarters;
+    return market && market !== pitchPhotos.cbd ? market : pitchPhotos.dawn;
+  }
+  if (/ESG|露台|绿色/i.test(topic)) return pitchPhotos.terrace;
+  if (/电梯|候梯|垂直动线/.test(topic)) return pitchPhotos.elevators;
+  if (/律所|律师|法律|law firm/i.test(topic)) return pitchPhotos.law;
+  if (/金融|投行|交易|finance/i.test(topic)) return pitchPhotos.finance;
+  if (/医药|制药|生命科学|pharma/i.test(topic)) return pitchPhotos.lifeScience;
+  if (/科技|互联网|研发|technology/i.test(topic)) return pitchPhotos.tech;
+  return market ?? (scenario === 'leasing-agency' ? pitchPhotos.lobby : pitchPhotos.boardroom);
+}

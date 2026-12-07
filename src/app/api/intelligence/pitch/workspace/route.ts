@@ -17,4 +17,10 @@ export async function GET(request: Request) {
     );
   }
 }
-export const POST = GET;
+export async function POST(request: Request) {
+  if (new URL(request.url).searchParams.get('action') === 'share_v2_create') {
+    const { createV2ClientShare } = await import('@/src/lib/pitch/workspace/sharing-v2');
+    return createV2ClientShare(request);
+  }
+  return GET(request);
+}

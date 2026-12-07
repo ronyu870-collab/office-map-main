@@ -20,10 +20,9 @@ function attachment(title: string, format: keyof typeof mime) {
 
 export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
   const images = deck.slides.flatMap(slide => {
-    if (slide.kind === 'cover' || slide.kind === 'spotlight') return [slide.image];
+    if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') return slide.properties.map(property => property.image);
     if (slide.kind === 'freeform') return slide.images ?? [];
-    if (slide.kind === 'property-gallery') return slide.properties.map(property => property.image);
-    return [];
+    return 'image' in slide ? [slide.image] : [];
   });
   if (images.some(image => image && !isPitchExportImageSource(image.src))) {
     return Response.json({ error: '请使用工作台图库或上传 PNG、JPEG、WebP 图片。' }, { status: 400, headers: noStore });

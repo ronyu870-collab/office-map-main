@@ -1,0 +1,436 @@
+import { pitchCopy } from './locale';
+import type { PitchBox, PitchMark, PitchPage } from './themes';
+import type { PitchChart, PitchSlide } from './types';
+
+type GraphicMark = Extract<PitchMark, { kind: 'text' | 'line' | 'surface' | 'polygon' }>;
+export type CommercialColors = Pick<PitchPage, 'palette' | 'chartColors' | 'highlightSoft' | 'language'>;
+export type CommercialGraphicSlide = Extract<PitchSlide, { kind: 'cost-waterfall' | 'positioning-matrix' | 'location-schematic' | 'stacking-plan' }>;
+export const commercialBody = 14;
+const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+export const chartNumber = (amount: number) => format.format(amount);
+export const signedChartNumber = (amount: number) => amount > 0 ? '+' + chartNumber(amount) : chartNumber(amount);
+export const isAdvancedChart = (chart: PitchChart) => chart.type !== 'line' && chart.type !== 'bar';
+const total = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0);
+const niceStep = (size: number) => {
+  const base = 10 ** Math.floor(Math.log10(size || 1));
+  return base * ([1, 2, 2.5, 5, 10].find(step => step * base >= size) ?? 10);
+};
+
+export function waterfallChart(slide: Extract<PitchSlide, { kind: 'cost-waterfall' }>): PitchChart {
+  const changes = slide.adjustments.map(item => item.value);
+  return {
+    type: 'waterfall', unit: slide.unit, budget: slide.budget,
+    categories: [slide.start.label, ...slide.adjustments.map(item => item.label), slide.endLabel],
+    series: [{ name: slide.unit, values: [slide.start.value, ...changes, slide.start.value + total(changes)] }],
+  };
+}
+
+export function waterfallScale(chart: PitchChart) {
+  const values = chart.series[0].values;
+  let running = values[0];
+  const steps = values.map((amount, i) => {
+    const boundary = i === 0 || i === values.length - 1;
+    if (boundary) return { start: 0, end: amount, amount, boundary };
+    const start = running;
+    running += amount;
+    return { start, end: running, amount, boundary };
+  });
+  const levels = steps.flatMap(step => step.boundary ? [step.end] : [step.start, step.end]);
+  if (chart.budget !== undefined) levels.push(chart.budget);
+  const low = Math.min(...levels);
+  const high = Math.max(...levels);
+  const spread = Math.max(1, high - low);
+  // Leave a continuous baseline under the shortest total bar and expose the actual起算值.
+  const interval = 10 ** Math.floor(Math.log10(spread));
+  const floor = low > spread * 3 ? Math.max(0, Math.floor((low - spread * .34) / interval) * interval) : Math.min(low, 0);
+  return { steps, floor, ceiling: Math.max(high + spread * .21, floor + 1), broken: floor > 0 };
+}
+
+function painter(colors: CommercialColors) {
+  const { palette } = colors;
+  const marks: GraphicMark[] = [];
+  return {
+    marks,
+    text(text: string, x: number, y: number, w: number, align: 'left' | 'center' | 'right' = 'left', bold = false, color = palette.ink, h = 20) {
+      marks.push({ kind: 'text', text, box: { x, y, w, h }, size: commercialBody, color, align, bold });
+    },
+    line(x1: number, y1: number, x2: number, y2: number, color = palette.line, thickness = .75, dashed = false) {
+      marks.push({ kind: 'line', x1, y1, x2, y2, color, thickness, dashed });
+    },
+    box(x: number, y: number, w: number, h: number, color: string) {
+      if (w > 0 && h > 0) marks.push({ kind: 'surface', box: { x, y, w, h }, shape: 'rectangle', color });
+    },
+    dot(x: number, y: number, r: number, color: string) {
+      marks.push({ kind: 'surface', box: { x: x - r, y: y - r, w: r * 2, h: r * 2 }, shape: 'circle', color });
+    },
+  };
+}
+
+export const stackedLegendColors = (colors: CommercialColors) => [colors.palette.ink, colors.chartColors[1]];
+
+export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: CommercialColors, showLegend = true): GraphicMark[] {
+  const { palette, chartColors } = colors;
+  const { x, y, w, h } = box;
+  const p = painter(colors);
+  const axisWidth = 54;
+  const left = x + axisWidth + 6;
+  const right = x + w - (chart.type === 'combo' ? axisWidth + 5 : 10);
+  const top = y + (showLegend ? 42 : 24);
+  const waterfallFooter = (w < 420 ? 89 : 59) + (colors.language === 'bilingual' ? 16 : 0);
+  const bottom = y + h - (chart.type === 'waterfall' ? waterfallFooter : showLegend ? 51 : 33);
+  const width = right - left;
+  const plotHeight = bottom - top;
+  const step = width / chart.categories.length;
+  const center = (i: number) => left + (i + .5) * step;
+  const scale = (minimum: number, maximum: number) => (value: number) =>
+    bottom - (value - minimum) / (maximum - minimum || 1) * plotHeight;
+  const ticks = (map: (value: number) => number, min: number, max: number, rightAxis = false) => {
+    const step = niceStep((max - min) / 4);
+    for (let i = Math.ceil(min / step); i <= Math.floor(max / step + 1e-8); i++) {
+      const value = i * step;
+      const at = map(value);
+      if (!rightAxis) p.line(left, at, right, at);
+      p.text(chartNumber(value), rightAxis ? right + 5 : x, at - 9, axisWidth, rightAxis ? 'left' : 'right', false, palette.secondary);
+    }
+  };
+  const labels = () => chart.categories.forEach((label, i) => {
+    const pair = chart.type === 'waterfall' && colors.language === 'bilingual' && label.includes(' / ');
+    p.text(pair ? label.replace(' / ', '\n') : label, center(i) - step / 2, bottom + 8, step, 'center', false, palette.ink, pair ? 38 : 20);
+  });
+  const legend = (names: string[]) => {
+    if (!showLegend) return;
+    const segment = w / names.length;
+    names.forEach((name, i) => {
+      p.box(x + i * segment + 4, y + h - 12, 8, 8, i === 0 ? palette.ink : chart.type === 'combo' ? palette.accent : chartColors[i]);
+      p.text(name, x + i * segment + 17, y + h - 18, segment - 17);
+    });
+  };
+
+  if (chart.type === 'waterfall') {
+    const { steps, floor, ceiling, broken } = waterfallScale(chart);
+    const map = scale(floor, ceiling);
+    const bar = step * .54;
+    p.text(chart.unit, x + 3, y, w - 6, 'left', false, palette.secondary);
+    p.line(left, top, left, bottom, palette.line);
+    p.line(left, bottom, right, bottom, palette.line);
+    ticks(map, floor, ceiling);
+    if (broken) {
+      [0, 5].forEach(offset => p.line(left - 5, bottom - 6 + offset, left + 5, bottom - 13 + offset, palette.ink, 1.3));
+      p.text(pitchCopy(colors.language, `纵轴从 ${chartNumber(floor)} ${chart.unit} 起算`, `Axis starts at ${chartNumber(floor)} ${chart.unit}`), x + 3, y + h - 22, w - 6, 'left', false, palette.secondary);
+    }
+    if (chart.budget !== undefined) {
+      const at = map(chart.budget);
+      p.line(left, at, right, at, palette.accent, 1, true);
+      p.text(pitchCopy(colors.language, '预算上限', 'Budget cap') + ' ' + chartNumber(chart.budget), x + w - 212, y, 206, 'right', true, palette.accent);
+    }
+    steps.forEach((item, i) => {
+      const cx = center(i);
+      const hi = map(Math.max(floor, item.start, item.end));
+      const lo = map(Math.max(floor, Math.min(item.start, item.end)));
+      p.box(cx - bar / 2, hi, bar, lo - hi, item.boundary ? palette.ink : item.amount < 0 ? palette.accent : chartColors[2]);
+      p.text(item.boundary ? chartNumber(item.amount) : signedChartNumber(item.amount), cx - step / 2, hi - 19, step, 'center', true);
+      if (i < steps.length - 1) p.line(cx + bar / 2, map(item.end), center(i + 1) - bar / 2, map(item.end), palette.secondary, .75, true);
+    });
+    labels();
+    return p.marks;
+  }
+
+  if (chart.type === 'donut') {
+    const amounts = chart.series[0].values;
+    const largest = Math.max(...amounts);
+    const scaled = amounts.map(value => value / largest);
+    const parts = total(scaled);
+    const r = Math.min(w * .2, h * .43);
+    const cx = x + w * .25;
+    const cy = y + h / 2;
+    let angle = -Math.PI / 2;
+    scaled.forEach((part, i) => {
+      const slice = part / parts * 2 * Math.PI;
+      const count = Math.max(1, Math.ceil(slice / .1));
+      const arc = (radius: number) => Array.from({ length: count + 1 }, (_, j) => ({
+        x: cx + Math.cos(angle + j * slice / count) * radius, y: cy + Math.sin(angle + j * slice / count) * radius,
+      }));
+      const color = i === (chart.focusIndex ?? 0) ? palette.accent : [palette.ink, chartColors[2], palette.line, palette.secondary][i % 4];
+      if (slice > 0) p.marks.push({ kind: 'polygon', points: [...arc(r), ...arc(r * .62).reverse()], color });
+      const row = y + (h - chart.categories.length * 23) / 2 + i * 23;
+      p.box(x + w * .5, row + 6, 8, 8, color);
+      p.text(chart.categories[i], x + w * .5 + 14, row, w * .30);
+      p.text(chartNumber(part / parts * 100) + '%', x + w * .81, row, w * .18, 'right', true);
+      angle += slice;
+    });
+    return p.marks;
+  }
+
+  if (chart.type === 'horizontal-bar') {
+    const values = chart.series.flatMap(series => series.values);
+    const min = Math.min(0, ...values);
+    const max = Math.max(0, ...values);
+    const from = x + w * .29;
+    const to = x + w - 51;
+    const px = (value: number) => from + (value - min) / (max - min || 1) * (to - from);
+    const rowHeight = (h - 40) / chart.categories.length;
+    p.line(px(0), y + 12, px(0), y + h - 27, palette.line);
+    chart.categories.forEach((name, i) => {
+      const row = y + 10 + i * rowHeight;
+      p.text(name, x, row + rowHeight / 2 - 10, from - x - 6);
+      const lane = Math.min(19, (rowHeight - 3) / chart.series.length);
+      chart.series.forEach((series, j) => {
+        const value = series.values[i];
+        const end = px(value);
+        const barY = row + (rowHeight - lane * chart.series.length) / 2 + j * lane;
+        p.box(Math.min(px(0), end), barY + 1, Math.abs(px(0) - end), Math.max(2, lane - 3),
+          j ? chartColors[j] : i === chart.focusIndex ? palette.accent : palette.ink);
+        if (lane >= 14) p.text(chartNumber(value), to + 4, barY - 3, 44, 'right', true);
+      });
+    });
+    p.text(chartNumber(min), from - 14, y + h - 25, 53);
+    if (max !== min) p.text(chartNumber(max), to - 18, y + h - 25, 46, 'right');
+    if (chart.series.length > 1) legend(chart.series.map(series => series.name));
+    return p.marks;
+  }
+
+  const isCombo = chart.type === 'combo';
+  const groups = isCombo ? chart.series.slice(0, 1) : chart.series;
+  const limits = chart.categories.flatMap((_, i) => [
+    total(groups.map(series => Math.min(series.values[i], 0))),
+    total(groups.map(series => Math.max(series.values[i], 0))),
+  ]);
+  const minimum = Math.min(...limits, 0);
+  const maximum = Math.max(...limits, 1);
+  const interval = niceStep((maximum - minimum) / 4);
+  const high = maximum + interval * .23;
+  const low = Math.floor(minimum / interval) * interval;
+  const map = scale(low, high);
+  ticks(map, low, high);
+  labels();
+  chart.categories.forEach((_, i) => {
+    let positive = 0;
+    let negative = 0;
+    groups.forEach((series, j) => {
+      const value = series.values[i];
+      const from = value < 0 ? negative : positive;
+      const to = from + value;
+      const muted = chart.focusIndex !== undefined && i !== chart.focusIndex;
+      p.box(center(i) - step * .26, Math.min(map(from), map(to)), step * .52, Math.abs(map(to) - map(from)),
+        muted ? (j ? palette.line : chartColors[2]) : j ? chartColors[j] : palette.ink);
+      if (value < 0) negative = to;
+      else positive = to;
+    });
+    const mainValue = isCombo ? positive + negative : positive || negative;
+    p.text(chartNumber(/万元|RMB 10k/.test(chart.unit) ? Math.round(mainValue) : mainValue), center(i) - step / 2,
+      positive === 0 && negative < 0 ? map(negative) - 18 : map(positive) - 19, step, 'center', true);
+  });
+  if (isCombo) {
+    const line = chart.series[1].values;
+    const low = Math.min(0, ...line);
+    const high = Math.max(...line, low + .001);
+    const dy = scale(low, high + (high - low) * .21);
+    ticks(dy, low, high + (high - low) * .21, true);
+    p.text(chart.secondaryUnit ?? '', x + w - 125, y, 118, 'right', false, palette.secondary);
+    line.forEach((value, i) => {
+      if (i) p.line(center(i - 1), dy(line[i - 1]), center(i), dy(value), palette.accent, 2);
+    });
+    line.forEach((value, i) => {
+      p.dot(center(i), dy(value), 3, palette.accent);
+      const label = chartNumber(value);
+      const labelW = Math.min(step, label.length * 8 + 9);
+      const labelY = dy(value) + 5;
+      p.box(center(i) - labelW / 2, labelY, labelW, 19, palette.canvas);
+      p.text(label, center(i) - labelW / 2, labelY, labelW, 'center', true, palette.accent);
+    });
+  }
+  legend(chart.series.map(series => series.name));
+  return p.marks;
+}
+
+export const floorLabel = {
+  available: '可租', negotiation: '在谈', target: '目标整层', leased: '已租', unconfirmed: '待核验',
+} as const;
+
+type DiagramPoint = { x: number; y: number };
+type RouteSegment = readonly [DiagramPoint, DiagramPoint];
+const labelWidth = (name: string) => commercialBody * Math.max(3,
+  Math.ceil(Array.from(name).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? .6 : 1), .1)));
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+
+function intersectsRoute([a, b]: RouteSegment, box: PitchBox) {
+  const lo = box.y - 3;
+  const hi = box.y + box.h + 3;
+  if (Math.max(a.y, b.y) < lo || Math.min(a.y, b.y) > hi) return false;
+  const segmentX = (vertical: number) => a.x + (b.x - a.x) * clamp((vertical - a.y) / (b.y - a.y), 0, 1);
+  const ends = a.y === b.y ? [a.x, b.x] : [segmentX(lo), segmentX(hi)];
+  return Math.max(...ends) >= box.x - 3 && Math.min(...ends) <= box.x + box.w + 3;
+}
+
+function mapLabel(p: ReturnType<typeof painter>, name: string, point: DiagramPoint, bounds: PitchBox, routes: RouteSegment[], occupied: PitchBox[], background: string) {
+  const { x, y } = point;
+  const w = Math.min(labelWidth(name), bounds.w / 3);
+  const nearest = routes.map(([a, b]) => {
+    const t = a.y === b.y ? clamp((x - a.x) / (b.x - a.x || 1), 0, 1) : clamp((y - a.y) / (b.y - a.y), 0, 1);
+    const px = a.x + (b.x - a.x) * t;
+    return { x: px, distance: Math.hypot(x - px, y - a.y - (b.y - a.y) * t) };
+  }).sort((a, b) => a.distance - b.distance)[0];
+  const away = nearest ? x < nearest.x : x >= bounds.x + bounds.w / 2;
+  const candidates = [-19, 6, -30, 19, -43, 32].flatMap(offset => [away, !away].flatMap(left => {
+    const tx = left ? x - w - 8 : x + 8;
+    const ty = clamp(y + offset, bounds.y, bounds.y + bounds.h - 20);
+    return tx >= bounds.x && tx + w <= bounds.x + bounds.w ? [{ x: tx, y: ty, w, h: 20, left }] : [];
+  }));
+  const overlaps = (a: PitchBox, b: PitchBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  const clear = candidates.filter(box => routes.every(route => !intersectsRoute(route, box)));
+  const box = clear.find(box => occupied.every(other => !overlaps(box, other))) ?? clear[0];
+  if (box) {
+    p.text(name, box.x, box.y, box.w, box.left ? 'right' : 'left', true);
+    occupied.push(box);
+    return;
+  }
+  // Dense, manually edited routes may leave no side free. A knockout keeps the name legible.
+  const fallback = candidates[0] ?? { x: clamp(x + 8, bounds.x, bounds.x + bounds.w - w), y: clamp(y - 19, bounds.y, bounds.y + bounds.h - 20), w, h: 20 };
+  p.box(fallback.x - 2, fallback.y, fallback.w + 4, fallback.h, background);
+  p.text(name, fallback.x, fallback.y, fallback.w, 'left', true);
+  occupied.push(fallback);
+}
+
+export function contiguousFloors(floors: Extract<PitchSlide, { kind: 'stacking-plan' }>['floors']) {
+  const eligible = floors.flatMap(floor => {
+    const number = /^(?:L|F)?\s*(\d+)\s*(?:层|F)?$/i.exec(floor.label);
+    return number && (floor.status === 'available' || floor.status === 'target')
+      ? [{ floor: Number(number[1]), area: floor.area }] : [];
+  }).sort((a, b) => a.floor - b.floor);
+  const groups: (typeof eligible)[] = [];
+  let group: typeof eligible = [];
+  for (const item of eligible) {
+    if (item.floor === group.at(-1)?.floor) continue;
+    if (group.length && item.floor !== group.at(-1)!.floor + 1) { groups.push(group); group = []; }
+    group.push(item);
+  }
+  groups.push(group);
+  return groups.filter(items => items.length > 1).sort((a, b) => b.length - a.length).map(items => ({
+    label: `${items[0].floor}–${items.at(-1)!.floor} 层`,
+    area: items.every(item => item.area !== undefined) ? total(items.map(item => item.area!)) : undefined,
+  }))[0];
+}
+
+export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: PitchBox, colors: CommercialColors): GraphicMark[] {
+  const tr = (zh: string, en: string) => pitchCopy(colors.language, zh, en);
+  const areaUnit = colors.language === 'en' ? ' m²' : ' ㎡';
+  const statuses = { available: 'Available', negotiation: 'In talks', target: 'Target', leased: 'Leased', unconfirmed: 'Pending' };
+  const historical = slide.kind === 'stacking-plan' && !!slide.stackingReference;
+  const label = (status: keyof typeof statuses) => historical && status === 'available' ? tr('历史空置', 'Past vacancy')
+    : historical && status === 'leased' ? tr('历史已租', 'Past occupancy') : tr(floorLabel[status], statuses[status]);
+  const compactStatus = { target: 'Goal', available: 'Free', negotiation: 'Talks', leased: 'Let', unconfirmed: 'TBC' };
+  if (slide.kind === 'cost-waterfall') return layoutChartGraphic(waterfallChart(slide), box, colors);
+  const { palette, highlightSoft, chartColors } = colors;
+  const { x, y, w, h } = box;
+  const p = painter(colors);
+  if (slide.kind === 'positioning-matrix') {
+    const x0 = x + 20;
+    const y0 = y + 43;
+    const width = w - 40;
+    const height = h - 89;
+    const middleX = x0 + width / 2;
+    const middleY = y0 + height / 2;
+    p.box(slide.preferred.endsWith('right') ? middleX : x0, slide.preferred.startsWith('upper') ? y0 : middleY, width / 2, height / 2, highlightSoft);
+    p.line(x0, middleY, x0 + width, middleY, palette.secondary);
+    p.line(middleX, y0, middleX, y0 + height, palette.secondary);
+    p.text(slide.axes.xLow, x0, middleY + 7, width / 2 - 5);
+    p.text(slide.axes.xHigh, middleX + 5, middleY + 7, width / 2 - 5, 'right');
+    p.text(slide.axes.yHigh, middleX - width / 4, y + 6, width / 2, 'center');
+    p.text(slide.axes.yLow, middleX - width / 4, y + h - 31, width / 2, 'center');
+    slide.points.forEach(point => {
+      const px = x0 + point.x / 100 * width;
+      const py = y0 + (1 - point.y / 100) * height;
+      const leftHalf = point.x < 50;
+      const lower = point.y < 50;
+      const minX = leftHalf ? x + 5 : middleX + 7;
+      const maxX = leftHalf ? middleX - 7 : x + w - 5;
+      const labelW = Math.min(labelWidth(point.name), maxX - minX);
+      const left = leftHalf ? px - 8 - labelW >= minX || px + 8 + labelW > maxX
+        : px + 8 + labelW > maxX && px - 8 - labelW >= minX;
+      const textX = clamp(left ? px - 8 - labelW : px + 8, minX, maxX - labelW);
+      const textY = lower ? clamp(py + 7, middleY + 25, y0 + height - 22)
+        : clamp(py - 17, y0 + 1, middleY - 23);
+      const preferred = (point.y >= 50 ? 'upper' : 'lower') + '-' + (point.x >= 50 ? 'right' : 'left') === slide.preferred;
+      p.dot(px, py, 4.5, preferred ? palette.accent : palette.ink);
+      p.text(point.name, textX, textY, labelW, left ? 'right' : 'left', true);
+    });
+    return p.marks;
+  }
+  if (slide.kind === 'location-schematic') {
+    const left = x + 18;
+    const top = y + 27;
+    const dx = (v: number) => left + v * (w - 36) / 100;
+    const dy = (v: number) => top + v * (h - 62) / 100;
+    const routes: RouteSegment[] = [];
+    const occupied: PitchBox[] = [];
+    p.box(x, y, w, h, palette.soft);
+    slide.routes.forEach((route, i) => {
+      const color = i === 0 ? palette.accent : palette.secondary;
+      route.points.forEach((station, j) => {
+        const prior = route.points[j - 1];
+        if (prior) {
+          const a = { x: dx(prior.x), y: dy(prior.y) };
+          const b = { x: dx(station.x), y: dy(station.y) };
+          routes.push([a, b]);
+          p.line(a.x, a.y, b.x, b.y, color, i === 0 ? 2.1 : 1.5);
+        }
+      });
+      const legend = x + 10 + i * (w - 20) / slide.routes.length;
+      p.line(legend, y + h - 14, legend + 11, y + h - 14, color, 2);
+      p.text(route.name, legend + 15, y + h - 23, (w - 20) / slide.routes.length - 15);
+    });
+    slide.routes.forEach(route => route.points.forEach(station => {
+      if (!station.station) return;
+      p.dot(dx(station.x), dy(station.y), 3, palette.surface);
+      const label = labelWidth(station.station);
+      const x = dx(station.x) - label / 2;
+      const y = dy(station.y) + 4;
+      p.text(station.station, x, y, label, 'center');
+      occupied.push({ x, y, w: label, h: 20 });
+    }));
+    slide.properties.forEach((point, i) => {
+      const px = dx(point.x);
+      const py = dy(point.y);
+      p.dot(px, py, 5, i ? palette.ink : palette.accent);
+      mapLabel(p, point.name, { x: px, y: py }, { x: x + 8, y: y + 5, w: w - 16, h: h - 32 }, routes, occupied, palette.soft);
+    });
+    if (!slide.properties.length && !slide.routes.length) p.text(tr('待补充已核验点位', 'Verified sites pending'), x + 18, y + h / 2 - 10, w - 36, 'center');
+    return p.marks;
+  }
+  const floors = slide.floors;
+  const continuous = historical ? undefined : contiguousFloors(floors);
+  p.text(tr('楼层', 'Floor'), x + 6, y + 6, w * .25, 'left', true);
+  p.text(tr('单层面积', 'Area'), x + w * .38, y + 6, w * .29, 'right', true);
+  p.text(tr('租赁状态', 'Status'), x + w * .70, y + 6, w * .28, 'right', true);
+  if (!floors.length) {
+    p.text(tr('待录入已获权的楼层销控', 'Verified floor schedule pending'), x + 6, y + 50, w - 12);
+    return p.marks;
+  }
+  const statusColor = { target: palette.accent, available: chartColors[2], negotiation: palette.secondary, leased: palette.ink, unconfirmed: palette.line };
+  const row = Math.min(46, (h - (continuous ? 83 : 60)) / floors.length);
+  floors.forEach((floor, i) => {
+    const top = y + 31 + i * row;
+    const fill = floor.status === 'target' ? highlightSoft : floor.status === 'available' ? palette.soft : palette.canvas;
+    p.box(x, top, w, row - 2, fill);
+    p.line(x, top, x + w, top, palette.line);
+    p.box(x, top, 5, row - 2, statusColor[floor.status]);
+    const textY = top + (row - 18) / 2;
+    p.text(floor.label, x + 7, textY, w * .30, 'left', floor.status === 'target');
+    p.text(floor.area === undefined ? '—' : chartNumber(floor.area) + areaUnit, x + w * .36, textY, w * .31, 'right');
+    p.text(label(floor.status), x + w * .70, textY, w * .28, 'right', floor.status === 'target');
+  });
+  if (continuous) {
+    const at = y + 37 + floors.length * row;
+    p.text(`${tr('可核验连片', 'Contiguous')} · ${colors.language === 'en' ? continuous.label.replace(' 层', 'F') : continuous.label}`, x + 6, at, w * .62, 'left', true);
+    if (continuous.area !== undefined) p.text(chartNumber(continuous.area) + areaUnit, x + w * .65, at, w * .33, 'right', true, palette.accent);
+  }
+  const statusKeys = ['target', 'available', 'negotiation', 'leased'] as const;
+  const legendKeys = historical ? [...new Set(floors.map(floor => floor.status))] : floors.some(floor => floor.status === 'unconfirmed') ? [...statusKeys, 'unconfirmed' as const] : statusKeys;
+  const segment = Math.min(w / legendKeys.length, historical ? w / legendKeys.length : colors.language === 'bilingual' ? 138 : 108);
+  legendKeys.forEach((status, i) => {
+    const left = x + 4 + i * segment;
+    p.box(left, y + h - 12, 9, 9, statusColor[status]);
+    p.text(colors.language === 'bilingual' && !historical ? tr(status === 'target' ? '目标' : floorLabel[status], compactStatus[status]) : label(status), left + 14, y + h - 17, segment - 14);
+  });
+  return p.marks;
+}

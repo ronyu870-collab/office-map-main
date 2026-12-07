@@ -9,6 +9,10 @@ export const scenarioNames: Record<PitchScenario, string> = {
 };
 
 export const themeNames: Record<PitchThemeId, string> = {
+  'warm-atelier': '暖石金画册',
+  'pine-editorial': '国际咨询墨翠',
+  'obsidian-bronze': '投行黑曜陶土',
+  'swiss-slate': '瑞士石板',
   'warm-editorial': '暖纸咨询风',
   'modern-slate': '现代清爽灰',
   'executive-navy': '沉稳商务蓝灰',
@@ -18,6 +22,14 @@ export const themeNames: Record<PitchThemeId, string> = {
 
 export const slideNames: Record<SlideKind, string> = {
   cover: '方案封面',
+  'executive-summary': '执行摘要',
+  'dual-showcase': '楼宇深度对标',
+  'cost-waterfall': '租赁成本瀑布',
+  'positioning-matrix': '双维定位矩阵',
+  'location-schematic': '区位交通核验',
+  'stacking-plan': '楼层可租分布',
+  'credentials-team': '顾问团队与方法',
+  'closing-contact': '封底与联系',
   'key-points': '关键要点',
   'chart-insight': '图表洞察',
   spotlight: '楼宇精讲',
