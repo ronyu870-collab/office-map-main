@@ -21,12 +21,18 @@ export default async function SharedPitchPage({ params, searchParams }: {
   if (!pitchSharePath(shareId)) notFound();
   const id = shareId.toLowerCase();
   const clientView = (await searchParams)?.view === "client";
+  let snapshot: Awaited<ReturnType<typeof readV2ClientShare>> = null;
+  let readFailed = false;
   try {
-    const snapshot = await readV2ClientShare(id);
+    snapshot = await readV2ClientShare(id);
+  } catch {
+    readFailed = true;
+  }
+  if (readFailed) {
+    if (clientView) return <PitchShareMessage temporary />;
+  } else {
     if (snapshot?.status === "ready") return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt} />;
     if (snapshot?.status === "unavailable" || clientView) return <PitchShareMessage />;
-  } catch {
-    if (clientView) return <PitchShareMessage temporary />;
   }
   return <SharedPresentation shareId={id} />;
 }
