@@ -2,12 +2,14 @@
 
 'use client';
 
+import { pitchPhotoPosition } from '@/src/lib/pitch-v2/photo-framing';
+import { plainPitchText, pitchTextRuns } from '@/src/lib/pitch-v2/emphasis';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 
 import { ArrowLeft, ArrowRight, Maximize, Minimize, StickyNote, X } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
-import { pitchAtelierShade, pitchCanvas, pitchHeroShade, pitchTypography, type PitchBox } from '@/src/lib/pitch-v2/themes';
+import { pitchAtelierShade, pitchCanvas, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox } from '@/src/lib/pitch-v2/themes';
 import styles from './presentation.module.css';
 
 type Page = PresentationDeck['slides'][number];
@@ -24,9 +26,14 @@ const boxStyle = ({ x, y, w, h }: PitchBox): CSSProperties => ({
 const displaySize = (size: number) => `${size / pitchCanvas.width * 100}cqw`;
 const numberLabel = (index: number) => String(index).padStart(2, '0');
 
-function SlideFrame({ page }: { page: Page }) {
+function DisplayText({ value, accent }: { value: string; accent: string }) {
+  return pitchTextRuns(value).map((run, index) => run.emphasis
+    ? <strong key={index} style={{ color: accent, fontWeight: 700 }}>{run.text}</strong> : run.text);
+}
+
+export function SlideFrame({ page, thumbnail = false }: { page: Page; thumbnail?: boolean }) {
   const vars = { '--page-rule': page.palette.line, '--page-highlight': page.palette.soft, '--page-accent': page.palette.accent } as CSSProperties;
-  return <article aria-label={page.title} className={styles.slide}
+  return <article aria-label={page.title} className={styles.slide} aria-hidden={thumbnail || undefined} data-thumbnail={thumbnail || undefined}
     style={{ ...vars, background: page.palette.canvas, color: page.palette.ink, fontFamily: pitchTypography.fonts.web }}>
     {page.marks.map((mark, i) => {
       const box = 'box' in mark ? boxStyle(mark.box) : undefined;
@@ -34,7 +41,7 @@ function SlideFrame({ page }: { page: Page }) {
         case 'text':
           return <div key={i} className={styles.slideText} style={{ ...box, color: mark.color, textAlign: mark.align,
             fontSize: displaySize(mark.size), fontWeight: mark.bold ? 600 : 400, fontFamily: mark.serif ? pitchTypography.fonts.serifWeb : undefined,
-          }}>{mark.text}</div>;
+          }}><DisplayText value={mark.text} accent={mark.emphasisColor ?? page.palette.accent} /></div>;
         case 'surface':
           return <div key={i} aria-hidden="true" className={styles.slideMark} style={{ ...box, background: mark.color,
             opacity: mark.opacity, borderRadius: mark.shape === 'circle' ? '50%' : undefined }} />;
@@ -53,7 +60,8 @@ function SlideFrame({ page }: { page: Page }) {
               `${mark.shade}${Math.round(alpha * 255).toString(16).padStart(2, '0')} ${stop}%`).join(', ')})`;
           return <div key={i} className={styles.slideMark} style={{ ...box, background: mark.background }}>
             {displayImage.test(mark.media.src) && <img src={mark.media.src} alt={mark.media.alt} draggable={false} referrerPolicy="no-referrer"
-              style={{ objectFit: mark.media.fit ?? 'cover', objectPosition: `center ${mark.media.position ?? 'center'}` }} />}
+              style={{ objectFit: mark.media.fit ?? 'cover', objectPosition: pitchPhotoPosition(mark.media),
+                filter: mark.logo === 'outlined' ? `drop-shadow(0 0 ${displaySize(1)} ${pitchHeroBrand.ink})` : undefined }} />}
             {gradient && <div className={styles.slideShade} style={{ background: gradient }} />}
           </div>;
         }
@@ -63,11 +71,11 @@ function SlideFrame({ page }: { page: Page }) {
               <colgroup>{mark.columns.map((column, j) =>
                 <col key={j} style={{ width: `${column.width / mark.box.w * 100}%` }} />)}</colgroup>
               {mark.showHeader !== false && <thead><tr style={{ height: displaySize(mark.rowHeight) }}>
-                {mark.columns.map((column, j) => <th key={j} scope="col" data-numeric={column.numeric}>{column.label}</th>)}
+                {mark.columns.map((column, j) => <th key={j} scope="col" data-numeric={column.numeric}><DisplayText value={column.label} accent={page.palette.accent} /></th>)}
               </tr></thead>}
               <tbody>{mark.rows.map((row, j) =>
                 <tr key={j} style={{ height: displaySize(mark.rowHeight) }} data-highlight={mark.highlightRows?.includes(j)}>
-                  {row.map((cell, k) => <td key={k} data-numeric={mark.columns[k]?.numeric}>{cell}</td>)}
+                  {row.map((cell, k) => <td key={k} data-numeric={mark.columns[k]?.numeric}><DisplayText value={cell} accent={page.palette.accent} /></td>)}
                 </tr>)}</tbody>
             </table>
           </div>;
@@ -98,7 +106,7 @@ export function PitchPresentation(props: Props) {
   const wasFullscreen = useRef(false);
   const usingFullscreenButton = useRef(false);
   const playback = mode === 'studio' || clientPlaying;
-  const note = mode === 'studio' && notesOpen ? props.notes[index]?.trim() : undefined;
+  const note = mode === 'studio' && notesOpen ? plainPitchText(props.notes[index] ?? '').trim() : undefined;
   const page = deck.slides[index];
   const expiresAt = mode === 'client' ? props.expiresAt : undefined;
 

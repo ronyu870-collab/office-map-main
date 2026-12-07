@@ -1,3 +1,4 @@
+import { plainPitchText } from './emphasis';
 import type { PitchDeck } from './types';
 import { exportPitchV2Pdf } from '@/src/lib/pitch-v2/export-pdf';
 import { exportPitchV2Pptx, isPitchExportImageSource } from '@/src/lib/pitch-v2/export-pptx';
@@ -33,7 +34,7 @@ export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
       headers: {
         ...noStore,
         'Content-Type': mime[format],
-        'Content-Disposition': attachment(deck.title, format),
+        'Content-Disposition': attachment(plainPitchText(deck.title), format),
         'X-Content-Type-Options': 'nosniff',
       },
     });

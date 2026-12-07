@@ -85,3 +85,5 @@
   .pagination, .playbackActions { gap: 0; }
   .presentation button { min-width: 35px; min-height: 44px; padding-inline: 5px; }
 }
+
+.slide[data-thumbnail="true"] { width: 100%; pointer-events: none; }

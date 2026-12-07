@@ -1,5 +1,6 @@
-import { layoutPitchPage } from './themes';
-import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
+import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
+import { layoutPitchPage, pitchStackingGraphicHeight, pitchTypography } from './themes';
+import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
 
 export interface VisualAuditIssue {
@@ -30,6 +31,39 @@ function estimateWrappedLines(text: string, width: number, fontSize: number): nu
     total += Math.max(1, Math.ceil(units / maxCharsPerLine));
   }
   return total;
+}
+
+function textOverflow(text: string, w: number, h: number, size: number) {
+  const lines = Math.max(1, 1 + Math.floor((h - size * 1.21) / (size * 1.31)));
+  return Math.max(0, estimateWrappedLines(plainPitchText(text), w, size) - lines);
+}
+
+function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number) {
+  const page = layoutPitchPage(deck, slide, index);
+  const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
+    ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
+  let overflow = 0;
+  for (const mark of marks) {
+    if (mark.kind === 'text') {
+      overflow += textOverflow(mark.text, mark.box.w, mark.box.h, mark.size);
+    } else if (slide.kind === 'comparison' && mark.kind === 'table') {
+      // Match the spacing and font used by the PDF table painter.
+      const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
+      const inset = mark.showHeader ? 8 : 4;
+      const size = mark.showHeader && mark.rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
+      for (const row of rows) {
+        row.forEach((cell, col) => {
+          overflow += textOverflow(cell, mark.columns[col].width - 2 * inset, mark.rowHeight - 2, size);
+        });
+      }
+    }
+  }
+  if (slide.kind === 'stacking-plan' && slide.floors.length) {
+    const row = stackingRowHeight(pitchStackingGraphicHeight, slide.floors.length, !slide.stackingReference && !!contiguousFloors(slide.floors));
+    // Allow a 20 pt label and 6 pt breathing room on each side of the row.
+    if (row < 32) overflow += Math.ceil((32 - row) * slide.floors.length / 32);
+  }
+  return overflow;
 }
 
 function roundLongDecimals(value: string): string {
@@ -261,23 +295,8 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
       });
     }
 
-    // 4. Text overflow check against real slide layout geometry
-    const page = layoutPitchPage(deck, slide, slideIndex);
-    let overflowCount = 0;
-    const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
-      ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
-    for (const mark of marks) {
-      if (mark.kind !== 'text') continue;
-      const leading = mark.size * 1.31;
-      const baseline = mark.size * 1.02;
-      const maxLines = Math.max(1, 1 + Math.floor((mark.box.h - baseline - mark.size * 0.19) / leading));
-      const needed = estimateWrappedLines(mark.text, mark.box.w, mark.size);
-      if (needed > maxLines) overflowCount++;
-    }
-    const splittable =
-      (slide.kind === 'key-points' && slide.points.length >= 4)
-      || (slide.kind === 'freeform' && slide.sections.length >= 3)
-      || (slide.kind === 'timeline' && slide.milestones.length >= 5);
+    const overflowCount = pageOverflow(deck, slide, slideIndex);
+    const splittable = overflowCount > 0 && Boolean(improvingSplit(deck, slide, slideIndex, overflowCount));
     if (overflowCount > 0) {
       issues.push({
         id: `${slide.id}:text-overflow`,
@@ -293,29 +312,103 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
   return issues;
 }
 
-export function splitSlideIfDense(slide: PitchSlide): PitchSlide[] | null {
-  if (slide.kind === 'key-points' && slide.points.length >= 4) {
-    const mid = Math.ceil(slide.points.length / 2);
-    return [
-      { ...slide, points: slide.points.slice(0, mid) },
-      { ...slide, id: `${slide.id}-cont`, title: `${slide.title}（续）`, points: slide.points.slice(mid) },
-    ];
+type SlidePair = [PitchSlide, PitchSlide];
+type SplitNote = { body: string };
+
+function balancedIndex<T>(items: T[], weight: (item: T) => number) {
+  const half = items.reduce((sum, item) => sum + weight(item), 0) / 2;
+  let left = 0;
+  let best = 1;
+  let difference = Infinity;
+  for (let i = 1; i < items.length; i++) {
+    left += weight(items[i - 1]);
+    if (Math.abs(left - half) <= difference) {
+      best = i;
+      difference = Math.abs(left - half);
+    }
   }
-  if (slide.kind === 'freeform' && slide.sections.length >= 3) {
-    const mid = Math.ceil(slide.sections.length / 2);
-    return [
-      { ...slide, sections: slide.sections.slice(0, mid) },
-      { ...slide, id: `${slide.id}-cont`, title: `${slide.title}（续）`, sections: slide.sections.slice(mid), images: undefined },
-    ];
+  return best;
+}
+
+function splitProse(value: string): [string, string] | undefined {
+  const plain = plainPitchText(value);
+  const midpoint = plain.length / 2;
+  // Whitespace alone can sit between a price and its unit. An English period
+  // is eligible only after a word and before a sentence-like capitalized word.
+  const boundaries = /[。！？；!?;]+[”’」』）)]*\s*|(?<=[A-Za-z]{3})\.(?:["')]+)?\s+(?=[A-Z][a-z]{2})/gu;
+  const middle = [...plain.matchAll(boundaries)].map(match => match.index + match[0].length)
+    .filter(index => index > plain.length / 3 && index < plain.length * 2 / 3)
+    .sort((a, b) => Math.abs(a - midpoint) - Math.abs(b - midpoint))[0];
+  if (middle === undefined) return;
+  const runs = pitchTextRuns(value);
+  return [encodePitchRuns(slicePitchRuns(runs, 0, middle)), encodePitchRuns(slicePitchRuns(runs, middle))];
+}
+
+function proposedSplit(slide: PitchSlide): SlidePair | null {
+  function split<T>(items: T[], at: number, build: (items: T[]) => PitchSlide): SlidePair {
+    return [build(items.slice(0, at)), build(items.slice(at))];
   }
-  if (slide.kind === 'timeline' && slide.milestones.length >= 4) {
-    const mid = Math.ceil(slide.milestones.length / 2);
-    return [
-      { ...slide, milestones: slide.milestones.slice(0, mid) },
-      { ...slide, id: `${slide.id}-cont`, title: `${slide.title}（续）`, milestones: slide.milestones.slice(mid) },
-    ];
+  function splitNotes<T extends SplitNote>(items: T[], build: (items: T[]) => PitchSlide): SlidePair | null {
+    if (items.length > 1) return split(items, balancedIndex(items, item => 16 + plainPitchText(item.body).length), build);
+    const halves = items[0] && splitProse(items[0].body);
+    return halves ? [build([{ ...items[0], body: halves[0] }]), build([{ ...items[0], body: halves[1] }])] : null;
   }
-  return null;
+
+  switch (slide.kind) {
+    case 'cover': {
+      const halves = splitProse(slide.recommendation);
+      return halves ? [{ ...slide, recommendation: halves[0] }, { ...slide, recommendation: halves[1] }] : null;
+    }
+    case 'executive-summary': return splitNotes(slide.actions, actions => ({ ...slide, actions }));
+    case 'key-points': return splitNotes(slide.points, points => ({ ...slide, points }));
+    case 'freeform': return splitNotes(slide.sections, sections => ({ ...slide, sections }));
+    case 'timeline': return splitNotes(slide.milestones, milestones => ({ ...slide, milestones }));
+    case 'comparison': {
+      if (slide.columns.length < 2) return null;
+      // Sync fills all candidate buildings. Split only the dimensions so both pages retain their building ranges.
+      return split(slide.columns, Math.ceil(slide.columns.length / 2), columns => ({
+        ...slide, columns, options: slide.options.map(option => ({
+          ...option, values: Object.fromEntries(columns.flatMap(({ key }) => Object.hasOwn(option.values, key) ? [[key, option.values[key]]] : [])),
+        })),
+      }));
+    }
+    case 'stacking-plan': {
+      const at = !slide.stackingReference ? stackingSplitIndex(slide.floors) : undefined;
+      return at === undefined ? null : split(slide.floors, at, floors => ({ ...slide, floors }));
+    }
+    case 'spotlight': return splitNotes(slide.highlights, highlights => ({ ...slide, highlights }));
+    case 'chart-insight': return splitNotes(slide.insights, insights => ({ ...slide, insights }));
+    case 'cost-waterfall': return splitNotes(slide.actions, actions => ({ ...slide, actions }));
+    case 'positioning-matrix':
+    case 'location-schematic':
+      return splitNotes(slide.insights, insights => ({ ...slide, insights }));
+    default: return null;
+  }
+}
+
+function improvingSplit(deck: PitchDeck, slide: PitchSlide, index: number, original = pageOverflow(deck, slide, index)): SlidePair | null {
+  if (!original) return null;
+  const pages = proposedSplit(slide);
+  if (!pages) return null;
+  const [first, next] = pages;
+  const second = { ...next, id: `${slide.id}-cont`, title: `${slide.title.replace(/（续）$/, '')}（续）`, speakerNotes: undefined };
+  return pageOverflow(deck, first, index) + pageOverflow(deck, second, index + 1) < original ? [first, second] : null;
+}
+
+function uniqueContinuationId(id: string, used: Set<string>) {
+  let next = id;
+  while (used.has(next)) next += '-2';
+  return next;
+}
+
+export function splitPitchDeckPage(deck: PitchDeck, slideId: string): PitchDeck {
+  const index = deck.slides.findIndex(slide => slide.id === slideId);
+  if (index < 0) return deck;
+  const pair = improvingSplit(deck, deck.slides[index], index);
+  if (!pair) return deck;
+  const [first, second] = pair;
+  const id = uniqueContinuationId(second.id, new Set(deck.slides.map(slide => slide.id)));
+  return { ...deck, slides: [...deck.slides.slice(0, index), first, { ...second, id }, ...deck.slides.slice(index + 1)] };
 }
 
 export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string): { deck: PitchDeck; fixes: string[] } {
@@ -358,11 +451,10 @@ export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string): { deck:
       fixes.push(`第 ${pageNum} 页切换为清爽横向对照表`);
     }
     if (kinds.has('text-overflow') && deck.slides.length + (nextSlides.length - i) < 30) {
-      const split = splitSlideIfDense(slide);
+      const split = improvingSplit(deck, slide, i);
       if (split) {
         const [first, second] = split;
-        let nextId = second.id;
-        while (usedIds.has(nextId)) nextId += '-2';
+        const nextId = uniqueContinuationId(second.id, usedIds);
         usedIds.add(nextId);
         nextSlides.push(first, { ...second, id: nextId });
         fixes.push(`第 ${pageNum} 页内容偏密，已自动拆分为两页`);

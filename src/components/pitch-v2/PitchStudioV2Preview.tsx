@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, LayoutTemplate, Play, Plus, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, LayoutTemplate, Play, Plus, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import type { OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
@@ -8,14 +8,17 @@ import { refinePitchDeck, type RefinePitchResult } from '@/src/lib/pitch-v2/refi
 import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
+import { copyPitchPages, movePitchPage, removePitchPages } from '@/src/lib/pitch-v2/page-order';
 import { presentationFromDeck } from '@/src/lib/pitch-v2/presentation';
 import { isFlagshipTheme, pitchThemes } from '@/src/lib/pitch-v2/themes';
 import {
   MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchThemeIds, pitchVariants,
   type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind,
 } from '@/src/lib/pitch-v2/types';
-import { auditPitchDeck, autoFixPitchDeck, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
+import { auditPitchDeck, autoFixPitchDeck, splitPitchDeckPage, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
 import { samplePhotos, SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
+import { DeckOverview } from './DeckOverview';
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
@@ -375,7 +378,11 @@ function filenameFrom(response: Response, format: ExportFormat) {
 }
 
 const MAX_HISTORY = 40;
-const quickRefinePrompts = ['精简文字', '拆成两页', '语气更克制', '加一页讲周边配套'] as const;
+const quickRefinePrompts = [
+  ['精简文字', '精简文字'],
+  ['收紧语气', '语气更克制'],
+  ['加配套页', '加一页讲周边配套'],
+] as const;
 
 function VisualAuditMenu({ issues, onJump, onAutoFix }: {
   issues: VisualAuditIssue[];
@@ -522,7 +529,8 @@ export function PitchStudioV2Preview({
 }) {
   const [{ deck, past, future, revision }, setHistory] = useState({ deck: initialDeck, past: [] as PitchDeck[], future: [] as PitchDeck[], revision: 0 });
   useEffect(() => { onDeckChange?.(deck); }, [deck, onDeckChange]);
-  const [activeId, setActiveId] = useState(initialDeck.slides[0].id);
+  const [activePage, setActivePage] = useState({ id: initialDeck.slides[0].id, index: 0 });
+  const setActiveId = useCallback((id: string) => setActivePage(page => id === page.id ? page : { ...page, id }), []);
   const [presenting, setPresenting] = useState(false);
   const presentationButton = useRef<HTMLButtonElement>(null);
   const returningFromPresentation = useRef(false);
@@ -534,18 +542,23 @@ export function PitchStudioV2Preview({
   const [pendingRefine, setPendingRefine] = useState<(RefinePitchResult & { revision: number }) | null>(null);
   const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
   const [buildingPhotos, setBuildingPhotos] = useState<AuthorizedBuildingPhoto[]>([]);
+  const [showOverview, setShowOverview] = useState(false);
+  const overviewButton = useRef<HTMLButtonElement>(null);
   const [showDirectory, setShowDirectory] = useState(false);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' }>();
   const [draggedId, setDraggedId] = useState<string>();
   const dragging = useRef<string | undefined>(undefined);
   const studio = useRef<HTMLElement>(null);
-  const lastIndex = useRef(0);
-  const found = deck.slides.findIndex(({ id }) => id === activeId);
-  const activeIndex = found >= 0 ? found : Math.max(0, Math.min(lastIndex.current - 1, deck.slides.length - 1));
+  const found = deck.slides.findIndex(({ id }) => id === activePage.id);
+  const activeIndex = found >= 0 ? found : Math.max(0, Math.min(activePage.index - 1, deck.slides.length - 1));
   const active = deck.slides[activeIndex];
+  if (active.id !== activePage.id || activeIndex !== activePage.index) {
+    setActivePage({ id: active.id, index: activeIndex });
+  }
   const selectedPage = useRef<HTMLButtonElement>(null);
   const auditIssues = useMemo(() => auditPitchDeck(deck), [deck]);
-  const presentation = useMemo(() => presenting ? presentationFromDeck(deck) : undefined, [deck, presenting]);
+  const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
+  const splitDeck = useMemo(() => splitPitchDeckPage(deck, active.id), [active.id, deck]);
 
   useEffect(() => {
     if (!presenting && returningFromPresentation.current) {
@@ -587,7 +600,7 @@ export function PitchStudioV2Preview({
       return { ...current, slides: [...current.slides.slice(0, index + 1), copy, ...current.slides.slice(index + 1)] };
     });
     setActiveId(copy.id);
-  }, [commitDeck]);
+  }, [commitDeck, setActiveId]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -599,7 +612,11 @@ export function PitchStudioV2Preview({
       const layer = target?.closest<HTMLDetailsElement>('details[data-pitch-layer][open]') ??
         layers.findLast(item => !item.classList.contains(styles.speakerNotes)) ?? layers.at(-1);
       if (event.key === 'Escape') {
-        if (layer) {
+        if (showOverview) {
+          event.preventDefault();
+          setShowOverview(false);
+          overviewButton.current?.focus();
+        } else if (layer) {
           event.preventDefault();
           layer.open = false;
           layer.querySelector('summary')?.focus();
@@ -607,9 +624,10 @@ export function PitchStudioV2Preview({
         else if (pendingRefine) setPendingRefine(null);
         return;
       }
-      if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
       const command = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+      if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')
+        && !(target.closest('[data-pitch-undo]') && command && (key === 'z' || key === 'y'))) return;
       if (!event.shiftKey && ((!command && key === 'f') || (command && key === 'enter'))) {
         event.preventDefault();
         setPresenting(true);
@@ -626,7 +644,7 @@ export function PitchStudioV2Preview({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, activeIndex, deck.slides, duplicate, pendingRefine, redo, showDirectory, undo]);
+  }, [active, activeIndex, deck.slides, duplicate, pendingRefine, redo, setActiveId, showDirectory, showOverview, undo]);
 
   const candidateIdsKey = (candidates ?? []).map(c => c.id).join(',');
   useEffect(() => {
@@ -642,9 +660,7 @@ export function PitchStudioV2Preview({
     if (typeof selectedPage.current?.scrollIntoView === 'function') {
       selectedPage.current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-    lastIndex.current = activeIndex;
-    if (active.id !== activeId) setActiveId(active.id);
-  }, [active.id, activeId, activeIndex]);
+  }, [active.id, activeIndex]);
 
   function updateSlide(next: PitchSlide) {
     commitDeck(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? next : slide) }));
@@ -675,18 +691,32 @@ export function PitchStudioV2Preview({
     const sourceId = dragging.current;
     if (!sourceId || sourceId === targetId) return;
     event.preventDefault();
-    const position = dropPosition(event);
-    commitDeck(current => {
-      const source = current.slides.find(slide => slide.id === sourceId);
-      if (!source) return current;
-      const rest = current.slides.filter(slide => slide.id !== sourceId);
-      const target = rest.findIndex(slide => slide.id === targetId);
-      if (target < 0) return current;
-      const at = target + (position === 'after' ? 1 : 0);
-      if (current.slides[at] === source) return current;
-      return { ...current, slides: [...rest.slice(0, at), source, ...rest.slice(at)] };
-    });
+    movePage(sourceId, targetId, dropPosition(event) === 'after');
     clearDrag();
+  }
+
+  function movePage(source: string, target: string, after: boolean) {
+    commitDeck(current => {
+      const slides = movePitchPage(current.slides, source, target, after);
+      return slides === current.slides ? current : { ...current, slides };
+    });
+  }
+
+  function copyPages(ids: ReadonlySet<string>) {
+    const copies = new Map([...ids].map(id => [id, crypto.randomUUID()]));
+    commitDeck(current => ({ ...current, slides: copyPitchPages(current.slides, copies) }));
+  }
+
+  function removePages(ids: ReadonlySet<string>) {
+    commitDeck(current => {
+      const slides = removePitchPages(current.slides, ids);
+      return slides === current.slides ? current : { ...current, slides };
+    });
+  }
+
+  function toggleOverview() {
+    setShowDirectory(false);
+    setShowOverview(open => !open);
   }
 
   function remove(index: number) {
@@ -815,7 +845,7 @@ export function PitchStudioV2Preview({
     '--work-muted': theme.secondary, '--work-line': theme.line, '--brand': theme.accent, '--selected': theme.highlightSoft,
   } as CSSProperties : undefined;
 
-  if (presentation) return <PitchPresentation mode="studio" deck={presentation} initialIndex={activeIndex}
+  if (presenting && staticDeck) return <PitchPresentation mode="studio" deck={staticDeck} initialIndex={activeIndex}
     notes={deck.slides.map(slide => slide.speakerNotes)} onExit={index => {
       returningFromPresentation.current = true;
       setActiveId(deck.slides[index]?.id ?? active.id);
@@ -830,7 +860,7 @@ export function PitchStudioV2Preview({
         {saveStatus && <span role="status">{saveStatus}</span>}
       </div>}
       <header className={styles.toolbar}>
-        <input className={styles.deckTitle} aria-label="方案标题" value={deck.title} spellCheck={false}
+        <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
           onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
         <div className={styles.topActions} role="group" aria-label="排版与下载">
           <div className={styles.historyGroup}>
@@ -861,9 +891,13 @@ export function PitchStudioV2Preview({
         <button type="button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></p>}
       <div className={styles.editor}>
         <aside className={styles.sidebar} aria-label="方案页码">
-          <div className={styles.directoryHeading}><h1>方案目录</h1><span>{deck.slides.length} 页</span></div>
-          <button type="button" className={`${styles.button} ${styles.directoryToggle}`} aria-expanded={showDirectory}
-            onClick={() => setShowDirectory(open => !open)}>目录 · {activeIndex + 1}/{deck.slides.length}<ChevronDown size={15} aria-hidden="true" /></button>
+          <div className={styles.directoryHeading}>
+            <h1>方案目录</h1><span>{deck.slides.length} 页</span>
+            <button type="button" className={`${styles.button} ${styles.directoryToggle}`} aria-expanded={showDirectory}
+              onClick={() => { setShowOverview(false); setShowDirectory(open => !open); }}>目录 · {activeIndex + 1}/{deck.slides.length}<ChevronDown size={15} aria-hidden="true" /></button>
+            <button ref={overviewButton} type="button" className={`${styles.button} ${styles.overviewToggle}`} aria-label="鸟瞰" aria-pressed={showOverview}
+              onClick={toggleOverview}><Grid2X2 size={16} aria-hidden="true" /></button>
+          </div>
           <nav className={styles.directory} data-open={showDirectory} data-drag-active={Boolean(draggedId)} aria-label="切换页面">
             <ol>
               {deck.slides.map((slide, index) => <li key={slide.id} draggable data-active={slide.id === active.id}
@@ -888,11 +922,11 @@ export function PitchStudioV2Preview({
                 onDrop={event => dropPage(event, slide.id)} onDragEnd={clearDrag}>
                 <button type="button" className={styles.pageLink} aria-current={slide.id === active.id ? 'page' : undefined}
                   ref={slide.id === active.id ? selectedPage : undefined}
-                  onClick={() => { setActiveId(slide.id); setShowDirectory(false); }}>
+                  onClick={() => { setActiveId(slide.id); setShowDirectory(false); setShowOverview(false); }}>
                   <span className={styles.pageIndex}>{String(index + 1).padStart(2, '0')}</span>
                   <span className={styles.pageDescription}>
-                    <strong>{slide.title.replace(/\s+/g, ' ') || '未命名页面'}</strong>
-                    <span>{slideSummary(slide)}</span>
+                    <strong>{plainPitchText(slide.title).replace(/\s+/g, ' ') || '未命名页面'}</strong>
+                    <span>{plainPitchText(slideSummary(slide) ?? '')}</span>
                   </span>
                 </button>
                 <div className={styles.directoryActions}>{pageActions(index)}</div>
@@ -902,15 +936,22 @@ export function PitchStudioV2Preview({
           <TemplateGallery themeId={deck.themeId} onInsert={insert} />
         </aside>
         <div className={styles.stage}>
+          {showOverview && staticDeck ? <DeckOverview slides={staticDeck.slides} activeId={active.id} onMove={movePage}
+            onCopy={copyPages} onRemove={removePages} onOpen={id => { setActiveId(id); setShowOverview(false); }} /> : <>
           <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
             <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
             <SlideCanvas slide={active} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
-              buildingPhotos={buildingPhotos} onChange={updateSlide} />
+              buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}
+              onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} />
+            {splitDeck !== deck && <div className={styles.splitAction}>
+              <button type="button" className={styles.button}
+                onClick={() => commitDeck(current => splitPitchDeckPage(current, active.id))}>拆成两页</button>
+            </div>}
             <details className={styles.speakerNotes} data-pitch-layer>
               <summary><StickyNote size={16} aria-hidden="true" />演讲备注</summary>
-              <textarea aria-label="当前页演讲备注" rows={3} value={active.speakerNotes ?? ''}
-                placeholder="记录汇报时要说明的依据、口径或下一步"
+              <textarea aria-label="当前页演讲备注" rows={3} value={plainPitchText(active.speakerNotes ?? '')}
+                placeholder="输入备注"
                 onChange={event => updateSlide({ ...active, speakerNotes: event.target.value || undefined })} />
             </details>
           </section>
@@ -934,17 +975,18 @@ export function PitchStudioV2Preview({
               </div>
               <input type="text" value={refineInput} maxLength={400} disabled={busy !== null}
                 aria-label="一句话改稿要求"
-                placeholder="一句话让 AI 调稿，如：拆成两页、精简文字、加一页讲地铁与周边配套"
+                placeholder="输入改稿要求"
                 onChange={event => setRefineInput(event.target.value)} />
               <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={busy !== null || !refineInput.trim()}>
                 <Sparkles size={15} aria-hidden="true" />{busy === 'refine' ? '调整中…' : '调整'}
               </button>
             </form>
             <div className={styles.refineChips} aria-label="常用改稿指令">
-              {quickRefinePrompts.map(chip => <button key={chip} type="button" disabled={busy !== null}
-                onClick={() => void submitRefine(chip)}>{chip}</button>)}
+              {quickRefinePrompts.map(([label, instruction]) => <button key={label} type="button" disabled={busy !== null}
+                onClick={() => void submitRefine(instruction)}>{label}</button>)}
             </div>
           </section>
+          </>}
         </div>
       </div>
     </div>

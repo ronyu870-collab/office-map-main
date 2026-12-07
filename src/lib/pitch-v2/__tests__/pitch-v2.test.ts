@@ -164,8 +164,9 @@ describe('原生导出', () => {
     for (const [channel, position] of (['top', 'center', 'bottom'] as const).entries()) {
       const rendered = await preparePitchExportImage({ ...media, position }, { x: 0, y: 0, w: 12, h: 12 }, '#FFFFFF');
       const result = await sharp(rendered.data).raw().toBuffer();
-      expect(result[channel]).toBeGreaterThan(230);
-      expect(result[(channel + 1) % 3]).toBeLessThan(25);
+      const center = (12 * 24 + 12) * 3;
+      expect(result[center + channel]).toBeGreaterThan(230);
+      expect(result[center + (channel + 1) % 3]).toBeLessThan(25);
     }
   });
 

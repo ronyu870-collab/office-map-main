@@ -1,10 +1,12 @@
+import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
+import { pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import type PptxGenJS from 'pptxgenjs';
 import { createOfficePresentation } from '@/src/lib/intelligence/query/officePresentation';
 import { layoutChartGraphic, stackedLegendColors } from './commercial-graphics';
-import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
+import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { pitchDeckSchema, type PitchDeck, type PitchMedia } from './types';
 
 const hex = (color: string) => color.slice(1);
@@ -15,13 +17,21 @@ const eastAsian = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
 const fontFor = (text: string, serif = false) => eastAsian.test(text)
   ? (serif ? pitchTypography.fonts.serifZh : zh) : (serif ? pitchTypography.fonts.serifLatin : latin);
 
-function textRuns(text: string, serif?: boolean): PptxGenJS.TextProps[] {
-  return text.split(/\r?\n/).flatMap((line, index, lines) => {
-    const parts = line.match(/[\p{Script=Han}\u3000-\u303f\uff00-\uffef]+|[^\p{Script=Han}\u3000-\u303f\uff00-\uffef]+/gu) ?? [''];
-    return parts.map((part, i) => ({
-      text: part,
-      options: { fontFace: fontFor(part, serif), lang: eastAsian.test(part) ? 'zh-CN' : 'en-US', breakLine: i === parts.length - 1 && index < lines.length - 1 },
-    }));
+function textRuns(text: string, serif?: boolean, accent?: string): PptxGenJS.TextProps[] {
+  const runs = pitchTextRuns(text.replace(/\r\n?/g, '\n'));
+  const lines = runs.map(run => run.text).join('').split('\n');
+  let offset = 0;
+  return lines.flatMap((line, index) => {
+    const segments = slicePitchRuns(runs, offset, offset + line.length);
+    offset += line.length + 1;
+    const parts = segments.flatMap(({ text, emphasis }) =>
+      (text.match(/[\p{Script=Han}\u3000-\u303f\uff00-\uffef]+|[^\p{Script=Han}\u3000-\u303f\uff00-\uffef]+/gu) ?? []).map(text => ({
+        text, options: { fontFace: fontFor(text, serif), lang: eastAsian.test(text) ? 'zh-CN' : 'en-US',
+          ...(emphasis && accent && { bold: true, color: hex(accent) }) },
+      } as PptxGenJS.TextProps)));
+    if (!parts.length) parts.push({ text: '', options: {} });
+    parts[parts.length - 1].options!.breakLine = index < lines.length - 1;
+    return parts;
   });
 }
 
@@ -67,8 +77,28 @@ async function readPitchImage(src: string) {
   return { buffer: await readFile(file) };
 }
 
+async function outlineLogo(data: Buffer, width: number, height: number) {
+  const original = await sharp(data).ensureAlpha().raw().toBuffer();
+  const mask = Buffer.alloc(width * height);
+  for (let i = 0; i < mask.length; i++) {
+    const start = i * 4;
+    const luminance = original[start] * .213 + original[start + 1] * .715 + original[start + 2] * .072;
+    mask[i] = Math.round(original[start + 3] * Math.min(1, Math.max(0, (luminance - 150) / 70)));
+  }
+  // Sharp's erosion shrinks the black background, widening the bright parts of the alpha mask.
+  const alpha = await sharp(mask, { raw: { width, height, channels: 1 } })
+    .erode(1).toColourspace('b-w').raw().toBuffer();
+  const ink = Buffer.from(pitchHeroBrand.ink.slice(1), 'hex');
+  const rgba = Buffer.alloc(width * height * 4);
+  alpha.forEach((opacity, index) => {
+    ink.copy(rgba, index * 4);
+    rgba[index * 4 + 3] = opacity;
+  });
+  return sharp(rgba, { raw: { width, height, channels: 4 } }).composite([{ input: data }]).png().toBuffer();
+}
+
 /** Prepare the same proportionate embedded photo for both Office and PDF. */
-export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, background: string, shade?: string, shadeDirection?: 'horizontal') {
+export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, background: string, shade?: string, shadeDirection?: 'horizontal', logo?: Extract<PitchMark, { kind: 'image' }>['logo']) {
   const { buffer, format } = await readPitchImage(media.src);
   const input = sharp(buffer, { limitInputPixels: 32_000_000 });
   const metadata = await input.metadata();
@@ -78,8 +108,28 @@ export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, 
   const fit = media.fit ?? 'cover';
   const width = Math.round(box.w * 2);
   const height = Math.round(box.h * 2);
-  const gravity = { top: 'north', center: 'centre', bottom: 'south' } as const;
-  const resized = input.autoOrient().resize({ width, height, fit: fit === 'contain' ? 'inside' : 'cover', position: gravity[media.position ?? 'center'] }).flatten({ background });
+  const focus = pitchPhotoFocus(media);
+  const frame = { width, height };
+  let resized = input.autoOrient();
+  if (fit === 'cover') {
+    const window = pitchCoverWindow(metadata.autoOrient, frame, focus);
+    if (window.width * window.height <= 16_000_000) {
+      // Sharp applies the crop in the resized coordinate system after decoding this intermediate.
+      const scaled = await resized.resize(window.width, window.height, { fit: 'fill' }).png().toBuffer();
+      resized = sharp(scaled).extract(window.crop);
+    } else {
+      // Bound the intermediate for panoramic images by extracting their visible region first.
+      const original = metadata.autoOrient;
+      const scale = Math.max(width / original.width, height / original.height);
+      const crop = { width: Math.max(1, Math.round(width / scale)), height: Math.max(1, Math.round(height / scale)) };
+      const left = Math.round((original.width - crop.width) * focus.x / 100);
+      const top = Math.round((original.height - crop.height) * focus.y / 100);
+      resized = resized.extract({ ...crop, left, top }).resize({ ...frame, fit: 'fill' });
+    }
+  } else {
+    resized = resized.resize({ ...frame, fit: 'inside' });
+  }
+  if (!logo) resized = resized.flatten({ background });
   if (shade && fit === 'cover') {
     const horizontal = shadeDirection === 'horizontal';
     const stops = (horizontal ? pitchAtelierShade : pitchHeroShade).map(([offset, opacity]) => `<stop offset="${offset}%" stop-color="${shade}" stop-opacity="${opacity}"/>`).join('');
@@ -88,13 +138,17 @@ export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, 
     const data = await sharp(photo).composite([{ input: gradient }]).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
     return { data, box };
   }
-  const { data, info } = await resized.jpeg({ quality: 88, mozjpeg: true }).toBuffer({ resolveWithObject: true });
+  const encoded = logo ? resized.png() : resized.jpeg({ quality: 88, mozjpeg: true });
+  const { data, info } = await encoded.toBuffer({ resolveWithObject: true });
   if (fit === 'cover') return { data, box };
   const scale = Math.min(box.w / info.width, box.h / info.height);
   const w = info.width * scale;
   const h = info.height * scale;
-  const offsetY = media.position === 'top' ? 0 : media.position === 'bottom' ? box.h - h : (box.h - h) / 2;
-  return { data, box: { x: box.x + (box.w - w) / 2, y: box.y + offsetY, w, h } };
+  return {
+    data: logo === 'outlined' && metadata.hasAlpha ? await outlineLogo(data, info.width, info.height) : data,
+    box: { x: box.x + (box.w - w) * focus.x / 100, y: box.y + (box.h - h) * focus.y / 100, w, h },
+  };
+
 }
 
 function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
@@ -104,7 +158,7 @@ function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'tabl
     const isHeader = showHeader && !i;
     const highlighted = highlightRows?.includes(i - Number(showHeader));
     return row.map((cell, j) => ({
-      text: textRuns(cell),
+      text: textRuns(cell, false, palette.accent),
       options: {
         align: columns[j].numeric ? 'right' as const : 'left' as const,
         bold: isHeader || (highlighted && !j),
@@ -179,20 +233,20 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
 
 export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
   const model = pitchDeckSchema.parse(deck);
-  const pptx = await createOfficePresentation({ author: 'Colliers Pitch Studio', title: model.title, subject: model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案', font: model.language === 'en' ? latin : zh });
+  const pptx = await createOfficePresentation({ author: 'Colliers Pitch Studio', title: plainPitchText(model.title), subject: model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案', font: model.language === 'en' ? latin : zh });
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
   for (const [index, data] of model.slides.entries()) {
     const page = layoutPitchPage(model, data, index);
     const slide = pptx.addSlide();
     slide.background = { color: hex(page.palette.canvas) };
-    if (data.speakerNotes?.trim()) slide.addNotes(data.speakerNotes.trim());
+    if (data.speakerNotes?.trim()) slide.addNotes(plainPitchText(data.speakerNotes).trim());
     const marks = page.marks.flatMap(mark => mark.kind === 'chart' && mark.chart.type === 'waterfall'
       ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
     for (const mark of marks) {
       switch (mark.kind) {
         case 'text':
-          slide.addText(textRuns(mark.text, mark.serif), {
+          slide.addText(textRuns(mark.text, mark.serif, mark.emphasisColor ?? page.palette.accent), {
             ...toInches(mark.box), fontFace: fontFor(mark.text, mark.serif), fontSize: mark.size, color: hex(mark.color),
             margin: 0, align: mark.align, bold: mark.bold, valign: 'top', fit: 'shrink', lineSpacingMultiple: 1.13,
           });
@@ -228,8 +282,8 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           break;
         }
         case 'image': {
-          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade, mark.shadeDirection);
-          slide.addImage({ ...toInches(image.box), data: `data:image/jpeg;base64,${image.data.toString('base64')}`, altText: mark.media.alt });
+          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade, mark.shadeDirection, mark.logo);
+          slide.addImage({ ...toInches(image.box), data: `data:image/${mark.logo ? 'png' : 'jpeg'};base64,${image.data.toString('base64')}`, altText: mark.media.alt });
           break;
         }
         case 'table': addTable(slide, mark, page); break;

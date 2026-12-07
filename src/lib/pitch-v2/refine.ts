@@ -1,3 +1,4 @@
+import { plainPitchText } from './emphasis';
 import { z } from 'zod';
 import { advisoryCopy, safeRefinedText } from './copy-guard';
 import { pitchTopicGuidance } from './planner';
@@ -5,7 +6,7 @@ import { createCommercialTemplate, isCommercialKind } from './commercial-templat
 import { localizePitchContent, localizedTerm } from './localized-copy';
 import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
 import { pitchDeckSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
-import { auditPitchDeck, autoFixPitchDeck, splitSlideIfDense } from './visual-audit';
+import { auditPitchDeck, autoFixPitchDeck, splitPitchDeckPage } from './visual-audit';
 
 export const refineRequestSchema = z.object({
   deck: pitchDeckSchema,
@@ -259,17 +260,13 @@ export async function refinePitchDeck(
   // 2. Structural intent: split current dense slide
   const splitRequested = scope === 'deck' ? /拆成两页|拆分页|拆分当前页|分两页/ : /拆成两页|拆分|太挤|分两页/;
   if (splitRequested.test(instruction) && deck.slides.length < 30) {
-    const split = splitSlideIfDense(active);
-    if (split) {
-      const [first, second] = split;
-      let nextId = second.id;
-      while (usedIds.has(nextId)) nextId += '-2';
-      const slides = [...deck.slides];
-      slides.splice(activeIndex, 1, first, { ...second, id: nextId });
+    const split = splitPitchDeckPage(deck, active.id);
+    if (split !== deck) {
+      const [first, second] = split.slides.slice(activeIndex, activeIndex + 2);
       return {
-        deck: pitchDeckSchema.parse({ ...deck, slides }),
-        summary: `已将第 ${activeIndex + 1} 页「${active.title}」拆分为两页，留白更舒展。`,
-        changes: [`拆分第 ${activeIndex + 1} 页为「${first.title}」与「${second.title}」`],
+        deck: pitchDeckSchema.parse(split),
+        summary: `已在第 ${activeIndex + 1} 页拆分「${plainPitchText(active.title)}」。`,
+        changes: [`拆分第 ${activeIndex + 1} 页为「${plainPitchText(first.title)}」与「${plainPitchText(second.title)}」`],
         mode: 'structured',
         focusSlideId: first.id,
       };

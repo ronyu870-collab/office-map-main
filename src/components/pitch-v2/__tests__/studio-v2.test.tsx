@@ -151,12 +151,18 @@ describe('方案工作台', () => {
     expect(picker.open).toBe(true);
     await user.click(within(picker).getByRole('button', { name: '行业配套' }));
     await user.click(within(picker).getByRole('button', { name: '电梯厅与垂直动线' }));
-    await user.click(photo);
-    await user.click(within(picker).getByRole('button', { name: '靠下' }));
+    const image = screen.getByRole('img', { name: '电梯厅与垂直动线' });
+    Object.defineProperties(image, { naturalWidth: { value: 200 }, naturalHeight: { value: 300 },
+      clientWidth: { value: 200 }, clientHeight: { value: 100 } });
+    const frame = image.parentElement!;
+    const pointer = { pointerId: 8, isPrimary: true, button: 0, clientX: 40 };
+    fireEvent.pointerDown(frame, { ...pointer, clientY: 100 });
+    fireEvent.pointerMove(frame, { ...pointer, clientY: 36 });
+    fireEvent.pointerUp(frame, { ...pointer, clientY: 36 });
     const featured = openLayout().getByRole('button', { name: '突出首选' });
     expect(featured.querySelector('svg rect')).toBeInTheDocument();
     await user.click(featured);
-    expect(screen.getByRole('img', { name: '电梯厅与垂直动线' })).toHaveStyle({ objectPosition: 'center bottom' });
+    expect(screen.getByRole('img', { name: '电梯厅与垂直动线' })).toHaveStyle({ objectPosition: '50% 82%' });
     expect((screen.getByLabelText('候选楼宇 1 名称') as HTMLTextAreaElement).value).toBe('首看楼宇');
 
     selectPage('正大中心优先，财富金融中心保留交付备选');

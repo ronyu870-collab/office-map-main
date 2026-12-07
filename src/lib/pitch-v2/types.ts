@@ -1,3 +1,4 @@
+import { isPitchClientLogo } from './client-logo';
 import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
@@ -43,11 +44,13 @@ const point = z.object({ x: score, y: score });
 const namedPoint = point.extend({ name: text });
 const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall'] as const;
 export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
-const media = z.object({
+export const pitchMediaSchema = z.object({
   src: text,
   alt: text,
   fit: z.enum(['cover', 'contain']).optional(),
   position: z.enum(['top', 'center', 'bottom']).optional(),
+  focalX: score.optional(),
+  focalY: score.optional(),
 });
 
 const summaryBar = z.object({
@@ -122,7 +125,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('cover'),
     variant: z.enum(pitchVariants.cover),
     recommendation: text,
-    image: media.optional(),
+    image: pitchMediaSchema.optional(),
     meta: z.array(fact).min(1).max(4).optional(),
   }),
   baseSlide.extend({
@@ -131,7 +134,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     verdict: text,
     metrics: z.array(metric).min(2).max(4),
     rationale: z.array(note).min(2).max(3),
-    image: media.optional(),
+    image: pitchMediaSchema.optional(),
     bars: z.array(summaryBar).min(1).max(4).optional(),
     barsUnit: text.optional(),
     barsHeading: text.optional(),
@@ -147,7 +150,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       submarket: text,
       tagline: text,
       recommended: z.boolean().optional(),
-      image: media.optional(),
+      image: pitchMediaSchema.optional(),
       facts: z.array(fact.extend({ ratio: score.optional() })).min(3).max(4),
       note: text.optional(),
       specs: text.optional(),
@@ -189,7 +192,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   }),
   baseSlide.extend({
     kind: z.literal('closing-contact'), variant: z.literal('contact'),
-    message: text.optional(), contacts: z.array(fact).max(4), image: media.optional(),
+    message: text.optional(), contacts: z.array(fact).max(4), image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('key-points'),
@@ -209,7 +212,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     buildingName: text,
     facts: z.array(fact).min(1).max(6),
     highlights: z.array(note).min(1).max(3),
-    image: media.optional(),
+    image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('comparison'),
@@ -253,7 +256,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('freeform'),
     variant: z.enum(pitchVariants.freeform),
     sections: z.array(note).min(1).max(4),
-    images: z.array(media).max(3).optional(),
+    images: z.array(pitchMediaSchema).max(3).optional(),
   }),
   baseSlide.extend({
     kind: z.literal('chapter-divider'),
@@ -274,7 +277,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     properties: z.array(z.object({
       name: text,
       facts: z.array(fact).min(2).max(3),
-      image: media.optional(),
+      image: pitchMediaSchema.optional(),
       recommended: z.boolean().optional(),
     })).min(2).max(4),
   }),
@@ -303,7 +306,13 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+export const pitchClientLogoSchema = z.object({
+  src: z.string().refine(isPitchClientLogo, '客户标志须为有效的小尺寸 PNG、JPEG 或 WebP'),
+  alt: z.string().trim().min(1).max(120).optional(),
+});
+
 export const pitchDeckSchema = z.object({
+  clientLogo: pitchClientLogoSchema.optional(),
   title: text,
   themeId: pitchThemeIdSchema.default('warm-editorial'),
   slides: z.array(pitchSlideSchema).min(1),
@@ -322,7 +331,7 @@ export type SlideKind = z.infer<typeof slideKindSchema>;
 export type PitchSlide = z.infer<typeof pitchSlideSchema>;
 export type PitchDeck = z.infer<typeof pitchDeckSchema>;
 export type PitchChart = z.infer<typeof pitchChartSchema>;
-export type PitchMedia = z.infer<typeof media>;
+export type PitchMedia = z.infer<typeof pitchMediaSchema>;
 export type LeaseCostAssumptions = z.infer<typeof leaseCostAssumptionsSchema>;
 export type LeaseCostCandidate = z.infer<typeof leaseCostCandidateSchema>;
 
