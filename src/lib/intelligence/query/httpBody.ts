@@ -6,7 +6,7 @@ export type BodyRead = BodyObservation & { text: string | null; rejection: 'body
 
 /** Counts actual UTF-8 bytes and bounds retained memory; Content-Length is never
  * trusted as proof that a stream is complete. Timeout also covers a stalled read. */
-export async function readQueryBody(request: Request, digestKey: Uint8Array, timeoutMs = 10000): Promise<BodyRead> {
+export async function readQueryBody(request: Request, digestKey: Uint8Array, timeoutMs = 10000, limit = QUERY_BODY_LIMIT): Promise<BodyRead> {
   const chunks: Uint8Array[] = [];
   let observed = 0, retained = 0, complete = false;
   const reader = request.body?.getReader();
@@ -26,9 +26,9 @@ export async function readQueryBody(request: Request, digestKey: Uint8Array, tim
       const { done, value } = await Promise.race([reader.read(), interrupted]);
       if (done) { complete = true; break; }
       observed += value.byteLength;
-      const piece = value.subarray(0, Math.max(0, QUERY_BODY_LIMIT - retained));
+      const piece = value.subarray(0, Math.max(0, limit - retained));
       chunks.push(piece.slice()); retained += piece.byteLength;
-      if (observed > QUERY_BODY_LIMIT) { rejection = 'body_too_large'; break; }
+      if (observed > limit) { rejection = 'body_too_large'; break; }
     }
   } catch { rejection = 'body_interrupted'; }
   finally {

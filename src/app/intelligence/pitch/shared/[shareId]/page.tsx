@@ -1,15 +1,32 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { SharedPresentation } from "@/src/components/pitch/workspace/SharedPresentation";
+import { PitchPresentation, PitchShareMessage } from "@/src/components/pitch-v2/PitchPresentation";
 import { pitchSharePath } from "@/src/lib/pitch/workspace/shareLink";
+import { readV2ClientShare } from "@/src/lib/pitch/workspace/sharing-v2";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "共享演示",
   robots: { index: false, follow: false },
+  referrer: "no-referrer",
 };
 
-export default async function SharedPitchPage({ params }: { params: Promise<{ shareId: string }> }) {
+export default async function SharedPitchPage({ params, searchParams }: {
+  params: Promise<{ shareId: string }>;
+  searchParams?: Promise<{ view?: string | string[] }>;
+}) {
   const { shareId } = await params;
   if (!pitchSharePath(shareId)) notFound();
-  return <SharedPresentation shareId={shareId.toLowerCase()} />;
+  const id = shareId.toLowerCase();
+  const clientView = (await searchParams)?.view === "client";
+  try {
+    const snapshot = await readV2ClientShare(id);
+    if (snapshot?.status === "ready") return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt} />;
+    if (snapshot?.status === "unavailable" || clientView) return <PitchShareMessage />;
+  } catch {
+    if (clientView) return <PitchShareMessage temporary />;
+  }
+  return <SharedPresentation shareId={id} />;
 }

@@ -1,0 +1,32 @@
+import type { SlideKind } from './types';
+import { pitchCopy, type PitchLanguage } from './locale';
+
+const copy: Record<SlideKind, [string, string | undefined, string]> = {
+  cover: ['办公租赁提案', 'Beijing office proposal', 'Confirm the shortlist and the decision at hand.'],
+  'chapter-divider': ['选址条件与取舍', 'Selection criteria', 'Apply a common basis across the shortlist.'],
+  'key-points': ['核对选址需求', 'Confirm the brief', 'Confirm location, area, budget and move-in.'],
+  'executive-summary': ['决策与推进建议', 'Decision and next steps', 'Agree priorities, cost and decision dates.'],
+  'dual-showcase': ['候选楼宇对比', 'Building comparison', 'Compare space and terms across the shortlist.'],
+  'cost-waterfall': ['谈判成本桥接', 'Negotiation cost bridge', 'Reconcile rent, incentives and fit-out.'],
+  'positioning-matrix': ['候选楼宇定位', 'Shortlist positioning', 'Compare cost and occupier fit.'],
+  'location-schematic': ['区位与通勤核验', 'Location and commute', 'Verify routes, entrances and travel times.'],
+  'stacking-plan': ['楼层面积与交付', 'Floor availability and handover', 'Verify contiguous area and delivery.'],
+  'credentials-team': ['顾问团队与服务', 'Advisory team and scope', 'Confirm roles, milestones and reporting.'],
+  'closing-contact': ['联系项目顾问', 'Contact your advisor', 'Confirm tours and next steps.'],
+  'chart-insight': ['商圈季度走势', 'Quarterly market trends', 'Compare effective rent and vacancy.'],
+  'kpi-showcase': ['关键核验指标', 'Key metrics', 'Confirm market and availability benchmarks.'],
+  'property-gallery': ['安排首轮带看', 'First-round tours', 'Review options and plan the first tours.'],
+  spotlight: ['楼宇核验要点', 'Building due diligence', 'Check handover, availability and access.'],
+  comparison: ['候选楼宇横向对比', 'Shortlist comparison', 'Compare buildings on matched terms.'],
+  'decision-matrix': ['首轮带看与取舍', 'Shortlist trade-offs', 'Weigh space, access, cost and delivery.'],
+  'cost-model': ['按统一租期比较租赁成本', 'Occupancy cost comparison', 'Compare costs on one lease term.'],
+  timeline: ['推进安排', 'Delivery roadmap', 'Schedule tours, offers and move-in.'],
+  freeform: ['专题核验', 'Focused due diligence', 'Review the evidence and open items.'],
+};
+
+export function outlineCopy(kind: SlideKind, language?: PitchLanguage, title?: string, purpose?: string, id?: string) {
+  const [zh, english, enPurpose] = copy[kind];
+  const enTitle = id === 'vacancy-trend' ? 'Vacancy trends' : id === 'rent-trend' ? 'Effective rent trends' : english ?? zh;
+  return { title: pitchCopy(language, title ?? zh, enTitle),
+    purpose: pitchCopy(language, purpose ?? zh, enPurpose) };
+}

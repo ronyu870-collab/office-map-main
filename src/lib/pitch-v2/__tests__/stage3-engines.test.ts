@@ -143,16 +143,17 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
     }, {
       write: async () => ({
         title: '围绕核心办公诉求界定选楼边界',
-        'points.0.body': '捏造了 999 元每平米的虚假数据。',
-        'points.1.body': '兼顾总部形象、日常通勤效率与长期财务稳健性。',
+        'properties.0.strength': '捏造了 999 元每平米的虚假数据。',
+        'properties.2.strength': '兼顾总部形象、日常通勤效率与长期财务稳健性。',
       }),
     });
     expect(refined.mode).toBe('ai');
     const slide = refined.deck.slides[2];
     expect(slide.title).toBe('围绕核心办公诉求界定选楼边界');
-    if (slide.kind === 'key-points') {
-      expect(slide.points[0].body).not.toContain('999');
-      expect(slide.points[1].body).toBe('兼顾总部形象、日常通勤效率与长期财务稳健性。');
-    }
+    expect(slide).toMatchObject({ kind: 'dual-showcase', properties: [
+      { strength: expect.not.stringContaining('999') },
+      { name: '财富金融中心' },
+      { strength: '兼顾总部形象、日常通勤效率与长期财务稳健性。' },
+    ] });
   });
 });

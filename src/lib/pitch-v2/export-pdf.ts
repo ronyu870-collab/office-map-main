@@ -8,6 +8,7 @@ import {
   type PDFFont, type PDFPage,
 } from 'pdf-lib';
 import { preparePitchExportImage } from './export-pptx';
+import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { pitchDeckSchema, type PitchDeck } from './types';
 
@@ -124,8 +125,9 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
   function write(value: string, box: PitchBox, fill: string, size: number, align: TextMark['align'] = 'left', bold = false) {
     text({ kind: 'text', text: value, box, color: fill, align, size, bold });
   }
-  function line(x1: number, y1: number, x2: number, y2: number, fill: string, thickness = .65) {
-    page.drawLine({ start: { x: x1, y: height - y1 }, end: { x: x2, y: height - y2 }, color: color(fill), thickness });
+  function line(x1: number, y1: number, x2: number, y2: number, fill: string, thickness = .75, dashed = false) {
+    page.drawLine({ start: { x: x1, y: height - y1 }, end: { x: x2, y: height - y2 }, color: color(fill), thickness,
+      ...(dashed && { dashArray: [4, 3] }) });
   }
   function fill({ x, y, w, h }: PitchBox, shade: string, opacity?: number) {
     page.drawRectangle({ x, y: height - y - h, width: w, height: h, color: color(shade), opacity });
@@ -141,7 +143,7 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
     page.drawSvgPath(shape, { x, y: height - y, color: color(shade), opacity, borderWidth: 0 });
   }
 
-  function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette, highlightSoft }: PitchPage) {
+  function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
     const { box, columns, rows, rowHeight, showHeader, highlightRows } = mark;
     const grid = showHeader ? [columns.map(({ label }) => label), ...rows] : rows;
     const size = showHeader && rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
@@ -150,7 +152,6 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
       const top = box.y + i * rowHeight;
       const header = showHeader && !i;
       const highlighted = highlightRows?.includes(i - Number(showHeader));
-      fill({ x: box.x, y: top, w: box.w, h: rowHeight }, header ? palette.soft : highlighted ? highlightSoft : i % 2 ? palette.surface : palette.canvas);
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
@@ -161,7 +162,7 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
           highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', header || Boolean(highlighted && !j));
         x += width;
       });
-      line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, palette.line, .5);
+      line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, palette.line, .75);
     });
   }
 
@@ -237,7 +238,8 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
   const document = await PDFDocument.create();
   document.registerFontkit(pitchFontkit);
   document.setTitle(model.title);
-  document.setSubject('选址与租赁提案');
+  document.setSubject(model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案');
+  document.setLanguage(model.language === 'en' ? 'en-US' : 'zh-CN');
   const prefix = Array.from({ length: 6 }, () => String.fromCharCode(65 + randomInt(26))).join('');
   const font = await document.embedFont(await readFile(path.join(process.cwd(), 'private/chart-fonts/NotoSansSC-PdfRegular.ttf')), {
     subset: true, customName: `${prefix}+NotoSansSC-Regular`,
@@ -247,15 +249,23 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
     const page = document.addPage([width, height]);
     const draw = pdfPainter(page, font);
     draw.fill({ x: 0, y: 0, w: width, h: height }, layout.palette.canvas);
-    for (const mark of layout.marks) {
+    const marks = layout.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
+      ? layoutChartGraphic(mark.chart, mark.box, layout, mark.showLegend) : [mark]);
+    for (const mark of marks) {
       switch (mark.kind) {
         case 'text': draw.text(mark); break;
-        case 'line': draw.line(mark.x1, mark.y1, mark.x2, mark.y2, mark.color); break;
+        case 'line': draw.line(mark.x1, mark.y1, mark.x2, mark.y2, mark.color, mark.thickness, mark.dashed); break;
         case 'surface': draw.surface(mark); break;
+        case 'polygon': {
+          const [first, ...rest] = mark.points;
+          page.drawSvgPath(`M ${first.x} ${first.y} ${rest.map(point => `L ${point.x} ${point.y}`).join(' ')} Z`,
+            { x: 0, y: height, color: color(mark.color), borderWidth: 0 });
+          break;
+        }
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade);
+          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection);
           page.drawImage(await document.embedJpg(data), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
           break;
         }

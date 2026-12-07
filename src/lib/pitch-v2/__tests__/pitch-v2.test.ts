@@ -8,10 +8,13 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { computeLeaseCostModel, confirmedDailyRent, DAYS_PER_RENT_MONTH } from '../cost-model';
 import { exportPitchV2Pdf } from '../export-pdf';
-import { exportPitchV2Pptx } from '../export-pptx';
+import { exportPitchV2Pptx, preparePitchExportImage } from '../export-pptx';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 import { layoutPitchPage, resolveSpotlightVariant } from '../themes';
 import { pitchDeckSchema, pitchSlideSchema, pitchThemeIds, pitchVariants, type LeaseCostCandidate } from '../types';
+import { auditPitchDeck, autoFixPitchDeck } from '../visual-audit';
+import { matchPitchPhoto, pitchMediaCatalog, pitchPhotos } from '../media-catalog';
+import { readdir } from 'node:fs/promises';
 
 const assumptions = { areaSqm: 100, termMonths: 25.5, fitOutPerSqm: 2000, depositMonths: 3 };
 const candidate: LeaseCostCandidate = {
@@ -77,16 +80,21 @@ describe('租赁成本', () => {
 });
 
 describe('北京选址样板', () => {
-  it('包含五套配色', () => {
-    expect(pitchThemeIds).toHaveLength(5);
-    expect(new Set(pitchThemeIds).size).toBe(5);
+  it('保留原五套配色并以暖石金画册打开三张代表页', () => {
+    expect(pitchThemeIds).toEqual([
+      'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate', 'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
+    ]);
+    const sample = createSampleSiteSelectionDeck();
+    expect(sample.themeId).toBe('warm-atelier');
+    expect(sample.slides.slice(0, 3).map(({ variant }) => variant)).toEqual(['atelier-editorial', 'board-brief', 'side-by-side']);
+    expect(auditPitchDeck(sample)).toEqual([]);
   });
 
   it.each(pitchThemeIds)('支持 %s 与每页的全部版式', (themeId) => {
     const sample = createSampleSiteSelectionDeck();
     const deck = { ...sample, themeId };
-    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(13);
-    expect(new Set(deck.slides.map(({ kind }) => kind)).size).toBe(12);
+    expect(pitchDeckSchema.parse(deck).slides).toHaveLength(19);
+    expect(new Set(deck.slides.map(({ kind }) => kind)).size).toBe(18);
     deck.slides.forEach((slide, index) => {
       for (const variant of pitchVariants[slide.kind]) {
         const page = pitchSlideSchema.parse({ ...slide, variant });
@@ -116,14 +124,54 @@ describe('北京选址样板', () => {
     slide.chart.series[0].values.pop();
     expect(pitchSlideSchema.safeParse(slide).success).toBe(false);
   });
+
+  it('执行摘要和双楼画册约束字段数量，并能识别缺图和修正长小数', () => {
+    const { slides: [cover, summary, showcase], ...sample } = createSampleSiteSelectionDeck();
+    if (cover.kind !== 'cover' || summary.kind !== 'executive-summary' || showcase.kind !== 'dual-showcase') {
+      throw new Error('样稿前三页不匹配');
+    }
+    expect(pitchSlideSchema.safeParse({ ...summary, metrics: summary.metrics.slice(0, 1) }).success).toBe(false);
+    expect(pitchSlideSchema.safeParse({ ...showcase, properties: showcase.properties.slice(0, 1) }).success).toBe(false);
+    summary.metrics[0].value = '1500.12345 ㎡';
+    showcase.properties[0].image = undefined;
+    const deck = { ...sample, slides: [cover, summary, showcase] };
+    expect(auditPitchDeck(deck)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slideId: summary.id, kind: 'long-decimal', autoFixable: true }),
+      expect.objectContaining({ slideId: showcase.id, kind: 'missing-photo', autoFixable: false }),
+    ]));
+    expect(autoFixPitchDeck(deck).deck.slides[1]).toMatchObject({ metrics: [{ ...summary.metrics[0], value: '1500.12 ㎡' }, ...summary.metrics.slice(1)] });
+  });
 });
 
 describe('原生导出', () => {
-  it('PPTX 保留 13 页、可编辑封面文字、原生图表及表格', async () => {
+  it('横向裁切保留上、下焦点，并覆盖全部 19 张商业图库', async () => {
+    const files = (await readdir('public/pitch-studio')).filter(name => name.endsWith('.webp')).sort();
+    expect(pitchMediaCatalog.map(photo => photo.src.split('/').at(-1)).sort()).toEqual(files);
+    expect(files).toHaveLength(19);
+    expect(matchPitchPhoto({ scenario: 'quarterly-brief', use: 'cover' })).toBe(pitchPhotos.twilight);
+    expect(matchPitchPhoto({ use: 'market', submarket: '望京-酒仙桥' })).toBe(pitchPhotos.wangjing);
+    expect(matchPitchPhoto({ use: 'market', submarket: '丽泽' })).toBe(pitchPhotos.lize);
+    expect(matchPitchPhoto({ topic: '金融总部' })).toBe(pitchPhotos.finance);
+    expect(matchPitchPhoto({ topic: '制药研发' })).toBe(pitchPhotos.lifeScience);
+    expect(matchPitchPhoto({ topic: '律所接待', authorized: pitchPhotos.lobby })).toBe(pitchPhotos.lobby);
+
+    const pixels = Buffer.alloc(24 * 72 * 3);
+    for (let i = 0; i < 24 * 72; i++) pixels[3 * i + Math.floor(i / (24 * 24))] = 255;
+    const png = await sharp(pixels, { raw: { width: 24, height: 72, channels: 3 } }).png().toBuffer();
+    const media = { src: `data:image/png;base64,${png.toString('base64')}`, alt: '裁切测试' };
+    for (const [channel, position] of (['top', 'center', 'bottom'] as const).entries()) {
+      const rendered = await preparePitchExportImage({ ...media, position }, { x: 0, y: 0, w: 12, h: 12 }, '#FFFFFF');
+      const result = await sharp(rendered.data).raw().toBuffer();
+      expect(result[channel]).toBeGreaterThan(230);
+      expect(result[(channel + 1) % 3]).toBeLessThan(25);
+    }
+  });
+
+  it('PPTX 保留 19 页、可编辑封面文字、原生图表及表格', async () => {
     const deck = createSampleSiteSelectionDeck();
     const zip = await JSZip.loadAsync(await exportPitchV2Pptx(deck));
     const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
-    expect(slides).toHaveLength(13);
+    expect(slides).toHaveLength(19);
     const read = (name: string) => {
       const file = zip.file(name);
       if (!file) throw new Error(`包内缺少 ${name}`);
@@ -131,11 +179,20 @@ describe('原生导出', () => {
     };
     expect(await read('ppt/presentation.xml')).toContain('cx="12192000" cy="6858000"');
     const cover = await read('ppt/slides/slide1.xml');
-    expect(cover).toMatch(/<p:sp>(?:(?!<\/p:sp>)[\s\S])*?<a:t>某国际律所北京办公室<\/a:t>/);
+    expect(cover).toMatch(/<p:sp>(?:(?!<\/p:sp>)[\s\S])*?<a:t>国际律所北京<\/a:t>/);
     expect(cover).toContain('<p:pic>');
     expect(cover.replace(/<a:ln\b[^>]*>[\s\S]*?<\/a:ln>/g, '')).not.toContain('<a:alpha');
-    expect(await read('ppt/slides/slide2.xml')).toMatch(/typeface="Arial"/);
-    expect(await read('ppt/slides/slide2.xml')).toMatch(/typeface="DengXian"/);
+    const summary = await read('ppt/slides/slide2.xml');
+    expect(summary).toMatch(/typeface="Arial"/);
+    expect(summary).toMatch(/typeface="DengXian"/);
+    expect(summary).toContain('推进路线');
+    expect(summary).toContain('三年总成本对比');
+    expect(summary).toContain('<p:sp>');
+    const showcase = await read('ppt/slides/slide3.xml');
+    expect(showcase.match(/<p:pic>/g)).toHaveLength(3);
+    expect(showcase).toContain('首选推进');
+    expect(showcase).toContain('年均成本差');
+    expect(showcase).toContain('algn="r"');
     const comparison = await read('ppt/slides/slide10.xml');
     expect(comparison).toContain('<a:tbl>');
     expect(comparison).toContain('业主免租态度');
@@ -149,9 +206,9 @@ describe('原生导出', () => {
     expect(costs).toContain('<c:chart');
 
     const charts = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
-    expect(charts).toHaveLength(2);
+    expect(charts).toHaveLength(3);
     const workbooks = zip.file(/^ppt\/embeddings\/[^/]+\.xlsx$/);
-    expect(workbooks).toHaveLength(2);
+    expect(workbooks).toHaveLength(3);
     const worksheets = await Promise.all(workbooks.map(async (part) => {
       const embedded = await JSZip.loadAsync(await part.async('uint8array'));
       const sharedStrings = await embedded.file('xl/sharedStrings.xml')?.async('string');
@@ -168,10 +225,10 @@ describe('原生导出', () => {
     }
   });
 
-  it('PDF 13 页均有文字对象，中文字体带 TrueType 子集和 Unicode 映射，图表页保留矢量路径', async () => {
+  it('PDF 19 页均有文字对象，中文字体带 TrueType 子集和 Unicode 映射，图表页保留矢量路径', async () => {
     const bytes = await exportPitchV2Pdf(createSampleSiteSelectionDeck());
     const document = await PDFDocument.load(bytes);
-    expect(document.getPageCount()).toBe(13);
+    expect(document.getPageCount()).toBe(19);
     for (const [i, page] of document.getPages().entries()) {
       expect(page.getSize()).toEqual({ width: 960, height: 540 });
       const fonts = page.node.Resources()?.lookup(PDFName.of('Font'), PDFDict);

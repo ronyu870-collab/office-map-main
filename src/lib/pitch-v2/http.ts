@@ -5,6 +5,7 @@ import { generateText } from 'ai';
 import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai/server/modelControl';
 import { loadDataAuthority, verifyQueryIdentity } from '@/src/lib/business-core';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
+import { pitchWritingStyle } from './locale';
 import type { PitchWritingPort } from './planner';
 import type { PitchRefineWritingPort } from './refine';
 import { checkPitchAuthority, createPitchDataPort } from './server-data';
@@ -53,7 +54,7 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
       const code = error instanceof Error ? error.message : '';
       if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
       if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有查看选址资料的权限。' }, 403);
-      if (code === 'PITCH_HANDOFF_CHANGED') return pitchJson({ error: '对话引用的资料已更新，请从最新的查询结果重新进入。' }, 409);
+      if (code === 'PITCH_HANDOFF_CHANGED' || code === 'PITCH_SOURCE_CHANGED') return pitchJson({ error: '引用资料已发生变化，请返回来源重新审阅。' }, 409);
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
       if (code === 'PITCH_ASSUMPTIONS_OUT_OF_RANGE') return pitchJson({ error: '测算金额超出可计算范围，请检查面积和费用假设。' }, 400);
       return pitchJson({ error: '暂时无法读取提案资料，请稍后重试。' }, 503);
@@ -72,7 +73,7 @@ function auditKeys() {
 }
 
 export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
-  return async ({ stage, brief }) => {
+  return async ({ stage, brief, language, tone }) => {
     const keys = auditKeys();
     if (!keys) return;
     const { request, client, actor, authority } = context;
@@ -94,7 +95,7 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
         let usage: { inputTokens: number; outputTokens: number } | undefined;
         try {
           const response = await generateText({
-            model: model.model, system: system + ' 使用简体中文。只写标题和建议动作，省略事实判断、楼宇名称、数字及认证结果。',
+            model: model.model, system: system + ' 只写标题和建议动作，省略事实判断、楼宇名称、数字及认证结果。 ' + pitchWritingStyle(language, tone),
             prompt: brief, abortSignal: signal, timeout: { stepMs: model.timeout },
             maxRetries: 0, maxOutputTokens: Math.min(model.maxOutputTokens, 1200),
           });
@@ -115,7 +116,7 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
 }
 
 export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWritingPort {
-  return async ({ instruction, scope, slots }) => {
+  return async ({ instruction, scope, slots, language, tone }) => {
     const keys = auditKeys();
     if (!keys) return;
     const { request, client, actor, authority } = context;
@@ -129,8 +130,9 @@ export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWri
         client, identity: actor, control, requestId, signal, classification: 'internal',
         checkAuthority: current => checkPitchAuthority(context, current),
       });
-      const system = '你是北京商业地产选址顾问编辑。仅输出一个扁平 JSON 对象，键名必须严格取自输入 slots 的 path，值为修改后的简体中文单行文字，不超过该项 maxLength。严禁新增原文没有的数字、百分比、面积、租金或认证结论，保持专业克制的咨询口吻。';
-      const brief = JSON.stringify({ scope, instruction: instruction.slice(0, 400), slots });
+      const system = '你是北京商业地产选址顾问编辑。仅输出一个扁平 JSON 对象，键名必须严格取自输入 slots 的 path，值为修改后的单行文字，不超过该项 maxLength。严禁新增原文没有的数字、百分比、面积、租金或认证结论，保持专业克制的咨询口吻。只返回有实质改变的字段。' + pitchWritingStyle(language, tone);
+      const brief = JSON.stringify({ scope, instruction: instruction.slice(0, 400),
+        slots: slots.filter(slot => !/(?:^|\.)speakerNotes$/i.test(slot.path)) });
       await audit.receive({ requestId, submittedText: brief, plan: { operation: 'pitch_refine', scope }, authority });
       received = true;
       await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });

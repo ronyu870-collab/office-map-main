@@ -110,6 +110,23 @@ describe('Pitch Studio 策划和成稿', () => {
     expect(plan.candidates).toHaveLength(3);
   });
 
+  it('可从大纲生成执行摘要与双楼画册，并保留获权楼宇数据', async () => {
+    const ports = fixture();
+    const plan = await planPitchOutline({ prompt }, ports);
+    const deck = await generateDeckFromOutline({ ...plan, slides: [
+      { id: 'executive', kind: 'executive-summary', variant: 'decision-split', title: '执行摘要', purpose: '明确行动顺序。' },
+      { id: 'showcase', kind: 'dual-showcase', variant: 'editorial-feature', title: '双楼画册', purpose: '核对两栋楼的租金与面积。' },
+    ] }, ports);
+    expect(deck.slides[0]).toMatchObject({ kind: 'executive-summary', variant: 'decision-split', metrics: expect.arrayContaining([
+      { label: '测算面积', value: '925 ㎡' },
+    ]) });
+    expect(deck.slides[1]).toMatchObject({ kind: 'dual-showcase', variant: 'editorial-feature', properties: [
+      { name: catalog[0].name, facts: expect.arrayContaining([{ label: '净有效租金', value: '237.61 元/㎡/月' }]) },
+      { name: catalog[1].name },
+      { name: catalog[2].name },
+    ] });
+  });
+
   it('明确指定单楼时集中展示该楼的指标、精讲和推进安排', async () => {
     const ports = fixture();
     const plan = await planPitchOutline({ prompt: '为金融中心做一份招商推介，补充地铁通勤' }, ports);
@@ -162,8 +179,8 @@ describe('Pitch Studio 策划和成稿', () => {
     expect(computeLeaseCostModel(cost.assumptions, cost.candidates).rows.find(row => row.buildingName === '望京大厦')?.fitOutCost).toBe(2_260_000);
     expect(comparison.options[0].values).toMatchObject({ rent: 150.3, area: 52_525.33, quarter: quarterLabel });
     expect(comparison.options[1].values).toMatchObject({ rent: '待核实', area: '待核实', vacancy: '待核实', quarter: '待核实' });
-    expect(spotlight.variant).toBe('data-only');
-    expect(spotlight.image).toBeUndefined();
+    expect(spotlight.variant).toBe('photo-top');
+    expect(spotlight.image?.src).toBe('/pitch-studio/cover-headquarters-facade.webp');
     expect(spotlight.buildingName).toBe('东城办公楼');
     expect(topic.sections[0].body).toBe(source.excerpt);
     expect(topic.sourceNote).toContain(source.source);

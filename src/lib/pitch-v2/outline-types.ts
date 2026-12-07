@@ -1,3 +1,6 @@
+import { visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
+import { pitchLanguageSchema, pitchToneSchema } from './locale';
+import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation';
 import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from 'zod';
 import { leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
@@ -38,6 +41,7 @@ export const outlineSlideDraftSchema = z.object({
   customTopic: text(300).optional(),
   buildingId: id.optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
+  handoffEvidence: z.literal(true).optional(),
 }).refine(({ kind, variant }) => (pitchVariants[kind] as readonly string[]).includes(variant), {
   path: ['variant'], message: '请选择该页面类型支持的版式。',
 });
@@ -67,6 +71,11 @@ export const pitchKnowledgeHighlightSchema = z.object({
 });
 
 export const pitchOutlinePlanSchema = z.object({
+  handoffFingerprint: visualSha256.optional(),
+  language: pitchLanguageSchema.optional(),
+  tone: pitchToneSchema.optional(),
+  handoff: pitchHandoffNavigationSchema.optional(),
+  projectId: z.uuid().optional(),
   title: text(160),
   prompt: text(4000),
   clientSummary: text(800),
@@ -89,6 +98,10 @@ export const pitchOutlinePlanSchema = z.object({
 });
 
 export const planRequestSchema = z.strictObject({
+  language: pitchLanguageSchema.optional(),
+  tone: pitchToneSchema.optional(),
+  handoff: pitchHandoffNavigationSchema.optional(),
+  projectId: z.uuid().optional(),
   prompt: text(4000),
   aiEvidence: aiEvidenceSourceSchema.optional(),
   pinnedBuildingIds: z.array(id).max(MAX_PITCH_CANDIDATES).optional(),

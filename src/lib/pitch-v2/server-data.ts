@@ -8,6 +8,10 @@ import {
   type BusinessQueryContext, type DataAuthority, type NumericField, type Quarter, type QueryPlan, type QueryResult, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
 import { configuredKnowledgeEmbeddingProvider, searchHybridKnowledge } from '@/src/lib/shared-intelligence/knowledge';
+import { digest } from '@/src/lib/pitch/data/store';
+import { readNativeStacking } from './stacking-source';
+import type { PitchLanguage } from './locale';
+import { resolvePitchHandoff, type HandoffRequest, type ResolvedPitchHandoff } from './server-handoff';
 import { confirmedDailyRent } from './cost-model';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type PitchKnowledgeHighlight, type PitchMarketSnapshot } from './outline-types';
 
@@ -18,6 +22,7 @@ export type PitchBuildingQuery = {
   minAreaSqm?: number;
   buildingIds?: string[];
   limit?: number;
+  period?: string;
 };
 export type PitchBuilding = Omit<OutlineBuildingCandidate, 'matchStatus' | 'matchReason'>;
 
@@ -26,7 +31,9 @@ export interface PitchDataPort {
   readAiReference(ref: AiEvidenceSource): Promise<PitchEvidencePage & { buildingIds: string[] }>;
   readTopic(topic: 'transactions' | 'floors', ids: string[]): Promise<PitchEvidencePage & { available: boolean }>;
   searchBuildings(query: PitchBuildingQuery): Promise<PitchBuilding[]>;
-  getMarketTrends(submarkets: string[]): Promise<PitchMarketSnapshot | undefined>;
+  readStacking?(buildingId: string, language?: PitchLanguage): ReturnType<typeof readNativeStacking>;
+  readHandoff?(input: HandoffRequest): Promise<ResolvedPitchHandoff>;
+  getMarketTrends(submarkets: string[], period?: string): Promise<PitchMarketSnapshot | undefined>;
   searchBrochureHighlights(buildingNames: string[], prompt: string, buildingIds?: string[]): Promise<PitchKnowledgeHighlight[]>;
 }
 
@@ -46,6 +53,7 @@ type CatalogRow = {
 type Cells = QueryResult['table']['rows'][number]['cells'];
 type Metric = 'rent' | 'vacancy';
 
+const readQuarter = (key?: string): Quarter | undefined => key ? { year: Number(key.slice(0, 4)), quarter: Number(key.at(-1)) as Quarter['quarter'] } : undefined;
 const label = ({ year, quarter }: Quarter) => `${year}-Q${quarter}`;
 const cellNumber = (cell: Cells[string] | undefined) => cell?.kind === 'number' ? cell.value.numeric : null;
 const cellText = (cell: Cells[string] | undefined) => cell?.kind === 'text' ? cell.value : undefined;
@@ -130,9 +138,9 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     if (!rows.length) return [];
 
     const batches = idsInBatches(rows.map(row => row.id));
-    const periods = fields.length ? await Promise.all(batches.map(async ids =>
+    const periods = fields.length && !query.period ? await Promise.all(batches.map(async ids =>
       (await Promise.all(fields.map(field => findPeriods(ids, [[field]])))).flat())) : [];
-    const latest = latestFormalQuarter(periods.flat());
+    const latest = fields.length ? readQuarter(query.period) ?? latestFormalQuarter(periods.flat()) : undefined;
     const quarterly = latest ? await Promise.all(batches.map(ids => queryMarket(context, {
       operation: 'list', scope: scopeFor(ids), fields, period: latest,
     }))) : [];
@@ -169,7 +177,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     });
   }
 
-  async function getMarketTrends(submarkets: string[]): Promise<PitchMarketSnapshot | undefined> {
+  async function getMarketTrends(submarkets: string[], period?: string): Promise<PitchMarketSnapshot | undefined> {
     const canRent = fields.includes('totalArea') && fields.includes('netEffectiveRent');
     const canVacancy = fields.includes('totalArea') && fields.includes('vacantArea');
     if (!canRent && !canVacancy) return;
@@ -180,8 +188,8 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       : [{ name: '北京', ids: available.map(row => row.id) }];
     const readings = await Promise.all(groups.flatMap(({ name, ids }) =>
       !ids.length || ids.length > 500 ? [] : [
-        ...(canRent ? [readTrend(name, ids, 'rent')] : []),
-        ...(canVacancy ? [readTrend(name, ids, 'vacancy')] : []),
+        ...(canRent ? [readTrend(name, ids, 'rent', period)] : []),
+        ...(canVacancy ? [readTrend(name, ids, 'vacancy', period)] : []),
       ]));
     const series = readings.filter(item => item.values.length);
     if (!series.length) return;
@@ -199,8 +207,8 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     };
   }
 
-  async function readTrend(name: string, ids: string[], metric: Metric) {
-    const end = latestFormalQuarter(await findPeriods(ids, [['totalArea', metric === 'rent' ? 'netEffectiveRent' : 'vacantArea']]));
+  async function readTrend(name: string, ids: string[], metric: Metric, period?: string) {
+    const end = readQuarter(period) ?? latestFormalQuarter(await findPeriods(ids, [['totalArea', metric === 'rent' ? 'netEffectiveRent' : 'vacantArea']]));
     const categories: string[] = [], values: number[] = [];
     if (!end) return { name, metric, categories, values };
     const start: Quarter = end.quarter === 4
@@ -291,5 +299,18 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     }
     return evidencePage(title, caption);
   }
-  return { searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference };
+  const visualContext = { client: context.client, identity: context.actor, signal };
+  async function readHandoff(input: HandoffRequest): Promise<ResolvedPitchHandoff> {
+    const referral = await resolvePitchHandoff(visualContext, input);
+    const source = input.handoff?.source;
+    if (source?.kind !== 'stacking-plan') return referral;
+    const pages = (await readNativeStacking(visualContext, source.buildingId, source.selection, referral.language))
+      .map((page, index) => ({ ...page, id: `handoff-reference-${index + 1}` }));
+    const fingerprint = digest(Buffer.from(JSON.stringify([source, pages.map(page => page.stackingReference)])));
+    return { ...referral, pages, fingerprint };
+  }
+  async function readStacking(buildingId: string, language?: PitchLanguage) {
+    return readNativeStacking(visualContext, buildingId, {}, language);
+  }
+  return { searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking };
 }
