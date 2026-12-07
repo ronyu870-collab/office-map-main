@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { syncDeckWithCandidates } from '../deck-sync';
-import { refinePitchDeck } from '../refine';
+import { refinePitchDeck, type PitchRefineWritingPort } from '../refine';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 import type { PitchBuilding } from '../server-data';
 import { pitchDeckSchema, type PitchDeck } from '../types';
@@ -144,7 +144,7 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
       write: async () => ({
         title: '围绕核心办公诉求界定选楼边界',
         'points.0.body': '捏造了 999 元每平米的虚假数据。',
-        'points.1.body': '兼顾总部形象、日常通勤效率与长期财务稳健性。',
+        'points.1.body': '按 900 ㎡比较，预留团队扩容和保密会谈室。同步复核通勤效率。',
       }),
     });
     expect(refined.mode).toBe('ai');
@@ -152,7 +152,60 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
     expect(slide.title).toBe('围绕核心办公诉求界定选楼边界');
     if (slide.kind === 'key-points') {
       expect(slide.points[0].body).not.toContain('999');
-      expect(slide.points[1].body).toBe('兼顾总部形象、日常通勤效率与长期财务稳健性。');
+      expect(slide.points[1].body).toBe('按 900 ㎡比较，预留团队扩容和保密会谈室。同步复核通勤效率。');
     }
+  });
+
+  it('整稿改写客户策略和正文，覆盖后续页面并锁定事实句与结构数据', async () => {
+    const sample = createSampleSiteSelectionDeck();
+    const cost = sample.slides.find(slide => slide.kind === 'cost-model')!;
+    const slides: PitchDeck['slides'] = [
+      { id: 'overview', kind: 'cover', variant: 'full-bleed-hero', title: '客户办公方案',
+        recommendation: '净有效租金为 230 元/㎡/月。先核对楼宇条件。' },
+      { id: 'checks', kind: 'key-points', variant: 'structured-grid', title: '带看安排',
+        points: [
+          { heading: '机房', body: '请工程师现场确认空间。' },
+          { heading: '报价', body: '以 230 元/㎡/月询价。' },
+          { heading: '交付', body: '要求 2027 年第一季度进驻。' },
+        ] },
+      cost,
+      ...Array.from({ length: 11 }, (_, i) => ({
+        id: `action-${i}`, kind: 'decision-matrix' as const, variant: 'three-pillar-verdict' as const,
+        title: '谈判要点', conclusion: '复核报价与交付。',
+        pillars: [{ heading: '物业', body: '请提供书面说明。' }, { heading: '成本', body: '核比较口径。' }, { heading: '行动', body: '确认带看。' }],
+      })),
+    ];
+    const deck = { ...sample, slides };
+    const write: PitchRefineWritingPort = async ({ scope, slots }) => {
+      expect(scope).toBe('deck');
+      expect(slots.some(slot => slot.path === 's13.conclusion')).toBe(true);
+      return {
+        's0.title': '研发团队选址与谈判',
+        's0.recommendation': '净有效租金为 230 元/㎡/月。将工程复核作为入围前提。',
+        's1.title': '机房条件决定入围',
+        's1.points.0.body': '请工程复测配电负荷与承重，再确认机房交付责任。',
+        's1.points.1.body': '以 230 元/㎡/天询价。',
+        's1.points.2.body': '要求 2027 年第二季度进驻。',
+        's2.assumptions.areaSqm': '800',
+        's13.conclusion': '保留替代楼报价，把加时空调封顶写入租赁条款。',
+      };
+    };
+    const input = { deck, activeSlideId: 'overview', scope: 'deck' as const, instruction: '面向研发团队重塑提案，增加空调封顶的谈判立场' };
+    const result = await refinePitchDeck(input, { write });
+    expect(result.mode).toBe('ai');
+    expect(result.deck.slides).toHaveLength(deck.slides.length);
+    expect(result.deck.slides[0]).toMatchObject({ title: '研发团队选址与谈判',
+      recommendation: '净有效租金为 230 元/㎡/月。将工程复核作为入围前提。' });
+    const checks = result.deck.slides[1];
+    expect(checks.kind === 'key-points' && checks.points.map(point => point.body)).toEqual([
+      '请工程复测配电负荷与承重，再确认机房交付责任。', '以 230 元/㎡/月询价。', '要求 2027 年第一季度进驻。',
+    ]);
+    expect(result.deck.slides[2]).toEqual(cost);
+    expect(result.deck.slides[13]).toMatchObject({ conclusion: '保留替代楼报价，把加时空调封顶写入租赁条款。' });
+    await expect(refinePitchDeck(input, { write: async () => ({
+      's0.recommendation': '净有效租金为 -230 元/㎡/月。',
+      's1.points.0.body': '建议四成装修补贴。',
+      's13.conclusion': '楼宇已获得绿色建筑认证。',
+    }) })).resolves.toMatchObject({ deck, mode: 'structured' });
   });
 });

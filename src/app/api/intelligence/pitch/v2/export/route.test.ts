@@ -1,0 +1,130 @@
+// @vitest-environment node
+import JSZip from 'jszip';
+import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import { POST } from './route';
+
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), authority: vi.fn() }));
+vi.mock('server-only', () => ({}));
+vi.mock('@/src/lib/business-core', async original => ({
+  ...await original<typeof import('@/src/lib/business-core')>(),
+  verifyQueryIdentity: mocks.verify,
+  loadDataAuthority: mocks.authority,
+}));
+
+const deck = createSampleSiteSelectionDeck();
+const access = { grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' };
+const post = (body: unknown, authenticated = true) => POST(new Request('http://localhost/api/intelligence/pitch/v2/export', {
+  method: 'POST',
+  headers: authenticated ? { Authorization: 'Bearer test-session' } : {},
+  body: JSON.stringify(body),
+}));
+
+beforeEach(() => {
+  mocks.verify.mockReset().mockResolvedValue({});
+  mocks.authority.mockReset().mockResolvedValue(access);
+  vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-only');
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe('Pitch Studio V2 export security', () => {
+  it('returns 401 before rendering for an anonymous caller', async () => {
+    expect((await post({ deck, format: 'pptx' }, false)).status).toBe(401);
+    expect(mocks.verify).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 when the session cannot be verified', async () => {
+    mocks.verify.mockRejectedValueOnce(new Error('QUERY_UNAUTHENTICATED'));
+    expect((await post({ deck, format: 'pdf' })).status).toBe(401);
+    expect(mocks.authority).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 when Pitch V2 is disabled', async () => {
+    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'false');
+    expect((await post({ deck, format: 'pdf' })).status).toBe(403);
+    expect(mocks.verify).not.toHaveBeenCalled();
+  });
+
+  it.each(['query:catalog', 'export:internal'])('returns 403 with only %s', async grant => {
+    mocks.authority.mockResolvedValueOnce({ ...access, grants: [grant] });
+    expect((await post({ deck, format: 'pptx' })).status).toBe(403);
+  });
+
+  it('rechecks authority before sending rendered bytes', async () => {
+    mocks.authority.mockResolvedValueOnce(access).mockResolvedValueOnce({ ...access, permissionRevision: 'revoked' });
+    const response = await post({ deck: { ...deck, slides: [deck.slides[0]] }, format: 'pptx' });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Content-Disposition')).toBeNull();
+    expect(mocks.authority).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['https://example.invalid/image.png', 'cover'],
+    ['//example.invalid/image.png', 'spotlight'],
+    ['http://127.0.0.1/image.png', 'freeform'],
+    ['https%3a%2f%2fexample.invalid%2fimage.png', 'property-gallery'],
+    ['data:image/svg+xml;base64,AAAA', 'cover'],
+  ])('rejects unsupported image sources in %s before rendering', async (src, kind) => {
+    const image = { src, alt: '图片' };
+    const base = { id: 'image', title: '图片' };
+    const slides = {
+      cover: { ...base, kind, variant: 'minimal-center', recommendation: '建议', image },
+      spotlight: { ...base, kind, variant: 'data-only', buildingName: '楼宇', image,
+        facts: [{ label: '位置', value: '望京' }], highlights: [{ heading: '交通', body: '到站' }] },
+      freeform: { ...base, kind, variant: 'gallery-strip', sections: [{ heading: '交通', body: '到站' }], images: [image] },
+      'property-gallery': { ...base, kind, variant: 'three-up-cards', properties: ['甲楼', '乙楼'].map(name => ({
+        name, facts: [{ label: '位置', value: '望京' }, { label: '用途', value: '写字楼' }], image,
+      })) },
+    };
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const response = await post({ deck: { ...deck, slides: [slides[kind as keyof typeof slides]] }, format: 'pdf' });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('图片') });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'PK'],
+    ['pdf', 'application/pdf', '%PDF-'],
+  ])('returns a valid authorized %s including inline and bundled images', async (format, mime, signature) => {
+    const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'white' } }).png().toBuffer();
+    const cover = deck.slides.find(slide => slide.kind === 'cover')!;
+    const withImage = { ...deck, slides: [
+      { ...cover, id: 'uploaded-cover', image: { src: 'data:image/png;base64,' + png.toString('base64'), alt: '上传图' } },
+      ...deck.slides,
+    ] };
+    const response = await post({ deck: withImage, format });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe(mime);
+    expect(response.headers.get('Content-Disposition')).toBe(
+      `attachment; filename="pitch.${format}"; filename*=UTF-8''${encodeURIComponent(deck.title)}.${format}`,
+    );
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(bytes.subarray(0, signature.length).toString()).toBe(signature);
+    if (format === 'pptx') expect((await JSZip.loadAsync(bytes)).file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(14);
+    else expect((await PDFDocument.load(bytes)).getPageCount()).toBe(14);
+    expect(mocks.authority).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns 400 for unsupported formats, empty decks and malformed JSON', async () => {
+    const responses = await Promise.all([
+      post({ deck, format: 'docx' }),
+      post({ deck: { ...deck, slides: [] }, format: 'pdf' }),
+      POST(new Request('http://localhost/api/intelligence/pitch/v2/export', {
+        method: 'POST', headers: { Authorization: 'Bearer test-session' }, body: '{',
+      })),
+    ]);
+    for (const response of responses) {
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining('方案') });
+    }
+  });
+});

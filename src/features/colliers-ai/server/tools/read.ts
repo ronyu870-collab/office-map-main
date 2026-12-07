@@ -13,9 +13,11 @@ import { buildResultChart } from '@/src/lib/intelligence/query/charts';
 import { metricLabels } from '@/src/lib/intelligence/query/multiMetricView';
 import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
-import { readKnowledgeTool } from './knowledge';
+import { readKnowledgeTool, type KnowledgeScheduler } from './knowledge';
 import { resultBarChart } from './barChart';
 import { compareBuildings } from './compare';
+import { readLeaseExpiryLeads } from './leaseExpiry';
+import { readBuildingDistribution, readRentVacancyRelationship } from './quarterlyAnalysis';
 import { readFutureSupply, readSubmarketProfiles } from './project';
 import { readResearchReports } from './reports';
 import { toolSchemas, type ToolName, type ToolInput } from './schemas';
@@ -72,7 +74,7 @@ async function readTrend(context: BusinessQueryContext, plan: TrendPlan, limitat
 }
 
 export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput,
-  disclosure?: ModelDisclosure, classification?: DataClassification) {
+  disclosure?: ModelDisclosure, classification?: DataClassification, scheduleKnowledge?: KnowledgeScheduler) {
   switch (name) {
     case 'query_map_selection': {
       const selection = buildingSelectionSchema.parse(input);
@@ -86,9 +88,19 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       return { ...read, result: { ...read.result, limitations: [...new Set([...read.result.limitations, ...limitations])] } };
     }
     case 'search_knowledge_base':
-    case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
+    case 'compare_brochure_clauses':
+    case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification, scheduleKnowledge);
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
     case 'compare_buildings': return compareBuildings(context, toolSchemas.compare_buildings.parse(input));
+    case 'query_lease_expiry_leads': return readLeaseExpiryLeads(context, toolSchemas.query_lease_expiry_leads.parse(input));
+    case 'query_building_distribution': {
+      const p = toolSchemas.query_building_distribution.parse(input);
+      return readBuildingDistribution(context, await scoped(context, p), p);
+    }
+    case 'query_rent_vacancy_relationship': {
+      const p = toolSchemas.query_rent_vacancy_relationship.parse(input);
+      return readRentVacancyRelationship(context, await scoped(context, p), p);
+    }
     case 'query_submarket_profile': return readSubmarketProfiles(context, toolSchemas.query_submarket_profile.parse(input).submarkets);
     case 'query_future_supply': return readFutureSupply(context, toolSchemas.query_future_supply.parse(input));
     case 'search_research_reports': return readResearchReports(context, toolSchemas.search_research_reports.parse(input));

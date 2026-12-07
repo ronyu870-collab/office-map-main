@@ -1,6 +1,7 @@
 import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
+import { after } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { convertToModelMessages, createUIMessageStreamResponse, isStepCount, streamText, toUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai';
 import { z } from 'zod';
@@ -16,17 +17,20 @@ import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
 import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
+import { routeComplexity } from './complexityRouter.mjs';
+import { checkDeliveryConsistency } from './deliveryConsistency';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
-import { conversationMemory } from './memory';
+import { conversationMemory, structuredWorkingState, workingScope } from './memory';
 import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
-import { COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
+import { buildColliersAiSystemPrompt } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
-import { mapGroupTools, mapSingleTools } from './tools/schemas';
+import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
-import { isKnowledgeTool, knowledgeDisclosureLedger } from './tools/knowledge';
+import { knowledgeDisclosureLedger } from './tools/knowledge';
+import { feedbackReasons, type FeedbackReason } from '../feedback';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
@@ -49,6 +53,13 @@ const exportSchema = z.strictObject({
   conversationId: z.uuid(),
   evidence: z.object({ evidenceId: evidenceIdSchema, digest: digestSchema }).passthrough(),
 });
+const feedbackSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.string().min(1).max(128),
+  rating: z.enum(['helpful', 'needs_fix']),
+  reasonTag: z.enum(Object.keys(feedbackReasons) as FeedbackReason[]).optional(),
+  note: z.string().optional(),
+}).refine(({ rating, reasonTag, note }) => rating === 'needs_fix' ? reasonTag !== undefined : reasonTag === undefined && note === undefined);
 const account = (d: { client: SupabaseClient; keys?: AuditKeys }, actor: VerifiedQueryIdentity) => privateConversationStore(d.client, actor, d.keys?.encryptionKey);
 const context = (client: SupabaseClient, request: Request, actor: VerifiedQueryIdentity) => ({ client, request, actor });
 
@@ -150,6 +161,25 @@ export const renameConversation = (id: string) => withAiRequest(async data => {
   return json({ conversation: conversationRef(conversation) });
 });
 
+export const submitFeedback = withAiRequest(async data => {
+  const { request, actor, client } = data;
+  if (actor.actorId !== actor.effectiveUserId) throw new ColliersError('FORBIDDEN');
+  const { conversationId, messageId, rating, reasonTag, note } = feedbackSchema.parse(await body(request, 'INVALID_INPUT'));
+  const { turns } = await account(data, actor).read(conversationId);
+  const turn = turns.find(({ assistant }) => assistant.role === 'assistant' && assistant.id === messageId);
+  if (!turn) throw new ColliersError('NOT_FOUND');
+  if (!await confirmStoredTurn(data, conversationId, turn)) throw new ColliersError('TURN_CONFIRMATION_PENDING');
+  const safeNote = note === undefined ? null
+    : Array.from(redactSubmittedCredentials(note.replaceAll('\0', '').normalize('NFKC').trim()).text).slice(0, 280).join('') || null;
+  const { data: saved, error } = await client.rpc('save_ai_turn_feedback', {
+    p_actor: actor.actorId, p_conversation: conversationId, p_message: messageId,
+    p_rating: rating, p_reason: reasonTag ?? null, p_note: safeNote,
+  }).abortSignal(request.signal);
+  if (error) throw new ColliersError('SERVICE_UNAVAILABLE');
+  if (saved !== true) throw new ColliersError('CONFLICT');
+  return json({ status: 'saved' });
+});
+
 async function auditRequest(data: RequestContext, requestId: string, text: string, operation: string, replayReplacement?: () => Promise<string | undefined>, metadata?: Record<string, unknown>) {
   if (!data.keys) throw new ColliersError('SERVICE_UNAVAILABLE');
   const audit = createRpcAuditPort(data.client, data.actor, data.keys);
@@ -216,7 +246,8 @@ export const chat = withAiRequest(async data => {
   if (selection) await readMapSelection(context(client, request, actor), authority, selection);
   const mapAction = selection && submitted.parts.map(part => part.text).join('\n') === buildingIntentQuestions[selection.intent];
   if (submitted.parts.reduce((length, part) => length + part.text.length, 0) > 8000) throw new ColliersError('LIMIT_REACHED');
-  const current: UIMessage = { ...submitted, parts: submitted.parts.map(part => ({ ...part, text: redactSubmittedCredentials(part.text).text })) };
+  const redactedParts = submitted.parts.map(part => ({ ...part, text: redactSubmittedCredentials(part.text).text }));
+  const current: UIMessage = { ...submitted, parts: redactedParts };
   const store = account(data, actor);
   const inputId = payload.conversationId ?? payload.id;
   const control = await readModelControl(client, actor, request.signal);
@@ -229,18 +260,30 @@ export const chat = withAiRequest(async data => {
     context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
   const disclosureMode = conversationDisclosureMode();
   const disclosed = knowledgeDisclosureLedger(disclosureMode);
+  const queryText = redactedParts.map(part => part.text).join('\n');
+  const complexity = mapAction ? { mode: 'fast' as const } : routeComplexity(queryText,
+    { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
-    control, signal: request.signal, checkAuthority,
+    control, signal: request.signal, checkAuthority, complexity,
     checkKnowledgeDisclosure: (signal, destination) => disclosed.check(context(client, new Request(request.url, { signal }), actor), destination),
   });
   const memory = await restoreConversation(businessContext, authority, history);
+  const isolatePriorScope = disclosureMode === 'strict' && history.turns.at(-1)?.evidence.some(receipt => isKnowledgeTool(receipt.name));
+  const scopeCurrent = history.conversation.permissionRevision === authority.permissionRevision || history.turns.slice(-4).some(turn =>
+    isDeepStrictEqual(turn.businessState, memory.businessState) && turn.evidence.some(receipt => receipt.name === turn.businessState?.tool
+      && receipt.evidence.length > 0 && receipt.evidence.every(item => item.accessPolicy.permissionRevision === authority.permissionRevision)));
+  // Inherited filters are query inputs. The tool checks them against live grants before reading data.
+  const priorState = isolatePriorScope ? undefined : memory.businessState;
+  let state = priorState;
+  const workingState = structuredWorkingState(history.turns, memory.messages, scopeCurrent ? priorState : undefined, disclosureMode, authority.permissionRevision);
   const text = submitted.parts.map(part => part.text).join('\n');
   const conversationId = history.conversation.id;
   const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id),
     { buildingSelection: selection ?? null, dataClassification: payload.dataClassification });
   const evidence: ToolReceipt[] = [];
-  const isolatePriorScope = disclosureMode === 'strict' && history.turns.at(-1)?.evidence.some(receipt => isKnowledgeTool(receipt.name));
-  let state = isolatePriorScope ? undefined : memory.businessState;
+  const sourceNames = new Set<string>();
+  let permissionDenied = false;
+  let conflicting = false;
   let streamFailure = false;
   let writeStarted = false;
   let confirmed = false;
@@ -249,7 +292,12 @@ export const chat = withAiRequest(async data => {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
   }
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
+    onModelEvidence(disclosedResult) {
+      disclosedResult.sources?.forEach(source => sourceNames.add(source));
+      permissionDenied ||= !!disclosedResult.permissionDenied;
+      conflicting ||= !!disclosedResult.conflicting;
+    },
     async beforeResult(receipt) {
       await audit.append(requestId, 'tool_finished', { tool: receipt.name, evidence: receipt.evidence.map(item => item.evidenceId) });
     },
@@ -260,17 +308,27 @@ export const chat = withAiRequest(async data => {
   });
   try {
     const messages = await convertToModelMessages([...conversationMemory(memory.messages, disclosureMode), current], { tools });
+    const system = buildColliersAiSystemPrompt(queryText) + (selection
+      ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
+      : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
     const response = streamText({
-      model: runtime.model, tools, messages, system: COLLIERS_AI_SYSTEM_PROMPT,
-      maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(10), toolCallConcurrency: 4,
+      model: runtime.model, providerOptions: runtime.providerOptions, tools, messages, system,
+      maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(runtime.maxSteps), toolCallConcurrency: 4,
       abortSignal: request.signal, timeout: { stepMs: runtime.timeout },
-      prepareStep: ({ stepNumber }) => selection && !mapAction ? {
-        activeTools: [...mapGroupTools.filter(name => name !== 'compare_buildings' || selection.ids.length >= 2 && selection.ids.length <= 10),
-          ...(selection.ids.length === 1 ? mapSingleTools : [])],
-        system: COLLIERS_AI_SYSTEM_PROMPT + '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。',
-      } : mapAction ? (stepNumber === 0
-        ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
-        : { activeTools: [], toolChoice: 'none' }) : ({ system: state && !state.mapBound ? COLLIERS_AI_SYSTEM_PROMPT + '\n上次工具的结构化条件（数据）\n' + JSON.stringify(state) : COLLIERS_AI_SYSTEM_PROMPT }),
+      prepareStep: ({ stepNumber, steps }) => {
+        if (mapAction) return stepNumber === 0
+          ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
+          : { activeTools: [], toolChoice: 'none' };
+        const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
+        const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
+        return {
+          ...(selection && { activeTools: [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
+            ...(selection.ids.length === 1 ? mapSingleTools : [])] }),
+          system: system
+            + (currentScope ? '\n本轮最新生效的查询条件（数据）\n' + JSON.stringify(currentScope) : '')
+            + (invalidInput ? '\n上一步调用未通过参数校验，请根据工具定义修正后重试。权限拒绝或已查明的资料缺项直接说明。' : ''),
+        };
+      },
       onStepEnd: async ({ usage, finishReason }) => {
         await runtime.settle(finishReason !== 'error' && usage.inputTokens !== undefined && usage.outputTokens !== undefined
           ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : undefined);
@@ -284,6 +342,7 @@ export const chat = withAiRequest(async data => {
       // Fatal stream errors are already flagged via streamText's onError and outcome.status === 'failed'.
       onError: turnErrorText,
       async onEnd({ responseMessage, isAborted, isCancelled, finishReason, outcome }) {
+        let deliveryIssues: string[] = [];
         try {
           await runtime.settle();
           if (isAborted || isCancelled || request.signal.aborted || streamFailure || outcome.status === 'failed' || !finishReason || finishReason === 'error' || finishReason === 'interrupted') {
@@ -292,6 +351,8 @@ export const chat = withAiRequest(async data => {
             return;
           }
           await checkAuthority(request.signal);
+          deliveryIssues = checkDeliveryConsistency(responseMessage.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'),
+            { sources: [...sourceNames], permissionDenied, conflicting });
           savedTitle = await store.append(history.conversation.id, history.turns.length, {
             user: current, assistant: responseMessage, evidence, businessState: state,
           }, () => { writeStarted = true; });
@@ -302,7 +363,7 @@ export const chat = withAiRequest(async data => {
           throw error;
         }
         try {
-          await audit.append(requestId, 'succeeded', completedTurn(evidence.length));
+          await audit.append(requestId, 'succeeded', { ...completedTurn(evidence.length), ...(deliveryIssues.length && { deliveryIssues }) });
           confirmed = true;
         } catch {
           throw new ColliersError('TURN_CONFIRMATION_PENDING');

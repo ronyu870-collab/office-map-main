@@ -153,6 +153,73 @@ it('also rejects a changed authorized metric on the same still-locked record', a
   await expect(recheckRecommendationEvidence(client, buildings, period, authority, evidence, signal)).rejects.toThrow(/重新生成选址/);
 });
 
+it.each(['unchanged', 'revoked'] as const)('delivers only authorized advisory snapshots and rechecks them (%s)', async state => {
+  const { client, tables } = database();
+  const id = randomUUID();
+  const scope = { ...authority, allBuildings: true, buildingIds: [] };
+  tables.buildings = [building(id)];
+  tables.building_metrics[1].building_id = id;
+  stubs.append.mockClear();
+  const version = 'a'.repeat(64);
+  const asOf = '2026-06-12';
+  const evidence = (table: string, values: Record<string, string | null>, date: string | null = null) =>
+    ({ table, id: randomUUID(), version, recordedAt: null, asOf: date, period: null, values });
+  const profile = { id, buildingId: id, name: id, data: [
+    evidence('buildings', { name: id }),
+    evidence('building_brochure_data', { metro: '步行约450米', standardFloorArea: '2000', hvac: '未授权示例' }),
+  ] };
+  const stack = (area: string, verification: string) => ({ id: randomUUID(), buildingId: id, name: id, data: [
+    evidence('stacking_plan_floors', { use: 'office' }),
+    evidence('stacking_plan_spaces', { verification, unitArea: area, status: 'vacant' }),
+    evidence('stacking_plan_sources', { sourceDate: asOf, review: 'verified' }, asOf),
+    evidence('stacking_plan_sources', { floorSourceDate: asOf, floorReview: 'verified' }, asOf),
+  ] });
+  const supply = (supplyStatus: string, entered: string) => ({ id: randomUUID(), buildingId: null, name: '供应', data: [
+    evidence('future_supplies', { submarket: 'CBD', status: supplyStatus, entered }),
+  ] });
+  const records: Record<string, unknown[]> = {
+    query_building_dossier: [profile],
+    query_stacking_plan: [stack('1800', 'verified'), stack('9999', 'source_unverified')],
+    query_future_supply: [supply('future', 'false'), supply('cancelled', 'false'), supply('future', 'true')],
+  };
+  let profileReads = 0;
+  const rpc = vi.fn((_name: string, { p_plan }: { p_plan: { tool: string } }) => ({ abortSignal: async () => {
+    if (p_plan.tool === 'capabilities') return { data: { allowed: true, modules: ['profile', 'stacking', 'supply'],
+      profileFields: ['metro', 'standardFloorArea'], submissions: false, export: false }, error: null };
+    if (p_plan.tool === 'query_building_dossier' && ++profileReads === 2 && state === 'revoked')
+      return { data: { allowed: false }, error: null };
+    return { data: { allowed: true, version: 'business-research/1', permission_revision: version, export: false,
+      records: records[p_plan.tool] }, error: null };
+  } }));
+  Object.assign(client, { rpc });
+  stubs.access.mockResolvedValue({ client, authority: scope, identity: { ...scope, expiresAt: Date.now() + 60_000 },
+    keys: { digestKey: new Uint8Array(32) }, revalidate: async () => {} });
+  stubs.parse.mockResolvedValue({ meta: { model: 'fixture' }, parsed: {
+    city: '北京', locations: [], grades: [], unresolved: [], area: { minSqm: 1500, maxSqm: null },
+    rent: { minDailyRmbSqm: null, maxDailyRmbSqm: null, basis: 'unspecified' }, moveInMonth: null,
+    metro: { preferred: true, maxDistanceMeters: 500 }, greenCertifications: [], otherPreferences: [],
+  } });
+  const response = await POST(new Request('http://localhost/api/intelligence/recommend', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requirement: 'CBD 办公并看地铁' }) }));
+  const body = await response.json();
+  expect(profileReads).toBe(2);
+  expect(rpc.mock.calls.find(([, params]) => params.p_plan.tool === 'query_building_dossier')?.[1].p_plan)
+    .toEqual({ tool: 'query_building_dossier', buildingIds: [id], fields: ['metro', 'standardFloorArea'] });
+  if (state === 'revoked') {
+    expect(response.status).toBe(403);
+    expect(body).not.toHaveProperty('plan');
+    expect(stubs.append.mock.calls.at(-1)?.[1]).toBe('correction');
+    return;
+  }
+  expect(response.status).toBe(200);
+  const [candidate] = body.plan.recommendations;
+  expect(candidate.advisorySummary.join(' ')).toMatch(/1,800㎡.*多 300㎡.*步行 450 米/);
+  expect(candidate.negotiationLevers.join(' ')).toContain('1 个未入市');
+  expect(JSON.stringify(candidate)).not.toMatch(/9999|未授权示例/);
+  const generated = stubs.append.mock.calls.find(([, kind]) => kind === 'response_generated')?.[2];
+  expect(generated.result.evidence.businessBindings).toHaveLength(3);
+});
+
 it('delivers only currently authorized fields through the scheme candidate HTTP route', async () => {
   const { client, selections, tables } = database();
   const buildingId = randomUUID(), sessionId = randomUUID(), reference = randomUUID();

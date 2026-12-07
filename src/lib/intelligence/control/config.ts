@@ -17,9 +17,11 @@ export const modelSchema = z.strictObject({
   priceSource: z.string().trim().min(1).max(300), priceDate: z.iso.date().nullable(),
 });
 export type RegisteredModel = z.infer<typeof modelSchema>;
+export const SLOW_CHAT_OUTPUT_TOKENS = 8192;
+export const SLOW_CHAT_TIMEOUT_MS = 35_000;
 export const requestLimitsSchema = z.strictObject({
   tokens: z.number().int().min(1000).max(60000), usd: z.number().min(.000001).max(5),
-  outputTokens: z.number().int().min(256).max(4096), timeoutMs: z.number().int().min(1000).max(18000),
+  outputTokens: z.number().int().min(256).max(SLOW_CHAT_OUTPUT_TOKENS), timeoutMs: z.number().int().min(1000).max(SLOW_CHAT_TIMEOUT_MS),
   attempts: z.number().int().min(1).max(10), tools: z.number().int().min(1).max(12),
 });
 export type RequestLimits = z.infer<typeof requestLimitsSchema>;
@@ -48,8 +50,8 @@ export function deploymentLimits(env: NodeJS.ProcessEnv = process.env): Omit<Req
   };
   return { tokens: Math.floor(read('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)),
     usd: read('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5),
-    outputTokens: Math.floor(read('AI_AGENT_MAX_OUTPUT_TOKENS', 3072, 256, 4096)),
-    timeoutMs: Math.floor(read('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 18000)) };
+    outputTokens: Math.floor(read('AI_AGENT_MAX_OUTPUT_TOKENS', SLOW_CHAT_OUTPUT_TOKENS, 256, SLOW_CHAT_OUTPUT_TOKENS)),
+    timeoutMs: Math.floor(read('AI_AGENT_PROVIDER_TIMEOUT_MS', SLOW_CHAT_TIMEOUT_MS, 1000, SLOW_CHAT_TIMEOUT_MS)) };
 }
 
 /** Validate against CURRENT registry and deployment boundaries, including rollback. */

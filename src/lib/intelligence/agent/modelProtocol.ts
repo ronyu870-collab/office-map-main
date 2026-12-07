@@ -25,6 +25,8 @@ export type AgentCompletion = {
 };
 export type AgentToolDefinition = { name: string; description: string; parameters: Record<string, unknown> };
 export type ReasoningEffort = 'low' | 'high' | 'max';
-export type AdapterOptions = { model: string; maxOutputTokens: number; timeoutMs: number; tools?: AgentToolDefinition[]; responseFormat?: 'json_object'; maxResponseBytes?: number; reasoningEffort?: ReasoningEffort };
+export type AdapterOptions = { model: string; maxOutputTokens: number; timeoutMs: number; tools?: AgentToolDefinition[]; responseFormat?: 'json_object'; maxResponseBytes?: number; reasoningEffort?: ReasoningEffort;
+  /** For metered JSON evaluation, return the reported usage even when the answer is incomplete. */
+  acceptIncompleteJson?: boolean };
 export type ModelAdapter = (messages: AgentMessage[], signal: AbortSignal,
   onDelta?: (delta: string) => Promise<void>, options?: AdapterOptions) => Promise<AgentCompletion>;

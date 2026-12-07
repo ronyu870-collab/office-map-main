@@ -4,6 +4,7 @@ import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
 import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
 import { getSessionFast } from '@/src/services/Auth';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import type { FeedbackRating } from '../feedback';
 import type { ColliersAiStatus, ConversationSummary, EvidenceReference, RestoredConversation } from './types';
 
 const API = '/api/v2/ai';
@@ -69,6 +70,13 @@ export async function renameConversationById(id: string, title: string, signal: 
   return (await response.json()).conversation;
 }
 
+export async function saveTurnFeedback(conversationId: string, messageId: string, feedback: FeedbackRating) {
+  await authenticatedFetch(`${API}/feedback`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversationId, messageId, ...feedback }),
+  });
+}
+
 export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
   const response = await authenticatedFetch(`${API}/export`, {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
@@ -113,7 +121,8 @@ const transport = new DefaultChatTransport<UIMessage>({
   fetch: authenticatedFetch,
 });
 
-export function createConversationChat(id: string, messages?: UIMessage[]) {
+export function createConversationChat(id: string, messages?: UIMessage[], confirmedMessageIds?: string[]) {
+  let confirmed = new Set(confirmedMessageIds);
   let pending: { id: string; confirmation?: { title?: string } } | undefined;
   const chat = new Chat({ id, messages, transport, onData(part) {
     const receipt = part.data;
@@ -125,7 +134,9 @@ export function createConversationChat(id: string, messages?: UIMessage[]) {
   } });
   return {
     chat,
-    restore(messages: UIMessage[]) {
+    isConfirmed: (questionId: string | undefined) => questionId !== undefined && confirmed.has(questionId),
+    restore(messages: UIMessage[], confirmedMessageIds?: string[]) {
+      confirmed = new Set(confirmedMessageIds);
       chat.messages = messages;
       chat.clearError();
     },
@@ -135,6 +146,7 @@ export function createConversationChat(id: string, messages?: UIMessage[]) {
       pending = turn;
       try {
         await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection } });
+        if (turn.confirmation) confirmed.add(message.id);
         return turn.confirmation;
       } finally {
         if (!turn.confirmation) chat.messages = previous;

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { RequirementParseResult } from '../requirementSchema';
 import {
+  addRecommendationAdvisory,
   buildRecommendationPlan,
   type RecommendationBuildingSource,
 } from '../recommendationEngine';
+import type { RecommendationAdvisoryContext } from '../recommendationAdvisory';
 
 const result: RequirementParseResult = {
   parsed: {
@@ -129,5 +131,46 @@ describe('recommendationEngine', () => {
     expect(plan.candidateCount).toBe(0);
     expect(plan.relaxationHints.join(' ')).toContain('最低约');
     expect(plan.relaxationHints.join(' ')).toContain('当前预算上限会过滤全部项目');
+  });
+
+  it('compares same-quarter authorized market samples and turns price, vacancy and supply into negotiation actions', () => {
+    const target = building('target', 'A', 190, '地铁站步行约 420 米');
+    target.metrics = { ...target.metrics, totalArea: 1000, vacancyRate: 0.2 };
+    const peer = building('peer', 'A', 210, '地铁步行780米');
+    peer.metrics = { ...peer.metrics, totalArea: 3000, vacancyRate: 0.2 };
+    const outside = { ...building('outside', 'A', 400, null), submarket: 'CBD',
+      metrics: { netEffectiveRentMonthly: 400, totalArea: 4000, vacancyRate: 0 } };
+    const stale = { ...peer, id: 'old', metricPeriod: '2025 Q4', metrics: { netEffectiveRentMonthly: 900, totalArea: 100_000 } };
+    const universe = [target, peer, outside, stale];
+    const request = { ...result, parsed: { ...result.parsed, metro: { preferred: true, maxDistanceMeters: 500 },
+      otherPreferences: ['客户接待形象', '晚间值班'] } };
+    const base = buildRecommendationPlan(request, '望京，尽量靠近地铁', universe);
+    const context: RecommendationAdvisoryContext = {
+      profiles: new Map(),
+      vacantUnits: new Map([['target', [{ area: 1500, asOf: '2026-06-09' }, { area: 1000, asOf: '2026-06-09' }]]]),
+      futureSupply: new Map([['望京-酒仙桥', 2]]),
+    };
+    const [first, ...rest] = addRecommendationAdvisory(base, base.recommendations, universe, context).recommendations;
+    expect(first.id).toBe('target');
+    expect(first.advisorySummary).toEqual(expect.arrayContaining([
+      expect.stringMatching(/低于片区样本 15 元\/㎡\/月.*205 元\/㎡\/月（2 栋）/),
+      expect.stringContaining('较面积下限多 200㎡'),
+      expect.stringContaining('步行 420 米'),
+    ]));
+    expect(first.negotiationLevers?.join(' ')).toMatch(/报价参考 210 元.*空置率 20%.*整体 10%.*2 个未入市.*封顶/);
+    expect(first.siteVisitChecklist?.join(' ')).toMatch(/连续面积.*有效报价.*荷载.*来访路线/);
+    expect(rest.find(item => item.id === 'peer')?.tradeoffNotes?.join(' ')).toContain('移出短名单');
+  });
+
+  it('does not turn quarterly vacancy or standard floors into available space and keeps unknown terms pending', () => {
+    const candidate = building('a', 'A', 190, null);
+    candidate.metrics.totalArea = 27_000;
+    const universe = [candidate];
+    const base = buildRecommendationPlan(result, '望京写字楼', universe);
+    const [item] = addRecommendationAdvisory(base, base.recommendations, universe).recommendations;
+    expect(item.tradeoffNotes?.join(' ')).toMatch(/对标样本不足.*标准层 2,000㎡.*连续可租面积和余量待核.*步行路线/);
+    expect(item.negotiationLevers).toEqual(['请业主同时报租金、免租和装修补贴，按可比租期折算净有效成本后比价。']);
+    expect(item.siteVisitChecklist?.join(' ')).toMatch(/即时可租单元.*书面有效报价.*空调加时/);
+    expect(item.advisorySummary?.join(' ')).not.toMatch(/27,000|20%|2,000/);
   });
 });

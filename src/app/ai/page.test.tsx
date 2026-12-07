@@ -45,6 +45,7 @@ function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
 
 function mockApi(options: {
   status?: () => Response; chat?: (init?: RequestInit) => Response; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: () => Response;
+  feedback?: (init?: RequestInit) => Response;
   rename?: (init?: RequestInit) => Response | Promise<Response>;
   document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[];
 } = {}) {
@@ -57,6 +58,7 @@ function mockApi(options: {
     if (path === `${api}/conversations/${conversation.id}` && init?.method === 'PATCH' && options.rename) return options.rename(init);
     if (path === `${api}/conversations/${conversation.id}`) return options.detail?.(init) ?? Response.json({ conversation, messages: [], evidence: [] });
     if (path === `${api}/chat` && options.chat) return options.chat(init);
+    if (path === `${api}/feedback` && options.feedback) return options.feedback(init);
     if (path === `${api}/knowledge/document` && options.document) return options.document(init);
     if (path === `${api}/export` && options.export) return options.export();
     throw new Error(`Unexpected request ${path}`);
@@ -79,6 +81,26 @@ function finishTurn(writer: ReadableStreamDefaultController<UIMessageChunk>, mes
   writer.enqueue({ type: 'data-turn-persisted', data: { conversationId: conversation.id, messageId, title }, transient: true });
   writer.close();
 }
+
+it('回答反馈等待保存回执并使用助手消息 ID', async () => {
+  let complete!: () => void;
+  const submit = vi.fn<(init?: RequestInit) => Response>(() => Response.json({ status: 'saved' }));
+  mockApi({ feedback: submit, chat: init => stream(writer => {
+    writer.enqueue({ type: 'start', messageId: 'assistant-answer' });
+    sendText(writer, '金融街第三季度数据已整理。');
+    complete = () => finishTurn(writer, chatBody(init).message.id);
+  }) });
+  render(<AiPage />);
+  await sendQuestion();
+  await screen.findByText('金融街第三季度数据已整理。');
+  expect(screen.queryByRole('button', { name: '有用' })).not.toBeInTheDocument();
+  await act(async () => complete());
+  fireEvent.click(await screen.findByRole('button', { name: '有用' }));
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  const [init] = submit.mock.calls[0];
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-token');
+  expect(JSON.parse(String(init?.body))).toEqual({ conversationId: conversation.id, messageId: 'assistant-answer', rating: 'helpful' });
+});
 
 function persistedDrafts() {
   return Object.keys(sessionStorage).filter(key => key.startsWith('colliers-ai-v2:drafts:'))

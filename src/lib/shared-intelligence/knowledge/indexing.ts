@@ -55,7 +55,8 @@ export async function prepareKnowledgeChunks(bytes: Uint8Array, mime: string, ex
 }
 
 /** Index an authorized, version-bound original. Compute vectors before the single atomic publish. */
-export async function synchronizeKnowledgeDocument(context: IndexContext, input: DocumentSourceBinding, provider: EmbeddingProvider) {
+export async function synchronizeKnowledgeDocument(context: IndexContext, input: DocumentSourceBinding, provider: EmbeddingProvider,
+  expectedPermissionRevision?: string) {
   if (!hasCurrentKnowledgeIdentity(context)) return denied;
   const { documentId, expectedSourceSha256, expectedSourceVersion } = sourceBindingSchema.parse(input);
   const modelId = embeddingModelSchema.parse(provider.modelId);
@@ -71,7 +72,7 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
     return parsed.data;
   };
   const initial = await preflight();
-  if (!initial.allowed) return denied;
+  if (!initial.allowed || (expectedPermissionRevision && initial.permission_revision !== expectedPermissionRevision)) return denied;
   const checkAdmission = async () => {
     const current = await preflight();
     return current.allowed && current.permission_revision === initial.permission_revision
@@ -124,17 +125,19 @@ export async function synchronizeAuthorizedKnowledge(context: IndexContext, prov
 }
 
 export async function synchronizePendingKnowledge(context: IndexContext, provider: EmbeddingProvider,
-  { filters = {}, maxDocuments = 5, onSkip }: { filters?: KnowledgeSearchFilters; maxDocuments?: number; onSkip?: OnSkip } = {}) {
+  { filters = {}, maxDocuments = 5, onSkip, expectedPermissionRevision }: {
+    filters?: KnowledgeSearchFilters; maxDocuments?: number; onSkip?: OnSkip; expectedPermissionRevision?: string;
+  } = {}) {
   const limit = z.number().int().min(1).max(20).parse(maxDocuments);
   const scope = await knowledgeRpc(context, 'ai_knowledge_pending_sync_documents', {
     p_parser_version: PARSER_VERSION, p_embedding_model: embeddingModelSchema.parse(provider.modelId),
     p_filters: knowledgeFiltersSchema.parse(filters), p_limit: limit,
   });
-  return synchronizeKnowledgeBatch(context, provider, scope, limit, onSkip);
+  return synchronizeKnowledgeBatch(context, provider, scope, limit, onSkip, expectedPermissionRevision);
 }
 
 async function synchronizeKnowledgeBatch(context: IndexContext, provider: EmbeddingProvider,
-  response: unknown, limit: number, onSkip?: OnSkip) {
+  response: unknown, limit: number, onSkip?: OnSkip, expectedPermissionRevision?: string) {
   const scope = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
     allowed: z.literal(true), documents: z.array(sourceBindingSchema).max(limit),
   })]).parse(response);
@@ -142,7 +145,7 @@ async function synchronizeKnowledgeBatch(context: IndexContext, provider: Embedd
   let indexed = 0;
   for (const document of scope.documents) {
     try {
-      const result = await synchronizeKnowledgeDocument(context, document, provider);
+      const result = await synchronizeKnowledgeDocument(context, document, provider, expectedPermissionRevision);
       if (!result.allowed) throw new Error('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
       indexed++;
     } catch (error) {

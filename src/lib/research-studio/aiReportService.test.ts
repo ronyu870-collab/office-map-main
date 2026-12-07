@@ -1,11 +1,27 @@
 // @vitest-environment node
 import { createClient } from '@supabase/supabase-js';
-import { describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readKnowledgePassage, HYBRID_KNOWLEDGE_VERSION } from '@/src/lib/shared-intelligence/knowledge';
+import { PARSER_VERSION } from '@/src/lib/intelligence/knowledge/parser';
+import type { ConversationHistory } from '@/src/features/colliers-ai/server/conversations';
 vi.mock('server-only', () => ({}));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), verify: vi.fn() }));
+vi.mock('@/src/features/colliers-ai/server/conversations', () => ({
+  privateConversationStore: () => ({ read: mocks.read }),
+}));
+vi.mock('@/src/lib/business-core', async original => ({
+  ...await original<typeof import('@/src/lib/business-core')>(),
+  verifyQueryIdentity: mocks.verify,
+}));
 import { formatResearchGrade } from './researchGrade';
 import { BENCHMARK_SCENARIOS, listAiWebReports, loadAiWebReport, selectAiReportComposition } from './aiReportService';
 
 const actor = { actorId: 'u1', effectiveUserId: 'u1', sessionId: 's1', role: 'admin' };
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+});
 function metric(rent: number | null, vacant: number | null, quarter = 3) {
   return { record_year: 2026, record_quarter: quarter, total_area: 100, net_effective_rent: rent, vacant_area: vacant,
     is_locked: true, is_draft: false };
@@ -24,6 +40,73 @@ function client(tables: Record<string, object[]>) {
 }
 
 describe('AI research report services', () => {
+  it.each(['revoked', 'replaced'])('rechecks %s knowledge in replay and removes dependent saved prose', async change => {
+    vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', '1'.repeat(64));
+    const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const replayActor = { actorId: id, effectiveUserId: id, sessionId, role: 'admin' };
+    const identity = { ...replayActor, expiresAt: Date.now() + 60_000 };
+    const revision = '2'.repeat(64);
+    const excerpt = '只在当前楼书版本内有效的约定';
+    const passage = { documentId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      chunkId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', buildingId: id, buildingName: '样本楼',
+      submarket: 'CBD', title: '内部楼书', documentType: 'application/pdf', sourceVersion: '3'.repeat(64),
+      sourceSha256: '4'.repeat(64), chunkSha256: createHash('sha256').update(excerpt).digest('hex'),
+      parserVersion: PARSER_VERSION, pageNumber: 3, sectionLabel: null, lineStart: null, lineEnd: null,
+      locator: '第 3 页', excerpt, classification: 'internal' };
+    let changed = false;
+    const requests = vi.fn(async (input: RequestInfo | URL) => {
+      const endpoint = new URL(String(input)).pathname.split('/').at(-1);
+      if (endpoint === 'ai_query_authority') return Response.json({
+        allowed: true, access_policy: 'admin-only/1', actor_id: id, effective_user_id: id, session_id: sessionId,
+        permission_revision: revision, policy_version: '1', capabilities: ['query:catalog'], fields: [],
+        all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
+      });
+      if (endpoint !== 'ai_knowledge_read_passage') return new Response(null, { status: 404 });
+      if (changed && change === 'revoked') return Response.json({ allowed: false });
+      return Response.json({ allowed: true, version: HYBRID_KNOWLEDGE_VERSION, permission_revision: revision,
+        passage: changed ? { ...passage, sourceVersion: '5'.repeat(64) } : passage,
+        original: { storagePath: `${id}/${passage.documentId}/original.pdf`, originalName: 'fixture.pdf',
+          mimeType: 'application/pdf', fileSize: 200 } });
+    });
+    const db = createClient('https://example.invalid', 'fixture-only', { auth: { persistSession: false }, global: { fetch: requests } });
+    const request = new Request('https://example.invalid/api/research/ai/' + id, { headers: { Authorization: 'Bearer fixture' } });
+    const input = { documentId: passage.documentId, chunkId: passage.chunkId, expectedSourceSha256: passage.sourceSha256 };
+    const original = await readKnowledgePassage({ client: db, identity, signal: request.signal }, input);
+    if (!original.allowed) throw new Error('fixture passage could not be read');
+    const turn = (index: number, answer: string): ConversationHistory['turns'][number] => ({
+      user: { id: 'user-' + index, role: 'user', parts: [{ type: 'text', text: '选址问题 ' + index }] },
+      assistant: { id: 'answer-' + index, role: 'assistant', parts: [{ type: 'text', text: answer }] }, evidence: [],
+    });
+    const cited = turn(2, '旧约定摘要 ' + excerpt);
+    cited.evidence.push({ name: 'read_knowledge_passage', toolCallId: 'read', input, evidence: [original.evidence], knowledgeRevision: revision });
+    cited.assistant.parts.push({ type: 'dynamic-tool', toolName: 'read_knowledge_passage', toolCallId: 'read',
+      state: 'output-available', input, output: { status: 'ok', excerpt } });
+    const history: ConversationHistory = {
+      conversation: { ...identity, id, createdAt: '2026-12-04T00:00:00Z', permissionRevision: revision },
+      turns: [turn(1, '合法的既有摘要'), cited, turn(3, '追问复述 ' + excerpt)],
+    };
+    mocks.verify.mockResolvedValue(identity);
+    mocks.read.mockResolvedValue(history);
+    const before = await loadAiWebReport(db, id, replayActor, request);
+    expect(before?.executiveSummary).toContain(excerpt);
+    expect(before?.table.rows).toHaveLength(1);
+
+    changed = true;
+    const after = await loadAiWebReport(db, id, replayActor, request);
+    expect(after?.sections).toHaveLength(3);
+    expect(after?.sections[0].body).toBe('合法的既有摘要');
+    expect(after?.sections[1].body).not.toContain(excerpt);
+    expect(after?.executiveSummary).not.toContain(excerpt);
+    expect(after?.sections[1].evidenceRefs).toEqual([]);
+    expect(after?.table.rows).toEqual([]);
+    expect(after?.evidence.sources).toEqual([]);
+    expect(JSON.stringify(after)).not.toContain(excerpt);
+    expect(JSON.stringify(after)).not.toContain('旧约定摘要');
+    expect(JSON.stringify(after)).not.toContain('追问复述');
+    expect(requests.mock.calls.filter(([url]) => String(url).endsWith('/ai_knowledge_read_passage'))).toHaveLength(3);
+  });
+
   it('labels catalogue grades in Chinese without changing the stored code', () => {
     expect(['P', 'A ', 'B', 'BP', '超甲级', '未分类', null].map(formatResearchGrade))
       .toEqual(['超甲级', '甲级', '乙级', '产业园', '超甲级', '未分类', null]);

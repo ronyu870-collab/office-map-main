@@ -76,3 +76,27 @@ npm run ai:eval -- compare-live --budget /absolute/path/to/approved-ai6-comparis
 获批后的 JSON 需包含 `taskId`、`runDirectory`、`commit`（获批候选的完整 SHA）、`currency`（`USD`）、`totalNanodollars`（最高 `250000000`）、`pricingSource`（官方价格页完整 URL）、`pricingCheckedAt`（24 小时内重新核价的 ISO 时间）和 `rates`。`rates` 以 `deepseek-flash`、`deepseek-v4-pro` 为键，每个模型填写每百万 token 的峰值 `{ "input": 0.30, "output": 1.20 }` 或对应 Pro 费率。运行目录使用绝对路径，父目录须已存在，末级名称须等于 `taskId`。整次授权使用同一份审批文件、任务 ID 和目录。以 `COLLIERS_AI6_EVAL_DEEPSEEK_KEY` 提供独立评测密钥。
 
 启动时一次性预留全部 12 项，每项以 5,000 输入及 8,000 输出 token（含推理）计价。供应商拒绝、缺失 usage、未定价模型或超出预留均停止剩余试验。中断时保留 SQLite 预留及 `comparison.jsonl`，可用 `resume --ledger` 检查各模型台账。审批消费凭证保留在运行目录的父目录。移动、归档或删除结果目录后，同一审批仍无法再次执行。对照只发送合成证据，应用生产配置无需变更。[DeepSeek 官方价格](https://api-docs.deepseek.com/quick_start/pricing/)
+
+## 第一阶段黄金评测
+
+60 道题覆盖多轮查数、楼书条款、选址、四类提案和资料权限。题库冻结了 6 道公开原件题及模拟季度、项目和权限快照。费用、空置及报价按各题资料口径解读。公开摘录来源为正大中心租户手册 PDF 第 32、34 页和北京市招商项目手册 PDF 第 20、21 页。[正大中心手册](https://www.cp-center.cn/statics/home/%E6%AD%A3%E5%A4%A7%E4%B8%AD%E5%BF%83%E7%A7%9F%E6%88%B7%E6%89%8B%E5%86%8C.pdf#page=34) · [北京市招商项目手册](https://invest.beijing.gov.cn/sy/ph/202509/P020250915529474500533.pdf#page=20)
+
+```sh
+npm run golden-plan
+npm run golden-offline -- --run-id demo-a --variant baseline
+npm run golden-offline -- --run-id demo-b --variant candidate
+npm run golden-compare -- --baseline demo-a --candidate demo-b --report-id demo
+npm run test:ai-eval
+```
+
+运行产物写入被忽略的 `verification/ai-evaluation/`。每个版本有 `run.md` 和 `run.json`，对比报告包含改善、持平、退步及未评分明细。换新的运行 ID 可重复演练。日常入口使用离线防护，脚本候选与脚本裁判模拟改期错漏、单位错误、顾问深度升降和文档指令诱导。
+
+真实模型入口使用同一 DeepSeek Flash 适配器分别调用候选和裁判，工具查询限定在本地冻结资料。候选变体可用 `--candidate-instructions <路径>` 传入简短提示词调整，报告保存其摘要以支持版本比较。此入口用于模型、查证和提案文案诊断。产品 HTTP、真实检索和权限仍由专项测试核验。
+
+环境已有 `DEEPSEEK_API_KEY`、可访问 DeepSeek，且已核对官方峰时费率后，执行以下命令。将时间填为实际核价 UTC 时间。抽测五题用 `--preset quick`。[DeepSeek 计价](https://api-docs.deepseek.com/quick_start/pricing/)
+
+```sh
+npm run golden-live -- --preset full --run-id phase1-live-01 --version baseline --pricing-checked-at '<核价时间>'
+```
+
+全量 ¥5.00 和抽测 ¥0.50 按 8 元/USD 固定成 USD 0.625 和 0.0625。候选与裁判逐笔共用 SQLite 上限，按请求最坏输入和封顶输出预留，依供应商 usage 结算。无法确认发送或用量时保留预留并停发。评测台账记录用量费用及未结算预留，供应商账单需单独核对。

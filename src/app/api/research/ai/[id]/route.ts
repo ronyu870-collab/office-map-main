@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { parseUserRole } from '@/src/types/auth';
 import { loadAiWebReport } from '@/src/lib/research-studio/aiReportService';
+import { ColliersError } from '@/src/features/colliers-ai/server/errors';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -52,11 +53,14 @@ export async function GET(
       effectiveUserId: identity.effectiveUserId,
       sessionId: `ai-report-${tokenDigest}`,
       role,
-    });
+    }, request);
 
     if (!payload) return reject('未找到该 AI 研究报告或无权访问', 404);
     return NextResponse.json({ payload }, { status: 200, headers: privateHeaders });
-  } catch {
+  } catch (error) {
+    if ((error instanceof ColliersError && error.code === 'FORBIDDEN')
+      || (error instanceof Error && error.message === 'QUERY_DENIED')) return reject('当前账号无权查看 AI 研究报告', 403);
+    if (error instanceof Error && error.message === 'QUERY_UNAUTHENTICATED') return reject('请先登录平台账号', 401);
     return reject('暂时无法生成 AI 研究报告，请稍后重试', 503);
   }
 }

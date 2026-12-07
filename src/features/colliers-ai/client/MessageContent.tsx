@@ -12,6 +12,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { documentUnavailableMessage, downloadEvidenceExcel, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
 import { ColliersAiChart } from './ColliersAiChart';
+import { TurnFeedback } from './TurnFeedback';
 import {
   formatPeriodLabel, formatToolCell, formatUnitLabel, TOOL_LABELS,
   type KnowledgeCitation, type EvidenceReference, type ToolOutputPayload, type ToolTablePayload,
@@ -46,8 +47,8 @@ type CitationAccess = {
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 };
 
-export function MessageContent({ message, conversationId, streaming, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
-  message: UIMessage; conversationId: string; streaming: boolean;
+export function MessageContent({ message, conversationId, streaming, confirmed, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
+  message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean;
 }) {
   const answerText = useRef<HTMLDivElement>(null);
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
@@ -116,7 +117,10 @@ export function MessageContent({ message, conversationId, streaming, onAccessErr
         </div>)}
       </section>
     </details>}
-    {!streaming && text.trim() && !hasRevokedCitation && <div className={styles.answerActions}><CopyAnswer content={answerText} /></div>}
+    {!streaming && text.trim() && !hasRevokedCitation && <div className={styles.answerActions}>
+      <CopyAnswer content={answerText} />
+      {confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
+    </div>}
   </article>;
 }
 

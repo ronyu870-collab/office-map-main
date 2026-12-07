@@ -1,6 +1,8 @@
 import { deploymentLimits, modelSchema, type RegisteredModel } from '../../intelligence/control/config';
 
 export const DEFAULT_AGENT_MODEL = 'deepseek-flash';
+export const DEEPSEEK_PRO_MODEL = 'deepseek-v4-pro';
+export const DEEPSEEK_PRO_PEAK_RATES = { input: 1.32, output: 3.96 } as const;
 export function deepSeekModelForMode(mode?: 'quick' | 'professional' | 'deep', env: NodeJS.ProcessEnv = process.env) {
   const modeModel = mode && env[`DEEPSEEK_CHAT_MODEL_${mode.toUpperCase()}`]?.trim();
   return { model: modeModel || env.DEEPSEEK_CHAT_MODEL?.trim() || env.DEEPSEEK_MODEL?.trim() || DEFAULT_AGENT_MODEL,
@@ -22,10 +24,11 @@ export function environmentModels(env:NodeJS.ProcessEnv=process.env) {
   if (env.DEEPSEEK_API_KEY?.trim()) {
     for (const mode of ['deep', 'professional', 'quick', undefined] as const) {
       const { model, thinkingConfigured } = deepSeekModelForMode(mode, env);
-      if (!['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro'].includes(model)) continue;
-      const pro = model === 'deepseek-v4-pro';
-      add('deepseek', model, pro ? 1.32 : .3, pro ? 3.96 : 1.2, thinkingConfigured);
+      if (![DEFAULT_AGENT_MODEL, 'deepseek-v4-flash', DEEPSEEK_PRO_MODEL].includes(model)) continue;
+      const pro = model === DEEPSEEK_PRO_MODEL;
+      add('deepseek', model, pro ? DEEPSEEK_PRO_PEAK_RATES.input : .3, pro ? DEEPSEEK_PRO_PEAK_RATES.output : 1.2, thinkingConfigured);
     }
+    if (models.some(model => model.model === DEEPSEEK_PRO_MODEL)) add('deepseek', DEFAULT_AGENT_MODEL, .3, 1.2);
   }
   if(env.AI_OPENAI_ENABLED==='true'&&env.OPENAI_API_KEY?.trim())for(const mode of ['QUICK','PROFESSIONAL','DEEP']){
     const model=env[`OPENAI_AGENT_MODEL_${mode}`]?.trim()||env.OPENAI_AGENT_MODEL?.trim();

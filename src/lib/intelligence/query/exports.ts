@@ -280,6 +280,7 @@ export async function buildXlsx(result: QueryResult): Promise<Uint8Array> {
     buildResultChart(resultViewSchema.parse(result),{kind:'histogram'});
     append('分位统计',[['result_id',result.resultId],['统计量',`数值 (${d.unit})`,'精确分子','精确分母'],
       ...(Object.keys(distributionStatLabels) as (keyof typeof distributionStatLabels)[]).map(key=>[distributionStatLabels[key],d.stats?.[key].numeric??'未知',d.stats?.[key].exact.numerator??'',d.stats?.[key].exact.denominator??'']),
+      ...(d.p90 === undefined ? [] : [['P90', d.p90?.numeric ?? '未知', d.p90?.exact.numerator ?? '', d.p90?.exact.denominator ?? '']]),
       ['有效样本',d.coverage.valid],['排除样本',d.coverage.total-d.coverage.valid],['算法','Type 7；逐楼等权；1.5×IQR仅标记，不删除异常值'],
     ]);
     append('分箱统计',[['result_id',result.resultId],['区间','下界','上界','包含上界','栋数'],

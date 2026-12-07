@@ -9,10 +9,11 @@ import { mayDiscloseToModel, type DataClassification, type ModelProvider } from 
 import { errorDetails } from '../errors';
 import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
 import { resultContext } from '../../result-context';
-import { inheritBusinessState, type BusinessState } from '../memory';
-import { isKnowledgeTool, knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
+import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
+import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
+import { buildBrochureMatrix } from './brochureClauses';
 import { readBusinessTool } from './read';
-import { mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
+import { comparisonOptions, isKnowledgeTool, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 
@@ -20,16 +21,20 @@ const descriptions: Record<ToolName, string> = {
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
   search_knowledge_base: '按 query 检索已获权的原件片段。多个条款用 extraQueries 补充，多个楼宇用 buildingIds 均衡比对，也可按子市场和 MIME 类型限定。',
   read_knowledge_passage: '按引用的 documentId 和 chunkId 回查片段与定位。已知源哈希时传入 expectedSourceSha256。',
-  resolve_entities: '按楼宇或子市场的中英文名称、正式别名消歧。输入实体名称而非整句问题。',
+  compare_brochure_clauses: '逐栋核对 2 至 10 栋楼宇已获权原件的条款，标出未披露和版本冲突，保留摘录、原件名称与页段定位。',
+  resolve_entities: '按楼宇或子市场的中英文名称、正式别名和简称消歧。输入实体名称而非整句问题。返回多个候选时请确认。',
   search_buildings: '按区域、楼宇等级、正式季度总面积或净有效租金上下限筛选楼宇。租金单位为元/平方米/月。',
   get_building_profile: '按 building_id 查获权楼宇档案、楼书参数及缺值。省略 fields 返回当前全部获权参数。',
-  compare_buildings: '一次横向对比 2 至 10 栋楼宇的档案、楼书参数、正式季度净有效租金、面积和空置率。building_ids 使用楼宇 UUID；地图选区由服务端填写。省略 period 自动查同范围最新正式期。',
+  compare_buildings: '对比 2 至 10 栋楼宇。单季用 period，缺省查最新正式期。跨季用 2 至 8 个 periods 或含首末季的 start/end，返回逐季租金、空置率及首末季变化。building_ids 为 UUID，地图选区由服务端填写。',
   query_submarket_profile: '查北京子市场的商圈专刊和画像，包括定位、产业、交通配套、研究判断和代表楼宇。省略 submarkets 返回所有获权商圈的摘要。',
   query_future_supply: '查全北京或指定商圈的未来办公供应。默认读取供应目录预测；查季度填报时用 submitted_quarter 并给 period，或用 latest_submitted 查各项目最新所属季度。',
   search_research_reports: '检索北京写字楼季度研究报告和企业租户洞察，可按主题关键词、报告类型和期次筛选。省略 query 返回核心结论。',
   rank_buildings: '按获权正式指标排序，支持租金、季度面积、楼高、楼层数、停车位及 Top N。',
   query_market_metrics: '查询正式季度的净有效租金、空置率或总面积。一次比较多项时传 metrics 数组，返回同一季度的一张表。省略季度自动查所选指标共同覆盖的最新正式期。',
   query_market_trend: '查询起止季度内单个正式指标的趋势。多指标分别传 metric 调用。默认使用跨期配对，期初无样本导致配对全空时改按各期有效样本统计，缺值保留。',
+  query_building_distribution: '查询同一正式季度、片区及等级内楼宇租金或空置率的 P25/P50/P75/P90、IQR 离群楼宇和样本数。building_id 指定要定位的楼宇，保留原基准样本。',
+  query_rent_vacancy_relationship: '用同栋同季两项均有效的楼宇计算净有效租金和空置率的 Pearson 相关系数。返回联合覆盖及租金、空置率同时高于或低于各自中位数的楼宇。',
+  query_lease_expiry_leads: '按子市场、行业、原成交面积和未来 1 至 12 个月查询估计租约到期线索，默认 6 个月。includeAlternatives 可筛同子市场有足够总空置面积的获权存量楼宇。受限资料在界面交付。',
   check_period_coverage: '核查指定季度的正式样本和目录覆盖，区分提交参考、正式样本及未核验的可比性。',
   query_transaction_summary: '按起止日期、行政区、子市场、楼宇类别及行业汇总获权租赁成交，可按季度、子市场、楼宇、行业或面积区间分组。',
   query_transaction_records: '查单笔租赁成交明细。起止日期均含当天；可筛选写字楼/产业园、区域及行业，按面积或成交期间排序并限定 Top N。面积不是租户累计。',
@@ -47,6 +52,7 @@ const controlledReply = { type: 'text', value: '授权业务结果已通过界�
 const buildingUuid = z.uuid();
 function resultBuildings(name: ToolName, effective: ToolInput, result: QueryResult) {
   if (name !== 'search_buildings' && name !== 'rank_buildings' && name !== 'compare_buildings' && name !== 'get_building_profile'
+    && name !== 'query_building_distribution' && name !== 'query_rent_vacancy_relationship'
     && name !== 'query_map_selection' && !(name === 'resolve_entities' && effective.kind === 'building')) return;
   const buildings = new Map<string, string | null>();
   for (const { entityId, cells } of result.table.rows) {
@@ -75,6 +81,8 @@ export function createBusinessTools(input: {
   beforeResult?: (receipt: ToolReceipt) => Promise<void>;
   onResult: (receipt: ToolReceipt, state: BusinessState | undefined) => void;
   onKnowledgeDisclosed?: (item: Evidence) => void;
+  scheduleKnowledge?: KnowledgeScheduler;
+  onModelEvidence?: (input: { sources?: string[]; permissionDenied?: boolean; conflicting?: boolean }) => void;
   disclosureMode?: DisclosureMode;
   maxCalls?: number;
 }) {
@@ -91,8 +99,9 @@ export function createBusinessTools(input: {
     const single = mapSingleTools.some(tool => tool === name);
     const schema: z.ZodType<ToolInput> = input.mapSelection && single
       ? (name === 'get_building_profile' ? toolSchemas.get_building_profile.omit({ building_id: true }) : z.strictObject({}))
-      : input.mapSelection && name === 'compare_buildings' ? toolSchemas.compare_buildings.omit({ building_ids: true })
-        : name === 'query_map_selection' ? z.strictObject({}) : toolSchemas[name];
+      : input.mapSelection && name === 'compare_buildings' ? comparisonOptions
+        : input.mapSelection && name === 'compare_brochure_clauses' ? toolSchemas.compare_brochure_clauses.omit({ buildingIds: true })
+          : name === 'query_map_selection' ? z.strictObject({}) : toolSchemas[name];
     return tool({
       description: descriptions[name],
       inputSchema: schema,
@@ -120,7 +129,7 @@ export function createBusinessTools(input: {
               message: `上一轮涉及${metric}。请分别为每个指标调用 query_market_trend，显式填写 metric，并沿用相同范围和起止季度。` };
           }
           const toolContext = { ...context, request };
-          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification);
+          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification, input.scheduleKnowledge);
           if (!('evidence' in data)) return { status: 'clarification' as const, reason: data.reason, detail: data.explicitFilter };
           const evidence = [...data.evidence.evidence, ...('additionalEvidence' in data ? data.additionalEvidence : [])];
           await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
@@ -152,15 +161,19 @@ export function createBusinessTools(input: {
           }
           if (name === 'resolve_entities' && result) {
             const row = result.table.rows[0];
-            if (row && result.parameters.resolution === 'exact' && effective.kind === 'building') next.input = { ...effective, buildingIds: [row.entityId] };
+            const resolution = result.parameters.resolution;
+            if (row && (resolution === 'exact' || resolution === 'short_name') && effective.kind === 'building') {
+              next.input = { ...effective, buildingIds: [row.entityId] };
+            }
           }
           const knowledge = 'knowledgeRevision' in data ? data : undefined;
-          const receipt = { name, input: effective, evidence, result, ...(knowledge && {
-            toolCallId: options.toolCallId, knowledgeRevision: knowledge.knowledgeRevision, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount,
+          const receipt = { name, input: effective, evidence, result, toolCallId: options.toolCallId, ...(knowledge && {
+            knowledgeRevision: knowledge.knowledgeRevision, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount,
           }) };
           await input.beforeResult?.(receipt);
           const restored = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, { mode, disclosure });
-          if (!knowledge && call > stateCall) {
+          // Entity resolution supplies a lookup result without replacing the current filter scope.
+          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state)) {
             stateCall = call;
             state = next;
           }
@@ -170,10 +183,12 @@ export function createBusinessTools(input: {
             knowledgeReceipts.set(options.toolCallId, receipt);
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
               citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: evidence.map(summarizeEvidence),
+              ...(name === 'compare_brochure_clauses' && { matrix: buildBrochureMatrix(effective, citations) }),
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
-          const table = result?.table;
-          const buildings = result && resultBuildings(name, effective, result);
+          const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
+          const table = summary ?? result?.table;
+          const buildings = result && table && resultBuildings(name, effective, { ...result, table });
           return {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
             evidence: evidence.map(summarizeEvidence), coverage, table, buildings,
@@ -183,10 +198,10 @@ export function createBusinessTools(input: {
             exportableRows: evidence.every(item => item.accessPolicy.exportAllowedAtRead)
               ? table?.rows.map(row => row.entityId) : undefined,
             limitations: result?.limitations,
-            modelAllowed: mode === 'open' || !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
+            modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
               ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
               dataClassification: policy.classification, externalModelForbidden: policy.externalModel === 'prohibited',
-            }, process.env)),
+            }, process.env))),
           };
         } catch (error) {
           signal.throwIfAborted();
@@ -200,23 +215,49 @@ export function createBusinessTools(input: {
         }
       },
       toModelOutput: async ({ output, toolCallId }) => {
-        if (output.status === 'error') return { type: 'text', value: output.message };
+        if (output.status === 'error') {
+          if (output.code === 'FORBIDDEN') input.onModelEvidence?.({ permissionDenied: true });
+          return { type: 'text', value: output.message };
+        }
         if (output.status === 'clarification') return { type: 'text', value: output.message ?? '请明确行业范围。' };
         if (isKnowledgeTool(name)) {
           const receipt = knowledgeReceipts.get(toolCallId);
           if (receipt?.name === name) {
             try {
+              if (name === 'compare_brochure_clauses') {
+                const { citations } = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, disclosure });
+                if (citations.every(citation => citation.passages.every(passage => passage.modelAllowed))) {
+                  const matrix = buildBrochureMatrix(receipt.input, citations);
+                  if (mode === 'strict') receipt.evidence.forEach(item => input.onKnowledgeDisclosed?.(item));
+                  input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)),
+                    conflicting: matrix.buildings.some(row => row.clauses.some(cell => cell.status === 'conflict')) });
+                  return { type: 'json', value: { matrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
+                }
+                input.onModelEvidence?.({ permissionDenied: true });
+                return controlledReply;
+              }
               const citations = await modelKnowledgeCitations(context, receipt.evidence, mode, disclosure, input.onKnowledgeDisclosed);
               if (!receipt.evidence.length && receipt.unindexedAuthorizedCount) return { type: 'text', value: '部分获权资料尚未完成知识库索引同步。' };
-              if (citations.length || !receipt.evidence.length) return { type: 'json', value: { citations } };
+              if (citations.length || !receipt.evidence.length) {
+                input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)) });
+                return { type: 'json', value: { citations, ...(receipt.unindexedAuthorizedCount && {
+                  unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
+                }) } };
+              }
             } catch {
               context.request.signal.throwIfAborted();
             }
           }
           if (mode === 'open') return { type: 'text', value: '资料片段当前不可用。' };
+          input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
         }
-        if (!output.modelAllowed) return controlledReply;
+        if (!output.modelAllowed) {
+          if (name === 'query_lease_expiry_leads') return output.status === 'no_data'
+            ? { type: 'text', value: '当前获权范围内暂无匹配的到期线索。' } : controlledReply;
+          input.onModelEvidence?.({ permissionDenied: true });
+          return controlledReply;
+        }
         const textLimit = name === 'query_submarket_profile' && (output.table?.rows.length ?? 0) > 4 ? 160 : 400;
         const table = output.table && {
           columns: output.table.columns,
@@ -226,7 +267,11 @@ export function createBusinessTools(input: {
           ) })),
           total: output.table.rows.length,
         };
-        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, table, period: output.evidence[0]?.period, coverage: output.coverage,
+        const sourceName = businessSourceNames[name];
+        const conflicting = table?.rows.some(row => Object.values(row.cells).some(cell =>
+          !!cell && typeof cell === 'object' && 'state' in cell && cell.state === 'conflict'));
+        input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [], conflicting });
+        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, sourceName, table, period: output.evidence[0]?.period, coverage: output.coverage,
           limitations: output.limitations, chartUnavailable: output.chartUnavailable })) as EvidenceValue };
       },
     });
@@ -234,10 +279,13 @@ export function createBusinessTools(input: {
   return {
     ...(input.mapAction && input.mapSelection ? { query_map_selection: make('query_map_selection') } : {}),
     search_knowledge_base: make('search_knowledge_base'), read_knowledge_passage: make('read_knowledge_passage'),
+    compare_brochure_clauses: make('compare_brochure_clauses'),
     resolve_entities: make('resolve_entities'), search_buildings: make('search_buildings'), get_building_profile: make('get_building_profile'),
     compare_buildings: make('compare_buildings'), query_submarket_profile: make('query_submarket_profile'),
     query_future_supply: make('query_future_supply'), search_research_reports: make('search_research_reports'),
     rank_buildings: make('rank_buildings'), query_market_metrics: make('query_market_metrics'), query_market_trend: make('query_market_trend'),
+    query_building_distribution: make('query_building_distribution'), query_rent_vacancy_relationship: make('query_rent_vacancy_relationship'),
+    query_lease_expiry_leads: make('query_lease_expiry_leads'),
     check_period_coverage: make('check_period_coverage'), query_transaction_summary: make('query_transaction_summary'),
     query_transaction_records: make('query_transaction_records'), query_inventory: make('query_inventory'),
     query_floor_info: make('query_floor_info'), get_building_assets: make('get_building_assets'),

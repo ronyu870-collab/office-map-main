@@ -161,9 +161,11 @@ export async function completeWithDeepSeek(messages: ModelMessage[], signal: Abo
   const parsed = responseSchema.safeParse(body);
   if (!parsed.success) throw new ModelProviderError('invalid_response', undefined, response.status);
   const choice = parsed.data.choices[0], message = choice.message;
-  if (!['stop', 'tool_calls'].includes(choice.finish_reason)
+  const reportIncomplete = options?.acceptIncompleteJson && options.responseFormat === 'json_object'
+    && options.tools?.length === 0 && !message.tool_calls?.length && ['length', 'stop'].includes(choice.finish_reason);
+  if (!reportIncomplete && (!['stop', 'tool_calls'].includes(choice.finish_reason)
     || (choice.finish_reason === 'tool_calls' && !message.tool_calls?.length)
-    || (choice.finish_reason === 'stop' && (message.tool_calls?.length || !message.content?.trim()))) throw new ModelProviderError('invalid_response', undefined, response.status, choice.finish_reason);
+    || (choice.finish_reason === 'stop' && (message.tool_calls?.length || !message.content?.trim())))) throw new ModelProviderError('invalid_response', undefined, response.status, choice.finish_reason);
   return { httpStatus: response.status, finishReason: choice.finish_reason, model: parsed.data.model || model,
     message: { role: 'assistant', content: message.content ?? null,
       ...(message.tool_calls?.length && typeof message.reasoning_content === 'string' ? { reasoning_content: message.reasoning_content } : {}),

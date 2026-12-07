@@ -33,7 +33,7 @@ export function createDeepSeekAdapter(invoke: typeof completeWithDeepSeek = comp
     }
     const result = await invoke(wire, signal, onDelta, options);
     const completion = fromLegacyCompletion(result);
-    if (options?.reasoningEffort && completion.message.calls?.length) {
+    if (options?.reasoningEffort && options.tools?.length !== 0 && completion.message.calls?.length) {
       const reasoning = result.message.reasoning_content;
       if (typeof reasoning !== 'string') throw new ModelProviderError('invalid_response');
       const handle = 'deepseek:' + randomUUID();
