@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- private pinned photos use short-lived local object URLs. */
 "use client";
 
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { useEffect, useEffectEvent, useState } from "react";
 import { Button } from "@/src/components/ui";
 import { BUILDING_PHOTO_BUCKET, isBuildingPhotoPath } from "@/src/lib/building-photos/model";
@@ -16,6 +17,7 @@ class PhotoVersionChanged extends Error {}
 async function readPhoto(pin: PhotoPin, signal: AbortSignal) {
   const { buildingId, photoId } = pin.origin;
   const asset = await loadStoredBuildingPhoto(buildingId, photoId, signal, "original");
+  signal.throwIfAborted();
   const storage = process.env.NEXT_PUBLIC_SUPABASE_URL;
   if (!asset.can_download || asset.is_preview || !storage) throw new Error("照片原件暂不可预览。");
   const url = new URL(asset.url);
@@ -44,7 +46,7 @@ export function PhotoPreviewImage({ pin, caption, onStale }: { pin: PhotoPin; ca
   useEffect(() => {
     const request = new AbortController();
     let url: string | undefined;
-    void readPhoto(pin, request.signal).then(photo => {
+    void withRequestTimeout(30_000, request.signal, signal => readPhoto(pin, signal)).then(photo => {
       if (request.signal.aborted) return;
       url = URL.createObjectURL(photo);
       setResult({ attempt, url });

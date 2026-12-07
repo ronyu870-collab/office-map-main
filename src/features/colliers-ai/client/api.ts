@@ -2,12 +2,21 @@ import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNav
 import { Chat } from '@ai-sdk/react';
 import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
 import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
+import { runAbortable, withRequestTimeout } from '@/src/lib/requestTimeout';
 import { getSessionFast } from '@/src/services/Auth';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import type { FeedbackRating } from '../feedback';
 import type { ColliersAiStatus, ConversationSummary, EvidenceReference, RestoredConversation } from './types';
 
 const API = '/api/v2/ai';
+const REQUEST_TIMEOUT_MS = 20_000;
+const DOWNLOAD_TIMEOUT_MS = 45_000;
+const STREAM_FIRST_BYTE_TIMEOUT_MS = 45_000;
+const STREAM_IDLE_TIMEOUT_MS = 30_000;
+const STREAM_TOTAL_TIMEOUT_MS = 95_000;
+
+const timeoutError = () => new ColliersAiClientError('查询超时，请稍后重试。', 504, 'TIMEOUT');
+const disconnectedError = () => new ColliersAiClientError('连接已中断，回答未完整接收。', 503, 'DISCONNECTED');
 
 export class ColliersAiClientError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly retryMessageId?: string) {
@@ -25,6 +34,14 @@ async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit) 
   const headers = withImpersonationHeaders(init?.headers);
   headers.set('Authorization', `Bearer ${session.session.access_token}`);
   const response = await fetch(input, { ...init, headers, cache: 'no-store' });
+  if (init?.signal?.aborted) {
+    void response.body?.cancel().catch(() => undefined);
+    init.signal.throwIfAborted();
+  }
+  return response;
+}
+
+async function requireSuccess(response: Response) {
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { error?: { message: string; code: string; retryNewAttempt?: boolean; retryMessageId?: string } } | null;
     const info = payload?.error;
@@ -35,68 +52,73 @@ async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit) 
   return response;
 }
 
+async function request<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>, timeoutMs = REQUEST_TIMEOUT_MS) {
+  try {
+    return await withRequestTimeout(timeoutMs, init.signal, async signal => {
+      const response = await requireSuccess(await authenticatedFetch(API + path, { ...init, signal }));
+      return await read(response);
+    });
+  } catch (error) {
+    if (!init.signal?.aborted && error instanceof Error && error.name === 'TimeoutError') throw timeoutError();
+    throw error;
+  }
+}
+
 export async function fetchMapSelection(selection: BuildingSelection, signal: AbortSignal): Promise<{ id: string; name: string }[]> {
-  const result = await authenticatedFetch(API + '/map-selection', { method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection) });
-  return (await result.json()).buildings;
+  return request('/map-selection', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection) }, async response => (await response.json()).buildings);
 }
 
 export async function fetchAiStatus(signal: AbortSignal): Promise<ColliersAiStatus> {
-  return (await authenticatedFetch(`${API}/status`, { signal })).json();
+  return request('/status', { signal }, response => response.json());
 }
 
 export async function fetchConversations(signal: AbortSignal): Promise<ConversationSummary[]> {
-  const { conversations } = await (await authenticatedFetch(`${API}/conversations`, { signal })).json();
-  return conversations;
+  return request('/conversations', { signal }, async response => (await response.json()).conversations);
 }
 
 export async function createConversation(signal: AbortSignal): Promise<ConversationSummary> {
-  const { conversation } = await (await authenticatedFetch(`${API}/conversations`, { method: 'POST', signal })).json();
-  return conversation;
+  return request('/conversations', { method: 'POST', signal }, async response => (await response.json()).conversation);
 }
 
+const conversationPath = (id: string) => `/conversations/${encodeURIComponent(id)}`;
+
 export async function fetchConversationDetail(id: string, signal: AbortSignal): Promise<RestoredConversation> {
-  return (await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, { signal })).json();
+  return request(conversationPath(id), { signal }, response => response.json());
 }
 
 export async function deleteConversationById(id: string, signal: AbortSignal) {
-  await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+  await request(conversationPath(id), { method: 'DELETE', signal }, response => response.text());
 }
 
 export async function renameConversationById(id: string, title: string, signal: AbortSignal): Promise<ConversationSummary> {
-  const response = await authenticatedFetch(`${API}/conversations/${encodeURIComponent(id)}`, {
+  return request(conversationPath(id), {
     method: 'PATCH', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }),
-  });
-  return (await response.json()).conversation;
+  }, async response => (await response.json()).conversation);
 }
 
 export async function saveTurnFeedback(conversationId: string, messageId: string, feedback: FeedbackRating) {
-  await authenticatedFetch(`${API}/feedback`, {
+  await request('/feedback', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ conversationId, messageId, ...feedback }),
-  });
+  }, response => response.text());
 }
 
 export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
-  const response = await authenticatedFetch(`${API}/export`, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ conversationId, evidence: { evidenceId, digest } }),
-  });
-  await saveDownload(response, 'colliers-ai-result.xlsx', signal);
+  await download('/export', { conversationId, evidence: { evidenceId, digest } }, 'colliers-ai-result.xlsx', signal);
 }
 
 export async function downloadKnowledgeDocument(documentId: string, expectedSourceSha256: string, chunkId: string, signal: AbortSignal) {
-  const response = await authenticatedFetch(`${API}/knowledge/document`, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ documentId, expectedSourceSha256, chunkId }),
-  });
-  await saveDownload(response, 'original', signal);
+  await download('/knowledge/document', { documentId, expectedSourceSha256, chunkId }, 'original', signal);
 }
 
-async function saveDownload(response: Response, fallback: string, signal: AbortSignal) {
-  const blob = await response.blob();
+async function download(path: string, body: unknown, fallback: string, signal: AbortSignal) {
+  const { blob, filename } = await request(path, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }, async response => ({
+    blob: await response.blob(), filename: parseArtifactFilename(response.headers.get('content-disposition')),
+  }), DOWNLOAD_TIMEOUT_MS);
   signal.throwIfAborted();
-  const filename = parseArtifactFilename(response.headers.get('content-disposition'));
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   try {
@@ -110,6 +132,74 @@ async function saveDownload(response: Response, fallback: string, signal: AbortS
   }
 }
 
+async function streamFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const deadline = new AbortController();
+  const signal = init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
+  const expire = () => deadline.abort(timeoutError());
+  const total = setTimeout(expire, STREAM_TOTAL_TIMEOUT_MS);
+  const firstByte = setTimeout(expire, STREAM_FIRST_BYTE_TIMEOUT_MS);
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const clearTimers = () => { clearTimeout(total); clearTimeout(firstByte); clearTimeout(idle); };
+  try {
+    const response = await runAbortable(signal, () => authenticatedFetch(input, { ...init, signal }));
+    clearTimeout(firstByte);
+    if (!response.body) {
+      await requireSuccess(response);
+      throw disconnectedError();
+    }
+    const reader = response.body.getReader();
+    let finished = false;
+    let onAbort: () => void;
+    const finish = (cancel: boolean, reason?: unknown) => {
+      if (finished) return;
+      finished = true;
+      clearTimers();
+      signal.removeEventListener('abort', onAbort);
+      if (cancel) void reader.cancel(reason).catch(() => undefined);
+      reader.releaseLock();
+    };
+    // Observe SSE comments as bytes before the SDK parser discards them.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        onAbort = () => {
+          controller.error(signal.reason);
+          finish(true, signal.reason);
+        };
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+        idle = setTimeout(expire, STREAM_IDLE_TIMEOUT_MS);
+      },
+      async pull(controller) {
+        try {
+          const chunk = await reader.read();
+          if (finished) return;
+          if (chunk.done) {
+            finish(false);
+            controller.close();
+          } else {
+            if (chunk.value.byteLength > 0) {
+              clearTimeout(idle);
+              idle = setTimeout(expire, STREAM_IDLE_TIMEOUT_MS);
+            }
+            controller.enqueue(chunk.value);
+          }
+        } catch {
+          if (finished) return;
+          finish(true);
+          controller.error(disconnectedError());
+        }
+      },
+      cancel(reason) { finish(true, reason); },
+    });
+    return await requireSuccess(new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }));
+  } catch (error) {
+    clearTimers();
+    if (signal.aborted) throw signal.reason;
+    if (error instanceof TypeError) throw disconnectedError();
+    throw error;
+  }
+}
+
 const transport = new DefaultChatTransport<UIMessage>({
   api: `${API}/chat`,
   prepareSendMessagesRequest: ({ id, messages, body }) => {
@@ -118,7 +208,7 @@ const transport = new DefaultChatTransport<UIMessage>({
     return { body: { conversationId: id, dataClassification: body?.dataClassification, buildingSelection: body?.buildingSelection,
       message: { id: last.id, role: 'user', parts: last.parts.filter(isTextUIPart).map(({ text }) => ({ type: 'text', text })) } } };
   },
-  fetch: authenticatedFetch,
+  fetch: streamFetch,
 });
 
 export function createConversationChat(id: string, messages?: UIMessage[], confirmedMessageIds?: string[]) {

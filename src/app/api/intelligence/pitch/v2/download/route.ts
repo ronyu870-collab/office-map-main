@@ -6,6 +6,7 @@ import { renderDownload } from '@/src/lib/pitch-v2/download';
 
 const inputSchema = z.object({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, format: z.enum(['pptx', 'pdf']) });
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export const POST = withPitchRequest(async context => {
   const input = inputSchema.safeParse(await context.request.json().catch(() => null));

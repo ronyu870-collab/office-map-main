@@ -31,8 +31,11 @@ import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } fr
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
 import { knowledgeDisclosureLedger } from './tools/knowledge';
 import { feedbackReasons, type FeedbackReason } from '../feedback';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
+const REQUEST_BODY_TIMEOUT_MS = 15_000;
+const GENERATION_DEADLINE_MS = 50_000;
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
 class ReplayedTurn extends ColliersError {
   constructor(readonly retryMessageId?: string) { super('CONFLICT'); }
@@ -81,11 +84,12 @@ function dependencies() {
 }
 
 type RequestContext = {
-  request: Request; client: SupabaseClient; actor: VerifiedQueryIdentity; authority: DataAuthority;
+  request: Request; startedAt: number; client: SupabaseClient; actor: VerifiedQueryIdentity; authority: DataAuthority;
   keys?: AuditKeys; feature: ReturnType<typeof getColliersAiV2Status>;
 };
 export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { always?: boolean } = {}) {
   return async (request: Request) => {
+    const startedAt = performance.now();
     try {
       if (!request.headers.has('authorization')) throw new ColliersError('UNAUTHENTICATED');
       const { client, keys } = dependencies();
@@ -94,7 +98,7 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
       const authority = await loadDataAuthority(client, actor, request.signal);
       if (!authority.grants.includes('query:catalog')) throw new ColliersError('FORBIDDEN');
       if (!options.always && !feature.enabled) throw new ColliersError('FEATURE_DISABLED');
-      return await handler({ request, client, keys, actor, authority, feature });
+      return await handler({ request, startedAt, client, keys, actor, authority, feature });
     } catch (error) {
       const failure = errorDetails(error);
       const retryMessageId = error instanceof ReplayedTurn ? error.retryMessageId : undefined;
@@ -108,16 +112,21 @@ async function body(request: Request, sizeError: 'LIMIT_REACHED' | 'INVALID_INPU
   if (!reader) throw new ColliersError('INVALID_INPUT');
   let size = 0;
   const chunks: Uint8Array[] = [];
-  for (;;) {
-    const next = await reader.read();
-    if (next.done) break;
-    if ((size += next.value.byteLength) > 1024 * 1024) {
-      await reader.cancel();
-      throw new ColliersError(sizeError);
-    }
-    chunks.push(next.value);
+  try {
+    return await withRequestTimeout(REQUEST_BODY_TIMEOUT_MS, request.signal, async signal => {
+      for (;;) {
+        const next = await reader.read();
+        signal.throwIfAborted();
+        if (next.done) break;
+        if ((size += next.value.byteLength) > 1024 * 1024) throw new ColliersError(sizeError);
+        chunks.push(next.value);
+      }
+      return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+    });
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
 export const status = withAiRequest(async ({ client, request, actor, feature }) => {
@@ -285,6 +294,7 @@ export const chat = withAiRequest(async data => {
   let permissionDenied = false;
   let conflicting = false;
   let streamFailure = false;
+  let generationTimedOut = false;
   let writeStarted = false;
   let confirmed = false;
   let savedTitle: string | undefined;
@@ -311,10 +321,13 @@ export const chat = withAiRequest(async data => {
     const system = buildColliersAiSystemPrompt(queryText) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
+    // Leave time within the route's 60s limit for onEnd to archive and confirm the turn.
+    const totalMs = Math.floor(GENERATION_DEADLINE_MS - (performance.now() - data.startedAt));
+    if (totalMs <= 0) throw new ColliersError('TIMEOUT');
     const response = streamText({
       model: runtime.model, providerOptions: runtime.providerOptions, tools, messages, system,
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(runtime.maxSteps), toolCallConcurrency: 4,
-      abortSignal: request.signal, timeout: { stepMs: runtime.timeout },
+      abortSignal: request.signal, timeout: { totalMs, stepMs: runtime.timeout },
       prepareStep: ({ stepNumber, steps }) => {
         if (mapAction) return stepNumber === 0
           ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
@@ -333,6 +346,9 @@ export const chat = withAiRequest(async data => {
         await runtime.settle(finishReason !== 'error' && usage.inputTokens !== undefined && usage.outputTokens !== undefined
           ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : undefined);
       },
+      onAbort: ({ reason }) => {
+        generationTimedOut = !request.signal.aborted && errorDetails(reason).error.code === 'TIMEOUT';
+      },
       onError: () => { streamFailure = true; },
     });
     const stream = toUIMessageStream({
@@ -342,6 +358,14 @@ export const chat = withAiRequest(async data => {
       // Fatal stream errors are already flagged via streamText's onError and outcome.status === 'failed'.
       onError: turnErrorText,
       async onEnd({ responseMessage, isAborted, isCancelled, finishReason, outcome }) {
+        if (generationTimedOut) {
+          try {
+            await recordFailure({ failureCode: 'TIMEOUT' });
+          } finally {
+            await runtime.settle();
+          }
+          return;
+        }
         let deliveryIssues: string[] = [];
         try {
           await runtime.settle();
@@ -371,13 +395,15 @@ export const chat = withAiRequest(async data => {
       },
     });
     return createUIMessageStreamResponse({
+      keepAliveMs: 10_000,
       stream: withTurnReceipt(stream, () => confirmed ? {
         type: 'data-turn-persisted', transient: true, data: {
           conversationId: history.conversation.id, messageId: current.id,
           title: savedTitle,
         },
-      } : undefined),
-      headers: { ...privateHeaders, 'X-Colliers-Conversation-Id': history.conversation.id },
+      } : generationTimedOut ? { type: 'error', errorText: turnErrorText(new ColliersError('TIMEOUT')) } : undefined),
+      headers: { ...privateHeaders, 'Cache-Control': 'private, no-cache, no-store, no-transform',
+        'X-Accel-Buffering': 'no', 'X-Colliers-Conversation-Id': history.conversation.id },
     });
   } catch (error) {
     await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);

@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- authenticated SVG previews use disposable blob URLs. */
 "use client";
 
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { z } from "zod";
@@ -20,16 +21,19 @@ const slideSchema = z.object({ id: z.uuid(), svg: z.string().min(1) });
 const unavailable = "共享演示已失效，或当前账号没有查阅权限。";
 
 type Account = { userId: string; sessionId: string };
-async function readShared(input: Record<string, string>, account: Account, signal: AbortSignal) {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session || session.user.id !== account.userId || getSessionIdFromAccessToken(session.access_token) !== account.sessionId) {
-    throw new WorkspaceError("登录状态已变化，请重新打开演示。", 401);
-  }
-  const reply = await fetch("/api/intelligence/pitch/workspace?" + new URLSearchParams(input), {
-    cache: "no-store", signal, headers: { Authorization: "Bearer " + session.access_token },
+function readShared(input: Record<string, string>, account: Account, parent: AbortSignal) {
+  return withRequestTimeout(25_000, parent, async signal => {
+    const { data: { session } } = await supabase.auth.getSession();
+    signal.throwIfAborted();
+    if (!session || session.user.id !== account.userId || getSessionIdFromAccessToken(session.access_token) !== account.sessionId) {
+      throw new WorkspaceError("登录状态已变化，请重新打开演示。", 401);
+    }
+    const reply = await fetch("/api/intelligence/pitch/workspace?" + new URLSearchParams(input), {
+      cache: "no-store", signal, headers: { Authorization: "Bearer " + session.access_token },
+    });
+    if (!reply.ok) throw new WorkspaceError("", reply.status);
+    return await reply.json() as unknown;
   });
-  if (!reply.ok) throw new WorkspaceError("", reply.status);
-  return reply.json() as Promise<unknown>;
 }
 const accessDenied = (cause: unknown) => cause instanceof WorkspaceError && [401, 403, 404].includes(cause.status);
 

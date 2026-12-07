@@ -308,6 +308,45 @@ describe('Conversational Experience P1 shared workspace lifecycle', () => {
     expect(client.submitAgentStream).toHaveBeenCalledOnce();
   });
 
+  it.each(['stream_interrupted', 'provider_timeout', 'run_timeout'] as const)(
+    'recovers %s with an observed request ID without submitting again', async failureCode => {
+      client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true });
+      client.submitAgentStream.mockImplementationOnce(async (_scope, body: Submission, _signal, onProgress) => {
+        onProgress({ type: 'run_started', requestId: requestIds[0] });
+        client.recover.mockResolvedValueOnce({ status: 'assistant', requestId: requestIds[0],
+          conversation: body.conversation, message: '自动恢复已保存的原回答。' });
+        throw new QueryClientError('network', 'interrupted', undefined, failureCode, requestIds[0]);
+      });
+      const { input } = await open();
+      send(input, '服务端已接收的查询');
+      expect(await screen.findByText('自动恢复已保存的原回答。')).toBeVisible();
+      expect(screen.queryByRole('button', { name: '停止等待' })).not.toBeInTheDocument();
+      expect(client.recover).toHaveBeenCalledExactlyOnceWith(scope, requestIds[0], expect.any(AbortSignal));
+      expect(client.submitAgentStream).toHaveBeenCalledOnce();
+    });
+
+  it.each([
+    ['provider_timeout', 'failed', /模型响应超时/],
+    ['run_timeout', 'running', /本轮执行已达到总时限/],
+    ['provider_timeout', 'network', /模型响应超时/],
+    ['run_timeout', 'no-id', /本轮执行已达到总时限/],
+  ] as const)('keeps the original %s explanation when checkpoint recovery is %s', async (failureCode, recovery, message) => {
+    client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true });
+    const requestId = recovery === 'no-id' ? undefined : requestIds[0];
+    client.submitAgentStream.mockRejectedValueOnce(new QueryClientError('service', 'timed out', undefined, failureCode, requestId));
+    if (recovery === 'network') client.recover.mockRejectedValueOnce(new QueryClientError('network', 'offline'));
+    else client.recover.mockResolvedValueOnce({ status: recovery, requestId });
+    const { input } = await open();
+    send(input, '查询超时且没有可恢复的回答');
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '停止等待' })).not.toBeInTheDocument();
+    expect(client.submitAgentStream).toHaveBeenCalledOnce();
+    if (requestId) {
+      expect(client.recover).toHaveBeenCalledExactlyOnceWith(scope, requestId, expect.any(AbortSignal));
+      expect(screen.getByRole('button', { name: '检查状态并恢复结果' })).toBeEnabled();
+    } else expect(client.recover).not.toHaveBeenCalled();
+  });
+
   it.each(['disconnect', 'stop', 'reload'])('retains the streamed request reference for recovery after %s', async mode => {
     client.capabilities.mockResolvedValue({ ...access, agentEnabled: true, agentStreamEnabled: true });
     const terminal = deferred<void>();

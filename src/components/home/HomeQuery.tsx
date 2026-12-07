@@ -255,6 +255,7 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       if (!recovering) setBuildingSelection(null);
     }
     let observedRequestId = next.requestId, receiptConfirmed = next.receiptConfirmed;
+    let recoveryTimeout: QueryClientError | undefined;
     const requestState = () => ({ ...next, requestId: observedRequestId, receiptConfirmed });
     const rememberRequest = (requestId: string, confirmed = false, snapshot?: Attempt) => {
       observedRequestId = requestId;
@@ -284,6 +285,27 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
               else if (event.type === 'message_delta') {
                 setStreamDraft(current => (current + event.delta).slice(0, 12000));
                 setMessage('正在生成回答…');
+              }
+            }).catch(async error => {
+              if (!(error instanceof QueryClientError)
+                || !alive.current || ticket !== generation.current || controller.signal.aborted) throw error;
+              const timedOut = error.failureCode === 'provider_timeout' || error.failureCode === 'run_timeout';
+              if (!timedOut && error.failureCode !== 'stream_interrupted') throw error;
+              const requestId = observedRequestId ?? error.requestId;
+              if (!requestId || error.requestId && error.requestId !== requestId) throw error;
+              rememberRequest(requestId, true);
+              if (!historical) { setStreamDraft(''); setMessage('正在核对权限并恢复结果…'); }
+              try {
+                const recovered = await trustedQueryClient.recover(scope, requestId, controller.signal);
+                recovering = true;
+                if (timedOut) recoveryTimeout = error;
+                return recovered;
+              } catch (recoveryError) {
+                const accessError = recoveryError instanceof QueryClientError && (recoveryError.kind === 'identity'
+                  || recoveryError.deliveryFailure === 'access_denied' || recoveryError.failureCode === 'access_denied');
+                if (timedOut && !accessError) throw error;
+                recovering = true;
+                throw recoveryError;
               }
             })
           : transport === 'agent' ? await trustedQueryClient.submitAgent(scope, { ...payload, ...(next.mode ? { mode: next.mode } : {}) }, controller.signal)
@@ -319,7 +341,9 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       const updated = { ...requestState(), conversation: responseConversation };
       const historyExpired = result.status === 'failed' && result.reason === 'history_reopen';
       const terminal = excludedRetry(result) || confirmed;
-      const feedback = turnMessage(result, confirmed, !!next.question);
+      const recoveredAnswer = completed && (result.status !== 'ready' || !!result.result);
+      const feedback = recoveryTimeout && !recoveredAnswer && result.status !== 'denied'
+        ? queryFailureMessage(recoveryTimeout) : turnMessage(result, confirmed, !!next.question);
       if (result.status === 'denied') void refreshAccess.current?.();
       setHistoryRefresh(value => value + 1);
       if (historical) {

@@ -9,7 +9,7 @@ import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from './PitchStudioV2Preview';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
-import { pitchHeaders, pitchRequest } from './client';
+import { pitchRequest, usePitchRequestLifetime } from './client';
 import styles from './workbench.module.css';
 
 const quickExamples = [
@@ -32,12 +32,13 @@ export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation |
   const [step, setStep] = useState<'brief' | 'outline' | 'deck'>('brief');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const lifetime = usePitchRequestLifetime();
 
-  const handleSyncBuildings = useCallback(async (currentDeck: PitchDeck, buildingIds: string[]) => {
+  const handleSyncBuildings = useCallback(async (currentDeck: PitchDeck, buildingIds: string[], signal: AbortSignal) => {
     const result = await pitchRequest<{ deck: PitchDeck; candidates: OutlineBuildingCandidate[]; summary: string }>('sync', {
       deck: currentDeck,
       buildingIds,
-    });
+    }, signal);
     const parsedDeck = pitchDeckSchema.parse(result.deck);
     setGeneratedFrom(prev => prev ? { ...prev, candidates: result.candidates } : prev);
     setPlan(prev => prev ? { ...prev, candidates: result.candidates } : prev);
@@ -46,46 +47,47 @@ export function PitchWorkbench({ handoff }: { handoff?: PitchHandoffNavigation |
 
   const handleRefine = useCallback(async (input: {
     deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string;
-  }) => {
-    const result = await pitchRequest<RefinePitchResult>('refine', input);
+  }, signal: AbortSignal) => {
+    const result = await pitchRequest<RefinePitchResult>('refine', input, signal);
     return { ...result, deck: pitchDeckSchema.parse(result.deck) };
   }, []);
 
-  const loadBuildingPhotos = useCallback(async (buildingIds: string[]) => {
+  const loadBuildingPhotos = useCallback(async (buildingIds: string[], signal: AbortSignal) => {
     if (!buildingIds.length) return [];
     const result = await pitchRequest<{ photos: AuthorizedBuildingPhoto[] }>(
-      'photos?buildingIds=' + encodeURIComponent(buildingIds.join(',')),
+      'photos?buildingIds=' + encodeURIComponent(buildingIds.join(',')), undefined, signal,
     );
     return result.photos ?? [];
   }, []);
   async function submit() {
     if (busy) return;
+    const { signal } = lifetime.current;
     setBusy(true); setError('');
     try {
       if (step === 'brief') {
         if (!plan || prompt.trim() !== plan.prompt) {
-          setPlan(pitchOutlinePlanSchema.parse(await pitchRequest('plan', { prompt: prompt.trim(), pinnedBuildingIds: pins, aiEvidence: ai })));
+          setPlan(pitchOutlinePlanSchema.parse(await pitchRequest('plan', { prompt: prompt.trim(), pinnedBuildingIds: pins, aiEvidence: ai }, signal)));
         }
         setStep('outline');
       } else {
         if (!pitchOutlinePlanSchema.safeParse(plan).success) throw new Error('请补全方案标题、每页标题和要点，并检查测算条件。');
         if (deck && generatedFrom === plan) { setStep('deck'); return; }
         if (deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
-        setDeck(pitchDeckSchema.parse(await pitchRequest('generate', { plan })));
+        setDeck(pitchDeckSchema.parse(await pitchRequest('generate', { plan }, signal)));
         setGeneratedFrom(plan); setEdition(v => v + 1); setStep('deck');
       }
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '请求未完成，请重试。'); }
-    finally { setBusy(false); }
+    } catch (failure) {
+      if (!signal.aborted) setError(failure instanceof Error ? failure.message : '请求未完成，请重试。');
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
   }
   return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck}
     candidates={generatedFrom?.candidates}
     onSyncBuildings={handleSyncBuildings}
     onRefine={handleRefine}
     loadBuildingPhotos={loadBuildingPhotos}
-    onBack={() => setStep('outline')} exportDeck={async (edited, format) => fetch('/api/intelligence/pitch/v2/download', {
-      method: 'POST', headers: { ...await pitchHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deck: edited, format, plan: generatedFrom }),
-    })} /></div>}{step !== 'deck' && <main className={styles.shell}>
+    onBack={() => setStep('outline')} downloadPlan={generatedFrom} /></div>}{step !== 'deck' && <main className={styles.shell}>
     <header className={styles.bar}><span>Pitch Studio</span><a href="/intelligence/pitch?classic=1">项目与旧版工作台</a></header>
     <section className={step === 'brief' ? styles.brief : styles.outline}>
       {step === 'brief' ? <div className={styles.composer}>

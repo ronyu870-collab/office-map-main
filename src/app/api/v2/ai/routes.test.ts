@@ -571,6 +571,134 @@ describe('V2 authenticated routes', () => {
     expect((await open(requestFor(endpoint), routes(result.id))).status).toBe(403);
   });
 
+  it('keeps the SSE connection open without proxy buffering while persistence is pending', async () => {
+    vi.useFakeTimers();
+    const release = Promise.withResolvers<void>();
+    try {
+      const writing = vi.fn(() => release.promise);
+      db.settings.beforeTurnUpload = writing;
+      installMockModel(new MockLanguageModelV3({ doStream: [secondStep()] }));
+      const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('heartbeat', '核查楼宇数据') }));
+      expect(response.headers.get('cache-control')?.split(/,\s*/)).toEqual(['private', 'no-cache', 'no-store', 'no-transform']);
+      expect(response.headers.get('x-accel-buffering')).toBe('no');
+      let wire = '';
+      const decoder = new TextDecoder();
+      const reader = response.body!.getReader();
+      const reading = (async () => {
+        for (;;) {
+          const bytes = await reader.read();
+          if (bytes.done) break;
+          wire += decoder.decode(bytes.value, { stream: true });
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(writing).toHaveBeenCalledOnce();
+      expect(wire).toMatch(/^: stream-open\n\n/);
+      expect(wire).not.toContain('data-turn-persisted');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(wire).toContain(': keep-alive\n\n');
+      release.resolve();
+      await reading;
+      expect(wire).toContain('data-turn-persisted');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels an incomplete request body after 15 seconds without starting the model', async () => {
+    vi.useFakeTimers();
+    try {
+      const path = endpoint + '/chat';
+      mocks.controlledSdkModel.mockClear();
+      const cancel = vi.fn();
+      const init = {
+        method: 'POST', headers: requestFor(path).headers, duplex: 'half',
+        body: new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(new TextEncoder().encode('{"message":')); },
+          cancel,
+        }),
+      };
+      const pending = chat(new Request('https://example.test' + path, init));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      expect(await response.json()).toMatchObject({ error: { code: 'TIMEOUT' } });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(mocks.controlledSdkModel).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the SDK generation deadline below the platform limit and never confirms a timed-out turn', async () => {
+    const deadline = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
+      ms > 40_000 ? deadline.signal : originalTimeout(ms));
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const model = new MockLanguageModelV3({ doStream: async ({ abortSignal }) => {
+      entered.resolve(abortSignal);
+      return { stream: new ReadableStream({ start(controller) {
+        controller.enqueue({ type: 'stream-start', warnings: [] });
+        abortSignal?.addEventListener('abort', () => controller.error(abortSignal.reason), { once: true });
+      } }) };
+    } });
+    const settle = installMockModel(model);
+    try {
+      const path = endpoint + '/chat';
+      const message = userMessage('deadline', '核查楼宇数据');
+      const response = await chat(requestFor(path, { message }));
+      const wire = response.text();
+      const signal = await entered.promise;
+      const total = timeout.mock.calls.find(([ms]) => ms > 40_000)?.[0];
+      expect(total).toBeGreaterThan(45_000);
+      expect(total).toBeLessThanOrEqual(50_000);
+      expect(signal?.aborted).toBe(false);
+      deadline.abort(new DOMException('generation deadline', 'TimeoutError'));
+      expect(signal?.aborted).toBe(true);
+      const output = await wire;
+      expect(output).toContain('TIMEOUT');
+      expect(output).not.toContain('data-turn-persisted');
+      expect(settle).toHaveBeenCalled();
+      const id = response.headers.get('x-colliers-conversation-id')!;
+      expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({ messages: [] });
+      expect([...db.auditStates.values()]).toEqual(['failed']);
+      const [requestId] = [...db.auditStates.keys()];
+      const terminal = db.calls.filter(({ args }) => args.p_request_id === requestId
+        && ['failed', 'cancelled'].includes(String(args.p_kind)));
+      expect(terminal).toHaveLength(1);
+      const { args } = terminal[0];
+      expect(args.p_kind).toBe('failed');
+      const content = JSON.parse(decryptAuditContent(args.p_cipher,
+        { requestId, eventId: String(args.p_event_id), actorId: buildingId, effectiveUserId: buildingId },
+        new Map([['fixture', Buffer.from(encryptionKey, 'hex')]]))).content;
+      expect(content).toEqual({ failureCode: 'TIMEOUT' });
+      const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+      expect(await store.read(id, requestId)).toMatchObject({ turns: [], unwrittenFailure: true });
+
+      const replay = await chat(requestFor(path, { conversationId: id, message }));
+      expect(replay.status).toBe(409);
+      const { error } = await replay.json();
+      expect(error).toMatchObject({ code: 'CONFLICT', retryNewAttempt: true, retryMessageId: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      expect(model.doStreamCalls).toHaveLength(1);
+      timeout.mockRestore();
+      installMockModel(new MockLanguageModelV3({ doStream: [secondStep()] }));
+      const retry = await chat(requestFor(path, { conversationId: id, message: { ...message, id: error.retryMessageId } }));
+      expect(await retry.text()).toContain('data-turn-persisted');
+      expect(db.auditStates.get(requestId)).toBe('failed');
+      expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
+        confirmedMessageIds: [error.retryMessageId],
+        messages: [{ id: error.retryMessageId, role: 'user' }, { role: 'assistant' }],
+      });
+    } finally {
+      deadline.abort();
+      timeout.mockRestore();
+    }
+  });
+
   it('coalesces duplicate IDs before storage finishes and emits the receipt only after the saved turn', async () => {
     const model = new MockLanguageModelV3({ doStream: [secondStep()] });
     installMockModel(model);

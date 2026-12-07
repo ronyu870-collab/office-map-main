@@ -5,7 +5,10 @@ import type { PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 
 const requestMock = vi.hoisted(() => vi.fn());
-vi.mock('../client', () => ({ pitchRequest: requestMock }));
+vi.mock('../client', async original => ({
+  ...await original<typeof import('../client')>(),
+  pitchRequest: requestMock,
+}));
 
 const candidates: OutlineBuildingCandidate[] = [
   {

@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- authenticated blob previews cannot use the public image optimizer. */
 'use client';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import * as React from 'react';
 import { z } from 'zod';
 import { supabase } from '@/src/services/supabaseClient';
@@ -42,9 +43,24 @@ export function MaterialLibrary(props:Props){
  const maintain=props.scopes.some(s=>s.canMaintain),generate=props.scopes.some(s=>s.canGenerate),active=React.useRef(true),sequence=React.useRef(0),aborters=React.useRef(new Map<string,()=>void>()),cancelled=React.useRef(new Set<string>());
  const firstGrant=props.scopes.find(s=>s.canMaintain),[meta,setMeta]=React.useState({organizationId:firstGrant?.organizationId??'',region:firstGrant?.region??'',city:firstGrant?.city??'',businessLine:firstGrant?.businessLine??'',language:'zh',dataAsOf:'',validFrom:'',validUntil:'',visibility:'organization',source:'',tags:'',categoryId:props.categories.find(c=>c.system_code==='general')?.id??'',isTestData:false,allowClientExport:false}),[versionOf,setVersionOf]=React.useState('');
  const mounted=React.useRef(new AbortController());
- React.useEffect(()=>{active.current=true;const c=mounted.current,requests=aborters.current;return()=>{active.current=false;c.abort();requests.forEach(fn=>fn());};},[]);
+ React.useEffect(()=>{active.current=true;if(mounted.current.signal.aborted)mounted.current=new AbortController();const c=mounted.current,requests=aborters.current;return()=>{active.current=false;c.abort();requests.forEach(fn=>fn());};},[]);
  const token=React.useCallback(async()=>{if(props.simulated)throw new Error('请先退出模拟身份。');const {data}=await supabase.auth.getSession();if(data.session?.user.id!==props.userId)throw new Error('登录身份已变化，请重新打开素材库。');return data.session.access_token;},[props.simulated,props.userId]);
- const call=React.useCallback(async(input:Record<string,unknown>,write=false,blob=false)=>{const query=new URLSearchParams(Object.entries(input).filter(([,v])=>v!==undefined&&v!=='').map(([k,v])=>[k,String(v)]));const response=await fetch('/api/intelligence/pitch/library'+(write?'':'?'+query),{method:write?'POST':'GET',cache:'no-store',signal:mounted.current.signal,headers:{Authorization:'Bearer '+await token(),...(write?{'Content-Type':'application/json'}:{})},...(write?{body:JSON.stringify(input)}:{})});if(!response.ok){const body=await response.json();throw new Error(body.error??'请求未完成。');}return blob?response.blob():response.json();},[token]);
+ const call = React.useCallback(async (input: Record<string, unknown>, write = false, blob = false) =>
+  withRequestTimeout(write || blob ? 45_000 : 25_000, mounted.current.signal, async signal => {
+    const auth = await token();
+    signal.throwIfAborted();
+    const query = new URLSearchParams(Object.entries(input).filter(([,v]) => v !== undefined && v !== '').map(([k,v]) => [k, String(v)]));
+    const response = await fetch('/api/intelligence/pitch/library' + (write ? '' : '?' + query), {
+      method: write ? 'POST' : 'GET', cache: 'no-store', signal,
+      headers: { Authorization: 'Bearer ' + auth, ...(write ? { 'Content-Type': 'application/json' } : {}) },
+      ...(write ? { body: JSON.stringify(input) } : {}),
+    });
+    if (!response.ok) {
+      const body = await response.json();
+      throw new Error(body.error ?? '请求未完成。');
+    }
+    return blob ? await response.blob() : await response.json();
+  }), [token]);
  const run=async(fn:()=>Promise<void>)=>{if(busy)return;setBusy(true);setMessage('');try{await fn();}catch(e){if(active.current)setMessage(failure(e));}finally{if(active.current)setBusy(false);}};
  React.useEffect(()=>{const n=++sequence.current;const timer=setTimeout(()=>{void call({action:'search',kind,...filters}).then(value=>{if(sequence.current===n&&active.current){const result=listSchema.parse(value);setRows(result.items);setNext(result.next);setSelected([]);}}).catch(e=>{if(sequence.current===n&&active.current)setMessage(failure(e));});},250);return()=>clearTimeout(timer);},[kind,filters,refresh,call]);
  const updateUpload=(id:string,value:Partial<Upload>)=>{if(active.current)setUploads(list=>list.map(u=>u.id===id?{...u,...value}:u));};
@@ -60,8 +76,9 @@ export function MaterialLibrary(props:Props){
    if(current.job.state==='cancelled')throw new Error('此上传已取消；请重新选择文件创建新版本或联系维护者。');
    const done=new Set<number>((current.parts as {position:number}[]).map(p=>p.position));
    for(let position=0;position<Math.ceil(bytes.byteLength/CHUNK_SIZE);position++){
-    if(!active.current||cancelled.current.has(item.id))return;if(done.has(position))continue;const auth=await token();
-    await new Promise<void>((resolve,reject)=>{const xhr=new XMLHttpRequest();aborters.current.set(item.id,()=>xhr.abort());xhr.open('PUT',`/api/intelligence/pitch/library?jobId=${receipt.job.id}&position=${position}`);xhr.setRequestHeader('Authorization','Bearer '+auth);xhr.setRequestHeader('Content-Type','application/octet-stream');xhr.upload.onprogress=e=>updateUpload(item.id,{state:'uploading',progress:Math.floor(100*(position*CHUNK_SIZE+e.loaded)/bytes.byteLength)});xhr.onerror=()=>reject(new Error('网络中断，可重试已选文件继续上传。'));xhr.onabort=()=>reject(new Error('上传已取消。'));xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve():reject(new Error('分块未保存，请重试。'));xhr.send(bytes.slice(position*CHUNK_SIZE,(position+1)*CHUNK_SIZE));});
+    if(!active.current||cancelled.current.has(item.id))return;if(done.has(position))continue;const auth=await withRequestTimeout(25_000,mounted.current.signal,token);
+    if(!active.current||cancelled.current.has(item.id))return;
+    await new Promise<void>((resolve,reject)=>{const xhr=new XMLHttpRequest();aborters.current.set(item.id,()=>xhr.abort());xhr.open('PUT',`/api/intelligence/pitch/library?jobId=${receipt.job.id}&position=${position}`);xhr.timeout=45_000;xhr.ontimeout=()=>reject(new Error('上传超时，可重试已选文件继续上传。'));xhr.setRequestHeader('Authorization','Bearer '+auth);xhr.setRequestHeader('Content-Type','application/octet-stream');xhr.upload.onprogress=e=>updateUpload(item.id,{state:'uploading',progress:Math.floor(100*(position*CHUNK_SIZE+e.loaded)/bytes.byteLength)});xhr.onerror=()=>reject(new Error('网络中断，可重试已选文件继续上传。'));xhr.onabort=()=>reject(new Error('上传已取消。'));xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve():reject(new Error('分块未保存，请重试。'));xhr.send(bytes.slice(position*CHUNK_SIZE,(position+1)*CHUNK_SIZE));});
    }
    await call({action:'finish',jobId:receipt.job.id},true);updateUpload(item.id,{state:'queued',progress:100});setRefresh(v=>v+1);
   }catch(e){updateUpload(item.id,{state:cancelled.current.has(item.id)?'cancelled':'failed',error:failure(e)});}finally{aborters.current.delete(item.id);}

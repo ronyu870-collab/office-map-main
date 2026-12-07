@@ -1,4 +1,5 @@
 "use client";
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { trackGuardedNavigation } from '@/src/components/NavigationProgress';
 import * as React from "react";
 import dynamic from "next/dynamic";
@@ -287,8 +288,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       body: string;
       run: () => Promise<void>;
     } | null>(null),
-    [taskPollFailed, setTaskPollFailed] = React.useState(false),
-    [readingResult, setReadingResult] = React.useState(false),
+    [taskReadState, setTaskReadState] = React.useState<"reading" | "result_error" | "status_error" | "checking_result" | "checking_status" | null>(null),
     [historyOpen, setHistoryOpen] = React.useState(false),
     [objectPage, setObjectPage] = React.useState<string | null>(null),
     [objectSelection, setObjectSelection] = React.useState<{ ids: string[]; dirty: boolean }>({ ids: [], dirty: false }),
@@ -350,45 +350,47 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       if (session.user.id !== session.session.user.id)
         throw new WorkspaceError("请先退出模拟身份。", 401);
       const lifetime = life.current.signal;
-      const { data } = await supabase.auth.getSession();
-      if (data.session?.user.id !== session.session.user.id)
-        throw new WorkspaceError("账号已切换，请重新进入工作台。", 401);
-      const query = new URLSearchParams(
-        Object.entries(input)
-          .filter(([, v]) => v !== undefined && v !== "")
-          .map(([k, v]) => [k, String(v)]),
-      );
-      const response = await fetch(
-        "/api/intelligence/pitch" +
-          (path ? "/" + path : "") +
-          (write ? "" : "?" + query),
-        {
-          method: write ? "POST" : "GET",
-          cache: "no-store",
-          signal: AbortSignal.any([
-            lifetime,
-            ...(signal ? [signal] : []),
-          ]),
-          headers: {
-            Authorization: "Bearer " + data.session.access_token,
-            ...(write ? { "Content-Type": "application/json" } : {}),
-          },
-          ...(write ? { body: JSON.stringify(input) } : {}),
-        },
-      );
-      if (!response.ok) {
-        const body = await response.json();
-        throw new WorkspaceError(
-          body.error ?? "操作未完成，请重试。",
-          response.status,
-          typeof body.code === "string" ? body.code : undefined,
+      const parent = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
+      const readsResult = path === "workspace" && (input.action === "get" || input.action === "status");
+      return withRequestTimeout(readsResult || !write ? 25_000 : 60_000, parent, async signal => {
+        const { data } = await supabase.auth.getSession();
+        signal.throwIfAborted();
+        if (data.session?.user.id !== session.session.user.id)
+          throw new WorkspaceError("账号已切换，请重新进入工作台。", 401);
+        const query = new URLSearchParams(
+          Object.entries(input)
+            .filter(([, v]) => v !== undefined && v !== "")
+            .map(([k, v]) => [k, String(v)]),
         );
-      }
-      return (
-        input.action === "download"
-          ? await response.blob()
-          : await response.json()
-      ) as T;
+        const response = await fetch(
+          "/api/intelligence/pitch" +
+            (path ? "/" + path : "") +
+            (write ? "" : "?" + query),
+          {
+            method: write ? "POST" : "GET",
+            cache: "no-store",
+            signal,
+            headers: {
+              Authorization: "Bearer " + data.session.access_token,
+              ...(write ? { "Content-Type": "application/json" } : {}),
+            },
+            ...(write ? { body: JSON.stringify(input) } : {}),
+          },
+        );
+        if (!response.ok) {
+          const body = await response.json();
+          throw new WorkspaceError(
+            body.error ?? "操作未完成，请重试。",
+            response.status,
+            typeof body.code === "string" ? body.code : undefined,
+          );
+        }
+        return (
+          input.action === "download"
+            ? await response.blob()
+            : await response.json()
+        ) as T;
+      });
     },
     [session.session.user.id, session.user.id],
   );
@@ -457,8 +459,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       setBuildingDataSelection(undefined);
       setExportTrigger(0);
     }
-    setTaskPollFailed(false);
-    setReadingResult(false);
+    setTaskReadState(null);
     edits.current = [];
     uncertain.current = false;
     setSaveFailed(false);
@@ -875,14 +876,13 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
             if (c.signal.aborted) return;
             const result: WorkspaceTask = { ...receipt, workflow: receipt.workflow ?? task.workflow,
               outline: task.outline, revisionBase: task.revisionBase };
-            setTaskPollFailed(false);
             if (result.state === "completed" && result.workflow === "proposal") {
-              setReadingResult(false);
+              setTaskReadState(null);
               setTask(result);
               return;
             }
             if (result.state === "completed") {
-              setReadingResult(true);
+              setTaskReadState("reading");
               const saved = workspaceDetailSchema.parse(
                 await call(
                   { action: "get", projectId },
@@ -893,7 +893,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
               );
               if (c.signal.aborted) return;
               if (current.current.dirty || canvasBuffer.current?.hasPending()) {
-                setReadingResult(false);
+                setTaskReadState(null);
                 setTask(result);
                 setConflict(true);
                 setMessage(
@@ -917,14 +917,14 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                 setMessage(result.outline ? "" : result.revisionBase === undefined ? "页面已生成并保存。" : "竞品对比页已追加。");
               }
             } else {
-              setReadingResult(false);
+              setTaskReadState(null);
               setTask(result);
             }
           })
           .catch((e) => {
             if (!c.signal.aborted) {
+              setTaskReadState(state => state === "reading" || state === "checking_result" ? "result_error" : "status_error");
               setMessage(e.message);
-              setTaskPollFailed(true);
             }
           });
       }, 800);
@@ -1164,6 +1164,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     });
   }
   const rendering = !!task && ["queued", "processing"].includes(task.state);
+  const recheckingTask = taskReadState === "checking_result" || taskReadState === "checking_status";
   const proposalNeedsNewPlan = task?.workflow === "proposal" &&
     ((task.attempts ?? 0) >= proposalAttemptLimit || proposalRequiresReview(task.error_code));
   async function retryTask(projectId: string, previous: WorkspaceTask) {
@@ -1330,7 +1331,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
   function trackOutlineReceipt(receipt: TaskReceipt) {
     // Completed receipts still need to load the saved pages through the same path as polling.
     setTask({ ...receipt, state: receipt.state === "completed" ? "processing" : receipt.state, outline: true });
-    setTaskPollFailed(false);
+    setTaskReadState(null);
   }
   function readOutlineReceipt({ projectId, taskId }: OutlineStart) {
     return call<TaskReceipt>({ action: "status", projectId, taskId }, true);
@@ -1855,8 +1856,10 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                   ) : rendering ? (
                     <>
                       <span>
-                        {readingResult
-                          ? "页面已生成，正在读取结果"
+                        {taskReadState === "result_error" ? "页面已生成，暂时无法读取结果"
+                          : taskReadState === "status_error" ? "暂时无法读取生成进度"
+                          : recheckingTask ? "正在重新查询生成进度"
+                          : taskReadState === "reading" ? "页面已生成，正在读取结果"
                           : task.state === "queued"
                             ? (task.outline ? "提纲已确认，正在排队" : "页面正在排队")
                             : task.stage === "preparing"
@@ -1867,7 +1870,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                                   ? "已保存，正在准备页面"
                                   : (task.outline ? "正在按已审阅提纲生成" : "正在生成页面，原页面可继续查看")}
                       </span>
-                      {!readingResult && (
+                      {!recheckingTask && taskReadState !== "reading" && taskReadState !== "result_error" && (
                         <Button
                           variant="ghost"
                           onClick={() =>
@@ -1887,11 +1890,12 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                           取消生成
                         </Button>
                       )}
-                      {taskPollFailed && (
+                      {(recheckingTask || taskReadState === "status_error" || taskReadState === "result_error") && (
                         <Button
                           variant="secondary"
+                          disabled={recheckingTask}
                           onClick={() => {
-                            setTaskPollFailed(false);
+                            setTaskReadState(taskReadState === "result_error" ? "checking_result" : "checking_status");
                             setMessage("");
                             setTask({ ...task });
                           }}
@@ -2193,7 +2197,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
                         },
                         onAppend: (receipt, expectedVersion) => {
                           if (current.current.detail?.project.id !== detail.project.id) return;
-                          setTaskPollFailed(false);
+                          setTaskReadState(null);
                           setTask({ ...receipt, state: receipt.state === "completed" ? "processing" : receipt.state,
                             revisionBase: expectedVersion });
                         },

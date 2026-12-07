@@ -4,6 +4,7 @@ import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 const requestSchema = z.strictObject({
   deck: pitchDeckSchema,

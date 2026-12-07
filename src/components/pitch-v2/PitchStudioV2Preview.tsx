@@ -2,7 +2,7 @@
 
 import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, LayoutTemplate, Plus, Redo2, Sparkles, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
+import type { OutlineBuildingCandidate, PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
 import { refinePitchDeck, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { pitchThemes } from '@/src/lib/pitch-v2/themes';
@@ -12,7 +12,7 @@ import {
 } from '@/src/lib/pitch-v2/types';
 import { auditPitchDeck, autoFixPitchDeck, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
 import { samplePhotos, SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
-import { pitchHeaders, pitchRequest } from './client';
+import { pitchDownload, pitchRequest, usePitchRequestLifetime } from './client';
 import styles from './pitch-v2.module.css';
 
 import { themeNames, slideNames } from './labels';
@@ -283,8 +283,8 @@ function LayoutMenu({ slide, onChange }: { slide: PitchSlide; onChange: (slide: 
   </ToolbarMenu>;
 }
 
-function filenameFrom(response: Response, format: ExportFormat) {
-  const encoded = response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+function filenameFrom(disposition: string | null, format: ExportFormat) {
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   if (encoded) {
     try { return decodeURIComponent(encoded); } catch { /* Use the fallback filename. */ }
   }
@@ -433,16 +433,17 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, onBack, exportDeck, candidates, onSyncBuildings, onRefine, loadBuildingPhotos,
+  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos,
 }: {
   initialDeck: PitchDeck;
   onBack?: () => void;
-  exportDeck?: (deck: PitchDeck, format: ExportFormat) => Promise<Response>;
+  downloadPlan?: PitchOutlinePlan;
   candidates?: OutlineBuildingCandidate[];
-  onSyncBuildings?: (deck: PitchDeck, buildingIds: string[]) => Promise<{ deck: PitchDeck; summary: string }>;
-  onRefine?: (input: { deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string }) => Promise<RefinePitchResult>;
-  loadBuildingPhotos?: (buildingIds: string[]) => Promise<AuthorizedBuildingPhoto[]>;
+  onSyncBuildings?: (deck: PitchDeck, buildingIds: string[], signal: AbortSignal) => Promise<{ deck: PitchDeck; summary: string }>;
+  onRefine?: (input: { deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string }, signal: AbortSignal) => Promise<RefinePitchResult>;
+  loadBuildingPhotos?: (buildingIds: string[], signal: AbortSignal) => Promise<AuthorizedBuildingPhoto[]>;
 }) {
+  const lifetime = usePitchRequestLifetime();
   const [deck, setDeck] = useState(initialDeck);
   const [past, setPast] = useState<PitchDeck[]>([]);
   const [future, setFuture] = useState<PitchDeck[]>([]);
@@ -517,11 +518,11 @@ export function PitchStudioV2Preview({
   const candidateIdsKey = (candidates ?? []).map(c => c.id).join(',');
   useEffect(() => {
     if (!loadBuildingPhotos || !candidateIdsKey) return;
-    let activeLoad = true;
-    void loadBuildingPhotos(candidateIdsKey.split(',')).then(photos => {
-      if (activeLoad) setBuildingPhotos(photos);
+    const controller = new AbortController();
+    void loadBuildingPhotos(candidateIdsKey.split(','), controller.signal).then(photos => {
+      if (!controller.signal.aborted) setBuildingPhotos(photos);
     }).catch(() => undefined);
-    return () => { activeLoad = false; };
+    return () => controller.abort();
   }, [candidateIdsKey, loadBuildingPhotos]);
 
   useEffect(() => {
@@ -569,25 +570,29 @@ export function PitchStudioV2Preview({
 
   async function handleSyncBuildings(buildingIds: string[]) {
     if (!onSyncBuildings || busy) return;
+    const { signal } = lifetime.current;
     setBusy('sync'); setMessage(''); setNotice('');
     try {
-      const synced = await onSyncBuildings(deck, buildingIds);
+      const synced = await onSyncBuildings(deck, buildingIds, signal);
+      signal.throwIfAborted();
       commitDeck(synced.deck);
       setNotice(synced.summary);
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : '同步楼宇失败，请重试。');
+      if (!signal.aborted) setMessage(err instanceof Error ? err.message : '同步楼宇失败，请重试。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
   async function submitRefine(customInstruction?: string) {
     const text = (customInstruction ?? refineInput).trim();
     if (!text || busy) return;
+    const { signal } = lifetime.current;
     setBusy('refine'); setMessage(''); setNotice(''); setPendingRefine(null);
     try {
       const payload = { deck, activeSlideId: active.id, scope: refineScope, instruction: text };
-      const result = onRefine ? await onRefine(payload) : await refinePitchDeck(payload);
+      const result = onRefine ? await onRefine(payload, signal) : await refinePitchDeck(payload);
+      signal.throwIfAborted();
       if (result.changes.length) {
         setPendingRefine(result);
       } else {
@@ -595,9 +600,9 @@ export function PitchStudioV2Preview({
       }
       if (!customInstruction) setRefineInput('');
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : '改稿未能完成，请重试。');
+      if (!signal.aborted) setMessage(err instanceof Error ? err.message : '改稿未能完成，请重试。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
@@ -638,30 +643,26 @@ export function PitchStudioV2Preview({
       return;
     }
 
+    const { signal } = lifetime.current;
     setBusy(format);
     try {
-      const response = exportDeck ? await exportDeck(result.data, format) : await fetch('/api/intelligence/pitch/v2/export', {
-        method: 'POST',
-        headers: { ...await pitchHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deck: result.data, format }),
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(typeof body?.error === 'string' ? body.error : '下载失败，请重试。');
-      }
-      const url = URL.createObjectURL(await response.blob());
+      const { blob, disposition } = await pitchDownload(downloadPlan ? 'download' : 'export', {
+        deck: result.data, format, ...(downloadPlan ? { plan: downloadPlan } : {}),
+      }, signal);
+      signal.throwIfAborted();
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = filenameFrom(response, format);
+      link.download = filenameFrom(disposition, format);
       document.body.appendChild(link);
       try { link.click(); } finally {
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '下载失败，请重试。');
+      if (!signal.aborted) setMessage(error instanceof Error ? error.message : '下载失败，请重试。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
