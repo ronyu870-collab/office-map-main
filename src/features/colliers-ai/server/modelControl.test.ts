@@ -173,13 +173,14 @@ it.each(['unconfigured', 'unverified', 'disabled'])('falls back to low-thinking 
 it('blocks a prepared Pro request when the control center disables it before admission', async () => {
   const db = fixture(), actor = identity();
   publishModels(db);
+  const question = '请撰写一份企业搬迁选址提案，比较两栋候选楼宇的租赁总成本、交付条件和搬迁风险。';
   const control = await readModelControl(db.client, actor, signal);
   const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, control, signal, classification: 'internal',
-    checkAuthority: async () => undefined, complexity: routeComplexity('企业选址综合权衡预算和交付') });
+    checkAuthority: async () => undefined, complexity: routeComplexity(question) });
   expect(runtime.destination.modelId).toBe('deepseek-v4-pro');
   Object.assign(db.control, { disabledModels: ['approved-pro'] });
   const parts = await Array.fromAsync(streamText({ model: runtime.model, providerOptions: runtime.providerOptions,
-    prompt: '综合比较选址', maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0 }).fullStream);
+    prompt: question, maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0 }).fullStream);
   const failure = parts.find(part => part.type === 'error');
   expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('POLICY_DENIED');
   expect(fetch).not.toHaveBeenCalled();

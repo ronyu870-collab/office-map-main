@@ -366,7 +366,7 @@ async function runCase(row, request, spending, variant, instructions, routing) {
           const candidateOptions = correcting ? undefined : options;
           const routeOptions = routing === 'tiered-pro' ? { family: row.family }
             : routing === 'proposal-pro' ? { mode: complexity.mode } : undefined;
-          return request(turnMessages, 'candidate', { ...candidateOptions, ...routeOptions });
+          return request(turnMessages, 'candidate', routeOptions ? { ...candidateOptions, ...routeOptions } : candidateOptions);
         }, turnMessages, calls,
         !!request || variant === 'candidate', spec.question, diagnostics,
       );
