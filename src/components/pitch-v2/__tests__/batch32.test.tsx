@@ -20,6 +20,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.reset
 it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段和公开需求', async () => {
   vi.mocked(pitchRequest).mockRejectedValue(new Error('测试已捕获请求'));
   render(<PitchWorkbench userId="batch32" />);
+  fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
   const field = await screen.findByRole('textbox', { name: '客户需求' });
   fireEvent.change(field, { target: { value: '为望京做办公选址\n内部底线 919191' } });
   expect(screen.getByRole('button', { name: '添加资料' })).toBeVisible();

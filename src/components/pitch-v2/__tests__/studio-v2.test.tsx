@@ -38,6 +38,7 @@ describe('方案工作台', () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}));
     vi.stubGlobal('fetch', fetchMock);
     render(<PitchWorkbench userId="timeout-test" />);
+    fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
     const prompt = await screen.findByLabelText('客户需求');
     vi.useFakeTimers();
     fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });

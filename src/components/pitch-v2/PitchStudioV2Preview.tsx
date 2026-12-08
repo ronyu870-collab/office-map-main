@@ -32,6 +32,8 @@ import { useTeamSlides } from './useTeamSlides';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
 import { pitchDownload, pitchRequest, usePitchRequestLifetime } from './client';
+import type { PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
+import { InterviewNotices } from './GuidedInterview';
 import styles from './pitch-v2.module.css';
 
 import { themeNames, slideNames } from './labels';
@@ -617,13 +619,14 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, approvedProjectHref, teamAccount, teamProjectSource,
+  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
 }: {
   initialDeck: PitchDeck;
   onBack?: () => void;
   onDeckChange?: (deck: PitchDeck) => void;
   onNew?: () => void;
   saveStatus?: string;
+  intakeNotices?: PitchInterviewProgress['notices'];
   approvedProjectHref?: string;
   teamAccount?: string;
   teamProjectSource?: true;
@@ -988,10 +991,12 @@ export function PitchStudioV2Preview({
   return <main ref={studio} className={styles.studio} style={workspaceColors} data-editorial={editorial}>
     <div className={styles.workspace}>
       {(onBack || onNew) && <div className={styles.studioNavigation}>
+        <strong>PPT Studio</strong>
         {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
-        {onNew && <button type="button" className={styles.button} disabled={busy !== null} onClick={onNew}>新建提案</button>}
+        {onNew && <button type="button" className={styles.button} disabled={busy !== null} onClick={onNew}>新建 PPT</button>}
         {saveStatus && <span role="status">{saveStatus}</span>}
       </div>}
+      <InterviewNotices notices={intakeNotices} />
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
           onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />

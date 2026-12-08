@@ -1,0 +1,43 @@
+import { z } from 'zod';
+import { pitchLanguageSchema } from './locale';
+import { pitchScenarioSchema, planRequestSchema } from './outline-types';
+
+const id = z.string().min(1).max(64);
+export const pitchInterviewRoundSchema = z.union([z.literal(1), z.literal(2)]);
+export const pitchInterviewAnswerSchema = z.strictObject({
+  questionId: id,
+  optionIds: z.array(id).max(4).optional(),
+  text: z.string().max(1000).optional(),
+});
+
+const question = z.object({
+  id,
+  prompt: z.string().min(1).max(500),
+  options: z.array(z.object({ id, label: z.string().min(1).max(300) })).min(1).max(4),
+}).refine(({ options }) => new Set(options.map(option => option.id)).size === options.length);
+const notice = z.object({ code: id, message: z.string().min(1).max(1000) });
+
+export const pitchInterviewResponseSchema = z.object({
+  status: z.enum(['questions', 'ready']),
+  round: pitchInterviewRoundSchema,
+  questions: z.array(question).max(4),
+  notices: z.array(notice),
+  planInput: planRequestSchema,
+}).refine(({ status, questions }) => (status === 'questions') === (questions.length > 0)
+  && new Set(questions.map(question => question.id)).size === questions.length);
+
+export const pitchInterviewProgressSchema = z.object({
+  round: pitchInterviewRoundSchema,
+  scenario: pitchScenarioSchema.optional(),
+  language: pitchLanguageSchema.optional(),
+  questions: z.array(question).max(4),
+  firstRoundQuestions: z.array(question).max(4).optional(),
+  reviewingFirstRound: z.literal(true).optional(),
+  notices: z.array(notice),
+  askedQuestionIds: z.array(id).max(8),
+  answers: z.array(pitchInterviewAnswerSchema).max(8),
+  prepared: planRequestSchema.optional(),
+});
+
+export type PitchInterviewProgress = z.infer<typeof pitchInterviewProgressSchema>;
+export type PitchInterviewAnswer = z.infer<typeof pitchInterviewAnswerSchema>;

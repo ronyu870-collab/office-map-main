@@ -7,22 +7,63 @@ const maxFileBytes = 8 * 1024 * 1024;
 const imageExtensions = /^(png|jpe?g|webp|gif|bmp|heic|heif)$/;
 const zipLimit = 24 * 1024 * 1024;
 
-// Inspect ZIP directory sizes before the workbook reader decompresses sheets.
-function checkWorkbookArchive(bytes: Uint8Array) {
+// Inspect ZIP directory sizes before opening an Office archive.
+function checkOfficeArchive(bytes: Uint8Array, format: string) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = bytes.length - 22;
   while (end >= 0 && end >= bytes.length - 65557 && view.getUint32(end, true) !== 0x06054b50) end--;
-  if (end < 0 || end < bytes.length - 65557 || view.getUint32(end, true) !== 0x06054b50) throw new Error('Excel 文件无效');
+  if (end < 0 || end < bytes.length - 65557 || view.getUint32(end, true) !== 0x06054b50) throw new Error(format + ' 文件无效');
   const entries = view.getUint16(end + 10, true);
   let cursor = view.getUint32(end + 16, true);
   let size = 0;
-  if (entries > 1000) throw new Error('Excel 内容过大');
+  if (entries > 1000) throw new Error(format + ' 内容过大');
   for (let i = 0; i < entries; i++) {
-    if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) throw new Error('Excel 文件无效');
+    if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) throw new Error(format + ' 文件无效');
     size += view.getUint32(cursor + 24, true);
-    if (size > zipLimit) throw new Error('Excel 内容过大');
+    if (size > zipLimit) throw new Error(format + ' 内容过大');
     cursor += 46 + view.getUint16(cursor + 28, true) + view.getUint16(cursor + 30, true) + view.getUint16(cursor + 32, true);
   }
+}
+
+async function wordText(bytes: Uint8Array, signal?: AbortSignal) {
+  checkOfficeArchive(bytes, 'Word');
+  const zip = await JSZip.loadAsync(bytes);
+  signal?.throwIfAborted();
+  const entry = zip.file('word/document.xml') as (JSZip.JSZipObject & {
+    internalStream(type: 'string'): JSZip.JSZipStreamHelper<string>;
+  }) | null;
+  if (!entry || Object.keys(zip.files).some(name => /vbaProject|activeX\//i.test(name))) {
+    throw new Error('Word 文件无效或包含宏');
+  }
+  const xml = await new Promise<string>((resolve, reject) => {
+    const stream = entry.internalStream('string');
+    let value = '';
+    const stop = (error: unknown) => {
+      signal?.removeEventListener('abort', abort);
+      stream.pause();
+      reject(error);
+    };
+    const abort = () => stop(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    stream.on('data', chunk => {
+      value += chunk;
+      if (value.length > 2_000_000) stop(new Error('Word 正文过长，请拆分资料'));
+    }).on('error', error => {
+      signal?.removeEventListener('abort', abort);
+      reject(error);
+    }).on('end', () => {
+      signal?.removeEventListener('abort', abort);
+      resolve(value);
+    }).resume();
+  });
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('Word 文件无效');
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Word 文件无效');
+  const ns = doc.documentElement.namespaceURI;
+  if (ns !== 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    && ns !== 'http://purl.oclc.org/ooxml/wordprocessingml/main') throw new Error('Word 文件无效');
+  return Array.from(doc.getElementsByTagNameNS(ns, 'p'), paragraph =>
+    Array.from(paragraph.getElementsByTagNameNS(ns, 't'), text => text.textContent).join('')).filter(Boolean).join('\n');
 }
 
 function decode(bytes: Uint8Array) {
@@ -95,7 +136,7 @@ function publicSheetRows(rows: unknown[][]) {
 
 async function readBriefDocument(file: File, includeText: boolean, signal?: AbortSignal) {
   const ext = file.name.split('.').at(-1)?.toLowerCase() ?? '';
-  if (!briefFileAccept.split(',').includes('.' + ext)) throw new Error('不支持此文件类型');
+  if (!briefFileAccept.split(',').includes('.' + ext) && !(includeText && ext === 'docx')) throw new Error('不支持此文件类型');
   if (!file.size) throw new Error('文件为空');
   if (file.size > maxFileBytes) throw new Error('单文件限 8 MB');
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -116,7 +157,7 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
   let redactedContact = false;
   if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
     if (ext === 'xlsx') {
-      checkWorkbookArchive(bytes);
+      checkOfficeArchive(bytes, 'Excel');
       const zip = await JSZip.loadAsync(bytes);
       signal?.throwIfAborted();
       if (!zip.file('xl/workbook.xml') && !zip.file('xl/workbook.bin')) throw new Error('Excel 文件无效');
@@ -145,7 +186,8 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     ]);
     redactedContact = publicSheets.some(sheet => sheet.redactedContact);
   } else {
-    const raw = ext === 'pdf' ? await pdfText(bytes, signal) : decode(bytes);
+    const raw = ext === 'pdf' ? await pdfText(bytes, signal)
+      : ext === 'docx' ? await wordText(bytes, signal) : decode(bytes);
     signal?.throwIfAborted();
     if (raw.includes('\u0000') || raw.length > 160000) throw new Error('文本无效或过长');
     const sanitized = cleanPitchText(raw);
@@ -162,8 +204,8 @@ export function readPitchBriefDocument(file: File, signal?: AbortSignal) {
   return readBriefDocument(file, true, signal);
 }
 
-export async function readPitchBriefFile(file: File): Promise<BriefMaterial> {
-  const { material } = await readBriefDocument(file, false);
+export async function readPitchBriefFile(file: File, signal?: AbortSignal): Promise<BriefMaterial> {
+  const { material } = await readBriefDocument(file, false, signal);
   if (!hasBriefMaterial(material)) throw new Error('未识别到选址条件');
   return material;
 }

@@ -1,0 +1,122 @@
+import { ArrowRight, Check } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
+import { MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
+import { pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
+import type { PitchScenario } from '@/src/lib/pitch-v2/scenarios';
+import { pitchThemes } from '@/src/lib/pitch-v2/themes';
+import type { PitchThemeId } from '@/src/lib/pitch-v2/types';
+import { BriefAttachments } from './BriefAttachments';
+import { themeNames } from './labels';
+import { InterviewNotices, type StudioRequestStage } from './GuidedInterview';
+import styles from './workbench.module.css';
+
+export const defaultStudioTheme: PitchThemeId = 'colliers-official';
+const themes = [defaultStudioTheme, 'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate'] as const;
+const otherThemes = (Object.keys(themeNames) as PitchThemeId[]).filter(id => !themes.some(theme => theme === id));
+const scenes = {
+  'site-selection': '租户选址与续扩租',
+  'leasing-agency': '业主招商代理',
+  'single-building': '单楼与项目推介',
+  'quarterly-brief': '季度市场简报',
+  'executive-report': '内部商务汇报',
+  'project-review': '项目复盘与商业方案',
+} satisfies Record<PitchScenario, string>;
+const examples = [
+  { label: '商办 · 律所选址', scenario: 'site-selection',
+    prompt: '为北京外企律所制作选址方案，优先 CBD 和望京，约 1,500 ㎡。给管理层比较全租期成本、员工通勤与谈判空间。' },
+  { label: '内部 · 部门季报', scenario: 'executive-report',
+    prompt: '做一份部门季度汇报，给区域管理层看。讲清本季成果、交付风险和下季度需要拍板的资源申请。' },
+] as const;
+
+export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error, onChange, onReading, onSubmit, onCancel, onReview }: {
+  draft: PitchDraftContent;
+  sourceLabel?: string;
+  stage: StudioRequestStage | null;
+  locked: boolean;
+  reading: boolean;
+  error: string;
+  onChange: (patch: Partial<PitchDraftContent>) => void;
+  onReading: (value: boolean) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+  onReview: () => void;
+}) {
+  const selectedTheme = draft.themeId ?? defaultStudioTheme;
+  const disabled = locked || Boolean(stage);
+  const language = draft.language ?? draft.interview?.language;
+  const inheritsProjectLanguage = Boolean((draft.projectId || draft.handoff?.caseProject) && !language);
+
+  function themeCard(id: PitchThemeId) {
+    const { canvas, ink, accent, soft } = pitchThemes[id];
+    const palette = { '--sample-paper': canvas, '--sample-ink': ink, '--sample-accent': accent, '--sample-soft': soft } as CSSProperties;
+    return <button key={id} type="button" className={styles.themeCard} disabled={disabled} aria-pressed={selectedTheme === id}
+      onClick={() => onChange({ themeId: id })}>
+      <span className={styles.themeSample} style={palette} aria-hidden="true">
+        <i /><i /><i />
+      </span>
+      <span className={styles.themeLabel}>{themeNames[id]}</span>
+    </button>;
+  }
+
+  return <div className={styles.guidedBrief}>
+    <h1>这次要做什么演示？</h1>
+    <div className={styles.guidedChoices}>
+      <fieldset aria-labelledby="pitch-scene-label">
+        <legend id="pitch-scene-label">场景 <span>可选</span></legend>
+        <div className={styles.sceneGrid}>
+          {(Object.entries(scenes) as [PitchScenario, string][]).map(([id, label]) =>
+            <button key={id} type="button" disabled={disabled} aria-pressed={draft.selectedScenario === id} className={styles.sceneChoice}
+              onClick={() => onChange({ selectedScenario: draft.selectedScenario === id ? undefined : id })}>
+              <span>{label}</span>{draft.selectedScenario === id && <Check size={16} aria-hidden="true" />}
+            </button>)}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>整套风格</legend>
+        <div className={styles.themeGrid}>{themes.map(themeCard)}</div>
+        <details className={styles.moreThemes} key={draft.id} open={otherThemes.includes(selectedTheme) || undefined}>
+          <summary>更多风格{otherThemes.includes(selectedTheme) && ` · ${themeNames[selectedTheme]}`}</summary>
+          <div className={styles.themeGrid}>{otherThemes.map(themeCard)}</div>
+        </details>
+      </fieldset>
+    </div>
+    <form className={styles.guidedForm} onSubmit={event => { event.preventDefault(); onSubmit(); }}>
+      <label htmlFor="pitch-guided-brief">演示需求</label>
+      {sourceLabel && <p className={styles.sourceLabel}>{sourceLabel}</p>}
+      <div className={styles.guidedInput}>
+        <BriefAttachments key={draft.id} guided attachments={draft.attachments} disabled={disabled || reading}
+          onReading={onReading} onChange={attachments => onChange({ attachments })}>
+          <textarea id="pitch-guided-brief" rows={3} maxLength={MAX_PITCH_BRIEF_LENGTH} value={draft.prompt} disabled={disabled}
+            placeholder="写下你的想法、听众或需要讲清的结论，也可以直接放入资料"
+            onChange={event => onChange({ prompt: event.target.value })} />
+        </BriefAttachments>
+      </div>
+      <div className={styles.guidedSubmit}>
+        <div className={styles.guidedExamples} aria-label="快捷需求示例">
+          {!sourceLabel && examples.map(example => <button key={example.scenario} type="button" disabled={disabled}
+            onClick={() => onChange({ prompt: example.prompt, selectedScenario: example.scenario })}>{example.label}</button>)}
+        </div>
+        <div className={styles.guidedActions}>
+          {stage && <button type="button" className={styles.textAction} onClick={onCancel}>取消</button>}
+          {draft.interview?.prepared && draft.interview.questions.length > 0 && !stage
+            && <button type="button" className={styles.textAction} disabled={locked} onClick={onReview}>查看已答问题</button>}
+          <label className={styles.guidedLanguage}>
+            <span className={styles.srOnly}>提案语言</span>
+            <select value={language ?? (inheritsProjectLanguage ? '' : 'zh')} disabled={disabled}
+              onChange={event => onChange({ language: event.target.value as PitchLanguage })}>
+              {inheritsProjectLanguage && <option value="" disabled>沿用项目语言</option>}
+              {Object.entries(pitchLanguageLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+          <button className={styles.primary} disabled={disabled || reading || (!draft.prompt.trim() && !draft.attachments?.length)}>
+            {stage ?? (reading ? '正在读取资料…' : draft.plan || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
+            <ArrowRight size={18} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </form>
+    <InterviewNotices notices={draft.interview?.notices} />
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}

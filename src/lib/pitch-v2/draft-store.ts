@@ -2,6 +2,8 @@ import { briefMaterialSchema } from './brief-material';
 import { z } from 'zod';
 import { pitchOutlinePlanSchema, pitchScenarioSchema, planRequestSchema } from './outline-types';
 import { pitchDeckSchema } from './types';
+import { MAX_PITCH_BRIEF_LENGTH } from './intake';
+import { pitchInterviewProgressSchema } from './interview-contract';
 
 export const MAX_PITCH_DRAFTS = 20;
 const databaseName = 'colliers-pitch-drafts';
@@ -21,22 +23,31 @@ function editable<T>(schema: z.ZodType<T>) {
   return z.custom<T>(value => schema.safeParse(completedText(value)).success);
 }
 
-const draftContentSchema = planRequestSchema.pick({ pinnedBuildingIds: true, aiEvidence: true, language: true, tone: true, handoff: true, projectId: true }).extend({
+const draftContentSchema = planRequestSchema.pick({ pinnedBuildingIds: true, aiEvidence: true, language: true, tone: true, handoff: true, projectId: true, themeId: true }).extend({
   id: z.string().min(1).max(128),
   title: z.string().trim().min(1).max(240),
   scenario: pitchScenarioSchema,
-  step: z.enum(['brief', 'outline', 'deck']),
-  prompt: z.string().max(4000),
+  step: z.enum(['brief', 'interview', 'outline', 'deck']),
+  mode: z.enum(['guided', 'outline']).optional(),
+  selectedScenario: pitchScenarioSchema.optional(),
+  interview: pitchInterviewProgressSchema.optional(),
+  prompt: z.string().max(MAX_PITCH_BRIEF_LENGTH),
   plan: editable(pitchOutlinePlanSchema).optional(),
   deck: editable(pitchDeckSchema).optional(),
   generatedFrom: editable(pitchOutlinePlanSchema).optional(),
   matchesPlan: z.boolean().optional(),
-  attachments: z.array(z.object({ id: z.string().min(1).max(128), name: z.string().min(1).max(160), material: briefMaterialSchema })).max(6).optional(),
+  attachments: z.array(z.object({
+    id: z.string().min(1).max(128), name: z.string().min(1).max(160), material: briefMaterialSchema,
+    text: z.string().max(MAX_PITCH_BRIEF_LENGTH).optional(),
+  })).max(6).optional(),
 });
 const draftSchema = draftContentSchema.extend({
   updatedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
   slideCount: z.number().int().nonnegative(),
-}).refine(value => (value.step === 'brief' || Boolean(value.plan)) && (value.step !== 'deck' || Boolean(value.deck)));
+}).refine(value => {
+  if (value.step === 'interview') return value.mode === 'guided' && Boolean(value.interview?.questions.length);
+  return value.step === 'brief' || Boolean(value.plan && (value.step !== 'deck' || value.deck));
+});
 
 export type PitchDraftContent = z.infer<typeof draftContentSchema>;
 export type PitchDraft = z.infer<typeof draftSchema>;

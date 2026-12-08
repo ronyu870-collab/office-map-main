@@ -9,6 +9,7 @@ import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
 import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchDataPort } from './server-data';
+import type { ResolvedPitchHandoff } from './server-handoff';
 
 const interviewId = z.string().trim().min(1).max(64);
 export const pitchInterviewRequestSchema = planRequestSchema.extend({
@@ -129,27 +130,20 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
 } = {}): Promise<PitchInterviewResult> {
   const { round, answers: answerChoices, askedQuestionIds, skip, ...base } = input;
   const notices = [...(options.notices ?? [])];
-  const language = base.language ?? base.handoff?.language ?? 'zh';
-  const notice = (code: NoticeCode, copy: Copy) => notices.push({ code, message: pitchCopy(language, ...copy) });
   const prompt = cleanPitchText(base.prompt ?? '');
   const handoffSummary = cleanPitchText(base.handoffSummary ?? '');
   const incoming = base.intake ?? { answers: [], materials: [] };
-  const { intake: cleanedIntake, privateMaterial, redactedContact, removedMaterial } = cleanPitchIntake({
-    answers: [...incoming.answers, ...guidedAnswers(answerChoices, language)], materials: incoming.materials,
-  });
-  const intake = cleanedIntake && {
-    answers: cleanedIntake.answers.slice(-16).map(answer => ({ ...answer, value: answer.value.slice(0, 1000) })),
-    materials: cleanedIntake.materials.map(material => ({ name: material.name.slice(0, 160), text: material.text.slice(0, MAX_PITCH_BRIEF_LENGTH) })),
+  const sanitize = (language: PitchLanguage) => {
+    const cleaned = cleanPitchIntake({
+      answers: [...incoming.answers, ...guidedAnswers(answerChoices, language)], materials: incoming.materials,
+    });
+    return { ...cleaned, intake: cleaned.intake && {
+      answers: cleaned.intake.answers.slice(-16).map(answer => ({ ...answer, value: answer.value.slice(0, 1000) })),
+      materials: cleaned.intake.materials.map(material => ({ name: material.name.slice(0, 160), text: material.text.slice(0, MAX_PITCH_BRIEF_LENGTH) })),
+    } };
   };
-  if (removedMaterial && incoming.materials.some(material => !cleanPitchText(material.text).text)) {
-    notice('empty-material', ['有资料没有可读取的正文。可以补充关键段落。', 'Some materials have no readable text. You can paste the key passages.']);
-  }
-  if (removedMaterial && new Set(incoming.materials.map(material => material.text.trim())).size < incoming.materials.length) {
-    notice('duplicate-material', ['已合并重复资料。', 'Duplicate materials were combined.']);
-  }
   const safePrompt = prompt.text.slice(0, MAX_PITCH_BRIEF_LENGTH);
   const safeSummary = handoffSummary.text.slice(0, 1600);
-  const intakeText = pitchIntakeText(intake);
   const keepIdentifier = (value: string) => {
     const label = cleanPitchText(value);
     return label.text && !label.privateMaterial && !label.redactedContact;
@@ -161,8 +155,38 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const handoff = invalidSource ? undefined : base.handoff;
   const hasOfficeSource = Boolean(pinnedBuildingIds?.length || handoff || base.aiEvidence || base.projectId
     || base.briefMaterial?.quotes.length || options.materials?.some(item => item.material.quotes.length));
-  const scenario = pitchIntent([safePrompt, safeSummary, intakeText].filter(Boolean).join('\n'), undefined, base.scenario, !hasOfficeSource).scenario;
+  const requestedLanguage = base.language ?? handoff?.language;
+  const initialLanguage = requestedLanguage ?? 'zh';
+  const initialIntake = sanitize(initialLanguage);
+  const scenario = pitchIntent([safePrompt, safeSummary, pitchIntakeText(initialIntake.intake)].filter(Boolean).join('\n'),
+    undefined, base.scenario, !hasOfficeSource).scenario;
   const office = !isNonOfficePitchScenario(scenario);
+  const project = Boolean(base.projectId || handoff?.caseProject);
+  const ports = options.ports;
+  const dataDeadline = Date.now() + dataLimit;
+  let referral: ResolvedPitchHandoff | null | undefined;
+  let referralUnavailable = false;
+  if (project && !requestedLanguage && ports) {
+    try {
+      referral = await withInterviewDeadline(async signal =>
+        await ports(signal).readHandoff?.({ handoff, projectId: base.projectId }) ?? null, dataLimit, options.signal);
+    } catch (error) {
+      if (options.signal?.aborted || error instanceof Error && fatalRead.test(error.message)) throw error;
+      referralUnavailable = true;
+    }
+  }
+  const resolvedLanguage = requestedLanguage ?? referral?.language;
+  const language = resolvedLanguage ?? 'zh';
+  const notice = (code: NoticeCode, copy: Copy) => notices.push({ code, message: pitchCopy(language, ...copy) });
+  const { intake, privateMaterial, redactedContact, removedMaterial } = language === initialLanguage
+    ? initialIntake : sanitize(language);
+  if (removedMaterial && incoming.materials.some(material => !cleanPitchText(material.text).text)) {
+    notice('empty-material', ['有资料没有可读取的正文。可以补充关键段落。', 'Some materials have no readable text. You can paste the key passages.']);
+  }
+  if (removedMaterial && new Set(incoming.materials.map(material => material.text.trim())).size < incoming.materials.length) {
+    notice('duplicate-material', ['已合并重复资料。', 'Duplicate materials were combined.']);
+  }
+  const intakeText = pitchIntakeText(intake);
   const hasPrivate = Boolean(privateMaterial || prompt.privateMaterial || handoffSummary.privateMaterial
     || base.briefMaterial?.review?.includes('private-boundary')
     || options.materials?.some(item => item.material.review?.includes('private-boundary')));
@@ -193,18 +217,18 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const pageCount = base.pageCount ?? pitchIntent(safePrompt).pageCount ?? customPageCount
     ?? (selectedPageCount ? Number(selectedPageCount) : intent.pageCount);
   const planInput: PlanPitchRequest = {
-    ...base, scenario, language, authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
+    ...base, scenario, language: resolvedLanguage ?? (project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
     prompt: safePrompt || pitchCopy(language, '根据已提供资料制作演示稿。', 'Prepare a presentation from the supplied brief.'),
     handoffSummary: safeSummary || undefined, privateBrief: privateBrief ? true : undefined,
     briefMaterial: office && hasBriefMaterial(officeMaterial) ? officeMaterial : undefined,
     ...(!office && { handoff: undefined, aiEvidence: undefined, pinnedBuildingIds: undefined, projectId: undefined, handoffSummary: undefined }),
   };
 
-  let evidence: InterviewEvidence = { rows: [], sourceText: '' };
-  if (office && options.ports) {
+  let evidence: InterviewEvidence = { rows: [], sourceText: '', unavailable: office && referralUnavailable };
+  if (office && ports && !referralUnavailable) {
     try {
-      const ports = options.ports;
-      evidence = await withInterviewDeadline(signal => readOfficeInterviewEvidence(planInput, ports(signal), officeText, officeMaterial, signal), dataLimit, options.signal);
+      evidence = await withInterviewDeadline(signal => readOfficeInterviewEvidence(planInput, ports(signal), officeText, officeMaterial, signal, referral),
+        Math.max(1, dataDeadline - Date.now()), options.signal);
     } catch (error) {
       if (options.signal?.aborted || error instanceof Error && fatalRead.test(error.message)) throw error;
       evidence.unavailable = true;

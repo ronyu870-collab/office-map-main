@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pitchInterviewRequestSchema, runPitchInterview } from '../interview';
 import { cleanPitchText } from '../intake';
 import { planRequestSchema } from '../outline-types';
+import { planPitchOutline } from '../planner';
 import type { PitchDataPort } from '../server-data';
 
 afterEach(() => vi.useRealTimers());
@@ -76,6 +77,37 @@ describe('PPT Studio guided interview', () => {
     const skipped = await runPitchInterview(parse({ ...base, round: 2, askedQuestionIds, answers, skip: true }), { write });
     expect(skipped).toMatchObject({ round: 2, status: 'ready', questions: [], planInput: second.planInput });
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'zh'] as const)('从英文旧项目继承语言，保留用户的显式语言 %s', async language => {
+    const data = ports();
+    const projectId = '76880166-b1a8-4ace-a16e-8dd20c43c438';
+    data.readHandoff.mockImplementation(async input => ({
+      buildingIds: [], brief: 'London office project', pages: [], language: input.language ?? 'en',
+    }));
+    const input = parse({ prompt: '选址方案', projectId, language });
+    const result = await runPitchInterview(input, { ports: () => data });
+    const effectiveLanguage = language ?? 'en';
+    expect(result.planInput).toMatchObject({ projectId, language: effectiveLanguage });
+    expect(result.questions.find(question => question.id === 'audience')?.options[0].label)
+      .toBe(language === 'zh' ? '管理层' : 'Executive leadership');
+    expect(data.readHandoff).toHaveBeenCalledOnce();
+    const ready = await runPitchInterview({ ...input, skip: true, answers: [{ questionId: 'audience', optionIds: ['executives'] }] },
+      { ports: () => data });
+    expect(ready.planInput.intake?.answers[0].value).toBe(language === 'zh' ? '管理层' : 'Executive leadership');
+    expect(await planPitchOutline(ready.planInput, data)).toMatchObject({ projectId, language: effectiveLanguage });
+  });
+
+  it('旧项目语言暂未查到时，大纲输入仍允许后续继承语言', async () => {
+    const data = ports();
+    data.readHandoff.mockRejectedValueOnce(new Error('temporary failure'))
+      .mockResolvedValue({ buildingIds: [], brief: 'London office project', language: 'en', pages: [] });
+    const result = await runPitchInterview(parse({
+      prompt: '选址方案', projectId: '76880166-b1a8-4ace-a16e-8dd20c43c438', skip: true,
+    }), { ports: () => data });
+    expect(result.planInput.language).toBeUndefined();
+    expect(result.notices.map(notice => notice.code)).toContain('data-unavailable');
+    expect((await planPitchOutline(result.planInput, data)).language).toBe('en');
   });
 
   it('内部汇报和项目复盘不构造楼宇端口，给外部模型的请求不含私密标签或姓名', async () => {
@@ -318,5 +350,27 @@ describe('PPT Studio guided interview', () => {
     resolveHandoff.resolve({ buildingIds: ['handoff-1'], pages: [] });
     await vi.advanceTimersByTimeAsync(0);
     expect(data.searchBuildings).not.toHaveBeenCalled();
+  });
+
+  it('从英文旧项目进入并改选项目复盘时，访谈与大纲仍继承英文且不泄漏商办来源', async () => {
+    const data = ports();
+    data.readHandoff.mockResolvedValue({ buildingIds: ['handoff-1'], language: 'en', pages: [] });
+    const out = await runPitchInterview(parse({
+      prompt: 'Annual project retrospective',
+      scenario: 'project-review',
+      projectId: '76880166-b1a8-4ace-a16e-8dd20c43c438',
+    }), { ports: () => data });
+    expect(out.status).toBe('questions');
+    expect(out.planInput.language).toBe('en');
+    expect(out.planInput.projectId).toBeUndefined();
+    expect(out.planInput.pinnedBuildingIds).toBeUndefined();
+    expect(out.questions[0]?.prompt).toMatch(/[A-Za-z]/);
+    expect(data.searchBuildings).not.toHaveBeenCalled();
+
+    const { planPitchOutline } = await import('../planner');
+    const planned = await planPitchOutline(out.planInput, data);
+    expect(planned.language).toBe('en');
+    expect(planned.candidates).toEqual([]);
+    expect(planned.slides[0]?.title).toBe('Annual project retrospective');
   });
 });

@@ -1,28 +1,34 @@
 'use client';
 
 import { Paperclip, X } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
-import { briefFileAccept, readPitchBriefFile } from '@/src/lib/pitch-v2/brief-files';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { briefFileAccept, readPitchBriefDocument, readPitchBriefFile } from '@/src/lib/pitch-v2/brief-files';
+import { hasBriefMaterial } from '@/src/lib/pitch-v2/brief-material';
+import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import styles from './workbench.module.css';
 
 type Attachment = NonNullable<PitchDraftContent['attachments']>[number];
 
-export function BriefAttachments({ children, attachments = [], disabled, onChange, onReading }: {
+export function BriefAttachments({ children, attachments = [], disabled, guided, onChange, onReading }: {
   children: ReactNode;
   attachments?: Attachment[];
   disabled?: boolean;
+  guided?: boolean;
   onChange: (value: Attachment[]) => void;
   onReading: (value: boolean) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const reading = useRef(false);
+  const reading = useRef<AbortController | null>(null);
   const [messages, setMessages] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
+  useEffect(() => () => reading.current?.abort(), []);
 
   async function add(files: File[]) {
     if (reading.current || disabled || !files.length) return;
-    reading.current = true;
+    const task = new AbortController();
+    reading.current = task;
+    const { signal } = task;
     onReading(true);
     setMessages([]);
     const available = Math.max(0, 6 - attachments.length);
@@ -30,17 +36,40 @@ export function BriefAttachments({ children, attachments = [], disabled, onChang
     const parsed: Attachment[] = [];
     for (const file of files.slice(0, available)) {
       try {
-        const material = await readPitchBriefFile(file);
-        parsed.push({ id: crypto.randomUUID(), name: file.name.slice(0, 160), material });
+        if (!guided) {
+          const material = await readPitchBriefFile(file, signal);
+          signal.throwIfAborted();
+          parsed.push({ id: crypto.randomUUID(), name: file.name.slice(0, 160), material });
+          continue;
+        }
+        const label = cleanPitchText(file.name);
+        const name = label.text.slice(0, 160) || '资料';
+        const document = label.privateMaterial
+          ? { text: '', material: { markets: [], quotes: [], review: ['private-boundary' as const] }, redactedContact: false }
+          : await readPitchBriefDocument(file, signal);
+        signal.throwIfAborted();
+        const { text, material, redactedContact } = document;
+        if (!/[\p{L}\p{N}]/u.test(text) && !hasBriefMaterial(material)) throw new Error('未识别到正文，请粘贴关键段落');
+        const half = Math.floor(MAX_PITCH_BRIEF_LENGTH / 2) - 1;
+        const excerpt = text.length > MAX_PITCH_BRIEF_LENGTH ? text.slice(0, half) + '\n' + text.slice(-half) : text;
+        if (attachments.concat(parsed).some(item => item.text === excerpt && JSON.stringify(item.material) === JSON.stringify(material))) {
+          rejected.push('已合并重复资料');
+          continue;
+        }
+        if (label.redactedContact || redactedContact) rejected.push('已移除资料中的个人联系方式');
+        if (text !== excerpt) rejected.push(name + ' · 已保留开头与结尾的正文');
+        parsed.push({ id: crypto.randomUUID(), name, text: excerpt, material });
       } catch (error) {
+        if (signal.aborted) return;
         const message = error instanceof Error ? error.message : '';
-        const hint = /^(?:不支持|文件|单文件|截图|未识别|Excel|PDF|扫描件|文本)/.test(message) ? message : '资料无法读取';
-        rejected.push(`${file.name.slice(0, 80)} · ${hint}`);
+        const hint = /^(?:不支持|文件|单文件|截图|未识别|Excel|PDF|Word|扫描件|文本)/.test(message) ? message : '资料无法读取';
+        const fileLabel = guided ? cleanPitchText(file.name).text || '资料' : file.name;
+        rejected.push(`${fileLabel.slice(0, 80)} · ${hint}`);
       }
     }
     if (parsed.length) onChange([...attachments, ...parsed]);
-    setMessages(rejected);
-    reading.current = false;
+    setMessages([...new Set(rejected)]);
+    reading.current = null;
     onReading(false);
   }
 
@@ -60,13 +89,13 @@ export function BriefAttachments({ children, attachments = [], disabled, onChang
     }}>
     {children}
     <div className={styles.briefAttachments}>
-      <input ref={input} type="file" accept={briefFileAccept} hidden multiple aria-label="选择资料" onChange={event => {
+      <input ref={input} type="file" accept={guided ? `.docx,${briefFileAccept}` : briefFileAccept} hidden multiple aria-label="选择资料" onChange={event => {
         const files = Array.from(event.currentTarget.files ?? []);
         event.currentTarget.value = '';
         void add(files);
       }} />
-      <button type="button" className={styles.attachAction} aria-label="添加资料" title="添加资料" disabled={disabled}
-        onClick={() => input.current?.click()}><Paperclip size={18} aria-hidden="true" /></button>
+      <button type="button" className={guided ? styles.guidedAttachAction : styles.attachAction} aria-label={guided ? undefined : '添加资料'} title={guided ? undefined : '添加资料'} disabled={disabled}
+        onClick={() => input.current?.click()}><Paperclip size={18} aria-hidden="true" />{guided && '添加或拖入资料'}</button>
       {attachments.map(file => <span key={file.id} className={styles.attachmentChip}>
         <span title={file.name}>{file.name}</span>
         <button type="button" disabled={disabled} aria-label={`移除资料 ${file.name}`}

@@ -66,8 +66,9 @@
   gap: 8px;
 }
 .topActions { flex-wrap: wrap; justify-content: end; }
-.studioNavigation { display: flex; align-items: center; gap: 8px; padding-block-start: 8px; }
-.studioNavigation [role="status"] { color: var(--work-muted); font-size: 13px; }
+.studioNavigation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block-start: 8px; }
+.studioNavigation strong { margin-inline-end: 8px; font-size: 16px; font-weight: 600; }
+.studioNavigation [role="status"] { color: var(--work-muted); font-size: 14px; }
 
 .button, .textButton, .pageActions button, .photoOptions button, .toolbarOptions button {
   appearance: none;

@@ -6,6 +6,7 @@ import { pitchIntent, selectPitchCandidates } from './planner';
 import { matchesPitchMarketPeriod, pitchMarketRequest } from './market-request';
 import { cleanPitchText, pitchIntakeText } from './intake';
 import type { PitchBuilding, PitchDataPort } from './server-data';
+import type { ResolvedPitchHandoff } from './server-handoff';
 
 export type InterviewEvidence = {
   rows: PitchBuilding[];
@@ -38,7 +39,7 @@ export function filterInterviewMaterial(material?: BriefMaterial) {
 }
 
 export async function readOfficeInterviewEvidence(input: PlanPitchRequest, ports: PitchDataPort,
-  text: string, material: BriefMaterial, signal: AbortSignal): Promise<InterviewEvidence> {
+  text: string, material: BriefMaterial, signal: AbortSignal, resolvedHandoff?: ResolvedPitchHandoff | null): Promise<InterviewEvidence> {
   signal.throwIfAborted();
   const intent = pitchIntent(text, input.handoffSummary, input.scenario, true);
   const citywide = /全市|北京市场|北京(?:写字楼|商办)|citywide|Beijing (?:office|market)/i.test(text);
@@ -56,7 +57,7 @@ export async function readOfficeInterviewEvidence(input: PlanPitchRequest, ports
   };
   if ((input.handoff || input.projectId) && !ports.readHandoff) return { ...noEvidence, unavailable: true };
   const [handoff, ai] = await Promise.all([
-    input.handoff || input.projectId ? ports.readHandoff?.(input) : undefined,
+    resolvedHandoff !== undefined ? resolvedHandoff : (input.handoff || input.projectId ? ports.readHandoff?.(input) : undefined),
     input.aiEvidence && ports.readAiReference(input.aiEvidence),
   ]);
   signal.throwIfAborted();

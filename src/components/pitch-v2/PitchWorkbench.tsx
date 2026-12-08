@@ -3,22 +3,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import Image from 'next/image';
+import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
 import { pitchLanguageLabels, pitchTones, type PitchTone, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
-import { isNonOfficePitchScenario, pitchOutlinePlanSchema, type OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
+import { isNonOfficePitchScenario, pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { createPitchDraftStore, type PitchDraft, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { mergeBriefMaterials, privatePitchPattern, splitPitchBrief } from '@/src/lib/pitch-v2/brief-material';
+import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
+import { interviewQuestion, isInterviewQuestionId } from '@/src/lib/pitch-v2/interview-questions';
+import { pitchInterviewResponseSchema, type PitchInterviewAnswer, type PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { BriefAttachments } from './BriefAttachments';
+import { defaultStudioTheme, GuidedBrief } from './GuidedBrief';
+import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { createPitchPreset, pitchPresets, type PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchStudioV2Preview } from './PitchStudioV2Preview';
 import { scenarioNames } from './labels';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
-import { pitchRequest, usePitchRequestLifetime } from './client';
+import { pitchRequest } from './client';
 import styles from './workbench.module.css';
 
 const quickExamples = [
@@ -30,6 +36,7 @@ const quickExamples = [
 
 const formatDraftTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
+const emptyInterview: PitchInterviewProgress = { round: 1, questions: [], notices: [], askedQuestionIds: [], answers: [] };
 
 function newDraft(handoff?: PitchHandoffNavigation | null, projectId?: string, language = handoff?.language): PitchDraftContent {
   const source = handoff?.source;
@@ -37,7 +44,7 @@ function newDraft(handoff?: PitchHandoffNavigation | null, projectId?: string, l
     : source?.kind === 'stacking-plan' ? [source.buildingId] : undefined;
   const aiEvidence = source?.kind === 'ai-evidence' ? source : undefined;
   const prompt = pitchHandoffPrompt(handoff, projectId, language);
-  return { id: crypto.randomUUID(), title: '未命名提案', scenario: pitchIntent(prompt).scenario, step: 'brief', prompt,
+  return { id: crypto.randomUUID(), title: '未命名演示', scenario: pitchIntent(prompt).scenario, mode: 'guided', step: 'brief', prompt,
     pinnedBuildingIds, aiEvidence, handoff: handoff ?? undefined, projectId, language };
 }
 
@@ -45,21 +52,44 @@ function namedDraft(draft: PitchDraftContent): PitchDraftContent {
   return {
     ...draft,
     title: (draft.deck?.title.trim() || draft.plan?.title.trim() || draft.prompt.trim().split(/\n/)[0] || draft.title).slice(0, 72),
-    scenario: draft.plan?.scenario ?? pitchIntent(draft.prompt).scenario,
+    scenario: draft.plan?.scenario ?? draft.selectedScenario ?? draft.interview?.scenario
+      ?? pitchIntent(draft.prompt, undefined, undefined, draft.mode === 'guided' && !draft.handoff && !draft.projectId).scenario,
+  };
+}
+
+function briefSource(draft: PitchDraftContent, guided: boolean) {
+  const privatePrompt = privatePitchPattern.test(draft.prompt);
+  const safe = guided ? cleanPitchText(draft.prompt) : undefined;
+  const prompt = (safe?.text ?? (privatePrompt ? splitPitchBrief(draft.prompt).text : draft.prompt.trim())).slice(0, MAX_PITCH_BRIEF_LENGTH);
+  const materials = draft.attachments ?? [];
+  const facts = materials.map(file => file.material);
+  if (privatePrompt || safe?.privateMaterial || safe?.redactedContact) facts.push({ markets: [], quotes: [], review: ['private-boundary'] });
+  return {
+    prompt,
+    privateBrief: privatePrompt || safe?.privateMaterial || safe?.redactedContact ? true as const : undefined,
+    briefMaterial: facts.length ? mergeBriefMaterials(facts) : undefined,
+    pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
+    language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId,
+    ...(guided && {
+      themeId: draft.themeId ?? defaultStudioTheme,
+      intake: { answers: [], materials: materials.flatMap(({ name, text }) => text ? [{ name, text }] : []) },
+    }),
   };
 }
 
 export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: { userId: string; handoff?: PitchHandoffNavigation | null; projectId?: string; initialLanguage?: PitchLanguage }) {
   const store = useMemo(() => createPitchDraftStore(userId), [userId]);
   const [draft, setDraft] = useState(() => newDraft(handoff, projectId, initialLanguage));
+  const draftRef = useRef(draft);
   const [recent, setRecent] = useState<PitchDraft[]>([]);
   const [ready, setReady] = useState(false);
   const [edition, setEdition] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState<StudioRequestStage | null>(null);
   const [changing, setChanging] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
-  const lifetime = usePitchRequestLifetime();
+  const request = useRef<AbortController | null>(null);
+  const switching = useRef(false);
   const [saveStatus, setSaveStatus] = useState('');
   const saved = useRef<PitchDraftContent | null>(null);
   const pending = useRef<PitchDraftContent | null>(null);
@@ -67,8 +97,13 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const mounted = useRef(false);
   const importedHash = useRef('');
   const entry = useRef(draft);
-  const { prompt, plan, deck, generatedFrom, step, pinnedBuildingIds: pins, aiEvidence: ai } = draft;
+  const { prompt, plan, deck, generatedFrom, step, pinnedBuildingIds: pins, aiEvidence: ai, interview } = draft;
+  const visibleDrafts = recent.filter(item => item.prompt.trim() || item.attachments?.length || item.plan || item.deck);
+  const mode = draft.mode ?? 'outline';
+  const busy = Boolean(stage);
   const canResumeDeck = Boolean(deck && draft.matchesPlan);
+  const sourceLabel = ai ? '已带入 Colliers AI 查询结果' : pins ? '已带入选择的 ' + pins.length + ' 栋楼'
+    : draft.handoff || draft.projectId ? '已带入来源与查询条件' : undefined;
 
   useEffect(() => {
     mounted.current = true;
@@ -83,6 +118,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         const active = incoming ? undefined : list.find(item => item.id === activeId);
         const opening = active ?? entry.current;
         saved.current = incoming ? null : opening;
+        draftRef.current = opening;
         setDraft(opening);
         setSaveStatus(active ? '已自动保存' : '');
       } catch {
@@ -93,7 +129,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       if (!cancelled) setReady(true);
     }
     void restore();
-    return () => { mounted.current = false; cancelled = true; };
+    return () => {
+      mounted.current = false;
+      cancelled = true;
+      request.current?.abort();
+      request.current = null;
+    };
   }, [handoff, projectId, initialLanguage, store]);
 
   const flush = useCallback(() => {
@@ -158,27 +199,89 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     };
   }, [flush, saveStatus, store]);
 
-  const editDeck = useCallback((next: PitchDeck) => setDraft(current =>
-    current.deck === next ? current : { ...current, deck: next }), []);
-  const edit = (patch: Partial<PitchDraftContent>) => setDraft(current => ({ ...current, ...patch }));
+  const edit = useCallback((patch: Partial<PitchDraftContent>, saveNow = false) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    pending.current = next;
+    setDraft(next);
+    if (saveNow) void flush().catch(() => undefined);
+  }, [flush]);
+  const editDeck = useCallback((deck: PitchDeck) => {
+    if (draftRef.current.deck !== deck) edit({ deck });
+  }, [edit]);
+  function editBrief(patch: Partial<PitchDraftContent>) {
+    const current = draftRef.current;
+    if (current.id !== draft.id || current.mode !== draft.mode || switching.current) return;
+    if (Object.entries(patch).every(([key, value]) => current[key as keyof PitchDraftContent] === value)) return;
+    const prior = current.interview;
+    if (patch.themeId) {
+      const themeId = patch.themeId;
+      const plan = current.plan && { ...current.plan, themeId };
+      const prepared = prior?.prepared && { ...prior.prepared, themeId };
+      edit({ ...patch, plan, interview: prior && { ...prior, prepared },
+        matchesPlan: current.matchesPlan && current.plan?.themeId === themeId });
+      setError('');
+      return;
+    }
+    let interview: PitchInterviewProgress | undefined;
+    if (prior && patch.language) {
+      const language = patch.language;
+      const translate = (questions: PitchInterviewProgress['questions']) => questions.map(question =>
+        isInterviewQuestionId(question.id) ? interviewQuestion(question.id, language) : question);
+      interview = { ...prior, language, prepared: undefined, notices: [], questions: translate(prior.questions),
+        firstRoundQuestions: prior.firstRoundQuestions && translate(prior.firstRoundQuestions) };
+    } else if (prior && patch.attachments) {
+      interview = { ...prior, prepared: undefined, notices: [] };
+    }
+    edit({ ...patch, interview, plan: undefined, matchesPlan: false });
+    setError('');
+  }
+
+  function cancelRequest() {
+    request.current?.abort();
+    request.current = null;
+    setStage(null);
+    setError('');
+  }
+
+  function switchMode(next: NonNullable<PitchDraftContent['mode']>) {
+    if (next === mode || switching.current) return;
+    cancelRequest();
+    setReading(false);
+    edit({ mode: next, step: next === 'guided' && interview?.questions.length ? 'interview' : 'brief' }, true);
+  }
+
+  function openBrief() {
+    cancelRequest();
+    edit({ step: 'brief' }, true);
+  }
+
+  function openDraft(next: PitchDraftContent, status: string) {
+    saved.current = next;
+    draftRef.current = next;
+    setDraft(next);
+    setEdition(value => value + 1);
+    setSaveStatus(status);
+  }
 
   async function manage(action: 'new' | 'continue' | 'copy' | 'delete', id?: string) {
-    if (changing || busy) return;
-    if (action === 'delete' && !window.confirm('删除这份提案草稿？')) return;
+    if (switching.current) return;
+    if (action === 'delete' && !window.confirm('删除这份演示草稿？')) return;
+    if (action === 'continue' && id === draftRef.current.id) return;
+    if (request.current && (action === 'copy' || action === 'delete' && id !== draftRef.current.id)) return;
+    switching.current = true;
+    cancelRequest();
+    if (action === 'new' || action === 'continue' || action === 'delete' && id === draftRef.current.id) setReading(false);
     setChanging(true);
-    setError('');
     try {
       await flush();
       if (action === 'copy' && id) await store.duplicateDraft(id);
       if (action === 'delete' && id) await store.deleteDraft(id);
-      if (action === 'continue' || action === 'new' || (action === 'delete' && id === draft.id)) {
+      if (action === 'continue' || action === 'new' || (action === 'delete' && id === draftRef.current.id)) {
         const next = action === 'continue' && id ? await store.loadDraft(id) : newDraft();
         if (next) {
           await store.setActiveDraftId(action === 'continue' ? next.id : null);
-          saved.current = next;
-          setDraft(next);
-          setEdition(value => value + 1);
-          setSaveStatus(action === 'continue' ? '已自动保存' : '');
+          openDraft(next, action === 'continue' ? '已自动保存' : '');
         }
       }
       if (store.hasSessionOnlyDrafts()) setSaveStatus(sessionOnlyStatus);
@@ -186,12 +289,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     } catch {
       setError('当前草稿尚未保存，请保留本页并重试。');
     } finally {
+      switching.current = false;
       setChanging(false);
     }
   }
 
   async function startPreset(id: PitchPresetId) {
-    if (changing || busy) return;
+    if (switching.current || request.current || reading) return;
+    switching.current = true;
     setChanging(true);
     setError('');
     try {
@@ -199,14 +304,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       const { deck, plan } = createPitchPreset(id, draft.language, draft.tone);
       const next = namedDraft({ ...newDraft(), prompt: plan.prompt, language: plan.language, tone: plan.tone, plan, generatedFrom: plan, deck, step: 'deck', matchesPlan: true });
       await store.saveDraft(next);
-      saved.current = next;
-      setDraft(next);
-      setEdition(value => value + 1);
-      setSaveStatus(store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存');
+      openDraft(next, store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存');
       setRecent(await store.listDrafts());
     } catch {
       setError('无法保存场景提案，请重试。');
     } finally {
+      switching.current = false;
       setChanging(false);
     }
   }
@@ -218,13 +321,13 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     }, signal);
     signal.throwIfAborted();
     const parsedDeck = pitchDeckSchema.parse(result.deck);
-    setDraft(prev => ({
-      ...prev,
+    const prev = draftRef.current;
+    edit({
       generatedFrom: prev.generatedFrom ? { ...prev.generatedFrom, candidates: result.candidates } : undefined,
       plan: prev.plan ? { ...prev.plan, candidates: result.candidates } : undefined,
-    }));
+    });
     return { deck: parsedDeck, summary: result.summary };
-  }, []);
+  }, [edit]);
 
   const handleRefine = useCallback(async (input: {
     deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string;
@@ -241,43 +344,137 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     return result.photos ?? [];
   }, []);
 
-  async function submit() {
-    if (busy || changing || reading) return;
-    const { signal } = lifetime.current;
-    setBusy(true); setError('');
+  function editAnswer(answer: PitchInterviewAnswer) {
+    const current = draftRef.current.interview;
+    if (!current || request.current || switching.current) return;
+    const answers = current.answers.filter(item => item.questionId !== answer.questionId);
+    if (answer.text || answer.optionIds?.length) answers.push(answer);
+    edit({ interview: { ...current, answers, prepared: undefined }, plan: undefined, matchesPlan: false });
+    setError('');
+  }
+
+  function reviewFirstRound(reviewing: boolean) {
+    const current = draftRef.current.interview;
+    if (!current || current.round !== 2 || request.current || switching.current) return;
+    edit({ interview: { ...current, reviewingFirstRound: reviewing ? true : undefined } }, true);
+  }
+
+  async function generate(current: PitchDraftContent, plan: PitchOutlinePlan, signal: AbortSignal, guided = false) {
+    if (current.deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
+    setStage(guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
+    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan }, signal));
+    signal.throwIfAborted();
+    edit({ plan, deck: next, generatedFrom: plan, language: plan.language, tone: plan.tone, matchesPlan: true, step: 'deck' }, true);
+    setEdition(value => value + 1);
+  }
+
+  async function guide(current: PitchDraftContent, action: InterviewAction, signal: AbortSignal) {
+    const prior = current.interview ?? emptyInterview;
+    if (current.plan) {
+      if (action === 'outline') { edit({ step: 'outline' }, true); return; }
+      if (current.deck && current.matchesPlan) { edit({ step: 'deck' }, true); return; }
+      const checked = pitchOutlinePlanSchema.safeParse(current.plan);
+      if (!checked.success) {
+        edit({ step: 'outline' }, true);
+        throw new Error('请补全方案标题、每页标题和要点，并检查测算条件。');
+      }
+      await generate(current, checked.data, signal, true);
+      return;
+    }
+    let prepared = prior.prepared;
+    if (!prepared) {
+      const round = current.step === 'interview' && action === 'continue' ? 2 : prior.round;
+      setStage('正在阅读资料…');
+      const raw = await pitchRequest('interview', {
+        ...briefSource(current, true), round, skip: action !== 'continue',
+        askedQuestionIds: prior.askedQuestionIds,
+        answers: prior.answers.map(answer => ({ ...answer, text: answer.text?.trim() }))
+          .filter(answer => answer.text || answer.optionIds?.length),
+      }, signal);
+      signal.throwIfAborted();
+      const result = pitchInterviewResponseSchema.parse(raw);
+      if (result.round !== round || action !== 'continue' && result.status !== 'ready'
+        || result.questions.some(question => prior.askedQuestionIds.includes(question.id))) {
+        throw new Error('引导结果未能读取，请重试。');
+      }
+      const progress: PitchInterviewProgress = {
+        ...prior, scenario: result.planInput.scenario, language: result.planInput.language ?? prior.language, notices: result.notices,
+      };
+      if (result.status === 'questions') {
+        edit({ interview: { ...progress, round: result.round, questions: result.questions,
+          firstRoundQuestions: result.round === 2 ? prior.questions : undefined,
+          askedQuestionIds: [...new Set([...prior.askedQuestionIds, ...result.questions.map(question => question.id)])] },
+        step: 'interview' }, true);
+        return;
+      }
+      prepared = result.planInput;
+      edit({ interview: { ...progress, prepared } }, true);
+    }
+    setStage('正在整理大纲…');
+    const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', prepared, signal));
+    signal.throwIfAborted();
+    if (action === 'outline') {
+      edit({ plan, language: plan.language, tone: plan.tone, step: 'outline', matchesPlan: false }, true);
+      return;
+    }
+    await generate(current, plan, signal, true);
+  }
+
+  async function submit(action: InterviewAction = 'continue') {
+    if (request.current || switching.current || reading) return;
+    const current = draftRef.current;
+    if (current.step === 'brief' && current.mode === 'guided' && current.interview?.questions.length && !current.interview.prepared) {
+      edit({ step: 'interview' }, true);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setError('');
     try {
-      if (step === 'brief') {
-        const privatePrompt = privatePitchPattern.test(prompt);
-        const visible = privatePrompt ? splitPitchBrief(prompt) : undefined;
-        const cleaned = (visible?.text ?? prompt.trim()) || '北京办公选址';
-        const attachmentFacts = (draft.attachments ?? []).map(file => file.material);
-        if (visible?.review) attachmentFacts.push({ markets: [], quotes: [], review: ['private-boundary'] });
-        const briefMaterial = attachmentFacts.length ? mergeBriefMaterials(attachmentFacts) : undefined;
-        if (!plan || cleaned !== plan.prompt || draft.language !== plan.language || draft.tone !== plan.tone) {
+      if (current.step === 'interview' || current.step === 'brief' && current.mode === 'guided') {
+        if (!current.prompt.trim() && !current.attachments?.length) return;
+        await guide(current, action, signal);
+      } else if (current.step === 'brief') {
+        if (!current.prompt.trim() && !current.attachments?.length) return;
+        if (current.interview || current.attachments?.some(file => file.text)) {
+          if (current.plan) edit({ step: 'outline' }, true);
+          else await guide(current, 'outline', signal);
+          return;
+        }
+        const source = briefSource(current, false);
+        const cleaned = source.prompt || '北京办公选址';
+        const savedPlan = current.plan;
+        const samePrompt = savedPlan && (cleaned === savedPlan.prompt || cleanPitchText(cleaned).text === savedPlan.prompt);
+        if (!samePrompt || current.language !== savedPlan.language || current.tone !== savedPlan.tone) {
+          setStage('正在查资料、拟大纲…');
           const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', {
-            prompt: cleaned, briefMaterial, privateBrief: privatePrompt ? true : undefined,
-            pinnedBuildingIds: pins, aiEvidence: ai, handoff: draft.handoff, projectId: draft.projectId, language: draft.language, tone: draft.tone,
+            ...source, prompt: cleaned,
           }, signal));
           signal.throwIfAborted();
-          edit({ plan: next, language: next.language, tone: next.tone, step: 'outline', matchesPlan: false });
-        } else edit({ step: 'outline' });
-      } else {
-        if (!pitchOutlinePlanSchema.safeParse(plan).success) throw new Error('请补全方案标题、每页标题和要点，并检查测算条件。');
-        if (canResumeDeck) { edit({ step: 'deck' }); return; }
-        if (deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
-        const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan }, signal));
-        signal.throwIfAborted();
-        edit({ deck: next, generatedFrom: plan, matchesPlan: true, step: 'deck' });
-        setEdition(value => value + 1);
+          edit({ plan: next, language: next.language, tone: next.tone, step: 'outline', matchesPlan: false }, true);
+        } else edit({ step: 'outline' }, true);
+      } else if (current.step === 'outline') {
+        const checked = pitchOutlinePlanSchema.safeParse(current.plan);
+        if (!checked.success) throw new Error('请补全方案标题、每页标题和要点，并检查测算条件。');
+        if (current.deck && current.matchesPlan) { edit({ step: 'deck' }, true); return; }
+        await generate(current, checked.data, signal);
       }
     } catch (failure) {
-      if (!signal.aborted) setError(failure instanceof Error ? failure.message : '请求未完成，请重试。');
+      if (!signal.aborted) {
+        const malformed = failure instanceof ZodError || failure instanceof SyntaxError;
+        setError(malformed ? '未能读取返回内容，请重试。' : failure instanceof Error && !(failure instanceof TypeError)
+          ? failure.message : '请求未完成，请检查网络后重试。');
+      }
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (request.current === controller) {
+        request.current = null;
+        setStage(null);
+      }
     }
   }
 
-  if (!ready) return <p role="status">正在打开提案…</p>;
+  if (!ready) return <p role="status">正在打开 PPT Studio…</p>;
   const internalDeck = isNonOfficePitchScenario(generatedFrom?.scenario);
   return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId} teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
     approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
@@ -288,50 +485,63 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     onDeckChange={editDeck}
     onNew={() => void manage('new')}
     saveStatus={error || saveStatus}
-    onBack={() => edit({ step: 'outline' })} downloadPlan={generatedFrom ?? null} /></div>}{step !== 'deck' && <main className={styles.shell}>
-    <header className={styles.bar}><span>Pitch Studio</span>
+    intakeNotices={interview?.notices}
+    onBack={() => { cancelRequest(); edit({ step: 'outline' }, true); }} downloadPlan={generatedFrom ?? null} /></div>}{step !== 'deck' && <main className={styles.shell}>
+    <header className={styles.bar}><span>PPT Studio</span>
       <div className={styles.workbenchActions}>
         {saveStatus && <small role="status">{saveStatus}</small>}
-        <button className={styles.textAction} disabled={busy || changing} type="button" onClick={() => void manage('new')}>新建提案</button>
+        <button className={styles.textAction} disabled={changing} type="button" onClick={() => void manage('new')}>新建 PPT</button>
         <a href={classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}>项目与旧版工作台</a>
       </div>
     </header>
-    <section className={step === 'brief' ? styles.brief : styles.outline}>
-      {step === 'brief' ? <div className={styles.composer}>
+    {step !== 'outline' && <div className={styles.modeWrap}>
+      <div className={styles.modeSwitcher} role="group" aria-label="制作模式">
+        <button type="button" aria-pressed={mode === 'guided'} disabled={changing} onClick={() => switchMode('guided')}>AI 引导直出</button>
+        <button type="button" aria-pressed={mode === 'outline'} disabled={changing} onClick={() => switchMode('outline')}>大纲模式</button>
+      </div>
+    </div>}
+    <section className={step === 'outline' ? styles.outline : mode === 'guided' ? styles.guidedWorkspace : styles.brief}>
+      {step === 'interview' && interview ? <GuidedInterview progress={interview} language={draft.language ?? interview.language ?? draft.handoff?.language ?? plan?.language}
+        stage={stage} locked={changing} error={error} onBack={openBrief} onReviewFirstRound={reviewFirstRound}
+        onAnswer={editAnswer} onSubmit={action => void submit(action)} />
+      : step === 'brief' && mode === 'guided' ? <GuidedBrief draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
+        reading={reading} error={error} onReading={setReading} onChange={editBrief}
+        onSubmit={() => void submit()} onCancel={cancelRequest} onReview={() => edit({ step: 'interview' }, true)} />
+      : step === 'brief' ? <div className={styles.composer}>
         <h1>这次要做什么提案？</h1>
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
           <label htmlFor="pitch-brief">客户需求</label>
-          {(ai || pins || draft.handoff || draft.projectId) && <p>{ai ? '已带入 Colliers AI 查询结果' : pins ? '已带入选择的 ' + pins.length + ' 栋楼' : '已带入来源与查询条件'}</p>}
+          {sourceLabel && <p>{sourceLabel}</p>}
           <BriefAttachments key={draft.id} attachments={draft.attachments} disabled={busy || changing || reading}
-            onReading={setReading} onChange={attachments => {
-              setDraft(current => current.id === draft.id ? { ...current, attachments, plan: undefined, matchesPlan: false } : current);
-            }}>
-          <textarea id="pitch-brief" rows={4} maxLength={4000} value={prompt} disabled={busy || changing}
+            onReading={setReading} onChange={attachments => editBrief({ attachments })}>
+          <textarea id="pitch-brief" rows={4} maxLength={MAX_PITCH_BRIEF_LENGTH} value={prompt} disabled={busy || changing}
             placeholder="例如，为律所比较北京 CBD 和望京的办公楼，约 2,000 ㎡。用四页讲清成本、通勤与谈判空间。"
-            onChange={e => edit({ prompt: e.target.value })} />
+            onChange={e => editBrief({ prompt: e.target.value })} />
           </BriefAttachments>
           <div className={styles.preferences}>
             <label>提案语言<select value={draft.language ?? 'zh'} disabled={busy || changing}
-              onChange={event => edit({ language: event.target.value as PitchLanguage })}>
+              onChange={event => editBrief({ language: event.target.value as PitchLanguage })}>
               {Object.entries(pitchLanguageLabels).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </select></label>
             <label>行业语气<select value={draft.tone ?? ''} disabled={busy || changing}
-              onChange={event => edit({ tone: (event.target.value || undefined) as PitchTone | undefined })}>
+              onChange={event => editBrief({ tone: (event.target.value || undefined) as PitchTone | undefined })}>
               <option value="">按需求匹配</option>
               {Object.entries(pitchTones).map(([id, tone]) => <option key={id} value={id}>{tone.label}</option>)}
             </select></label>
           </div>
-          <div className={styles.submit}><button className={styles.primary} disabled={busy || changing || reading || (!prompt.trim() && !draft.attachments?.length)}>
+          <div className={styles.submit}>{stage && <button type="button" className={styles.textAction} onClick={cancelRequest}>取消</button>}
+            <button className={styles.primary} disabled={busy || changing || reading || (!prompt.trim() && !draft.attachments?.length)}>
             {busy ? '正在查资料、拟大纲…' : '生成大纲'} <ArrowRight size={18} /></button></div>
         </form>
         {!ai && !pins && <div className={styles.examples} aria-label="快捷需求示例">
           {quickExamples.map(item => (
-            <button key={item.label} type="button" disabled={busy || changing} onClick={() => edit({ prompt: item.prompt })}>{item.label}</button>
+            <button key={item.label} type="button" disabled={busy || changing} onClick={() => editBrief({ prompt: item.prompt })}>{item.label}</button>
           ))}
         </div>}
         {error && <p role="alert">{error}</p>}
       </div> : plan && <>
-        <button className={styles.back} disabled={busy || changing} onClick={() => { edit({ step: 'brief' }); setError(''); }}>← 修改需求</button>
+        <button className={styles.back} disabled={changing} onClick={openBrief}>← 修改需求</button>
+        <InterviewNotices notices={interview?.notices} />
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
           <fieldset className={styles.fieldset} disabled={busy || changing}>
             <OutlineEditor plan={plan} onChange={plan => edit({ plan, matchesPlan: false })} />
@@ -341,22 +551,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         </form></>}
     </section>
     {step === 'brief' && <>
-      <div className={styles.photo} aria-hidden="true" />
-      <section className={styles.presets} aria-labelledby="pitch-presets-heading">
-        <h2 id="pitch-presets-heading">从场景提案开始</h2>
-        <div className={styles.presetGrid}>{pitchPresets.map(item =>
-          <button key={item.id} className={styles.preset} type="button" disabled={busy || changing} onClick={() => void startPreset(item.id)}>
-            <span className={styles.presetPhoto}><Image src={item.photo.src} alt="" width={560} height={315}
-              sizes="(max-width: 560px) 90vw, (max-width: 1000px) 45vw, 25vw" /></span>
-            <strong>{item.title}</strong>
-            <span className={styles.presetDetails}>{item.description}<ArrowRight size={17} aria-hidden="true" /></span>
-          </button>)}</div>
-      </section>
-      {recent.length > 0 && <section className={styles.recent} aria-labelledby="pitch-recents-heading">
-        <h2 id="pitch-recents-heading">最近提案</h2>
-        <ul>{recent.map(item => <li key={item.id}>
-          <div><button className={styles.draftTitle} type="button" disabled={busy || changing} onClick={() => void manage('continue', item.id)}>{item.title}</button>
-            <div className={styles.draftDetails}><span>{scenarioNames[item.scenario]}</span><span>{item.slideCount} 页</span>
+      {visibleDrafts.length > 0 && <section className={styles.recent} aria-labelledby="pitch-recents-heading">
+        <h2 id="pitch-recents-heading">最近草稿</h2>
+        <ul>{visibleDrafts.map(item => <li key={item.id}>
+          <div><button className={styles.draftTitle} type="button" disabled={changing || item.id === draft.id && busy} onClick={() => void manage('continue', item.id)}>{item.title}</button>
+            <div className={styles.draftDetails}><span>{scenarioNames[item.scenario]}</span>{item.slideCount > 0 && <span>{item.slideCount} 页</span>}
               <time dateTime={new Date(item.updatedAt).toISOString()}>{formatDraftTime.format(item.updatedAt)}</time></div>
           </div>
           <div className={styles.draftActions}>
@@ -365,6 +564,17 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
           </div>
         </li>)}</ul>
       </section>}
+      {mode === 'outline' && <div className={styles.photo} aria-hidden="true" />}
+      <details className={styles.presets} open={mode === 'outline' || undefined}>
+        <summary>从场景提案开始</summary>
+        <div className={styles.presetGrid}>{pitchPresets.map(item =>
+          <button key={item.id} className={styles.preset} type="button" disabled={busy || changing || reading} onClick={() => void startPreset(item.id)}>
+            <span className={styles.presetPhoto}><Image src={item.photo.src} alt="" width={560} height={315}
+              sizes="(max-width: 560px) 90vw, (max-width: 1000px) 45vw, 25vw" /></span>
+            <strong>{item.title}</strong>
+            <span className={styles.presetDetails}>{item.description}<ArrowRight size={17} aria-hidden="true" /></span>
+          </button>)}</div>
+      </details>
     </>}
   </main>}</>;
 }
