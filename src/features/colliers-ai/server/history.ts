@@ -12,7 +12,8 @@ import { readBusinessTool } from './tools/read';
 
 export function needsCurrentResult(name: ToolReceipt['name']) {
   return name === 'query_submarket_profile' || name === 'query_future_supply' || name === 'compare_buildings' || name === 'search_research_reports'
-    || name === 'query_building_distribution' || name === 'query_rent_vacancy_relationship' || name === 'query_lease_expiry_leads';
+    || name === 'query_building_distribution' || name === 'query_rent_vacancy_relationship' || name === 'query_lease_expiry_leads'
+    || name === 'search_vacant_units';
 }
 
 export function validateStoredReceipt(context: BusinessQueryContext, receipt: ToolReceipt, exporting = false) {
@@ -46,12 +47,17 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
   if (exporting && (!('result' in current) || !receipt.result)) throw new ColliersError('INVALID_EVIDENCE');
   if (receipt.name === 'query_lease_expiry_leads' && 'result' in current
     && receipt.result?.parameters.leaseRevision !== current.result?.parameters.leaseRevision) throw new ColliersError('FORBIDDEN');
+  if (receipt.name === 'search_vacant_units' && 'result' in current
+    && (!sameTable(receipt.result?.parameters.buildingTotals, current.result?.parameters.buildingTotals)
+      || !sameTable(receipt.result?.parameters.floorUnitCounts, current.result?.parameters.floorUnitCounts)
+      || !sameTable(receipt.result?.parameters.rentCoverage, current.result?.parameters.rentCoverage))) throw new ColliersError('CONFLICT');
   // Historic data is restored only when the currently authorized row/source
   // projection still contains the original evidence. Read timestamps are volatile.
   if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
     || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
   return {
+    evidence,
     result: 'result' in current ? current.result : undefined,
     table: ('summaryTable' in current ? current.summaryTable : undefined) ?? ('result' in current ? current.result?.table : undefined),
     chart: 'chart' in current ? current.chart as ResultChart : undefined,
@@ -81,8 +87,8 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   const receiptKey = (r: ToolReceipt) => JSON.stringify([r.name, r.input, r.knowledgeRevision, r.evidence.map(item => item.digest)]);
   const unique = [...new Map(receipts.filter(receipt => isKnowledgeTool(receipt.name)).map(receipt => [receiptKey(receipt), receipt])).entries()];
   const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>> & { buildingNames?: ReadonlyMap<string, string> }>();
-  const unavailableExpiry = new Set<ToolReceipt>();
-  const expiry = receipts.filter(receipt => receipt.name === 'query_lease_expiry_leads');
+  const unavailable = new Set<ToolReceipt>();
+  const controlled = receipts.filter(receipt => receipt.name === 'query_lease_expiry_leads' || receipt.name === 'search_vacant_units');
   const mode = conversationDisclosureMode();
   for (let offset = 0; offset < unique.length; offset += 4) {
     await Promise.all(unique.slice(offset, offset + 4).map(async ([key, receipt]) => {
@@ -92,32 +98,36 @@ export async function restoreConversation(context: BusinessQueryContext, authori
       refreshed.set(key, { ...read, buildingNames });
     }));
   }
-  for (let offset = 0; offset < expiry.length; offset += 4) {
-    await Promise.all(expiry.slice(offset, offset + 4).map(async receipt => {
+  for (let offset = 0; offset < controlled.length; offset += 4) {
+    await Promise.all(controlled.slice(offset, offset + 4).map(async receipt => {
       try {
         await refreshReceipt(context, receipt);
       } catch {
         context.request.signal.throwIfAborted();
-        unavailableExpiry.add(receipt);
+        unavailable.add(receipt);
       }
     }));
   }
   let unavailableInHistory = false;
   const messages: UIMessage[] = history.turns.flatMap(turn => {
     const turnUnavailable = turn.evidence.some(receipt =>
-      isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0);
+      isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0
+      || receipt.name === 'search_vacant_units' && unavailable.has(receipt));
     // A follow-up without new tool evidence may reuse prior revoked synthesis; an independent grounded turn keeps its answer.
     const stripText = turnUnavailable || (unavailableInHistory && turn.evidence.length === 0);
     unavailableInHistory ||= turnUnavailable;
     const parts = turn.assistant.parts.map(part => {
       if (!isToolUIPart(part) || part.state !== 'output-available') return part;
-      if (getToolName(part) === 'query_lease_expiry_leads' && turn.evidence.some(receipt =>
-        receipt.toolCallId === part.toolCallId && unavailableExpiry.has(receipt))) {
-        return { ...part, output: { status: 'error', code: 'FORBIDDEN', message: '原到期线索已变化或不可访问，请重新查询。', evidence: [] } };
+      const name = getToolName(part);
+      const withdrawn = turn.evidence.find(receipt => receipt.name === name && receipt.toolCallId === part.toolCallId && unavailable.has(receipt));
+      if (withdrawn) {
+        const message = withdrawn.name === 'search_vacant_units' ? '原空置单元资料已变化或不可访问，请重新查询。'
+          : '原到期线索已变化或不可访问，请重新查询。';
+        return { ...part, output: { status: 'error', code: 'FORBIDDEN', message, evidence: [] } };
       }
-      if (!isKnowledgeTool(getToolName(part))) return part;
+      if (!isKnowledgeTool(name)) return part;
       if (part.output && typeof part.output === 'object' && 'status' in part.output && part.output.status === 'error') return part;
-      const receipt = turn.evidence.find(item => item.name === getToolName(part) && item.toolCallId === part.toolCallId);
+      const receipt = turn.evidence.find(item => item.name === name && item.toolCallId === part.toolCallId);
       const read = receipt && refreshed.get(receiptKey(receipt));
       if (!receipt || !read) throw new ColliersError('INVALID_EVIDENCE');
       const { citations, accessibleEvidence, liveEvidence, buildingNames } = read;
@@ -140,7 +150,7 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   // Older turns could save the knowledge query as their last business scope.
   const businessState = history.turns.findLast(turn => !turn.businessState || !isKnowledgeTool(turn.businessState.tool))?.businessState;
   return { messages, businessState,
-    evidence: receipts.filter(receipt => !unavailableExpiry.has(receipt)).flatMap(receipt => (isKnowledgeTool(receipt.name)
+    evidence: receipts.filter(receipt => !unavailable.has(receipt)).flatMap(receipt => (isKnowledgeTool(receipt.name)
       ? refreshed.get(receiptKey(receipt))?.accessibleEvidence ?? [] : receipt.evidence).map(({ evidenceId, digest, accessPolicy }) => ({
       evidenceId, digest, permissionRevision: accessPolicy.permissionRevision,
     }))),

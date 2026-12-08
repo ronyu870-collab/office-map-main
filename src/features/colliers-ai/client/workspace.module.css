@@ -249,6 +249,7 @@
 .tableScroll .numeric { text-align: end; font-variant-numeric: tabular-nums; }
 .chart { width: 100%; height: 17rem; min-width: 0; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-lg); background: var(--cd-color-surface-alt); }
 .answerActions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 .5rem; margin-inline-start: -.5rem; }
+.answerActions .downloadGroup { min-width: 0; }
 .copyAnswer { min-width: 5.5rem; color: var(--cd-color-brand); }
 .feedback, .feedbackChoices, .feedbackForm { display: flex; flex-wrap: wrap; align-items: center; }
 .feedback { gap: 0 .5rem; min-width: 0; }

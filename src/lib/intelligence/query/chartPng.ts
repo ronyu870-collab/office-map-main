@@ -1,8 +1,8 @@
 import path from 'node:path';
-import { renderChartSvg, type ResultChart } from './charts';
+import { renderChartSvg, type ChartExportOptions, type ResultChart } from './charts';
 
 /** Server-only, fixed SVG renderer; no caller-provided paths, SVG or URLs. */
-export async function renderChartPng(chart: ResultChart, options?: { provenance: 'attachment' }) {
+export async function renderChartPng(chart: ResultChart, options?: ChartExportOptions) {
   const svg = renderChartSvg(chart, options);
   if (new TextEncoder().encode(svg).byteLength > 16 * 1024 * 1024) throw new Error('CHART_PNG_SOURCE_LIMIT');
   const size = /<svg[^>]* width="([\d.]+)" height="([\d.]+)"/.exec(svg);

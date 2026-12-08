@@ -21,6 +21,7 @@ import { readLeaseExpiryLeads } from './leaseExpiry';
 import { readBuildingDistribution, readRentVacancyRelationship } from './quarterlyAnalysis';
 import { readFutureSupply, readSubmarketProfiles } from './project';
 import { readResearchReports } from './reports';
+import { readVacantUnits } from './vacantUnits';
 import { toolSchemas, type ToolName, type ToolInput } from './schemas';
 
 type Metric = 'vacancy' | 'rent' | 'totalArea';
@@ -29,11 +30,12 @@ const metricFields: Record<Metric, NumericField[]> = {
 };
 
 export const EMPTY_SCOPE = 'EMPTY_SCOPE';
-const scopeFor = (input: { submarkets?: string[]; buildingIds?: string[] }): QueryPlan['scope'] => ({
-  inventory: 'tracked', submarkets: input.submarkets ? [...new Set(input.submarkets.map(canonicalBusinessSubmarket))] : undefined,
-  buildingIds: input.buildingIds,
-});
-async function scoped(context: BusinessQueryContext, input: Parameters<typeof scopeFor>[0] & Parameters<typeof narrowCatalogScope>[2]) {
+function scopeFor(input: Pick<QueryPlan['scope'], 'submarkets' | 'buildingIds'>, inventory: QueryPlan['scope']['inventory'] = 'tracked') {
+  const submarkets = input.submarkets && [...new Set(input.submarkets.map(canonicalBusinessSubmarket))];
+  return { inventory, submarkets, buildingIds: input.buildingIds };
+}
+async function scoped(context: BusinessQueryContext,
+  input: Parameters<typeof scopeFor>[0] & Parameters<typeof narrowCatalogScope>[2]) {
   const scope = await narrowCatalogScope(context, scopeFor(input), input);
   if (!scope) throw new Error(EMPTY_SCOPE);
   return scope;
@@ -94,6 +96,11 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
     case 'compare_buildings': return compareBuildings(context, toolSchemas.compare_buildings.parse(input));
     case 'query_lease_expiry_leads': return readLeaseExpiryLeads(context, toolSchemas.query_lease_expiry_leads.parse(input));
+    case 'search_vacant_units': {
+      const p = toolSchemas.search_vacant_units.parse(input);
+      if (p.buildingIds) p.buildingIds = [...new Set(p.buildingIds.map(id => id.toLowerCase()))];
+      return readVacantUnits(context, scopeFor(p, p.buildingIds ? 'all_authorized' : 'tracked'), p);
+    }
     case 'query_building_distribution': {
       const p = toolSchemas.query_building_distribution.parse(input);
       return readBuildingDistribution(context, await scoped(context, p), p);

@@ -24,7 +24,7 @@ export const resultViewSchema = z.object({ resultId: z.uuid(), snapshotId: z.str
   scopeFingerprint: z.string(), registryVersion: z.string(), operation: z.enum(['list', 'rank', 'aggregate', 'compare', 'trend', 'group_aggregate', 'group_trend', 'cross_aggregate', 'cross_trend', 'relationship', 'distribution']),
   parameters: z.record(z.string(), z.unknown()), analysis: z.unknown(), limitations: z.array(text), sources: z.array(sourceSchema).max(200000),
   table: z.object({ id: z.string(), columns: z.array(z.object({ key: z.string(), label: text, unit: z.string().nullable() })).max(30),
-    rows: z.array(z.object({ entityId: text, cells: z.record(z.string(), resultCellSchema) })).max(100000) }),
+    rows: z.array(z.object({ entityId: text, buildingId: z.uuid().optional(), cells: z.record(z.string(), resultCellSchema) })).max(100000) }),
 }).superRefine((result, ctx) => {
   const sources = new Set(result.sources.map(source => source.id));
   for (const row of result.table.rows) for (const column of result.table.columns) {

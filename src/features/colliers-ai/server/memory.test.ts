@@ -14,6 +14,16 @@ it('keeps synthesis based on a brochure comparison out of strict-mode follow-up 
   expect(conversationMemory(messages, 'strict')).toEqual([]);
 });
 
+it.each(['open', 'strict'] as const)('keeps archived unit details out of %s follow-up prompts', mode => {
+  const messages = [{
+    id: 'ask', role: 'user' as const, parts: [{ type: 'text' as const, text: '请核查空置房源' }],
+  }, { id: 'reply', role: 'assistant' as const, parts: [
+    { type: 'text' as const, text: '受限房源 PRIVATE-01，321.75 ㎡，2026-10-02' },
+    { type: 'dynamic-tool' as const, toolName: 'search_vacant_units', toolCallId: 'vacancy', state: 'output-available' as const, input: {}, output: {} },
+  ] }];
+  expect(conversationMemory(messages, mode)).toEqual([messages[0]]);
+});
+
 it('remembers effective tool scope, period, checked buildings and source names without result values', async () => {
   const receipts: ToolReceipt[] = [];
   let active: BusinessState | undefined;

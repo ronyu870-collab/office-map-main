@@ -22,6 +22,7 @@ export type ResultChart = { version: 'result-chart/1'; resultId: string; tableId
   series?: { key: string; label: string; points: ChartPoint[] }[];
   orientation?: 'vertical' | 'horizontal';
   connectNulls: false; zeroBaseline: true };
+export type ChartExportOptions = { provenance: 'attachment' } | { footer: string };
 
 const projected = (cell: DisplayCell, unit: string | null) => {
   if (cell.kind !== 'number') return null;
@@ -287,7 +288,7 @@ const wrap = (value: string, size: number): string[] => {
 
 /** Standalone export retains scope, coverage, limitations and exact cell/source
  * bindings. Large plots fail explicitly rather than silently dropping rows. */
-export function renderChartSvg(chart: ResultChart, options?: { provenance: 'attachment' }): string {
+export function renderChartSvg(chart: ResultChart, options?: ChartExportOptions): string {
   if (chart.request.kind === 'plot') return renderCartesianSvg(chart, options);
   if (chart.points.length > (chart.kind === 'bar' ? 1000 : 5000)) throw new Error('CHART_SIZE_LIMIT');
   const width = chart.kind === 'heatmap' ? Math.max(960, 260 + (chart.grid?.columns.length ?? 0) * 160) : 960, left = 300, right = 780, top = 36;
@@ -374,7 +375,10 @@ export function renderChartSvg(chart: ResultChart, options?: { provenance: 'atta
   }
   y += 24;
   for (const limitation of chart.limitations) y = paragraph(limitation, y);
-  y = paragraph(options?.provenance === 'attachment' ? '完整来源、精确值及条件见本文件内 manifest.json 来源附件。仅供内部研究。' : `结果 ${chart.resultId}；完整来源、精确值及条件见同包 manifest.json。仅供内部分析。`, y);
+  const footer = options && 'footer' in options ? options.footer : options?.provenance === 'attachment'
+    ? '完整来源、精确值及条件见本文件内 manifest.json 来源附件。仅供内部研究。'
+    : `结果 ${chart.resultId}；完整来源、精确值及条件见同包 manifest.json。仅供内部分析。`;
+  y = paragraph(footer, y);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${y + 16}" viewBox="0 0 ${width} ${y + 16}" role="img"><title>${xml(chart.yLabel)}</title><desc>${xml(chart.title)}</desc><metadata>${xml(JSON.stringify(chart))}</metadata><rect width="100%" height="100%" fill="#fff"/><g font-family="system-ui, sans-serif" font-size="14" font-weight="400" fill="#172033">${elements.join('')}</g></svg>`;
 }
 
