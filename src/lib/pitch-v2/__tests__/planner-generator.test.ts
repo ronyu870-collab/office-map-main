@@ -210,13 +210,21 @@ describe('Pitch Studio 策划和成稿', () => {
     }, ports)).rejects.toThrow('PITCH_BUILDING_UNAVAILABLE');
   });
 
-  it('对话带入的楼宇优先，引用在成稿前再次复核', async () => {
+  it('对话带入的楼宇优先，引用在成稿前再次复核，并吸收对话摘要意图', async () => {
     const ports = fixture();
+    vi.mocked(ports.readAiReference).mockResolvedValue({
+      buildingIds: ['third'],
+      title: '对话依据 · 多楼行情对比',
+      caption: '2026-Q2',
+      sections: [{ heading: '参考', body: '已复核' }],
+      brief: '提问：比较 CBD 3000 平米甲级办公楼租金和空置率；核心结论：优先关注核心甲级楼宇。',
+    });
     const ref = { kind: 'ai-evidence' as const, conversationId: 'ac809d86-09ed-46e0-ad47-5ad8df35542e',
       evidenceId: 'ev1-' + 'b'.repeat(64), digest: 'c'.repeat(64) };
     const plan = await planPitchOutline({ prompt: '做四页简报', aiEvidence: ref }, ports);
     expect(plan.slides).toHaveLength(4);
     expect(plan.candidates[0].id).toBe('third');
+    expect(ports.getMarketTrends).toHaveBeenCalledWith(expect.arrayContaining(['CBD']));
     const deck = await generateDeckFromOutline(plan, ports);
     expect(deck.slides[1]).toMatchObject({ kind: 'freeform', sections: [{ body: '已复核' }] });
     expect(ports.readAiReference).toHaveBeenCalledTimes(2);

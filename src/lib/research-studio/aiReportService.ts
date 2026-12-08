@@ -375,6 +375,7 @@ export async function loadAiWebReport(
     const extractText = (msg?: UIMessage) => msg?.parts.filter(isTextUIPart).map(p => p.text).join('\n').trim();
     const question = extractText(restored.messages.at(-2)) || '已保存的 AI 研究会话';
     const answerText = extractText(restored.messages.at(-1)) || '本轮没有可展示的文字回答。';
+    const headlineSource = history.conversation.title?.trim() || question;
     const composition = selectAiReportComposition(question);
     const turnSources = history.turns.map((turn, tIdx) => turn.evidence.flatMap((ev, eIdx): AiReportSourceRecord[] => {
       const count = ev.evidence.filter(item => available.has(item.digest)).length;
@@ -385,6 +386,47 @@ export async function loadAiWebReport(
         period: history.conversation.createdAt.slice(0, 10),
       }] : [];
     }));
+    const citedById = new Map<string, AiWebReportPayload['citedBuildings'][number]>();
+    for (const turn of history.turns) {
+      for (const ev of turn.evidence) {
+        if (!ev.result || !ev.evidence.length) continue;
+        if (!ev.evidence.every(item => available.has(item.digest) && item.accessPolicy.permissionRevision === authority.permissionRevision)) continue;
+        if (ev.name === 'resolve_entities' && !['exact', 'short_name'].includes(String(ev.result.parameters.resolution))) continue;
+        const periodRaw = ev.evidence[0]?.period;
+        const latestPeriod = periodRaw && typeof periodRaw === 'object' && !Array.isArray(periodRaw) && 'year' in periodRaw && 'quarter' in periodRaw
+          ? `${periodRaw.year}Q${periodRaw.quarter}` : null;
+        for (const row of ev.result.table.rows) {
+          if (!uuidSchema.safeParse(row.entityId).success) continue;
+          const idKey = row.entityId.toLowerCase();
+          const nameCell = row.cells.name;
+          if (nameCell?.kind !== 'text' || !nameCell.value.trim()) continue;
+          const prev = citedById.get(idKey);
+          const textVal = (key: string) => row.cells[key]?.kind === 'text' ? row.cells[key].value : null;
+          const numVal = (key: string) => row.cells[key]?.kind === 'number' ? row.cells[key].value.numeric : null;
+          const rawVacancy = numVal('vacancy');
+          const rent = numVal('netEffectiveRent') ?? numVal('rent');
+          const vacancyRate = rawVacancy !== null ? roundMetric(rawVacancy <= 1 ? rawVacancy * 100 : rawVacancy, 1) : null;
+          const totalAreaSqm = numVal('totalArea');
+          const hasMetrics = rent !== null || vacancyRate !== null || totalAreaSqm !== null;
+          const samePeriod = !!prev && prev.latestPeriod === latestPeriod;
+          const useIncomingMetrics = !prev || (hasMetrics && (!prev.latestPeriod || (latestPeriod !== null && latestPeriod > prev.latestPeriod)));
+          citedById.set(idKey, {
+            id: idKey,
+            name: nameCell.value.trim(),
+            submarket: textVal('submarket') ?? prev?.submarket ?? '',
+            grade: textVal('grade') ?? prev?.grade ?? null,
+            rent: samePeriod ? (rent ?? prev.rent) : useIncomingMetrics ? rent : prev.rent,
+            vacancyRate: samePeriod ? (vacancyRate ?? prev.vacancyRate) : useIncomingMetrics ? vacancyRate : prev.vacancyRate,
+            totalAreaSqm: samePeriod ? (totalAreaSqm ?? prev.totalAreaSqm) : useIncomingMetrics ? totalAreaSqm : prev.totalAreaSqm,
+            latestPeriod: samePeriod ? prev.latestPeriod : useIncomingMetrics ? latestPeriod : prev.latestPeriod,
+          });
+          if (citedById.size >= 12) break;
+        }
+        if (citedById.size >= 12) break;
+      }
+      if (citedById.size >= 12) break;
+    }
+    const citedBuildings = [...citedById.values()];
     const sources = turnSources.flat();
     const evidenceCount = sources.length;
     await mayReadBusinessEvidence(context, authority.permissionRevision);
@@ -395,13 +437,14 @@ export async function loadAiWebReport(
       composition,
       compositionLabel: COMPOSITION_LABELS[composition],
       question,
-      headline: question.length > 42 ? `${question.slice(0, 42)}…` : question,
+      headline: headlineSource.length > 42 ? `${headlineSource.slice(0, 42)}…` : headlineSource,
       executiveSummary: answerText,
       generatedAt: history.conversation.createdAt,
       dataVersion: history.conversation.permissionRevision.slice(0, 12),
       keyMetrics: [
         { label: '对话轮次', value: `${history.turns.length} 轮`, subtext: '已保存的问答', tone: 'brand' },
         { label: '引用来源', value: `${evidenceCount} 组`, subtext: '问答引用的查询结果', tone: 'sage' },
+        ...(citedBuildings.length ? [{ label: '涉及楼宇', value: `${citedBuildings.length} 栋`, subtext: '已核验引用项目', tone: 'neutral' as const }] : []),
       ],
       chart: {
         kind: 'asset_rank',
@@ -429,10 +472,12 @@ export async function loadAiWebReport(
         ],
         rows: sources.map(s => ({ id: s.id, cells: { id: s.id, table: s.table, label: s.label } })),
       },
-      citedBuildings: [],
-      pitchTarget: { kind: 'analysis-result', id: history.conversation.id },
+      citedBuildings,
+      pitchTarget: citedBuildings.length
+        ? { kind: 'buildings', buildingIds: citedBuildings.map(building => building.id) }
+        : { kind: 'analysis-result', id: history.conversation.id },
       limitations: ['引用资料按当前权限和原件版本重新核验。'],
-      evidence: sealAiReportEvidence(history.conversation.id, { ...actor, sessionId: identity.sessionId }, sources, { turns: history.turns.length, evidenceCount }, []),
+      evidence: sealAiReportEvidence(history.conversation.id, { ...actor, sessionId: identity.sessionId }, sources, { turns: history.turns.length, evidenceCount }, citedBuildings.map(building => building.id)),
     };
   } catch (error) {
     if (error instanceof ColliersError && error.code === 'NOT_FOUND') return null;

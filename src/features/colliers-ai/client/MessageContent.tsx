@@ -15,7 +15,7 @@ import { ColliersAiChart } from './ColliersAiChart';
 import { TurnFeedback } from './TurnFeedback';
 import {
   formatPeriodLabel, formatToolCell, formatUnitLabel, TOOL_LABELS,
-  type KnowledgeCitation, type EvidenceReference, type ToolOutputPayload, type ToolTablePayload,
+  type BrochureMatrix, type KnowledgeCitation, type EvidenceReference, type ToolOutputPayload, type ToolTablePayload,
 } from './types';
 import styles from './workspace.module.css';
 
@@ -47,8 +47,8 @@ type CitationAccess = {
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 };
 
-export function MessageContent({ message, conversationId, streaming, confirmed, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
-  message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean;
+export function MessageContent({ message, conversationId, streaming, confirmed, unconfirmed, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
+  message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean; unconfirmed?: boolean;
 }) {
   const answerText = useRef<HTMLDivElement>(null);
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
@@ -94,10 +94,10 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
       }}>{text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments)}</ReactMarkdown>
     </div>}
     {results.map(({ id, name, label, output }) => {
-      const reference = !streaming && pitchEvidenceDomain(name) ? exportRef(output) : undefined;
+      const reference = !streaming && !unconfirmed && pitchEvidenceDomain(name) ? exportRef(output) : undefined;
       const handoff = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
         source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
-      const showEvidence = output.status !== 'clarification' && output.evidence.length > 0
+      const showEvidence = !unconfirmed && output.status !== 'clarification' && output.evidence.length > 0
         && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
       const navigation = !streaming && (output.status === 'ok' || output.status === 'no_data') && !!output.buildings?.length
         ? <BuildingLinks ids={output.buildings.map(building => building.buildingId)} conversationId={conversationId} /> : undefined;
@@ -188,17 +188,72 @@ function CopyAnswer({ content }: { content: RefObject<HTMLDivElement | null> }) 
 function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & { label: string; output: ToolOutputPayload; actions?: ReactNode }) {
   if (output.status === 'error') return <section className={styles.result} aria-label={label}><p className={styles.muted}>{label} · {output.message}</p>{actions}</section>;
   if (output.status === 'clarification') return <p className={styles.muted}>{label}需要补充查询条件，请根据回答继续说明。</p>;
-  const { table, chart, chartUnavailable, status } = output;
+  const { table, chart, chartUnavailable, status, matrix } = output;
+  const hasRevoked = !!output.citations?.some(citation => revokedDocuments.has(citation.documentId));
+  const showMatrix = !!matrix && !hasRevoked && matrix.buildings.length > 0 && matrix.topics.length > 0;
+  const citationNodes = output.citations?.map(citation => revokedDocuments.has(citation.documentId)
+    ? <p key={citation.documentId} className={styles.muted} role="alert">{documentUnavailableMessage}</p>
+    : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />);
   return <section className={styles.result} aria-label={label}>
-    {output.citations?.map(citation => revokedDocuments.has(citation.documentId)
-      ? <p key={citation.documentId} className={styles.muted} role="alert">{documentUnavailableMessage}</p>
-      : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />)}
+    {showMatrix && <BrochureMatrixTable matrix={matrix} title={label} />}
+    {showMatrix && citationNodes && citationNodes.length > 0 ? (
+      <details className={styles.citationGroup}>
+        <summary>查看引用的原件（{output.citations!.length} 份）</summary>
+        <div className={styles.citationList}>{citationNodes}</div>
+      </details>
+    ) : citationNodes}
     {table?.rows.length ? <ResultTable table={table} title={label} /> : null}
     {status === 'no_data' && !output.unavailableCitationCount && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
     {chart && <ColliersAiChart chart={chart} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
     {actions}
   </section>;
+}
+
+function formatClauseLocation(source: { locator?: string; pageNumber?: number | null; sectionLabel?: string | null; lineStart?: number | null; lineEnd?: number | null }) {
+  const position = [source.pageNumber && `第 ${source.pageNumber} 页`, source.sectionLabel,
+    source.lineStart && (source.lineEnd && source.lineEnd !== source.lineStart ? `第 ${source.lineStart}–${source.lineEnd} 行` : `第 ${source.lineStart} 行`)]
+    .filter((value): value is string => typeof value === 'string' && value.length > 0 && !source.locator?.includes(value));
+  return [...new Set([source.locator, ...position].filter((value): value is string => Boolean(value)))].join(' · ');
+}
+
+function BrochureMatrixTable({ matrix, title }: { matrix: BrochureMatrix; title: string }) {
+  return <div className={styles.result}>
+    <h3>{title}</h3>
+    <div className={`${styles.tableScroll} ${styles.matrixScroll}`} role="region" aria-label={`${title}对比表`} tabIndex={0}>
+      <table aria-label={title}>
+        <thead>
+          <tr>
+            <th scope="col" className={styles.stickyCol}>楼宇</th>
+            {matrix.topics.map(topic => <th key={topic.id} scope="col">{topic.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {matrix.buildings.map((building, index) => <tr key={building.buildingId}>
+            <th scope="row" className={styles.stickyCol}>{building.buildingName || `楼宇 ${index + 1}`}</th>
+            {matrix.topics.map(topic => {
+              const clause = building.clauses.find(item => item.topic === topic.id);
+              if (!clause || clause.status === 'undisclosed' || !clause.summary) {
+                return <td key={topic.id} className={styles.matrixUndisclosed}>未披露</td>;
+              }
+              return <td key={topic.id} className={clause.status === 'conflict' ? styles.matrixConflict : undefined}>
+                <div className={styles.matrixCell}>
+                  {clause.status === 'conflict' && <span className={styles.matrixBadgeConflict}>版本冲突 · 待核</span>}
+                  <p>{clause.summary}</p>
+                  {clause.sources.length > 0 && <ul className={styles.matrixSources}>
+                    {clause.sources.map(source => {
+                      const loc = formatClauseLocation(source);
+                      return <li key={`${source.documentId}:${source.chunkId}`}>{[source.title, loc].filter(Boolean).join(' · ')}</li>;
+                    })}
+                  </ul>}
+                </div>
+              </td>;
+            })}
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+  </div>;
 }
 
 function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAccess, 'revokeDocument' | 'onAccessError'> & { citation: KnowledgeCitation }) {

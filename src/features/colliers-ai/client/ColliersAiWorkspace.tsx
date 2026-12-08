@@ -1,8 +1,8 @@
 'use client';
 
 import { useChat } from '@ai-sdk/react';
-import { generateId } from 'ai';
-import { ArrowLeft, ArrowUp, Check, PanelLeft, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
+import { generateId, type UIMessage } from 'ai';
+import { ArrowLeft, ArrowUp, Check, FileText, PanelLeft, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -107,6 +107,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
 
 type ActiveConversation = ReturnType<typeof createConversationChat> & { reference: ConversationSummary };
 type Notice = { message: string; stopped?: boolean };
+type UnconfirmedTurn = { conversationId: string; assistant: UIMessage; stopped: boolean };
 type WorkspaceOperation = 'chat' | 'history' | 'rename';
 
 function Workspace({ onAccessError, draftScope, identity, modelAvailable, checkingModel, onCheckModel }: {
@@ -143,6 +144,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   const [unavailableHistory, setUnavailableHistory] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState<WorkspaceOperation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedTurn | null>(null);
   const operation = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
@@ -273,6 +275,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     writeDrafts(draftScope, savedDrafts.current, excludedDrafts.current);
     setItems(current => current.filter(item => item.id !== id));
     setActive(current => current?.reference.id === id ? null : current);
+    setUnconfirmed(current => current?.conversationId === id ? null : current);
   }
 
   function closeDrawer() {
@@ -290,6 +293,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       setListState('ready');
     }
     setActive(null);
+    setUnconfirmed(null);
     selectDraft('new');
     setNotice(null);
     if (!wide) closeDrawer();
@@ -321,6 +325,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         const restored = await fetchConversationDetail(id, controller.signal);
         if (!controller.signal.aborted) {
           markReadable(id);
+          setUnconfirmed(null);
           setActive({ reference: restored.conversation, ...createConversationChat(id, restored.messages, restored.confirmedMessageIds) });
           updateTitle(id, restored.conversation.title);
           selectDraft(id);
@@ -362,6 +367,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     if (!canSubmit || !text || composing.current || (isFollowUp && (!active || draft.pending))) return;
     const controller = begin('chat');
     if (!controller) return;
+    setUnconfirmed(null);
     pendingAutoSubmit.current = false;
     const { signal } = controller;
     let thread = active;
@@ -466,6 +472,10 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         selectDraft('new');
         setNotice({ message: `${friendlyError(error)} 原草稿可在下方查看。` });
       } else {
+        if (thread) {
+          const partial = thread.takeUnconfirmedAssistant();
+          if (partial) setUnconfirmed({ conversationId: thread.reference.id, assistant: partial, stopped: code === 'ABORTED' });
+        }
         setNotice({ message: code === 'CONFLICT' && pending
           ? '本轮提交尚未确认，可重试核实原请求。' : friendlyError(error), stopped: code === 'ABORTED' });
       }
@@ -488,7 +498,9 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   useEffect(() => { submitHandoff(); }, [listState, modelAvailable, checkingModel, busy]);
 
   const showHistory = wide ? sidebar : drawer;
-  const empty = busy !== 'chat' && !active?.chat.messages.length;
+  const activeUnconfirmed = active && unconfirmed?.conversationId === active.reference.id ? unconfirmed : null;
+  const hasConfirmedTurn = !!active && active.chat.messages.some(message => message.role === 'user' && active.isConfirmed(message.id));
+  const empty = busy !== 'chat' && !active?.chat.messages.length && !activeUnconfirmed;
   function toggleSidebar() {
     focusHistory.current = true;
     setSidebar(value => !value);
@@ -530,12 +542,21 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
             {(wide || !active?.reference.title) && <Brand />}
           </div>}
           {active?.reference.title && <h1 className={styles.threadTitle} title={active.reference.title}>{active.reference.title}</h1>}
-          <Link href="/" className={`${styles.control} ${styles.backLink}`}><ArrowLeft aria-hidden />返回主页</Link>
+          <div className={styles.headerActions}>
+            {active && hasConfirmedTurn && busy !== 'chat' && (
+              <Link href={`/research/ai/${encodeURIComponent(active.reference.id)}`} target="_blank" rel="noopener noreferrer" prefetch={false}
+                className={`${styles.control} ${styles.reportLink}`}><FileText aria-hidden />网页研报</Link>
+            )}
+            <Link href="/" className={`${styles.control} ${styles.backLink}`}><ArrowLeft aria-hidden />返回主页</Link>
+          </div>
         </header>
         <div className={styles.thread} data-empty-start={empty || undefined}>
           {!empty && (active
             ? <Transcript key={active.reference.id} active={active} streaming={busy === 'chat'} onAccessError={onAccessError}
-              mapBuildingCount={selection?.ids.length} onFollowUp={canSubmit && !notice && !draft.pending ? question => void submit(question) : undefined} />
+              mapBuildingCount={selection?.ids.length} onFollowUp={canSubmit && !notice && !draft.pending ? question => void submit(question) : undefined}
+              unconfirmed={activeUnconfirmed}
+              onDismissUnconfirmed={() => setUnconfirmed(null)}
+              onRetryUnconfirmed={canSubmit && draft.pending ? () => void submit() : undefined} />
             : <div className={styles.scroll}><p className={`${styles.reading} ${styles.muted}`} role="status">正在创建会话…</p></div>)}
           <div className={styles.footer}>
             <div className={styles.reading}>
@@ -778,10 +799,13 @@ function ExampleCards<Value extends string>({ label, items, onSelect }: {
   </section>;
 }
 
-function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFollowUp }: {
+function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFollowUp, unconfirmed, onDismissUnconfirmed, onRetryUnconfirmed }: {
   active: ActiveConversation; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
   mapBuildingCount?: number;
   onFollowUp?: (question: string) => void;
+  unconfirmed?: UnconfirmedTurn | null;
+  onDismissUnconfirmed?: () => void;
+  onRetryUnconfirmed?: () => void;
 }) {
   const { messages, status } = useChat({ chat: active.chat });
   const [revokedDocuments, setRevokedDocuments] = useState<ReadonlySet<string>>(() => new Set());
@@ -791,10 +815,10 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
   useEffect(() => {
     const element = scroll.current;
     if (element && pinned.current) element.scrollTop = element.scrollHeight;
-  }, [messages, streaming]);
+  }, [messages, streaming, unconfirmed]);
 
   const recent = messages.at(-1);
-  const suggestions = onFollowUp && !streaming && status === 'ready' ? followUps(recent, revokedDocuments, mapBuildingCount) : [];
+  const suggestions = onFollowUp && !streaming && !unconfirmed && status === 'ready' ? followUps(recent, revokedDocuments, mapBuildingCount) : [];
   return <div className={styles.scroll} ref={scroll} onScroll={event => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
     pinned.current = scrollHeight - scrollTop - clientHeight < 70;
@@ -804,6 +828,18 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
         confirmed={active.isConfirmed(messages[index - 1]?.id)}
         streaming={streaming && recent?.id === message.id} onAccessError={onAccessError}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />)}
+      {unconfirmed && !streaming && <section className={styles.unconfirmedTurn} aria-label="未保存的回答内容">
+        <div className={styles.unconfirmedBar}>
+          <span>{unconfirmed.stopped ? '已停止生成 · 尚未收到保存确认，以下已生成内容暂留在当前页面' : '尚未收到保存确认 · 以下已生成内容暂留在当前页面'}</span>
+          <div className={styles.actions}>
+            {onRetryUnconfirmed && <button type="button" onClick={onRetryUnconfirmed}>核实并重试</button>}
+            {onDismissUnconfirmed && <button type="button" onClick={onDismissUnconfirmed}>移除暂存内容</button>}
+          </div>
+        </div>
+        <MessageContent message={unconfirmed.assistant} conversationId={active.reference.id}
+          confirmed={false} unconfirmed streaming={false} onAccessError={onAccessError}
+          revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />
+      </section>}
       {suggestions.length > 0 && <div className={styles.followUps} role="group" aria-label="下一步追问">
         {suggestions.map(question => <button key={question} type="button" onClick={() => onFollowUp?.(question)}>{question}</button>)}
       </div>}

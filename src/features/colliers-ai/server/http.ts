@@ -29,13 +29,14 @@ import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
 import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
-import { knowledgeDisclosureLedger } from './tools/knowledge';
+import { knowledgeDisclosureLedger, restoreKnowledgeCitations } from './tools/knowledge';
+import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
 import { feedbackReasons, type FeedbackReason } from '../feedback';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const REQUEST_BODY_TIMEOUT_MS = 15_000;
-const GENERATION_DEADLINE_MS = 50_000;
+const GENERATION_DEADLINE_MS = 105_000;
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
 class ReplayedTurn extends ColliersError {
   constructor(readonly retryMessageId?: string) { super('CONFLICT'); }
@@ -302,7 +303,8 @@ export const chat = withAiRequest(async data => {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
   }
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
+  const disabledTools = new Set(control.config?.disabledTools ?? []);
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode, disabledTools,
     onModelEvidence(disclosedResult) {
       disclosedResult.sources?.forEach(source => sourceNames.add(source));
       permissionDenied ||= !!disclosedResult.permissionDenied;
@@ -321,7 +323,7 @@ export const chat = withAiRequest(async data => {
     const system = buildColliersAiSystemPrompt(queryText) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
-    // Leave time within the route's 60s limit for onEnd to archive and confirm the turn.
+    // Leave time within the route's 120s limit for onEnd to archive and confirm the turn.
     const totalMs = Math.floor(GENERATION_DEADLINE_MS - (performance.now() - data.startedAt));
     if (totalMs <= 0) throw new ColliersError('TIMEOUT');
     const response = streamText({
@@ -329,14 +331,20 @@ export const chat = withAiRequest(async data => {
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(runtime.maxSteps), toolCallConcurrency: 4,
       abortSignal: request.signal, timeout: { totalMs, stepMs: runtime.timeout },
       prepareStep: ({ stepNumber, steps }) => {
-        if (mapAction) return stepNumber === 0
+        if (mapAction) return stepNumber === 0 && !disabledTools.has('query_map_selection')
           ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
           : { activeTools: [], toolChoice: 'none' };
         const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
+        const scopedTools = selection
+          ? [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
+            ...(selection.ids.length === 1 ? mapSingleTools : [])]
+          : disabledTools.size > 0
+            ? (Object.keys(tools) as (keyof typeof tools)[])
+            : undefined;
+        const activeTools = scopedTools?.filter(name => !disabledTools.has(name));
         return {
-          ...(selection && { activeTools: [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
-            ...(selection.ids.length === 1 ? mapSingleTools : [])] }),
+          ...(activeTools && { activeTools }),
           system: system
             + (currentScope ? '\n本轮最新生效的查询条件（数据）\n' + JSON.stringify(currentScope) : '')
             + (invalidInput ? '\n上一步调用未通过参数校验，请根据工具定义修正后重试。权限拒绝或已查明的资料缺项直接说明。' : ''),
@@ -457,23 +465,54 @@ export const knowledgeDocument = withAiRequest(async data => {
   }
 });
 
+function exportFilename(toolName: string) {
+  const slug = toolName.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'result';
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return `colliers-ai-${slug}-${date}.xlsx`;
+}
+
 export const exportEvidence = withAiRequest(async data => {
   const { request, client, actor, authority } = data;
   const { conversationId, evidence } = exportSchema.parse(await body(request));
   if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
   const { turns } = await account(data, actor).read(conversationId);
-  const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence.some(entry => entry.evidenceId === evidence.evidenceId));
-  const stored = receipt?.evidence.find(entry => entry.evidenceId === evidence.evidenceId);
+  const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence[0]?.evidenceId === evidence.evidenceId);
+  const stored = receipt?.evidence[0];
   if (!receipt || !stored || !verifyEvidence(stored, evidence.digest) || !isTrustedEvidencePayload(evidence, stored)) {
     throw new ColliersError('INVALID_EVIDENCE');
   }
-  if (!receipt.result || receipt.evidence[0].evidenceId !== stored.evidenceId) throw new ColliersError('INVALID_EVIDENCE');
+  const isBrochureMatrix = receipt.name === 'compare_brochure_clauses';
+  if (!isBrochureMatrix && !receipt.result) {
+    throw new ColliersError('INVALID_EVIDENCE');
+  }
   const businessContext = context(client, request, actor);
-  validateStoredReceipt(businessContext, receipt, true);
+  if (isBrochureMatrix) {
+    validateStoredReceipt(businessContext, receipt, false);
+    if (receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').length === 0) {
+      throw new ColliersError('INVALID_EVIDENCE');
+    }
+  } else {
+    validateStoredReceipt(businessContext, receipt, true);
+  }
   const requestId = randomUUID();
   const audit = await auditRequest(data, requestId, '', 'export');
   try {
-    const result = needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    let result = isBrochureMatrix ? undefined
+      : needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    if (isBrochureMatrix) {
+      const read = await restoreKnowledgeCitations(businessContext, receipt.evidence, receipt.knowledgeRevision, {
+        mode: conversationDisclosureMode(), historical: true,
+      });
+      if (read.unavailable > 0) throw new ColliersError('CONFLICT');
+      if (read.liveEvidence.some(item => item.accessPolicy.classification === 'restricted')) throw new ColliersError('FORBIDDEN');
+      if (!canExportBrochureMatrix(read.liveEvidence, read.citations, true, read.unavailable)) {
+        throw new ColliersError('INVALID_EVIDENCE');
+      }
+      const buildingNames = await resolveBrochureBuildingNames(businessContext, receipt.input, read.citations);
+      result = brochureMatrixToQueryResult(
+        receipt.input, buildBrochureMatrix(receipt.input, read.citations, buildingNames), read.citations, read.liveEvidence,
+      );
+    }
     if (!result) throw new ColliersError('INVALID_EVIDENCE');
     const bytes = await buildXlsx(result);
     await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
@@ -481,7 +520,7 @@ export const exportEvidence = withAiRequest(async data => {
     await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx' });
     return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': 'attachment; filename="colliers-ai-result.xlsx"' } });
+      'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name)) } });
   } catch (error) {
     await audit.append(requestId, 'failed', { failureCode: errorDetails(error).error.code }).catch(() => undefined);
     throw error;

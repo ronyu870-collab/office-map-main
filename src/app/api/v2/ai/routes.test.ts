@@ -15,6 +15,7 @@ import { aiPitchSnapshot, runPitchDataAdapter } from '@/src/lib/pitch/business/a
 import { sourceCaption } from '@/src/lib/pitch/layout/source-caption';
 import { buildingId, fixture, requestFor, viewerId } from '@/src/features/colliers-ai/server/testFixture';
 import { privateConversationStore, type Turn } from '@/src/features/colliers-ai/server/conversations';
+import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
 import { identity } from '@/src/features/colliers-ai/server/testFixture';
 import { GET as status } from './status/route';
 import { POST as chat } from './chat/route';
@@ -654,8 +655,8 @@ describe('V2 authenticated routes', () => {
       const wire = response.text();
       const signal = await entered.promise;
       const total = timeout.mock.calls.find(([ms]) => ms > 40_000)?.[0];
-      expect(total).toBeGreaterThan(45_000);
-      expect(total).toBeLessThanOrEqual(50_000);
+      expect(total).toBeGreaterThan(100_000);
+      expect(total).toBeLessThanOrEqual(105_000);
       expect(signal?.aborted).toBe(false);
       deadline.abort(new DOMException('generation deadline', 'TimeoutError'));
       expect(signal?.aborted).toBe(true);
@@ -1255,6 +1256,7 @@ describe('V2 authenticated routes', () => {
     expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id }] });
     const response = await call(evidence);
     expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toContain('colliers-ai-rank_buildings-');
     expect(response.headers.get('content-disposition')).toContain('.xlsx');
     const workbook = XLSX.read(await response.arrayBuffer(), { type: 'array' });
     expect(XLSX.utils.sheet_to_json(workbook.Sheets['数据合计'] ?? workbook.Sheets['数据'], { header: 1 }).flat()).toContain(210);
@@ -1286,6 +1288,79 @@ describe('V2 authenticated routes', () => {
     const target = { year: 2027, quarter: 1 as const };
     await expect(runPitchDataAdapter(ctx, { ...snapshot.parameters, period: target, end: target }, 'zh'))
       .rejects.toThrow('PITCH_HANDOFF_CHANGED');
+  });
+
+  it('hides tools disabled in live control config from model activeTools', async () => {
+    const modelPolicy = { model: 'm-1', fallback: null, limits: { tokens: 60000, usd: 1, outputTokens: 2048, timeoutMs: 20000, attempts: 4, tools: 8 } };
+    Object.assign(db.control, {
+      version: '11111111-1111-4111-8111-111111111111',
+      models: [{
+        id: 'm-1', provider: 'deepseek', model: 'deepseek-flash', name: 'DeepSeek Flash', enabled: true,
+        verification: 'verified', verifiedAt: '2026-12-01T00:00:00Z', tools: true, structured: true, streaming: true,
+        reasoning: null, continuation: true, contextLimit: null, outputLimit: 4096,
+        inputRate: 0.3, cachedInputRate: null, outputRate: 1.2, currency: 'USD', priceSource: 'test', priceDate: null,
+      }],
+      config: {
+        protocol: 'ai-control-config/1',
+        modes: { quick: modelPolicy, professional: modelPolicy, deep: modelPolicy },
+        purposes: { semantic_intent: null, synthesis: null },
+        budget: { kind: 'observe', dailyUsd: 10, monthlyUsd: 100, testDailyUsd: 1, warningPercent: [80], providerLimits: { deepseek: null, openai: null }, modelLimits: {} },
+        disabledTools: ['rank_buildings', 'compare_brochure_clauses'],
+      },
+    });
+    const model = new MockLanguageModelV3({ doStream: [secondStep()] });
+    installMockModel(model);
+    const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('disabled-tools', '查询楼宇') }));
+    expect(await response.text()).toContain('data-turn-persisted');
+    const exposed = (model.doStreamCalls[0]?.tools ?? []).map(tool => tool.name);
+    expect(exposed).not.toContain('rank_buildings');
+    expect(exposed).not.toContain('compare_brochure_clauses');
+    expect(exposed).toContain('search_buildings');
+  });
+
+  it('exports a live brochure clause matrix to xlsx, hands it off to Pitch with conversation brief, and blocks after revocation', async () => {
+    const excerpt = '工作日加班空调按区计费 450 元/区/小时，吊顶净高 2.85 米。';
+    Object.assign(db.knowledge.passages[0], {
+      classification: 'internal',
+      excerpt,
+      chunkSha256: createHash('sha256').update(excerpt).digest('hex'),
+    });
+    const compareInput = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height'] };
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('compare_brochure_clauses', compareInput),
+      secondStep('合成金融大厦空调加时费 450 元/区/小时，净高 2.85 米。'),
+    ] }));
+    const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('brochure-export', '对比两栋楼空调加班费和净高') }));
+    const raw = await response.text();
+    expect(raw).toContain('data-turn-persisted');
+    const conversationId = response.headers.get('x-colliers-conversation-id')!;
+    const actor = identity();
+    const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
+    const primary = (await store.read(conversationId)).turns[0].evidence[0].evidence[0];
+    const ref = { evidenceId: primary.evidenceId, digest: primary.digest };
+
+    const exported = await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }));
+    expect(exported.status).toBe(200);
+    expect(exported.headers.get('content-disposition')).toContain('colliers-ai-compare_brochure_clauses-');
+    const workbook = XLSX.read(await exported.arrayBuffer(), { type: 'array' });
+    expect(JSON.stringify(XLSX.utils.sheet_to_json(workbook.Sheets['数据'], { header: 1 }))).toContain('450');
+
+    const ctx = { client: db.client, identity: actor, signal: new AbortController().signal };
+    const { snapshot } = await aiPitchSnapshot(ctx, { kind: 'ai-evidence', conversationId, ...ref }, 'zh');
+    expect(snapshot.content[0].title).toContain('楼书条款对比');
+    const handoffRead = await readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref });
+    expect(handoffRead.conversationBrief).toContain('对比两栋楼空调加班费和净高');
+    expect(handoffRead.conversationBrief).not.toContain('450');
+
+    // Reclassifying the brochure from internal -> restricted must immediately block export and Pitch handoff.
+    db.knowledge.passages[0].classification = 'restricted';
+    expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(403);
+    await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('QUERY_DENIED');
+
+    db.knowledge.passages[0].classification = 'internal';
+    db.knowledge.passages.splice(0);
+    expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(409);
+    await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
   });
 });
 

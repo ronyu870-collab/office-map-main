@@ -675,7 +675,7 @@ describe('/ai', () => {
     expect(String(mutations[2][1]?.body)).not.toContain(reference.digest);
   });
 
-  it('取消已经开始的流，移除中断内容并恢复草稿', async () => {
+  it('取消已经开始的流，保留未保存内容可复制并恢复草稿，清除后移除', async () => {
     let signal: AbortSignal | null | undefined;
     mockApi({ chat: init => stream(writer => {
       signal = init?.signal;
@@ -689,8 +689,13 @@ describe('/ai', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止' }));
     expect(await screen.findByText('已停止生成。')).toBeInTheDocument();
     expect(signal?.aborted).toBe(true);
-    expect(screen.queryByText('尚未完成')).not.toBeInTheDocument();
+    const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
+    expect(within(unconfirmed).getByText('尚未完成')).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制回答' })).toBeVisible();
+    expect(within(unconfirmed).queryByRole('button', { name: '有帮助' })).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('比较两个季度');
+    fireEvent.click(within(unconfirmed).getByRole('button', { name: '移除暂存内容' }));
+    expect(screen.queryByText('尚未完成')).not.toBeInTheDocument();
   });
 
   it('取消后一次点击原样重试，先发送原 ID，再按审计回执换新 ID', async () => {
@@ -820,7 +825,7 @@ describe('/ai', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each([35_000, 95_000])('原始 SSE 心跳可跨过 30 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
+  it.each([35_000, 140_000])('原始 SSE 心跳可跨过 30 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
     let writer!: ReadableStreamDefaultController<Uint8Array>;
     let questionId!: string;
     let requestSignal: AbortSignal | null | undefined;
@@ -842,12 +847,13 @@ describe('/ai', () => {
     const send = screen.getByRole('button', { name: '发送' });
     expect(send).toBeEnabled();
     fireEvent.click(send);
-    for (let elapsed = 10_000; elapsed < duration; elapsed += 10_000) {
+    const remainder = duration % 10_000 || 10_000;
+    for (let elapsed = 10_000; elapsed <= duration - remainder; elapsed += 10_000) {
       await advance(10_000);
       writer.enqueue(encoder.encode(': keep-alive\n\n'));
       await advance(0);
     }
-    await advance(duration % 10_000 - 1);
+    await advance(remainder - 1);
     expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
     expect(detailCalls()).toHaveLength(0);
     if (duration === 35_000) {
@@ -860,7 +866,7 @@ describe('/ai', () => {
         writer.close();
       });
       expect(screen.getByText('慢工具已完成。')).toBeVisible();
-      await advance(95_000);
+      await advance(140_000);
       expect(requestSignal?.aborted).toBe(false);
       expect(detailCalls()).toHaveLength(0);
     } else {
@@ -1097,9 +1103,12 @@ describe('/ai', () => {
     await openHistory();
     await sendQuestion('保持幂等的问题');
     expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('连接已中断');
-    expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
+    const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
+    expect(within(unconfirmed).getByText('生成了但未确认落盘')).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制回答' })).toBeVisible();
     view.unmount();
     render(<AiPage />);
+    expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
     const retry = await screen.findByRole('button', { name: '重试' });
     await waitFor(() => expect(retry).toBeEnabled());
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('保持幂等的问题');
@@ -1501,5 +1510,81 @@ describe('/ai', () => {
     fireEvent.click(await screen.findByRole('button', { name: emptyHistoryLabel }));
     expect(await screen.findByRole('alert')).toHaveTextContent('当前账号已无法查看此会话');
     expect(screen.queryByRole('button', { name: emptyHistoryLabel })).not.toBeInTheDocument();
+  });
+
+  it('渲染楼书条款对比矩阵、折叠原件卡片、支持导出/提案与网页研报入口，撤权后隐藏矩阵', async () => {
+    vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+    const b1 = '11111111-1111-4111-8111-111111111111';
+    const b2 = '22222222-2222-4222-8222-222222222222';
+    const docId = '33333333-3333-4333-8333-333333333333';
+    const chunkId = '44444444-4444-4444-8444-444444444444';
+    const sha = 'a'.repeat(64);
+    mockApi({
+      existing: true,
+      detail: () => Response.json({
+        conversation: { ...conversation, title: '两栋楼空调与净高比对' },
+        confirmedMessageIds: ['u-matrix'],
+        messages: [
+          { id: 'u-matrix', role: 'user', parts: [{ type: 'text', text: '对比两栋楼空调加时费和净高' }] },
+          {
+            id: 'a-matrix', role: 'assistant', parts: [
+              {
+                type: 'dynamic-tool', toolName: 'compare_brochure_clauses', toolCallId: 'tc-matrix', state: 'output-available',
+                input: { buildingIds: [b1, b2], topics: ['hvac', 'height'] },
+                output: {
+                  status: 'ok',
+                  evidence: [reference],
+                  exportableRows: [b1, b2],
+                  buildings: [{ buildingId: b1, name: '国贸大厦A座' }, { buildingId: b2, name: '正大中心' }],
+                  citations: [{
+                    documentId: docId, title: '国贸大厦A座2025楼书', buildingId: b1, buildingName: '国贸大厦A座', sourceSha256: sha,
+                    passages: [{ chunkId, locator: '第 4 页', pageNumber: 4, sectionLabel: '机电配置', excerpt: '空调加时费 500 元/小时', modelAllowed: true }],
+                  }],
+                  matrix: {
+                    topics: [{ id: 'hvac', label: '空调与加时费' }, { id: 'height', label: '净高与层高' }],
+                    buildings: [
+                      {
+                        buildingId: b1, buildingName: '国贸大厦A座',
+                        clauses: [
+                          { topic: 'hvac', status: 'conflict', summary: '400 元/小时 / 500 元/小时', sources: [{ documentId: docId, title: '国贸大厦A座2025楼书', chunkId, locator: '第 4 页', excerpt: '空调加时费 500 元/小时' }] },
+                          { topic: 'height', status: 'disclosed', summary: '净高 2.85 米', sources: [{ documentId: docId, title: '国贸大厦A座2025楼书', chunkId, locator: '第 4 页', excerpt: '净高 2.85 米' }] },
+                        ],
+                      },
+                      {
+                        buildingId: b2, buildingName: '正大中心',
+                        clauses: [
+                          { topic: 'hvac', status: 'undisclosed', summary: null, sources: [] },
+                          { topic: 'height', status: 'disclosed', summary: '净高 3.0 米', sources: [] },
+                        ],
+                      },
+                    ],
+                  },
+                  modelAllowed: true,
+                },
+              },
+              { type: 'text', text: '两栋楼在空调加时费上存在版本差异，建议签前复核。' },
+            ],
+          },
+        ],
+        evidence: [],
+      }),
+      document: () => apiError('DOCUMENT_UNAVAILABLE', 404),
+    });
+    render(<AiPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+    const matrixTable = await screen.findByRole('table', { name: '楼书条款对比' });
+    expect(within(matrixTable).getByText('国贸大厦A座')).toBeVisible();
+    expect(within(matrixTable).getByText('版本冲突 · 待核')).toBeVisible();
+    expect(within(matrixTable).getByText('未披露')).toBeVisible();
+    expect(screen.getByText('查看引用的原件（1 份）')).toBeVisible();
+    expect(screen.getByRole('button', { name: '导出 Excel' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '楼书条款对比 · 加入提案' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '网页研报' })).toHaveAttribute('href', `/research/ai/${conversation.id}`);
+
+    fireEvent.click(screen.getByText('查看引用的原件（1 份）'));
+    fireEvent.click(screen.getByRole('button', { name: '查看原件' }));
+    await waitFor(() => expect(screen.queryByRole('table', { name: '楼书条款对比' })).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent('权限已变更或原件已下线');
   });
 });

@@ -1,4 +1,5 @@
 import 'server-only';
+import { isTextUIPart, type UIMessage } from 'ai';
 import { z } from 'zod';
 import { loadDataAuthority, mayReadBusinessEvidence, verifyEvidence } from '@/src/lib/business-core';
 import { quarterSchema, quarterKey } from '@/src/lib/intelligence/query/contracts';
@@ -7,9 +8,12 @@ import { documentDataVersion } from '@/src/lib/pitch/business/document-version';
 import { pitchEvidenceDomain, type AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
 import type { PitchContext } from '@/src/lib/pitch/data/store';
 import { ColliersError } from './errors';
-import { privateConversationStore } from './conversations';
+import { privateConversationStore, type Turn } from './conversations';
+import { conversationDisclosureMode } from './disclosurePolicy';
 import { getColliersAiV2Status } from './featureFlag';
-import { refreshReceipt } from './history';
+import { refreshReceipt, validateStoredReceipt } from './history';
+import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
+import { restoreKnowledgeCitations } from './tools/knowledge';
 
 export async function readAiPitchEvidence(ctx: PitchContext, ref: AiEvidenceSource) {
   try { return await readReceipt(ctx, ref); }
@@ -18,6 +22,16 @@ export async function readAiPitchEvidence(ctx: PitchContext, ref: AiEvidenceSour
     if (error instanceof ColliersError && ['NOT_FOUND','INVALID_EVIDENCE','FORBIDDEN'].includes(error.code)) throw new Error('QUERY_DENIED');
     throw error;
   }
+}
+
+function messageText(message?: UIMessage) {
+  return message?.parts.filter(isTextUIPart).map(part => part.text).join('\n').replace(/\s+/g, ' ').trim() ?? '';
+}
+
+function buildConversationBrief(turn: Turn | undefined) {
+  if (!turn) return undefined;
+  const question = messageText(turn.user).slice(0, 240);
+  return question ? `提问：${question}` : undefined;
 }
 
 async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
@@ -30,17 +44,45 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   const account = privateConversationStore(client, actor, Buffer.from(key, 'hex'));
   const { conversation, turns } = await account.read(ref.conversationId);
   if (conversation.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
-  const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence[0]?.evidenceId === ref.evidenceId);
+  const ownerTurn = turns.find(turn => turn.evidence.some(item => item.evidence[0]?.evidenceId === ref.evidenceId));
+  const receipt = ownerTurn?.evidence.find(item => item.evidence[0]?.evidenceId === ref.evidenceId);
   const primary = receipt?.evidence[0];
   const domain = receipt && pitchEvidenceDomain(receipt.name);
-  if (!receipt?.result || !primary || !verifyEvidence(primary, ref.digest) || !domain) throw new Error('QUERY_DENIED');
+  const isBrochureMatrix = receipt?.name === 'compare_brochure_clauses';
+  if (!receipt || (!isBrochureMatrix && !receipt.result) || !primary || !verifyEvidence(primary, ref.digest) || !domain) {
+    throw new Error('QUERY_DENIED');
+  }
   const context = { client, actor, request: new Request('http://localhost/', { signal }) };
-  const { result: live, chart } = await refreshReceipt(context, receipt, true);
-  const result = resultViewSchema.parse(receipt.result);
-  if (!live || documentDataVersion([result]) !== documentDataVersion([resultViewSchema.parse(live)]))
-    throw new Error('PITCH_HANDOFF_CHANGED');
+  let result: ReturnType<typeof resultViewSchema.parse>;
+  let chart: Awaited<ReturnType<typeof refreshReceipt>>['chart'];
+  if (isBrochureMatrix) {
+    if (!authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
+    validateStoredReceipt(context, receipt, false);
+    if (receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').length === 0) {
+      throw new Error('QUERY_DENIED');
+    }
+    const read = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, {
+      mode: conversationDisclosureMode(), historical: true,
+    });
+    if (read.unavailable > 0) throw new Error('PITCH_HANDOFF_CHANGED');
+    if (read.liveEvidence.some(item => item.accessPolicy.classification === 'restricted')) throw new Error('QUERY_DENIED');
+    if (!canExportBrochureMatrix(read.liveEvidence, read.citations, true, read.unavailable)) throw new Error('QUERY_DENIED');
+    const buildingNames = await resolveBrochureBuildingNames(context, receipt.input, read.citations);
+    result = resultViewSchema.parse(brochureMatrixToQueryResult(
+      receipt.input, buildBrochureMatrix(receipt.input, read.citations, buildingNames), read.citations, read.liveEvidence,
+    ));
+  } else {
+    const refreshed = await refreshReceipt(context, receipt, true);
+    const stored = resultViewSchema.parse(receipt.result);
+    if (!refreshed.result || documentDataVersion([stored]) !== documentDataVersion([resultViewSchema.parse(refreshed.result)])) {
+      throw new Error('PITCH_HANDOFF_CHANGED');
+    }
+    result = stored;
+    chart = refreshed.chart;
+  }
   await mayReadBusinessEvidence(context, authority.permissionRevision);
   await account.read(ref.conversationId);
+  const conversationBrief = buildConversationBrief(ownerTurn);
   const periods = z.array(quarterSchema).safeParse(Array.isArray(primary.period) ? primary.period : [primary.period]);
   const quarters = periods.success ? periods.data.sort((a,b) => a.year - b.year || a.quarter - b.quarter) : [];
   const end = quarters.at(-1);
@@ -51,8 +93,9 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   const period = end ?? (dataAsOf
     ? { year: Number(dataAsOf.slice(0,4)), quarter: Math.ceil(Number(dataAsOf.slice(5,7))/3) } : null);
   const { permissionRevision, policyVersion } = primary.accessPolicy;
-  return { result, chart, tool: receipt.name, evidence: receipt.evidence, domain, period, periodKey: end ? quarterKey(end) : '',
-    from: range.success ? range.data.from : dataAsOf, dataAsOf,
+  const pitchSources = isBrochureMatrix ? [primary] : receipt.evidence;
+  return { result, chart, tool: receipt.name, evidence: pitchSources, domain, period, periodKey: end ? quarterKey(end) : '',
+    from: range.success ? range.data.from : dataAsOf, dataAsOf, conversationBrief,
     periodLabel: range.success ? range.data.from + ' – ' + range.data.to
       : end ? [...new Set([quarterKey(quarters[0]), quarterKey(end)])].join(' – ') : undefined,
     binding: { domain, permissionRevision, policyVersion } as const };

@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import {
@@ -11,7 +12,7 @@ import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePo
 import { resultContext } from '../../result-context';
 import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
 import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
-import { buildBrochureMatrix } from './brochureClauses';
+import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './brochureClauses';
 import { readBusinessTool } from './read';
 import { comparisonOptions, isKnowledgeTool, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
@@ -85,10 +86,12 @@ export function createBusinessTools(input: {
   onModelEvidence?: (input: { sources?: string[]; permissionDenied?: boolean; conflicting?: boolean }) => void;
   disclosureMode?: DisclosureMode;
   maxCalls?: number;
+  disabledTools?: Iterable<string>;
 }) {
   const { context, authority, destination } = input;
   const mode = input.disclosureMode ?? conversationDisclosureMode();
   const disclosure = mode === 'strict' ? knowledgeDisclosure(destination) : undefined;
+  const disabled = new Set(input.disabledTools ?? []);
   let state = input.previous;
   let calls = 0;
   let stateCall = 0;
@@ -109,6 +112,7 @@ export function createBusinessTools(input: {
         const signal = options.abortSignal ?? context.request.signal;
         const request = new Request(context.request.url, { headers: context.request.headers, signal });
         try {
+          if (disabled.has(name)) throw new Error('AGENT_TOOL_DISABLED');
           const call = ++calls;
           if (call > maxCalls) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
           if (name === 'query_map_selection' && !input.mapSelection) throw new Error('QUERY_DENIED');
@@ -167,11 +171,36 @@ export function createBusinessTools(input: {
             }
           }
           const knowledge = 'knowledgeRevision' in data ? data : undefined;
-          const receipt = { name, input: effective, evidence, result, toolCallId: options.toolCallId, ...(knowledge && {
+          const brochureWrapper = knowledge && name === 'compare_brochure_clauses'
+            ? (() => {
+                const parsed = toolSchemas.compare_brochure_clauses.parse(effective);
+                const buildingIds = parsed.buildingIds.map(id => id.toLowerCase());
+                const restricted = evidence.some(item => item.accessPolicy.classification === 'restricted');
+                return createEvidence({
+                  sourceType: 'compare_brochure_clauses',
+                  sourceVersion: createHash('sha256').update(JSON.stringify([effective, evidence.map(item => item.digest)])).digest('hex'),
+                  observedAt: null,
+                  period: null,
+                  entityIds: buildingIds,
+                  metric: 'brochure_clause_matrix',
+                  unit: null,
+                  scope: { toolCallId: options.toolCallId, buildingIds, topics: parsed.topics },
+                  value: { topics: parsed.topics, buildingIds },
+                  quality: { evidenceCount: evidence.length },
+                  accessPolicy: accessPolicy(context.actor, {
+                    ...authority,
+                    classification: restricted ? 'restricted' : 'internal',
+                    exportAllowedAtRead: authority.grants.includes('export:internal') && !restricted && evidence.length > 0,
+                  }),
+                });
+              })()
+            : undefined;
+          const storedEvidence = brochureWrapper ? [brochureWrapper, ...evidence] : evidence;
+          const receipt = { name, input: effective, evidence: storedEvidence, result, toolCallId: options.toolCallId, ...(knowledge && {
             knowledgeRevision: knowledge.knowledgeRevision, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount,
           }) };
           await input.beforeResult?.(receipt);
-          const restored = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, { mode, disclosure });
+          const restored = knowledge && await restoreKnowledgeCitations(toolContext, storedEvidence, knowledge.knowledgeRevision, { mode, disclosure });
           // Entity resolution supplies a lookup result without replacing the current filter scope.
           if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state)) {
             stateCall = call;
@@ -179,11 +208,19 @@ export function createBusinessTools(input: {
           }
           input.onResult(receipt, state);
           const citations = restored && restored.citations;
-          if (knowledge && citations) {
+          if (knowledge && citations && restored) {
             knowledgeReceipts.set(options.toolCallId, receipt);
+            const brochureNames = name === 'compare_brochure_clauses'
+              ? await resolveBrochureBuildingNames(toolContext, effective, citations) : undefined;
+            const matrix = name === 'compare_brochure_clauses'
+              ? buildBrochureMatrix(effective, citations, brochureNames) : undefined;
+            const exportableRows = matrix && canExportBrochureMatrix(restored.liveEvidence, citations, authority.grants.includes('export:internal'), restored.unavailable)
+              ? matrix.buildings.map(building => building.buildingId) : undefined;
+            const buildings = matrix?.buildings.map(({ buildingId, buildingName }) => ({ buildingId, name: buildingName }));
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
-              citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: evidence.map(summarizeEvidence),
-              ...(name === 'compare_brochure_clauses' && { matrix: buildBrochureMatrix(effective, citations) }),
+              citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: storedEvidence.map(summarizeEvidence),
+              ...(matrix && { matrix, buildings }),
+              ...(exportableRows && { exportableRows }),
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
@@ -216,7 +253,7 @@ export function createBusinessTools(input: {
       },
       toModelOutput: async ({ output, toolCallId }) => {
         if (output.status === 'error') {
-          if (output.code === 'FORBIDDEN') input.onModelEvidence?.({ permissionDenied: true });
+          if (output.code === 'FORBIDDEN' || output.code === 'TOOL_DISABLED') input.onModelEvidence?.({ permissionDenied: true });
           return { type: 'text', value: output.message };
         }
         if (output.status === 'clarification') return { type: 'text', value: output.message ?? '请明确行业范围。' };
@@ -227,8 +264,9 @@ export function createBusinessTools(input: {
               if (name === 'compare_brochure_clauses') {
                 const { citations } = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, disclosure });
                 if (citations.every(citation => citation.passages.every(passage => passage.modelAllowed))) {
-                  const matrix = buildBrochureMatrix(receipt.input, citations);
-                  if (mode === 'strict') receipt.evidence.forEach(item => input.onKnowledgeDisclosed?.(item));
+                  const buildingNames = await resolveBrochureBuildingNames(context, receipt.input, citations);
+                  const matrix = buildBrochureMatrix(receipt.input, citations, buildingNames);
+                  if (mode === 'strict') receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').forEach(item => input.onKnowledgeDisclosed?.(item));
                   input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)),
                     conflicting: matrix.buildings.some(row => row.clauses.some(cell => cell.status === 'conflict')) });
                   return { type: 'json', value: { matrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };

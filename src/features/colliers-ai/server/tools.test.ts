@@ -42,14 +42,14 @@ describe('V2 rollout', () => {
   });
 });
 
-function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal, maxCalls?: number) {
+function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal, maxCalls?: number, disabledTools?: string[]) {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
   const jobs: (() => Promise<void>)[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools', undefined, { signal }), actor: identity() },
     mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
-    onResult: receipt => { receipts.push(receipt); }, scheduleKnowledge: job => { jobs.push(job); }, maxCalls });
+    onResult: receipt => { receipts.push(receipt); }, scheduleKnowledge: job => { jobs.push(job); }, maxCalls, disabledTools });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
     const result = await tools[name]!.execute!(input, { toolCallId: name, messages: [], context: {} });
     if (Symbol.asyncIterator in result) throw new Error('Unexpected streaming tool fixture');
@@ -893,7 +893,10 @@ describe('shared knowledge tools', () => {
     customizeKnowledgeSearch(db, (_, result) => { result.candidates = result.candidates.filter(citation => citation.documentId !== ungranted.documentId); });
     const input = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height', 'parking'] };
     const output = await db.call('compare_brochure_clauses', input);
-    expect(output).toMatchObject({ matrix: { buildings: [
+    expect(output).toMatchObject({
+      exportableRows: [buildingId, cbdBuildingId],
+      buildings: [{ buildingId }, { buildingId: cbdBuildingId }],
+      matrix: { buildings: [
       { buildingId, clauses: [
         { topic: 'hvac', status: 'conflict', sources: [{ title: older.title, pageNumber: 3 }, { title: newer.title, locator: '第 4 页' }] },
         { topic: 'height', status: 'disclosed', summary: '吊顶下净高 2.80 米' },
@@ -913,12 +916,22 @@ describe('shared knowledge tools', () => {
     vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
     const { call, knowledge, tools } = toolsFixture();
     const excerpt = '物业管理费 30 元/平方米/月。';
-    Object.assign(knowledge.passages[0], { excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') });
+    Object.assign(knowledge.passages[0], { classification: 'restricted', excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') });
     const input = { buildingIds: [buildingId, cbdBuildingId], topics: ['management'] };
     const output = await call('compare_brochure_clauses', input);
     expect(JSON.stringify(output)).toContain(excerpt.trim());
+    expect(output).not.toHaveProperty('exportableRows');
     const model = await tools.compare_brochure_clauses.toModelOutput!({ input, output, toolCallId: 'compare_brochure_clauses' });
     expect(JSON.stringify(model)).not.toMatch(/matrix|物业管理费|disclosed/);
+  });
+
+  it('blocks tools listed in disabledTools before running any backend query', async () => {
+    const { call, calls, tools } = toolsFixture(undefined, 'profile', undefined, undefined, ['rank_buildings']);
+    const output = await call('rank_buildings', { field: 'height', limit: 3 });
+    expect(output).toMatchObject({ status: 'error', code: 'TOOL_DISABLED', message: '该查询能力当前已暂停。' });
+    expect(calls.some(entry => entry.name === 'ai_query_snapshot_read')).toBe(false);
+    const model = await tools.rank_buildings.toModelOutput!({ input: { field: 'height', limit: 3 }, output, toolCallId: 'rank_buildings' });
+    expect(model).toEqual({ type: 'text', value: '该查询能力当前已暂停。' });
   });
 
   it('registers all native schemas and rejects forged disclosure or storage arguments', () => {

@@ -14,6 +14,7 @@ const errors = {
   NO_DATA: [422, '当前获权范围内没有符合条件的正式数据。'],
   PERIOD_REQUIRED: [422, '请明确查询期间。'],
   POLICY_DENIED: [403, '当前数据或账号不允许调用此模型。'],
+  TOOL_DISABLED: [403, '该查询能力当前已暂停。'],
   BUDGET_EXCEEDED: [429, '本次查询超过模型预算。'],
   RATE_LIMITED: [429, '模型服务繁忙，请稍后重试。'],
   TIMEOUT: [504, '本次查询超时，请稍后重试。'],
@@ -51,6 +52,7 @@ function classify(error: unknown): ErrorCode {
     case 'QUERY_UNAUTHENTICATED': return 'UNAUTHENTICATED';
     case 'QUERY_DENIED': return 'FORBIDDEN';
     case 'POLICY_DENIED': return 'POLICY_DENIED';
+    case 'AGENT_TOOL_DISABLED': case 'TOOL_DISABLED': return 'TOOL_DISABLED';
     case 'BUDGET_EXCEEDED': return 'BUDGET_EXCEEDED';
     case 'BUSINESS_SCOPE_TOO_LARGE': case 'LEASE_SNAPSHOT_LIMIT': return 'LIMIT_REACHED';
     case 'EMPTY_SCOPE': case 'NO_FORMAL_PERIOD': return 'NO_DATA';

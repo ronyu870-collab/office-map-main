@@ -235,6 +235,9 @@ export async function restoreKnowledgeCitations(context: BusinessQueryContext, e
   if (!revision) throw new ColliersError('INVALID_EVIDENCE');
   const passages: BoundPassage[] = [];
   const accessibleEvidence: Evidence[] = [];
+  const liveEvidence: Evidence[] = [];
+  const wrapper = evidence.find(item => item.sourceType === 'compare_brochure_clauses');
+  const chunkEvidence = evidence.filter(item => item.sourceType !== 'compare_brochure_clauses');
   let unavailable = 0;
   const recheck = async (prior: Evidence) => {
     if (prior.accessPolicy.permissionRevision !== revision) throw new ColliersError('INVALID_EVIDENCE');
@@ -247,23 +250,25 @@ export async function restoreKnowledgeCitations(context: BusinessQueryContext, e
     }
   };
   const concurrency = 8;
-  for (let offset = 0; offset < evidence.length; offset += concurrency) {
-    const batch = evidence.slice(offset, offset + concurrency);
+  for (let offset = 0; offset < chunkEvidence.length; offset += concurrency) {
+    const batch = chunkEvidence.slice(offset, offset + concurrency);
     const current = await Promise.all(batch.map(recheck));
     current.forEach((passage, index) => {
       if (!passage) unavailable++;
       else {
         passages.push({ ...passage, modelAllowed: options.mode === 'open' || passage.modelAllowed });
         accessibleEvidence.push(batch[index]);
+        liveEvidence.push(passage.evidence);
       }
     });
   }
-  if (!evidence.length && !options.historical) {
+  if (!chunkEvidence.length && !options.historical) {
     // An empty search still binds to a grant. Check it without re-embedding the previous question.
     const access = await searchHybridKnowledge(knowledgeContext(context), { query: '资料', limit: 1 });
     if (!access.allowed || access.permissionRevision !== revision) throw new ColliersError('FORBIDDEN');
   }
-  return { citations: groupCitations(passages), unavailable, accessibleEvidence };
+  const combinedAccessible = wrapper && unavailable === 0 ? [wrapper, ...accessibleEvidence] : accessibleEvidence;
+  return { citations: groupCitations(passages), unavailable, accessibleEvidence: combinedAccessible, liveEvidence };
 }
 
 export async function modelKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], mode: DisclosureMode,
@@ -271,6 +276,7 @@ export async function modelKnowledgeCitations(context: BusinessQueryContext, evi
   const citations = [];
   const visible: Evidence[] = [];
   for (const item of evidence) {
+    if (item.sourceType === 'compare_brochure_clauses') continue;
     if (mode === 'strict' && item.accessPolicy.externalModel === 'prohibited') continue;
     const current = await recheckKnowledgeEvidence(context, item, disclosure).catch(error => {
       if (mode === 'open' && error instanceof ColliersError && error.code === 'FORBIDDEN') return undefined;

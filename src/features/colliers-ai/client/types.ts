@@ -4,10 +4,11 @@ import type { assessPeriodCoverage } from '@/src/lib/business-core/semantics';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 import { cellText, units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
 import type { ConversationSummary } from '../server/conversations';
+import type { BrochureMatrix } from '../server/tools/brochureClauses';
 import type { KnowledgeCitation } from '../server/tools/knowledge';
 import type { BusinessState } from '../server/memory';
 
-export type { ConversationSummary, KnowledgeCitation };
+export type { BrochureMatrix, ConversationSummary, KnowledgeCitation };
 
 export type ColliersAiStatus = ({ enabled: false; rollout: 'off' } | { enabled: true; rollout: 'actor' | 'cohort' | 'global' }) & {
   model: { role: string } & ({ available: true; provider: string } | { available: false; reason: string });
@@ -34,6 +35,7 @@ export type ToolOutputPayload =
     unindexedAuthorizedCount?: number;
     unavailableCitationCount?: number;
     citations?: KnowledgeCitation[];
+    matrix?: BrochureMatrix;
     table?: ToolTablePayload;
     coverage?: ReturnType<typeof assessPeriodCoverage>;
     buildings?: { buildingId: string; name: string | null }[];

@@ -13,7 +13,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 45_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 45_000;
 const STREAM_IDLE_TIMEOUT_MS = 30_000;
-const STREAM_TOTAL_TIMEOUT_MS = 95_000;
+const STREAM_TOTAL_TIMEOUT_MS = 140_000;
 
 const timeoutError = () => new ColliersAiClientError('查询超时，请稍后重试。', 504, 'TIMEOUT');
 const disconnectedError = () => new ColliersAiClientError('连接已中断，回答未完整接收。', 503, 'DISCONNECTED');
@@ -215,6 +215,7 @@ const transport = new DefaultChatTransport<UIMessage>({
 export function createConversationChat(id: string, messages?: UIMessage[], confirmedMessageIds?: string[]) {
   let confirmed = new Set(confirmedMessageIds);
   let pending: { id: string; confirmation?: { title?: string } } | undefined;
+  let lastUnconfirmedAssistant: UIMessage | undefined;
   const chat = new Chat({ id, messages, transport, onData(part) {
     const receipt = part.data;
     if (part.type === 'data-turn-persisted' && receipt && typeof receipt === 'object'
@@ -226,6 +227,11 @@ export function createConversationChat(id: string, messages?: UIMessage[], confi
   return {
     chat,
     isConfirmed: (questionId: string | undefined) => questionId !== undefined && confirmed.has(questionId),
+    takeUnconfirmedAssistant() {
+      const snapshot = lastUnconfirmedAssistant;
+      lastUnconfirmedAssistant = undefined;
+      return snapshot;
+    },
     restore(messages: UIMessage[], confirmedMessageIds?: string[]) {
       confirmed = new Set(confirmedMessageIds);
       chat.messages = messages;
@@ -235,12 +241,19 @@ export function createConversationChat(id: string, messages?: UIMessage[], confi
       const previous = chat.messages;
       const turn: NonNullable<typeof pending> = { id: message.id };
       pending = turn;
+      lastUnconfirmedAssistant = undefined;
       try {
         await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection } });
         if (turn.confirmation) confirmed.add(message.id);
         return turn.confirmation;
       } finally {
-        if (!turn.confirmation) chat.messages = previous;
+        if (!turn.confirmation) {
+          const added = chat.messages.slice(previous.length);
+          const partial = added.findLast(item => item.role === 'assistant'
+            && item.parts.some(part => isTextUIPart(part) && part.text.trim().length > 0));
+          if (partial) lastUnconfirmedAssistant = { ...partial, parts: [...partial.parts] };
+          chat.messages = previous;
+        }
       }
     },
   };
