@@ -80,7 +80,7 @@ describe('P2 AI, map and original historical snapshot navigation', () => {
     window.history.replaceState(null, '', buildingAnalysisHref(ids, 'compare'));
     client.submit.mockResolvedValue({ status: 'running', requestId: ids[0] });
     await open();
-    expect(screen.getByRole('textbox')).toHaveValue('比较选中楼宇最新有数据季度的净有效租金和空置面积');
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('比较选中楼宇最新有数据季度的净有效租金和空置面积'));
     expect(screen.getByText('来自地图 · 已选择 2 栋楼宇')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
     await waitFor(() => expect(client.submit).toHaveBeenCalledWith(scope,

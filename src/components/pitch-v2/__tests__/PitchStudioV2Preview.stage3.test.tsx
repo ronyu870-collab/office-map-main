@@ -6,7 +6,10 @@ import type { PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 
 const requestMock = vi.hoisted(() => vi.fn());
-vi.mock('../client', () => ({ pitchRequest: requestMock }));
+vi.mock('../client', async original => ({
+  ...await original<typeof import('../client')>(),
+  pitchRequest: requestMock,
+}));
 
 const candidates: OutlineBuildingCandidate[] = [
   {
@@ -130,7 +133,7 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
     };
 
     fireEvent.click(screen.getByRole('button', { name: '精简文字' }));
-    expect(onRefine).toHaveBeenCalledWith(expect.objectContaining({ deck }));
+    expect(onRefine).toHaveBeenCalledWith(expect.objectContaining({ deck }), expect.any(AbortSignal));
     if (editWhileWaiting) edit();
     resolveRefine({ deck: { ...deck, title: '过期 AI 稿', slides: [{ ...deck.slides[0], title: '旧画布' }, deck.slides[1]] },
       summary: '已精简', changes: ['调整标题'], mode: 'ai' });

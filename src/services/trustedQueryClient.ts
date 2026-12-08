@@ -6,6 +6,7 @@ import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNav
 import type { AgentProgressEvent } from '@/src/lib/intelligence/agent/agentStreamProtocol';
 import { buildingContextSchema, type BuildingContext } from '@/src/lib/intelligence/query/buildingCards';
 import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import type { DeliveryReceipt, DeliveryReport, DeliveryView } from '@/src/lib/intelligence/query/delivery';
 const receipts = new WeakMap<object, DeliveryReceipt>();
 const sha256 = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)))).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -97,18 +98,16 @@ export const queryScopeKey = (scope: QueryClientScope) => JSON.stringify([scope.
 
 async function call(path: string, scope: QueryClientScope, signal: AbortSignal, body?: unknown,
   downloadResultId?: string, onStreamProgress?: (event: AgentProgressEvent) => void): Promise<unknown> {
-  const controller = new AbortController();
-  let timedOut = false;
-  const relay = () => controller.abort(signal.reason);
-  if (signal.aborted) relay(); else signal.addEventListener('abort', relay, { once: true });
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, path === '/capabilities' ? 15000 : path === '/receipt' ? 10000 : 90000);
-  try { return await callOnce(path, scope, controller.signal, body, downloadResultId, onStreamProgress); }
-  catch (error) {
+  const timeoutMs = path === '/capabilities' ? 15_000 : path === '/receipt' ? 10_000 : 90_000;
+  try {
+    return await withRequestTimeout(timeoutMs, signal, requestSignal =>
+      callOnce(path, scope, requestSignal, body, downloadResultId, onStreamProgress));
+  } catch (error) {
     if (signal.aborted) throw signal.reason;
-    if (timedOut) throw new QueryClientError('timeout', '等待查询响应超时。');
+    if (error instanceof Error && error.name === 'TimeoutError') throw new QueryClientError('timeout', '等待查询响应超时。');
     if (error instanceof TypeError) throw new QueryClientError('network', '网络连接中断。');
     throw error;
-  } finally { clearTimeout(timer); signal.removeEventListener('abort', relay); }
+  }
 }
 
 function deliveryError(failure: DeliveryFailure) {

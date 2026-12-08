@@ -160,6 +160,7 @@ let detail: ReturnType<typeof initial>,
   writes: Record<string, unknown>[],
   revisions: Map<number, ReturnType<typeof initial>>,
   failTaskPoll = false,
+  beforeTaskPoll: ((signal?: AbortSignal | null) => Promise<void>) | undefined,
   unrenderableLayoutPage: number | undefined,
   failCompletedRead = false,
   completedTask = false,
@@ -202,6 +203,7 @@ beforeEach(() => {
   promotionPlanBuilding = undefined;
   sitePlanBuildingIds = undefined;
   failTaskPoll = false;
+  beforeTaskPoll = undefined;
   unrenderableLayoutPage = undefined;
   failCompletedRead = false;
   completedTask = false;
@@ -328,6 +330,7 @@ beforeEach(() => {
       } else if (c.action === "retry" && proposalRetry) {
         body = { id: c.taskId, state: "queued", attempts: 1, workflow: "proposal" };
       } else if (c.action === "status") {
+        if (beforeTaskPoll) await beforeTaskPoll(init?.signal);
         if (failTaskPoll) throw new Error("生成进度网络中断");
         body = proposalRetry ? { id: c.taskId, state: "completed", attempts: 2, workflow: "proposal", source_project_id: proposalId } : {
           id: c.taskId,
@@ -1751,11 +1754,28 @@ it("recovers progress after a network failure without duplicating generation or 
   expect(
     screen.queryByRole("button", { name: "重试生成" }),
   ).not.toBeInTheDocument();
+  const requested = Promise.withResolvers<AbortSignal | null | undefined>();
+  const release = Promise.withResolvers<void>();
+  beforeTaskPoll = signal => {
+    requested.resolve(signal);
+    return release.promise;
+  };
+  await user.click(retry);
+  expect(screen.getByText("正在重新查询生成进度")).toBeVisible();
+  expect(retry).toBeDisabled();
+  await user.click(retry);
+  const signal = await requested.promise;
+  await user.click(retry);
+  expect(signal?.aborted).toBe(false);
+  expect(writes.filter((c) => c.action === "status")).toHaveLength(2);
+  await act(async () => release.resolve());
+  expect(retry).toBeEnabled();
+  expect(screen.getByText("暂时无法读取生成进度")).toBeVisible();
   failTaskPoll = false;
   await user.click(retry);
   await screen.findByRole("button", { name: "重试生成" }, { timeout: 3000 });
   expect(writes.filter((c) => c.action === "start")).toHaveLength(0);
-  expect(writes.filter((c) => c.action === "status")).toHaveLength(2);
+  expect(writes.filter((c) => c.action === "status")).toHaveLength(3);
 });
 
 it("keeps the old page until a completed generation can actually be read, then recovers without a second generation", async () => {
@@ -1780,7 +1800,8 @@ it("keeps the old page until a completed generation can actually be read, then r
     initial().slides[0].content.title,
   );
   expect(screen.getByRole("button", { name: "导出" })).toBeDisabled();
-  expect(screen.getByText("页面已生成，正在读取结果")).toBeVisible();
+  expect(screen.getByText("页面已生成，暂时无法读取结果")).toBeVisible();
+  expect(screen.queryByText("页面已生成，正在读取结果")).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "取消生成" }),
   ).not.toBeInTheDocument();

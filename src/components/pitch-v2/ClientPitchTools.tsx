@@ -6,6 +6,7 @@ import { tourRequestSchema, tourSlotLabels, tourSlots } from '@/src/lib/pitch-v2
 import { chartNumber, layoutChartGraphic, signedChartNumber } from '@/src/lib/pitch-v2/commercial-graphics';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { boxStyle } from './SlideFrame';
 import styles from './presentation.module.css';
 
@@ -190,10 +191,11 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, at
       attempts.current.set(key, requestId);
       pending.current = true;
       setBusy(true);
-      const response = await fetch(`/api/intelligence/pitch/shared/${shareId}/tour-request`, {
-        method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed.data), signal: AbortSignal.timeout(10_000),
-      });
+      const response = await withRequestTimeout(10_000, undefined, signal =>
+        fetch(`/api/intelligence/pitch/shared/${shareId}/tour-request`, {
+          method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(parsed.data), signal,
+        }));
       if (response.ok) { attempts.current.clear(); onBooked(); }
       else setError(response.status === 403 || response.status === 404
         ? tr('预约已关闭，请联系项目顾问', 'Booking is closed. Contact your advisor.')

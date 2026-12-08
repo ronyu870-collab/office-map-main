@@ -1,4 +1,5 @@
 'use client';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import * as React from 'react';
 import { z } from 'zod';
 import { Button } from '@/src/components/ui';
@@ -11,12 +12,30 @@ type Grant={organizationId:string;region:string|null;city:string|null;businessLi
 type Props={userId:string;simulated:boolean;scopes:Grant[];themes:{id:string;current_version:number}[];categories:{id:string;names:Record<string,string>}[];onProject:(id:string)=>Promise<void>};
 const row=z.object({id:z.string(),names:z.record(z.string(),z.string()),state:z.string(),current_version:z.number(),kind:z.string().optional(),is_test_data:z.boolean()}).passthrough();
 const catalogSchema=z.object({recipes:z.array(recipeSchema),dynamic:z.array(z.object({id:z.string(),name:z.string(),status:z.string(),reason:z.string()}))});
-function useBusinessCall(userId:string,simulated:boolean){return React.useCallback(async(input:Record<string,unknown>,write=false,path='business')=>{
-  if(simulated)throw new Error('请先退出模拟身份。');const {data}=await supabase.auth.getSession();if(data.session?.user.id!==userId)throw new Error('登录身份已变化。');
-  const query=new URLSearchParams(Object.entries(input).filter(([,v])=>v!==undefined&&v!=='').map(([k,v])=>[k,String(v)]));
-  const response=await fetch('/api/intelligence/pitch/'+path+(write?'':'?'+query),{method:write?'POST':'GET',cache:'no-store',headers:{Authorization:'Bearer '+data.session.access_token,...(write?{'Content-Type':'application/json'}:{})},...(write?{body:JSON.stringify(input)}:{})});
-  const body=await response.json();if(!response.ok)throw new Error(body.error??'操作未完成。');return body;
-},[userId,simulated]);}
+function useBusinessCall(userId: string, simulated: boolean) {
+  const lifetime = React.useRef(new AbortController());
+  React.useEffect(() => {
+    if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
+    const current = lifetime.current;
+    return () => current.abort();
+  }, [userId, simulated]);
+  return React.useCallback(async (input: Record<string, unknown>, write = false, path = 'business') =>
+    withRequestTimeout(write ? 45_000 : 25_000, lifetime.current.signal, async signal => {
+      if (simulated) throw new Error('请先退出模拟身份。');
+      const { data } = await supabase.auth.getSession();
+      signal.throwIfAborted();
+      if (data.session?.user.id !== userId) throw new Error('登录身份已变化。');
+      const query = new URLSearchParams(Object.entries(input).filter(([,v]) => v !== undefined && v !== '').map(([k,v]) => [k, String(v)]));
+      const response = await fetch('/api/intelligence/pitch/' + path + (write ? '' : '?' + query), {
+        method: write ? 'POST' : 'GET', cache: 'no-store', signal,
+        headers: { Authorization: 'Bearer ' + data.session.access_token, ...(write ? { 'Content-Type': 'application/json' } : {}) },
+        ...(write ? { body: JSON.stringify(input) } : {}),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error ?? '操作未完成。');
+      return body;
+    }), [userId, simulated]);
+}
 function initialProfile(kind:string,content:SlideContent) {
   const t=(v='')=>({[content.locale]:v}),body=content.blocks.flatMap(b=>b.kind==='paragraph'?[b.text]:[]).join('\n');
   if(kind==='corporate')return {kind,coverage:'regional',fallbackFor:[],brief:t(body),detailed:t(body),capabilities:[],honors:[],metrics:[],photos:[]};

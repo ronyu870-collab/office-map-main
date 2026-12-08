@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { isRestrictedTeamSlide, reusablePitchSlide, teamSourceError, teamSlideSchema, teamSlidesSchema, type TeamSlide, type TeamSlideSource } from '@/src/lib/pitch-v2/team-slides';
 import type { PitchSlide } from '@/src/lib/pitch-v2/types';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
 
 const path = '/api/intelligence/pitch/v2/team-slides';
@@ -14,16 +15,23 @@ function localSlides(account?: string): TeamSlide[] {
   } catch { return []; }
 }
 
-async function teamFetch(account: string | undefined, init?: RequestInit, query = ''): Promise<Response | undefined> {
+async function teamFetch(account: string | undefined, init?: RequestInit, query = '') {
   if (!account || navigator.onLine === false) return;
   try {
-    const headers = await pitchHeaders();
-    const response = await fetch(path + query, {
-      ...init, cache: 'no-store', headers: { ...headers, ...(init?.body !== undefined && { 'Content-Type': 'application/json' }) },
+    return await withRequestTimeout(init ? 60_000 : 20_000, init?.signal, async signal => {
+      const headers = await pitchHeaders();
+      signal.throwIfAborted();
+      const response = await fetch(path + query, {
+        ...init, cache: 'no-store', signal, headers: { ...headers, ...(init?.body !== undefined && { 'Content-Type': 'application/json' }) },
+      });
+      if (offline.includes(response.status)) return;
+      return { ok: response.ok, status: response.status, payload: await response.json().catch(() => null) };
     });
-    if (offline.includes(response.status)) return;
-    return response;
-  } catch { return undefined; }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      return { ok: false, status: 408, payload: { error: error.message } };
+    }
+  }
 }
 
 export function useTeamSlides(account?: string) {
@@ -32,6 +40,7 @@ export function useTeamSlides(account?: string) {
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
   const sequence = useRef(0);
+  const saveAttempt = useRef<{ key: string; id: string }>(null);
 
   function persist(items: TeamSlide[]) {
     setLocal(items);
@@ -43,7 +52,7 @@ export function useTeamSlides(account?: string) {
     const request = ++sequence.current;
     const response = await teamFetch(account);
     if (sequence.current !== request) return;
-    const value = response?.ok ? teamSlidesSchema.safeParse(await response.json().catch(() => null)) : undefined;
+    const value = response?.ok ? teamSlidesSchema.safeParse(response.payload) : undefined;
     if (sequence.current === request) setRemote(value?.success ? value.data.items : []);
   }
 
@@ -54,22 +63,27 @@ export function useTeamSlides(account?: string) {
     if (!slide) return '请补全页面';
     const current = [...new Map([...localSlides(account), ...local].map(item => [item.id, item])).values()];
     if ([...remote, ...current].some(item => JSON.stringify(item.slide) === JSON.stringify(slide))) return '已收藏';
-    const id = crypto.randomUUID();
+    const key = JSON.stringify([account, slide]);
+    if (saveAttempt.current?.key !== key) saveAttempt.current = { key, id: crypto.randomUUID() };
+    const { id } = saveAttempt.current;
     operation.current = true;
     setBusy(true);
     sequence.current++;
     try {
       const response = await teamFetch(account, { method: 'POST', body: JSON.stringify({ id, slide, source: provenance }) });
       if (!response) {
+        saveAttempt.current = null;
         if (current.length >= 60) return '本机收藏已满';
         return persist([{ id, slide, canDelete: true }, ...current]) ? '已存本机' : '仅本页暂存';
       }
       if (!response.ok) {
-        const error = await response.json().catch(() => null);
+        if (response.status !== 408) saveAttempt.current = null;
+        const error = response.payload;
         return typeof error?.error === 'string' ? error.error : '收藏失败';
       }
-      const result = teamSlideSchema.safeParse(await response.json().catch(() => null));
+      const result = teamSlideSchema.safeParse(response.payload);
       if (!result.success) return '收藏失败';
+      saveAttempt.current = null;
       setRemote(items => [result.data, ...items.filter(item => item.id !== id)]);
       return '已收藏';
     } finally {
@@ -89,7 +103,8 @@ export function useTeamSlides(account?: string) {
     sequence.current++;
     try {
       const response = await teamFetch(account, { method: 'DELETE' }, '?id=' + encodeURIComponent(id));
-      if (!response?.ok) return response?.status === 403 ? '没有删除权限' : '删除失败';
+      if (!response?.ok) return response?.status === 403 ? '没有删除权限'
+        : response?.status === 408 && typeof response.payload?.error === 'string' ? response.payload.error : '删除失败';
       setRemote(items => items.filter(item => item.id !== id));
       return '已删除';
     } finally {

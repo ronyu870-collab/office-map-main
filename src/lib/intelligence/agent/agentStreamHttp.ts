@@ -14,11 +14,27 @@ const encode = new TextEncoder();
  * existing audit, identity and source checks have succeeded. */
 export function handleAgentStream(request: Request, dependencies: ReturnType<typeof queryHttpDependencies>): Response {
   const aborter = new AbortController();
+  const signal = AbortSignal.any([request.signal, aborter.signal]);
   const source = new ReadableStream<Uint8Array>({
     start(writer) {
       let closed = false;
+      const heartbeat = setInterval(() => {
+        if (!closed && (writer.desiredSize ?? 0) > 0) {
+          writer.enqueue(encode.encode(': keep-alive\n\n'));
+        }
+      }, 10_000);
+      const stop = () => {
+        clearInterval(heartbeat);
+        signal.removeEventListener('abort', stop);
+        if (!closed) {
+          closed = true;
+          try { writer.close(); } catch { /* Cancellation closed the stream. */ }
+        }
+      };
+      if (signal.aborted) { stop(); return; }
+      signal.addEventListener('abort', stop, { once: true });
       const emit = async (event: StreamEvent) => {
-        if (aborter.signal.aborted || closed) throw new Error('AGENT_STREAM_CANCELLED');
+        if (signal.aborted || closed) throw new Error('AGENT_STREAM_CANCELLED');
         const payload = JSON.stringify(agentStreamEventSchema.parse(event));
         if (encode.encode(payload).byteLength > MAX_EVENT_BYTES)
           throw new Error('AGENT_STREAM_EVENT_TOO_LARGE');
@@ -28,11 +44,9 @@ export function handleAgentStream(request: Request, dependencies: ReturnType<typ
         try {
           const headers = new Headers(request.headers);
           headers.set('accept-encoding', 'identity');
-          const forwarded = new Request(request, {
-            headers, signal: AbortSignal.any([request.signal, aborter.signal]),
-          });
+          const forwarded = new Request(request, { headers, signal });
           const response = await handleAgentSubmission(forwarded, dependencies, emit);
-          if (aborter.signal.aborted) return;
+          if (signal.aborted) return;
           const result = await response.json();
           if (response.status === 202 && result?.status === 'already_received') {
             await emit({ type: 'run_already_received', requestId: result.requestId });
@@ -54,15 +68,12 @@ export function handleAgentStream(request: Request, dependencies: ReturnType<typ
           }
           await emit({ type: 'run_completed', reply: result, receipt: { deliveryToken, bodySha256 } });
         } catch {
-          if (!aborter.signal.aborted) {
+          if (!signal.aborted) {
             try { await emit({ type: 'run_failed', status: 503, failureCode: 'stream_interrupted', message: 'AI 流式连接中断，不能确认请求已完成。' }); }
             catch { /* Closed clients cannot receive error events. */ }
           }
         } finally {
-          if (!closed) {
-            closed = true;
-            try { writer.close(); } catch { /* Cancellation closed the stream. */ }
-          }
+          stop();
         }
       })();
     },
@@ -70,7 +81,7 @@ export function handleAgentStream(request: Request, dependencies: ReturnType<typ
   });
   return new Response(source, { status: 200, headers: {
     'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'private, no-store, no-transform',
+    'Cache-Control': 'private, no-cache, no-store, no-transform',
     'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff',
     'Vary': 'Authorization, X-Colliers-Impersonate-User',
   } });

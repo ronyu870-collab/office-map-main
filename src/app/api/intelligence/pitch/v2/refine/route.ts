@@ -2,6 +2,7 @@ import { pitchJson, pitchRefineWriting, withPitchRequest } from '@/src/lib/pitch
 import { refinePitchDeck, refineRequestSchema } from '@/src/lib/pitch-v2/refine';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export const POST = withPitchRequest(async context => {
   const input = refineRequestSchema.safeParse(await context.request.json().catch(() => null));

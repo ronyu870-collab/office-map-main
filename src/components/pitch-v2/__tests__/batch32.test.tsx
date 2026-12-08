@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { teamCapacityError, teamSourceError } from '@/src/lib/pitch-v2/team-slides';
@@ -7,10 +7,14 @@ import { PitchWorkbench } from '../PitchWorkbench';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 import { pitchHeaders, pitchRequest } from '../client';
 
-vi.mock('../client', () => ({ pitchHeaders: vi.fn(), pitchRequest: vi.fn() }));
+vi.mock('../client', async original => ({
+  ...await original<typeof import('../client')>(),
+  pitchHeaders: vi.fn(),
+  pitchRequest: vi.fn(),
+}));
 
 beforeEach(() => { localStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段和公开需求', async () => {
   vi.mocked(pitchRequest).mockRejectedValue(new Error('测试已捕获请求'));
@@ -30,7 +34,7 @@ it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段�
   await waitFor(() => expect(pitchRequest).toHaveBeenCalled());
   expect(vi.mocked(pitchRequest).mock.lastCall).toMatchObject(['plan', {
     prompt: '为望京做办公选址', privateBrief: true, briefMaterial: { areaSqm: 1800, markets: ['望京-酒仙桥'] },
-  }]);
+  }, expect.any(AbortSignal)]);
   expect(JSON.stringify(vi.mocked(pitchRequest).mock.lastCall)).not.toMatch(/919191|712712|微信转发|过期报价|110000/);
 });
 
@@ -114,6 +118,29 @@ it('受限提案在发送请求前拒绝收藏，联机到达上限时原样显�
   expect(await screen.findByText(teamCapacityError)).toBeVisible();
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(localStorage.getItem('pitch-v2-team-slides:owner')).toBeNull();
+});
+
+it('团队收藏超时后解除等待，重试沿用同一请求编号', async () => {
+  vi.useFakeTimers();
+  const sample = createSampleSiteSelectionDeck();
+  vi.mocked(pitchHeaders).mockResolvedValue({ Authorization: 'Bearer fixture' });
+  const fetchMock = vi.fn((_url: string, init: RequestInit): Promise<Response> => {
+    const { id, slide } = JSON.parse(String(init.body));
+    return fetchMock.mock.calls.length === 1 ? new Promise<Response>(() => {})
+      : Promise.resolve(Response.json({ id, slide, canDelete: true }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render(<PitchStudioV2Preview initialDeck={{ ...sample, slides: sample.slides.slice(0, 1) }} teamAccount="owner" />);
+  const favorite = screen.getAllByRole('button', { name: '收藏到团队页' })[0];
+  fireEvent.click(favorite);
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(screen.getByText('请求超时，请稍后重试。')).toBeVisible();
+  expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
+  expect(favorite).toBeEnabled();
+  expect(localStorage.getItem('pitch-v2-team-slides:owner')).toBeNull();
+  await act(async () => { fireEvent.click(favorite); });
+  expect(screen.getByText('已收藏')).toBeVisible();
+  expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body);
 });
 
 it('团队区位页插入有其他候选坐标的提案后仍保留收藏的完整地图', async () => {

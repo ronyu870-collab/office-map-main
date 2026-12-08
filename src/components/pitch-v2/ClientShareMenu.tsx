@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
 import type { ApprovedShareSource } from '@/src/lib/pitch/workspace/client-share-source';
 import { pitchClientSharePath } from '@/src/lib/pitch/workspace/shareLink';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
 import styles from './pitch-v2.module.css';
 
@@ -35,22 +36,34 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
   const menu = useRef<HTMLDetailsElement>(null);
   const link = useRef<HTMLInputElement>(null);
   const readSequence = useRef(0);
+  const readController = useRef<AbortController>(null);
   const drafting = useRef(false);
   const publishing = useRef(false);
-  const cancelRead = useCallback(() => { readSequence.current++; }, []);
+  const cancelRead = useCallback(() => {
+    readSequence.current++;
+    readController.current?.abort();
+  }, []);
   const projectId = sourceProject?.projectId;
   const revision = sourceProject?.revision;
   const request = useRef<{ key: string; id: string }>(undefined);
 
   const refresh = useCallback(async (nextOffset = 0) => {
     if (!projectId || !revision || publishing.current) return;
-    const sequence = ++readSequence.current;
+    cancelRead();
+    const sequence = readSequence.current;
+    const controller = new AbortController();
+    readController.current = controller;
     setFetching(true);
     setReadError(false);
     try {
       const query = new URLSearchParams({ action: 'share_v2_insights', projectId, revision: String(revision) });
       if (nextOffset) query.set('offset', String(nextOffset));
-      const response = await fetch('/api/intelligence/pitch/workspace?' + query, { cache: 'no-store', headers: await pitchHeaders() });
+      const { response, payload } = await withRequestTimeout(20_000, controller.signal, async signal => {
+        const headers = await pitchHeaders();
+        signal.throwIfAborted();
+        const response = await fetch('/api/intelligence/pitch/workspace?' + query, { cache: 'no-store', headers, signal });
+        return { response, payload: response.ok ? await response.json() : null };
+      });
       if (readSequence.current !== sequence) return;
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
@@ -61,8 +74,7 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
         setReadError(true);
         return;
       }
-      const receipt = shareInsightsSchema.safeParse(await response.json());
-      if (readSequence.current !== sequence) return;
+      const receipt = shareInsightsSchema.safeParse(payload);
       if (!receipt.success) {
         setReadError(true);
         return;
@@ -80,9 +92,12 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
     } catch {
       if (readSequence.current === sequence) setReadError(true);
     } finally {
-      if (readSequence.current === sequence) setFetching(false);
+      if (readSequence.current === sequence) {
+        readController.current = null;
+        setFetching(false);
+      }
     }
-  }, [projectId, revision, historyOnly]);
+  }, [projectId, revision, historyOnly, cancelRead]);
 
   useEffect(() => {
     function close(event: PointerEvent) {
@@ -140,15 +155,21 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
     publishing.current = true;
     setBusy(true);
     try {
-      let headers: Awaited<ReturnType<typeof pitchHeaders>>;
-      try { headers = await pitchHeaders(); }
-      catch { setError('请先登录工作台，再创建客户链接。'); return; }
-      const response = await fetch('/api/intelligence/pitch/workspace?action=share_v2_create', {
-        method: 'POST', cache: 'no-store',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expiresInDays: days, clientApproved: true, requestId, sourceProject, allowTourBooking }),
+      const shared = await withRequestTimeout(60_000, undefined, async signal => {
+        const headers = await pitchHeaders().catch(() => null);
+        signal.throwIfAborted();
+        if (!headers) return null;
+        const response = await fetch('/api/intelligence/pitch/workspace?action=share_v2_create', {
+          method: 'POST', cache: 'no-store', signal,
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            expiresInDays: days, clientApproved: true, requestId, sourceProject, allowTourBooking,
+          }),
+        });
+        return { response, payload: await response.json().catch(() => null) };
       });
-      const payload = await response.json().catch(() => null);
+      if (!shared) { setError('请先登录工作台，再创建客户链接。'); return; }
+      const { response, payload } = shared;
       if (!response.ok) {
         if (response.status < 500) request.current = undefined;
         setError(response.status === 401 ? '请先登录工作台，再创建客户链接。'

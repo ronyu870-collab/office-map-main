@@ -10,6 +10,7 @@ const syncSchema = z.object({
 });
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export const POST = withPitchRequest(async context => {
   const parsed = syncSchema.safeParse(await context.request.json().catch(() => null));
