@@ -1,7 +1,7 @@
 import Image from 'next/image';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
-  colliersDefaultMedia, isColliersBidKind, isColliersShellVariant,
+  colliersDefaultMedia, colliersIconPath, isColliersBidKind, isColliersShellVariant, type ColliersIconId,
 } from '@/src/lib/presentation/colliers-brand';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
@@ -1375,6 +1375,14 @@ function DecisionMatrix({ slide, onChange, colors }: {
   </>;
 }
 
+const scenarioIconIds: readonly ColliersIconId[] = ['office-tower', 'building-star', 'strategy-play'];
+const feeCommitIconIds: readonly ColliersIconId[] = ['handshake', 'cost-savings', 'checklist'];
+const streamIconIds: readonly ColliersIconId[] = ['contract-sign', 'blueprint-ruler', 'project-gear', 'key-handover'];
+
+function ColliersIcon({ id, tone = 'cobalt', size = 22 }: { id: ColliersIconId; tone?: 'cobalt' | 'ink'; size?: number }) {
+  return <Image className={styles.colliersIcon} src={colliersIconPath(id, tone)} alt="" width={size} height={size} unoptimized aria-hidden="true" />;
+}
+
 function ScenarioOptionsView({ slide, onChange, heading }: {
   slide: SlideOf<'scenario-options'>; onChange: Update<SlideOf<'scenario-options'>>; heading: ReactNode;
 }) {
@@ -1435,7 +1443,10 @@ function ScenarioOptionsView({ slide, onChange, heading }: {
     <div className={styles.colliersScenarioGrid} style={{ '--cols': slide.scenarios.length } as CSSProperties}>
       {slide.scenarios.map((sc, i) => <section key={i} className={styles.colliersScenarioCol} data-recommended={Boolean(sc.recommended)}>
         <div className={styles.colliersScenarioHead}>
-          <h3><InlineText label={`情景 ${i + 1} 名称`} value={sc.name} onChange={name => updateScenario(i, { name })} /></h3>
+          <span className={styles.colliersIconTitle}>
+            <ColliersIcon id={sc.recommended ? 'building-star' : scenarioIconIds[i % scenarioIconIds.length]} tone={sc.recommended ? 'cobalt' : 'ink'} />
+            <h3><InlineText label={`情景 ${i + 1} 名称`} value={sc.name} onChange={name => updateScenario(i, { name })} /></h3>
+          </span>
           <button type="button" className={styles.colliersPreferBtn} aria-pressed={Boolean(sc.recommended)}
             onClick={() => setRecommended(i)}>
             {sc.recommended ? tr('首选推荐', 'Preferred') : tr('设为首选', 'Set preferred')}
@@ -1467,6 +1478,9 @@ function ScenarioOptionsView({ slide, onChange, heading }: {
             </li>)}
           </ul>
         </div>
+        {sc.timing && <p className={styles.colliersScenarioTiming}>
+          <InlineText label={`情景 ${i + 1} 时间窗`} value={sc.timing} onChange={timing => updateScenario(i, { timing: timing || undefined })} />
+        </p>}
       </section>)}
     </div>
   </div>;
@@ -1540,23 +1554,23 @@ function CaseStudyView({ slide, onChange, buildingPhotos, heading }: {
       <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
       <div className={styles.colliersCaseSteps}>
         <section>
-          <span>01</span>
+          <ColliersIcon id="checklist" tone="ink" size={24} />
           <div>
-            <h3>{tr('核心挑战', 'Challenge')}</h3>
+            <h3>01 · {tr('核心挑战', 'Challenge')}</h3>
             <p><InlineText label="核心挑战" value={slide.challenge} onChange={challenge => onChange({ ...slide, challenge })} /></p>
           </div>
         </section>
         <section>
-          <span>02</span>
+          <ColliersIcon id="strategy-play" tone="ink" size={24} />
           <div>
-            <h3>{tr('高力策略', 'Strategy')}</h3>
+            <h3>02 · {tr('高力策略', 'Strategy')}</h3>
             <p><InlineText label="高力策略" value={slide.strategy} onChange={strategy => onChange({ ...slide, strategy })} /></p>
           </div>
         </section>
         <section data-focus="true">
-          <span>03</span>
+          <ColliersIcon id="trophy" tone="cobalt" size={24} />
           <div>
-            <h3>{tr('交付成果', 'Outcome')}</h3>
+            <h3>03 · {tr('交付成果', 'Outcome')}</h3>
             <p><InlineText label="交付成果" value={slide.outcome} onChange={outcome => onChange({ ...slide, outcome })} /></p>
           </div>
         </section>
@@ -1611,8 +1625,19 @@ function FeeStructureView({ slide, onChange, heading }: {
     </div>
     <aside className={styles.colliersFeeRail}>
       <h3>{tr('利益绑定与服务边界', 'Alignment & scope')}</h3>
-      <Notes items={slide.commitments} bounds={[1, 3]} numbered label="服务承诺"
-        onChange={commitments => onChange({ ...slide, commitments })} />
+      <div className={styles.colliersCommitList}>
+        {slide.commitments.map((item, i) => <section key={i} className={styles.colliersCommitItem}>
+          <ColliersIcon id={feeCommitIconIds[i % feeCommitIconIds.length]} tone="cobalt" size={22} />
+          <div>
+            <h4><InlineText label={`服务承诺 ${i + 1} 标题`} value={item.heading} onChange={heading => onChange({
+              ...slide, commitments: slide.commitments.map((c, idx) => idx === i ? { ...c, heading } : c),
+            })} /></h4>
+            <p><InlineText label={`服务承诺 ${i + 1} 正文`} value={item.body} onChange={body => onChange({
+              ...slide, commitments: slide.commitments.map((c, idx) => idx === i ? { ...c, body } : c),
+            })} /></p>
+          </div>
+        </section>)}
+      </div>
     </aside>
   </div>;
 }
@@ -1634,7 +1659,8 @@ function WorkstreamRoadmapView({ slide, onChange, heading }: {
         </span>)}
       </div>
       {slide.streams.map((stream, si) => <div key={si} className={styles.colliersGanttRow}>
-        <strong className={styles.colliersStreamName}>
+        <strong className={`${styles.colliersStreamName} ${styles.colliersIconTitle}`}>
+          <ColliersIcon id={streamIconIds[si % streamIconIds.length]} tone={si === 0 ? 'cobalt' : 'ink'} size={20} />
           <InlineText label={`工作流 ${si + 1} 名称`} value={stream.name} onChange={name => onChange({
             ...slide, streams: slide.streams.map((s, idx) => idx === si ? { ...s, name } : s),
           })} />
