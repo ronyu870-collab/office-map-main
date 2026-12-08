@@ -1524,77 +1524,100 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
     case 'market-overview': {
       rule(margin, 32, contentWidth, accent, 1.5);
-      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 64 }, 23, ink, true, 'left', serifTitle);
+      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 62 }, 23, ink, true, 'left', serifTitle);
       const kpiIcons: readonly ColliersIconId[] = ['market-trend', 'office-tower', 'building-search', 'accelerate-up'];
       const metrics = slide.metrics.slice(0, 4);
+      const parsePct = (raw: string) => {
+        const m = raw.match(/(\d+(?:\.\d+)?)\s*%/);
+        return m ? Math.max(0, Math.min(100, Number(m[1]))) : null;
+      };
+      const takeawayTag = tr('高力研判', 'Colliers View');
+      const cleanTakeaway = slide.takeaway.replace(/^(?:高力研判[：:]\s*|Colliers View[：:]\s*)/i, '');
       if (slide.variant === 'trend-implications') {
-        const leftW = 266;
-        const step = Math.min(86, 352 / metrics.length);
+        const leftW = 274;
+        fill({ x: margin, y: 110, w: leftW, h: 356 }, soft, { shape: 'rectangle' });
+        fill({ x: margin, y: 110, w: leftW, h: 2.5 }, accent, { shape: 'rectangle' });
+        const step = Math.min(86, 344 / metrics.length);
         metrics.forEach((m, i) => {
-          const my = 112 + i * step;
-          rule(margin, my, leftW, i === 0 ? accent : line, i === 0 ? 2 : .75);
-          brandIcon(kpiIcons[i % kpiIcons.length], margin, my + 10, 18, i === 0 ? 'cobalt' : 'ink');
-          write(m.label, { x: margin + 24, y: my + 10, w: leftW - 24, h: 20 }, 14, secondary);
-          write(m.value, { x: margin, y: my + 34, w: leftW, h: 28 }, 21, i === 0 ? accent : ink, true);
-          if (m.delta) write(m.delta, { x: margin, y: my + 62, w: leftW, h: 20 }, 13.5, i === 0 ? accent : secondary);
+          const my = 118 + i * step;
+          if (i) rule(margin + 16, my, leftW - 32, line, .75);
+          brandIcon(kpiIcons[i % kpiIcons.length], margin + 16, my + 10, 18, i === 0 ? 'cobalt' : 'ink');
+          write(m.label, { x: margin + 40, y: my + 10, w: leftW - 56, h: 20 }, 13.5, secondary);
+          write(m.value, { x: margin + 16, y: my + 34, w: leftW - 32, h: 28 }, 22, i === 0 ? accent : ink, true);
+          if (m.delta) write(m.delta, { x: margin + 16, y: my + 62, w: leftW - 32, h: 18 }, 13, i === 0 ? accent : secondary, i === 0);
         });
-        const divX = margin + 284;
-        marks.push({ kind: 'line', x1: divX, y1: 112, x2: divX, y2: 464, color: line, thickness: .75 });
-        const rx = margin + 302;
-        const rw = contentWidth - 302;
-        write(tr('市场趋势信号', 'Market trend signal'), { x: rx, y: 112, w: 224, h: 22 }, 14, secondary, true);
-        write(tr('对客户的影响与高力策略', 'Client impact & Colliers strategy'), { x: rx + 236, y: 112, w: rw - 236, h: 22 }, 14, accent, true);
-        rule(rx, 138, rw, ink, 1);
+        const rx = margin + 298;
+        const rw = contentWidth - 298;
+        write(tr('市场趋势信号', 'Market trend signal'), { x: rx, y: 112, w: 226, h: 22 }, 14, secondary, true);
+        fill({ x: rx + 236, y: 108, w: rw - 236, h: 28 }, highlightSoft, { shape: 'rectangle' });
+        write(tr('对客户的影响与高力策略', 'Client impact & Colliers strategy'), { x: rx + 248, y: 113, w: rw - 260, h: 22 }, 14, accent, true);
+        rule(rx, 138, 226, ink, 1);
+        rule(rx + 236, 138, rw - 236, accent, 1.5);
         const trends = slide.trends.slice(0, 4);
-        const tStep = Math.min(92, 276 / trends.length);
+        const tStep = Math.min(90, 272 / trends.length);
         trends.forEach((item, ti) => {
           const ty = 146 + ti * tStep;
-          if (ti) rule(rx, ty, rw, line, .75);
-          write(String(ti + 1).padStart(2, '0'), { x: rx, y: ty + 10, w: 26, h: 22 }, 15, accent, true);
-          write(item.trend, { x: rx + 30, y: ty + 10, w: 194, h: tStep - 16 }, 14, ink, true);
-          write(item.impact, { x: rx + 236, y: ty + 10, w: rw - 236, h: tStep - 16 }, 13.5, secondary);
+          if (ti) rule(rx, ty, 226, line, .75);
+          write(String(ti + 1).padStart(2, '0'), { x: rx, y: ty + 10, w: 32, h: 28 }, 20, accent, true);
+          write(item.trend, { x: rx + 36, y: ty + 12, w: 188, h: tStep - 16 }, 14, ink, true);
+          fill({ x: rx + 236, y: ty + 6, w: rw - 236, h: tStep - 12 }, '#F6F9FE', { shape: 'rectangle' });
+          fill({ x: rx + 236, y: ty + 6, w: 2, h: tStep - 12 }, accent, { shape: 'rectangle' });
+          write(item.impact, { x: rx + 248, y: ty + 12, w: rw - 260, h: tStep - 18 }, 13.5, ink);
         });
-        fill({ x: rx, y: 422, w: rw, h: 44 }, highlightSoft, { shape: 'rectangle' });
-        fill({ x: rx, y: 422, w: 2.5, h: 44 }, accent, { shape: 'rectangle' });
-        brandIcon('accelerate-up', rx + 10, 434, 18, 'cobalt');
-        write(slide.takeaway, { x: rx + 34, y: 428, w: rw - 42, h: 36 }, 13.5, ink, true);
+        fill({ x: rx, y: 420, w: rw, h: 46 }, highlightSoft, { shape: 'rectangle' });
+        fill({ x: rx, y: 420, w: 2.5, h: 46 }, accent, { shape: 'rectangle' });
+        brandIcon('accelerate-up', rx + 12, 434, 18, 'cobalt');
+        write(takeawayTag, { x: rx + 36, y: 433, w: 68, h: 22 }, 13.5, accent, true);
+        write(cleanTakeaway, { x: rx + 106, y: 425, w: rw - 116, h: 38 }, 13.5, ink, true);
       } else {
-        const colW = contentWidth / metrics.length;
+        const gap = 14;
+        const colW = (contentWidth - (metrics.length - 1) * gap) / metrics.length;
         metrics.forEach((m, i) => {
-          const mx = margin + i * colW;
-          const innerW = colW - 18;
-          if (i) marks.push({ kind: 'line', x1: mx - 10, y1: 114, x2: mx - 10, y2: 188, color: line, thickness: .75 });
-          brandIcon(kpiIcons[i % kpiIcons.length], mx, 114, 18, i === 0 ? 'cobalt' : 'ink');
-          write(m.label, { x: mx + 24, y: 114, w: innerW - 24, h: 20 }, 14, secondary);
-          write(m.value, { x: mx, y: 140, w: innerW, h: 28 }, 21, i === 0 ? accent : ink, true);
-          if (m.delta) write(m.delta, { x: mx, y: 170, w: innerW, h: 20 }, 13.5, i === 0 ? accent : secondary);
+          const mx = margin + i * (colW + gap);
+          const isLead = i === 0;
+          fill({ x: mx, y: 110, w: colW, h: 86 }, isLead ? highlightSoft : soft, { shape: 'rectangle' });
+          fill({ x: mx, y: 110, w: colW, h: isLead ? 2.5 : 1 }, isLead ? accent : line, { shape: 'rectangle' });
+          brandIcon(kpiIcons[i % kpiIcons.length], mx + 12, 121, 18, isLead ? 'cobalt' : 'ink');
+          write(m.label, { x: mx + 36, y: 121, w: colW - 46, h: 20 }, 13.5, secondary);
+          write(m.value, { x: mx + 12, y: 145, w: colW - 24, h: 28 }, 22, isLead ? accent : ink, true);
+          if (m.delta) write(m.delta, { x: mx + 12, y: 174, w: colW - 24, h: 18 }, 13, isLead ? accent : secondary, isLead);
         });
-        const tY = 204;
+        const tY = 208;
         fill({ x: margin, y: tY, w: contentWidth, h: 32 }, soft, { shape: 'rectangle' });
         const cols: [string, number, number][] = [
-          [tr('核心商圈', 'Submarket'), margin + 8, 118],
-          [tr('净有效租金', 'Net Eff. Rent'), margin + 130, 128],
-          [tr('空置率', 'Vacancy'), margin + 262, 84],
-          [tr('未来供应', 'New Supply'), margin + 350, 124],
-          [tr('高力议价研判', 'Colliers Advisory Signal'), margin + 478, contentWidth - 484],
+          [tr('核心商圈', 'Submarket'), margin + 12, 114],
+          [tr('净有效租金', 'Net Eff. Rent'), margin + 130, 124],
+          [tr('空置率', 'Vacancy'), margin + 258, 108],
+          [tr('未来供应', 'New Supply'), margin + 372, 112],
+          [tr('高力议价研判', 'Colliers Advisory Signal'), margin + 488, contentWidth - 498],
         ];
         cols.forEach(([label, cx, cw], ci) => write(label, { x: cx, y: tY + 7, w: cw, h: 20 }, 13.5, ci === 4 ? accent : secondary, true));
         rule(margin, tY + 32, contentWidth, ink, 1);
         const rows = slide.submarkets.slice(0, 5);
-        const rowH = Math.min(44, 178 / rows.length);
+        const rowH = Math.min(43, 174 / rows.length);
+        const maxVac = Math.max(30, ...rows.map(r => parsePct(r.vacancy) ?? 0));
         rows.forEach((row, ri) => {
-          const ry = tY + 36 + ri * rowH;
+          const ry = tY + 34 + ri * rowH;
+          if (ri % 2 === 1) fill({ x: margin, y: ry, w: contentWidth, h: rowH }, '#F8FAFE', { shape: 'rectangle' });
           if (ri) rule(margin, ry, contentWidth, line, .75);
-          write(row.name, { x: cols[0][1], y: ry + 10, w: cols[0][2], h: rowH - 12 }, 14, ink, true);
-          write(row.rent, { x: cols[1][1], y: ry + 10, w: cols[1][2], h: rowH - 12 }, 14, ink);
-          write(row.vacancy, { x: cols[2][1], y: ry + 10, w: cols[2][2], h: rowH - 12 }, 14, accent, true);
-          write(row.supply, { x: cols[3][1], y: ry + 10, w: cols[3][2], h: rowH - 12 }, 13.5, secondary);
-          write(row.signal, { x: cols[4][1], y: ry + 8, w: cols[4][2], h: rowH - 10 }, 13.5, ink);
+          const pct = parsePct(row.vacancy);
+          if (pct !== null && pct >= 24) fill({ x: margin, y: ry + 8, w: 2.5, h: rowH - 16 }, accent, { shape: 'rectangle' });
+          write(row.name, { x: cols[0][1], y: ry + 11, w: cols[0][2], h: rowH - 14 }, 14, ink, true);
+          write(row.rent, { x: cols[1][1], y: ry + 11, w: cols[1][2], h: rowH - 14 }, 14, ink);
+          write(row.vacancy, { x: cols[2][1], y: ry + 7, w: cols[2][2], h: 20 }, 14, accent, true);
+          if (pct !== null) {
+            const trackW = 74;
+            fill({ x: cols[2][1], y: ry + 29, w: trackW, h: 3.5 }, '#DCE6FA', { shape: 'rectangle' });
+            fill({ x: cols[2][1], y: ry + 29, w: Math.max(8, Math.round(trackW * pct / maxVac)), h: 3.5 }, accent, { shape: 'rectangle' });
+          }
+          write(row.supply, { x: cols[3][1], y: ry + 11, w: cols[3][2], h: rowH - 14 }, 13.5, secondary);
+          write(row.signal, { x: cols[4][1], y: ry + 11, w: cols[4][2], h: rowH - 14 }, 13.5, ink);
         });
         fill({ x: margin, y: 424, w: contentWidth, h: 42 }, highlightSoft, { shape: 'rectangle' });
         fill({ x: margin, y: 424, w: 2.5, h: 42 }, accent, { shape: 'rectangle' });
         brandIcon('market-trend', margin + 12, 435, 20, 'cobalt');
-        write(slide.takeaway, { x: margin + 40, y: 433, w: contentWidth - 52, h: 28 }, 14, ink, true);
+        write(takeawayTag, { x: margin + 40, y: 434, w: 72, h: 22 }, 14, accent, true);
+        write(cleanTakeaway, { x: margin + 116, y: 434, w: contentWidth - 128, h: 24 }, 14, ink, true);
       }
       rule(margin, 478, contentWidth, line, .75);
       write(slide.sourceNote ?? slide.periodLabel ?? tr(`${COLLIERS_BRAND_ZH} · 市场概览与洞察`, `${COLLIERS_BRAND_EN} · Market Overview`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
@@ -1605,34 +1628,45 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const hlIcons: readonly ColliersIconId[] = ['map-location', 'office-tower', 'esg-tree', 'key-handover'];
       const specs = slide.specs.slice(0, 4);
       const highlights = slide.highlights.slice(0, 4);
+      const pillBox = (text: string, rightEdge: number, y: number, maxW = 148) => {
+        const estW = Math.min(maxW, Math.max(76, Math.round(Array.from(text).reduce((s, ch) => s + (/[\u3000-\u9fff㎡]/.test(ch) ? 13 : 7.5), 0) + 18)));
+        const px = rightEdge - estW;
+        fill({ x: px, y, w: estW, h: 22 }, highlightSoft, { shape: 'rectangle' });
+        write(text, { x: px + 4, y: y + 2, w: estW - 8, h: 18 }, 13, accent, true, 'center');
+        return estW;
+      };
       if (slide.variant === 'spec-cards') {
-        rule(margin, 32, 546, accent, 1.5);
-        write(slide.title, { x: margin, y: 40, w: 546, h: 64 }, 22, ink, true, 'left', serifTitle);
-        write(slide.positioning, { x: margin, y: 108, w: 546, h: 26 }, 14, accent, true);
-        const photoX = width - margin - 286;
-        photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: photoX, y: 32, w: 286, h: 108 }, surface);
-        marks.push({ kind: 'line', x1: photoX, y1: 32, x2: photoX, y2: 140, color: accent, thickness: 2 });
-        const gapX = 24;
+        rule(margin, 32, 514, accent, 1.5);
+        write(slide.title, { x: margin, y: 40, w: 514, h: 66 }, 22, ink, true, 'left', serifTitle);
+        write(slide.positioning, { x: margin, y: 112, w: 514, h: 24 }, 14, accent, true);
+        const photoW = 318;
+        const photoX = width - margin - photoW;
+        photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: photoX, y: 32, w: photoW, h: 114 }, surface);
+        marks.push({ kind: 'line', x1: photoX, y1: 32, x2: photoX, y2: 146, color: accent, thickness: 2.5 });
+        const gapX = 22;
+        const gapY = 14;
         const colW = (contentWidth - gapX) / 2;
-        const rowH = 116;
+        const cardH = 108;
         highlights.forEach((hl, i) => {
           const cx = margin + (i % 2) * (colW + gapX);
-          const cy = 156 + Math.floor(i / 2) * rowH;
-          rule(cx, cy, colW, i === 0 ? accent : line, i === 0 ? 1.5 : .75);
-          brandIcon(hlIcons[i % hlIcons.length], cx, cy + 12, 20, 'cobalt');
-          const hasMetric = Boolean(hl.metric);
-          write(hl.heading, { x: cx + 28, y: cy + 11, w: colW - (hasMetric ? 168 : 28), h: 24 }, 15, ink, true);
-          if (hl.metric) write(hl.metric, { x: cx + colW - 134, y: cy + 12, w: 134, h: 22 }, 13.5, accent, true, 'right');
-          write(hl.body, { x: cx + 28, y: cy + 38, w: colW - 28, h: 66 }, 13.5, secondary);
+          const cy = 162 + Math.floor(i / 2) * (cardH + gapY);
+          const isLead = i === 0;
+          fill({ x: cx, y: cy, w: colW, h: cardH }, isLead ? '#F4F8FF' : '#F9FBFE', { shape: 'rectangle' });
+          fill({ x: cx, y: cy, w: colW, h: isLead ? 2 : 1 }, isLead ? accent : line, { shape: 'rectangle' });
+          fill({ x: cx + 14, y: cy + 14, w: 30, h: 30 }, isLead ? '#FFFFFF' : highlightSoft, { shape: 'rectangle' });
+          brandIcon(hlIcons[i % hlIcons.length], cx + 20, cy + 20, 18, 'cobalt');
+          const pillW = hl.metric ? pillBox(hl.metric, cx + colW - 14, cy + 16, 142) : 0;
+          write(hl.heading, { x: cx + 52, y: cy + 16, w: colW - 68 - (pillW ? pillW + 8 : 0), h: 24 }, 15, ink, true);
+          write(hl.body, { x: cx + 52, y: cy + 46, w: colW - 66, h: 54 }, 13.5, secondary);
         });
-        fill({ x: margin, y: 404, w: contentWidth, h: 60 }, soft, { shape: 'rectangle' });
-        fill({ x: margin, y: 404, w: 2.5, h: 60 }, accent, { shape: 'rectangle' });
+        fill({ x: margin, y: 404, w: contentWidth, h: 62 }, soft, { shape: 'rectangle' });
+        fill({ x: margin, y: 404, w: 2.5, h: 62 }, accent, { shape: 'rectangle' });
         const specW = (contentWidth - 20) / specs.length;
         specs.forEach((sp, si) => {
           const sx = margin + 16 + si * specW;
-          if (si) marks.push({ kind: 'line', x1: sx - 8, y1: 414, x2: sx - 8, y2: 454, color: line, thickness: .75 });
-          write(sp.label, { x: sx, y: 413, w: specW - 14, h: 18 }, 13.5, secondary);
-          write(sp.value, { x: sx, y: 434, w: specW - 14, h: 24 }, 14.5, ink, true);
+          if (si) marks.push({ kind: 'line', x1: sx - 8, y1: 414, x2: sx - 8, y2: 456, color: line, thickness: .75 });
+          write(sp.label, { x: sx, y: 413, w: specW - 14, h: 18 }, 13.5, si === 0 ? accent : secondary, si === 0);
+          write(sp.value, { x: sx, y: 434, w: specW - 14, h: 24 }, 15.5, ink, true);
         });
         rule(margin, 478, contentWidth, line, .75);
         write(slide.sourceNote ?? `${slide.projectName} · ${tr('项目核心亮点', 'Project Highlights')}`, { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
@@ -1640,16 +1674,17 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
       }
       const splitX = 382;
-      photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: 0, y: 0, w: splitX, h: 334 }, surface);
-      fill({ x: 0, y: 334, w: splitX, h: pitchCanvas.height - 334 }, soft, { shape: 'rectangle' });
+      photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: 0, y: 0, w: splitX, h: 316 }, surface);
+      fill({ x: 0, y: 316, w: splitX, h: pitchCanvas.height - 316 }, soft, { shape: 'rectangle' });
       marks.push({ kind: 'line', x1: splitX, y1: 0, x2: splitX, y2: pitchCanvas.height, color: accent, thickness: 2 });
-      write(slide.projectName, { x: 34, y: 348, w: splitX - 58, h: 24 }, 14.5, accent, true);
+      fill({ x: 34, y: 332, w: 30, h: 2.5 }, accent, { shape: 'rectangle' });
+      write(slide.projectName, { x: 34, y: 342, w: splitX - 56, h: 26 }, 15.5, ink, true);
       specs.forEach((sp, si) => {
         const sx = 34 + (si % 2) * 166;
-        const sy = 380 + Math.floor(si / 2) * 74;
+        const sy = 378 + Math.floor(si / 2) * 74;
         rule(sx, sy, 154, line, .75);
         write(sp.label, { x: sx, y: sy + 7, w: 154, h: 18 }, 13.5, secondary);
-        write(sp.value, { x: sx, y: sy + 26, w: 158, h: 42 }, 14.5, ink, true);
+        write(sp.value, { x: sx, y: sy + 27, w: 158, h: 42 }, 15, ink, true);
       });
       const rx = 414;
       const rw = width - margin - rx;
@@ -1659,12 +1694,19 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const step = Math.min(84, 336 / highlights.length);
       highlights.forEach((hl, i) => {
         const py = 134 + i * step;
-        if (i) rule(rx, py - 4, rw, line, .75);
-        brandIcon(hlIcons[i % hlIcons.length], rx, py + 4, 20, 'cobalt');
-        const hasMetric = Boolean(hl.metric);
-        write(hl.heading, { x: rx + 28, y: py + 3, w: rw - (hasMetric ? 174 : 28), h: 24 }, 15, ink, true);
-        if (hl.metric) write(hl.metric, { x: rx + rw - 140, y: py + 4, w: 140, h: 22 }, 13.5, accent, true, 'right');
-        write(hl.body, { x: rx + 28, y: py + 28, w: rw - 28, h: step - 34 }, 13.5, secondary);
+        const isLead = i === 0;
+        if (isLead) {
+          fill({ x: rx, y: py, w: rw, h: step - 6 }, '#F4F8FF', { shape: 'rectangle' });
+          fill({ x: rx, y: py, w: 2.5, h: step - 6 }, accent, { shape: 'rectangle' });
+        } else if (i > 1) {
+          rule(rx, py - 3, rw, line, .75);
+        }
+        const padX = isLead ? 12 : 0;
+        fill({ x: rx + padX, y: py + 8, w: 28, h: 28 }, isLead ? '#FFFFFF' : highlightSoft, { shape: 'rectangle' });
+        brandIcon(hlIcons[i % hlIcons.length], rx + padX + 5, py + 13, 18, 'cobalt');
+        const pillW = hl.metric ? pillBox(hl.metric, rx + rw - (isLead ? 10 : 0), py + 8, 140) : 0;
+        write(hl.heading, { x: rx + padX + 36, y: py + 8, w: rw - padX - 42 - (pillW ? pillW + 8 : 0), h: 24 }, 15, ink, true);
+        write(hl.body, { x: rx + padX + 36, y: py + 34, w: rw - padX - (isLead ? 46 : 36), h: step - 40 }, 13.5, secondary);
       });
       rule(rx, 478, rw, line, .75);
       write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 项目亮点专页`, `${COLLIERS_BRAND_EN} · Project Highlights`), { x: rx, y: 488, w: rw - 54, h: 24 }, 14, secondary);
@@ -1673,42 +1715,50 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
     case 'team-roster': {
       rule(margin, 32, contentWidth, accent, 1.5);
-      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 64 }, 23, ink, true, 'left', serifTitle);
+      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 62 }, 23, ink, true, 'left', serifTitle);
       const members = slide.members.slice(0, 4);
       const monogram = (name: string) => Array.from(name.trim())[0] ?? 'C';
+      const rolePill = (text: string, x: number, y: number, w: number, bg = highlightSoft) => {
+        fill({ x, y, w, h: 23 }, bg, { shape: 'rectangle' });
+        write(text, { x: x + 8, y: y + 3, w: w - 16, h: 18 }, 13, accent, true);
+      };
       if (slide.variant === 'governance-split') {
         const lead = members.find(m => m.lead) ?? members[0];
         const others = members.filter(m => m !== lead);
-        const leftW = 296;
+        const leftW = 300;
         fill({ x: margin, y: 112, w: leftW, h: 352 }, highlightSoft, { shape: 'rectangle' });
         fill({ x: margin, y: 112, w: leftW, h: 2.5 }, accent, { shape: 'rectangle' });
-        fill({ x: margin + 16, y: 128, w: 38, h: 38 }, accent, { shape: 'circle' });
-        write(monogram(lead.name), { x: margin + 16, y: 136, w: 38, h: 24 }, 15, darkInk, true, 'center');
-        write(lead.name, { x: margin + 62, y: 126, w: leftW - 76, h: 22 }, 16, ink, true);
-        write(lead.title, { x: margin + 62, y: 148, w: leftW - 76, h: 34 }, 13, secondary);
-        rule(margin + 16, 188, leftW - 32, line, .75);
-        write(lead.roleTag, { x: margin + 16, y: 196, w: leftW - 32, h: 22 }, 14, accent, true);
+        fill({ x: margin + 16, y: 128, w: 40, h: 40 }, accent, { shape: 'circle' });
+        write(monogram(lead.name), { x: margin + 16, y: 137, w: 40, h: 24 }, 16, darkInk, true, 'center');
+        write(lead.name, { x: margin + 64, y: 126, w: leftW - 80, h: 22 }, 16, ink, true);
+        write(lead.title, { x: margin + 64, y: 149, w: leftW - 80, h: 34 }, 13, secondary);
+        rolePill(lead.roleTag, margin + 16, 188, leftW - 32, '#FFFFFF');
         write(lead.experience, { x: margin + 16, y: 220, w: leftW - 32, h: 36 }, 13.5, ink, true);
         lead.credentials.slice(0, 2).forEach((cred, ci) => {
-          write(`· ${cred}`, { x: margin + 16, y: 260 + ci * 42, w: leftW - 32, h: 40 }, 13, secondary);
+          fill({ x: margin + 16, y: 266 + ci * 40, w: 4, h: 4 }, accent, { shape: 'circle' });
+          write(cred, { x: margin + 26, y: 260 + ci * 40, w: leftW - 42, h: 38 }, 13, secondary);
         });
-        rule(margin + 16, 352, leftW - 32, accent, .75);
-        brandIcon('team-people', margin + 16, 362, 18, 'cobalt');
-        write(tr('单一接口治理机制', 'SPOC Governance'), { x: margin + 40, y: 362, w: leftW - 56, h: 20 }, 13.5, accent, true);
-        write(slide.governanceNote ?? tr('资深董事担任单一总对接人，直接统筹各专业条线与决策汇报', 'Single senior point of contact orchestrating all specialist streams'), { x: margin + 16, y: 386, w: leftW - 32, h: 72 }, 13, secondary);
+        fill({ x: margin + 14, y: 348, w: leftW - 28, h: 102 }, '#FFFFFF', { shape: 'rectangle' });
+        fill({ x: margin + 14, y: 348, w: 2.5, h: 102 }, accent, { shape: 'rectangle' });
+        brandIcon('team-people', margin + 24, 359, 18, 'cobalt');
+        write(tr('单一接口治理机制', 'SPOC Governance'), { x: margin + 48, y: 359, w: leftW - 70, h: 20 }, 13.5, accent, true);
+        write(slide.governanceNote ?? tr('资深董事担任单一总对接人，直接统筹各专业条线与决策汇报', 'Single senior point of contact orchestrating all specialist streams'), { x: margin + 24, y: 384, w: leftW - 46, h: 62 }, 13, secondary);
 
-        const rx = margin + 320;
-        const rw = contentWidth - 320;
-        const rStep = Math.min(100, 300 / Math.max(others.length, 1));
+        const rx = margin + 322;
+        const rw = contentWidth - 322;
+        const rStep = Math.min(98, 296 / Math.max(others.length, 1));
         others.forEach((m, oi) => {
           const ry = 112 + oi * rStep;
+          if (oi % 2 === 1) fill({ x: rx, y: ry, w: rw, h: rStep }, '#F8FAFE', { shape: 'rectangle' });
           rule(rx, ry, rw, oi === 0 ? ink : line, oi === 0 ? 1 : .75);
-          fill({ x: rx, y: ry + 14, w: 32, h: 32 }, darkSurface, { shape: 'circle' });
-          write(monogram(m.name), { x: rx, y: ry + 20, w: 32, h: 20 }, 14, darkInk, true, 'center');
-          write(m.name, { x: rx + 42, y: ry + 12, w: 170, h: 22 }, 15, ink, true);
-          write(m.roleTag, { x: rx + rw - 210, y: ry + 12, w: 210, h: 22 }, 14, accent, true, 'right');
-          write(`${m.title} · ${m.experience}`, { x: rx + 42, y: ry + 34, w: rw - 42, h: 22 }, 13, ink);
-          write(m.credentials.join('；'), { x: rx + 42, y: ry + 56, w: rw - 42, h: rStep - 60 }, 13, secondary);
+          fill({ x: rx + 6, y: ry + 16, w: 36, h: 36 }, darkSurface, { shape: 'circle' });
+          write(monogram(m.name), { x: rx + 6, y: ry + 24, w: 36, h: 22 }, 15, darkInk, true, 'center');
+          write(m.name, { x: rx + 52, y: ry + 13, w: 170, h: 22 }, 15.5, ink, true);
+          const tagW = Math.min(180, Math.max(118, Math.round(Array.from(m.roleTag).reduce((s, ch) => s + (/[\u3000-\u9fff]/.test(ch) ? 13 : 7.5), 0) + 20)));
+          fill({ x: rx + rw - tagW, y: ry + 12, w: tagW, h: 22 }, highlightSoft, { shape: 'rectangle' });
+          write(m.roleTag, { x: rx + rw - tagW + 4, y: ry + 14, w: tagW - 8, h: 18 }, 13, accent, true, 'center');
+          write(`${m.title} · ${m.experience}`, { x: rx + 52, y: ry + 38, w: rw - 56, h: 20 }, 13, ink, true);
+          write(m.credentials.join('；'), { x: rx + 52, y: ry + 58, w: rw - 56, h: rStep - 62 }, 13, secondary);
         });
         if (slide.supportNote) {
           fill({ x: rx, y: 424, w: rw, h: 40 }, soft, { shape: 'rectangle' });
@@ -1722,23 +1772,21 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         members.forEach((m, i) => {
           const cx = margin + i * (colW + gap);
           const isLead = Boolean(m.lead);
-          if (isLead) {
-            fill({ x: cx, y: 112, w: colW, h: 302 }, highlightSoft, { shape: 'rectangle' });
-            fill({ x: cx, y: 112, w: colW, h: 2.5 }, accent, { shape: 'rectangle' });
-          } else {
-            rule(cx, 112, colW, line, 1);
-          }
-          const pad = isLead ? 12 : 2;
+          fill({ x: cx, y: 112, w: colW, h: 300 }, isLead ? highlightSoft : '#F9FBFE', { shape: 'rectangle' });
+          fill({ x: cx, y: 112, w: colW, h: isLead ? 2.5 : 1 }, isLead ? accent : line, { shape: 'rectangle' });
+          const pad = 12;
           const innerW = colW - pad * 2;
-          fill({ x: cx + pad, y: 126, w: 34, h: 34 }, isLead ? accent : darkSurface, { shape: 'circle' });
-          write(monogram(m.name), { x: cx + pad, y: 133, w: 34, h: 22 }, 14, darkInk, true, 'center');
-          write(m.name, { x: cx + pad + 42, y: 124, w: innerW - 42, h: 22 }, 15, ink, true);
-          write(m.title, { x: cx + pad + 42, y: 146, w: innerW - 42, h: 38 }, 13, secondary);
-          rule(cx + pad, 190, innerW, line, .75);
-          write(m.roleTag, { x: cx + pad, y: 198, w: innerW, h: 22 }, 13.5, accent, true);
-          write(m.experience, { x: cx + pad, y: 222, w: innerW, h: 40 }, 13.5, ink, true);
+          fill({ x: cx + pad, y: 126, w: 36, h: 36 }, isLead ? accent : darkSurface, { shape: 'circle' });
+          write(monogram(m.name), { x: cx + pad, y: 134, w: 36, h: 22 }, 15, darkInk, true, 'center');
+          write(m.name, { x: cx + pad + 44, y: 124, w: innerW - 44, h: 22 }, 15.5, ink, true);
+          write(m.title, { x: cx + pad + 44, y: 147, w: innerW - 44, h: 36 }, 13, secondary);
+          rolePill(m.roleTag, cx + pad, 188, innerW, isLead ? '#FFFFFF' : highlightSoft);
+          write(m.experience, { x: cx + pad, y: 220, w: innerW, h: 40 }, 13.5, ink, true);
+          rule(cx + pad, 264, innerW, line, .75);
           m.credentials.slice(0, 2).forEach((cred, ci) => {
-            write(`· ${cred}`, { x: cx + pad, y: 268 + ci * 68, w: innerW, h: 64 }, 13, secondary);
+            const by = 274 + ci * 64;
+            fill({ x: cx + pad, y: by + 6, w: 4, h: 4 }, accent, { shape: 'circle' });
+            write(cred, { x: cx + pad + 10, y: by, w: innerW - 10, h: 58 }, 13, secondary);
           });
         });
         if (slide.supportNote) {
@@ -1755,58 +1803,63 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
     case 'value-proposition': {
       rule(margin, 32, contentWidth, accent, 1.5);
-      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 64 }, 23, ink, true, 'left', serifTitle);
+      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 62 }, 23, ink, true, 'left', serifTitle);
+      const commitTag = tr('高力承诺', 'Colliers Promise');
+      const cleanCommit = slide.commitment.replace(/^(?:高力承诺[：:]\s*|Colliers Commitment[：:]\s*)/i, '');
       if (slide.variant === 'colliers-difference') {
-        fill({ x: margin, y: 110, w: contentWidth, h: 46 }, soft, { shape: 'rectangle' });
-        fill({ x: margin, y: 110, w: 2.5, h: 46 }, accent, { shape: 'rectangle' });
-        write(slide.clientContext, { x: margin + 16, y: 121, w: contentWidth - 196, h: 28 }, 14, ink, true);
-        write(COLLIERS_TAGLINE, { x: width - margin - 174, y: 121, w: 162, h: 24 }, 14, accent, true, 'right');
+        fill({ x: margin, y: 108, w: contentWidth, h: 46 }, soft, { shape: 'rectangle' });
+        fill({ x: margin, y: 108, w: 2.5, h: 46 }, accent, { shape: 'rectangle' });
+        write(slide.clientContext, { x: margin + 16, y: 120, w: contentWidth - 196, h: 26 }, 14, ink, true);
+        write(COLLIERS_TAGLINE, { x: width - margin - 174, y: 120, w: 162, h: 24 }, 14, accent, true, 'right');
         const diffIcons: readonly ColliersIconId[] = ['global-network', 'handshake', 'trophy'];
         const pillars = slide.pillars.slice(0, 3);
-        const gap = 22;
+        const gap = 20;
         const colW = (contentWidth - (pillars.length - 1) * gap) / pillars.length;
         pillars.forEach((p, i) => {
           const cx = margin + i * (colW + gap);
-          if (i === 0) {
-            fill({ x: cx, y: 176, w: colW, h: 236 }, highlightSoft, { shape: 'rectangle' });
-            fill({ x: cx, y: 176, w: colW, h: 2.5 }, accent, { shape: 'rectangle' });
-          } else {
-            rule(cx, 176, colW, line, 1);
-          }
-          const pad = i === 0 ? 16 : 4;
+          const isLead = i === 0;
+          fill({ x: cx, y: 170, w: colW, h: 242 }, isLead ? highlightSoft : '#F8FAFE', { shape: 'rectangle' });
+          fill({ x: cx, y: 170, w: colW, h: isLead ? 2.5 : 1.5 }, isLead ? accent : ink, { shape: 'rectangle' });
+          const pad = 18;
           const innerW = colW - pad * 2;
-          brandIcon(diffIcons[i % diffIcons.length], cx + pad, 192, 22, 'cobalt');
-          write(p.stat, { x: cx + pad, y: 224, w: innerW, h: 38 }, 24, accent, true);
-          write(p.heading, { x: cx + pad, y: 268, w: innerW, h: 28 }, 15.5, ink, true);
-          rule(cx + pad, 300, innerW, line, .75);
-          write(p.body, { x: cx + pad, y: 310, w: innerW, h: 92 }, 13.5, secondary);
+          fill({ x: cx + pad, y: 186, w: 36, h: 36 }, isLead ? '#FFFFFF' : highlightSoft, { shape: 'rectangle' });
+          brandIcon(diffIcons[i % diffIcons.length], cx + pad + 7, 193, 22, 'cobalt');
+          write(String(i + 1).padStart(2, '0'), { x: cx + colW - pad - 44, y: 192, w: 44, h: 28 }, 20, isLead ? '#A8C4FB' : '#CBD8F5', true, 'right');
+          write(p.stat, { x: cx + pad, y: 236, w: innerW, h: 38 }, 26, accent, true);
+          write(p.heading, { x: cx + pad, y: 278, w: innerW, h: 26 }, 15.5, ink, true);
+          rule(cx + pad, 308, innerW, line, .75);
+          write(p.body, { x: cx + pad, y: 318, w: innerW, h: 86 }, 13.5, secondary);
         });
       } else {
-        write(slide.clientContext, { x: margin, y: 104, w: contentWidth, h: 26 }, 13.5, secondary);
-        const leftW = 392;
-        const rightX = margin + 416;
-        const rightW = contentWidth - 416;
-        write(tr('客户核心诉求与现实约束', 'Client priorities & constraints'), { x: margin, y: 136, w: leftW, h: 22 }, 14, ink, true);
-        fill({ x: rightX, y: 132, w: rightW, h: 30 }, highlightSoft, { shape: 'rectangle' });
-        write(tr('高力定制破局动作与交付标准', 'Colliers tailored response & deliverables'), { x: rightX + 12, y: 138, w: rightW - 24, h: 22 }, 14, accent, true);
-        rule(margin, 162, leftW, ink, 1);
-        rule(rightX, 162, rightW, accent, 1.5);
+        write(slide.clientContext, { x: margin, y: 102, w: contentWidth, h: 24 }, 13.5, secondary);
+        const leftW = 386;
+        const rightX = margin + 420;
+        const rightW = contentWidth - 420;
+        write(tr('客户核心诉求与现实约束', 'Client priorities & constraints'), { x: margin, y: 134, w: leftW, h: 22 }, 14, ink, true);
+        fill({ x: rightX, y: 130, w: rightW, h: 30 }, highlightSoft, { shape: 'rectangle' });
+        write(tr('高力定制破局动作与交付标准', 'Colliers tailored response & deliverables'), { x: rightX + 14, y: 136, w: rightW - 24, h: 22 }, 14, accent, true);
+        rule(margin, 160, leftW, ink, 1);
+        rule(rightX, 160, rightW, accent, 1.5);
         const demands = slide.demands.slice(0, 4);
         const step = Math.min(62, 248 / demands.length);
         demands.forEach((d, i) => {
-          const ry = 168 + i * step;
+          const ry = 166 + i * step;
           if (i) rule(margin, ry, leftW, line, .75);
-          write(String(i + 1).padStart(2, '0'), { x: margin, y: ry + 10, w: 26, h: 22 }, 14.5, accent, true);
-          write(d.need, { x: margin + 30, y: ry + 8, w: leftW - 34, h: step - 12 }, 13.5, ink);
-          write('→', { x: margin + 394, y: ry + Math.round((step - 20) / 2), w: 20, h: 20 }, 15, accent, true, 'center');
-          fill({ x: rightX, y: ry + 4, w: rightW, h: step - 8 }, highlightSoft, { shape: 'rectangle' });
-          write(d.response, { x: rightX + 12, y: ry + 8, w: rightW - 24, h: step - 12 }, 13.5, ink, true);
+          write(String(i + 1).padStart(2, '0'), { x: margin, y: ry + 10, w: 28, h: 24 }, 16, accent, true);
+          write(d.need, { x: margin + 32, y: ry + 10, w: leftW - 36, h: step - 14 }, 13.5, ink);
+          const arrowY = ry + 12;
+          fill({ x: margin + 393, y: arrowY, w: 20, h: 20 }, highlightSoft, { shape: 'circle' });
+          write('→', { x: margin + 393, y: arrowY + 1, w: 20, h: 18 }, 13, accent, true, 'center');
+          fill({ x: rightX, y: ry + 5, w: rightW, h: step - 10 }, '#F4F8FF', { shape: 'rectangle' });
+          fill({ x: rightX, y: ry + 5, w: 2.5, h: step - 10 }, accent, { shape: 'rectangle' });
+          write(d.response, { x: rightX + 14, y: ry + 10, w: rightW - 24, h: step - 14 }, 13.5, ink, true);
         });
       }
       fill({ x: margin, y: 424, w: contentWidth, h: 42 }, highlightSoft, { shape: 'rectangle' });
       fill({ x: margin, y: 424, w: 2.5, h: 42 }, accent, { shape: 'rectangle' });
       brandIcon('handshake', margin + 12, 435, 20, 'cobalt');
-      write(slide.commitment, { x: margin + 40, y: 433, w: contentWidth - 52, h: 28 }, 14, ink, true);
+      write(commitTag, { x: margin + 40, y: 434, w: 72, h: 22 }, 14, accent, true);
+      write(cleanCommit, { x: margin + 116, y: 434, w: contentWidth - 128, h: 24 }, 14, ink, true);
       rule(margin, 478, contentWidth, line, .75);
       write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 项目理解与高力优势`, `${COLLIERS_BRAND_EN} · Project Understanding & Colliers Advantage`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
       write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');

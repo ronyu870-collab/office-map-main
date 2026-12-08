@@ -1694,6 +1694,11 @@ const marketIconIds: readonly ColliersIconId[] = ['market-trend', 'office-tower'
 const highlightIconIds: readonly ColliersIconId[] = ['map-location', 'office-tower', 'esg-tree', 'key-handover'];
 const diffIconIds: readonly ColliersIconId[] = ['global-network', 'handshake', 'trophy'];
 
+function parsePctValue(raw: string) {
+  const m = raw.match(/(\d+(?:\.\d+)?)\s*%/);
+  return m ? Math.max(0, Math.min(100, Number(m[1]))) : null;
+}
+
 function MarketOverviewView({ slide, onChange, heading }: {
   slide: SlideOf<'market-overview'>; onChange: Update<SlideOf<'market-overview'>>; heading: ReactNode;
 }) {
@@ -1707,6 +1712,8 @@ function MarketOverviewView({ slide, onChange, heading }: {
   const updateTrend = (i: number, patch: Partial<SlideOf<'market-overview'>['trends'][number]>) => onChange({
     ...slide, trends: slide.trends.map((t, idx) => idx === i ? { ...t, ...patch } : t),
   });
+  const takeawayLabel = tr('高力研判', 'Colliers View');
+  const maxVac = Math.max(30, ...slide.submarkets.map(r => parsePctValue(r.vacancy) ?? 0));
   if (slide.variant === 'trend-implications') {
     return <div className={styles.colliersBidPage}>
       {heading}
@@ -1728,14 +1735,15 @@ function MarketOverviewView({ slide, onChange, heading }: {
           </div>
           {slide.trends.slice(0, 4).map((item, i) => <div key={i} className={styles.colliersTrendRow}>
             <div className={styles.colliersTrendSignal}>
-              <span className={styles.colliersStepNum}>{String(i + 1).padStart(2, '0')}</span>
+              <span className={styles.colliersStepNumLg}>{String(i + 1).padStart(2, '0')}</span>
               <strong><InlineText label={`趋势 ${i + 1}`} value={item.trend} onChange={trend => updateTrend(i, { trend })} /></strong>
             </div>
-            <p><InlineText label={`策略影响 ${i + 1}`} value={item.impact} onChange={impact => updateTrend(i, { impact })} /></p>
+            <p className={styles.colliersTrendImpact}><InlineText label={`策略影响 ${i + 1}`} value={item.impact} onChange={impact => updateTrend(i, { impact })} /></p>
           </div>)}
           <div className={styles.colliersHighlightBand}>
             <span className={styles.colliersIconTitle}>
               <ColliersIcon id="accelerate-up" tone="cobalt" size={18} />
+              <strong>{takeawayLabel}</strong>
               <InlineText label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
             </span>
           </div>
@@ -1766,18 +1774,27 @@ function MarketOverviewView({ slide, onChange, heading }: {
         </tr>
       </thead>
       <tbody>
-        {slide.submarkets.slice(0, 5).map((row, i) => <tr key={i}>
-          <td><strong><InlineText label={`商圈 ${i + 1}`} value={row.name} onChange={name => updateSubmarket(i, { name })} /></strong></td>
-          <td><InlineText label={`商圈 ${i + 1} 租金`} value={row.rent} onChange={rent => updateSubmarket(i, { rent })} /></td>
-          <td data-focus="true"><InlineText label={`商圈 ${i + 1} 空置率`} value={row.vacancy} onChange={vacancy => updateSubmarket(i, { vacancy })} /></td>
-          <td><InlineText label={`商圈 ${i + 1} 供应`} value={row.supply} onChange={supply => updateSubmarket(i, { supply })} /></td>
-          <td><InlineText label={`商圈 ${i + 1} 研判`} value={row.signal} onChange={signal => updateSubmarket(i, { signal })} /></td>
-        </tr>)}
+        {slide.submarkets.slice(0, 5).map((row, i) => {
+          const pct = parsePctValue(row.vacancy);
+          return <tr key={i} data-zebra={i % 2 === 1}>
+            <td><strong><InlineText label={`商圈 ${i + 1}`} value={row.name} onChange={name => updateSubmarket(i, { name })} /></strong></td>
+            <td><InlineText label={`商圈 ${i + 1} 租金`} value={row.rent} onChange={rent => updateSubmarket(i, { rent })} /></td>
+            <td data-focus="true">
+              <InlineText label={`商圈 ${i + 1} 空置率`} value={row.vacancy} onChange={vacancy => updateSubmarket(i, { vacancy })} />
+              {pct !== null && <span className={styles.colliersVacTrack} aria-hidden="true">
+                <span className={styles.colliersVacFill} style={{ width: `${Math.max(12, Math.round((pct / maxVac) * 100))}%` }} />
+              </span>}
+            </td>
+            <td><InlineText label={`商圈 ${i + 1} 供应`} value={row.supply} onChange={supply => updateSubmarket(i, { supply })} /></td>
+            <td><InlineText label={`商圈 ${i + 1} 研判`} value={row.signal} onChange={signal => updateSubmarket(i, { signal })} /></td>
+          </tr>;
+        })}
       </tbody>
     </table>
     <div className={styles.colliersHighlightBand}>
       <span className={styles.colliersIconTitle}>
         <ColliersIcon id="market-trend" tone="cobalt" size={18} />
+        <strong>{takeawayLabel}</strong>
         <InlineText label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
       </span>
     </div>
@@ -1813,10 +1830,12 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
         {slide.highlights.slice(0, 4).map((hl, i) => <section key={i} className={styles.colliersHighlightCard} data-primary={i === 0}>
           <div className={styles.colliersHighlightCardHead}>
             <span className={styles.colliersIconTitle}>
-              <ColliersIcon id={highlightIconIds[i % highlightIconIds.length]} tone="cobalt" size={20} />
+              <span className={styles.colliersIconTile} data-primary={i === 0}>
+                <ColliersIcon id={highlightIconIds[i % highlightIconIds.length]} tone="cobalt" size={18} />
+              </span>
               <strong><InlineText label={`亮点 ${i + 1} 标题`} value={hl.heading} onChange={headingVal => updateHighlight(i, { heading: headingVal })} /></strong>
             </span>
-            {hl.metric && <em><InlineText label={`亮点 ${i + 1} 指标`} value={hl.metric} onChange={metric => updateHighlight(i, { metric })} /></em>}
+            {hl.metric && <em className={styles.colliersMetricPill}><InlineText label={`亮点 ${i + 1} 指标`} value={hl.metric} onChange={metric => updateHighlight(i, { metric })} /></em>}
           </div>
           <p><InlineText label={`亮点 ${i + 1} 说明`} value={hl.body} onChange={body => updateHighlight(i, { body })} /></p>
         </section>)}
@@ -1854,13 +1873,15 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
       </p>
       <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
       <div className={styles.colliersHighlightList}>
-        {slide.highlights.slice(0, 4).map((hl, i) => <section key={i} className={styles.colliersHighlightListItem}>
+        {slide.highlights.slice(0, 4).map((hl, i) => <section key={i} className={styles.colliersHighlightListItem} data-primary={i === 0}>
           <div className={styles.colliersHighlightCardHead}>
             <span className={styles.colliersIconTitle}>
-              <ColliersIcon id={highlightIconIds[i % highlightIconIds.length]} tone="cobalt" size={20} />
+              <span className={styles.colliersIconTile} data-primary={i === 0}>
+                <ColliersIcon id={highlightIconIds[i % highlightIconIds.length]} tone="cobalt" size={18} />
+              </span>
               <strong><InlineText label={`亮点 ${i + 1} 标题`} value={hl.heading} onChange={headingVal => updateHighlight(i, { heading: headingVal })} /></strong>
             </span>
-            {hl.metric && <em><InlineText label={`亮点 ${i + 1} 指标`} value={hl.metric} onChange={metric => updateHighlight(i, { metric })} /></em>}
+            {hl.metric && <em className={styles.colliersMetricPill}><InlineText label={`亮点 ${i + 1} 指标`} value={hl.metric} onChange={metric => updateHighlight(i, { metric })} /></em>}
           </div>
           <p><InlineText label={`亮点 ${i + 1} 说明`} value={hl.body} onChange={body => updateHighlight(i, { body })} /></p>
         </section>)}
@@ -1992,7 +2013,12 @@ function ValuePropositionView({ slide, onChange, heading }: {
       </div>
       <div className={styles.colliersDiffGrid}>
         {slide.pillars.slice(0, 3).map((p, i) => <section key={i} className={styles.colliersDiffCol} data-primary={i === 0}>
-          <ColliersIcon id={diffIconIds[i % diffIconIds.length]} tone="cobalt" size={22} />
+          <div className={styles.colliersDiffTop}>
+            <span className={styles.colliersIconTileLg} data-primary={i === 0}>
+              <ColliersIcon id={diffIconIds[i % diffIconIds.length]} tone="cobalt" size={22} />
+            </span>
+            <span className={styles.colliersDiffIndex}>{String(i + 1).padStart(2, '0')}</span>
+          </div>
           <strong className={styles.colliersDiffStat}>
             <InlineText label={`优势 ${i + 1} 指标`} value={p.stat} onChange={stat => updatePillar(i, { stat })} />
           </strong>
@@ -2003,6 +2029,7 @@ function ValuePropositionView({ slide, onChange, heading }: {
       <div className={styles.colliersHighlightBand}>
         <span className={styles.colliersIconTitle}>
           <ColliersIcon id="handshake" tone="cobalt" size={18} />
+          <strong>{tr('高力承诺', 'Colliers Promise')}</strong>
           <InlineText label="高力服务承诺" value={slide.commitment} onChange={commitment => onChange({ ...slide, commitment })} />
         </span>
       </div>
@@ -2023,7 +2050,7 @@ function ValuePropositionView({ slide, onChange, heading }: {
           <span className={styles.colliersStepNum}>{String(i + 1).padStart(2, '0')}</span>
           <InlineText label={`诉求 ${i + 1}`} value={d.need} onChange={need => updateDemand(i, { need })} />
         </div>
-        <span className={styles.colliersStepNum} style={{ textAlign: 'center' }} aria-hidden="true">→</span>
+        <span className={styles.colliersArrowBadge} aria-hidden="true">→</span>
         <div className={styles.colliersAlignResponse}>
           <InlineText label={`破局动作 ${i + 1}`} value={d.response} onChange={response => updateDemand(i, { response })} />
         </div>
@@ -2032,6 +2059,7 @@ function ValuePropositionView({ slide, onChange, heading }: {
     <div className={styles.colliersHighlightBand}>
       <span className={styles.colliersIconTitle}>
         <ColliersIcon id="handshake" tone="cobalt" size={18} />
+        <strong>{tr('高力承诺', 'Colliers Promise')}</strong>
         <InlineText label="高力服务承诺" value={slide.commitment} onChange={commitment => onChange({ ...slide, commitment })} />
       </span>
     </div>

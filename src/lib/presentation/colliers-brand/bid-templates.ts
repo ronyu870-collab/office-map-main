@@ -201,7 +201,7 @@ export function createColliersBidSlide(
           { trend: tr('租户向高标准超甲与 ESG 认证楼宇集中', 'Flight-to-quality accelerates toward prime ESG-certified towers'), impact: tr('同预算下可跨级升级至核心区地标楼宇，建议同步比价“原址续租”与“核心升级”', 'Same budget now unlocks prime upgrades; benchmark renewal against core relocations') },
           { trend: tr('2026 下半年核心区新增供应逐步收窄', 'Core new supply tapers from H2 2026 onward'), impact: tr('建议在未来 6–9 个月内锁定长期租约与优先扩租权，规避后期优质整层收紧', 'Lock long-term leases and ROFO options within 6–9 months ahead of core tightening') },
         ],
-        takeaway: tr('高力研判：当前处于 5 年来最有利的租户议价窗口，建议用多楼比价锁定长免租与装修补贴', 'Colliers View: Best occupier leverage in 5 years—run competitive RFPs to lock rent-free and fit-out allowances'),
+        takeaway: tr('当前处于 5 年来最有利的租户议价窗口，建议以多楼比价锁定长免租期与装修补贴', 'Best occupier leverage in 5 years—run competitive RFPs to lock rent-free and fit-out allowances'),
       };
     case 'project-highlights':
       return {
@@ -218,10 +218,10 @@ export function createColliersBidSlide(
           { label: tr('绿色与健康认证', 'ESG Credentials'), value: tr('LEED 铂金 / WELL 金', 'LEED Plat / WELL Gold') },
         ],
         highlights: [
-          { heading: tr('双轨无缝直连与核心能见度', 'Dual-Metro Direct Access & Visibility'), metric: tr('步行 2 分钟进站', '2-min Direct Link'), body: tr('地下商业连廊直通地铁 1 号线与 10 号线换乘站，主干道昭示面显著提升总部品牌形象', 'Direct underground link to Lines 1 & 10 with flagship arterial frontage for HQ branding') },
-          { heading: tr('无柱大空间与超高得房率', 'Column-Free Efficiency'), metric: tr('得房率 74%', '74% Efficiency'), body: tr('12 米大跨度无柱进深搭配 150mm 网络地板，较常规甲级楼宇可节省约 10% 租赁面积', '12m column-free depth with 150mm raised floor saves ~10% floor area versus peers') },
-          { heading: tr('金融级机电与 ESG 节能表现', 'Institutional MEP & ESG Savings'), metric: tr('新风 40m³/h/人', '40m³/h Fresh Air'), body: tr('四管制空调与双回路供电保障全年稳定运行，智慧能耗系统降低日常运营成本', '4-pipe HVAC, dual power feed and smart BMS lower ongoing occupancy energy costs') },
-          { heading: tr('灵活交付标准与装修补贴窗口', 'Flexible Handover & Incentives'), metric: tr('现房可即刻进场', 'Immediate Handover'), body: tr('支持整层毛坯或带精装隔断交付，业主对长期总部租户开放定制免租期与补贴方案', 'Bare-shell or fitted floor handover with tailored rent-free and capex packages for HQs') },
+          { heading: tr('双轨无缝直连与核心能见度', 'Dual-Metro Direct Access & Visibility'), metric: tr('步行 2 分钟进站', '2-min Direct Link'), body: tr('地下连廊直通地铁 1/10 号线换乘站，核心主干道昭示面全面提升总部形象', 'Direct underground link to Lines 1 & 10 with flagship arterial frontage for HQ branding') },
+          { heading: tr('无柱大空间与超高得房率', 'Column-Free Efficiency'), metric: tr('得房率 74%', '74% Efficiency'), body: tr('12 米无柱大进深配 150mm 网络地板，较常规甲级楼宇节省约 10% 租赁面积', '12m column-free depth with 150mm raised floor saves ~10% floor area versus peers') },
+          { heading: tr('金融级机电与 ESG 节能表现', 'Institutional MEP & ESG Savings'), metric: tr('新风 40m³/h/人', '40m³/h Fresh Air'), body: tr('四管制空调与双回路供电保障全年稳定运行，智慧能耗系统显著压降运营开支', '4-pipe HVAC, dual power feed and smart BMS lower ongoing occupancy energy costs') },
+          { heading: tr('灵活交付标准与装修补贴窗口', 'Flexible Handover & Incentives'), metric: tr('现房即刻进场', 'Immediate Handover'), body: tr('支持整层毛坯或带精装隔断交付，面向长期总部租户开放定制免租与补贴方案', 'Bare-shell or fitted floor handover with tailored rent-free and capex packages for HQs') },
         ],
         image: colliersDefaultMedia('arch-curved-sky'),
       };
@@ -246,7 +246,7 @@ export function createColliersBidSlide(
           },
           {
             name: tr('林书瑶', 'Sophia Lin'),
-            title: tr('企业客户服务部 执行董事', 'Executive Director, Corporate Solutions'),
+            title: tr('企业客户服务 执行董事', 'Executive Director, Corporate Solutions'),
             roleTag: tr('RFP 比价与财务建模', 'RFP & Financial Modeling'),
             experience: tr('12 年租约结构设计与全周期成本测算', '12 yrs lease structuring'),
             credentials: [
@@ -285,17 +285,17 @@ export function createColliersBidSlide(
         title: tr('深刻理解贵司核心诉求：以纯租户立场与真实成交数据锁定最优解', 'Aligned to Your Mandate: Pure Occupier Advocacy Backed by Live Transaction Data'),
         clientContext: tr('围绕贵司“控成本、零中断、留弹性”三大核心目标，高力定制端到端破局方案', 'Tailored execution built around 3-year cost discipline, zero disruption and expansion agility'),
         demands: [
-          { need: tr('压缩三年综合租赁与装修总支出，避免隐性恢复与递增成本', 'Reduce 3-year occupancy & CAPEX total outlay without hidden reinstatement traps'), response: tr('以统一净有效现金流口径多楼暗标比价，将免租期、装修补贴与递增封顶打包锁定', 'Benchmark every building on matched NPV cashflow, bundling rent-free, fit-out capex and escalation caps') },
+          { need: tr('压缩三年综合租赁与装修支出，规避隐性恢复及递增成本', 'Reduce 3-year occupancy & CAPEX total outlay without hidden reinstatement traps'), response: tr('以统一净有效现金流口径多楼暗标比价，将免租期、装修补贴与递增封顶打包锁定', 'Benchmark every building on matched NPV cashflow, bundling rent-free, fit-out capex and escalation caps') },
           { need: tr('在租约到期前平稳决策，杜绝核心团队搬迁中断风险', 'Ensure seamless decision timeline with zero disruption to core operations'), response: tr('租户代表、办公策略与工程管理三线并行，倒排 16 周关键节点并前置技术核验', 'Run Tenant Rep, Workplace and PM in parallel against a 16-week critical path with upfront MEP DD') },
           { need: tr('为未来 3–5 年人员增长预留空间弹性，避免短期二次搬迁', 'Build 3–5 year headcount headroom to avoid costly premature moves'), response: tr('在核心租约中书面锁定相邻楼层优先扩租权（ROFO）与灵活退租保护条款', 'Embed written adjacent-floor ROFO and flexible contraction options directly into Heads of Terms') },
-          { need: tr('采购与财务审批需要透明、可追溯、可复核的客观决策依据', 'Deliver audit-ready commercial transparency for procurement and CFO sign-off'), response: tr('坚持纯租户立场并留存全流程书面报价记录，输出董事级比价与节费审计底稿', 'Pure occupier alignment with full audit trail of landlord offers and verified savings benchmarks') },
+          { need: tr('采购与财务审批需要透明、可追溯、可复核的决策依据', 'Deliver audit-ready commercial transparency for procurement and CFO sign-off'), response: tr('坚持纯租户立场并留存全流程书面报价记录，输出董事级比价与节费审计底稿', 'Pure occupier alignment with full audit trail of landlord offers and verified savings benchmarks') },
         ],
         pillars: [
           { stat: tr('68+ 国家', '68+ Countries'), heading: tr('全球网络与本地深耕', 'Global Reach, Local Mastery'), body: tr('同步连接全球企业房地产标准与北京核心商圈一线业主资源，兼顾总部合规与本地博弈深度', 'Pairs global corporate real estate governance with deep Beijing landlord market access') },
           { stat: tr('100% 租户立场', '100% Occupier'), heading: tr('无利益冲突与节费导向', 'Conflict-Free & Outcome-Driven'), body: tr('独立租户代表机制与可挂钩节费成果的弹性收费结构，确保每一项建议只为客户创造净价值', 'Independent occupier representation with optional savings-linked fees aligned with CFO goals') },
           { stat: tr('全周期一体化', 'End-to-End'), heading: tr('交易、空间与工程无缝闭环', 'Integrated Strategy to Handover'), body: tr('打通选址谈判、办公空间试排与装修交付管理，避免传统分包模式下的造价超支与工期脱节', 'Unites brokerage, workplace test-fits and fit-out PM under one accountable team') },
         ],
-        commitment: tr('高力承诺：全程单一接口负责、每周固定进度复盘，以可量化节费与按期交付作为唯一衡量标准', 'Colliers Commitment: Single-point accountability, weekly governance reviews and measurable savings delivery'),
+        commitment: tr('全程单一接口负责、每周固定进度复盘，以可量化节费与按期交付作为唯一衡量标准', 'Single-point accountability, weekly governance reviews and measurable savings delivery'),
       };
   }
 }
