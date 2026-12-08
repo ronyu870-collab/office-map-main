@@ -29,7 +29,7 @@ describe('PPT Studio guided interview', () => {
   ])('识别 %s 并提出场景需要的问题', async (prompt, scenario, field) => {
     const out = await runPitchInterview(parse({ prompt, language: 'bilingual' }));
     expect(out.planInput).toMatchObject({ scenario, authoring: 'guided', language: 'bilingual' });
-    expect(out.questions).toHaveLength(4);
+    expect(out.questions).toHaveLength(3);
     expect(out.questions.find(q => q.id === field)).toBeDefined();
     for (const q of out.questions) {
       expect(q.prompt).toMatch(/\p{Script=Han}.+ \/ [A-Z]/u);
@@ -68,7 +68,7 @@ describe('PPT Studio guided interview', () => {
       { questionId: 'page-count', optionIds: ['4'] },
     ];
     const second = await runPitchInterview(parse({ ...base, round: 2, askedQuestionIds, answers }));
-    expect(second.questions).toHaveLength(2);
+    expect(second.questions).toHaveLength(3);
     expect(second.questions.every(q => !askedQuestionIds.includes(q.id))).toBe(true);
     expect(second.planInput).toMatchObject({ pageCount: 4, intake: { answers: [
       { id: 'audience', value: 'Executive leadership · Regional committee' }, { id: 'page-count', value: '4-slide executive summary' },

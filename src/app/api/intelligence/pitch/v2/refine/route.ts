@@ -13,6 +13,7 @@ export const POST = withPitchRequest(async context => {
   const signal = AbortSignal.any([request.signal, timeout]);
   try {
     const result = await refinePitchDeck(input.data, { write: pitchRefineWriting(context), signal });
+    if (result.rejected && !result.focusSlideId) return pitchJson({ error: result.summary }, 400);
     return pitchJson(result);
   } catch (error) {
     if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);

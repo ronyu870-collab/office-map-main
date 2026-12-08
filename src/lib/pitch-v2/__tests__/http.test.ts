@@ -63,7 +63,7 @@ it('形状持续错误时停止纠偏，预算上限继续约束整稿慢脑', a
   response.mockImplementation(completion('{"s0.title":{"nested":true}}'));
   await expect(pitchRefineWriting(context)({
     scope: 'deck', instruction: '突出交付风险', slots: [{ path: 's0.title', text: '租赁建议', maxLength: 32 }],
-  })).resolves.toBeUndefined();
+  })).resolves.toBeNull();
   expect(bodies.map(body => [body.max_tokens, body.reasoning_effort])).toEqual([[1700, 'low'], [1700, 'low']]);
 });
 
@@ -72,7 +72,7 @@ it('线上写作端拒绝其他批次的槽位', async () => {
   response.mockImplementation(completion('{"s0.title":"不属于本批的修改"}'));
   await expect(pitchRefineWriting(context)({ scope: 'deck', instruction: '精简整套',
     slots: [{ path: 's4.title', text: '交付风险', maxLength: 32 }],
-  })).resolves.toBeUndefined();
+  })).resolves.toBeNull();
   expect(bodies).toHaveLength(2);
 });
 

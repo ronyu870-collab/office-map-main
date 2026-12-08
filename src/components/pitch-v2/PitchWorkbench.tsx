@@ -15,7 +15,7 @@ import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { createPitchDraftStore, type PitchDraft, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { mergeBriefMaterials, privatePitchPattern, splitPitchBrief } from '@/src/lib/pitch-v2/brief-material';
 import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
-import { interviewQuestion, isInterviewQuestionId } from '@/src/lib/pitch-v2/interview-questions';
+import { interviewQuestion, isInterviewQuestionId, usableInterviewAnswer } from '@/src/lib/pitch-v2/interview-questions';
 import { pitchInterviewResponseSchema, type PitchInterviewAnswer, type PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { BriefAttachments } from './BriefAttachments';
 import { defaultStudioTheme, GuidedBrief } from './GuidedBrief';
@@ -352,7 +352,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const current = draftRef.current.interview;
     if (!current || request.current || switching.current) return;
     const answers = current.answers.filter(item => item.questionId !== answer.questionId);
-    if (answer.text || answer.optionIds?.length) answers.push(answer);
+    if (answer.text !== undefined || answer.optionIds?.length) answers.push(answer);
     edit({ interview: { ...current, answers, prepared: undefined }, plan: undefined, matchesPlan: false });
     setError('');
   }
@@ -393,13 +393,13 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       const raw = await pitchRequest('interview', {
         ...briefSource(current, true), scenario: current.selectedScenario ?? prior.scenario, round, skip: action !== 'continue',
         askedQuestionIds: prior.askedQuestionIds,
-        answers: prior.answers.map(answer => ({ ...answer, text: answer.text?.trim() }))
-          .filter(answer => answer.text || answer.optionIds?.length),
+        answers: prior.answers.map(answer => ({ ...answer, text: answer.text?.trim() })),
       }, signal);
       signal.throwIfAborted();
       const result = pitchInterviewResponseSchema.parse(raw);
       if (result.round !== round || action !== 'continue' && result.status !== 'ready'
-        || result.questions.some(question => prior.askedQuestionIds.includes(question.id))) {
+        || result.questions.some(({ id }) => prior.askedQuestionIds.includes(id) && !prior.answers.some(answer =>
+          answer.questionId === id && answer.text !== undefined && !usableInterviewAnswer(id, answer.text)))) {
         throw new Error('引导结果未能读取，请重试。');
       }
       const progress: PitchInterviewProgress = {

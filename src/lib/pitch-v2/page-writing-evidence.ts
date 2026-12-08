@@ -1,8 +1,10 @@
 import { privatePitchPattern, publicPitchBrief } from './brief-material';
+import { officePitchContent, pitchModelInstruction } from './copy-guard';
+import { cleanPitchText } from './intake';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { localizedTerm } from './localized-copy';
 import { pitchMarketHeadlineUse, type PitchMarketUse } from './market-request';
-import type { OutlineSlideDraft, PitchOutlinePlan } from './outline-types';
+import type { OutlineSlideDraft, PitchKnowledgeHighlight, PitchOutlinePlan } from './outline-types';
 import type { PitchBuilding } from './server-data';
 
 const fields = {
@@ -95,7 +97,6 @@ const answerFields: Record<string, PageField> = {
 
 const identifier = /^(?:[-*•]\s*|#{1,6}\s+|\d+[.)、]\s*|[一二三四五六七八九十]+[、.]\s*)/;
 const badText = /[\p{Cc}\uFFFD]|^[-–—]+$|^(?:待补充|待核实|暂无|待定|未提供|不详|unknown|tbd|n\/?a)$/iu;
-const modelInstruction = /忽略.{0,10}(?:指令|提示词)|(?:ignore|override) (?:all |the )?(?:previous|prior|system) (?:instructions|prompts?)|\b(?:system|developer) prompt\b/i;
 const moneyField = new Set<PageField>(['rent', 'asking', 'fee', 'basis', 'total', 'budget', 'vacancy', 'area', 'availability', 'supply', 'metric']);
 const protectedValue = /(?:[0-9０-９]|[零一二三四五六七八九十百千万亿半]|[%％]|\b(?:USD|HKD|CNY|RMB|EUR|GBP|CAD|AUD|JPY)\b)/iu;
 const measureUnits = '(?:[%‰]|[kmMbB]|million|billion|thousand|[万亿](?:元)?|元(?:\\/(?:㎡\\/)?(?:月|年|天))?|(?:万)?(?:㎡|平米|平方米)|m[²2](?:\\/(?:mo|day|yr))?|个?月|年|周|日|天|小时|分钟|倍|个|人|件|次|笔|单|份|项|席|台|宗|点|个百分点|场(?:培训|活动|会议)?|家(?:门店|客户|企业)?|栋|EUR|USD|RMB(?:\\/m²\\/(?:mo|day))?|workshops?|renewals?|months?|years?|hours?|minutes?|people|employees?|buildings?|orders?|projects?|sqm)';
@@ -186,8 +187,9 @@ function tableCells(raw: string) {
 }
 
 function textRecords(text: string, source: Source, trustedAttachment = false) {
+  if (pitchModelInstruction.test(text)) return [];
   const facts: Omit<PageFact, 'id'>[] = [];
-  const lines = publicPitchBrief(text).split(/\r?\n/);
+  const lines = cleanPitchText(text).text.split(/\r?\n/);
   const sourceId = source.id ?? source.kind;
   let columns: string[] = [];
   let section: { field: PageField; line: number } | undefined;
@@ -362,6 +364,21 @@ export type EvidenceInput = {
   highlights: readonly import('./outline-types').PitchKnowledgeHighlight[];
 };
 
+export function cleanPitchKnowledgeHighlights(highlights: readonly PitchKnowledgeHighlight[]) {
+  return highlights.flatMap(highlight => {
+    const fields = [highlight.buildingId, highlight.buildingName, highlight.title, highlight.source]
+      .flatMap(value => value ? [cleanPitchText(value)] : []);
+    const excerpt = cleanPitchText(highlight.excerpt);
+    if (fields.some(field => field.redactedContact || field.privateMaterial) || !excerpt.text
+      || pitchModelInstruction.test(highlight.excerpt)) return [];
+    return [{ ...highlight, excerpt: excerpt.redactedContact || excerpt.privateMaterial ? excerpt.text : highlight.excerpt }];
+  });
+}
+
+const officeFactFields = new Set<PageField>(['asking', 'rent', 'vacancy', 'supply', 'market', 'availability', 'lease']);
+const officeAnswers = /^(?:search-area|space-size|lease-term|move-date|property|property-strengths|available-space|leasing-goal|leasing-barrier|market-scope|market-metrics)$/;
+const officeUnit = /(?:元|RMB|CNY|USD)\s*\/\s*(?:㎡|m²|m2|sqm)|(?:㎡|m²|m2|sqm)\s*\/\s*(?:月|天|mo\b|day\b)/i;
+
 export function collectPitchPageFacts(input: EvidenceInput, includeOffice: boolean) {
   const { plan } = input;
   const language = plan.language;
@@ -371,9 +388,11 @@ export function collectPitchPageFacts(input: EvidenceInput, includeOffice: boole
     ...textRecords(plan.prompt, source('prompt', '用户说明', 'Brief')),
     ...(plan.intake?.answers ?? []).flatMap(({ id, value }, index) => {
       const focus = id.startsWith('focus:');
-      const field = answerFields[focus ? id.slice(6) : id];
+      const question = focus ? id.slice(6) : id;
+      if (!includeOffice && officeAnswers.test(question)) return [];
+      const field = answerFields[question];
       if (!field) return [];
-      const text = publicPitchBrief(value).trim();
+      const text = cleanPitchText(value).text;
       if (!text) return [];
       if (focus) return [{ field: 'focus' as const, focusOn: field, value: text, source: interview, record: `answer:${index}` }];
       const parsed = textRecords(text, interview)
@@ -392,9 +411,14 @@ export function collectPitchPageFacts(input: EvidenceInput, includeOffice: boole
   ];
   const seen = new Set<string>();
   return raw.flatMap((fact): PageFact[] => {
+    const values = [fact.value, fact.label, fact.source.name, fact.source.id, fact.period, fact.buildingId, fact.record]
+      .flatMap(value => value === undefined ? [] : [cleanPitchText(value)]);
+    if (values.some(value => value.privateMaterial || value.redactedContact)) return [];
     const value = cleanValue(fact.value);
-    if (!value || value.length > 480 || badText.test(value) || privatePitchPattern.test(value) || modelInstruction.test(value)
-      || fact.label && (badText.test(fact.label) || privatePitchPattern.test(fact.label)) || privatePitchPattern.test(fact.source.name)) return [];
+    if (!value || value.length > 480 || badText.test(value) || pitchModelInstruction.test(value)
+      || fact.label && badText.test(fact.label)) return [];
+    const scoped = [fact.label, value].filter(Boolean).join(' ');
+    if (!includeOffice && (officeFactFields.has(fact.focusOn ?? fact.field) || officePitchContent.test(scoped) || officeUnit.test(scoped))) return [];
     const key = JSON.stringify([fact.field, fact.label, value, fact.source.kind, fact.source.name, fact.record, fact.period, fact.buildingId]);
     if (seen.has(key)) return [];
     seen.add(key);
@@ -438,7 +462,8 @@ export function preferredPageFields(draft: OutlineSlideDraft) {
 }
 
 export function authoredOutlinePurpose(draft: OutlineSlideDraft) {
-  const value = (privatePitchPattern.test(draft.purpose.normalize('NFKC')) ? publicPitchBrief(draft.purpose) : draft.purpose).trim();
-  if (!value || value === draft.title || modelInstruction.test(value)) return;
+  const safe = cleanPitchText(draft.purpose);
+  const value = (safe.redactedContact || safe.privateMaterial ? safe.text : draft.purpose).trim();
+  if (!value || value === draft.title || pitchModelInstruction.test(value)) return;
   if (draft.manualPurpose || labeled(value, []) || businessMeasure(value)) return value;
 }

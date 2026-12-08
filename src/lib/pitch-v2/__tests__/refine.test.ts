@@ -28,7 +28,6 @@ describe('画布连续精修', () => {
   ] as const)('按受众换口吻，保护事实原句及来源：%s', async (instruction, audience) => {
     const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({
       's0.sections.0.body': '完成 12 个试点。请确认本期验收范围。',
-      's0.sections.1.body': '计划完成 99 个试点。',
     });
     const result = await refinePitchDeck(call(instruction, { scope: 'deck' }), { write });
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ scope: 'deck', scenario: 'executive-report', audience }));
@@ -116,10 +115,11 @@ describe('画布连续精修', () => {
     expect(result.deck.handoffFingerprint).toBe(deck.handoffFingerprint);
     const protectedPages = pages.filter(page => !page.id.startsWith('detail'));
     expect(result.deck.slides.filter(page => !page.id.startsWith('detail'))).toEqual(protectedPages);
-    await expect(refinePitchDeck(call('整体压到 5 页', { deck }))).resolves.toMatchObject({ deck, rejected: true });
-    await expect(refinePitchDeck(call('把这页压到 1 页', { deck }))).resolves.toMatchObject({ deck, rejected: true });
-    await expect(refinePitchDeck(call('压到 8 页', { deck }))).resolves.toMatchObject({ deck, rejected: true });
-    await expect(refinePitchDeck(call('压到 8 页', { deck, scope: 'deck' }))).resolves.toMatchObject({ appliedScope: 'deck' });
+    const active = { deck, activeSlideId: 'detail-3' };
+    await expect(refinePitchDeck(call('整体压到 5 页', active))).resolves.toMatchObject({ deck, rejected: true });
+    await expect(refinePitchDeck(call('把这页压到 1 页', active))).resolves.toMatchObject({ deck, rejected: true });
+    await expect(refinePitchDeck(call('压到 8 页', active))).resolves.toMatchObject({ deck, rejected: true });
+    await expect(refinePitchDeck(call('压到 8 页', { ...active, scope: 'deck' }))).resolves.toMatchObject({ appliedScope: 'deck' });
   });
 
   it('增加页数时拆分真实内容，页数超出可拆内容则保留原稿', async () => {
@@ -162,7 +162,7 @@ describe('画布连续精修', () => {
       start();
       return new Promise(() => {});
     });
-    const result = refinePitchDeck(call('按管理层口吻重写整套', { deck, scope: 'deck' }), { write, signal: controller.signal });
+    const result = refinePitchDeck(call('按管理层口吻重写整套', { deck, scope: 'deck', activeSlideId: 'page-0' }), { write, signal: controller.signal });
     await writing;
     const aborted = expect(result).rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();

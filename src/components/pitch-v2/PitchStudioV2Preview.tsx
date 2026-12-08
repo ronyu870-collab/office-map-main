@@ -12,6 +12,7 @@ import { refinePitchDeck, type RefinePitchRequest, type RefinePitchResult } from
 import { collectPitchGaps, type PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
 import { cleanRefineHistoryText, MAX_SAVED_REFINE_TURNS, sanitizeRefineTurn, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
+import { isPlausiblePitchImage, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
@@ -712,7 +713,27 @@ export function PitchStudioV2Preview({
     setActivePage({ id: active.id, index: activeIndex });
   }
   const selectedPage = useRef<HTMLButtonElement>(null);
-  const auditIssues = useMemo(() => auditPitchDeck(deck), [deck]);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const imageSources = useMemo(() => JSON.stringify([...new Set(
+    [...deck.slides.flatMap(pitchSlideImages), deck.clientLogo].flatMap(image => image && isPlausiblePitchImage(image.src)
+      && (/^data:/i.test(image.src) || /\.(?:png|jpe?g|webp|avif)$/i.test(image.src)) ? [image.src] : []),
+  )]), [deck.slides, deck.clientLogo]);
+  useEffect(() => {
+    const images = (JSON.parse(imageSources) as string[]).map(src => {
+      const image = new Image();
+      image.onload = () => setFailedImages(current => {
+        if (!current.has(src)) return current;
+        const next = new Set(current);
+        next.delete(src);
+        return next;
+      });
+      image.onerror = () => setFailedImages(current => current.has(src) ? current : new Set([...current, src]));
+      image.src = /^data:|^\//i.test(src) ? src : `/${src}`;
+      return image;
+    });
+    return () => images.forEach(image => { image.onload = image.onerror = null; });
+  }, [imageSources]);
+  const auditIssues = useMemo(() => auditPitchDeck(deck, failedImages), [deck, failedImages]);
   const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
   const splitDeck = useMemo(() => splitPitchDeckPage(deck, active.id), [active.id, deck]);
   const activeGap = refineScope === 'slide' && gapTarget?.slideId === active.id

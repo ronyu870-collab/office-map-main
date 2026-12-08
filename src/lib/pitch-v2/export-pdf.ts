@@ -8,11 +8,12 @@ import {
   rectangle, rgb, setLineWidth, setStrokingColor, setTextRenderingMode,
   type PDFFont, type PDFPage,
 } from 'pdf-lib';
-import { preparePitchExportImage } from './export-pptx';
+import { preparePitchImageMark } from './export-pptx';
+import { preparePitchExportDeck } from './export-content';
 import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { wrapPitchParagraph } from './text-layout';
-import { pitchDeckSchema, type PitchDeck } from './types';
+import type { PitchDeck } from './types';
 import { pitchCopy } from './locale';
 
 const { width, height } = pitchCanvas;
@@ -226,7 +227,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
 }
 
 export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
-  const model = pitchDeckSchema.parse(deck);
+  const model = preparePitchExportDeck(deck);
   const document = await PDFDocument.create();
   document.registerFontkit(pitchFontkit);
   document.setTitle(plainPitchText(model.title));
@@ -257,7 +258,12 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops);
+          const image = await preparePitchImageMark(mark, layout);
+          if (!image) {
+            if (!mark.logo && mark.background) draw.fill(mark.box, mark.background);
+            break;
+          }
+          const { data, box } = image;
           page.drawImage(await (mark.logo ? document.embedPng(data) : document.embedJpg(data)), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
           break;
         }

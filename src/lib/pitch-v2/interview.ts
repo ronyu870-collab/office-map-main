@@ -2,12 +2,14 @@ import { z } from 'zod';
 import { cleanPitchIntake, cleanPitchText, MAX_PITCH_BRIEF_LENGTH, pitchIntakeText } from './intake';
 import { hasBriefMaterial, mergeBriefMaterials, modelPitchBrief, type BriefMaterial } from './brief-material';
 import { withInterviewDeadline } from './interview-deadline';
+import { MAX_PITCH_INTERVIEW_QUESTIONS } from './interview-contract';
 import { filterInterviewMaterial, interviewConflictNotices, officeInterviewMaterial, readOfficeInterviewEvidence, type InterviewEvidence } from './interview-evidence';
-import { findInterviewEvidence, interviewQuestion, isInterviewQuestionId, scenarioInterviewQuestions, supportsInterviewModelEvidence, type InterviewQuestionId } from './interview-questions';
+import { findInterviewEvidence, interviewEvidenceClauses, interviewQuestion, isInterviewQuestionId, scenarioInterviewQuestions, supportsInterviewModelEvidence, usableInterviewAnswer, type InterviewQuestionId } from './interview-questions';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
 import { isNonOfficePitchScenario } from './scenarios';
+import { pitchModelInstruction } from './copy-guard';
 import type { PitchDataPort } from './server-data';
 import type { ResolvedPitchHandoff } from './server-handoff';
 
@@ -102,7 +104,7 @@ function sourceSnippet(text: string, budget: number) {
 }
 
 function firstRound<T>(missing: T[]) {
-  return missing.slice(0, missing.length === 5 ? 3 : 4);
+  return missing.slice(0, MAX_PITCH_INTERVIEW_QUESTIONS);
 }
 
 function evidenceFor(id: InterviewQuestionId, text: string, intent: ReturnType<typeof pitchIntent>, input: PlanPitchRequest,
@@ -246,25 +248,26 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   if (reviewUnits) notice('unit-review', ['部分费用缺少明确单位或预算期间。', 'Some figures need a unit or a budget period.']);
 
   const sourceBrief = cleanPitchText(evidence.sourceText);
-  const facts = [...modelInputText, sourceBrief.text].join('\n');
+  const passages = [...modelInputText, sourceBrief.text].filter(value => !pitchModelInstruction.test(value));
+  const facts = passages.join('\n');
   const critical: InterviewQuestionId[] = [
     ...(conflicts.length ? ['source-conflict', 'conflict-basis'] as const : []),
     ...(evidence.noMatch ? scenario === 'quarterly-brief' ? ['market-no-match', 'market-no-match-scope'] as const
       : ['no-match', 'no-match-scope'] as const : []),
     ...(reviewUnits ? ['confirm-units'] as const : []),
   ];
-  const selection = [
+  const selection = [...new Set([
     ...critical,
     ...scenarioInterviewQuestions(scenario),
-  ];
-  const answered = new Set(intake?.answers.map(answer => answer.id));
+  ])];
+  const answered = new Set(intake?.answers.filter(({ id, value }) => usableInterviewAnswer(id, value)).map(answer => answer.id));
   const eligible = selection.filter(id => !evidenceFor(id, facts, intent, planInput, officeMaterial, evidence));
   let missing = eligible.filter(id => !answered.has(id));
   let engineMode: PitchInterviewResult['engineMode'] = 'structured';
 
   if (!skip && missing.length > 1 && options.write && !hasPrivate && !sourceBrief.privateMaterial && !base.privateBrief) {
     const write = options.write;
-    const modelFacts = [...modelInputText, sourceBrief.text].filter(Boolean);
+    const modelFacts = passages.filter(Boolean);
     const perSource = Math.floor(modelTextLimit / Math.max(modelFacts.length, 1));
     const snippets = modelFacts.map(text => sourceSnippet(text, perSource));
     const reviewIds = missing.filter(id => !critical.includes(id));
@@ -274,10 +277,13 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
         brief: JSON.stringify({ scenario, passages: snippets, questions: reviewIds.map(id => ({ id, prompt: interviewQuestion(id, language).prompt })) }),
       }), modelLimit, options.signal));
       const provided = snippets.join('\n').normalize('NFKC');
+      const originalClauses = passages.flatMap(value => interviewEvidenceClauses(value.normalize('NFKC')));
       const covered = new Set(output.covered.flatMap(({ id, quote }) => {
+        const sanitized = cleanPitchText(quote);
         const normalized = quote.normalize('NFKC');
-        return isInterviewQuestionId(id) && reviewIds.includes(id) && !placeholder.test(normalized)
-          && provided.includes(normalized) && supportsInterviewModelEvidence(id, normalized) ? [id] : [];
+        return isInterviewQuestionId(id) && reviewIds.includes(id) && !sanitized.privateMaterial && !sanitized.redactedContact
+          && !placeholder.test(normalized) && provided.includes(normalized) && supportsInterviewModelEvidence(id, normalized)
+          && originalClauses.some(clause => clause.includes(normalized) && usableInterviewAnswer(id, clause)) ? [id] : [];
       }));
       const order = output.order.filter((id): id is InterviewQuestionId => isInterviewQuestionId(id) && reviewIds.includes(id));
       if (!covered.size && !order.length) throw new Error('PITCH_INTERVIEW_INVALID_EVIDENCE');
@@ -287,15 +293,19 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
         ...remaining.filter(id => reviewIds.includes(id) && !ranked.has(id))];
       missing = [...new Set(missing)];
       engineMode = 'ai';
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
+    } catch {
       notice('ai-fallback', ['AI 暂未返回，本轮已根据现有资料列出问题，可重试。', 'AI review was unavailable. Questions were prepared from the supplied material. You can retry.']);
     }
   }
 
   const previouslyAsked = new Set(askedQuestionIds.length || round === 1 ? askedQuestionIds : firstRound(eligible));
-  const queue = missing.filter(id => !previouslyAsked.has(id) && !answered.has(`focus:${id}`));
-  const ids = skip || queue.length < 2 ? [] : round === 1 ? firstRound(queue) : queue.slice(0, 4);
+  const unresolvedAnswers = new Set([
+    ...intake?.answers.filter(({ id, value }) => !usableInterviewAnswer(id, value)).map(answer => answer.id) ?? [],
+    ...answerChoices.filter(({ questionId, text }) => text !== undefined && !usableInterviewAnswer(questionId, text)).map(answer => answer.questionId),
+  ]);
+  const queue = [...missing.filter(id => unresolvedAnswers.has(id)),
+    ...missing.filter(id => !unresolvedAnswers.has(id) && !previouslyAsked.has(id) && !answered.has(`focus:${id}`))];
+  const ids = skip ? [] : firstRound(queue);
   return {
     status: ids.length ? 'questions' : 'ready', round,
     questions: ids.map(id => interviewQuestion(id, language)), missing, notices, planInput, engineMode,

@@ -9,6 +9,7 @@ import { isPitchClientLogo } from './client-logo';
 import { encodePitchRuns, plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
+import { normalizePitchChart } from './chart-safety';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
 import { estimatePitchTextWidth, wrapPitchTextRuns } from './text-layout';
 import type { PitchChart, PitchDeck, PitchMedia, PitchSlide, PitchThemeId } from './types';
@@ -145,7 +146,8 @@ type Note = { heading: string; body: string };
 type Fact = { label: string; value: string };
 type Metric = Fact & { detail?: string };
 type SurfaceOptions = Pick<Extract<PitchMark, { kind: 'surface' }>, 'shape' | 'opacity'>;
-const decimal = (value: number, digits = 1) => value.toLocaleString('en-US', { maximumFractionDigits: digits });
+const decimal = (value: number, digits = 1) => Math.abs(value) >= 1e8 ? value.toExponential(digits)
+  : value.toLocaleString('en-US', { maximumFractionDigits: digits });
 export const pitchCostDecimal = (value: number) => value.toLocaleString('en-US', {
   minimumFractionDigits: 1, maximumFractionDigits: 1,
 });
@@ -185,7 +187,7 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
   const costsInWan = bars.every(bar => /万元|× 10k|RMB 10k/.test(bar.totalLabel));
   const unit = slide.barsUnit ?? (costsInWan ? '万元' : '数值');
   const divisor = /万元|RMB 10k/.test(unit) ? 10000 : 1;
-  return {
+  return normalizePitchChart({
     type: 'stacked-bar', unit: unit === '万元' ? pitchCopy(language, '万元', 'RMB 10k') : unit === '数值' ? pitchCopy(language, '数值', 'Value') : unit,
     focusIndex: Math.max(0, bars.findIndex(bar => !bar.muted)),
     categories: bars.map(bar => plainPitchText(bar.name)),
@@ -193,7 +195,7 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
       { name: slide.barsLegend?.[0] ?? pitchCopy(language, '第一项', 'Series 1'), values: bars.map(bar => bar.primary / divisor) },
       { name: slide.barsLegend?.[1] ?? pitchCopy(language, '第二项', 'Series 2'), values: bars.map(bar => (bar.secondary ?? 0) / divisor) },
     ],
-  };
+  });
 }
 
 /** Builds one layout in points for both native export formats. */
@@ -267,7 +269,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   function table(box: PitchBox, columns: PitchTableColumn[], rows: string[][], rowHeight: number, showHeader = true, highlightRows?: number[]) {
     marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader, highlightRows });
   }
-  function chart(data: PitchChart, box: PitchBox) {
+  function chart(input: PitchChart, box: PitchBox) {
+    const data = normalizePitchChart(input);
     if (data.type === 'waterfall') {
       marks.push({ kind: 'chart', chart: data, box });
     } else {
@@ -1925,17 +1928,20 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 }
 
 export function pitchChartScale(chart: PitchChart) {
-  const values = chart.stacked
+  chart = normalizePitchChart(chart);
+  const safe = (value: number) => Number.isFinite(value) ? value : 0;
+  const values = chart.stacked || chart.type === 'stacked-bar'
     ? chart.categories.flatMap((_, i) => [
-      chart.series.reduce((sum, { values }) => sum + Math.max(0, values[i]), 0),
-      chart.series.reduce((sum, { values }) => sum + Math.min(0, values[i]), 0),
+      chart.series.reduce((sum, { values }) => sum + Math.max(0, safe(values[i])), 0),
+      chart.series.reduce((sum, { values }) => sum + Math.min(0, safe(values[i])), 0),
     ])
-    : chart.series.flatMap(({ values }) => values);
+    : chart.series.flatMap(({ values }) => values.map(safe));
+  if (!values.length || values.every(value => value === 0)) return { min: 0, max: 1, unit: .2 };
   const minimum = Math.min(...values);
   const maximum = Math.max(...values);
   const pad = (maximum - minimum || Math.abs(maximum) || 1) * .12;
-  const lower = chart.type === 'bar' ? Math.min(0, minimum) : minimum - pad;
-  const upper = chart.type === 'bar' ? Math.max(0, maximum) : maximum + pad;
+  const lower = chart.type !== 'line' ? Math.min(0, minimum) : minimum - pad;
+  const upper = chart.type !== 'line' ? Math.max(0, maximum) : maximum + pad;
   const interval = (upper - lower || 1) / 5;
   const order = 10 ** Math.floor(Math.log10(interval));
   const unit = ([1, 2, 2.5, 5, 10].find(factor => factor * order >= interval) ?? 10) * order;

@@ -1,4 +1,5 @@
 import { layoutProjectedLocation } from './location-projection';
+import { normalizePitchChart } from './chart-safety';
 import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
 import type { PitchBox, PitchMark, PitchPage } from './themes';
@@ -77,6 +78,7 @@ function painter(colors: CommercialColors) {
 export const stackedLegendColors = (colors: CommercialColors) => [colors.palette.ink, colors.chartColors[1]];
 
 export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: CommercialColors, showLegend = true): GraphicMark[] {
+  chart = normalizePitchChart(chart);
   const { palette, chartColors } = colors;
   const { x, y, w, h } = box;
   const p = painter(colors);

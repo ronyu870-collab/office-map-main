@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
 import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
+import { cleanPitchText } from './intake';
+import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
+import { officePitchContent, pitchModelInstruction } from './copy-guard';
 import type { RecordPitchMarketUse } from './market-request';
 import type { OutlineSlideDraft } from './outline-types';
 import {
@@ -80,7 +83,12 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
     const output = await write({
       stage: 'pages', language: plan.language, tone: plan.tone,
       brief: JSON.stringify({
-        pages: slides.map(({ id, kind, title, purpose, customTopic }) => ({ pageId: id, kind, title, purpose, customTopic })),
+        pages: slides.flatMap(({ id, kind, title, purpose, customTopic }) => {
+          const key = cleanPitchText(id);
+          if (key.redactedContact || key.privateMaterial) return [];
+          const safe = (text: string) => pitchModelInstruction.test(text) ? '' : cleanPitchText(text).text;
+          return [{ pageId: id, kind, title: safe(title), purpose: safe(purpose), customTopic: customTopic && safe(customTopic) }];
+        }),
         facts: modelFacts,
       }),
     });
@@ -316,7 +324,8 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
       && (fact.field === 'spec' || fact.field === 'budget') && provided.length <= 42) return provided;
     return (allocatable.has(fact.field) ? evidenceSubject(fact.value) : undefined) ?? label(fact.field);
   };
-  const compatible = (fact: PageFact, max = 132) => fact.value.length <= max;
+  const compatible = (fact: PageFact, max = 132) => fact.value.length <= max
+    && (language !== 'en' || Boolean(englishPitchCopy(fact.value)));
   const optionRecords = new Set(writing.facts.filter(fact => fact.field === 'option').map(fact => fact.record));
   const considersOptions = draft.kind === 'scenario-options' || draft.kind === 'decision-matrix' || Boolean(draft.customTopic);
   const considered = orderedFacts(draft, writing, buildings).filter(fact => compatible(fact) && (considersOptions || !optionRecords.has(fact.record)));
@@ -336,7 +345,7 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
     used.add(fact);
     usedText.add(fact.value);
     bilingualHalves(fact.value)?.forEach(half => usedText.add(half));
-    return fact.value;
+    return language === 'en' ? englishPitchCopy(fact.value) : fact.value;
   };
   const asNote = (fact: PageFact): Note => {
     const title = heading(fact);
@@ -672,7 +681,8 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
   const gap = ['freeform', 'key-points'].includes(draft.kind) ? preferredPageFields(draft)[0] : gaps[draft.kind];
   let authored = construct() ?? fallback(gap);
   const manual = authoredOutlinePurpose(draft);
-  if (manual && !usedText.has(manual) && manual !== authored.subtitle) {
+  if (manual && !usedText.has(manual) && manual !== authored.subtitle
+    && (!isNonOfficePitchScenario(writing.evidence.plan.scenario) || !officePitchContent.test(manual))) {
     const note = { heading: tr('本页要点', 'Discussion point'), body: manual };
     if (authored.kind === 'freeform') authored = { ...authored, sections: [note, ...authored.sections].slice(0, 4) };
     else if (authored.kind === 'key-points') authored = { ...authored, points: [note, ...authored.points].slice(0, 6) };
@@ -690,7 +700,7 @@ export function writePitchPage(
   const eligible = isNonOfficePitchScenario(writing.evidence.plan.scenario) ? [] : buildings ?? writing.evidence.buildings;
   const result = pageFromEvidence(draft, writing, eligible);
   if (!result) return;
-  const page = pitchSlideSchema.parse(result.page);
+  const page = pitchSlideSchema.parse(writing.evidence.plan.language === 'en' ? ensureEnglishPitchContent(result.page) : result.page);
   if (recordMarket) {
     for (const fact of shownFacts(page, result.used)) {
       if (fact.marketUse) recordMarket(fact.marketUse);

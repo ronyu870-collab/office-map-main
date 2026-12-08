@@ -233,7 +233,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     ] });
     expect(first.planInput.scenario).toBe('executive-report');
     expect(deck.scenario).toBe('executive-report');
-    expect(first.questions.map(({ id }) => id)).toEqual(expect.arrayContaining(['audience', 'kpi-results', 'page-count', 'decision']));
+    expect(first.questions.map(({ id }) => id)).toEqual(['audience', 'kpi-results', 'page-count']);
     expect(first.questions.every(question => question.options.length >= 3 && question.options.length <= 4)).toBe(true);
     expect(data.searchBuildings).not.toHaveBeenCalled();
     const result = await edit(deck, '整套保持 4 页');

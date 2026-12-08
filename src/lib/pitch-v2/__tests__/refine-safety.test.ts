@@ -48,13 +48,16 @@ describe('精修历史与场景隔离', () => {
     ] };
     const deck = { ...draft('a'), slides: [slide] };
     const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({
-      'sections.0.body': '赵五', 'sections.1.body': '李四协调项目交付。',
+      'sections.1.body': '李四协调项目交付。',
     });
     const result = await refinePitchDeck(refine(deck, 'a', '重写分工描述'), { write });
     const [sent] = write.mock.calls[0];
     expect(sent.slots).toContainEqual(expect.objectContaining({ path: 'sections.1.body', text: '李四负责交付。' }));
     expect(JSON.stringify(sent)).not.toMatch(/张三|sections\.0\./);
     expect(result.deck.slides[0]).toMatchObject({ sections: [slide.sections[0], { body: '李四协调项目交付。' }] });
+    write.mockResolvedValueOnce({ 'sections.0.body': '赵五', 'sections.1.body': '李四协调项目交付。' });
+    await expect(refinePitchDeck(refine(deck, 'a', '重写分工描述'), { write }))
+      .resolves.toMatchObject({ deck, rejected: true, affectedSlideIds: [] });
   });
 
   it.each([

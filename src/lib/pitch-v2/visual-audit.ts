@@ -6,6 +6,7 @@ import { estimatePitchTextWidth, wrapPitchParagraph } from './text-layout';
 import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
+import { isPlausiblePitchImage, pitchSlideImages } from './image-source';
 
 export interface VisualAuditIssue {
   id: string;
@@ -38,8 +39,12 @@ function estimateWrappedLines(text: string, width: number, fontSize: number): nu
 }
 
 function textOverflow(text: string, w: number, h: number, size: number) {
+  if (w <= 0 || h <= 0) return Number(Boolean(text.trim()));
   const lines = Math.max(1, 1 + Math.floor((h - size * 1.21) / (size * 1.31)));
-  return Math.max(0, estimateWrappedLines(plainPitchText(text), w, size) - lines);
+  const plain = plainPitchText(text);
+  const fixedWidth = (plain.match(/[\p{Script=Latin}\d\p{P}\p{S}]{24,}/gu) ?? [])
+    .reduce((extra, token) => Math.max(extra, Math.ceil(estimatePitchTextWidth(token, size) / w) - 1), 0);
+  return Math.max(0, fixedWidth, estimateWrappedLines(plain, w, size) - lines);
 }
 
 function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?: Map<string, number>) {
@@ -57,7 +62,7 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?:
   for (const [markIndex, mark] of marks.entries()) {
     if (mark.kind === 'text') {
       add(`text:${markIndex}:${mark.box.x}:${mark.box.y}`, textOverflow(mark.text, mark.box.w, mark.box.h, mark.size));
-    } else if (slide.kind === 'comparison' && mark.kind === 'table') {
+    } else if (mark.kind === 'table') {
       // Match the spacing and font used by the PDF table painter.
       const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
       const inset = mark.showHeader ? 8 : 4;
@@ -376,7 +381,7 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
   }
 }
 
-export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
+export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<string>): VisualAuditIssue[] {
   const issues: VisualAuditIssue[] = [];
   deck.slides.forEach((slide, slideIndex) => {
     const pageNum = slideIndex + 1;
@@ -407,11 +412,13 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
     const missingEditorialImage = (slide.kind === 'cover' && slide.variant === 'atelier-editorial' && !slide.image)
       || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image))
       || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => !slide[key]));
-    if (missingEditorialImage) {
+    const brokenImage = [...pitchSlideImages(slide), ...(slide.kind === 'cover' ? [deck.clientLogo] : [])]
+      .some(image => image && (!isPlausiblePitchImage(image.src) || failedImages?.has(image.src)));
+    if (missingEditorialImage || brokenImage) {
       issues.push({
         id: `${slide.id}:missing-photo`, slideId: slide.id, slideIndex, kind: 'missing-photo',
-        message: `第 ${pageNum} 页的画册版式缺少配图。`,
-        suggestion: '为封面或楼宇选择一张照片。',
+        message: brokenImage ? `第 ${pageNum} 页有图片无法读取。` : `第 ${pageNum} 页的画册版式缺少配图。`,
+        suggestion: '重新选择图片后再导出。',
         autoFixable: false,
       });
     }

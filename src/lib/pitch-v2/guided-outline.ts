@@ -2,6 +2,7 @@ import { pitchCopy, type PitchLanguage } from './locale';
 import type { OutlineSlideDraft, PitchScenario } from './outline-types';
 import type { PitchThemeId, SlideKind } from './types';
 import { isNonOfficePitchScenario } from './scenarios';
+import { officePitchContent, pitchModelInstruction } from './copy-guard';
 
 type Role = readonly [id: string, kind: SlideKind, zh: string, en: string];
 const executive = ['summary', 'executive-summary', '关键结论', 'Executive summary'] as const;
@@ -68,6 +69,7 @@ const officialVariants: Partial<Record<SlideKind, string>> = {
 };
 
 function briefTitle(prompt: string, language?: PitchLanguage, explicitOnly = false) {
+  if (pitchModelInstruction.test(prompt)) return;
   const explicit = /(?:^|\n)\s*(?:标题|主题|题目|title|subject)\s*[:：]\s*([^\n。！？；;]+)/i.exec(prompt)?.[1];
   if (explicitOnly && !explicit) return;
   const candidate = (explicit ?? prompt.split(/[\n。！？；;]/, 1)[0])
@@ -81,8 +83,8 @@ function briefTitle(prompt: string, language?: PitchLanguage, explicitOnly = fal
   if (!explicit && /(?:国贸|CBD).{0,12}(?:候选|写字楼|选址)|租期|租金测算/i.test(candidate)) return;
   if (!candidate || candidate.length > 76 || /^(?:做|写|制作|生成)?\s*(?:PPT|演示稿|商务演示|商务汇报|季度汇报|部门月报|项目复盘|全量复盘|根据已提供资料制作演示稿|Business presentation|Business update|Project review|for the board|presentation from the supplied brief)$/i.test(candidate)) return;
   const pair = candidate.split(' / ');
-  if (pair.length === 2) return pitchCopy(language, pair[0], pair[1]);
-  return candidate;
+  const title = pair.length === 2 ? pitchCopy(language, pair[0], pair[1]) : candidate;
+  if (language !== 'en' || !/\p{Script=Han}/u.test(title)) return title;
 }
 
 export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId, language?: PitchLanguage, pageCount = 8,
@@ -94,7 +96,10 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   };
   const cover = make(['opening', 'cover', ...profile.title]);
   const internal = isNonOfficePitchScenario(scenario);
-  if (brief) cover.title = briefTitle(brief.prompt, language, !internal) ?? cover.title;
+  if (brief) {
+    const title = briefTitle(brief.prompt, language, !internal);
+    if (title && (!internal || !officePitchContent.test(title))) cover.title = title;
+  }
   const close = make(['close', 'closing-contact', '后续沟通', 'Follow-up']);
   const agenda = make(['agenda', 'agenda', '目录', 'Agenda']);
   const findings = make(['basis', 'chapter-divider', '结论与主要依据', 'Findings and evidence']);

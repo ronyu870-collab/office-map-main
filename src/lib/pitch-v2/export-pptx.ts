@@ -8,8 +8,10 @@ import type PptxGenJS from 'pptxgenjs';
 import { createOfficePresentation } from '@/src/lib/intelligence/query/officePresentation';
 import { layoutChartGraphic, stackedLegendColors } from './commercial-graphics';
 import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
-import { pitchDeckSchema, type PitchDeck, type PitchMedia } from './types';
+import type { PitchDeck, PitchMedia } from './types';
 import { pitchCopy } from './locale';
+import { cleanPitchXmlText, preparePitchExportDeck } from './export-content';
+import { localPitchImagePath, maxPitchImageBytes, pitchDataImage, UnsafePitchImagePath } from './image-source';
 
 const hex = (color: string) => color.slice(1);
 const inches = (points: number) => points / 72;
@@ -37,33 +39,14 @@ function textRuns(text: string, serif?: boolean, accent?: string): PptxGenJS.Tex
   });
 }
 
-const maxImageBytes = 20 * 1024 * 1024;
-const dataImage = /^data:image\/(png|jpeg|webp);base64,([a-z\d+/]+={0,2})$/i;
-
-function localPitchImagePath(src: string) {
-  const relative = decodeURIComponent(src).replace(/^\/(?!\/)/, '');
-  if (/[:\\?#\x00-\x1f]/.test(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) {
-    throw new Error('图片路径必须位于 public 目录下');
-  }
-  return relative;
-}
-
-export function isPitchExportImageSource(src: string) {
-  if (/^data:/i.test(src)) {
-    const match = dataImage.exec(src);
-    return !!match && match[2].length <= Math.ceil(maxImageBytes / 3) * 4 && match[2].length % 4 === 0;
-  }
-  try { return !!localPitchImagePath(src); } catch { return false; }
-}
-
 async function readPitchImage(src: string) {
   if (/^data:/i.test(src)) {
-    const match = dataImage.exec(src);
-    if (!match || match[2].length > Math.ceil(maxImageBytes / 3) * 4 || match[2].length % 4) {
+    const match = pitchDataImage.exec(src);
+    if (!match || match[2].length > Math.ceil(maxPitchImageBytes / 3) * 4 || match[2].length % 4) {
       throw new Error('图片须为有效的 PNG、JPEG 或 WebP data URL');
     }
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.toString('base64') !== match[2] || buffer.length > maxImageBytes) throw new Error('图片编码无效或过大');
+    if (buffer.toString('base64') !== match[2] || buffer.length > maxPitchImageBytes) throw new Error('图片编码无效或过大');
     return { buffer, format: match[1].toLowerCase() };
   }
 
@@ -72,11 +55,18 @@ async function readPitchImage(src: string) {
   const file = await realpath(path.join(root, relative));
   const fromRoot = path.relative(root, file);
   if (!fromRoot || fromRoot === '..' || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
-    throw new Error('图片路径必须位于 public 目录下');
+    throw new UnsafePitchImagePath();
   }
   const info = await stat(file);
-  if (!info.isFile() || info.size > maxImageBytes) throw new Error('图片文件无效或过大');
+  if (!info.isFile() || info.size > maxPitchImageBytes) throw new Error('图片文件无效或过大');
   return { buffer: await readFile(file) };
+}
+
+export function preparePitchImageMark(mark: Extract<PitchMark, { kind: 'image' }>, page: PitchPage) {
+  return preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas,
+    mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops).catch(error => {
+    if (error instanceof UnsafePitchImagePath) throw error;
+  });
 }
 
 async function outlineLogo(data: Buffer, width: number, height: number) {
@@ -243,26 +233,28 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
 
 async function packPitchPptx(bytes: Uint8Array) {
   const zip = await JSZip.loadAsync(bytes);
-  const slides = zip.file(/^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/);
-  await Promise.all(slides.map(async file => {
+  const xmlParts = zip.file(/\.(?:xml|rels)$/i);
+  await Promise.all(xmlParts.map(async file => {
     const xml = await file.async('string');
     // PptxGenJS 4.0.1 repeats the paragraph properties before every formatted run.
     // DrawingML permits one a:pPr at the start of a paragraph, before its runs.
-    const valid = xml.replace(/<a:p>([\s\S]*?)<\/a:p>/g, (_, paragraph: string) => {
+    const sanitized = cleanPitchXmlText(xml);
+    const drawingPart = /^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/.test(file.name);
+    const valid = drawingPart ? sanitized.replace(/<a:p>([\s\S]*?)<\/a:p>/g, (_, paragraph: string) => {
       let properties = '';
       const runs = paragraph.replace(/<a:pPr\b[^>]*(?:\/>|>[\s\S]*?<\/a:pPr>)/g, match => {
         if (!properties) properties = match;
         return '';
       });
       return `<a:p>${properties}${runs}</a:p>`;
-    });
+    }) : sanitized;
     if (xml !== valid) zip.file(file.name, valid);
   }));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
 export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
-  const model = pitchDeckSchema.parse(deck);
+  const model = preparePitchExportDeck(deck);
   const pptx = await createOfficePresentation({ author: 'Colliers PPT Studio', title: plainPitchText(model.title), subject: pitchCopy(model.language, '商务演示', 'Business presentation'), font: model.language === 'en' ? latin : zh });
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
@@ -312,7 +304,13 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           break;
         }
         case 'image': {
-          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops);
+          const image = await preparePitchImageMark(mark, page);
+          if (!image) {
+            if (!mark.logo && mark.background) slide.addShape(pptx.ShapeType.rect, {
+              ...toInches(mark.box), line: { transparency: 100 }, fill: { color: hex(mark.background) },
+            });
+            break;
+          }
           slide.addImage({ ...toInches(image.box), data: `data:image/${mark.logo ? 'png' : 'jpeg'};base64,${image.data.toString('base64')}`, altText: mark.media.alt });
           break;
         }

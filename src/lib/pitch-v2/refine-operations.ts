@@ -1,11 +1,10 @@
 import { cleanPitchText } from './intake';
 import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
+import { englishPitchCopy } from './localized-copy';
 import { collectPitchGaps, isPitchGapMarker, isRefineSourcePage, type PitchGap } from './refine-gaps';
 import { pitchSlideSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
 import { hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
-
-export const officeRefineCopy = /写字楼|办公楼|办公物业|办公空间|办公面积|楼宇|楼盘|楼层销控|叠楼|办公选址|国贸|商圈|租金|免租|招商|退租|续租|租赁|带看|楼座|物业费|空置(?:率|面积)|候选.{0,6}通勤|4,?200\s*(?:㎡|m2|平方米)|\b(?:office[\s-]+(?:leasing|market|towers?|buildings?|properties|property|space|rent|vacancy|occupancy)|commercial[\s-]+property|vacancy[\s-]+(?:rate|rates|trend|trends|figures)|rent(?:al|[ -]free)?|landlords?|occupancy cost|lease term|shortlisted buildings?|submarket|floor availability|CBD)\b/i;
 
 const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保持|保留|页数[至到为：:=]?)[ ]*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
 const englishPageCount = /\b(?:cut|condense|shorten|reduce|compress|trim|limit|resize|expand|extend|set|keep)(?:\s+\w+){0,5}\s+(?:(?:to|at)\s+)?([0-9]{1,4})\s+(?:pages?|slides?)\b/i;
@@ -44,6 +43,8 @@ function pagePriority(slide: PitchSlide) {
 
 export function resizeRefinePages(deck: PitchDeck, count: number, activeSlideId: string) {
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  const previousIndex = deck.slides.findIndex(slide => slide.id === activeSlideId);
+  if (previousIndex < 0) return { error: tr('指定页面不存在。', 'The specified slide does not exist.') };
   const current = deck.slides.length;
   const upper = Math.max(30, current);
   if (count < 1 || count > upper || !Number.isInteger(count)) {
@@ -71,7 +72,6 @@ export function resizeRefinePages(deck: PitchDeck, count: number, activeSlideId:
   const keep = new Set([...deck.slides].sort((a, b) => pagePriority(b) - pagePriority(a)
     || Number(b.id === activeSlideId) - Number(a.id === activeSlideId)).slice(0, count).map(slide => slide.id));
   const slides = deck.slides.filter(slide => keep.has(slide.id));
-  const previousIndex = Math.max(0, deck.slides.findIndex(slide => slide.id === activeSlideId));
   const activeOrNeighbor = deck.slides.slice(previousIndex).find(slide => keep.has(slide.id)) ?? slides.at(-1);
   return { deck: { ...deck, slides }, focusSlideId: activeOrNeighbor?.id };
 }
@@ -94,7 +94,9 @@ export const refineLayoutIntent = /(?:换|改|切换|调整|优化)(?:.{0,8})?(?
 export function switchRefineLayout(deck: PitchDeck, slide: PitchSlide, instruction: string) {
   if (isRefineSourcePage(slide)) return slide;
   const variants: readonly PitchSlide['variant'][] = pitchVariants[slide.kind];
-  const named = variants.find(variant => instruction.includes(variant) || layoutNames[variant]?.test(instruction));
+  const specified = variants.filter(variant => instruction.includes(variant) || layoutNames[variant]?.test(instruction));
+  if (specified.length > 1) return slide;
+  const [named] = specified;
   if (!named && Object.values(layoutNames).some(pattern => pattern.test(instruction))) return slide;
   const index = variants.indexOf(slide.variant);
   const candidates = named ? [named] : [...variants.slice(index + 1), ...variants.slice(0, index)];
@@ -164,7 +166,7 @@ function completeGapText(gap: PitchGap, value: string) {
   return gap.value.replace(placeholderInCopy, marker => `${marker.match(/^\s*/)?.[0] ?? ''}${value}`);
 }
 
-function setGapValue(slide: PitchSlide, gap: PitchGap, value: string): PitchSlide | undefined {
+function setGapValue(slide: PitchSlide, gap: PitchGap, value: string, english: boolean): PitchSlide | undefined {
   if (gap.blocked || !value || value.length > 140 || /[\r\n]/.test(value)
     || isPitchGapMarker(value) || placeholderInCopy.test(value)) return;
   const next = structuredClone(slide);
@@ -178,21 +180,28 @@ function setGapValue(slide: PitchSlide, gap: PitchGap, value: string): PitchSlid
   if (!parent || typeof parent !== 'object' || !Object.hasOwn(parent, leaf)) return;
   const fields = parent as Record<string, unknown>;
   if (fields[leaf] !== gap.value) return;
-  const replacement = completeGapText(gap, value);
+  const completed = completeGapText(gap, value);
+  const replacement = completed && (english ? englishPitchCopy(completed) : completed);
   if (!replacement) return;
   fields[leaf] = replacement;
-  if (gap.completionHeading && typeof fields.heading === 'string') fields.heading = gap.completionHeading;
+  if (gap.completionHeading && typeof fields.heading === 'string') {
+    fields.heading = english ? englishPitchCopy(gap.completionHeading, 'Evidence') : gap.completionHeading;
+  }
   return next;
 }
 
 export function fillRefineGap(deck: PitchDeck, active: PitchSlide, rawInstruction: string, scope: 'deck' | 'slide', gapPath?: string) {
-  const instruction = cleanPitchText(rawInstruction).text;
+  const cleaned = cleanPitchText(rawInstruction);
+  const instruction = cleaned.text;
+  const safe = !cleaned.privateMaterial;
   const possibleLead = !gapPath && (leadInstruction.test(instruction) || englishLeadInstruction.test(instruction));
   if (possibleLead) {
     const canEdit = (slide: PitchSlide) => !isRefineSourcePage(slide) && (slide.kind === 'team-roster' || slide.kind === 'credentials-team');
     const teams = scope === 'deck' ? deck.slides.filter(canEdit) : [];
     const team = canEdit(active) ? active : teams.length === 1 ? teams[0] : undefined;
-    if (team) return { attempted: true, slide: updateLead(team, instruction, deck) };
+    if (team) return { attempted: true, slide: safe && (deck.language !== 'en' || !/\p{Script=Han}/u.test(
+      (leadInstruction.exec(instruction) ?? englishLeadInstruction.exec(instruction))?.[1] ?? '',
+    )) ? updateLead(team, instruction, deck) : undefined };
   }
 
   const gaps = collectPitchGaps(deck).filter(gap => (scope === 'deck' && !gapPath) || gap.slideId === active.id);
@@ -214,5 +223,9 @@ export function fillRefineGap(deck: PitchDeck, active: PitchSlide, rawInstructio
   }
   if (!gap) return { attempted: possibleLead };
   const slide = deck.slides.find(page => page.id === gap.slideId);
-  return { attempted: true, slide: slide && value && !isRefineSourcePage(slide) ? setGapValue(slide, gap, value) : undefined };
+  const latest = value?.replace(/[\s;；·]+$/u, '');
+  const english = deck.language === 'en';
+  const replacement = latest && (english ? englishPitchCopy(latest) : latest);
+  return { attempted: true, slide: safe && slide && replacement && !isRefineSourcePage(slide)
+    ? setGapValue(slide, gap, replacement, english) : undefined };
 }

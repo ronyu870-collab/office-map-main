@@ -121,7 +121,7 @@ export function interviewConflictNotices(sources: Source[], rows: PitchBuilding[
     const inputs = sources.flatMap(({ name: from, material }) => material.quotes.filter(quote => briefNameKey(quote.name) === key)
       .map(quote => ({ ...quote, from })));
     const row = rows.find(row => briefNameKey(row.name) === key);
-    const database = [tr(['楼宇库季度报价', 'Building database quarterly asking rent']), row?.quarterLabel].filter(Boolean).join(' ');
+    const database = [tr(['楼宇库季度报价', 'Building database quarterly asking rent']), cleanPitchText(row?.quarterLabel ?? '').text].filter(Boolean).join(' ');
     compare(name + '-rent', [...inputs.map(quote => ({ from: quote.from, value: quote.dailyRent })),
       { from: database, value: row?.rentPerSqmDay }].map(entry => ({
       ...entry, value: entry.value == null ? entry.value : entry.value * DAYS_PER_RENT_MONTH,

@@ -185,7 +185,7 @@ describe('source-grounded page boundaries', () => {
     expect(collectPitchPageFacts(input, false)).toEqual([]);
   });
 
-  it('ignores stale office sources in an internal report and keeps the source language', async () => {
+  it('ignores stale office sources and publishes only English copy in an English internal report', async () => {
     const slide = draft('freeform', 'outcomes');
     const writing = await preparePitchPageWriting({
       plan: plan([slide], { scenario: 'executive-report', language: 'en', prompt: '成果：部署手册已按期交付',
@@ -195,10 +195,10 @@ describe('source-grounded page boundaries', () => {
     const rendered = writePitchPage(slide, writing);
     expect(rendered).toMatchObject({ kind: 'freeform', sections: expect.arrayContaining([
       { heading: 'Closed renewals', body: '62' },
-      { heading: '部署手册', body: '部署手册已按期交付' },
       { heading: 'Revenue', body: 'USD 894,632.55' },
     ]) });
-    expect(JSON.stringify(rendered)).not.toMatch(/源汇中心|312\.28|5500|写字楼/);
+    expect(writing.facts.some(fact => fact.value === '部署手册已按期交付')).toBe(true);
+    expect(JSON.stringify(rendered)).not.toMatch(/\p{Script=Han}|312\.28|5500/u);
   });
 
   it('reports conflicting budget sources in their original currency and time unit', async () => {

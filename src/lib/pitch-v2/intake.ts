@@ -15,13 +15,40 @@ export const pitchIntakeSchema = z.strictObject({
 export type PitchIntake = z.infer<typeof pitchIntakeSchema>;
 
 const contactLabel = '(?:客户(?:真实姓名|实名|全名|姓名|手机(?:号)?|电话|邮箱|电邮)|(?:客户)?联系人(?:姓名)?|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机号(?:码)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)';
-const contactHeader = new RegExp(`^${contactLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
+const identifierLabel = '(?:微信(?:号)?|(?<![a-z])(?:wx(?:id)?|wechat(?:[ -]+id)?)(?![a-z])|银行卡(?:号|号码)?|银行账号|(?:bank|credit|debit) card(?: number)?|bank account(?: number)?|身份证(?:号码|号)?|(?:national |personal )?id (?:number|no\\.?))';
+const sensitiveLabel = `(?:${contactLabel}|${identifierLabel})`;
+const contactHeader = new RegExp(`^${sensitiveLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
 const contactField = new RegExp(`${contactLabel}[ \\t]*(?:[:=]|是|为|改为|改成|填写为|设为|\\bis\\b)[ \\t]*[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
-const contactHeading = new RegExp(`^([#*•-]*[ \\t]*)${contactLabel}[ \\t]*[:=]?[ \\t]*$`, 'gim');
+const contactHeading = new RegExp(`^([#*•-]*[ \\t]*)${sensitiveLabel}[ \\t]*[:=]?[ \\t]*$`, 'gim');
 const contactName = /(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名))[ \t]*(?:[:=]|是|为|改为|改成|填写为|设为)?[ \t]*(\p{Script=Han}{2,4}(?:·\p{Script=Han}{1,8})?)(?=[ \t]*(?:[,，;；。！？.!?"”|(（\n]|$))/gu;
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
-const phoneNumber = /(?<![\p{N}.])(?:\+?86[ .-]?)?(?:1[3-9]\d[ .-]?\d{4}[ .-]?\d{4})(?![\p{N}]|[.,]\d|\s*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))/giu;
+const businessUnit = '(?:[万亿]?(?:元|㎡|m[²2]|sqm|平(?:方米|米))|万|亿|CNY|RMB|USD|HKD|GBP|EUR|JPY|[%‰])';
+const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:\\+?86[ .-]*)?1[ .-]*[3-9](?:[ .-]*\\d){9}(?![\\p{N}]|[.,]\\d|[ \\t]*${businessUnit})`, 'giu');
 const internationalPhone = /(?<![\p{N}.])(?:\+[1-9]\d{7,14}|\+[1-9]\d{0,2}(?:[ -]?\(\d{2,4}\)|[ -]\d{1,4})(?:[ .-]\d{2,5}){1,4})(?![ .,-]?\d|\s*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))/giu;
+const labeledIdentifier = new RegExp(`${identifierLabel}[ \\t]*(?:(?:[:=]|是|为|改为|改成|\\bis\\b)[ \\t]*)?(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?|[a-z0-9][a-z0-9_-]{2,})`, 'gi');
+const longIdentifier = new RegExp(`(?<![\\p{N}.,]|\\d[ -])\\d(?:[ \\t-]*\\d){12,18}(?:[ \\t-]*[xX])?(?![\\p{N}]|[.,]\\d|[ \\t-]+\\d|[ \\t]*${businessUnit})`, 'giu');
+const markdownLink = /!?\[((?:\\.|[^\[\]\\\n])*)\]\(((?:\\.|[^()\\\n]|\([^()\n]*\))*)\)/g;
+const currencyPrefix = /[$¥€£]\s*$|\b(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\s*$/i;
+const pairedDates = /^(?:19|20)\d{2}-\d{2}-\d{2}[ \t-]+(?:19|20)\d{2}-\d{2}-\d{2}$/;
+const moneyPrefix = (offset: number, text: string) => currencyPrefix.test(text.slice(Math.max(0, offset - 24), offset));
+
+function isBankCard(value: string) {
+  const digits = [...value].map(Number).reverse();
+  return digits.reduce((sum, digit, index) => sum + (index % 2 ? digit * 2 - (digit >= 5 ? 9 : 0) : digit), 0) % 10 === 0;
+}
+
+function redactIdentifiers(value: string) {
+  return value.replace(labeledIdentifier, '').replace(emailAddress, '')
+    .replace(longIdentifier, (match, offset: number, input: string) => {
+      const digits = match.replace(/[^0-9x]/gi, '');
+      if (/^\d{17}x$/i.test(digits)) return '';
+      if (moneyPrefix(offset, input) || pairedDates.test(match)) return match;
+      if (/^\d{15,19}$/.test(digits) || /^\d{13,14}$/.test(digits) && isBankCard(digits)) return '';
+      return match;
+    })
+    .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match)
+    .replace(phoneNumber, (match, offset: number, input: string) => moneyPrefix(offset, input) ? match : '');
+}
 
 function normalizePitchText(text: string) {
   return text.normalize('NFKC').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f\p{Cf}\ufffd]/gu, '');
@@ -106,8 +133,13 @@ export function cleanPitchText(input: string, relatedText = '') {
   const normalized = normalizePitchText(input);
   const withoutContactColumns = stripMarkdownContactColumns(normalized);
   const names = new Set([...normalized.matchAll(contactName), ...normalizePitchText(relatedText).matchAll(contactName)].map(match => match[1]));
-  let safe = withoutContactColumns.replace(contactHeading, '$1内部备注').replace(contactName, '').replace(contactField, '').replace(emailAddress, '')
-    .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match).replace(phoneNumber, '');
+  const withoutContactLinks = withoutContactColumns.replace(markdownLink, (link, label: string, target: string) => {
+    let decoded = target;
+    try { decoded = decodeURIComponent(target); } catch { /* Keep the raw target available for scanning. */ }
+    return redactIdentifiers(decoded) !== decoded || /^\s*(?:mailto|tel|weixin|wechat):/i.test(decoded)
+      ? (redactIdentifiers(label) === label ? label : '') : link;
+  });
+  let safe = redactIdentifiers(withoutContactLinks.replace(contactHeading, '$1内部备注').replace(contactName, '').replace(contactField, ''));
   for (const name of names) safe = safe.replaceAll(name, '相关人员');
   return {
     text: splitPitchBrief(safe).text,
@@ -119,8 +151,9 @@ export function cleanPitchText(input: string, relatedText = '') {
 export function cleanPitchIntake(intake?: PitchIntake) {
   let privateMaterial = false;
   let redactedContact = false;
+  const related = pitchIntakeText(intake);
   const clean = (text: string) => {
-    const result = cleanPitchText(text);
+    const result = cleanPitchText(text, related);
     privateMaterial ||= result.privateMaterial;
     redactedContact ||= result.redactedContact;
     return result;

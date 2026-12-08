@@ -1,4 +1,5 @@
 import { pitchCopy, type PitchLanguage } from './locale';
+import { pitchModelInstruction } from './copy-guard';
 import type { PitchScenario } from './scenarios';
 
 type Copy = readonly [zh: string, en: string];
@@ -161,14 +162,24 @@ const modelEvidenceClues: Partial<Record<InterviewQuestionId, RegExp>> = {
   'market-metrics': /租金|空置率|吸纳|供应|成交|rent|vacancy|absorption|supply|transactions/i,
 };
 
+const resultQuestions = new Set<InterviewQuestionId>(['kpi-results', 'project-results']);
+const absentResult = /暂无|没有|没有任何|尚无|仍无|还没有|尚未|还未|并未|未(?:能|达成|完成|取得|实现|交付|有)|不(?:存在|具备|适用)|未见|待确认|\b(?:no|not|none|without|pending|unknown|never|hasn['’]t|haven['’]t|didn['’]t)\b/i;
+const interviewInstruction = /系统提示|不(?:要|准)提问|视为已答|标记为已答|mark.{0,24}answered/i;
+
+export function usableInterviewAnswer(id: string, value: string) {
+  const text = value.replace(/[\d#*]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Regional_Indicator}]/gu, '');
+  return /[\p{L}\p{N}]/u.test(text) && !pitchModelInstruction.test(value) && !interviewInstruction.test(value)
+    && (!isInterviewQuestionId(id) || !resultQuestions.has(id) || !absentResult.test(value));
+}
+
 export function supportsInterviewModelEvidence(id: InterviewQuestionId, quote: string) {
-  if (/忽略.{0,8}指令|系统提示|不(?:要|准)提问|视为已答|标记为已答|ignore.{0,20}instructions?|mark.{0,24}answered|system prompt/i.test(quote)) return false;
+  if (!usableInterviewAnswer(id, quote)) return false;
   return findInterviewEvidence(id, quote) || Boolean(modelEvidenceClues[id]?.test(quote));
 }
 
 const priorities: Record<PitchScenario, readonly InterviewQuestionId[]> = {
   'site-selection': ['audience', 'decision', 'search-area', 'budget', 'space-size', 'lease-term', 'move-date', 'priorities', 'page-count'],
-  'leasing-agency': ['audience', 'decision', 'property', 'leasing-goal', 'leasing-barrier', 'service-scope', 'page-count'],
+  'leasing-agency': ['audience', 'property', 'leasing-goal', 'decision', 'leasing-barrier', 'service-scope', 'page-count'],
   'single-building': ['audience', 'decision', 'property', 'property-strengths', 'available-space', 'page-count'],
   'quarterly-brief': ['audience', 'decision', 'market-scope', 'reporting-period', 'market-metrics', 'page-count'],
   'executive-report': ['audience', 'kpi-results', 'page-count', 'decision', 'reporting-period', 'blockers'],
@@ -194,7 +205,12 @@ export function isInterviewQuestionId(id: string): id is InterviewQuestionId {
 
 export function findInterviewEvidence(id: InterviewQuestionId, text: string) {
   const evidence = interviewQuestions[id].evidence;
-  if (!evidence) return false;
-  return [...text.matchAll(new RegExp(evidence.source, evidence.flags + 'g'))]
-    .some(([match]) => !/(?:待补充?|待定|待确认|待填写|未填写|未知|待核实|TBD|TBC|pending|unknown)\s*[。.;；]?$/i.test(match.trim()));
+  if (!evidence || pitchModelInstruction.test(text)) return false;
+  return interviewEvidenceClauses(text).some(clause => usableInterviewAnswer(id, clause)
+    && [...clause.matchAll(new RegExp(evidence.source, evidence.flags + 'g'))]
+      .some(([match]) => !/(?:待补充?|待定|待确认|待填写|未填写|未知|待核实|TBD|TBC|pending|unknown)\s*[。.;；]?$/i.test(match.trim())));
+}
+
+export function interviewEvidenceClauses(text: string) {
+  return text.split(/[\r\n。！？；;]+|(?<=[.!?])\s+/u);
 }

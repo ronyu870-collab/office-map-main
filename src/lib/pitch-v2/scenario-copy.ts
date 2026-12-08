@@ -1,11 +1,12 @@
 import { modelPitchBrief } from './brief-material';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy } from './copy-guard';
+import { advisoryCopy, pitchModelInstruction } from './copy-guard';
 import { isNonOfficePitchScenario, outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { PitchWritingPort } from './planner';
 import type { PitchBuilding } from './server-data';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { localizedTerm } from './localized-copy';
+import { cleanPitchText, pitchIntakeText } from './intake';
 import type { PitchChart } from './types';
 import type { RecordPitchMarketUse } from './market-request';
 
@@ -55,7 +56,7 @@ export async function writeScenarioInsights(
   plan: PitchOutlinePlan,
   buildings: PitchBuilding[],
 ) {
-  if (isNonOfficePitchScenario(scenario)) return;
+  if (isNonOfficePitchScenario(scenario) || pitchModelInstruction.test(plan.prompt)) return;
   const guidance = copyByScenario[scenario];
   if (!guidance) return;
   const slots = Object.entries(guidance).filter(([key]) =>
@@ -63,8 +64,11 @@ export async function writeScenarioInsights(
   const topics = plan.slides.flatMap(slide => slide.handoffEvidence || slide.aiEvidence || outlineEvidenceTopic(slide) ? [] : slide.customTopic ?? []);
   if (!slots.length && !topics.length) return;
   // Market observations are written separately from the exact chart series.
-  const candidates = buildings.map(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>
-    ({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }));
+  const candidates = buildings.flatMap(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>
+    [name, submarket, grade, quarterLabel].some(value => {
+      const safe = cleanPitchText(value ?? '');
+      return safe.redactedContact || safe.privateMaterial;
+    }) ? [] : [{ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }]);
   const output = await write({ stage: 'insights', language: plan.language, tone: plan.tone, brief: JSON.stringify({
     scenario, guidance: commercialAdvisory[scenario], clientRequest: modelPitchBrief(plan.prompt),
     candidates, slots: Object.fromEntries(slots), topics,
@@ -73,12 +77,13 @@ export async function writeScenarioInsights(
   const insights = record.insights && typeof record.insights === 'object' && !Array.isArray(record.insights)
     ? record.insights as Record<string, unknown> : {};
   const actions = Array.isArray(output) ? output : Array.isArray(record.actions) ? record.actions : [];
+  const boundary = { language: plan.language, propertyEvidence: [plan.prompt, pitchIntakeText(plan.intake), ...candidates.map(row => row.name)].join('\n') };
   return {
     copy: new Map(slots.flatMap(([key]) => {
-      const value = advisoryCopy(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82);
+      const value = advisoryCopy(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82, boundary);
       return value ? [[key, value] as const] : [];
     })),
-    actions,
+    actions: actions.map(action => advisoryCopy(action, 82, boundary)),
   };
 }
 

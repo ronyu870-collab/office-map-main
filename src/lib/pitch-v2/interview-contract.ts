@@ -3,6 +3,7 @@ import { pitchLanguageSchema } from './locale';
 import { pitchScenarioSchema, planRequestSchema } from './outline-types';
 
 const id = z.string().min(1).max(64);
+export const MAX_PITCH_INTERVIEW_QUESTIONS = 3;
 export const pitchInterviewRoundSchema = z.union([z.literal(1), z.literal(2)]);
 export const pitchInterviewAnswerSchema = z.strictObject({
   questionId: id,
@@ -20,7 +21,7 @@ const notice = z.object({ code: id, message: z.string().min(1).max(1000) });
 export const pitchInterviewResponseSchema = z.object({
   status: z.enum(['questions', 'ready']),
   round: pitchInterviewRoundSchema,
-  questions: z.array(question).max(4),
+  questions: z.array(question).max(MAX_PITCH_INTERVIEW_QUESTIONS),
   notices: z.array(notice),
   planInput: planRequestSchema,
 }).refine(({ status, questions }) => (status === 'questions') === (questions.length > 0)

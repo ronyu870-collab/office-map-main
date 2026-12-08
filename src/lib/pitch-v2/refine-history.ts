@@ -5,7 +5,7 @@ export const MAX_SAVED_REFINE_TURNS = 30;
 
 export function cleanRefineHistoryText(value: string, privateNotes: readonly string[] = [], relatedText?: string) {
   const result = cleanPitchText(value, relatedText);
-  return result.privateMaterial || !result.text.trim() || privateNotes.some(note => value.includes(note))
+  return result.privateMaterial || !result.text.trim() || privateNotes.some(note => value.normalize('NFKC').includes(note.normalize('NFKC')))
     ? '已隐藏敏感内容' : result.text.trim();
 }
 

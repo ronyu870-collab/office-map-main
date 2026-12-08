@@ -1,0 +1,56 @@
+import { normalizePitchChart } from './chart-safety';
+import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from './types';
+import { pitchCopy } from './locale';
+
+export function cleanPitchXmlText(text: string) {
+  // Strip invalid XML 1.0 code points, including lone surrogates, without changing astral characters.
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffe\uffff\p{Surrogate}]/gu, '');
+}
+
+function cleanTextFields(value: unknown): unknown {
+  if (typeof value === 'string') return cleanPitchXmlText(value) || (value ? '—' : '');
+  if (Array.isArray(value)) return value.map(cleanTextFields);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cleanTextFields(item)]));
+  return value;
+}
+
+function chartFallback(slide: PitchSlide, language: PitchDeck['language']): PitchSlide {
+  return { id: slide.id, title: slide.title, subtitle: slide.subtitle, sourceNote: slide.sourceNote, speakerNotes: slide.speakerNotes,
+    kind: 'freeform', variant: 'two-column-story', sections: [{
+      heading: pitchCopy(language, '图表数据待核对', 'Chart data unavailable'),
+      body: pitchCopy(language, '核实原始数值后更新图表。', 'Verify the source values before updating the chart.'),
+    }] };
+}
+
+function prepareChart(chart: PitchChart) {
+  if (chart.series.some(series => series.values.some(value => !Number.isFinite(value)))
+    || chart.budget !== undefined && !Number.isFinite(chart.budget)) return;
+  if (chart.type === 'donut' && (!chart.series[0].values.some(value => value > 0)
+    || chart.series[0].values.some(value => value < 0))) {
+    return { ...chart, type: 'bar' as const };
+  }
+  return chart.type === 'waterfall' ? normalizePitchChart(chart) : chart;
+}
+
+export function preparePitchExportDeck(deck: PitchDeck) {
+  const safe = cleanTextFields(deck) as PitchDeck;
+  const slides = safe.slides.map(slide => {
+    if (slide.kind === 'chart-insight') {
+      const chart = prepareChart(slide.chart);
+      return chart ? { ...slide, chart } : chartFallback(slide, safe.language);
+    }
+    if (slide.kind === 'cost-waterfall') {
+      const values = [slide.start.value, ...slide.adjustments.map(item => item.value)];
+      if (values.some(value => !Number.isFinite(value)) || slide.budget !== undefined && !Number.isFinite(slide.budget)) {
+        return chartFallback(slide, safe.language);
+      }
+      const normalized = normalizePitchChart({ type: 'waterfall', unit: slide.unit, budget: slide.budget,
+        categories: [], series: [{ name: slide.unit, values }] });
+      const [start, ...adjustments] = normalized.series[0].values;
+      return { ...slide, unit: normalized.unit, budget: normalized.budget, start: { ...slide.start, value: start },
+        adjustments: slide.adjustments.map((item, i) => ({ ...item, value: adjustments[i] })) };
+    }
+    return slide;
+  });
+  return pitchDeckSchema.parse({ ...safe, slides });
+}

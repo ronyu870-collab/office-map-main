@@ -351,6 +351,13 @@ export function localizedTerm(value: string, language?: PitchLanguage, field?: s
   return pitchCopy(language, value.replace(/\n/g, ''), english.replace(/\n/g, ' '));
 }
 
+export function englishPitchCopy(value: string, fallback?: string) {
+  const pair = value.split(' / ');
+  const candidate = pair.length === 2 && /\p{Script=Han}/u.test(pair[0]) && !/\p{Script=Han}/u.test(pair[1]) ? pair[1] : value;
+  const english = localizedTerm(candidate, 'en');
+  return /\p{Script=Han}/u.test(english) ? fallback : english;
+}
+
 export function localizedNameForms(name: string) {
   return new Set([name, englishTerm(name), ...[...terms].flatMap(([zh, en]) => en === name ? [zh] : [])]);
 }
@@ -390,6 +397,26 @@ export function localizePitchContent<T>(data: T, language?: PitchLanguage): T {
   if (!language || language === 'zh') return data;
   function visit(value: unknown, field?: string): unknown {
     if (typeof value === 'string') return field && structural.has(field) ? value : localizedTerm(value, language, field);
+    if (Array.isArray(value)) return value.map(item => visit(item, field));
+    if (field === 'stackingReference') return value;
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item, key)]));
+    return value;
+  }
+  return visit(data) as T;
+}
+
+export function ensureEnglishPitchContent<T>(data: T, buildingNames?: ReadonlySet<string>): T {
+  function visit(value: unknown, field?: string): unknown {
+    if (typeof value === 'string') {
+      if (field && structural.has(field) && field !== 'alt') return value;
+      const fallback = field === 'title' ? 'Supporting information' : field === 'alt' ? 'Presentation image' : 'Pending confirmation';
+      if (field && ['name', 'buildingName', 'projectName'].includes(field) && buildingNames?.has(value)) {
+        return englishPitchCopy(value, value);
+      }
+      if (field === 'sourceNote') return englishPitchCopy(value)
+        ?? (value.split(' · ').flatMap(part => englishPitchCopy(part) ?? []).join(' · ') || fallback);
+      return englishPitchCopy(value, fallback);
+    }
     if (Array.isArray(value)) return value.map(item => visit(item, field));
     if (field === 'stackingReference') return value;
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item, key)]));
