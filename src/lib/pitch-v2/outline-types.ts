@@ -5,14 +5,25 @@ import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation
 import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from 'zod';
 import { latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
+import { pitchScenarioSchema } from './scenarios';
+import { MAX_PITCH_BRIEF_LENGTH, pitchIntakeSchema } from './intake';
+import { pitchMarketRequestSchema } from './market-request';
 
 export const MAX_PITCH_CANDIDATES = 20;
-export const pitchScenarioSchema = z.enum(['site-selection', 'single-building', 'leasing-agency', 'quarterly-brief']);
-export type PitchScenario = z.infer<typeof pitchScenarioSchema>;
+export const MAX_PITCH_OUTLINE_BODY_PAGES = 30;
+export const MAX_PITCH_OUTLINE_PAGES = 120;
+export { isNonOfficePitchScenario, pitchScenarioSchema } from './scenarios';
+export type { PitchScenario } from './scenarios';
 const text = (max: number) => z.string().trim().min(1).max(max);
 const id = text(128);
 const quarterLabel = text(40);
 const amount = z.number().nonnegative().nullish();
+const intakeFields = {
+  scenario: pitchScenarioSchema.optional(),
+  authoring: z.literal('guided').optional(),
+  pageCount: z.number().int().min(1).max(MAX_PITCH_OUTLINE_BODY_PAGES).optional(),
+  intake: pitchIntakeSchema.optional(),
+};
 
 export const outlineBuildingCandidateSchema = z.object({
   id,
@@ -41,6 +52,7 @@ export const outlineSlideDraftSchema = z.object({
   variant: text(60),
   title: text(160),
   purpose: text(300),
+  manualPurpose: z.literal(true).optional(),
   customTopic: text(300).optional(),
   buildingId: id.optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
@@ -74,6 +86,7 @@ export const pitchKnowledgeHighlightSchema = z.object({
 });
 
 export const pitchOutlinePlanSchema = z.object({
+  ...intakeFields,
   handoffFingerprint: visualSha256.optional(),
   language: pitchLanguageSchema.optional(),
   tone: pitchToneSchema.optional(),
@@ -82,19 +95,21 @@ export const pitchOutlinePlanSchema = z.object({
   privateBrief: z.literal(true).optional(),
   briefMaterial: briefMaterialSchema.optional(),
   title: text(160),
-  prompt: text(4000),
+  prompt: text(MAX_PITCH_BRIEF_LENGTH),
   clientSummary: text(800),
-  scenario: pitchScenarioSchema.optional(),
   themeId: pitchThemeIdSchema,
   quarterLabel: quarterLabel.optional(),
   assumptions: leaseCostAssumptionsSchema,
   candidates: z.array(outlineBuildingCandidateSchema).max(MAX_PITCH_CANDIDATES),
-  slides: z.array(outlineSlideDraftSchema).min(1).max(30),
+  slides: z.array(outlineSlideDraftSchema).min(1).max(MAX_PITCH_OUTLINE_PAGES),
   marketSnapshot: pitchMarketSnapshotSchema.optional(),
+  marketRequest: pitchMarketRequestSchema.optional(),
   knowledgeHighlights: z.array(pitchKnowledgeHighlightSchema).max(24).optional(),
   dataNotes: z.array(text(400)).max(20),
   engineMode: z.enum(['ai', 'structured']),
 }).superRefine(({ slides, candidates }, ctx) => {
+  if (slides.filter(page => !page.handoffEvidence && !page.aiEvidence).length > MAX_PITCH_OUTLINE_BODY_PAGES)
+    ctx.addIssue({ code: 'custom', path: ['slides'], message: '正文最多 30 页，来源页单独计数。' });
   for (const [key, values] of [['slides', slides], ['candidates', candidates]] as const) {
     if (new Set(values.map(({ id }) => id)).size !== values.length) {
       ctx.addIssue({ code: 'custom', path: [key], message: '标识须唯一。' });
@@ -103,11 +118,12 @@ export const pitchOutlinePlanSchema = z.object({
 });
 
 export const planRequestSchema = z.strictObject({
+  ...intakeFields,
   language: pitchLanguageSchema.optional(),
   tone: pitchToneSchema.optional(),
   handoff: pitchHandoffNavigationSchema.optional(),
   projectId: z.uuid().optional(),
-  prompt: text(4000),
+  prompt: text(MAX_PITCH_BRIEF_LENGTH),
   privateBrief: z.literal(true).optional(),
   briefMaterial: briefMaterialSchema.optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
@@ -116,7 +132,10 @@ export const planRequestSchema = z.strictObject({
   handoffSummary: text(1600).optional(),
 });
 
-export const generateRequestSchema = z.strictObject({ plan: pitchOutlinePlanSchema });
+export const generateRequestSchema = z.union([
+  z.strictObject({ plan: pitchOutlinePlanSchema }),
+  z.strictObject({ brief: planRequestSchema }),
+]);
 export type PlanPitchRequest = z.infer<typeof planRequestSchema>;
 export type PitchOutlinePlan = z.infer<typeof pitchOutlinePlanSchema>;
 export type OutlineBuildingCandidate = z.infer<typeof outlineBuildingCandidateSchema>;

@@ -67,6 +67,8 @@ const optionalNumber = (value: unknown) => value != null && value !== '' && Numb
 const scopeFor = (buildingIds: string[]): QueryPlan['scope'] => ({ inventory: 'tracked', buildingIds });
 const idsInBatches = (ids: string[]) => Array.from({ length: Math.ceil(ids.length / 500) }, (_, i) => ids.slice(i * 500, (i + 1) * 500));
 const marketName = (market: string | null) => canonicalBusinessSubmarket(market ?? '') || '待核实';
+const pitchMarketScope = (names: readonly string[] = []) =>
+  [...new Set(names.map(marketName).filter(name => name !== '待核实'))];
 
 export async function checkPitchAuthority({ client, actor, authority }: Omit<PitchDataContext, 'userClient'>, signal: AbortSignal) {
   const current = await loadDataAuthority(client, actor, signal);
@@ -85,6 +87,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const rows: CatalogRow[] = [];
     const pageSize = 500;
     for (let start = 0; ; start += pageSize) {
+      signal.throwIfAborted();
       const { data, error } = await userClient.from('buildings').select('id,name,submarket,grade,completion_year,former_names,location_lat,location_lng')
         .in('city', ['北京', '北京市']).eq('is_active', true).eq('tracking_scope', 'tracked').is('merged_into_id', null)
         .order('id').range(start, start + pageSize - 1).abortSignal(signal);
@@ -104,9 +107,11 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   };
 
   async function readQuotes(buildingIds: string[], period: Quarter) {
+    signal.throwIfAborted();
     const { data, error } = await userClient.from('building_metrics').select('building_id,asking_rent,management_fee')
       .in('building_id', buildingIds).eq('record_year', period.year).eq('record_quarter', period.quarter)
       .eq('is_locked', true).not('is_draft', 'is', true).abortSignal(signal);
+    signal.throwIfAborted();
     if (error) return new Map();
     // The submission workbook records monthly asks. Older map edits also accepted daily asks
     // in this column. Use a monthly quote only when a same-period submission confirms it.
@@ -132,18 +137,22 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   }
 
   async function searchBuildings(query: PitchBuildingQuery): Promise<PitchBuilding[]> {
+    signal.throwIfAborted();
     const keyword = nameKey(query.keyword ?? '');
-    const markets = new Set(query.submarkets?.map(marketName));
+    const markets = new Set(pitchMarketScope(query.submarkets));
+    if (query.submarkets?.length && !markets.size) return [];
     const requestedIds = query.buildingIds && new Set(query.buildingIds.map(id => id.toLowerCase()));
     const rows = (await getCatalog()).filter(row =>
       (!requestedIds || requestedIds.has(row.id)) &&
       (!markets.size || markets.has(marketName(row.submarket))) &&
       (!keyword || [row.name, row.submarket ?? '', ...(Array.isArray(row.former_names) ? row.former_names.filter((name): name is string => typeof name === 'string') : [])].some(name => nameKey(name).includes(keyword))));
+    signal.throwIfAborted();
     if (!rows.length) return [];
 
     const batches = idsInBatches(rows.map(row => row.id));
     const periods = fields.length && !query.period ? await Promise.all(batches.map(async ids =>
       (await Promise.all(fields.map(field => findPeriods(ids, [[field]])))).flat())) : [];
+    signal.throwIfAborted();
     const latest = fields.length ? readQuarter(query.period) ?? latestFormalQuarter(periods.flat()) : undefined;
     const quarterly = latest ? await Promise.all(batches.map(ids => queryMarket(context, {
       operation: 'list', scope: scopeFor(ids), fields, period: latest,
@@ -183,13 +192,16 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   }
 
   async function getMarketTrends(submarkets: string[], period?: string): Promise<PitchMarketSnapshot | undefined> {
+    signal.throwIfAborted();
     const canRent = fields.includes('totalArea') && fields.includes('netEffectiveRent');
     const canVacancy = fields.includes('totalArea') && fields.includes('vacantArea');
     if (!canRent && !canVacancy) return;
+    const targets = pitchMarketScope(submarkets).slice(0, 4);
+    if (submarkets.length && !targets.length) return;
     const available = await getCatalog();
-    const targets = [...new Set(submarkets.map(marketName).filter(name => name !== '待核实'))].slice(0, 4);
+    signal.throwIfAborted();
     const groups = targets.length
-      ? targets.map(name => ({ name, ids: available.filter(row => marketName(row.submarket) === name).map(row => row.id) }))
+      ? targets.map(name => ({ name, ids: available.filter(row => name === '北京' || marketName(row.submarket) === name).map(row => row.id) }))
       : [{ name: '北京', ids: available.map(row => row.id) }];
     const readings = await Promise.all(groups.flatMap(({ name, ids }) =>
       !ids.length || ids.length > 500 ? [] : [
@@ -214,6 +226,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
 
   async function readTrend(name: string, ids: string[], metric: Metric, period?: string) {
     const end = readQuarter(period) ?? latestFormalQuarter(await findPeriods(ids, [['totalArea', metric === 'rent' ? 'netEffectiveRent' : 'vacantArea']]));
+    signal.throwIfAborted();
     const categories: string[] = [], values: number[] = [];
     if (!end) return { name, metric, categories, values };
     const start: Quarter = end.quarter === 4
@@ -272,7 +285,9 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   }
 
   async function readAiReference(ref: AiEvidenceSource) {
+    signal.throwIfAborted();
     const read = await readAiPitchEvidence({ client: context.client, identity: context.actor, signal }, ref);
+    signal.throwIfAborted();
     const scope = read.result.parameters.scope;
     const scopedIds = scope && typeof scope === 'object' && 'buildingIds' in scope && Array.isArray(scope.buildingIds)
       ? scope.buildingIds.filter((id): id is string => typeof id === 'string') : [];
@@ -311,7 +326,9 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   }
   const visualContext = { client: context.client, identity: context.actor, signal };
   async function readHandoff(input: HandoffRequest): Promise<ResolvedPitchHandoff> {
+    signal.throwIfAborted();
     const referral = await resolvePitchHandoff(visualContext, input);
+    signal.throwIfAborted();
     const source = input.handoff?.source;
     if (source?.kind !== 'stacking-plan') return referral;
     const pages = (await readNativeStacking(visualContext, source.buildingId, source.selection, referral.language))

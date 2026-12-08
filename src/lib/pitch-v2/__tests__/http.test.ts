@@ -90,3 +90,40 @@ it('保留慢脑整稿和语言语气，并在构造模型请求时再次剔除�
   expect(JSON.stringify(bodies[0].messages)).not.toMatch(/speakerNotes|Private presenter text/);
   expect(bodies[0].reasoning_effort).toBe('low');
 });
+
+it('访谈接受原文依据与问题编号，成稿只能接受页面与事实编号', async () => {
+  const { response, context } = setup();
+  const covered = { covered: [{ id: 'audience', quote: '面向管理层' }], order: ['decision'] };
+  const pages = { pages: [{ pageId: 'summary', factIds: ['f1'] }] };
+  response.mockImplementationOnce(completion(JSON.stringify(covered)))
+    .mockImplementationOnce(completion(JSON.stringify({ ...pages, fabricatedResult: '¥123456' })))
+    .mockImplementationOnce(completion(JSON.stringify(pages)));
+  const write = pitchWriting(context);
+  await expect(write({ stage: 'interview', brief: '{}' })).resolves.toEqual(covered);
+  await expect(write({ stage: 'pages', brief: '{}' })).resolves.toEqual(pages);
+});
+
+it('写作端拒绝尚未脱敏的个人邮箱，避免旁路送模', async () => {
+  const { context, fetchProvider } = setup();
+  const write = pitchWriting(context);
+  await expect(write({ stage: 'interview', brief: JSON.stringify({ passages: ['请抄送 ally@example.test'] }) })).resolves.toBeUndefined();
+  expect(fetchProvider).not.toHaveBeenCalled();
+});
+
+it('访谈操作取消时中止已发出的提供方请求', async () => {
+  const { context, fetchProvider, db } = setup();
+  const controller = new AbortController();
+  const cancelled = vi.fn();
+  fetchProvider.mockImplementationOnce(async (_url, { signal }) => new Promise<Response>((_resolve, reject) => {
+    signal?.addEventListener('abort', () => {
+      cancelled();
+      reject(signal.reason);
+    }, { once: true });
+  }));
+  const result = pitchWriting(context)({ stage: 'interview', brief: '{}', signal: controller.signal });
+  await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledOnce());
+  controller.abort(new DOMException('Interview elapsed', 'TimeoutError'));
+  await expect(result).resolves.toBeUndefined();
+  expect(cancelled).toHaveBeenCalledOnce();
+  expect(db.calls.filter(call => call.name === 'ai_model_budget').map(call => call.args.p_action)).toEqual(['reserve', 'settle']);
+});

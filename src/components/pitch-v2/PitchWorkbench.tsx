@@ -6,7 +6,7 @@ import Image from 'next/image';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
 import { pitchLanguageLabels, pitchTones, type PitchTone, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
-import { pitchOutlinePlanSchema, type OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
+import { isNonOfficePitchScenario, pitchOutlinePlanSchema, type OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
 import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { createPitchDraftStore, type PitchDraft, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
@@ -278,12 +278,13 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }
 
   if (!ready) return <p role="status">正在打开提案…</p>;
+  const internalDeck = isNonOfficePitchScenario(generatedFrom?.scenario);
   return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId} teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
-    approvedProjectHref={classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
-    candidates={generatedFrom?.candidates}
-    onSyncBuildings={handleSyncBuildings}
+    approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
+    candidates={internalDeck ? undefined : generatedFrom?.candidates}
+    onSyncBuildings={internalDeck ? undefined : handleSyncBuildings}
     onRefine={handleRefine}
-    loadBuildingPhotos={loadBuildingPhotos}
+    loadBuildingPhotos={internalDeck ? undefined : loadBuildingPhotos}
     onDeckChange={editDeck}
     onNew={() => void manage('new')}
     saveStatus={error || saveStatus}

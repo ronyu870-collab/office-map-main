@@ -2,6 +2,7 @@ import { isPitchClientLogo } from './client-logo';
 import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
+import { pitchScenarioSchema } from './scenarios';
 
 export const pitchThemeIds = [
   'colliers-official',
@@ -140,6 +141,7 @@ export const pitchChartSchema = z.object({
 
 const baseSlide = z.object({
   id: text,
+  sourceRecordId: z.uuid().optional(),
   title: text,
   subtitle: text.optional(),
   sourceNote: text.optional(),
@@ -504,9 +506,13 @@ export const pitchDeckSchema = z.object({
   themeId: pitchThemeIdSchema.default('warm-editorial'),
   slides: z.array(pitchSlideSchema).min(1),
   language: pitchLanguageSchema.optional(),
+  scenario: pitchScenarioSchema.optional(),
   tone: pitchToneSchema.optional(),
   restrictedSource: z.literal(true).optional(),
+  sourceReceipt: z.string().max(65_536).optional(),
+  sourceRecordId: z.uuid().optional(),
   privateBrief: z.literal(true).optional(),
+  generation: z.object({ engineMode: z.enum(['ai', 'structured']), fallback: z.literal(true).optional() }).optional(),
   handoffFingerprint: visualSha256.optional(),
 }).superRefine(({ slides }, ctx) => {
   if (new Set(slides.map(({ id }) => id)).size !== slides.length) {

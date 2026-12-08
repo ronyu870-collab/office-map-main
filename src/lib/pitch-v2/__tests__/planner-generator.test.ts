@@ -10,7 +10,7 @@ import { generateDeckFromOutline } from '../generator';
 import { planPitchOutline } from '../planner';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
 import { pitchDeckSchema } from '../types';
-import type { PitchMarketSnapshot, PitchOutlinePlan } from '../outline-types';
+import { pitchOutlinePlanSchema, type PitchMarketSnapshot, type PitchOutlinePlan } from '../outline-types';
 
 const mocks = vi.hoisted(() => ({ createClient: vi.fn(() => ({})), verify: vi.fn(), authority: vi.fn(), port: vi.fn() }));
 vi.mock('server-only', () => ({}));
@@ -330,6 +330,25 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     expect(generated.status).toBe(200);
     expect(generated.headers.get('Cache-Control')).toBe('private, no-store');
     expect(pitchDeckSchema.parse(await generated.json()).slides).toHaveLength(4);
+  });
+
+  it('跳过全部提问可一步生成内部汇报，且不访问商办数据', async () => {
+    const service = fixture();
+    mocks.port.mockReturnValueOnce(service);
+    const request = new Request('https://example.test/api/intelligence/pitch/v2/generate', {
+      method: 'POST', headers: { Authorization: 'Bearer fixture-token' },
+      body: JSON.stringify({ brief: { prompt: '做季度汇报', pageCount: 4, themeId: 'colliers-official' } }),
+    });
+    const generated = await generateRoute(request);
+    expect(generated.status).toBe(200);
+    const result = await generated.json();
+    const deck = pitchDeckSchema.parse(result.deck);
+    expect(pitchOutlinePlanSchema.parse(result.plan).scenario).toBe('executive-report');
+    expect(deck.slides).toHaveLength(4);
+    const contents = JSON.stringify(deck.slides);
+    expect(contents).toContain('待补充');
+    expect(contents).not.toMatch(/国贸|租赁|写字楼|测算|CBD/);
+    Object.values(service).forEach(port => expect(port).not.toHaveBeenCalled());
   });
 
   it('在线模型返回对象包裹的专题建议数组时仍可采用合规文案', async () => {

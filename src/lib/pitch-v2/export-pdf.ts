@@ -13,6 +13,7 @@ import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { wrapPitchParagraph } from './text-layout';
 import { pitchDeckSchema, type PitchDeck } from './types';
+import { pitchCopy } from './locale';
 
 const { width, height } = pitchCanvas;
 const color = (hex: string) => rgb(
@@ -227,7 +228,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
   const document = await PDFDocument.create();
   document.registerFontkit(pitchFontkit);
   document.setTitle(plainPitchText(model.title));
-  document.setSubject(model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案');
+  document.setSubject(pitchCopy(model.language, '商务演示', 'Business presentation'));
   document.setLanguage(model.language === 'en' ? 'en-US' : 'zh-CN');
   const prefix = Array.from({ length: 6 }, () => String.fromCharCode(65 + randomInt(26))).join('');
   const font = await document.embedFont(await readFile(path.join(process.cwd(), 'private/chart-fonts/NotoSansSC-PdfRegular.ttf')), {

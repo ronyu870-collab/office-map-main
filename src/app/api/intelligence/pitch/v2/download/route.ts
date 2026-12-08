@@ -1,9 +1,13 @@
-import { assertHandoffReplay } from '@/src/lib/pitch-v2/source-replay';
+import { assertHandoffReplay, hasPitchMarketEvidence, pitchBuildingEvidenceNames, pitchDisplayedEvidenceTopics } from '@/src/lib/pitch-v2/source-replay';
+import { briefNameKey } from '@/src/lib/pitch-v2/brief-material';
+import { localizedTerm } from '@/src/lib/pitch-v2/localized-copy';
 import { withAuditedStackingDelivery } from '@/src/lib/pitch/visual-data/stacking-delivery';
 import { readPitchCandidates } from '@/src/lib/pitch-v2/planner';
+import { readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { matchesPitchMarketSource } from '@/src/lib/pitch-v2/market-request';
 import { z } from 'zod';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
-import { outlineEvidenceTopic, pitchOutlinePlanSchema } from '@/src/lib/pitch-v2/outline-types';
+import { MAX_PITCH_CANDIDATES, outlineEvidenceTopic, pitchOutlinePlanSchema } from '@/src/lib/pitch-v2/outline-types';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { renderDownload } from '@/src/lib/pitch-v2/download';
 
@@ -15,30 +19,71 @@ export const POST = withPitchRequest(async context => {
   const input = inputSchema.safeParse(await context.request.json().catch(() => null));
   if (!input.success) return pitchJson({ error: '请检查提案内容后重试。' }, 400);
   const { plan, deck, format } = input.data;
-  const ports = context.ports();
-  const ids = plan.candidates.map(row => row.id);
-  const handoff = plan.handoff || plan.projectId ? await ports.readHandoff?.(plan) : undefined;
-  assertHandoffReplay(plan, handoff, deck);
-  const rows = await readPitchCandidates(ports, ids, handoff?.period, handoff?.periods);
-  if (rows.length !== ids.length) throw new Error('PITCH_BUILDING_UNAVAILABLE');
-  await Promise.all(plan.slides.flatMap(s => s.aiEvidence ? [ports.readAiReference(s.aiEvidence)] : []));
-  const topics = new Set(plan.slides.flatMap<'transactions' | 'floors'>(slide => {
-    const topic = outlineEvidenceTopic(slide);
-    const page = deck.slides.find(item => item.id === slide.id);
-    return topic && page?.kind === 'freeform' && page.sections.some(s => s.heading !== '待补充依据') ? [topic] : [];
-  }));
-  for (const topic of topics) {
-    const current = await ports.readTopic(topic, ids);
-    if (!current.available) return pitchJson({ error: '专题资料已发生变化，请返回大纲重新生成。' }, 409);
-  }
-  // Pre-pin drafts from the old generator sometimes carry historical facts in specs.
+  const receipt = readPitchSourceReceipt(deck, context.actor.actorId);
+  if (hasPitchMarketEvidence(deck) && !receipt?.markets.length) throw new Error('PITCH_SOURCE_CHANGED');
+  const handoffPageIds = deck.slides.filter(page => page.id.startsWith('handoff-reference-')).map(page => page.id);
+  const pins = deck.slides.flatMap(page => page.kind === 'stacking-plan' && page.stackingReference ? [page.stackingReference] : []);
   if (deck.slides.some(page => page.kind === 'stacking-plan' && !page.stackingReference
     && page.sourceNote?.includes('楼层销控来源快照'))) throw new Error('PITCH_HANDOFF_CHANGED');
-  const pins = deck.slides.flatMap(page => page.kind === 'stacking-plan' && page.stackingReference ? [page.stackingReference] : []);
+  const plannedSource = plan.slides.flatMap(page => page.aiEvidence ?? []);
+  const aiEvidence = [...new Map([...receipt?.aiEvidence ?? [], ...plannedSource].map(source => [JSON.stringify(source), source])).values()];
+  if (deck.slides.some(page => page.id === 'ai-reference') && !aiEvidence.length) throw new Error('PITCH_SOURCE_CHANGED');
+  const binding = receipt?.handoff || receipt?.projectId ? receipt : plan;
+  const topics = new Set([...receipt?.topics ?? [], ...pitchDisplayedEvidenceTopics(deck)]);
+  for (const draft of plan.slides) {
+    const topic = outlineEvidenceTopic(draft);
+    const page = deck.slides.find(item => item.id === draft.id);
+    if (topic && (plan.candidates.length || draft.buildingId) && page?.kind === 'freeform'
+      && page.sections.some(section => !/^(?:待补充依据|Evidence pending)/i.test(section.heading))) topics.add(topic);
+  }
+  const ids = [...new Set([...receipt?.buildingIds ?? [], ...plan.candidates.map(row => row.id),
+    ...plan.slides.flatMap(page => page.buildingId ?? []), ...pins.flatMap(pin => pin.buildingIds)])];
+  const visibleBuildings = pitchBuildingEvidenceNames(deck);
+  const fingerprint = receipt?.handoffFingerprint ?? plan.handoffFingerprint;
+  if (handoffPageIds.length && !fingerprint) throw new Error('PITCH_HANDOFF_CHANGED');
+  if (!ids.length && !visibleBuildings.length && !topics.size && !aiEvidence.length && !binding.handoff && !binding.projectId
+    && !fingerprint && !deck.handoffFingerprint && !receipt?.markets.length && !plan.slides.some(page => page.handoffEvidence)) {
+    return renderDownload(deck, format);
+  }
+
+  const ports = context.ports();
+  const handoff = binding.handoff || binding.projectId ? await ports.readHandoff?.(binding) : undefined;
+  const replayPlan = { ...plan, handoffFingerprint: fingerprint };
+  assertHandoffReplay(replayPlan, handoff, deck);
+  if ([...handoffPageIds, ...receipt?.handoffPageIds ?? []].some(id => !handoff?.pages.some(page => page.id === id)))
+    throw new Error('PITCH_HANDOFF_CHANGED');
+  const sourceIds = [...new Set([...ids, ...handoff?.buildingIds ?? []])];
+  const verifiedNames = new Set<string>();
+  const names = (name: string) => [name, localizedTerm(name, deck.language, 'building')].map(briefNameKey);
+  for (let offset = 0; offset < sourceIds.length; offset += MAX_PITCH_CANDIDATES) {
+    const batch = sourceIds.slice(offset, offset + MAX_PITCH_CANDIDATES);
+    const rows = await readPitchCandidates(ports, batch, handoff?.period ?? receipt?.markets[0]?.period, handoff?.periods);
+    const permitted = new Set(rows.map(row => row.id.toLowerCase()));
+    if (batch.some(id => !permitted.has(id.toLowerCase()))) throw new Error('PITCH_BUILDING_UNAVAILABLE');
+    rows.forEach(row => names(row.name).forEach(name => verifiedNames.add(name)));
+  }
+  for (const name of visibleBuildings) {
+    if (verifiedNames.has(briefNameKey(name))) continue;
+    const rows = await ports.searchBuildings({ keyword: name, limit: 4 });
+    const exact = rows.filter(row => names(row.name).includes(briefNameKey(name)));
+    if (exact.length !== 1) throw new Error('PITCH_BUILDING_UNAVAILABLE');
+    if (!sourceIds.includes(exact[0].id)) sourceIds.push(exact[0].id);
+  }
+  await Promise.all(aiEvidence.map(source => ports.readAiReference(source)));
+  for (const source of receipt?.markets ?? []) {
+    const { submarkets, period } = source;
+    const current = await ports.getMarketTrends(submarkets, ...(period ? [period] : []));
+    if (!matchesPitchMarketSource(current, source)) throw new Error('PITCH_SOURCE_CHANGED');
+  }
+  for (const topic of topics) {
+    if (!sourceIds.length) throw new Error('PITCH_SOURCE_CHANGED');
+    const current = await ports.readTopic(topic, sourceIds);
+    if (!current.available) return pitchJson({ error: '专题资料已发生变化，请返回大纲重新生成。' }, 409);
+  }
   return withAuditedStackingDelivery({ client: context.client, identity: context.actor, signal: context.request.signal },
     pins, { audience: 'internal', format, stage: 'download' }, async () => {
       const response = await renderDownload(deck, format);
-      if (plan.handoffFingerprint) assertHandoffReplay(plan, await ports.readHandoff?.(plan), deck);
+      if (fingerprint) assertHandoffReplay(replayPlan, await ports.readHandoff?.(binding), deck);
       return response;
     });
 });

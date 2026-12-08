@@ -1,4 +1,5 @@
 import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
+import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from './business-slides';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
@@ -284,10 +285,19 @@ export async function refinePitchDeck(
     : /\b(?:add|insert|include)\s+(?:a |an )?(?:slide (?:on |for |about )?)?(.{2,75})/i.exec(instruction);
   if ((addTopicMatch || addEnglish) && deck.slides.length < 30) {
     const rawTopic = (addTopicMatch ?? addEnglish)![1].replace(/^(?:关于|一下|一页|一个)/, '').trim();
-    const guidance = pitchTopicGuidance(rawTopic);
     let newId = `topic-${Date.now().toString(36)}`;
     while (usedIds.has(newId)) newId += 'x';
 
+    if (isBusinessPitchDeck(deck)) {
+      const kind = namedTemplates.find(([, pattern]) => pattern.test(rawTopic))?.[0];
+      const slide = createBusinessSlide(kind && isBusinessSlideKind(kind) ? kind : 'freeform', newId, deck.themeId, deck.language, rawTopic);
+      const slides = [...deck.slides];
+      slides.splice(activeIndex + 1, 0, slide);
+      return { deck: pitchDeckSchema.parse({ ...deck, slides }), summary: `已新增「${slide.title}」。`, changes: [slide.title],
+        mode: 'structured', focusSlideId: newId };
+    }
+
+    const guidance = pitchTopicGuidance(rawTopic);
     const commercial = commercialInsert(rawTopic, deck, newId);
     if (commercial) {
       const slides = [...deck.slides];

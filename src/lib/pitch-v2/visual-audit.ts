@@ -1,7 +1,9 @@
 import { monographImageSlots } from './bid-pages';
 import { layoutProjectedLocation } from './location-projection';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
-import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography } from './themes';
+import { pitchCopy } from './locale';
+import { estimatePitchTextWidth, wrapPitchParagraph } from './text-layout';
+import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
 
@@ -606,4 +608,165 @@ export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string): { deck:
     deck: pitchDeckSchema.parse({ ...deck, slides: nextSlides }),
     fixes,
   };
+}
+
+type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold'>;
+const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'src', 'alt', 'fit']);
+const oneLine = (text: string) => plainPitchText(text).replace(/\s+/g, ' ').trim();
+const wordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+function fitLines(text: string, mark: TextFit) {
+  const width = mark.box.w - (mark.bold ? .5 : .1);
+  const measure = (line: string) => estimatePitchTextWidth(line, mark.size);
+  return text.replace(/\r\n?/g, '\n').split('\n').flatMap(line => wrapPitchParagraph(line, width, measure));
+}
+
+function fitCapacity(mark: TextFit) {
+  return Math.max(1, 1 + Math.floor((mark.box.h - mark.size * 1.21) / (mark.size * 1.31)));
+}
+
+function generatedTextMarks(deck: PitchDeck, slide: PitchSlide, index: number) {
+  const page = layoutPitchPage(deck, slide, index);
+  const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
+    ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
+  return marks.flatMap<TextFit>(mark => {
+    if (mark.kind === 'text') return [mark];
+    if (mark.kind !== 'table') return [];
+    const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
+    const inset = mark.showHeader ? 8 : 4;
+    const size = mark.showHeader && mark.rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
+    return rows.flatMap(row => row.map((text, col) => ({ text, size, bold: true,
+      box: { ...mark.box, w: mark.columns[col].width - 2 * inset, h: mark.rowHeight - 2 } })));
+  });
+}
+
+function prefixCuts(text: string) {
+  const safe = (end: number) => !/[$¥€£]\s*$/.test(text.slice(0, end))
+    && !/^[\s,，]*(?:[.%％]|㎡|m²|m2|RMB\b|USD\b|(?:万|亿)?元|平方米|个?月|年|天|日)/i.test(text.slice(end))
+    && !(/\d$/.test(text.slice(0, end)) && /^[,.\d]/.test(text.slice(end)));
+  const sentenceEnds = /[。！？；;!?\n]+|(?<=[A-Za-z]{3})\.\s+(?=[A-Z][a-z])/gu;
+  const sentences = [...text.matchAll(sentenceEnds)].map(match => match.index + match[0].length).filter(safe).reverse();
+  const words = [...wordSegments.segment(text)].filter(({ isWordLike }) => isWordLike)
+    .map(({ index, segment }) => index + segment.length).filter(safe).reverse();
+  return { sentences, words };
+}
+
+const figureUnit = '(?:[%％‰]|(?:万|亿)?元(?:[/每](?:㎡|m²|平方米)(?:[/每](?:天|日|月|年))?)?|(?:万|亿)?(?:m²|㎡|平方米|平米)|个?月|年|天|日|万|亿|场|人|项|\\b(?:million|billion|months?|years?|days?|[KMB])\\b)';
+const figurePattern = new RegExp([
+  `(?:(?:人民币|[¥￥$€£]|\\b(?:RMB|CNY|USD|HKD|EUR|GBP)\\b)\\s*)?[-+−]?(?:\\p{Nd}{1,3}(?:[,，]\\p{Nd}{3})+|\\p{Nd}+)(?:[.．]\\p{Nd}+)?(?:(?:[-–—/]Q?|第|Q)\\p{Nd}{1,4})*(?:\\s*${figureUnit})?`,
+  `[零〇一二两三四五六七八九十百千万亿]{2,}${figureUnit}`,
+].join('|'), 'giu');
+
+function visibleFigures(value: string) {
+  return [...value.matchAll(figurePattern)].map(match => ({ text: match[0].trim(), start: match.index, end: match.index + match[0].length }));
+}
+
+function fittingCopy(value: string, text: string, fits: (text: string) => boolean): string | undefined {
+  const figures = visibleFigures(text);
+  const keepsFigures = (candidate: string) => {
+    const shown = visibleFigures(candidate).map(figure => figure.text);
+    return figures.length === shown.length && figures.every(({ text }, i) => text === shown[i]);
+  };
+  const fitsFactually = (candidate: string) => keepsFigures(candidate) && fits(candidate);
+  // Keep numerical conclusions even when they occur after a long setup. Whole clauses are
+  // preferred because their labels, units, and qualifiers stay beside the value.
+  function evidenceExcerpt(): string | undefined {
+    if (!figures.length) return;
+    const clauses = text.split(/[；;。！？]\s*|(?<=[A-Za-z])\.\s+(?=[A-Z])/u).filter(clause => visibleFigures(clause).length);
+    const extract = clauses.join(' · ').trim();
+    if (extract !== text && fitsFactually(extract)) return extract;
+    const words = [...wordSegments.segment(text)].map(({ index }) => index);
+    for (const context of [40, 24, 12]) {
+      const selected: { start: number; end: number }[] = [];
+      for (const { start, end } of figures) {
+        const left = words.find(index => index >= start - context) ?? start;
+        const right = words.find(index => index >= end + context) ?? text.length;
+        const previous = selected.at(-1);
+        if (previous && left <= previous.end) previous.end = right;
+        else selected.push({ start: Math.min(start, left), end: right });
+      }
+      const snippets = selected.map(({ start, end }) => text.slice(start, end).trim());
+      const next = snippets.join(' … ');
+      if (next !== text && fitsFactually(next)) return next;
+    }
+  }
+
+  const numeric = evidenceExcerpt();
+  if (numeric) return numeric;
+  const cuts = prefixCuts(text);
+  const run = pitchTextRuns(value);
+  const plain = plainPitchText(value);
+  const toDisplay = (next: string) => {
+    const prefix = next.replace(/…$/, '');
+    return plain.startsWith(prefix) ? encodePitchRuns(slicePitchRuns(run, 0, prefix.length)) + next.slice(prefix.length) : next;
+  };
+  const pair = text.split(/\s+\/\s+/);
+  if (pair.length === 2 && /\p{Script=Han}/u.test(pair[0]) && /[A-Za-z]/.test(pair[1])) {
+    const [zh, en] = pair;
+    const splitCuts = [prefixCuts(zh), prefixCuts(en)];
+    for (const ratio of [.9, .75, .6, .45, .3, .2]) {
+      const parts = [zh, en].map((part, index) => {
+        const end = [...splitCuts[index].sentences, ...splitCuts[index].words].find(cut => cut <= part.length * ratio);
+        return end ? `${part.slice(0, end).trimEnd().replace(/[。；;.]$/, '')}…` : part;
+      });
+      const next = parts.join(' / ');
+      if (next !== text && fitsFactually(next)) return next;
+    }
+    return;
+  }
+  for (const end of cuts.sentences) {
+    const next = text.slice(0, end).trimEnd().replace(/[。；;.]$/, '');
+    if (next && fitsFactually(next)) return toDisplay(next);
+  }
+  for (const end of cuts.words) {
+    const next = `${text.slice(0, end).trimEnd()}…`;
+    if (next.length < text.length && fitsFactually(next)) return toDisplay(next);
+  }
+}
+
+/** Compact new drafts with the shared canvas metrics, keeping complete excerpts in notes. */
+export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<string>): PitchDeck {
+  const issues = auditPitchDeck(deck);
+  const photoFallback = new Set(issues.filter(issue => issue.kind === 'missing-photo' && issue.autoFixable).map(issue => issue.slideId));
+  const comparisonFallback = new Set(issues.filter(issue => issue.kind === 'crowded-comparison').map(issue => issue.slideId));
+  const slides = deck.slides.map((original, index) => {
+    if (eligible && !eligible.has(original.id)) return original;
+    let slide = original;
+    if (photoFallback.has(slide.id)) {
+      if (slide.kind === 'spotlight') slide = { ...slide, variant: 'data-only' };
+      if (slide.kind === 'freeform') slide = { ...slide, variant: 'two-column-story' };
+    }
+    if (comparisonFallback.has(slide.id) && slide.kind === 'comparison') slide = { ...slide, variant: 'matrix-table' };
+    const excerpts = new Set<string>();
+    for (let pass = 0; pass < 3; pass++) {
+      const marks = generatedTextMarks(deck, slide, index).filter(mark =>
+        fitLines(plainPitchText(mark.text), mark).length > fitCapacity(mark));
+      if (!marks.length) break;
+      let changed = false;
+      function visit(value: unknown, key?: string): unknown {
+        if (key && fitProtected.has(key)) return value;
+        if (typeof value === 'string') {
+          const text = oneLine(value);
+          if (text.length < 8) return value;
+          const matches = marks.map(mark => ({ mark, rendered: oneLine(mark.text) }))
+            .filter(({ rendered }) => rendered === text || text.length >= 14 && rendered.includes(text));
+          if (!matches.length) return value;
+          const next = fittingCopy(value, text, candidate => matches.every(({ mark, rendered }) =>
+            fitLines(rendered.replace(text, () => candidate), mark).length <= fitCapacity(mark)));
+          if (!next || next === value) return value;
+          changed = true;
+          if (![...excerpts].some(original => oneLine(original).startsWith(text.replace(/…$/, '')))) excerpts.add(value);
+          return next;
+        }
+        if (Array.isArray(value)) return value.map(item => visit(item, key));
+        if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([field, child]) => [field, visit(child, field)]));
+        return value;
+      }
+      slide = visit(slide) as PitchSlide;
+      if (!changed) break;
+    }
+    if (!excerpts.size) return slide;
+    return { ...slide, speakerNotes: [slide.speakerNotes, pitchCopy(deck.language, '完整表述', 'Full wording'), ...excerpts].filter(Boolean).join('\n\n') };
+  });
+  return pitchDeckSchema.parse({ ...deck, slides });
 }

@@ -1,0 +1,20 @@
+import { pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { runPitchInterview } from '@/src/lib/pitch-v2/interview';
+import { readPitchInterviewRequest } from '@/src/lib/pitch-v2/interview-upload';
+
+export const runtime = 'nodejs';
+export const maxDuration = 60;
+
+export const POST = withPitchRequest(async context => {
+  const request = await readPitchInterviewRequest(context.request);
+  if (!request.input) return request.status === 413
+    ? pitchJson({ error: '本次上传超过容量。请拆分附件或粘贴关键内容。' }, 413)
+    : pitchJson({ error: '请检查演示需求与附件格式。' }, 400);
+  return pitchJson(await runPitchInterview(request.input, {
+    ports: context.ports,
+    write: pitchWriting(context),
+    signal: context.request.signal,
+    notices: request.notices,
+    materials: request.materials,
+  }));
+});

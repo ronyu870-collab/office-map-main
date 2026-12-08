@@ -88,6 +88,9 @@ it.each([
   { slide: { ...draft, stackingReference: { id: 'private-floor' } } },
   { slide: { ...draft, kind: 'stacking-plan' } },
   { slide: { ...draft, id: 'ai-reference' } },
+  { slide: { ...draft, sourceRecordId: id } },
+  { slide: { ...draft, sourceNote: '高力正式季度统计 · 2026-Q3' } },
+  { slide: { ...draft, sourceNote: '候选楼宇成交汇总' } },
   { slide: draft, source: { restrictedSource: true } },
   { slide: draft, source: { projectSource: true } },
 ])('拒绝受限页面，服务端清洗不能把它变成团队素材', async body => {
@@ -95,6 +98,19 @@ it.each([
   expect(response.status).toBe(403);
   expect(await response.json()).toMatchObject({ error: '受限来源或私有销控页无法收藏到团队页' });
   expect(mocks.service.rpc).not.toHaveBeenCalled();
+});
+
+it('旧团队记录中的来源标记在清洗前拦截，普通收藏照常加载', async () => {
+  mocks.user.from.mockReturnValueOnce(chain([
+    { id: randomUUID(), slide: { ...draft, sourceRecordId: randomUUID() }, created_by: owner },
+    { id: randomUUID(), slide: { ...draft, sourceNote: 'Colliers market statistics' }, created_by: owner },
+    { id: randomUUID(), slide: { ...draft, sourceNote: '候选楼宇成交汇总' }, created_by: owner },
+    { id, slide: draft, created_by: owner },
+  ]));
+  mocks.service.from.mockReturnValue(chain({ role: 'editor' }));
+  const response = await GET(request('GET'));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ items: [{ id, canDelete: true, slide: { title: draft.title } }] });
 });
 
 it('将团队容量冲突映射为明确的中文错误', async () => {

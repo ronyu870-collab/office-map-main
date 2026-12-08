@@ -45,6 +45,30 @@ afterEach(() => {
 });
 
 describe('OutlineEditor building search focus', () => {
+  it('preserves explicitly edited points and counts source sheets separately from body pages', () => {
+    const onChange = vi.fn();
+    const evidence = Array.from({ length: 32 }, (_, index) => ({
+      ...basePlan.slides[0], id: `source-${index}`, handoffEvidence: true as const,
+    }));
+    const view = render(<OutlineEditor plan={{ ...basePlan, slides: [...basePlan.slides, ...evidence] }} onChange={onChange} />);
+    fireEvent.change(screen.getByLabelText('第 1 页要点'), { target: { value: '请核对现场移交的参加单位' } });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ slides: expect.arrayContaining([
+      expect.objectContaining({ id: 'opening', purpose: '请核对现场移交的参加单位', manualPurpose: true }),
+    ]) }));
+    expect(screen.getByRole('button', { name: '＋ 加一页' })).toBeEnabled();
+    const body = Array.from({ length: 30 }, (_, index) => ({ ...basePlan.slides[0], id: `body-${index}` }));
+    view.rerender(<OutlineEditor plan={{ ...basePlan, slides: [...body, ...evidence] }} onChange={onChange} />);
+    expect(screen.getByRole('button', { name: '＋ 加一页' })).toBeDisabled();
+  });
+
+  it('omits commercial search and estimate fields for an internal scenario', () => {
+    render(<OutlineEditor plan={{ ...basePlan, scenario: 'project-review' }} onChange={vi.fn()} />);
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('租赁面积（㎡）')).not.toBeInTheDocument();
+    expect(screen.queryByText('目标商圈')).not.toBeInTheDocument();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
   it('preserves building search focus, caret and Chinese composition across delayed, empty and added results', async () => {
     const found: OutlineBuildingCandidate = {
       id: 'b-2',

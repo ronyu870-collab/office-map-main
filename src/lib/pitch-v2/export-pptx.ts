@@ -2,12 +2,14 @@ import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
 import { pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import JSZip from 'jszip';
 import sharp from 'sharp';
 import type PptxGenJS from 'pptxgenjs';
 import { createOfficePresentation } from '@/src/lib/intelligence/query/officePresentation';
 import { layoutChartGraphic, stackedLegendColors } from './commercial-graphics';
 import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { pitchDeckSchema, type PitchDeck, type PitchMedia } from './types';
+import { pitchCopy } from './locale';
 
 const hex = (color: string) => color.slice(1);
 const inches = (points: number) => points / 72;
@@ -239,9 +241,29 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
   }
 }
 
+async function packPitchPptx(bytes: Uint8Array) {
+  const zip = await JSZip.loadAsync(bytes);
+  const slides = zip.file(/^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/);
+  await Promise.all(slides.map(async file => {
+    const xml = await file.async('string');
+    // PptxGenJS 4.0.1 repeats the paragraph properties before every formatted run.
+    // DrawingML permits one a:pPr at the start of a paragraph, before its runs.
+    const valid = xml.replace(/<a:p>([\s\S]*?)<\/a:p>/g, (_, paragraph: string) => {
+      let properties = '';
+      const runs = paragraph.replace(/<a:pPr\b[^>]*(?:\/>|>[\s\S]*?<\/a:pPr>)/g, match => {
+        if (!properties) properties = match;
+        return '';
+      });
+      return `<a:p>${properties}${runs}</a:p>`;
+    });
+    if (xml !== valid) zip.file(file.name, valid);
+  }));
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
 export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
   const model = pitchDeckSchema.parse(deck);
-  const pptx = await createOfficePresentation({ author: 'Colliers Pitch Studio', title: plainPitchText(model.title), subject: model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案', font: model.language === 'en' ? latin : zh });
+  const pptx = await createOfficePresentation({ author: 'Colliers PPT Studio', title: plainPitchText(model.title), subject: pitchCopy(model.language, '商务演示', 'Business presentation'), font: model.language === 'en' ? latin : zh });
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
   for (const [index, data] of model.slides.entries()) {
@@ -299,5 +321,5 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
       }
     }
   }
-  return new Uint8Array(await pptx.write({ outputType: 'uint8array', compression: true }) as Uint8Array);
+  return packPitchPptx(await pptx.write({ outputType: 'uint8array' }) as Uint8Array);
 }

@@ -24,7 +24,7 @@ export const briefMaterialSchema = z.object({
 export type BriefMaterial = z.infer<typeof briefMaterialSchema>;
 type Quote = z.infer<typeof quoteSchema>;
 
-export const privatePitchPattern = /(?:私密|底线|不外传|不对外|不对客|仅内部|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线)|经理备注|内部备注|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes)/i;
+export const privatePitchPattern = /(?:私密|底线|不外传|不对外|不对客|仅内部|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线)|经理备注|内部备注|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
 
 export const pitchBudgetText = /(?:预算|上限|不超过|最高可接受|budget|price cap|ceiling)[^。；;\n]{0,24}[0-9一二三四五六七八九十]/i;
 
@@ -40,7 +40,7 @@ export function splitPitchBrief(input: string) {
     const trimmed = line.trim();
     const heading = /^(?:#{1,6}\s|\[[^\]]+\]\s*:?$|【[^】]+】\s*:?$)/.test(trimmed);
     const label = trimmed.replace(/^(?:#{1,6}\s+|[-*•]\s*)/, '').replace(/^(?:\[([^\]]+)\]|【([^】]+)】)\s*:?$/, '$1$2');
-    const privateHeading = /^(?:内部备注|内部信息|内部条款|演讲备注|仅内部|私密|底价|客户底线|保密|internal notes|confidential)\s*(?::.*)?$/i.test(label);
+    const privateHeading = /^(?:内部备注|内部信息|内部条款|演讲备注|仅内部|私密|底价|客户底线|客户实名|客户真实姓名|客户联系人|客户电话|保密|internal notes|confidential|client legal name|client contact|customer full name)\s*(?::.*)?$/i.test(label);
     const publicBoundary = /^(?:对外(?:信息|报价|备选|口径|资料)?|公开(?:信息|报价|资料)?|可对客(?:资料|内容)?)\s*(?::\s*(.*))?$/.exec(label);
     if (privateHeading || heading && privatePitchPattern.test(trimmed)) {
       privateSection = true;

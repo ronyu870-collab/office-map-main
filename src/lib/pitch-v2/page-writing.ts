@@ -1,0 +1,691 @@
+import { z } from 'zod';
+import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
+import { pitchCopy } from './locale';
+import type { RecordPitchMarketUse } from './market-request';
+import type { OutlineSlideDraft } from './outline-types';
+import {
+  authoredOutlinePurpose, collectPitchPageFacts, isPitchMetricValue, pageFieldLabel, preferredPageFields, type EvidenceInput, type PageFact, type PageField,
+} from './page-writing-evidence';
+import type { PitchEngineOptions } from './planner';
+import { isNonOfficePitchScenario } from './scenarios';
+import type { PitchBuilding } from './server-data';
+import { pitchSlideSchema, type PitchSlide } from './types';
+
+export const pitchPageSelectionSchema = z.strictObject({
+  pages: z.array(z.strictObject({
+    pageId: z.string().min(1).max(128),
+    factIds: z.array(z.string().regex(/^f\d{1,4}$/)).max(12),
+  })).max(30),
+});
+
+type SlideOf<K extends PitchSlide['kind']> = Extract<PitchSlide, { kind: K }>;
+type Note = { heading: string; body: string };
+type Fact = { label: string; value: string };
+type Evidence = Pick<EvidenceInput, 'plan' | 'buildings' | 'market'>;
+export type PitchPageWriting = {
+  evidence: Evidence;
+  facts: PageFact[];
+  selection: Map<string, Set<string>>;
+  allocations: Map<string, Map<string, string>>;
+  engineMode: 'ai' | 'structured';
+  fallback?: true;
+};
+
+const gaps = {
+  'market-overview': 'metric', 'project-highlights': 'strength', 'team-roster': 'member', 'value-proposition': 'response',
+  'scenario-options': 'option', 'case-study': 'outcome', 'fee-structure': 'fee', 'workstream-roadmap': 'period',
+  'executive-summary': 'decision', 'key-points': 'evidence', 'kpi-showcase': 'metric', 'decision-matrix': 'decision',
+  timeline: 'period', freeform: 'evidence',
+} as const satisfies Partial<Record<PitchSlide['kind'], PageField>>;
+const isWrittenKind = (kind: PitchSlide['kind']): kind is keyof typeof gaps => Object.hasOwn(gaps, kind);
+const dash = '—';
+const worthComparing: PageField[] = ['budget', 'fee', 'total', 'lease', 'asking', 'rent', 'availability', 'period', 'goal', 'outcome'];
+
+export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write'] }): Promise<PitchPageWriting> {
+  const { plan, buildings, write } = input;
+  const nonOffice = isNonOfficePitchScenario(plan.scenario);
+  const facts = collectPitchPageFacts(input, !nonOffice);
+  const selection: PitchPageWriting['selection'] = new Map();
+  const writing: PitchPageWriting = {
+    evidence: { plan, buildings: nonOffice ? [] : buildings, market: nonOffice ? undefined : input.market }, facts, selection,
+    engineMode: 'structured', allocations: new Map(),
+  };
+  const slides = plan.slides.filter(draft => isWrittenKind(draft.kind) && !draft.handoffEvidence && !draft.aiEvidence);
+  const finalize = () => {
+    allocatePageClaims(writing, slides);
+    return writing;
+  };
+  if (!slides.length || !write || plan.privateBrief || !facts.length) return finalize();
+  const priorities = slides.map(slide => new Set(preferredPageFields(slide)));
+  const usable = facts.filter(fact => priorities.some(fields => fields.has(fact.field)));
+  // Spend the model context on distinct evidence and keep a full local set for fallback.
+  const modeled = new Set<string>();
+  const modelFacts = [];
+  let length = 0;
+  const covered = distinct(usable, fact => `${fact.field}:${fact.source.id ?? fact.source.name}`);
+  for (const fact of [...covered, ...usable]) {
+    if (fact.field === 'budget' || fact.value.length > 180 || modeled.has(fact.id)) continue;
+    const proposed = {
+      id: fact.id, field: fact.field, label: fact.label, text: fact.value, source: fact.source.name, record: fact.record,
+    };
+    const size = JSON.stringify(proposed).length;
+    if (length + size > 12_000) break;
+    length += size;
+    modeled.add(fact.id);
+    modelFacts.push(proposed);
+  }
+  if (!modelFacts.length) return finalize();
+  try {
+    const output = await write({
+      stage: 'pages', language: plan.language, tone: plan.tone,
+      brief: JSON.stringify({
+        pages: slides.map(({ id, kind, title, purpose, customTopic }) => ({ pageId: id, kind, title, purpose, customTopic })),
+        facts: modelFacts,
+      }),
+    });
+    const parsed = pitchPageSelectionSchema.safeParse(output);
+    if (!parsed.success) {
+      writing.fallback = true;
+      return finalize();
+    }
+    const pages = new Map(slides.map(slide => [slide.id, slide]));
+    const provided = new Map(usable.filter(fact => modeled.has(fact.id)).map(fact => [fact.id, fact]));
+    for (const { pageId, factIds } of parsed.data.pages) {
+      const page = pages.get(pageId);
+      if (!page || selection.has(pageId)) continue;
+      const allowed = preferredPageFields(page);
+      const matching = factIds.filter(id => {
+        const fact = provided.get(id);
+        return fact && allowed.includes(fact.field) && (!page.buildingId || !fact.buildingId || page.buildingId === fact.buildingId);
+      });
+      if (matching.length) selection.set(pageId, new Set(matching));
+    }
+    if (selection.size) writing.engineMode = 'ai';
+    else if (parsed.data.pages.some(page => page.factIds.length)) writing.fallback = true;
+  } catch {
+    writing.fallback = true;
+  }
+  return finalize();
+}
+
+function orderedFacts(draft: OutlineSlideDraft, writing: PitchPageWriting, buildings: readonly PitchBuilding[]) {
+  const order = preferredPageFields(draft);
+  const ranks = new Map(order.map((field, rank) => [field, rank]));
+  const chosen = [...(writing.selection.get(draft.id) ?? [])];
+  const sourceRanks = { interview: 0, prompt: 1, material: 2, building: 3, market: 3, knowledge: 4 };
+  const buildingIds = new Set(buildings.map(row => row.id));
+  const topic = [draft.customTopic, authoredOutlinePurpose(draft)].filter(Boolean).join(' ');
+  const terms = topic ? [...new Intl.Segmenter('zh', { granularity: 'word' }).segment(topic)]
+    .filter(word => word.isWordLike && word.segment.length > 1 && !/^(?:请核对|核对|说明|关键|情况|要点|讨论|请|review|and|the|for|with|outline)$/i.test(word.segment))
+    .map(word => word.segment.toLowerCase()) : [];
+  const matches = new Map(writing.facts.map(fact => [fact.id, terms.reduce((count, term) =>
+    count + Number(`${fact.label ?? ''} ${fact.value}`.toLowerCase().includes(term)), 0)]));
+  return writing.facts.filter(fact => (ranks.has(fact.field) || fact.focusOn && ranks.has(fact.focusOn) || Number(matches.get(fact.id)) > 0) && (!fact.buildingId
+    || buildingIds.has(fact.buildingId) && (!draft.buildingId || draft.buildingId === fact.buildingId)))
+    .sort((a, b) => (matches.get(b.id) ?? 0) - (matches.get(a.id) ?? 0)
+      || Number(b.field === 'decision') - Number(a.field === 'decision')
+      || (chosen.indexOf(a.id) + 1 || 100) - (chosen.indexOf(b.id) + 1 || 100)
+      || (ranks.get(a.field) ?? 99) - (ranks.get(b.field) ?? 99) || sourceRanks[a.source.kind] - sourceRanks[b.source.kind]);
+}
+
+const first = (facts: PageFact[], ...fields: PageField[]) => fields.flatMap(field => facts.find(fact => fact.field === field) ?? [])[0];
+const recordOf = (facts: PageFact[], source: PageFact) => facts.filter(fact => fact.record === source.record);
+const distinct = <T,>(values: T[], key: (item: T) => string) => {
+  const seen = new Set<string>();
+  return values.filter(item => {
+    const id = key(item);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+};
+function bilingualHalves(value: string) {
+  const halves = value.split(' / ');
+  if (halves.length !== 2 || !/\p{Script=Han}/u.test(halves[0])
+    || /\p{Script=Han}/u.test(halves[1]) || !/[A-Za-z]{2,}/.test(halves[1])) return;
+  return halves;
+}
+
+function evidenceSubject(value: string) {
+  const line = value.split(' / ')[0].trim();
+  if (line.length < 4 || isPitchMetricValue(line) || /[¥$€£\d]/u.test(line.slice(0, 2))) return;
+  const chineseSubject = /^(?:已完成|完成|已提交|提交|已上线|已解决|推进|启动|新增|优化|改进|应对|确认|核查|统一|补齐)([^，。；、\d]{4,18})(?:[，。；、\d]|$)/u.exec(line)?.[1]
+    ?? /^([^，。；、\d]{4,18}?)(?=已|通过|完成|改为|仍需|未通过|遇到|受阻|延期|超支|失败|低于|高于)/u.exec(line)?.[1];
+  if (chineseSubject && /\p{Script=Han}/u.test(chineseSubject)) return chineseSubject;
+  const englishSubject = /^(.{4,36}?)(?=\s+(?:is|was|were|has|have|remains?|blocked|delayed|completed|failed|passed|increased|decreased|needs?)\b)/i.exec(line)?.[1];
+  if (englishSubject) return englishSubject;
+  if (line.length >= 4 && line.length <= 16 && !/[，。；:：]/u.test(line) && !/^(?:各项|工作|已经|再次|部分)/.test(line)) return line;
+}
+
+const metricLabels = [
+  ['季度营收', 'Quarterly revenue'], ['营收', 'Revenue'], ['收入', 'Revenue'], ['净利润', 'Net profit'],
+  ['毛利率', 'Gross margin'], ['同比增长', 'Year-on-year growth'], ['同比下降', 'Year-on-year decline'],
+  ['完成率', 'Completion rate'], ['达成率', 'Target attainment'], ['签约量', 'Signings'], ['转化率', 'Conversion rate'],
+  ['续约率', 'Renewal rate'], ['成单量', 'Closed orders'],
+] as const;
+
+function metricHeading(value: string, language: Parameters<typeof pitchCopy>[0]) {
+  const clean = value.replace(/\s*\([^()]+\)\s*$/u, '');
+  const pair = metricLabels.find(([zh, en]) => clean === zh || clean.toLowerCase() === en.toLowerCase());
+  return pair ? pitchCopy(language, pair[0], pair[1]) : clean;
+}
+
+const openHeadings = [
+  ['主要成果与依据', 'Outcomes and evidence'], ['主要卡点与应对', 'Blockers and responses'],
+  ['当前卡点与影响', 'Constraints and impact'], ['关键指标与实际达成', 'Key performance metrics'],
+  ['指标与核对口径', 'Metrics and definitions'], ['风险与处置', 'Risks and responses'],
+  ['经验与改进', 'Lessons and improvements'],
+] as const;
+const confirmationItems: Partial<Record<PageField, ReadonlyArray<readonly [string, string, string, string]>>> = {
+  outcome: [
+    ['核对实际成果', 'Verify results', '对照本期目标和实际完成量', 'Match actual results to the period targets'],
+    ['验收依据', 'Acceptance evidence', '补充验收记录或交付清单', 'Attach sign-off or delivery records'],
+  ],
+  decision: [
+    ['需拍板事项', 'Decision required', '列清需要批准的事项及取舍条件', 'Identify the approval and its trade-offs'],
+    ['批准时点', 'Approval timing', '确认审批人与最晚决策日期', 'Confirm the approver and decision deadline'],
+  ],
+  blocker: [
+    ['影响范围', 'Impact', '确认受阻的交付和受影响团队', 'Identify affected deliveries and teams'],
+    ['处置与跟进', 'Mitigation', '确定处置负责人和复核节点', 'Assign the response owner and review point'],
+  ],
+  lesson: [
+    ['适用范围', 'Where to apply it', '确认哪些团队适用同一改进做法', 'Identify teams that can adopt the same change'],
+    ['改进验证', 'Verify improvement', '明确用哪项结果检验改进是否有效', 'Choose the measure that will test the change'],
+  ],
+  period: [
+    ['工作安排', 'Work plan', '明确交付物、负责人和交接顺序', 'Confirm deliverables, owners and handoff order'],
+    ['验收节点', 'Acceptance point', '补充到期时间和验收条件', 'Confirm due dates and acceptance criteria'],
+  ],
+  resource: [
+    ['资源缺口', 'Resource gap', '确认所缺人员或预算及所需时段', 'Confirm the staffing or budget gap and timing'],
+    ['审批条件', 'Approval conditions', '说明对交付的影响及可用替代安排', 'State the delivery impact and available alternatives'],
+  ],
+  action: [
+    ['行动负责人', 'Action owner', '将每项行动交给明确的负责人', 'Assign a named owner to each action'],
+    ['关闭条件', 'Close-out criteria', '确认提交要求、完成时间和回查方式', 'Confirm what to submit, when and how it will be checked'],
+  ],
+  member: [
+    ['责任分工', 'Responsibilities', '确认各条线的主责人与交付边界', 'Confirm workstream owners and scope'],
+    ['交接联系人', 'Handoff contacts', '补充跨团队对接人和升级渠道', 'Name cross-team contacts and escalation routes'],
+  ],
+  metric: [
+    ['统计范围', 'Measurement scope', '注明指标的分母、单位和统计期间', 'Record denominators, units and reporting period'],
+    ['核对实际值', 'Verify actuals', '核对原始记录与汇报数值', 'Reconcile reported figures with the underlying records'],
+  ],
+  option: [
+    ['备选方案', 'Available options', '确认可执行的方案及适用条件', 'Confirm viable options and their conditions'],
+    ['比较标准', 'Decision criteria', '用同一成本和交付口径比较方案', 'Use the same cost and delivery basis across options'],
+  ],
+  scope: [
+    ['交付范围', 'Scope', '确认本轮交付边界和排除项', 'Agree what is in and out of scope'],
+    ['验收标准', 'Acceptance criteria', '明确由哪方验收及判定条件', 'Confirm who signs off and on what criteria'],
+  ],
+};
+
+function specificPageTitle(draft: OutlineSlideDraft, slide: PitchSlide, language?: Parameters<typeof pitchCopy>[0]) {
+  if (draft.customTopic || draft.manualPurpose || draft.title !== draft.purpose) return;
+  if (!openHeadings.some(([zh, en]) => [zh, en, `${zh} / ${en}`].includes(draft.title))) return;
+  const generic = new Set<PageField>(['decision', 'outcome', 'metric', 'blocker', 'lesson', 'response', 'action', 'evidence', 'impact']);
+  const labels = new Set([...generic].map(field => pageFieldLabel(field, language)).concat(pitchCopy(language, '详见', 'See also')));
+  const subjects = slide.kind === 'kpi-showcase' ? slide.metrics.map(metric => metric.label)
+    : slide.kind === 'key-points' ? slide.points.map(point => point.heading)
+    : slide.kind === 'freeform' ? slide.sections.map(section => section.heading) : [];
+  const parts = [...new Set(subjects.filter(subject => !labels.has(subject) && subject.length <= 35))].slice(0, 2);
+  const title = parts.join(language === 'bilingual' ? ' · ' : pitchCopy(language, '与', ' and '));
+  return title.length > 0 && title.length <= 48 ? title : undefined;
+}
+
+const allocatable = new Set<PageField>(['decision', 'outcome', 'metric', 'blocker', 'lesson', 'response', 'strategy', 'action',
+  'impact', 'need', 'goal', 'evidence', 'commitment', 'challenge', 'consideration', 'benefit', 'task', 'deliverable', 'checkpoint']);
+
+function claimKeys(fact: PageFact, group: PageFact[]) {
+  if (!allocatable.has(fact.field)) return [];
+  const entity = first(group, 'market', 'project', 'client', 'option', 'stage', 'stream', 'member')?.value ?? '';
+  const period = fact.period ?? first(group, 'period')?.value ?? '';
+  const metric = isPitchMetricValue(fact.value) ? fact.label ?? fact.field : '';
+  return [fact.value, ...(bilingualHalves(fact.value) ?? [])]
+    .map(value => JSON.stringify([entity, period, metric, value.normalize('NFKC').trim().toLowerCase()]));
+}
+
+function shownFacts(page: PitchSlide, used: Set<PageFact>) {
+  let visible: unknown = page;
+  if (page.kind === 'market-overview') {
+    visible = {
+      title: page.title, metrics: page.metrics.slice(0, 4), takeaway: page.takeaway,
+      footer: page.sourceNote ?? page.periodLabel,
+      detail: page.variant === 'trend-implications' ? page.trends.slice(0, 4) : page.submarkets.slice(0, 5),
+    };
+  } else if (page.kind === 'executive-summary') {
+    const target = page.target ?? page.metrics[2];
+    visible = {
+      title: page.title, metrics: page.metrics.slice(0, 2), rationale: page.rationale,
+      verdict: page.verdict, actions: page.actions, target: target && { label: target.label, value: target.value },
+      sourceNote: page.sourceNote,
+    };
+  }
+  const printed = JSON.stringify(visible);
+  return [...used].filter(fact => printed.includes(JSON.stringify(fact.value).slice(1, -1)));
+}
+
+function allocatePageClaims(writing: PitchPageWriting, slides: OutlineSlideDraft[]) {
+  if (slides.length < 2 || !writing.facts.length) return;
+  const seen = new Map<string, string>();
+  const byRecord = new Map<string, PageFact[]>();
+  for (const fact of writing.facts) {
+    const row = byRecord.get(fact.record);
+    if (row) row.push(fact);
+    else byRecord.set(fact.record, [fact]);
+  }
+  const keys = new Map(writing.facts.map(fact => [fact.id, claimKeys(fact, byRecord.get(fact.record) ?? [])]));
+  const priority = (page: OutlineSlideDraft) => {
+    if (page.kind === 'kpi-showcase' || page.kind === 'value-proposition') return 0;
+    if (page.customTopic || page.manualPurpose || page.id === 'outcomes'
+      || page.kind === 'key-points' && preferredPageFields(page).includes('response') && !preferredPageFields(page).includes('decision')) return 1;
+    if (page.kind === 'executive-summary') return 3;
+    return ['freeform', 'key-points'].includes(page.kind) ? 4 : 2;
+  };
+  const buildings = writing.evidence.buildings;
+  for (const draft of [...slides].sort((a, b) => priority(a) - priority(b))) {
+    const blocked = new Map<string, string>();
+    for (const [id, claims] of keys) {
+      const owner = claims.map(key => seen.get(key)).find(Boolean);
+      if (owner) blocked.set(id, owner);
+    }
+    writing.allocations.set(draft.id, blocked);
+    const result = pageFromEvidence(draft, writing, buildings);
+    if (!result) continue;
+    const { page, used } = result;
+    for (const fact of shownFacts(page, used)) {
+      for (const key of keys.get(fact.id) ?? []) if (!seen.has(key)) seen.set(key, page.title);
+    }
+  }
+}
+
+function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, buildings: readonly PitchBuilding[]) {
+  const language = writing.evidence.plan.language;
+  const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
+  const pending = tr('待补充', 'To confirm');
+  const label = (field: PageField) => pageFieldLabel(field, language);
+  const heading = (fact: PageFact) => {
+    const provided = fact.label;
+    if (fact.source.kind === 'building' || fact.source.kind === 'market' || fact.source.kind === 'knowledge') return provided ?? label(fact.field);
+    if (provided && fact.field === 'metric' && provided.length <= 52) return metricHeading(provided, language);
+    if (provided && /\p{Script=Han}/u.test(provided) === (language !== 'en')
+      && (fact.field === 'spec' || fact.field === 'budget') && provided.length <= 42) return provided;
+    return (allocatable.has(fact.field) ? evidenceSubject(fact.value) : undefined) ?? label(fact.field);
+  };
+  const compatible = (fact: PageFact, max = 132) => fact.value.length <= max;
+  const optionRecords = new Set(writing.facts.filter(fact => fact.field === 'option').map(fact => fact.record));
+  const considersOptions = draft.kind === 'scenario-options' || draft.kind === 'decision-matrix' || Boolean(draft.customTopic);
+  const considered = orderedFacts(draft, writing, buildings).filter(fact => compatible(fact) && (considersOptions || !optionRecords.has(fact.record)));
+  const allocated = writing.allocations.get(draft.id);
+  const primarySummary = writing.evidence.plan.slides.find(page => page.kind === 'executive-summary');
+  const ownDecision = !primarySummary || primarySummary.id === draft.id;
+  const facts = considered.filter(fact => !allocated?.has(fact.id) && (ownDecision || fact.field !== 'decision'));
+  const bilingual = new Map<string, PageFact>();
+  for (const fact of facts) {
+    for (const half of bilingualHalves(fact.value) ?? []) bilingual.set(`${fact.field}:${half}`, fact);
+  }
+  const canonical = (fact: PageFact) => language === 'bilingual' ? bilingual.get(`${fact.field}:${fact.value}`) ?? fact : fact;
+  const used = new Set<PageFact>();
+  const usedText = new Set<string>();
+  const take = (fact?: PageFact, max?: number) => {
+    if (!fact || !compatible(fact, max)) return;
+    used.add(fact);
+    usedText.add(fact.value);
+    bilingualHalves(fact.value)?.forEach(half => usedText.add(half));
+    return fact.value;
+  };
+  const asNote = (fact: PageFact): Note => {
+    const title = heading(fact);
+    return { heading: title === fact.value ? label(fact.field) : title, body: take(fact)! };
+  };
+  const asFact = (fact: PageFact): Fact => ({ label: heading(fact), value: take(fact)! });
+  const notes = (list: PageFact[], count: number) => {
+    const selected = distinct(list.map(canonical), fact => fact.value)
+      .filter(fact => !usedText.has(fact.value) && !bilingualHalves(fact.value)?.some(half => usedText.has(half)))
+      .slice(0, count).map(asNote);
+    if (!isNonOfficePitchScenario(writing.evidence.plan.scenario) || writing.evidence.plan.slides.length < 2) return selected;
+    const grouped: Note[] = [];
+    for (const item of selected) {
+      const first = grouped.find(note => note.heading === item.heading && note.body.length + item.body.length <= 104);
+      if (first) first.body += '\n' + item.body;
+      else grouped.push(item);
+    }
+    return grouped;
+  };
+  const factList = (list: PageFact[], count: number) => distinct(list.filter(fact => !usedText.has(fact.value)), fact => `${heading(fact)}:${fact.value}`).slice(0, count).map(asFact);
+  const field = (row: PageFact[], key: PageField, max?: number) => take(first(row, key), max);
+  const value = (row: PageFact[], key: PageField, max?: number) => field(row, key, max) ?? dash;
+  const group = (keys: PageField[], max: number) => distinct(facts.filter(fact => keys.includes(fact.field)), fact => fact.record).slice(0, max)
+    .map(fact => recordOf(facts, fact));
+  const hits = (keys: PageField[]) => facts.filter(fact => keys.includes(fact.field) && !usedText.has(fact.value));
+  const sourceNote = (page: PitchSlide) => {
+    const meaningful = shownFacts(page, used).filter(fact => fact.source.kind !== 'market' || fact.marketUse);
+    const periods = distinct(meaningful.filter(fact => fact.period), fact => fact.period!).map(fact => fact.period!);
+    const names = [...new Set(meaningful.map(fact => fact.source.name))].slice(0, 3).map(name => name.slice(0, 50));
+    const source = names.length ? [tr('资料', 'Sources'), names.join(' · '), periods.slice(0, 3).join(' / ')].filter(Boolean).join(' · ') : undefined;
+    const matching = considered.filter(fact => worthComparing.includes(fact.field) && meaningful.some(item => item.field === fact.field));
+    const entityOf = (fact: PageFact) => first(recordOf(considered, fact), 'market', 'project', 'client', 'option', 'stage', 'stream', 'member')?.value;
+    const periodOf = (fact: PageFact) => fact.period ?? first(recordOf(considered, fact), 'period')?.value;
+    for (const item of matching) {
+      const period = periodOf(item);
+      const entity = entityOf(item);
+      if (['rent', 'asking', 'availability', 'fee', 'outcome'].includes(item.field) && !entity) continue;
+      const conflict = matching.find(other => other.field === item.field && other.value !== item.value
+        && periodOf(other) === period && entityOf(other) === entity
+        && (item.source.kind !== 'building' || other.source.kind !== 'building')
+        && (item.label === other.label || ['asking', 'rent', 'budget', 'lease', 'goal', 'availability', 'fee', 'total'].includes(item.field)));
+      if (conflict && item.value.length + conflict.value.length < 115) {
+        used.add(item);
+        used.add(conflict);
+        return `${label(item.field)} · ${tr('口径待确认', 'Basis to confirm')} · ${item.source.name.slice(0, 42)} ${item.value} / ${conflict.source.name.slice(0, 42)} ${conflict.value}`;
+      }
+    }
+    return source;
+  };
+  const base = { id: draft.id, title: draft.title };
+  const metricValues = () => hits(['metric', 'outcome', 'rent', 'vacancy', 'area', 'availability'])
+    .filter(fact => !optionRecords.has(fact.record) && fact.value.length <= 36 && isPitchMetricValue(fact.value));
+
+  const references = () => {
+    const pages = [...new Set(considered.flatMap(fact => allocated?.get(fact.id) ?? []))].slice(0, 2);
+    return pages.length ? [{ heading: tr('详见', 'See also'), body: pages.join(' · ') }] : [];
+  };
+  const extendedInternal = isNonOfficePitchScenario(writing.evidence.plan.scenario) && writing.evidence.plan.slides.length >= 7;
+  function openItems(gap: PageField) {
+    return (confirmationItems[gap] ?? confirmationItems.evidence ?? confirmationItems.scope ?? []).map(([zh, en, detail, english]) =>
+      ({ heading: tr(zh, en), body: tr(detail, english) }));
+  }
+
+  function relevantResponses() {
+    const pairs = group(['blocker', 'lesson', 'need'], 4).flatMap(row => {
+      const issue = first(row, 'blocker', 'lesson', 'need');
+      const response = first(row, 'response', 'action', 'strategy');
+      if (!issue || !response) return [];
+      return [{ issue, response }];
+    });
+    return distinct(pairs, pair => `${pair.issue.value}:${pair.response.value}`);
+  }
+
+  function responseNotes(pairs: ReturnType<typeof relevantResponses>) {
+    return pairs.slice(0, 3).map(({ issue, response }) => {
+      const subject = take(issue)!;
+      const action = take(response)!;
+      const title = heading(issue);
+      return { heading: title, body: title === subject ? action : `${subject}\n${tr('应对', 'Response')} · ${action}` };
+    });
+  }
+
+  function fallback(gap: PageField): SlideOf<'freeform' | 'key-points'> {
+    used.clear();
+    usedText.clear();
+    const recordKeys: PageField[] = ['member', 'option', 'stage', 'stream', 'client', 'project', 'market', 'need'];
+    const paired = group(recordKeys, 3).flatMap(row => {
+      const title = first(row, ...recordKeys);
+      if (!title) return [];
+      const details = distinct(row.filter(fact => fact !== title && fact.value.length <= 85), fact => fact.value).slice(0, 2);
+      if (!details.length) return [];
+      return [{ heading: take(title, 68) ?? heading(title), body: details.map(fact => take(fact)!).join(' · ') }];
+    });
+    const selected = [...paired, ...notes(facts.filter(fact => !usedText.has(fact.value)), 3 - paired.length)];
+    const related = references();
+    if (extendedInternal && selected.length < 2) {
+      return { ...base, kind: 'key-points', variant: 'numbered-brief', points: [
+        ...selected, ...openItems(gap), ...related,
+      ].slice(0, 4) };
+    }
+    if (selected.length) selected.push({ heading: label(gap), body: pending });
+    else selected.push(...(related.length ? related : [{ heading: label(gap), body: pending }]));
+    return { ...base, kind: 'freeform', variant: 'two-column-story', sections: selected };
+  }
+
+  function construct(): PitchSlide | undefined {
+    const { kind } = draft;
+    switch (kind) {
+      case 'freeform':
+      case 'key-points': {
+        const paired = responseNotes(relevantResponses());
+        const selected = [...paired, ...notes(facts, 4 - paired.length)];
+        if (!selected.length) return;
+        if (facts.every(fact => fact.field === 'focus')) {
+          selected.splice(3);
+          selected.push({ heading: label(facts[0].focusOn ?? 'evidence'), body: pending });
+        }
+        if (extendedInternal && selected.length === 1) selected.push(...openItems(preferredPageFields(draft)[0]));
+        if (kind === 'freeform' && !paired.length
+          && (selected.length > 1 || !isNonOfficePitchScenario(writing.evidence.plan.scenario))) {
+          return { ...base, kind, variant: 'two-column-story', sections: selected };
+        }
+        if (kind === 'freeform') return { ...base, kind: 'key-points', variant: 'numbered-brief', points: selected };
+        return { ...base, kind, variant: draft.variant as SlideOf<'key-points'>['variant'], points: selected };
+      }
+      case 'executive-summary': {
+        const verdict = take(first(facts, 'decision', 'outcome', 'context'));
+        const scheduled = new Set(writing.facts.filter(fact => ['task', 'stage', 'stream', 'checkpoint', 'option'].includes(fact.field))
+          .map(fact => fact.record));
+        const period = hits(['period']).find(fact => !scheduled.has(fact.record) && fact.value.length <= 22);
+        const metrics = factList([...metricValues(), ...(period ? [period] : [])], 3);
+        const rationale = notes(hits(['outcome', 'blocker', 'lesson', 'context', 'scope', 'goal', 'resource', 'need', 'evidence']), 3);
+        const actions = notes(hits(['action', 'decision']), 2);
+        if (!verdict || metrics.length < 2 || rationale.length < 2 || !actions.length) {
+          used.clear();
+          usedText.clear();
+          const decision = first(facts, 'decision', 'outcome', 'context');
+          const available = notes(distinct([...(decision ? [decision] : []), ...facts], fact => fact.value), 4);
+          if (!available.length) return;
+          if (!decision && available.length < 4) available.push({ heading: label('decision'), body: pending });
+          const related = references();
+          if (available.length === 1 && related.length) available.push(...related);
+          return isNonOfficePitchScenario(writing.evidence.plan.scenario)
+            ? { ...base, kind: 'key-points', variant: 'anchor-split', points: available }
+            : { ...base, kind: 'freeform', variant: 'two-column-story', sections: available };
+        }
+        return { ...base, kind, variant: draft.variant as SlideOf<'executive-summary'>['variant'], verdict, metrics, rationale, actions };
+      }
+      case 'kpi-showcase': {
+        const metrics = factList(metricValues(), 4);
+        if (!metrics.length) return;
+        const period = first(facts, 'period');
+        const hasSummary = writing.evidence.plan.slides.some(slide => slide.kind === 'executive-summary');
+        const anchor = hasSummary ? period : first(facts, 'decision', 'period', 'outcome');
+        return { ...base, kind, variant: draft.variant as SlideOf<'kpi-showcase'>['variant'], metrics,
+          conclusion: take(anchor) ?? pending };
+      }
+      case 'decision-matrix': {
+        const conclusion = take(first(facts, 'decision'));
+        const pillars = notes(hits(['blocker', 'action', 'need', 'option', 'outcome', 'benefit', 'consideration']), 3);
+        if (pillars.length < 3) return;
+        return { ...base, kind, variant: 'three-pillar-verdict', conclusion: conclusion ?? pending, pillars };
+      }
+      case 'timeline': {
+        const milestones = group(['checkpoint', 'action', 'task', 'deliverable'], 6).flatMap(row => {
+          const task = first(row, 'checkpoint', 'action', 'task', 'deliverable');
+          const period = field(row, 'period', 35) ?? field(row, 'timing', 35) ?? field(row, 'end', 35);
+          if (!task || !period) return [];
+          return [{ ...asNote(task), period }];
+        });
+        if (!milestones.length) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'timeline'>['variant'], milestones };
+      }
+      case 'team-roster': {
+        const members = group(['member'], 7).map(row => {
+          const credentials = distinct(row.filter(fact => fact.field === 'credential' && compatible(fact, 48)), fact => fact.value)
+            .slice(0, 2).map(fact => take(fact)!);
+          return { name: value(row, 'member', 42), title: value(row, 'job', 52), roleTag: value(row, 'role', 45),
+            experience: value(row, 'experience', 90), credentials: credentials.length ? credentials : [dash] };
+        });
+        const people = distinct(members.filter(member => member.name !== dash), member => member.name).slice(0, 4);
+        if (people.length < 3) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'team-roster'>['variant'], members: people,
+          governanceNote: take(first(facts, 'governance')), supportNote: take(first(facts, 'support')),
+        };
+      }
+      case 'fee-structure': {
+        const rows = group(['stage'], 5).flatMap(row => {
+          const stage = field(row, 'stage', 44);
+          const fee = field(row, 'fee', 60);
+          return stage && fee ? [{ stage, fee, deliverable: value(row, 'deliverable', 62), trigger: value(row, 'trigger', 62) }] : [];
+        });
+        const stages = distinct(rows, row => row.stage).map(row => rows.some(other => other.stage === row.stage && other.fee !== row.fee)
+          ? { ...row, fee: tr('待核对', 'Verify fee') } : row);
+        if (stages.length < 2) return;
+        const commitments = notes(hits(['commitment']), 3);
+        const totalValue = take(first(facts, 'total'), 72);
+        return { ...base, kind, variant: draft.variant as SlideOf<'fee-structure'>['variant'], rows: stages,
+          basis: take(first(facts, 'basis'), 115), totalLabel: totalValue ? label('total') : undefined, totalValue,
+          commitments: commitments.length ? commitments : [{ heading: label('commitment'), body: pending }],
+        };
+      }
+      case 'scenario-options': {
+        const decision = take(first(facts, 'decision'), 72);
+        const recommendation = first(considered, 'decision')?.value;
+        const scenarios = group(['option'], 3).flatMap(row => {
+          const name = field(row, 'option', 46);
+          if (!name) return [];
+          return [{ name, headline: value(row, 'description', 80), metric: value(row, 'metric', 55), timing: field(row, 'timing', 46),
+            recommended: recommendation === name || undefined, benefits: [value(row, 'benefit', 84)],
+            considerations: [value(row, 'consideration', 84)] }];
+        });
+        if (scenarios.length < 2) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'scenario-options'>['variant'], scenarios,
+          ...(decision && !usedText.has(draft.title) && { subtitle: decision }) };
+      }
+      case 'case-study': {
+        const cases = group(['client'], 4);
+        const records = cases.flatMap(row => {
+          const client = field(row, 'client', 70);
+          const highlight = field(row, 'outcome', 100);
+          return client && highlight
+            ? [{ row, client, highlight, location: value(row, 'location', 60), service: value(row, 'scope', 70), scale: value(row, 'area', 50) }]
+            : [];
+        });
+        if (!records.length) return;
+        const [featured] = records;
+        return { ...base, kind, variant: 'track-record',
+          ...(records.length > 1 && { records: records.map(({ client, highlight, location, service, scale }) => ({ client, highlight, location, service, scale })) }),
+          client: featured.client, outcome: featured.highlight,
+          facts: [{ label: label('location'), value: featured.location }, { label: label('scope'), value: featured.service },
+            { label: label('area'), value: featured.scale }],
+          challenge: value(featured.row, 'challenge'), strategy: value(featured.row, 'strategy'),
+        };
+      }
+      case 'workstream-roadmap': {
+        const tasks = group(['task'], 12).flatMap(row => {
+          const task = field(row, 'task', 60), name = field(row, 'stream', 46), period = field(row, 'period', 38);
+          return task && name && period ? [{ task, name, period, end: field(row, 'end', 38), ordinal: Number(first(row, 'period')!.id.slice(1)) }] : [];
+        });
+        const sourceOrder = [...tasks].sort((a, b) => a.ordinal - b.ordinal);
+        const periods = [...new Set(sourceOrder.flatMap(({ period, end }) => end ? [period, end] : [period]))].slice(0, 6);
+        // Lexical sort is chronological only for ISO dates and ISO-style quarter keys.
+        if (periods.every(period => /^\d{4}-(?:Q[1-4]|\d{2}(?:-\d{2})?)$/.test(period))) periods.sort();
+        const streams = [...new Set(tasks.map(({ name }) => name))].slice(0, 4).flatMap(name => {
+          const timed = tasks.filter(task => task.name === name && periods.includes(task.period) && (!task.end || periods.includes(task.end))).slice(0, 3)
+            .flatMap(({ task, period, end }) => {
+              const start = periods.indexOf(period);
+              const finish = end ? periods.indexOf(end) : start;
+              return finish < start ? [] : [{ label: task, start, span: finish - start + 1 }];
+            });
+          return timed.length ? [{ name, tasks: timed }] : [];
+        });
+        if (periods.length < 3 || streams.length < 2) return;
+        const checkpoint = first(facts, 'checkpoint');
+        return { ...base, kind, variant: draft.variant as SlideOf<'workstream-roadmap'>['variant'], periods, streams,
+          checkpoint: checkpoint ? asFact(checkpoint) : undefined };
+      }
+      case 'market-overview': {
+        const quarter = writing.evidence.market?.quarterLabel ?? writing.evidence.plan.quarterLabel;
+        const marketFacts = facts.filter(fact => fact.source.kind !== 'building');
+        const baseMetrics = marketFacts.filter(fact => fact.field === 'metric');
+        const metrics = distinct(baseMetrics, fact => `${heading(fact)}:${fact.value}`).slice(0, 4).map(fact => ({
+          label: fact.period && fact.period !== quarter ? `${heading(fact)} · ${fact.period}` : heading(fact), value: take(fact)!,
+        }));
+        const submarkets = group(['market'], 5).flatMap(row => {
+          const item = first(row, 'market');
+          const name = take(item, 65);
+          if (!name) return [];
+          return [{ name: item?.period && item.period !== quarter ? `${name} · ${item.period}` : name,
+            rent: value(row, 'rent', 55), vacancy: value(row, 'vacancy', 55), supply: value(row, 'supply', 55),
+            signal: value(row, 'impact', 65),
+          }];
+        });
+        const trends = distinct(marketFacts.filter(fact => fact.field === 'trend'), fact => fact.value).slice(0, 4).map(fact => ({
+          trend: take(fact)!, impact: field(recordOf(marketFacts, fact), 'impact', 60) ?? heading(fact),
+        }));
+        if (metrics.length < 3 || submarkets.length < 2 || trends.length < 2) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'market-overview'>['variant'],
+          periodLabel: quarter ?? take(first(facts, 'period'), 55), metrics, submarkets, trends,
+          takeaway: take(first(facts, 'decision'), 94) ?? pending };
+      }
+      case 'project-highlights': {
+        const trustedRows = buildings.filter(row => !draft.buildingId || row.id === draft.buildingId);
+        const mentioned = facts.find(fact => fact.field === 'project' && fact.source.kind !== 'building');
+        const row = mentioned ? trustedRows.find(row => row.name === mentioned.value) : trustedRows[0];
+        const projectName = take(mentioned ?? facts.find(fact => fact.field === 'project' && fact.buildingId === row?.id), 65);
+        const hasSeveralProjects = new Set(facts.filter(fact => fact.field === 'project' && !fact.buildingId).map(fact => fact.value)).size > 1;
+        const sourceFacts = facts.filter(fact => fact.buildingId ? fact.buildingId === row?.id
+          : !hasSeveralProjects || fact.record === mentioned?.record);
+        const positioning = take(first(sourceFacts, 'positioning', 'context'), 90);
+        const specs = factList(sourceFacts.filter(fact => ['location', 'spec', 'area', 'availability', 'rent', 'asking', 'vacancy'].includes(fact.field)
+          && compatible(fact, 65)), 4);
+        const highlights = sourceFacts.filter(fact => fact.field === 'strength' && !usedText.has(fact.value)).slice(0, 4).map(fact => {
+          const details = field(recordOf(sourceFacts, fact), 'description', 95);
+          return details ? { heading: take(fact, 48) ?? label('strength'), body: details }
+            : asNote(fact);
+        });
+        if (!projectName || specs.length < 3 || highlights.length < 3) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'project-highlights'>['variant'], projectName, positioning: positioning ?? pending,
+          specs, highlights, image: row?.photoSrc ? { src: row.photoSrc, alt: row.name } : colliersDefaultMedia('brand-rings') };
+      }
+      case 'value-proposition': {
+        const pairs = relevantResponses();
+        const pillars = group(['strength'], 3).flatMap(row => {
+          const heading = field(row, 'strength', 45), body = field(row, 'description', 100);
+          return heading && body ? [{ heading, body, stat: value(row, 'metric', 46) }] : [];
+        });
+        if (pairs.length < 3 || pillars.length < 3) {
+          used.clear();
+          usedText.clear();
+          const selected = responseNotes(pairs);
+          if (!selected.length) return;
+          return { ...base, kind: 'key-points', variant: 'anchor-split', points: [...selected, ...notes(hits(['impact', 'blocker', 'response', 'lesson', 'action']), 4 - selected.length)] };
+        }
+        const demands = pairs.map(({ issue, response }) => ({ need: take(issue)!, response: take(response)! }));
+        return { ...base, kind, variant: draft.variant as SlideOf<'value-proposition'>['variant'],
+          clientContext: take(first(facts, 'context', 'scope', 'goal'), 110) ?? dash, demands, pillars,
+          commitment: take(first(facts, 'commitment'), 110) ?? pending };
+      }
+    }
+  }
+
+  if (!isWrittenKind(draft.kind)) return;
+  const gap = ['freeform', 'key-points'].includes(draft.kind) ? preferredPageFields(draft)[0] : gaps[draft.kind];
+  let authored = construct() ?? fallback(gap);
+  const manual = authoredOutlinePurpose(draft);
+  if (manual && !usedText.has(manual) && manual !== authored.subtitle) {
+    const note = { heading: tr('本页要点', 'Discussion point'), body: manual };
+    if (authored.kind === 'freeform') authored = { ...authored, sections: [note, ...authored.sections].slice(0, 4) };
+    else if (authored.kind === 'key-points') authored = { ...authored, points: [note, ...authored.points].slice(0, 6) };
+    else authored = { ...authored, subtitle: manual };
+  }
+  const title = specificPageTitle(draft, authored, language);
+  if (title) authored = { ...authored, title };
+  return { page: { ...authored, sourceNote: sourceNote(authored) }, used };
+}
+
+export function writePitchPage(
+  draft: OutlineSlideDraft, writing: PitchPageWriting, buildings?: readonly PitchBuilding[], recordMarket?: RecordPitchMarketUse,
+): PitchSlide | undefined {
+  if (draft.handoffEvidence || draft.aiEvidence || !isWrittenKind(draft.kind)) return;
+  const eligible = isNonOfficePitchScenario(writing.evidence.plan.scenario) ? [] : buildings ?? writing.evidence.buildings;
+  const result = pageFromEvidence(draft, writing, eligible);
+  if (!result) return;
+  const page = pitchSlideSchema.parse(result.page);
+  if (recordMarket) {
+    for (const fact of shownFacts(page, result.used)) {
+      if (fact.marketUse) recordMarket(fact.marketUse);
+    }
+  }
+  return page;
+}

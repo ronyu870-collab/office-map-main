@@ -2,6 +2,8 @@ import type { PitchScenario } from '@/src/lib/pitch-v2/outline-types';
 import type { PitchThemeId, SlideKind } from '@/src/lib/pitch-v2/types';
 
 export const scenarioNames: Record<PitchScenario, string> = {
+  'executive-report': '内部商务汇报',
+  'project-review': '项目复盘与商业方案',
   'site-selection': '租户选址方案',
   'single-building': '单楼推介',
   'leasing-agency': '招商代理提案',

@@ -1155,6 +1155,11 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
     </>;
     analysis = <>
       <CommercialFacts label="技术规格" items={slide.specs} limit={5} onChange={specs => onChange({ ...slide, specs })} />
+      {slide.stackingReference && slide.subtitle && <section className={styles.note}>
+        <h3>{tr('验收与核对事项', 'Acceptance checks')}</h3>
+        <p><InlineText label="验收与核对事项" value={slide.subtitle}
+          onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></p>
+      </section>}
       {slide.delivery && <div className={styles.commercialAnchor}><span>{slide.delivery.label}</span>
         <InlineText label={slide.delivery.label} value={slide.delivery.value} onChange={value => onChange({
           ...slide, delivery: { label: slide.delivery!.label, value },
@@ -2116,7 +2121,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   } as CSSProperties;
   const heading = <header className={styles.slideHeading}>
     <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-    {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' ? <div className={styles.subtitle}>
+    {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase'
+      && !(slide.kind === 'stacking-plan' && slide.stackingReference) ? <div className={styles.subtitle}>
       <InlineText label="页面副标题" value={slide.subtitle}
         onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
     </div> : null}
