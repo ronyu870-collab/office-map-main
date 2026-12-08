@@ -151,10 +151,10 @@ describe('方案工作台', () => {
     expect(screen.getByRole('img', { name: /^CBD$/ }).querySelector('polygon')).toBeInTheDocument();
   });
 
-  it('四组页面菜单能添加全部二十五种模板并切到新页', () => {
+  it('四组页面菜单能添加全部二十九种模板并切到新页', () => {
     const sample = createSampleSiteSelectionDeck();
     render(<PitchStudioV2Preview initialDeck={sample} />);
-    const names = ['方案封面', '方案目录', '章节扉页', '关键要点', '执行时间轴', '跨条线协同', '图表洞察', '指标大屏', '决策矩阵', '三情景策略', '楼宇精讲',
+    const names = ['方案封面', '方案目录', '章节扉页', '项目理解与优势', '关键要点', '执行时间轴', '跨条线协同', '专属团队', '图表洞察', '市场概览', '指标大屏', '决策矩阵', '三情景策略', '项目亮点', '楼宇精讲',
       '多楼画廊', '业绩案例卡', '候选对比', '成本测算', '服务收费方案', '自由图文', '执行摘要', '楼宇深度对标', '租赁成本瀑布', '双维定位矩阵', '区位交通核验', '楼层可租分布', '顾问团队与方法', '封底与联系'];
     const directory = within(screen.getByRole('navigation', { name: '切换页面' }));
     expect(directory.getAllByRole('button', { current: 'page' })).toHaveLength(1);
@@ -173,9 +173,9 @@ describe('方案工作台', () => {
       change('页面标题', `新增${name}`, inserted);
       expect(directory.getByRole('button', { name: new RegExp(`新增${name}`), current: 'page' })).toBeTruthy();
     }
-    expect(directory.getAllByRole('listitem')).toHaveLength(44);
+    expect(directory.getAllByRole('listitem')).toHaveLength(48);
     expect(screen.queryByLabelText('页面副标题')).toBeNull();
-  }, 45_000);
+  }, 60_000);
 
   it('直接换楼图和改评分，切换排法后保留内容与复算结果', async () => {
     const user = userEvent.setup();

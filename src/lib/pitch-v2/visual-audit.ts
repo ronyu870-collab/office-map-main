@@ -143,6 +143,26 @@ function slideHasLongDecimal(slide: PitchSlide): boolean {
       texts.push(...slide.periods, slide.checkpoint?.label ?? '', slide.checkpoint?.value ?? '');
       slide.streams.forEach(s => texts.push(s.name, ...s.tasks.map(t => t.label)));
       break;
+    case 'market-overview':
+      texts.push(slide.periodLabel ?? '', slide.takeaway);
+      slide.metrics.forEach(m => texts.push(m.label, m.value, m.delta ?? ''));
+      slide.submarkets.forEach(s => texts.push(s.name, s.rent, s.vacancy, s.supply, s.signal));
+      slide.trends.forEach(t => texts.push(t.trend, t.impact));
+      break;
+    case 'project-highlights':
+      texts.push(slide.projectName, slide.positioning);
+      slide.specs.forEach(s => texts.push(s.label, s.value));
+      slide.highlights.forEach(h => texts.push(h.heading, h.metric ?? '', h.body));
+      break;
+    case 'team-roster':
+      texts.push(slide.governanceNote ?? '', slide.supportNote ?? '');
+      slide.members.forEach(m => texts.push(m.name, m.title, m.roleTag, m.experience, ...m.credentials));
+      break;
+    case 'value-proposition':
+      texts.push(slide.clientContext, slide.commitment);
+      slide.demands.forEach(d => texts.push(d.need, d.response));
+      slide.pillars.forEach(p => texts.push(p.stat, p.heading, p.body));
+      break;
     case 'cost-model': break;
     case 'cost-waterfall':
       texts.push(slide.start.label, slide.endLabel, ...slide.adjustments.map(item => item.label));
@@ -285,6 +305,45 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
         tasks: s.tasks.map(t => ({ ...t, label: roundLongDecimals(t.label) })),
       })),
       ...(base.checkpoint && { checkpoint: cleanFact(base.checkpoint) }),
+    };
+    case 'market-overview': return {
+      ...base,
+      ...(base.periodLabel !== undefined && { periodLabel: cleanText(base.periodLabel) }),
+      metrics: base.metrics.map(m => ({ label: roundLongDecimals(m.label), value: roundLongDecimals(m.value), ...(m.delta !== undefined && { delta: cleanText(m.delta) }) })),
+      submarkets: base.submarkets.map(s => ({
+        name: roundLongDecimals(s.name), rent: roundLongDecimals(s.rent), vacancy: roundLongDecimals(s.vacancy),
+        supply: roundLongDecimals(s.supply), signal: roundLongDecimals(s.signal),
+      })),
+      trends: base.trends.map(t => ({ trend: roundLongDecimals(t.trend), impact: roundLongDecimals(t.impact) })),
+      takeaway: roundLongDecimals(base.takeaway),
+    };
+    case 'project-highlights': return {
+      ...base,
+      projectName: roundLongDecimals(base.projectName),
+      positioning: roundLongDecimals(base.positioning),
+      specs: base.specs.map(cleanFact),
+      highlights: base.highlights.map(h => ({
+        heading: roundLongDecimals(h.heading),
+        ...(h.metric !== undefined && { metric: cleanText(h.metric) }),
+        body: roundLongDecimals(h.body),
+      })),
+    };
+    case 'team-roster': return {
+      ...base,
+      ...(base.governanceNote !== undefined && { governanceNote: cleanText(base.governanceNote) }),
+      ...(base.supportNote !== undefined && { supportNote: cleanText(base.supportNote) }),
+      members: base.members.map(m => ({
+        ...m,
+        name: roundLongDecimals(m.name), title: roundLongDecimals(m.title), roleTag: roundLongDecimals(m.roleTag),
+        experience: roundLongDecimals(m.experience), credentials: m.credentials.map(roundLongDecimals),
+      })),
+    };
+    case 'value-proposition': return {
+      ...base,
+      clientContext: roundLongDecimals(base.clientContext),
+      demands: base.demands.map(d => ({ need: roundLongDecimals(d.need), response: roundLongDecimals(d.response) })),
+      pillars: base.pillars.map(p => ({ stat: roundLongDecimals(p.stat), heading: roundLongDecimals(p.heading), body: roundLongDecimals(p.body) })),
+      commitment: roundLongDecimals(base.commitment),
     };
     case 'cost-model': return base;
     case 'cost-waterfall': return { ...base, start: { ...base.start, label: roundLongDecimals(base.start.label) },

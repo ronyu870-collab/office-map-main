@@ -36,9 +36,9 @@ import styles from './pitch-v2.module.css';
 import { themeNames, slideNames } from './labels';
 
 const slideGroups = [
-  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'key-points', 'timeline', 'workstream-roadmap', 'credentials-team', 'closing-contact'] },
-  { name: '数据与决策', kinds: ['executive-summary', 'scenario-options', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
-  { name: '项目展示', kinds: ['spotlight', 'dual-showcase', 'case-study', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
+  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'value-proposition', 'key-points', 'timeline', 'workstream-roadmap', 'team-roster', 'credentials-team', 'closing-contact'] },
+  { name: '数据与决策', kinds: ['executive-summary', 'market-overview', 'scenario-options', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
+  { name: '项目展示', kinds: ['project-highlights', 'spotlight', 'dual-showcase', 'case-study', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
   { name: '财务与自由', kinds: ['cost-model', 'fee-structure', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
@@ -51,6 +51,10 @@ const layoutNames: Record<PitchSlide['variant'], string> = {
   'editorial-case': '画册单案例', 'track-record': '多案例履历墙',
   'milestone-fees': '分阶段节点报价', 'incentive-tiers': '节费阶梯激励',
   'swimlane-gantt': '多条线并行甘特', 'phased-workstreams': '分阶段协同矩阵',
+  'pulse-submarkets': '核心指标与商圈快照', 'trend-implications': '趋势洞察与策略',
+  'hero-pillars': '画册主图与核心亮点', 'spec-cards': '四维价值与规格总览',
+  'advisory-grid': '顾问团队名录', 'governance-split': '团队架构与分工',
+  'brief-alignment': '需求理解与破局路径', 'colliers-difference': '高力平台与差异化优势',
   'atelier-editorial': '画册暖奢封面',
   'board-brief': '一页决策', 'decision-split': '侧重行动',
   'side-by-side': '画册并置', 'building-compare': '楼宇对标', 'editorial-feature': '首选在前',
@@ -81,6 +85,10 @@ const bidLayoutEnglish: Partial<Record<PitchSlide['variant'], string>> = {
   'editorial-case': 'Case Study Spread', 'track-record': 'Track Record',
   'milestone-fees': 'Milestone Fees', 'incentive-tiers': 'Incentive Tiers',
   'swimlane-gantt': 'Workstream Gantt', 'phased-workstreams': 'Phased Matrix',
+  'pulse-submarkets': 'Market Pulse & Submarkets', 'trend-implications': 'Trends & Implications',
+  'hero-pillars': 'Hero & Value Pillars', 'spec-cards': 'Highlights & Specs',
+  'advisory-grid': 'Advisory Team Grid', 'governance-split': 'SPOC & Specialist Split',
+  'brief-alignment': 'Brief Alignment', 'colliers-difference': 'The Colliers Difference',
   'cash-columns': 'Cash flow columns', 'cash-bars': 'Cash flow bars',
   specification: 'Specification matrix', 'specification-focus': 'Preferred building first',
   'detail-pair': 'Architecture spread', 'detail-pair-tall': 'Tall detail photographs',

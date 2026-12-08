@@ -125,6 +125,32 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
     case 'workstream-roadmap':
       if (slide.checkpoint) slide.checkpoint.value = edit('checkpoint.value', slide.checkpoint.value, 64);
       break;
+    case 'market-overview':
+      slide.takeaway = edit('takeaway', slide.takeaway, 88);
+      slide.trends.forEach((item, index) => {
+        item.trend = edit(`trends.${index}.trend`, item.trend, 48);
+        item.impact = edit(`trends.${index}.impact`, item.impact, 84);
+      });
+      break;
+    case 'project-highlights':
+      slide.positioning = edit('positioning', slide.positioning, 64);
+      slide.highlights.forEach((item, index) => {
+        item.heading = edit(`highlights.${index}.heading`, item.heading, 36);
+        item.body = edit(`highlights.${index}.body`, item.body, 78);
+      });
+      break;
+    case 'team-roster':
+      if (slide.governanceNote) slide.governanceNote = edit('governanceNote', slide.governanceNote, 84);
+      if (slide.supportNote) slide.supportNote = edit('supportNote', slide.supportNote, 84);
+      break;
+    case 'value-proposition':
+      slide.clientContext = edit('clientContext', slide.clientContext, 96);
+      slide.commitment = edit('commitment', slide.commitment, 88);
+      slide.demands.forEach((d, index) => {
+        d.need = edit(`demands.${index}.need`, d.need, 64);
+        d.response = edit(`demands.${index}.response`, d.response, 74);
+      });
+      break;
     case 'comparison': case 'property-gallery': case 'cost-model': break;
   }
 }
@@ -159,6 +185,10 @@ const namedTemplates = [
   ['case-study', /案例|业绩|履历|case study|track record/i, '同类标杆业绩案例', 'Selected case study'],
   ['fee-structure', /收费|报价方案|佣金|激励|proposed fee|fee structure/i, '服务收费与激励方案', 'Proposed fee structure'],
   ['workstream-roadmap', /跨条线|并行.*路线|工作流.*甘特|workstream|integrated timeline/i, '跨条线协同路线图', 'Integrated workstream roadmap'],
+  ['market-overview', /市场概览|市场洞察|商圈快照|写字楼市场|market overview|market snapshot/i, '市场概览与洞察', 'Office market overview'],
+  ['project-highlights', /项目亮点|楼宇亮点|核心亮点|资产亮点|project highlight|property highlight/i, '项目与楼宇亮点', 'Project highlights'],
+  ['team-roster', /专属团队|团队介绍|服务团队|项目团队|team roster|project team|meet our team/i, '专属服务团队', 'Dedicated project team'],
+  ['value-proposition', /项目理解|高力优势|核心优势|需求理解|value proposition|colliers difference|project understanding/i, '项目理解与高力优势', 'Project understanding & Colliers advantage'],
   ['cost-waterfall', /瀑布|waterfall/i, '谈判成本桥接', 'Negotiation cost bridge'],
   ['positioning-matrix', /四象限|定位矩阵|positioning matrix|quadrant/i, '候选楼宇定位', 'Shortlist positioning'],
   ['location-schematic', /区位(?:交通|示意)|交通示意|transit schematic|location map/i, '区位与通勤核验', 'Location and commute checks'],

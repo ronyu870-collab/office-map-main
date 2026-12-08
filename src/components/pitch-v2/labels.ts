@@ -50,4 +50,8 @@ export const slideNames: Record<SlideKind, string> = {
   'case-study': '业绩案例卡',
   'fee-structure': '服务收费方案',
   'workstream-roadmap': '跨条线协同',
+  'market-overview': '市场概览',
+  'project-highlights': '项目亮点',
+  'team-roster': '专属团队',
+  'value-proposition': '项目理解与优势',
 };

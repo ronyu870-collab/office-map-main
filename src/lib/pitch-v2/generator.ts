@@ -234,7 +234,11 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
     case 'scenario-options':
     case 'case-study':
     case 'fee-structure':
-    case 'workstream-roadmap': {
+    case 'workstream-roadmap':
+    case 'market-overview':
+    case 'project-highlights':
+    case 'team-roster':
+    case 'value-proposition': {
       const created = createColliersBidSlide(kind, id, plan.language);
       return { ...created, variant: draft.variant, title } as PitchSlide;
     }
