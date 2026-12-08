@@ -22,7 +22,7 @@ export type ResultCell =
 export type ResultTable = {
   id: string;
   columns: readonly { key: string; label: string; unit: string | null }[];
-  rows: readonly { entityId: string; cells: Readonly<Record<string, ResultCell>> }[];
+  rows: readonly { entityId: string; buildingId?: string; cells: Readonly<Record<string, ResultCell>> }[];
 };
 export type QueryAnalysis = ReturnType<typeof rankBuildings> | ReturnType<typeof aggregateQuarter> | ReturnType<typeof compareQuarters> | ReturnType<typeof trendQuarters> | ReturnType<typeof groupedQuarterAnalysis> | ReturnType<typeof crossTabQuarter> | ReturnType<typeof crossTabTrend> | ReturnType<typeof rentVacancyRelationship> | ReturnType<typeof buildingDistribution> | null;
 export type MultiMetricAnalysis = Readonly<{ version: 'multi-metric/1'; results: readonly {

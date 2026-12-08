@@ -1954,3 +1954,45 @@ it('shows restricted expiry aggregates without collapsing sibling tables and app
   expect(screen.getByText('已保留原草稿，并在末尾追加追问。')).toBeVisible();
   expect(chatCalls()).toHaveLength(0);
 });
+
+it('keeps the vacant-unit table visible and selects buildings across their unit rows', async () => {
+  const first = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+  const second = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002';
+  const textCell = (value: string) => ({ kind: 'text', value, sourceIds: [] });
+  mockApi({ existing: true, detail: () => Response.json({
+    conversation,
+    messages: [{ id: 'vacant-units', role: 'assistant', parts: [
+      {
+        type: 'tool-search_vacant_units', toolCallId: 'vacant', state: 'output-available', input: {},
+        output: { status: 'ok', evidence: [reference], modelAllowed: true, clientExportable: false,
+          exportableRows: ['unit-1', 'unit-2', 'unit-3'], buildings: [{ buildingId: first }, { buildingId: second }],
+          table: { id: 'search_vacant_units', columns: [
+            { key: 'building', label: '楼宇', unit: null }, { key: 'unit', label: '单元', unit: null },
+          ], rows: [
+            { entityId: 'unit-1', buildingId: first, cells: { building: textCell('合成甲楼'), unit: textCell('A01') } },
+            { entityId: 'unit-2', buildingId: first, cells: { building: textCell('合成甲楼'), unit: textCell('A02') } },
+            { entityId: 'unit-3', buildingId: second, cells: { building: textCell('合成乙楼'), unit: textCell('B01') } },
+          ] } },
+      },
+      ...['search_buildings', 'rank_buildings'].map(toolName => ({
+        type: 'dynamic-tool', toolName, toolCallId: toolName, state: 'output-available', input: {},
+        output: { status: 'ok', evidence: [], modelAllowed: true,
+          table: { id: toolName, columns: [{ key: 'name', label: '楼宇', unit: null }],
+            rows: [{ entityId: toolName, cells: { name: textCell('其他合成楼宇') } }] } },
+      })),
+    ] }],
+    evidence: [],
+  }) });
+  render(<AiPage />);
+  fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+  fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+  const table = await screen.findByRole('table', { name: '跨楼空置房源检索' });
+  expect(screen.queryByRole('tablist', { name: '本轮数据视图' })).not.toBeInTheDocument();
+  fireEvent.click(within(table).getByRole('checkbox', { name: '选择 合成甲楼（A01）' }));
+  expect(within(table).getByRole('checkbox', { name: '选择 合成甲楼（A02）' })).toBeChecked();
+  fireEvent.click(within(table).getByRole('checkbox', { name: '选择 合成乙楼（B01）' }));
+  expect(screen.getByRole('link', { name: '在地图查看所选 2 栋' })).toHaveAttribute('href', expect.stringContaining(`candidate=${first}&candidate=${second}`));
+  expect(screen.getByRole('link', { name: '对比所选 2 栋' })).toHaveAttribute('href', expect.stringContaining(`competitors=${second}`));
+  expect(screen.queryByRole('button', { name: '客户版 Excel' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '加入提案' })).not.toBeInTheDocument();
+});

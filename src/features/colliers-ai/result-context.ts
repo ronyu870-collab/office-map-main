@@ -14,11 +14,16 @@ export function resultContext(input: unknown) {
   const metric = fields.metric ?? fields.field;
   const selectedMetrics = Array.isArray(fields.metrics) ? [...new Set(fields.metrics.flatMap(value =>
     typeof value === 'string' && Object.hasOwn(metrics, value) ? [metrics[value]] : []))].join('、') : '';
+  const minUnit = typeof fields.minUnitArea === 'number' ? fields.minUnitArea : undefined;
+  const maxUnit = typeof fields.maxUnitArea === 'number' ? fields.maxUnitArea : undefined;
+  const unitArea = minUnit !== undefined && maxUnit !== undefined ? `单元 ${minUnit}–${maxUnit} ㎡`
+    : minUnit !== undefined ? `单元 ≥ ${minUnit} ㎡` : maxUnit !== undefined ? `单元 ≤ ${maxUnit} ㎡` : '';
   const scope = [names(fields.submarkets), names(fields.districts),
     typeof fields.grade === 'string' && grades[fields.grade],
     typeof fields.category === 'string' && categories[fields.category],
     names(fields.industries), buildings,
     typeof fields.from === 'string' && typeof fields.to === 'string' && `${fields.from} 至 ${fields.to}`,
+    unitArea, typeof fields.minFloorVacantArea === 'number' && `同层空置 ≥ ${fields.minFloorVacantArea} ㎡`,
   ].filter(Boolean).join(' · ');
   return { metric: selectedMetrics || (typeof metric === 'string' ? metrics[metric] : undefined), scope: scope || '当前获权范围' };
 }

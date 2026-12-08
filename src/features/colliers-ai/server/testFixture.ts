@@ -16,6 +16,11 @@ const date = '2026-11-20T00:00:00Z';
 const q2 = { year: 2026, quarter: 2 };
 const q3 = { year: 2026, quarter: 3 };
 type MarketValues = { netEffectiveRent?: string | null; totalArea?: string | null; vacantArea?: string | null };
+type StackingUnit = {
+  buildingId: string; unit: string; area: string | null; floor?: string; tower?: string; towerCode?: string;
+  use?: string; status?: string; verification?: string; review?: string; sourceDate?: string | null;
+  floorReview?: string; floorSourceDate?: string | null;
+};
 const buildings = [{ id: buildingId, name: '合成金融大厦', submarket: '金融街' },
   { id: cbdBuildingId, name: '合成 CBD 楼宇', submarket: 'CBD' }];
 
@@ -70,11 +75,16 @@ export function fixture() {
     beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; missingMetricPeriod?: typeof q2; submarketProfileMarkets?: string[];
     deniedFields?: string[]; authorizedBuildings?: string[];
     marketValues?: (id: string, period: typeof q2) => MarketValues;
+    formalRentPeriods?: (ids: string[] | null) => (typeof q2)[];
+    noFormalPeriods?: boolean; truncatedPeriods?: boolean; stackingDenied?: boolean; stackingMaxBuildings?: number;
+    stackingAuthorizedBuildings?: string[];
+    stackingPolicy?: (ids: string[]) => { revision?: string; export?: boolean };
     expiryItems?: Record<string, unknown>[];
     coverageCounts?: { rent: number; vacancy: number; combined: number } } =
     { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
   const catalogBuildings = [...buildings];
+  const stackingUnits: StackingUnit[] = [{ buildingId, unit: '1201', area: '100' }];
   const submarketProfiles: Record<string, unknown>[] = [];
   const supplyRecords: { id: string; name: string; submarket: string; launchYear?: string; launchQuarter?: string; catalogArea?: string }[] = [];
   const files = new Map<string, Uint8Array>();
@@ -130,9 +140,13 @@ export function fixture() {
       return response({ ...syntheticQ3, permission_revision: settings.revision, fields, year: args.p_year, quarter: args.p_quarter,
         formal: { ...syntheticQ3.formal, valid_buildings: settings.coverageCounts?.[key] ?? syntheticQ3.formal.valid_buildings } });
     }
-    if (name === 'ai_query_available_periods') return response({ version: 'authorized-periods/1', permission_revision: settings.revision,
-      read_at: date, inventory_time: 'current_catalog', fields: args.p_fields, truncated: false,
-      periods: settings.singleMetricPeriod && !(args.p_fields as string[]).includes('vacantArea') ? [q2, q3] : [q2] });
+    if (name === 'ai_query_available_periods') {
+      const fields = args.p_fields as string[];
+      const rentPeriods = fields.includes('netEffectiveRent') ? settings.formalRentPeriods?.(args.p_building_ids as string[] | null) : undefined;
+      return response({ version: 'authorized-periods/1', permission_revision: settings.revision,
+        read_at: date, inventory_time: 'current_catalog', fields, truncated: settings.truncatedPeriods ?? false,
+        periods: settings.noFormalPeriods ? [] : rentPeriods ?? (settings.singleMetricPeriod && !fields.includes('vacantArea') ? [q2, q3] : [q2]) });
+    }
     if (name === 'ai_lease_research_snapshot') return response({ allowed: true, version: 'lease-research/1',
       permission_revision: settings.revision, sources: ['live', 'history'], details: settings.detail, financials: false,
       export: settings.export, minGroupSize: 3, rows: leaseRecords, links: [] });
@@ -145,10 +159,16 @@ export function fixture() {
       };
       if (tool === 'query_submarket_profile' && settings.submarketProfileMarkets
         && submarkets?.some(market => !settings.submarketProfileMarkets?.includes(market))) return response({ allowed: false });
-      if (tool === 'capabilities') return response({ allowed: true, modules: ['profile', 'stacking'],
+      if (tool === 'capabilities') return response({ allowed: true, modules: settings.stackingDenied ? ['profile'] : ['profile', 'stacking'],
         profileFields: ['submarket', 'height'], submissions: true, export: settings.export });
       const stack = tool === 'query_stacking_plan';
-      const record = (table: string, values: Record<string, string>, id = stack ? uuid(11) : buildingId, quarter: typeof q2 | null = null) => ({
+      if (stack && (settings.stackingDenied || settings.revoke
+        || buildingIds?.some(id => settings.stackingAuthorizedBuildings && !settings.stackingAuthorizedBuildings.includes(id)))) {
+        return response({ allowed: false });
+      }
+      if (stack && (buildingIds?.length ?? 0) > (settings.stackingMaxBuildings ?? 20)) return response({ allowed: true, over_limit: true });
+      const stackPolicy = stack && buildingIds ? settings.stackingPolicy?.(buildingIds) : undefined;
+      const record = (table: string, values: Record<string, string | null>, id = buildingId, quarter: typeof q2 | null = null) => ({
         table, id, version: revision, recordedAt: date, asOf: date, period: quarter, values,
       });
       const dossier = buildings.filter(row => buildingIds?.includes(row.id)).map(row => ({
@@ -168,11 +188,27 @@ export function fixture() {
         }, row.id),
           ...(source !== 'catalog' ? [record('future_supply_submissions', { submittedArea: '5000', submissionPeriod: '2026Q2' }, row.id, period ?? q2)] : [])],
       }));
-      return response({ allowed: true, version: 'business-research/1', permission_revision: settings.revision, export: settings.export,
-        records: tool === 'query_submarket_profile' ? profiles : tool === 'query_future_supply' ? supply : stack ? [
-          { id: uuid(11), name: '合成金融大厦', buildingId, data: [record('stacking_plan_floors', { floor: '12', floorArea: '600', use: 'office' }),
-            record('stacking_plan_spaces', { status: 'vacant', verification: 'verified', unit: '1201', unitArea: '100' })] },
-        ] : dossier,
+      const stacking = stack ? stackingUnits.flatMap((unit, index) => {
+        const building = catalogBuildings.find(row => row.id === unit.buildingId);
+        if (!building || !buildingIds?.includes(building.id)) return [];
+        const id = uuid(1000 + index);
+        return [{ id, name: building.name, buildingId: building.id, data: [
+          record('buildings', { building: building.name }, building.id),
+          record('stacking_plan_towers', { tower: unit.tower ?? 'A 座', towerCode: unit.towerCode ?? 'A' }, id),
+          record('stacking_plan_floors', { floor: unit.floor ?? '12', floorArea: '600', use: unit.use ?? 'office' }, id),
+          record('stacking_plan_spaces', { status: unit.status ?? 'vacant', verification: unit.verification ?? 'verified', unit: unit.unit, unitArea: unit.area }, id),
+          record('stacking_plan_sources', {
+            sourceDate: unit.sourceDate === undefined ? '2026-11-20' : unit.sourceDate, review: unit.review ?? 'verified',
+          }, id),
+          record('stacking_plan_sources', {
+            floorSourceDate: unit.floorSourceDate === undefined ? '2026-11-20' : unit.floorSourceDate, floorReview: unit.floorReview ?? 'verified',
+          }, id),
+        ] }];
+      }) : [];
+      return response({ allowed: true, version: 'business-research/1',
+        permission_revision: stackPolicy?.revision ?? (stack ? hash(JSON.stringify([settings.revision, settings.stackingAuthorizedBuildings])) : settings.revision),
+        export: stackPolicy?.export ?? settings.export,
+        records: tool === 'query_submarket_profile' ? profiles : tool === 'query_future_supply' ? supply : stack ? stacking : dossier,
       });
     }
     if (name === 'ai_knowledge_access_check') return response({ allowed: knowledge.allowed && args.p_actor === buildingId
@@ -260,5 +296,5 @@ export function fixture() {
     },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, catalogBuildings, submarketProfiles, supplyRecords, feedback };
+  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, catalogBuildings, stackingUnits, submarketProfiles, supplyRecords, feedback };
 }

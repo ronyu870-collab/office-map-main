@@ -1028,6 +1028,76 @@ describe('V2 authenticated routes', () => {
     expect(JSON.stringify(detail)).not.toContain(withdrawn.excerpt);
   });
 
+  it.each(['open', 'strict'] as const)('delivers map-bound vacant units only to the interface in %s mode and blocks revoked receipts', async mode => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', mode);
+    db.stackingUnits.push({ buildingId: cbdBuildingId, unit: 'CONTROLLED-CBD-UNIT', area: '321.75', sourceDate: '2026-08-17' });
+    const tool = 'search_vacant_units';
+    const model = new MockLanguageModelV3({ doStream: [
+      firstStep(tool, { buildingIds: [cbdBuildingId], maxRent: 250 }, 'vacant-units'), secondStep('请查看获权空置结果。'),
+    ] });
+    installMockModel(model);
+    const response = await chat(requestFor(endpoint + '/chat', {
+      message: userMessage('vacant-units', '查询地图所选楼宇的空置单元'),
+      buildingSelection: { ids: [buildingId, cbdBuildingId], intent: 'profile' },
+    }));
+    const streamed = await response.text();
+    expect(streamed).toContain('data-turn-persisted');
+    expect(streamed).toContain('CONTROLLED-CBD-UNIT');
+    const modelPrompt = JSON.stringify(model.doStreamCalls[1].prompt);
+    expect(modelPrompt).toContain('界面直接交付');
+    expect(modelPrompt).not.toMatch(/CONTROLLED-CBD-UNIT|321\.75|floorVacantArea|2026-08-17/);
+    expect(db.calls.find(call => (call.args.p_plan as { tool?: string } | undefined)?.tool === 'query_stacking_plan')?.args.p_plan)
+      .toEqual({ tool: 'query_stacking_plan', buildingIds: [buildingId, cbdBuildingId] });
+
+    const conversationId = response.headers.get('x-colliers-conversation-id')!;
+    const restored = await (await open(requestFor(endpoint), routes(conversationId))).json();
+    const output = restored.messages[1].parts.find((part: { type: string }) => part.type === 'tool-search_vacant_units').output;
+    expect(output).toMatchObject({
+      status: 'ok', clientExportable: false, modelAllowed: false,
+      buildings: [{ buildingId: cbdBuildingId }, { buildingId }],
+      table: { rows: [{ buildingId: cbdBuildingId, cells: { unit: { value: 'CONTROLLED-CBD-UNIT' },
+        unitArea: { value: { numeric: 321.75 } }, sourceDate: { value: '2026-08-17' } } }, { buildingId }] },
+      chart: { orientation: 'horizontal', points: [{ y: 321.75 }, { y: 100 }] },
+    });
+    const { evidenceId, digest } = output.evidence[0];
+    const reference = { evidenceId, digest };
+    const exportResult = (options: Record<string, string> = {}) =>
+      download(requestFor(endpoint + '/export', { conversationId, evidence: reference, ...options }));
+    expect((await exportResult({ variant: 'client' })).status).toBe(403);
+    await expect(readAiPitchEvidence({ client: db.client, identity: identity(), signal: new AbortController().signal },
+      { kind: 'ai-evidence', conversationId, ...reference })).rejects.toThrow('QUERY_DENIED');
+    expect((await exportResult()).status).toBe(200);
+    expect((await exportResult({ format: 'png' })).headers.get('content-type')).toBe('image/png');
+
+    db.settings.stackingDenied = true;
+    expect((await exportResult()).status).toBe(403);
+    const revoked = await (await open(requestFor(endpoint), routes(conversationId))).text();
+    expect(revoked).toContain('原空置单元资料已变化或不可访问');
+    expect(revoked).not.toMatch(/CONTROLLED-CBD-UNIT|321\.75|2026-08-17/);
+  });
+
+  it('inherits vacancy flags through SDK tool validation and resets only the selected flag', async () => {
+    db.stackingUnits.push(
+      { buildingId, unit: 'RETAIL-SPACE', area: '300', use: 'retail' },
+      { buildingId, unit: 'UNVERIFIED-SPACE', area: '200', verification: 'source_unverified' },
+    );
+    const tool = 'search_vacant_units';
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep(tool, { buildingIds: [buildingId], officeOnly: false, includeUnverified: true }), secondStep('已查询空置资料。'),
+    ] }));
+    const initial = await chat(requestFor(endpoint, { message: userMessage('initial-units', '查这栋楼，含非办公和未核验空置') }));
+    expect(await initial.text()).toContain('UNVERIFIED-SPACE');
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep(tool, { inherit: true, reset: ['includeUnverified'] }), secondStep('已按更新条件查询。'),
+    ] }));
+    const followup = await chat(requestFor(endpoint, { conversationId: initial.headers.get('x-colliers-conversation-id'),
+      message: userMessage('verified-units', '只看已核验的，其他条件保留') }));
+    const streamed = await followup.text();
+    expect(streamed).toContain('data-turn-persisted');
+    expect(streamed).toContain('RETAIL-SPACE');
+    expect(streamed).not.toContain('UNVERIFIED-SPACE');
+  });
+
   it('passes authorized tenant fields to the model and preserves the saved research after grants drift', async () => {
     const model = new MockLanguageModelV3({ doStream: [
       firstStep('query_transaction_records', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 10 }),

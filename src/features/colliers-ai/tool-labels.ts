@@ -20,6 +20,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   query_transaction_summary: '租赁成交汇总',
   query_transaction_records: '单笔租赁成交',
   query_inventory: '可租房源与销控',
+  search_vacant_units: '跨楼空置房源检索',
   query_floor_info: '楼层与单元分布',
   get_building_assets: '楼宇项目资料',
   calculate_lease_economics: '租期成本与 TCO 试算',
@@ -27,7 +28,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
 
 export const TOOL_GROUPS = [
   { label: '楼宇与选址检索', tools: ['query_map_selection', 'resolve_entities', 'search_buildings', 'get_building_profile',
-    'compare_buildings', 'rank_buildings', 'query_inventory', 'query_floor_info', 'get_building_assets'] },
+    'compare_buildings', 'rank_buildings', 'query_inventory', 'search_vacant_units', 'query_floor_info', 'get_building_assets'] },
   { label: '市场行情与趋势', tools: ['query_submarket_profile', 'query_future_supply', 'query_market_metrics',
     'query_market_trend', 'query_building_distribution', 'query_rent_vacancy_relationship', 'check_period_coverage'] },
   { label: '成交与商机线索', tools: ['query_transaction_summary', 'query_transaction_records', 'query_lease_expiry_leads'] },
@@ -43,5 +44,6 @@ export const INTERNAL_ONLY_EXPORT_TOOLS: ReadonlySet<string> = new Set([
   'query_lease_expiry_leads',
   'query_stacking_plan',
   'query_inventory',
+  'search_vacant_units',
   'query_floor_info',
 ]);

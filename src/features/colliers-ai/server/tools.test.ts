@@ -128,6 +128,264 @@ const lease = { from: '2026-01-01', to: '2026-06-30', category: 'office', sort: 
 beforeEach(() => vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', ''));
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
+describe('cross-building vacant units', () => {
+  function vacantFixture() {
+    const db = toolsFixture();
+    db.stackingUnits.splice(0, 1,
+      { buildingId, unit: 'A-1', area: '0.1' },
+      { buildingId, unit: 'A-2', area: '0.2' },
+      { buildingId, unit: 'B-1', area: '0.25', towerCode: 'B' },
+      { buildingId: cbdBuildingId, unit: 'CBD-1', area: '0.15', sourceDate: '2026-10-01' },
+      { buildingId: cbdBuildingId, unit: 'CBD-2', area: '0.16', sourceDate: '2026-10-01' },
+      { buildingId, unit: 'Lobby', area: '1', use: 'lobby' },
+      { buildingId, unit: 'Retail', area: '2', use: 'retail' },
+      { buildingId, unit: 'Parking', area: '3', use: 'parking' },
+      { buildingId, unit: 'Unverified', area: '4', verification: 'source_unverified' },
+      { buildingId, unit: 'Rejected', area: '5', review: 'rejected' },
+      { buildingId, unit: 'Pending', area: '6', review: 'pending_source_date' },
+      { buildingId, unit: 'Occupied', area: '7', status: 'occupied' },
+      { buildingId, unit: 'Missing', area: null },
+      { buildingId, unit: 'Zero', area: '0' },
+    );
+    db.settings.marketValues = id => ({ netEffectiveRent: id === buildingId ? '230.10' : '270.01' });
+    return db;
+  }
+
+  it('filters exact decimal unit and floor bounds, preserving every contributing source and the building comparison', async () => {
+    const { call, receipts, settings } = vacantFixture();
+    settings.truncatedPeriods = true;
+    const name = 'search_vacant_units';
+    const output = await call(name, { minUnitArea: 0.15, maxUnitArea: 0.2, minFloorVacantArea: 0.3, limit: 2 });
+    expect(output).toMatchObject({
+      status: 'ok', clientExportable: false,
+      context: { scope: '单元 0.15–0.2 ㎡ · 同层空置 ≥ 0.3 ㎡' },
+      buildings: [{ buildingId: cbdBuildingId, name: '合成 CBD 楼宇' }, { buildingId, name: '合成金融大厦' }],
+      chart: { kind: 'bar', orientation: 'horizontal', title: '各楼宇匹配空置单元合计面积（㎡）',
+        points: [{ y: 0.31 }, { y: 0.2 }] },
+    });
+    const receipt = receipts[0];
+    const result = resultViewSchema.parse(receipt.result);
+    expect(receipt.evidence.every(evidence => verifyEvidence(evidence))).toBe(true);
+    expect(receipt.evidence[0]).toMatchObject({ period: q2,
+      accessPolicy: { classification: 'restricted', externalModel: 'prohibited', exportAllowedAtRead: true } });
+    expect(result.table.rows).toMatchObject([
+      { buildingId: cbdBuildingId, cells: { unit: { value: 'CBD-2' }, floorVacantArea: { value: { exact: { numerator: '31', denominator: '100' } } } } },
+      { buildingId: cbdBuildingId, cells: { unit: { value: 'CBD-1' }, submarket: { value: 'CBD' }, referenceRent: { value: { numeric: 270.01 } } } },
+    ]);
+    const cap = await call(name, { maxRent: 230.1, minUnitArea: 0.2, maxUnitArea: 0.2, minFloorVacantArea: 0.3 });
+    expect(cap).toMatchObject({ status: 'ok', buildings: [{ buildingId }], table: { rows: [{ buildingId, cells: {
+      unit: { value: 'A-2' }, floorVacantArea: { value: { exact: { numerator: '3', denominator: '10' } } },
+    } }] } });
+    const single = resultViewSchema.parse(receipts[1].result);
+    const [unit] = single.table.rows;
+    const floorSources = unit.cells.floorVacantArea.sourceIds.map(id => single.sources.find(source => source.id === id));
+    expect(floorSources.map(source => [source?.field, source?.rawValue]).sort()).toEqual([['area_sqm', '0.1'], ['area_sqm', '0.2']]);
+    expect(single.parameters.floorUnitCounts).toEqual({ [unit.entityId]: 2 });
+    expect(unit.cells.referenceRent.sourceIds.map(id => single.sources.find(source => source.id === id))).toMatchObject([
+      { entityId: buildingId, field: 'net_effective_rent', period: q2 },
+    ]);
+    await expect(call(name, { maxRent: 230.0999, minUnitArea: 0.2 })).resolves.toMatchObject({ status: 'no_data' });
+    await expect(call(name, { maxRent: 230.1, minFloorVacantArea: 0.30000000000000004 })).resolves.toMatchObject({ status: 'no_data' });
+    await expect(call(name, { minUnitArea: 1, maxUnitArea: 0.9 })).resolves.toMatchObject({ status: 'error', code: 'INVALID_INPUT' });
+  });
+
+  it('applies office and verification flags, scope, inheritance, sort and map binding', async () => {
+    const { call } = vacantFixture();
+    const tool = 'search_vacant_units';
+    const rows = async (input: Record<string, unknown>) => {
+      const output = await call(tool, input);
+      if (output.status !== 'ok' || !output.table) throw new Error('Expected vacant units');
+      return output.table.rows.map(row => row.cells.unit).map(cell => cell.kind === 'text' ? cell.value : '');
+    };
+    expect(await rows({ submarkets: ['Financial Street'], districts: ['西城区'], grade: 'a', minUnitArea: 0.1 })).toEqual(['B-1', 'A-2', 'A-1']);
+    expect(await rows({ inherit: true, officeOnly: false, sort: 'unitArea', direction: 'asc' }))
+      .toEqual(['A-1', 'A-2', 'B-1', 'Lobby', 'Retail', 'Parking']);
+    expect(await rows({ inherit: true, includeUnverified: true, reset: ['officeOnly', 'minUnitArea'] }))
+      .toEqual(['A-1', 'A-2', 'B-1', 'Unverified', 'Rejected', 'Pending', 'Missing', 'Zero']);
+    expect(await rows({ buildingIds: [cbdBuildingId, buildingId], sort: 'sourceDate', direction: 'asc', limit: 2 })).toEqual(['CBD-2', 'CBD-1']);
+    expect(await rows({ buildingIds: [buildingId, cbdBuildingId], sort: 'rent', direction: 'desc', limit: 2 })).toEqual(['CBD-2', 'CBD-1']);
+    expect(toolSchemas.search_vacant_units.safeParse({ limit: 51 }).success).toBe(false);
+    const mapped = toolsFixture([buildingId]);
+    await mapped.call(tool, { buildingIds: [cbdBuildingId] });
+    expect(mapped.calls.find(call => (call.args.p_plan as { tool?: string } | undefined)?.tool === 'query_stacking_plan')?.args.p_plan)
+      .toEqual({ tool: 'query_stacking_plan', buildingIds: [buildingId] });
+  });
+
+  it('falls back to the catalog when a formal period is unavailable and refuses unsupported rent caps', async () => {
+    const { call, settings, calls } = vacantFixture();
+    settings.noFormalPeriods = true;
+    const output = await call('search_vacant_units', {});
+    expect(output).toMatchObject({ status: 'ok', evidence: [{ period: null }] });
+    if (output.status !== 'ok') throw new Error('Expected catalog fallback');
+    expect(output.table?.columns.map(column => column.key)).not.toContain('referenceRent');
+    expect(calls.find(call => call.name === 'ai_query_snapshot_read')?.args).toMatchObject({ p_periods: [], p_fields: [] });
+    await expect(call('search_vacant_units', { maxRent: 250 })).resolves.toMatchObject({ status: 'error', code: 'NO_DATA' });
+    settings.deniedFields = ['netEffectiveRent'];
+    await expect(call('search_vacant_units', { maxRent: 250 })).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+  });
+
+  it('prioritizes positive quarterly vacancy before the 20-building limit and retries in five-building batches', async () => {
+    const { call, calls, settings, catalogBuildings } = toolsFixture();
+    const more = Array.from({ length: 19 }, (_, index) => ({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-' + String(100 + index).padStart(12, '0'),
+      name: '合成候选' + index, submarket: 'CBD' }));
+    catalogBuildings.push(...more);
+    settings.marketValues = id => ({ vacantArea: id === more.at(-1)?.id ? '1' : '0' });
+    settings.stackingMaxBuildings = 5;
+    const output = await call('search_vacant_units', {});
+    expect(output).toMatchObject({ status: 'ok', limitations: expect.arrayContaining([
+      '单次跨楼销控检索最多覆盖 20 栋楼宇。本次已核查前 20 栋（共 21 栋获权目录楼宇），其中 20 栋纳入销控检索。如需排查其余楼宇请缩小范围或指定楼宇。',
+    ]) });
+    const plans = calls.filter(call => call.name === 'ai_business_research_snapshot')
+      .map(call => call.args.p_plan as { tool: string; buildingIds: string[] }).filter(plan => plan.tool === 'query_stacking_plan');
+    const [initial, ...batches] = plans.map(plan => plan.buildingIds);
+    expect(initial).toHaveLength(20);
+    expect(initial[0]).toBe(more.at(-1)?.id);
+    expect(initial).not.toContain(more.at(-2)?.id);
+    expect(batches.map(batch => batch.length)).toEqual([5, 5, 5, 5]);
+    expect(batches.flat()).toEqual(initial);
+    for (const changed of [{ revision: 'c'.repeat(64) }, { export: false }]) {
+      settings.stackingPolicy = ids => ids.includes(initial[0]) ? {} : changed;
+      await expect(call('search_vacant_units', {})).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+    }
+  });
+
+  it('intersects catalog and stacking access by bisecting denied batches', async () => {
+    const { call, calls, settings } = vacantFixture();
+    settings.stackingAuthorizedBuildings = [buildingId];
+    const output = await call('search_vacant_units', { submarkets: ['CBD', '金融街'], minUnitArea: 0.1 });
+    expect(output).toMatchObject({ status: 'ok', buildings: [{ buildingId }],
+      limitations: expect.arrayContaining(['部分目录楼宇未纳入本次销控授权范围。']) });
+    expect(JSON.stringify(output)).not.toContain('CBD-1');
+    expect(calls.flatMap(({ args }) => {
+      const plan = args.p_plan as { tool: string; buildingIds: string[] } | undefined;
+      return plan?.tool === 'query_stacking_plan' ? [plan.buildingIds] : [];
+    }).slice(0, 3)).toEqual([[buildingId, cbdBuildingId], [buildingId], [cbdBuildingId]]);
+    await expect(call('search_vacant_units', { buildingIds: [cbdBuildingId], maxRent: 200 }))
+      .resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+  });
+
+  it('backfills authorized buildings in candidate order and caps the number of buildings probed at 40', async () => {
+    const { call, calls, settings, catalogBuildings, stackingUnits } = toolsFixture();
+    const more = Array.from({ length: 44 }, (_, index) => ({
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-' + String(100 + index).padStart(12, '0'), name: '候选' + index, submarket: 'CBD',
+    }));
+    catalogBuildings.push(...more);
+    const replacement = more[18].id;
+    stackingUnits.push({ buildingId: replacement, unit: 'AUTHORIZED-REPLACEMENT', area: '300' });
+    settings.stackingAuthorizedBuildings = [buildingId, ...more.map(row => row.id)];
+    const output = await call('search_vacant_units', {});
+    expect(output).toMatchObject({ status: 'ok', buildings: [{ buildingId: replacement }, { buildingId }],
+      limitations: expect.arrayContaining([expect.stringContaining('前 21 栋（共 46 栋获权目录楼宇），其中 20 栋')]) });
+
+    calls.length = 0;
+    settings.stackingAuthorizedBuildings = [buildingId];
+    await expect(call('search_vacant_units', {})).resolves.toMatchObject({ status: 'ok', buildings: [{ buildingId }],
+      limitations: expect.arrayContaining([expect.stringContaining('前 40 栋（共 46 栋获权目录楼宇），其中 1 栋')]) });
+    const probedIds = calls.flatMap(({ args }) => {
+      const plan = args.p_plan as { tool: string; buildingIds: string[] } | undefined;
+      return plan?.tool === 'query_stacking_plan' ? plan.buildingIds : [];
+    });
+    expect(new Set(probedIds).size).toBe(40);
+    expect(probedIds).not.toContain(more[38].id);
+  });
+
+  it('merges only identical source dates and keeps undated units independent', async () => {
+    const { call, stackingUnits, receipts } = toolsFixture();
+    stackingUnits.splice(0, 1,
+      { buildingId, unit: 'DIFFERENT-1', area: '300', sourceDate: '2026-10-01' },
+      { buildingId, unit: 'DIFFERENT-2', area: '300', sourceDate: '2026-10-02' },
+      { buildingId, unit: 'SAME-1', area: '300', floor: '13', sourceDate: '2026-10-01' },
+      { buildingId, unit: 'SAME-2', area: '300', floor: '13', sourceDate: '2026-10-01' },
+      { buildingId, unit: 'UNDATED-1', area: '350', floor: '13', sourceDate: null },
+      { buildingId, unit: 'UNDATED-2', area: '350', floor: '13', sourceDate: null },
+    );
+    const name = 'search_vacant_units';
+    const threshold = await call(name, { minFloorVacantArea: 600, includeUnverified: true });
+    expect(threshold).toMatchObject({ status: 'ok', table: { rows: ['SAME-1', 'SAME-2'].map(unit => ({
+      cells: { unit: { value: unit }, floorVacantArea: { value: { numeric: 600 }, sourceIds: [expect.any(String), expect.any(String)] } },
+    })) }, limitations: expect.arrayContaining([expect.stringContaining('不同日期或缺失来源日期的单元不跨时点合并')]) });
+    await call(name, { includeUnverified: true });
+    const result = resultViewSchema.parse(receipts[1].result);
+    const undated = result.table.rows.filter(row => row.cells.sourceDate.kind === 'unknown');
+    expect(undated).toHaveLength(2);
+    for (const row of undated) {
+      expect(row.cells.floorVacantArea).toMatchObject({ value: { numeric: 350 }, sourceIds: row.cells.unitArea.sourceIds });
+      expect(result.parameters.floorUnitCounts).toMatchObject({ [row.entityId]: 1 });
+    }
+  });
+
+  it('checks unit and floor sources by default and exposes each problem when explicitly included', async () => {
+    const { call, stackingUnits, receipts } = toolsFixture();
+    stackingUnits.push(
+      { buildingId, unit: 'FLOOR-REJECTED', area: '150', floorReview: 'rejected' },
+      { buildingId, unit: 'FLOOR-MISSING', area: '160', floorSourceDate: null },
+      { buildingId, unit: 'FLOOR-INVALID', area: '170', floorSourceDate: '2026-02-30' },
+      { buildingId, unit: 'FLOOR-PENDING', area: '180', floorReview: 'pending_source_date' },
+      { buildingId, unit: 'UNIT-MISSING', area: '190', sourceDate: null, verification: 'source_unverified' },
+    );
+    await expect(call('search_vacant_units', {})).resolves.toMatchObject({ status: 'ok', table: { rows: [
+      { cells: { unit: { value: '1201' }, verification: { value: '已核验记录' } } },
+    ] } });
+    await call('search_vacant_units', { includeUnverified: true });
+    const view = resultViewSchema.parse(receipts[1].result);
+    expect(view.table.rows.map(row => [row.cells.unit, row.cells.verification].map(cell => cell.kind === 'text' ? cell.value : null)))
+      .toEqual([
+        ['UNIT-MISSING', '单元未核验 · 单元来源缺日期'], ['FLOOR-PENDING', '楼层来源等待资料日期'],
+        ['FLOOR-INVALID', '楼层来源日期无效'], ['FLOOR-MISSING', '楼层来源缺日期'],
+        ['FLOOR-REJECTED', '楼层来源审核拒绝'], ['1201', '已核验记录'],
+      ]);
+    expect(view.sources.map(source => source.field)).toEqual(expect.arrayContaining(['source_as_of', 'review_state']));
+  });
+
+  it('reports missing rent in a common quarter separately from a budget exclusion', async () => {
+    const { call, settings, receipts } = vacantFixture();
+    settings.formalRentPeriods = ids => ids?.length === 1 && ids[0] === buildingId ? [q2] : [q2, q3];
+    settings.marketValues = (id, period) => ({ netEffectiveRent: period.quarter === 2
+      ? id === buildingId ? '180' : null
+      : id === cbdBuildingId ? '220' : null });
+
+    const name = 'search_vacant_units';
+    const missingNote = expect.stringContaining('按 2026Q3 正式季度净有效租金初筛，另有 1 栋获权楼宇当季缺少正式租金记录未参与预算筛选，不代表超预算，可指定楼宇单独核查。目录楼宇示例：合成金融大厦。');
+    await expect(call(name, { maxRent: 210 })).resolves.toMatchObject({ status: 'no_data', limitations: expect.arrayContaining([missingNote]) });
+    await expect(call(name, { maxRent: 230 })).resolves.toMatchObject({ status: 'ok', buildings: [{ buildingId: cbdBuildingId }],
+      limitations: expect.arrayContaining([missingNote]) });
+    expect(receipts[1].result?.parameters.rentCoverage).toEqual({ missingRentCount: 1, sampleNames: ['合成金融大厦'] });
+    await expect(call(name, { buildingIds: [buildingId], maxRent: 210 })).resolves.toMatchObject({ status: 'ok',
+      buildings: [{ buildingId }], evidence: [{ period: q2 }] });
+  });
+
+  it.each(['open', 'strict'] as const)('delivers authorized rows while withholding unit fields from the %s model', async mode => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', mode);
+    const { call, tools, receipts, settings, client, calls, stackingUnits } = vacantFixture();
+    stackingUnits.push({ buildingId, unit: 'CONTROLLED-VACANCY', area: '123.45', sourceDate: '2026-08-17' });
+    settings.stackingPolicy = () => ({ export: false });
+    const name = 'search_vacant_units';
+    const input = { buildingIds: [buildingId, cbdBuildingId], minUnitArea: 0.1 };
+    const output = await call(name, input);
+    expect(output).toMatchObject({ status: 'ok', modelAllowed: false, clientExportable: false, exportableRows: undefined });
+    expect(output).toMatchObject({ table: { rows: expect.arrayContaining([expect.objectContaining({ cells: expect.objectContaining({
+      unit: { kind: 'text', value: 'CONTROLLED-VACANCY', sourceIds: expect.any(Array) },
+      unitArea: { kind: 'number', value: { exact: { numerator: '2469', denominator: '20' }, numeric: 123.45 }, sourceIds: expect.any(Array) },
+      sourceDate: { kind: 'text', value: '2026-08-17', sourceIds: expect.any(Array) },
+    }) })]) } });
+    const model = await tools[name].toModelOutput!({ output, input, toolCallId: name });
+    expect(model).toMatchObject({ type: 'text', value: expect.stringContaining('界面直接交付') });
+    expect(JSON.stringify(model)).not.toMatch(/CONTROLLED-VACANCY|123\.45|2026-08-17/);
+    const emptyInput = { ...input, minUnitArea: 9000 };
+    const empty = await call(name, emptyInput);
+    expect(empty).toMatchObject({ status: 'no_data', modelAllowed: false });
+    expect(await tools[name].toModelOutput!({ output: empty, input: emptyInput, toolCallId: name }))
+      .toEqual({ type: 'text', value: '已检索的楼宇中暂无匹配空置单元，请查看界面口径。' });
+    const context = { client, actor: identity(), request: requestFor('/refresh') };
+    await expect(refreshReceipt(context, receipts[0])).resolves.toMatchObject({ chart: { orientation: 'horizontal' } });
+    settings.stackingDenied = true;
+    await expect(refreshReceipt(context, receipts[0])).rejects.toThrow('QUERY_DENIED');
+    calls.length = 0;
+    await expect(call(name, input)).resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+    expect(calls).toEqual([{ name: 'ai_business_research_snapshot', args: expect.objectContaining({ p_plan: { tool: 'capabilities' } }) }]);
+  });
+});
+
 describe('native tools use authoritative reads and sign delivered results', () => {
   it.each([
     ['resolve_entities', { name: 'Synthetic Tower', kind: 'building' }, 'entities'],

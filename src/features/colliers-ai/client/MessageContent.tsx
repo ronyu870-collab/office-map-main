@@ -430,8 +430,9 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
   const numericColumns = new Set(table.columns.filter(column =>
     table.rows.some(row => row.cells[column.key]?.kind === 'number')).map(column => column.key));
   const buildingSet = new Set(buildingIds.map(id => id.toLowerCase()));
-  const selectableRows = table.rows.filter(row => buildingSet.has(row.entityId.toLowerCase()));
-  const showCheckboxes = !!onSelectedIdsChange && selectableRows.length >= 2;
+  const rowBuildingId = (row: ToolTablePayload['rows'][number]) => (row.buildingId ?? row.entityId).toLowerCase();
+  const selectableBuildings = new Set(table.rows.map(rowBuildingId).filter(id => buildingSet.has(id)));
+  const showCheckboxes = !!onSelectedIdsChange && selectableBuildings.size >= 2;
   const stickyFirst = table.columns.length >= 4 && !showCheckboxes;
   const selectedSet = new Set(selectedIds);
   const query = filter.trim().toLowerCase();
@@ -498,12 +499,15 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
           })}
         </tr></thead>
         <tbody>{sortedRows.slice(page * RESULT_TABLE_PAGE_SIZE, (page + 1) * RESULT_TABLE_PAGE_SIZE).map(row => {
-          const isBuildingRow = buildingSet.has(row.entityId.toLowerCase());
-          const rowName = row.cells.name?.kind === 'text' ? row.cells.name.value : row.entityId;
+          const buildingId = rowBuildingId(row);
+          const isBuildingRow = buildingSet.has(buildingId);
+          const building = row.cells.name ?? row.cells.building;
+          const rowName = building?.kind === 'text' ? building.value : buildingId;
+          const optionLabel = row.buildingId && row.cells.unit?.kind === 'text' ? `${rowName}（${row.cells.unit.value}）` : rowName;
           return <tr key={row.entityId}>
             {showCheckboxes && <td className={styles.checkboxCol}>
-              {isBuildingRow && <input type="checkbox" aria-label={`选择 ${rowName}`}
-                checked={selectedSet.has(row.entityId)} onChange={() => toggleRow(row.entityId)} />}
+              {isBuildingRow && <input type="checkbox" aria-label={`选择 ${optionLabel}`}
+                checked={selectedSet.has(buildingId)} onChange={() => toggleRow(buildingId)} />}
             </td>}
             {table.columns.map((column, colIndex) => {
               const cell = row.cells[column.key];
@@ -513,8 +517,8 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
                 stickyFirst && colIndex === 0 ? styles.stickyCol : '',
               ].filter(Boolean).join(' ') || undefined;
               return <td key={column.key} className={classes}>
-                {colIndex === 0 && column.key === 'name' && isBuildingRow && cell?.kind === 'text'
-                  ? <Link className={styles.tableBuildingLink} href={mapBuildingHref(row.entityId)} target="_blank" rel="noopener noreferrer" prefetch={false}>{formatted}</Link>
+                {colIndex === 0 && (column.key === 'name' || column.key === 'building') && isBuildingRow && cell?.kind === 'text'
+                  ? <Link className={styles.tableBuildingLink} href={mapBuildingHref(buildingId)} target="_blank" rel="noopener noreferrer" prefetch={false}>{formatted}</Link>
                   : formatted}
               </td>;
             })}

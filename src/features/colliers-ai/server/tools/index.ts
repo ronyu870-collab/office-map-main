@@ -43,6 +43,7 @@ const descriptions: Record<ToolName, string> = {
   query_transaction_summary: '按起止日期、行政区、子市场、楼宇类别及行业汇总获权租赁成交，可按季度、子市场、楼宇、行业或面积区间分组。',
   query_transaction_records: '查单笔租赁成交明细。起止日期均含当天；可筛选写字楼/产业园、区域及行业，按面积或成交期间排序并限定 Top N。面积不是租户累计。',
   query_inventory: '按 building_id 查询已核验、源记录标注为空置的销控单元；以来源快照为准。',
+  search_vacant_units: '在最多 20 栋获权楼宇的销控快照中直接找空置单元。用 minUnitArea/maxUnitArea 筛单套面积，用 minFloorVacantArea 筛同层空置合计，maxRent 按楼宇最新正式季度租金初筛。受限明细通过界面查看。',
   query_floor_info: '按 building_id 查询楼栋、楼层及获权单元面积和状态。重复出现的楼层面积不得逐行相加。',
   get_building_assets: '按 building_id 查真实且获权的项目资料与图片目录元数据。通过正式资料入口读取原件。',
   calculate_lease_economics: '基于给定承租面积、租期及各候选楼宇的日/月租金、物业费、免租期、递增和装补参数，由服务端精确计算表观月租金、折算净有效租金、免租节省与全租期净总成本（TCO）并生成对比图。',
@@ -238,7 +239,8 @@ export function createBusinessTools(input: {
           }
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
           const table = summary ?? result?.table;
-          const buildings = result && table && resultBuildings(name, effective, { ...result, table });
+          const buildings = ('buildings' in data ? data.buildings as ReturnType<typeof resultBuildings> : undefined)
+            ?? (result && table && resultBuildings(name, effective, { ...result, table }));
           const exportable = name !== 'query_lease_expiry_leads' && evidence.every(item => item.accessPolicy.exportAllowedAtRead);
           const clientExportable = exportable
             && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)
@@ -252,9 +254,10 @@ export function createBusinessTools(input: {
             leaseExpirySummary: 'leaseExpirySummary' in data ? data.leaseExpirySummary as LeaseExpirySummary | undefined : undefined,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
             exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
-            clientExportable: clientExportable || undefined,
+            clientExportable: name === 'search_vacant_units' ? false : clientExportable || undefined,
             limitations: result?.limitations,
-            modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || (!input.mapSelection || name === 'calculate_lease_economics') && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
+            modelAllowed: name !== 'query_lease_expiry_leads' && name !== 'search_vacant_units'
+              && (mode === 'open' || (!input.mapSelection || name === 'calculate_lease_economics') && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
               ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
               dataClassification: policy.classification, externalModelForbidden: policy.externalModel === 'prohibited',
             }, process.env))),
@@ -311,6 +314,8 @@ export function createBusinessTools(input: {
         }
         if (name === 'query_lease_expiry_leads') return output.status === 'no_data'
           ? { type: 'text', value: '当前获权范围内暂无匹配的到期线索。' } : controlledReply;
+        if (name === 'search_vacant_units') return output.status === 'no_data'
+          ? { type: 'text', value: '已检索的楼宇中暂无匹配空置单元，请查看界面口径。' } : controlledReply;
         if (!output.modelAllowed) {
           input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
@@ -345,6 +350,7 @@ export function createBusinessTools(input: {
     query_lease_expiry_leads: make('query_lease_expiry_leads'),
     check_period_coverage: make('check_period_coverage'), query_transaction_summary: make('query_transaction_summary'),
     query_transaction_records: make('query_transaction_records'), query_inventory: make('query_inventory'),
+    search_vacant_units: make('search_vacant_units'),
     query_floor_info: make('query_floor_info'), get_building_assets: make('get_building_assets'),
     calculate_lease_economics: make('calculate_lease_economics'),
   };
