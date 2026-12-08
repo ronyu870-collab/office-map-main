@@ -13,7 +13,19 @@ export type ColliersAssetRole =
   | 'closing-signature'
   | 'closing-advisory'
   | 'case-landmark'
-  | 'case-harbour';
+  | 'case-harbour'
+  | 'brand-3d-blue'
+  | 'brand-rings'
+  | 'arch-curved-sky'
+  | 'arch-wood-metal'
+  | 'arch-cbd-aerial'
+  | 'arch-timber-canopy'
+  | 'esg-canopy-towers'
+  | 'esg-solar-grid'
+  | 'workplace-pods'
+  | 'workplace-boardroom'
+  | 'sector-logistics'
+  | 'sector-retail';
 
 export interface ColliersBrandAsset {
   id: ColliersAssetRole;
@@ -114,6 +126,114 @@ export const colliersBrandAssets: Record<ColliersAssetRole, ColliersBrandAsset> 
     altEn: 'Colliers · International Harbour CBD',
     focalX: 50,
     focalY: 48,
+    sourceTemplate: 'apac-generic-2024',
+  },
+  'brand-3d-blue': {
+    id: 'brand-3d-blue',
+    src: '/brand/colliers/brand-3d-blue.jpg',
+    alt: '高力官方 · 3D 钴蓝几何视觉',
+    altEn: 'Colliers · 3D Cobalt Geometry',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'apac-generic-2024',
+  },
+  'brand-rings': {
+    id: 'brand-rings',
+    src: '/brand/colliers/brand-rings.jpg',
+    alt: '高力官方 · 冰蓝雕塑光环',
+    altEn: 'Colliers · Ice Blue Sculptural Rings',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'apac-generic-2024',
+  },
+  'arch-curved-sky': {
+    id: 'arch-curved-sky',
+    src: '/brand/colliers/arch-curved-sky.jpg',
+    alt: '高力官方 · 晴空流线双塔',
+    altEn: 'Colliers · Curved Sky Towers',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'china-2025',
+  },
+  'arch-wood-metal': {
+    id: 'arch-wood-metal',
+    src: '/brand/colliers/arch-wood-metal.jpg',
+    alt: '高力官方 · 木纹金属建筑肌理',
+    altEn: 'Colliers · Architectural Wood & Metal',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'china-2025',
+  },
+  'arch-cbd-aerial': {
+    id: 'arch-cbd-aerial',
+    src: '/brand/colliers/arch-cbd-aerial.jpg',
+    alt: '高力官方 · 核心商圈楼群航拍',
+    altEn: 'Colliers · CBD Aerial Towers',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'apac-generic-2024',
+  },
+  'arch-timber-canopy': {
+    id: 'arch-timber-canopy',
+    src: '/brand/colliers/arch-timber-canopy.jpg',
+    alt: '高力官方 · 建筑穹顶与塔楼',
+    altEn: 'Colliers · Timber Canopy & Towers',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'apac-generic-2024',
+  },
+  'esg-canopy-towers': {
+    id: 'esg-canopy-towers',
+    src: '/brand/colliers/esg-canopy-towers.jpg',
+    alt: '高力官方 · 绿色生态写字楼',
+    altEn: 'Colliers · ESG Green Canopy Towers',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'china-2025',
+  },
+  'esg-solar-grid': {
+    id: 'esg-solar-grid',
+    src: '/brand/colliers/esg-solar-grid.jpg',
+    alt: '高力官方 · 低碳光伏矩阵',
+    altEn: 'Colliers · Solar ESG Matrix',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'china-2025',
+  },
+  'workplace-pods': {
+    id: 'workplace-pods',
+    src: '/brand/colliers/workplace-pods.jpg',
+    alt: '高力官方 · 现代静音协作空间',
+    altEn: 'Colliers · Modern Collaboration Pods',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'apac-generic-2024',
+  },
+  'workplace-boardroom': {
+    id: 'workplace-boardroom',
+    src: '/brand/colliers/workplace-boardroom.jpg',
+    alt: '高力官方 · 落地窗高管会议室',
+    altEn: 'Colliers · Executive Boardroom',
+    focalX: 50,
+    focalY: 45,
+    sourceTemplate: 'china-2025',
+  },
+  'sector-logistics': {
+    id: 'sector-logistics',
+    src: '/brand/colliers/sector-logistics.jpg',
+    alt: '高力官方 · 高标现代物流仓储',
+    altEn: 'Colliers · Grade-A Logistics Warehouse',
+    focalX: 50,
+    focalY: 50,
+    sourceTemplate: 'china-2025',
+  },
+  'sector-retail': {
+    id: 'sector-retail',
+    src: '/brand/colliers/sector-retail.jpg',
+    alt: '高力官方 · 高端零售商业空间',
+    altEn: 'Colliers · Prime Retail Space',
+    focalX: 50,
+    focalY: 50,
     sourceTemplate: 'apac-generic-2024',
   },
 };

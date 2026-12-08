@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, colliersBidKinds, colliersBrandAssetList, colliersBrandAssets,
-  colliersDefaultMedia, createColliersBidSlide,
+  colliersDefaultMedia, colliersIconIds, colliersIconPath, createColliersBidSlide,
 } from '@/src/lib/presentation/colliers-brand';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
@@ -95,9 +95,14 @@ describe('高力国际官方品牌底座与八款外衣集成', () => {
   it('官方徽标与全部提取素材均在 public 目录下真实可用', () => {
     const publicDir = path.join(process.cwd(), 'public');
     expect(existsSync(path.join(publicDir, COLLIERS_LOGO_PATH.replace(/^\//, '')))).toBe(true);
-    expect(colliersBrandAssetList).toHaveLength(10);
+    expect(colliersBrandAssetList).toHaveLength(22);
     for (const asset of Object.values(colliersBrandAssets)) {
       expect(existsSync(path.join(publicDir, asset.src.replace(/^\//, '')))).toBe(true);
+    }
+    expect(colliersIconIds).toHaveLength(20);
+    for (const iconId of colliersIconIds) {
+      expect(existsSync(path.join(publicDir, colliersIconPath(iconId, 'cobalt').replace(/^\//, '')))).toBe(true);
+      expect(existsSync(path.join(publicDir, colliersIconPath(iconId, 'ink').replace(/^\//, '')))).toBe(true);
     }
     expect(pitchThemeIds[0]).toBe('colliers-official');
     expect(isFlagshipTheme('colliers-official')).toBe(true);

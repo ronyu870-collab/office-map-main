@@ -1935,3 +1935,20 @@ span.itemRow { display: block; }
   .colliersGanttTrack { grid-template-columns: minmax(0, 1fr) !important; }
   .colliersGanttBar { grid-column: 1 / -1 !important; text-align: start; }
 }
+
+.colliersIcon { display: block; flex: none; object-fit: contain; }
+.colliersIconTitle { display: inline-flex; align-items: center; gap: 8px; min-inline-size: 0; }
+.colliersScenarioTiming {
+  margin-block-start: auto; padding-block-start: 10px; border-block-start: 1px solid var(--slide-line);
+  font-weight: 600; font-size: 13px; color: var(--slide-ink);
+}
+.colliersScenarioCol[data-recommended="true"] .colliersScenarioTiming { color: var(--slide-accent); }
+.colliersCommitList { display: flex; flex-direction: column; gap: 16px; }
+.colliersCommitItem {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start;
+  padding-block-start: 14px; border-block-start: 1px solid var(--slide-line);
+}
+.colliersCommitItem:first-child { padding-block-start: 0; border-block-start: 0; }
+.colliersCommitItem h4 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--slide-ink); }
+.colliersCommitItem p { margin: 0; font-size: 13px; color: var(--slide-secondary); line-height: 1.48; }
+.colliersAgendaRow[data-active="true"] { background: #E5EEFE; border-inline-start-color: #1C54F4; }

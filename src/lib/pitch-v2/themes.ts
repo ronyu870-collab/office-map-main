@@ -1,7 +1,7 @@
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_ASPECT, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
-  colliersBrandColors, colliersDefaultMedia, colliersHorizonShade, colliersSignatureShade, colliersThemeTokens,
-  isColliersBidKind, isColliersShellVariant,
+  colliersBrandColors, colliersDefaultMedia, colliersHorizonShade, colliersIconMedia, colliersSignatureShade, colliersThemeTokens,
+  isColliersBidKind, isColliersShellVariant, type ColliersIconId, type ColliersIconTone,
 } from '@/src/lib/presentation/colliers-brand';
 import { hasLocationCoordinates } from './location-projection';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, monographImageBoxes, monographImageSlots, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from './bid-pages';
@@ -231,6 +231,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     });
     return w;
   }
+  function brandIcon(id: ColliersIconId, x: number, y: number, size = 20, tone: ColliersIconTone = 'cobalt') {
+    marks.push({
+      kind: 'image', logo: true, box: { x, y, w: size, h: size },
+      media: colliersIconMedia(id, tone),
+    });
+  }
   function coverBrand(x: number, y: number, color: string, divider: string, backdrop = false, forceOfficial = false) {
     const useOfficial = forceOfficial || deck.themeId === 'colliers-official';
     const logo = deck.clientLogo && isPitchClientLogo(deck.clientLogo.src) ? deck.clientLogo : undefined;
@@ -385,8 +391,15 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         rule(40, 434, copyW, lineColor, .75);
         const meta = slide.meta ?? [];
         const leftMeta = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
-        const dateLine = slide.subtitle ?? (meta[1] ? `${meta[1].label}  ${meta[1].value}` : '');
-        write(leftMeta, { x: 40, y: 448, w: copyW, h: 24 }, 14, fg, true);
+        const secondMeta = meta[1] ? `${meta[1].label}  ${meta[1].value}` : '';
+        const dateLine = slide.subtitle ?? '';
+        if (secondMeta) {
+          const halfW = Math.floor((copyW - 12) / 2);
+          write(leftMeta, { x: 40, y: 448, w: halfW, h: 24 }, 14, fg, true);
+          write(secondMeta, { x: 40 + halfW + 12, y: 448, w: halfW, h: 24 }, 14, fg, true, 'right');
+        } else {
+          write(leftMeta, { x: 40, y: 448, w: copyW, h: 24 }, 14, fg, true);
+        }
         if (dateLine) write(dateLine, { x: 40, y: 478, w: copyW - 180, h: 24 }, 14, subColor);
         write(COLLIERS_TAGLINE, { x: split - 40 - 176, y: 478, w: 176, h: 24 }, 14, subColor, false, 'right');
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
@@ -479,7 +492,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const y = listTop + i * step;
         const activeRow = i === activeIdx;
         if (i) rule(rightX, y - 6, rightW, borderColor, .75);
-        if (activeRow) fill({ x: rightX, y: y + 6, w: 2.5, h: 24 }, accentColor, { shape: 'rectangle' });
+        if (activeRow) {
+          fill({ x: rightX, y: y - 4, w: rightW, h: step - 4 }, colliersBrandColors.highlightSoft, { shape: 'rectangle' });
+          fill({ x: rightX, y: y - 4, w: 2.5, h: step - 4 }, accentColor, { shape: 'rectangle' });
+        }
         const numX = rightX + 14;
         write(String(i + 1).padStart(2, '0'), { x: numX, y: y + 4, w: 42, h: 32 }, 22, activeRow ? accentColor : mutedColor, activeRow);
         const titleW = item.summary ? Math.min(200, rightW * 0.36) : rightW - 64;
@@ -1235,23 +1251,24 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
     case 'scenario-options': {
       rule(margin, 32, contentWidth, accent, 1.5);
-      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 68 }, 23, ink, true, 'left', serifTitle);
+      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 64 }, 23, ink, true, 'left', serifTitle);
       const count = slide.scenarios.length;
       if (slide.variant === 'decision-table') {
         const labelW = 160;
         const colW = (contentWidth - labelW) / count;
-        const headerY = 122;
-        write(tr('评估维度', 'Criteria'), { x: margin, y: headerY + 12, w: labelW - 12, h: 24 }, 14, secondary, true);
+        const headerY = 112;
+        write(tr('评估维度', 'Criteria'), { x: margin, y: headerY + 14, w: labelW - 12, h: 24 }, 14, secondary, true);
         slide.scenarios.forEach((sc, i) => {
           const x = margin + labelW + i * colW;
           if (sc.recommended) {
-            fill({ x, y: headerY, w: colW - 8, h: 332 }, highlightSoft, { shape: 'rectangle' });
+            fill({ x, y: headerY, w: colW - 8, h: 300 }, highlightSoft, { shape: 'rectangle' });
             fill({ x, y: headerY, w: colW - 8, h: 2.5 }, accent, { shape: 'rectangle' });
           } else {
             rule(x, headerY, colW - 8, line, .75);
           }
-          write(sc.name, { x: x + 10, y: headerY + 10, w: colW - 28, h: 22 }, 14, sc.recommended ? accent : ink, true);
-          write(sc.metric, { x: x + 10, y: headerY + 34, w: colW - 28, h: 22 }, 14, secondary);
+          write(sc.name, { x: x + 10, y: headerY + 10, w: colW - (sc.recommended ? 76 : 24), h: 22 }, 14, sc.recommended ? accent : ink, true);
+          if (sc.recommended) write(tr('首选', 'Preferred'), { x: x + colW - 68, y: headerY + 10, w: 50, h: 20 }, 14, accent, true, 'right');
+          write(sc.metric, { x: x + 10, y: headerY + 34, w: colW - 24, h: 22 }, 14, secondary);
         });
         const rows = slide.criteria?.length ? slide.criteria : [
           { label: tr('核心定位', 'Positioning'), values: slide.scenarios.map(s => s.headline) },
@@ -1259,53 +1276,66 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           { label: tr('关键考量', 'Consideration'), values: slide.scenarios.map(s => s.considerations[0] ?? '—') },
           { label: tr('推进时间窗', 'Timing'), values: slide.scenarios.map(s => s.timing ?? '—') },
         ];
-        const rowH = Math.min(64, 260 / rows.length);
+        const rowH = Math.min(58, 236 / rows.length);
         rows.forEach((row, r) => {
-          const y = 188 + r * rowH;
+          const y = 176 + r * rowH;
           rule(margin, y, contentWidth, line, .75);
           write(row.label, { x: margin, y: y + 12, w: labelW - 12, h: rowH - 16 }, 14, ink, true);
           slide.scenarios.forEach((sc, i) => {
             const x = margin + labelW + i * colW;
-            write(row.values[i] ?? '—', { x: x + 10, y: y + 12, w: colW - 28, h: rowH - 16 }, 14, sc.recommended ? accent : ink, Boolean(sc.recommended));
+            write(row.values[i] ?? '—', { x: x + 10, y: y + 12, w: colW - 24, h: rowH - 16 }, 14, sc.recommended ? accent : ink, Boolean(sc.recommended));
           });
         });
-        rule(margin, 476, contentWidth, line, .75);
+        const preferred = slide.scenarios.find(s => s.recommended) ?? slide.scenarios[0];
+        fill({ x: margin, y: 424, w: contentWidth, h: 40 }, highlightSoft, { shape: 'rectangle' });
+        fill({ x: margin, y: 424, w: 2.5, h: 40 }, accent, { shape: 'rectangle' });
+        brandIcon('building-star', margin + 12, 434, 20, 'cobalt');
+        write(`${preferred.name} · ${preferred.headline}`, { x: margin + 40, y: 433, w: contentWidth - 280, h: 24 }, 14, ink, true);
+        write(preferred.metric, { x: width - margin - 232, y: 433, w: 220, h: 24 }, 14, accent, true, 'right');
+        rule(margin, 478, contentWidth, line, .75);
         write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 战略情景比选`, `${COLLIERS_BRAND_EN} · Scenario Strategy`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
         write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
       }
       const gap = 22;
       const colW = (contentWidth - (count - 1) * gap) / count;
+      const scenarioIcons: readonly ColliersIconId[] = ['office-tower', 'building-star', 'strategy-play'];
       slide.scenarios.forEach((sc, i) => {
         const x = margin + i * (colW + gap);
         const topY = 104;
+        const colH = 362;
         if (sc.recommended) {
-          fill({ x, y: topY, w: colW, h: 358 }, highlightSoft, { shape: 'rectangle' });
+          fill({ x, y: topY, w: colW, h: colH }, highlightSoft, { shape: 'rectangle' });
           fill({ x, y: topY, w: colW, h: 2.5 }, accent, { shape: 'rectangle' });
         } else {
           rule(x, topY, colW, line, 1);
         }
         const padX = sc.recommended ? 14 : 2;
         const innerW = colW - padX * 2;
-        write(sc.name, { x: x + padX, y: topY + 12, w: innerW - (sc.recommended ? 62 : 0), h: 24 }, 15, sc.recommended ? accent : ink, true);
-        if (sc.recommended) write(tr('首选', 'Preferred'), { x: x + colW - padX - 60, y: topY + 13, w: 60, h: 22 }, 14, accent, true, 'right');
-        write(sc.headline, { x: x + padX, y: topY + 38, w: innerW, h: 42 }, 14, secondary);
+        brandIcon(sc.recommended ? 'building-star' : scenarioIcons[i % scenarioIcons.length], x + padX, topY + 11, 20, sc.recommended ? 'cobalt' : 'ink');
+        write(sc.name, { x: x + padX + 26, y: topY + 12, w: innerW - 26 - (sc.recommended ? 52 : 0), h: 24 }, 15, sc.recommended ? accent : ink, true);
+        if (sc.recommended) write(tr('首选', 'Preferred'), { x: x + colW - padX - 50, y: topY + 13, w: 50, h: 22 }, 14, accent, true, 'right');
+        write(sc.headline, { x: x + padX, y: topY + 40, w: innerW, h: 42 }, 14, secondary);
         write(sc.metric, { x: x + padX, y: topY + 84, w: innerW, h: 24 }, 14, ink, true);
         rule(x + padX, topY + 112, innerW, line, .75);
-        write(tr('核心收益', 'Benefits'), { x: x + padX, y: topY + 120, w: innerW, h: 22 }, 14, sc.recommended ? accent : ink, true);
+        write(tr('核心收益', 'Benefits'), { x: x + padX, y: topY + 118, w: innerW, h: 22 }, 14, sc.recommended ? accent : ink, true);
         sc.benefits.slice(0, 2).forEach((item, bi) => {
-          const by = topY + 146 + bi * 44;
+          const by = topY + 144 + bi * 42;
           fill({ x: x + padX, y: by + 7, w: 4, h: 4 }, sc.recommended ? accent : secondary, { shape: 'circle' });
-          write(item, { x: x + padX + 10, y: by, w: innerW - 10, h: 42 }, 14, ink);
+          write(item, { x: x + padX + 10, y: by, w: innerW - 10, h: 40 }, 14, ink);
         });
-        write(tr('关键考量', 'Considerations'), { x: x + padX, y: topY + 240, w: innerW, h: 22 }, 14, secondary, true);
+        write(tr('关键考量', 'Considerations'), { x: x + padX, y: topY + 232, w: innerW, h: 22 }, 14, secondary, true);
         sc.considerations.slice(0, 2).forEach((item, ci) => {
-          const cy = topY + 266 + ci * 44;
+          const cy = topY + 256 + ci * 38;
           fill({ x: x + padX, y: cy + 7, w: 4, h: 4 }, line, { shape: 'circle' });
-          write(item, { x: x + padX + 10, y: cy, w: innerW - 10, h: 42 }, 14, secondary);
+          write(item, { x: x + padX + 10, y: cy, w: innerW - 10, h: 38 }, 14, secondary);
         });
+        if (sc.timing) {
+          rule(x + padX, topY + 332, innerW, line, .75);
+          write(sc.timing, { x: x + padX, y: topY + 338, w: innerW, h: 22 }, 14, sc.recommended ? accent : ink, true);
+        }
       });
-      rule(margin, 476, contentWidth, line, .75);
+      rule(margin, 478, contentWidth, line, .75);
       write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 战略情景比选`, `${COLLIERS_BRAND_EN} · Scenario Strategy`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
       write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
@@ -1313,7 +1343,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'case-study': {
       if (slide.variant === 'track-record') {
         rule(margin, 32, contentWidth, accent, 1.5);
-        write(slide.title, { x: margin, y: 40, w: contentWidth, h: 68 }, 23, ink, true, 'left', serifTitle);
+        write(slide.title, { x: margin, y: 40, w: contentWidth, h: 64 }, 23, ink, true, 'left', serifTitle);
         const records = slide.records?.length ? slide.records : [{
           client: slide.client,
           location: slide.facts[0]?.value ?? '—',
@@ -1321,6 +1351,21 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           scale: slide.facts[2]?.value ?? '—',
           highlight: slide.outcome,
         }];
+        const kpiTop = 112;
+        const summaryCards = [
+          { icon: 'trophy' as ColliersIconId, label: tr('精选代表案例', 'Featured mandates'), value: `${records.length} ${tr('项标杆成交', 'mandates')}` },
+          { icon: 'office-tower' as ColliersIconId, label: tr('主力服务规模', 'Lead mandate scale'), value: records[0]?.scale ?? slide.facts[2]?.value ?? '—' },
+          { icon: 'accelerate-up' as ColliersIconId, label: tr('代表量化成果', 'Headline outcome'), value: records[0]?.highlight ?? slide.outcome },
+        ];
+        summaryCards.forEach((card, ci) => {
+          const cx = margin + ci * (contentWidth / 3);
+          const cw = contentWidth / 3 - 14;
+          if (ci) marks.push({ kind: 'line', x1: cx - 10, y1: kpiTop + 4, x2: cx - 10, y2: kpiTop + 56, color: line, thickness: .75 });
+          brandIcon(card.icon, cx, kpiTop + 4, 20, ci === 0 ? 'cobalt' : 'ink');
+          write(card.label, { x: cx + 28, y: kpiTop + 4, w: cw - 28, h: 20 }, 14, secondary);
+          write(card.value, { x: cx + 28, y: kpiTop + 28, w: cw - 28, h: 36 }, 15, ci === 0 ? accent : ink, true);
+        });
+        rule(margin, 178, contentWidth, line, .75);
         const cols: PitchTableColumn[] = [
           { label: tr('客户与项目', 'Client'), width: 204 },
           { label: tr('商圈 / 规模', 'Location & scale'), width: 176 },
@@ -1328,8 +1373,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           { label: tr('交付成果', 'Key outcome'), width: contentWidth - 532 },
         ];
         const rows = records.slice(0, 4).map(r => [r.client, `${r.location} · ${r.scale}`, r.service, r.highlight]);
-        table({ x: margin, y: 124, w: contentWidth, h: 332 }, cols, rows, Math.min(72, 320 / (rows.length + 1)), true, [0]);
-        rule(margin, 476, contentWidth, line, .75);
+        table({ x: margin, y: 190, w: contentWidth, h: 274 }, cols, rows, Math.min(54, 268 / (rows.length + 1)), true, [0]);
+        rule(margin, 478, contentWidth, line, .75);
         write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 精选成交业绩`, `${COLLIERS_BRAND_EN} · Selected Track Record`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
         write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
@@ -1353,9 +1398,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       write(slide.title, { x: rx, y: 62, w: rw, h: 74 }, 22, ink, true, 'left', serifTitle);
       rule(rx, 144, rw, line, .75);
       const blocks = [
-        { num: '01', heading: tr('核心挑战', 'Challenge'), body: slide.challenge, focus: false },
-        { num: '02', heading: tr('高力策略', 'Strategy'), body: slide.strategy, focus: false },
-        { num: '03', heading: tr('交付成果', 'Outcome'), body: slide.outcome, focus: true },
+        { num: '01', icon: 'checklist' as ColliersIconId, heading: tr('核心挑战', 'Challenge'), body: slide.challenge, focus: false },
+        { num: '02', icon: 'strategy-play' as ColliersIconId, heading: tr('高力策略', 'Strategy'), body: slide.strategy, focus: false },
+        { num: '03', icon: 'trophy' as ColliersIconId, heading: tr('交付成果', 'Outcome'), body: slide.outcome, focus: true },
       ];
       blocks.forEach((b, i) => {
         const by = 160 + i * 102;
@@ -1365,9 +1410,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         }
         const bx = b.focus ? rx + 14 : rx;
         const bw = b.focus ? rw - 24 : rw;
-        write(b.num, { x: bx, y: by + 2, w: 30, h: 24 }, 15, b.focus ? accent : secondary, true);
-        write(b.heading, { x: bx + 34, y: by + 2, w: bw - 34, h: 24 }, 15, b.focus ? accent : ink, true);
-        write(b.body, { x: bx + 34, y: by + 28, w: bw - 34, h: 62 }, 14, b.focus ? ink : secondary, b.focus);
+        brandIcon(b.icon, bx, by + 2, 22, b.focus ? 'cobalt' : 'ink');
+        write(`${b.num}  ${b.heading}`, { x: bx + 32, y: by + 2, w: bw - 32, h: 24 }, 15, b.focus ? accent : ink, true);
+        write(b.body, { x: bx + 32, y: by + 28, w: bw - 32, h: 62 }, 14, b.focus ? ink : secondary, b.focus);
       });
       rule(rx, 482, rw, line, .75);
       write(tr(`${COLLIERS_BRAND_ZH} · 标杆案例`, `${COLLIERS_BRAND_EN} · Case Study`), { x: rx, y: 492, w: rw - 54, h: 24 }, 14, secondary);
@@ -1398,19 +1443,21 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const sumY = Math.min(416, tblTop + (rows.length + 1) * rowH + 14);
         fill({ x: margin, y: sumY, w: leftW, h: 48 }, highlightSoft, { shape: 'rectangle' });
         fill({ x: margin, y: sumY, w: 2.5, h: 48 }, accent, { shape: 'rectangle' });
-        write(slide.totalLabel ?? tr('结算原则', 'Summary'), { x: margin + 14, y: sumY + 13, w: 150, h: 24 }, 14, accent, true);
-        write(slide.totalValue ?? '', { x: margin + 168, y: sumY + 13, w: leftW - 180, h: 24 }, 14, ink, true, 'right');
+        brandIcon(isTier ? 'cost-savings' : 'cost-coins', margin + 12, sumY + 14, 20, 'cobalt');
+        write(slide.totalLabel ?? tr('结算原则', 'Summary'), { x: margin + 38, y: sumY + 13, w: 136, h: 24 }, 14, accent, true);
+        write(slide.totalValue ?? '', { x: margin + 178, y: sumY + 13, w: leftW - 190, h: 24 }, 14, ink, true, 'right');
       }
       write(tr('利益绑定与服务边界', 'Alignment & scope'), { x: rightX, y: 40, w: rightW, h: 24 }, 14, ink, true);
       rule(rightX, 68, rightW, accent, 1.5);
       const items = slide.commitments.slice(0, 3);
+      const commitIcons: readonly ColliersIconId[] = ['handshake', 'cost-savings', 'checklist'];
       const step = Math.min(126, 384 / items.length);
       items.forEach((item, i) => {
         const iy = 86 + i * step;
         if (i) rule(rightX, iy - 12, rightW, line, .75);
-        write(String(i + 1).padStart(2, '0'), { x: rightX, y: iy, w: 28, h: 22 }, 14, accent, true);
-        write(item.heading, { x: rightX + 30, y: iy, w: rightW - 30, h: 24 }, 14, ink, true);
-        write(item.body, { x: rightX + 30, y: iy + 26, w: rightW - 30, h: step - 38 }, 14, secondary);
+        brandIcon(commitIcons[i % commitIcons.length], rightX, iy + 2, 20, 'cobalt');
+        write(item.heading, { x: rightX + 28, y: iy, w: rightW - 28, h: 24 }, 14, ink, true);
+        write(item.body, { x: rightX + 28, y: iy + 26, w: rightW - 28, h: step - 38 }, 14, secondary);
       });
       write(COLLIERS_TAGLINE, { x: rightX, y: 488, w: rightW - 44, h: 24 }, 14, secondary);
       write(String(pageIndex + 1).padStart(2, '0'), { x: width - 32 - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
@@ -1421,13 +1468,14 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       write(slide.title, { x: margin, y: 40, w: contentWidth, h: 68 }, 23, ink, true, 'left', serifTitle);
       const periods = slide.periods.slice(0, 6);
       const streams = slide.streams.slice(0, 4);
-      const labelW = 158;
+      const labelW = 172;
       const gridX = margin + labelW;
       const gridW = contentWidth - labelW;
       const colW = gridW / periods.length;
       const headerY = 122;
       const bodyTop = 158;
       const rowH = Math.min(86, 268 / streams.length);
+      const streamIcons: readonly ColliersIconId[] = ['contract-sign', 'blueprint-ruler', 'project-gear', 'key-handover'];
       write(tr('专业工作流', 'Workstream'), { x: margin, y: headerY + 4, w: labelW - 12, h: 24 }, 14, secondary, true);
       periods.forEach((period, pi) => {
         const px = gridX + pi * colW;
@@ -1438,7 +1486,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       streams.forEach((stream, si) => {
         const sy = bodyTop + si * rowH;
         if (si) rule(margin, sy, contentWidth, line, .75);
-        write(stream.name, { x: margin, y: sy + Math.round((rowH - 24) / 2), w: labelW - 14, h: 28 }, 14, ink, true);
+        const midY = sy + Math.round((rowH - 22) / 2);
+        brandIcon(streamIcons[si % streamIcons.length], margin, midY, 18, si === 0 ? 'cobalt' : 'ink');
+        write(stream.name, { x: margin + 24, y: midY, w: labelW - 34, h: 26 }, 14, ink, true);
         stream.tasks.forEach((task) => {
           const start = Math.max(0, Math.min(periods.length - 1, task.start));
           const span = Math.max(1, Math.min(periods.length - start, task.span));
@@ -1461,10 +1511,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       });
       if (slide.checkpoint) {
         const cpY = 434;
-        fill({ x: margin, y: cpY, w: contentWidth, h: 36 }, highlightSoft, { shape: 'rectangle' });
-        fill({ x: margin, y: cpY, w: 2.5, h: 36 }, accent, { shape: 'rectangle' });
-        write(slide.checkpoint.label, { x: margin + 14, y: cpY + 8, w: 160, h: 22 }, 14, accent, true);
-        write(slide.checkpoint.value, { x: margin + 180, y: cpY + 8, w: contentWidth - 194, h: 22 }, 14, ink, true, 'right');
+        fill({ x: margin, y: cpY, w: contentWidth, h: 38 }, highlightSoft, { shape: 'rectangle' });
+        fill({ x: margin, y: cpY, w: 2.5, h: 38 }, accent, { shape: 'rectangle' });
+        brandIcon('key-handover', margin + 12, cpY + 9, 20, 'cobalt');
+        write(slide.checkpoint.label, { x: margin + 38, y: cpY + 9, w: 160, h: 22 }, 14, accent, true);
+        write(slide.checkpoint.value, { x: margin + 204, y: cpY + 9, w: contentWidth - 216, h: 22 }, 14, ink, true, 'right');
       }
       rule(margin, 480, contentWidth, line, .75);
       write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 跨条线协同路线图`, `${COLLIERS_BRAND_EN} · Integrated Workstreams`), { x: margin, y: 490, w: contentWidth - 60, h: 24 }, 14, secondary);
