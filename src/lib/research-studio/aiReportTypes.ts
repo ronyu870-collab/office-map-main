@@ -1,3 +1,20 @@
+import type { BrochureMatrix, EvidenceReference, ToolTablePayload } from '@/src/features/colliers-ai/client/types';
+import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+
+export type AiReportRichVisual = {
+  id: string;
+  turnIndex: number;
+  toolName: string;
+  label: string;
+  chart?: ResultChart;
+  charts?: ResultChart[];
+  matrix?: BrochureMatrix;
+  table?: ToolTablePayload;
+  exportReference?: EvidenceReference;
+  clientExportable?: boolean;
+  limitations?: string[];
+};
+
 export type AiReportComposition =
   | 'submarket_comparison'
   | 'supply_outlook'
@@ -72,6 +89,7 @@ export type AiWebReportPayload = {
     secondaryUnit?: string;
     items: AiReportChartItem[];
   };
+  richVisuals?: AiReportRichVisual[];
   sections: AiReportSection[];
   table: {
     title: string;

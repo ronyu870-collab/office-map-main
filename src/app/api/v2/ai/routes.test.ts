@@ -1360,6 +1360,7 @@ describe('V2 authenticated routes', () => {
     const ctx = { client: db.client, identity: actor, signal: new AbortController().signal };
     const { snapshot } = await aiPitchSnapshot(ctx, { kind: 'ai-evidence', conversationId, ...ref }, 'zh');
     expect(snapshot.content[0].title).toContain('楼书条款对比');
+    expect(snapshot.content[0].sources[0].label).toBe('楼书条款核对资料');
     const handoffRead = await readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref });
     expect(handoffRead.conversationBrief).toContain('对比两栋楼空调加班费和净高');
     expect(handoffRead.conversationBrief).not.toContain('450');
@@ -1473,6 +1474,48 @@ describe('V2 authenticated routes', () => {
     const econPng = await download(requestFor(endpoint + '/export', { conversationId: econConvId, evidence: econRef, format: 'png', chartIndex: 0 }));
     expect(econPng.status).toBe(200);
     expect(econPng.headers.get('content-type')).toBe('image/png');
+
+    const ctx = { client: db.client, identity: identity(), signal: new AbortController().signal };
+    const source = { kind: 'ai-evidence' as const, conversationId: econConvId, ...econRef };
+    const { snapshot, periodKey } = await aiPitchSnapshot(ctx, source, 'zh');
+    expect(periodKey).toBe('');
+    expect(snapshot).toMatchObject({ binding: { domain: 'quarter' }, dataAsOf: null });
+    expect(snapshot.content[0]).toMatchObject({
+      subtitle: '1,000 ㎡ · 36 个月', dataAsOf: null,
+      sources: [{ label: '报价试算口径（非正式季度市场数据）', dataAsOf: null }],
+    });
+    expect(snapshot.content[1].blocks).toEqual([expect.objectContaining({ kind: 'chart', chartType: 'bar', categories: ['楼宇A', '楼宇B'] })]);
+    const methodology = snapshot.content.find(page => page.title === '数据口径');
+    expect(methodology?.blocks).toEqual([expect.objectContaining({
+      kind: 'paragraph', text: snapshot.results[0].limitations.join(' '),
+    })]);
+    expect(methodology?.blocks[0]).toMatchObject({
+      text: expect.stringMatching(/面积 1,000 ㎡.*租期 36 个月.*365\/12.*免租期内物业费.*装补.*正式季度市场统计/),
+    });
+    expect(JSON.stringify(methodology?.blocks)).not.toContain('统计范围为本次选定的楼宇样本');
+    const english = await aiPitchSnapshot(ctx, source, 'en');
+    expect(english.snapshot.content[0].sources[0].label).toBe('Lease economics estimate (non-official quote model)');
+
+    const read = await readAiPitchEvidence(ctx, source);
+    const originalChart = read.chart!;
+    const points = originalChart.points.map((point, index) => ({ ...point, x: 1000 + index * 100 }));
+    const scatter = { ...originalChart, kind: 'scatter' as const, xLabel: '方案面积', xUnit: 'm2', points };
+    const pitchEvidence = await import('@/src/features/colliers-ai/server/pitchEvidence');
+    const chartRead = vi.spyOn(pitchEvidence, 'readAiPitchEvidence')
+      .mockResolvedValueOnce({ ...read, chart: scatter })
+      .mockResolvedValueOnce({ ...read, chart: { ...scatter, points: [{ ...points[0], x: '未知' }, points[1]] } });
+    try {
+      const plotted = await aiPitchSnapshot(ctx, source, 'zh');
+      expect(plotted.snapshot.content[1].blocks[0]).toMatchObject({
+        kind: 'chart', chartType: 'scatter', xAxis: { label: '方案面积', unit: '㎡', values: [1000, 1100] },
+      });
+      const skipped = await aiPitchSnapshot(ctx, source, 'zh');
+      expect(skipped.snapshot.content.flatMap(page => page.blocks).some(block => block.kind === 'chart')).toBe(false);
+    } finally {
+      chartRead.mockRestore();
+    }
+    db.settings.export = false;
+    await expect(aiPitchSnapshot(ctx, source, 'zh')).rejects.toThrow('QUERY_DENIED');
   });
 });
 

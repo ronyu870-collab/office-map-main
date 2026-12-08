@@ -4,11 +4,15 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { normalizeMapSubmarket, officeGrade } from '@/src/app/map/model/marketIdentity';
 import { quarterLabel } from '@/src/app/map/model/quarterlyFacts';
+import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { formalAssetMetric } from '@/src/app/map/model/marketAssetAnalytics';
 import { ColliersError } from '@/src/features/colliers-ai/server/errors';
-import { restoreConversation } from '@/src/features/colliers-ai/server/history';
+import { refreshReceipt, restoreConversation } from '@/src/features/colliers-ai/server/history';
+import { isKnowledgeTool } from '@/src/features/colliers-ai/server/tools/schemas';
+import type { ToolReceipt } from '@/src/features/colliers-ai/server/tools';
 import { loadDataAuthority, mayReadBusinessEvidence, verifyQueryIdentity } from '@/src/lib/business-core';
-import { isTextUIPart, type UIMessage } from 'ai';
+import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai';
+import { canExportToolForClient, toolExportReference, TOOL_LABELS, type ToolOutputPayload } from '@/src/features/colliers-ai/client/types';
 import { formatResearchGrade } from './researchGrade';
 import { coreOfficeMarkets, marketRepresentative, latestReportQuarter, readReportBuildings, readReportSupply, reportMetric, reportQuarterStats, reportSupplyByMarket, roundMetric } from './researchMarketData';
 import {
@@ -23,6 +27,7 @@ import { privateConversationStore } from '@/src/features/colliers-ai/server/conv
 import type {
   AiReportComposition,
   AiReportListItem,
+  AiReportRichVisual,
   AiReportSourceRecord,
   AiWebReportPayload,
 } from './aiReportTypes';
@@ -372,6 +377,56 @@ export async function loadAiWebReport(
     const context = { client, request, actor: identity };
     const restored = await restoreConversation(context, authority, history);
     const available = new Set(restored.evidence.map(item => item.digest));
+    const isCurrentlyAvailable = (receipt: ToolReceipt) => receipt.evidence.length > 0 && receipt.evidence.every(item =>
+      available.has(item.digest) && item.accessPolicy.permissionRevision === authority.permissionRevision);
+    const canExport = authority.grants.includes('export:internal');
+    const verifiedReceipts = new Set<ToolReceipt>();
+    const candidates = restored.messages.flatMap((message, index) => {
+      if (message.role !== 'assistant') return [];
+      const turnIndex = Math.floor(index / 2);
+      return message.parts.flatMap(part => {
+        if (!isToolUIPart(part) || part.state !== 'output-available' || part.preliminary) return [];
+        const output = part.output as ToolOutputPayload | undefined;
+        if (output?.status !== 'ok' || !Array.isArray(output.evidence)) return [];
+        if (!output.chart && !output.charts?.length && !output.matrix && !output.table?.rows.length) return [];
+        const toolName = getToolName(part);
+        const receipt = history.turns[turnIndex]?.evidence.find(item => item.toolCallId === part.toolCallId && item.name === toolName);
+        return receipt ? [{ id: `${turnIndex}-${part.toolCallId}`, turnIndex, toolName, output, receipt }] : [];
+      });
+    });
+    const richVisuals: AiReportRichVisual[] = [];
+    for (let offset = 0; offset < candidates.length; offset += 4) {
+      const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async ({ id, turnIndex, toolName, output, receipt }) => {
+        const knowledge = isKnowledgeTool(toolName);
+        if (knowledge ? !!output.unavailableCitationCount : !isCurrentlyAvailable(receipt)) return;
+        let { chart, charts, matrix, table, limitations } = output;
+        if (!knowledge && toolName !== 'query_lease_expiry_leads') {
+          try {
+            const current = await refreshReceipt(context, receipt, false);
+            if (!receipt.result || !current.result) return;
+            ({ chart, charts } = current);
+            table = resultViewSchema.shape.table.optional().parse(current.table);
+            limitations = [...current.result.limitations];
+            matrix = undefined;
+          } catch {
+            request.signal.throwIfAborted();
+            return;
+          }
+        }
+        verifiedReceipts.add(receipt);
+        if (!chart && !charts?.length && !matrix && !table?.rows.length) return;
+        const primary = receipt.evidence[0];
+        const reference = canExport && primary && receipt.evidence.every(item => item.accessPolicy.exportAllowedAtRead)
+          ? toolExportReference(output) : undefined;
+        const exportReference = reference?.digest === primary?.digest && reference?.evidenceId === primary?.evidenceId ? reference : undefined;
+        return {
+          id, turnIndex, toolName, label: TOOL_LABELS[toolName] ?? '业务查询',
+          chart, charts, matrix, table, limitations,
+          ...(exportReference && { exportReference, clientExportable: canExportToolForClient(toolName, output) }),
+        };
+      }));
+      for (const item of batch) if (item) richVisuals.push(item);
+    }
     const extractText = (msg?: UIMessage) => msg?.parts.filter(isTextUIPart).map(p => p.text).join('\n').trim();
     const question = extractText(restored.messages.at(-2)) || '已保存的 AI 研究会话';
     const answerText = extractText(restored.messages.at(-1)) || '本轮没有可展示的文字回答。';
@@ -389,8 +444,7 @@ export async function loadAiWebReport(
     const citedById = new Map<string, AiWebReportPayload['citedBuildings'][number]>();
     for (const turn of history.turns) {
       for (const ev of turn.evidence) {
-        if (!ev.result || !ev.evidence.length) continue;
-        if (!ev.evidence.every(item => available.has(item.digest) && item.accessPolicy.permissionRevision === authority.permissionRevision)) continue;
+        if (!ev.result || !verifiedReceipts.has(ev)) continue;
         if (ev.name === 'resolve_entities' && !['exact', 'short_name'].includes(String(ev.result.parameters.resolution))) continue;
         const periodRaw = ev.evidence[0]?.period;
         const latestPeriod = periodRaw && typeof periodRaw === 'object' && !Array.isArray(periodRaw) && 'year' in periodRaw && 'quarter' in periodRaw
@@ -456,6 +510,7 @@ export async function loadAiWebReport(
           primaryValue: items.length,
         })),
       },
+      ...(richVisuals.length > 0 && { richVisuals }),
       sections: turnSources.map((items, idx) => ({
         id: `turn-${idx + 1}`,
         title: `第 ${idx + 1} 轮回答`,

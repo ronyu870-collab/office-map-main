@@ -186,3 +186,24 @@
   .figureTable tr, .dataTable tr, .notes article, .sourceList li { break-inside: avoid; }
   .track, .columnRange i { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+.richVisuals {
+  --ai-sidebar: var(--cd-color-surface);
+  --ai-white: #fff;
+  display: grid;
+  min-width: 0;
+  gap: .875rem;
+}
+.richVisuals .tabs { justify-content: flex-start; flex-wrap: wrap; }
+.richVisuals .tabs button[aria-selected="true"] { background: var(--cd-color-brand); color: #fff; }
+.richPanel:not([hidden]), .richContent { display: grid; min-width: 0; gap: .875rem; }
+.richPanel button { cursor: pointer; }
+.richPanel button svg { width: 1rem; height: 1rem; }
+.richPanel button:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 2px; }
+.richMethod { font-size: .875rem; color: var(--cd-color-text-secondary); }
+.richMethod p { margin-block-start: .375rem; }
+
+@media print {
+  .screenOnly, .richMethod summary { display: none; }
+  .richMethod::details-content { content-visibility: visible; }
+}

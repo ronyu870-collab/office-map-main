@@ -22,9 +22,16 @@ export function pitchEvidenceDomain(tool: string) {
     case 'query_future_supply':
     case 'query_submarket_profile':
     case 'search_research_reports':
-    case 'compare_brochure_clauses': return 'quarter';
+    case 'compare_brochure_clauses':
+    case 'calculate_lease_economics': return 'quarter';
     case 'query_transaction_summary':
     case 'query_transaction_records': return 'lease';
     default: return undefined;
   }
+}
+
+export function pitchEvidenceSourceKind(tool: string): 'economics' | 'brochure' | 'lease' | 'market' {
+  if (tool === 'calculate_lease_economics') return 'economics';
+  if (tool === 'compare_brochure_clauses') return 'brochure';
+  return pitchEvidenceDomain(tool) === 'lease' ? 'lease' : 'market';
 }

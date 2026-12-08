@@ -1,4 +1,5 @@
 import type { UIMessage } from 'ai';
+import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import type { Evidence } from '@/src/lib/business-core';
 import type { assessPeriodCoverage } from '@/src/lib/business-core/semantics';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
@@ -26,6 +27,19 @@ export type EvidenceReference = Pick<Evidence, 'evidenceId' | 'digest'>;
 export type EvidenceSummaryItem = Pick<Evidence, 'evidenceId' | 'digest' | 'sourceVersion' | 'period' | 'quality'>;
 export type ToolTablePayload = QueryResultView['table'];
 
+export type LeaseExpiryCount = { label: string; count: number };
+
+export type LeaseExpirySummary = {
+  total: number;
+  truncated?: boolean;
+  disclosedAreaSqm: number | null;
+  peakMonth: LeaseExpiryCount | null;
+  submarkets: LeaseExpiryCount[];
+  industries: LeaseExpiryCount[];
+  priorityCount: number;
+  followUps: { label: string; question: string }[];
+};
+
 export type ToolOutputPayload =
   | { status: 'clarification'; reason: string; detail?: unknown }
   | { status: 'error'; code: string; message: string; evidence: EvidenceSummaryItem[] }
@@ -42,12 +56,23 @@ export type ToolOutputPayload =
     chart?: ResultChart;
     charts?: ResultChart[];
     chartUnavailable?: string;
+    leaseExpirySummary?: LeaseExpirySummary;
     context?: ReturnType<typeof import('../result-context').resultContext>;
     exportableRows?: string[];
     clientExportable?: boolean;
     limitations?: string[];
     modelAllowed: boolean;
   };
+
+export function toolExportReference(output: ToolOutputPayload): EvidenceReference | undefined {
+  const primary = output.status === 'ok' && output.exportableRows?.length && output.evidence[0];
+  return primary ? { evidenceId: primary.evidenceId, digest: primary.digest } : undefined;
+}
+
+export function canExportToolForClient(name: string, output: ToolOutputPayload) {
+  return output.status === 'ok' && (output.clientExportable === true
+    || (output.clientExportable === undefined && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)));
+}
 
 export type Draft = { text: string };
 export const EMPTY_DRAFT: Draft = { text: '' };

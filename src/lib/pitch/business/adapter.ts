@@ -1,5 +1,5 @@
 import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
-import type { AiEvidenceSource } from '../contracts/ai-evidence';
+import { pitchEvidenceSourceKind, type AiEvidenceSource } from '../contracts/ai-evidence';
 import { dynamicParametersSchema } from './protocol';
 import { randomUUID } from 'node:crypto';
 import { parseQueryPlan, type QueryPlan } from '@/src/lib/intelligence/query/plan';
@@ -172,27 +172,42 @@ export async function aiPitchSnapshot(ctx: PitchContext, ref: AiEvidenceSource, 
     buildingIds: [], submarkets: [], inventory: 'all_authorized', fields: [], period, start: period, end: period,
     from: read.from ?? '2000-01-01', to: dataAsOf ?? '2000-01-01', chart: 'table', direction: 'asc', leaseSource: 'combined', measure: 'count',
   });
+  const sourceKind = pitchEvidenceSourceKind(read.tool);
+  const sourceLabels = language === 'en' ? {
+    economics: 'Lease economics estimate (non-official quote model)',
+    brochure: 'Brochure clause excerpts', lease: 'Lease transaction records', market: 'Market research data',
+  } : {
+    economics: '报价试算口径（非正式季度市场数据）',
+    brochure: '楼书条款核对资料', lease: '成交记录', market: '市场研究数据',
+  };
   const sources = read.evidence.map(item => ({
     id: randomUUID(), kind: 'record' as const,
-    label: item.sourceType === 'quarterly-source-coverage' ? '正式样本覆盖依据' : domain === 'lease' ? '成交记录' : '市场研究数据',
+    label: item.sourceType === 'quarterly-source-coverage'
+      ? (language === 'en' ? 'Formal sample coverage' : '正式样本覆盖依据') : sourceLabels[sourceKind],
     recordId: item.evidenceId, sha256: item.digest, locator: 'Colliers AI · ' + item.metric,
     version: item.sourceVersion, dataAsOf, readAt: item.observedAt ?? undefined,
   }));
   const sourceIds = sources.map(source => source.id);
   const content = slideContentSchema.parse({ protocol: 'colliers-pitch/1', locale: language,
-    title: language === 'en' ? 'Research results' : TOOL_LABELS[read.tool],
+    title: language === 'en' ? (sourceKind === 'economics' ? 'Lease economics estimate' : 'Research results') : TOOL_LABELS[read.tool],
     subtitle: read.periodLabel, sources, dataAsOf, disclosure: domain === 'lease' ? 'restricted' : 'internal',
     isTestData: false, blocks: analysisTables(result.table, result.table.columns, sourceIds),
   });
-  const notes = slideMethod(result, language === 'en');
+  const notes = sourceKind === 'economics' ? result.limitations : slideMethod(result, language === 'en');
   const pages = [content];
   if (read.chart) {
     const chart = read.chart;
-    const groups = chart.facets ?? [{ label: chart.yLabel, points: chart.points }];
+    const scatter = chart.kind === 'scatter';
+    const chartType = scatter ? 'scatter' : chart.kind === 'bar' ? 'bar' : chart.kind === 'histogram' ? 'column' : 'line';
+    const groups = chart.facets ?? chart.series ?? [{ label: chart.yLabel, points: chart.points }];
     for (const group of groups) {
       if (!group.points.some(point => point.y !== null)) continue;
+      const xValues = group.points.map(point => point.x).filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+      if (scatter && xValues.length !== group.points.length) continue;
+      const xAxis = scatter ? { label: chart.xLabel, unit: units[chart.xUnit ?? ''] ?? chart.xUnit ?? '', values: xValues } : undefined;
       pages.push(slideContentSchema.parse({ ...content, title: group.label + ' · ' + content.title,
-        blocks: [{ kind: 'chart', chartType: 'line', categories: group.points.map(point => point.label),
+        blocks: [{ kind: 'chart', chartType, categories: group.points.map(point => point.label),
+          ...(xAxis && { xAxis }),
           series: [{ name: chart.yLabel, unit: units[chart.yUnit] ?? chart.yUnit, values: group.points.map(point => point.y) }], sourceIds }] }));
     }
   }

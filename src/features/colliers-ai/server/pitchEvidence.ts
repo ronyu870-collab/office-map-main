@@ -5,7 +5,7 @@ import { loadDataAuthority, mayReadBusinessEvidence, verifyEvidence } from '@/sr
 import { quarterSchema, quarterKey } from '@/src/lib/intelligence/query/contracts';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { documentDataVersion } from '@/src/lib/pitch/business/document-version';
-import { pitchEvidenceDomain, type AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
+import { pitchEvidenceDomain, pitchEvidenceSourceKind, type AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
 import type { PitchContext } from '@/src/lib/pitch/data/store';
 import { ColliersError } from './errors';
 import { privateConversationStore, type Turn } from './conversations';
@@ -48,7 +48,8 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   const receipt = ownerTurn?.evidence.find(item => item.evidence[0]?.evidenceId === ref.evidenceId);
   const primary = receipt?.evidence[0];
   const domain = receipt && pitchEvidenceDomain(receipt.name);
-  const isBrochureMatrix = receipt?.name === 'compare_brochure_clauses';
+  const sourceKind = receipt && pitchEvidenceSourceKind(receipt.name);
+  const isBrochureMatrix = sourceKind === 'brochure';
   if (!receipt || (!isBrochureMatrix && !receipt.result) || !primary || !verifyEvidence(primary, ref.digest) || !domain) {
     throw new Error('QUERY_DENIED');
   }
@@ -87,16 +88,19 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   const quarters = periods.success ? periods.data.sort((a,b) => a.year - b.year || a.quarter - b.quarter) : [];
   const end = quarters.at(-1);
   const range = z.object({ from: z.iso.date(), to: z.iso.date() }).safeParse(primary.period);
-  const dataAsOf = range.success ? range.data.to : end
+  const dataAsOf = sourceKind === 'economics' ? null : range.success ? range.data.to : end
     ? new Date(Date.UTC(end.year, end.quarter * 3, 0)).toISOString().slice(0,10)
     : null;
-  const period = end ?? (dataAsOf
+  const period = sourceKind === 'economics' ? null : end ?? (dataAsOf
     ? { year: Number(dataAsOf.slice(0,4)), quarter: Math.ceil(Number(dataAsOf.slice(5,7))/3) } : null);
   const { permissionRevision, policyVersion } = primary.accessPolicy;
   const pitchSources = isBrochureMatrix ? [primary] : receipt.evidence;
-  return { result, chart, tool: receipt.name, evidence: pitchSources, domain, period, periodKey: end ? quarterKey(end) : '',
-    from: range.success ? range.data.from : dataAsOf, dataAsOf, conversationBrief,
-    periodLabel: range.success ? range.data.from + ' – ' + range.data.to
+  const { areaSqm, termMonths } = result.parameters;
+  return { result, chart, tool: receipt.name, evidence: pitchSources, domain, period, periodKey: period && end ? quarterKey(end) : '',
+    from: sourceKind !== 'economics' && range.success ? range.data.from : dataAsOf, dataAsOf, conversationBrief,
+    periodLabel: sourceKind === 'economics' && typeof areaSqm === 'number' && typeof termMonths === 'number'
+      ? `${areaSqm.toLocaleString('zh-CN')} ㎡ · ${termMonths} 个月`
+      : range.success ? range.data.from + ' – ' + range.data.to
       : end ? [...new Set([quarterKey(quarters[0]), quarterKey(end)])].join(' – ') : undefined,
     binding: { domain, permissionRevision, policyVersion } as const };
 }

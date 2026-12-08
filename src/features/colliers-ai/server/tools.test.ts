@@ -604,6 +604,21 @@ describe('site research tools', () => {
     const output = await call('query_lease_expiry_leads', input);
     const receipt = receipts.at(-1)!;
     expect(output).toMatchObject({ status: 'ok', modelAllowed: false, exportableRows: undefined });
+    expect(receipt.evidence[0].accessPolicy).toMatchObject({ classification: 'restricted', exportAllowedAtRead: false });
+    expect(output).toMatchObject({
+      leaseExpirySummary: { total: 1, truncated: false, disclosedAreaSqm: 1000, priorityCount: 1, peakMonth: { label: '2026-12', count: 1 },
+        submarkets: [{ label: '金融街', count: 1 }], industries: [{ label: '金融', count: 1 }] },
+      charts: [
+        { xLabel: '到期月份', points: [{ label: '2026-12', y: 1 }] },
+        { xLabel: '片区', points: [{ label: '金融街', y: 1 }] },
+        { xLabel: '行业', points: [{ label: '金融', y: 1 }] },
+        { xLabel: '面积段', points: [{ label: '1,000–3,000㎡', y: 1 }] },
+      ],
+    });
+    if (output.status !== 'ok') throw new Error('Missing fixture result');
+    expect(JSON.stringify([output.leaseExpirySummary, output.charts])).not.toContain('获权租户');
+    await expect(tools.query_lease_expiry_leads.toModelOutput!({ input, output: { ...output, modelAllowed: true }, toolCallId: 'expiry' }))
+      .resolves.toMatchObject({ type: 'text', value: expect.stringContaining('界面直接交付') });
     const result = resultViewSchema.parse(receipt.result);
     expect(result.table.rows[0].cells).toMatchObject({ tenant: { value: '获权租户' },
       alternatives: { value: '同区获权楼（空置 1,500 ㎡）' }, area: { value: { numeric: 1000 } } });
@@ -621,6 +636,30 @@ describe('site research tools', () => {
     settings.detail = false;
     await expect(refreshReceipt(context, receipt)).rejects.toThrow('QUERY_DENIED');
     expect(calls.some(call => call.name === 'ai_lease_research_snapshot')).toBe(false);
+
+    settings.detail = true;
+    settings.expiryItems.push({ ...settings.expiryItems[0], sourceId: secret, tenant: '截断租户', area: '1200' });
+    const sample = await call('query_lease_expiry_leads', { ...input, limit: 1 });
+    if (sample.status !== 'ok') throw new Error('Missing truncated sample');
+    const boundary = expect.stringContaining('前 1 条样本');
+    expect(sample).toMatchObject({
+      limitations: expect.arrayContaining([boundary]),
+      leaseExpirySummary: { total: 1, disclosedAreaSqm: 1000, truncated: true },
+    });
+    expect(sample.charts).toHaveLength(4);
+    for (const chart of sample.charts ?? []) expect(chart).toMatchObject({ title: boundary, limitations: [boundary] });
+    expect(sample.leaseExpirySummary?.followUps).toHaveLength(3);
+    for (const { question } of sample.leaseExpirySummary?.followUps ?? []) {
+      expect(question).toMatch(/金融街.*未来 3 个月.*不少于 800 ㎡.*不超过 1,200 ㎡/);
+      expect(question).not.toMatch(/获权租户|截断租户|合成金融大厦|历史台账/);
+    }
+    const unscoped = await call('query_lease_expiry_leads', { limit: 1 });
+    if (unscoped.status !== 'ok') throw new Error('Missing unscoped sample');
+    expect(unscoped.leaseExpirySummary?.followUps).toHaveLength(3);
+    for (const { question } of unscoped.leaseExpirySummary?.followUps ?? []) {
+      expect(question).toContain('补充目标片区');
+      expect(question).not.toContain('金融街');
+    }
   });
 
   it('binds new analyses to the selected buildings and never treats a tool-supplied ID as map scope', async () => {
@@ -1149,6 +1188,7 @@ describe('P2 business tools: expanded search, deterministic lease economics, and
     expect(output).toMatchObject({
       status: 'ok',
       clientExportable: true,
+      exportableRows: [expect.any(String), expect.any(String)],
       chart: { kind: 'bar', orientation: 'horizontal', renderedCount: 2 },
     });
     if ('charts' in output) {

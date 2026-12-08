@@ -536,6 +536,20 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     input.current?.focus();
   };
 
+  function appendExpiryFollowUp(question: string) {
+    const latest = savedDrafts.current.slots[draftKey] ?? EMPTY_DRAFT;
+    const hasDraft = latest.text.length > 0;
+    const text = hasDraft ? `${latest.text}\n\n${question}` : question;
+    if (text.length > 8000) {
+      setNotice({ message: '原草稿已保留。请缩短草稿后再追加追问。', stopped: true });
+      return;
+    }
+    updateDraft(draftKey, { ...latest, text });
+    setMention(null);
+    setNotice(hasDraft ? { message: '已保留原草稿，并在末尾追加追问。', stopped: true } : null);
+    input.current?.focus();
+  }
+
   function changeMapIntent(intent: BuildingSelection['intent']) {
     if (!selection) return;
     updateDraft(draftKey, { text: buildingIntentQuestions[intent],
@@ -648,6 +662,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
           {!empty && (active
             ? <Transcript key={active.reference.id} active={active} streaming={busy === 'chat'} onAccessError={onAccessError}
               mapBuildingCount={selection?.ids.length} onFollowUp={canSubmit && !notice && !draft.pending ? question => void submit(question) : undefined}
+              onAskFollowUp={!busy && !draft.pending ? appendExpiryFollowUp : undefined}
               unconfirmed={activeUnconfirmed}
               onDismissUnconfirmed={() => setUnconfirmed(null)}
               onRetryUnconfirmed={canSubmit && draft.pending ? () => void submit() : undefined} />
@@ -939,10 +954,11 @@ function ExampleCards<Value extends string>({ label, items, onSelect }: {
   </section>;
 }
 
-function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFollowUp, unconfirmed, onDismissUnconfirmed, onRetryUnconfirmed }: {
+function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFollowUp, onAskFollowUp, unconfirmed, onDismissUnconfirmed, onRetryUnconfirmed }: {
   active: ActiveConversation; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
   mapBuildingCount?: number;
   onFollowUp?: (question: string) => void;
+  onAskFollowUp?: (question: string) => void;
   unconfirmed?: UnconfirmedTurn | null;
   onDismissUnconfirmed?: () => void;
   onRetryUnconfirmed?: () => void;
@@ -967,7 +983,7 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
       {messages.map((message, index) => <MessageContent key={message.id} message={message} conversationId={active.reference.id}
         confirmed={active.isConfirmed(messages[index - 1]?.id)}
         streaming={streaming && recent?.id === message.id} onAccessError={onAccessError}
-        revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />)}
+        revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAskFollowUp={onAskFollowUp} />)}
       {unconfirmed && !streaming && <section className={styles.unconfirmedTurn} aria-label="未保存的回答内容">
         <div className={styles.unconfirmedBar}>
           <span>{unconfirmed.stopped ? '已停止生成 · 尚未收到保存确认，以下已生成内容暂留在当前页面' : '尚未收到保存确认 · 以下已生成内容暂留在当前页面'}</span>

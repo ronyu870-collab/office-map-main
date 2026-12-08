@@ -13,6 +13,7 @@ import { trackReportDisplayed, trackReportInteraction, type ReportDocumentDescri
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { AiWebReportPayload } from '@/src/lib/research-studio/aiReportTypes';
 import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
+import { AiReportRichVisuals } from './AiReportRichVisuals';
 import { ResearchDataTable, ResearchFigure } from './ResearchFigure';
 import styles from './aiReport.module.css';
 
@@ -121,7 +122,8 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
   const lastSection = saved ? report.sections.at(-1) : undefined;
   const latestAnswer = lastSection?.body === report.executiveSummary ? lastSection : undefined;
   const sections = latestAnswer ? report.sections.slice(0, -1) : report.sections;
-  const hasVisualSection = !saved || report.evidence.sources.length > 0;
+  const richVisuals = saved && report.richVisuals?.length ? report.richVisuals : undefined;
+  const hasVisualSection = !saved || !!richVisuals || report.evidence.sources.length > 0;
   const hasChart = report.chart.items.some(item => item.primaryValue != null || item.secondaryValue != null);
   const hasTable = table.rows.length > 0 && table.columns.length > 0;
   const tableActive = (showTable || !hasChart) && hasTable;
@@ -226,17 +228,19 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
           </article>}
 
           {hasVisualSection && <section id="ai-visual" className={styles.visual}>
-            <div className={styles.visualHeader}>
-              <h2>{chartOrTableTitle}</h2>
-              {hasChart && hasTable && (
-                <div className={styles.tabs} role="group" aria-label="数据视图">
-                  <button type="button" aria-pressed={!tableActive} onClick={() => setShowTable(false)}>图表</button>
-                  <button type="button" aria-pressed={tableActive} onClick={() => setShowTable(true)}>明细表</button>
-                </div>
-              )}
-            </div>
-            <div hidden={tableActive} className={tableActive ? styles.printOnly : undefined}><ResearchFigure chart={report.chart} saved={saved} /></div>
-            {hasTable && <div hidden={!tableActive} className={tableActive ? undefined : styles.printOnly}><ResearchDataTable table={table} /></div>}
+            {richVisuals ? <AiReportRichVisuals conversationId={report.id} visuals={richVisuals} /> : <>
+              <div className={styles.visualHeader}>
+                <h2>{chartOrTableTitle}</h2>
+                {hasChart && hasTable && (
+                  <div className={styles.tabs} role="group" aria-label="数据视图">
+                    <button type="button" aria-pressed={!tableActive} onClick={() => setShowTable(false)}>图表</button>
+                    <button type="button" aria-pressed={tableActive} onClick={() => setShowTable(true)}>明细表</button>
+                  </div>
+                )}
+              </div>
+              <div hidden={tableActive} className={tableActive ? styles.printOnly : undefined}><ResearchFigure chart={report.chart} saved={saved} /></div>
+              {hasTable && <div hidden={!tableActive} className={tableActive ? undefined : styles.printOnly}><ResearchDataTable table={table} /></div>}
+            </>}
           </section>}
         </div>
 

@@ -1908,3 +1908,49 @@ describe('/ai', () => {
     expect(await screen.findByText('已完成分析。')).toBeVisible();
   });
 });
+
+it('shows restricted expiry aggregates without collapsing sibling tables and appends a tenant-free question', async () => {
+  const question = '筛选本轮片区内的获权备选空置，请省略租户。';
+  mockApi({ existing: true, detail: () => Response.json({
+    conversation,
+    messages: [{ id: 'expiry', role: 'assistant', parts: [
+      ...['query_floor_info', 'query_inventory'].map(toolName => ({
+        type: 'dynamic-tool', toolName, toolCallId: toolName, state: 'output-available', input: {},
+        output: { status: 'ok', evidence: [], modelAllowed: false,
+          table: { id: toolName, columns: [{ key: 'name', label: '楼宇', unit: null }],
+            rows: [{ entityId: toolName, cells: { name: { kind: 'text', value: '合成楼宇', sourceIds: [] } } }] },
+        },
+      })), {
+      type: 'tool-query_lease_expiry_leads', toolCallId: 'expiry-tool', state: 'output-available', input: {},
+      output: { status: 'ok', evidence: [reference], modelAllowed: false,
+        table: { id: 'expiry', columns: [{ key: 'tenant', label: '租户', unit: null }],
+          rows: [{ entityId: 'entry', cells: { tenant: { kind: 'text', value: '合成租户名称', sourceIds: [] } } }] },
+        leaseExpirySummary: { total: 1, truncated: true, disclosedAreaSqm: 1500, priorityCount: 1, peakMonth: { label: '2027-01', count: 1 },
+          submarkets: [{ label: 'CBD', count: 1 }], industries: [],
+          followUps: [{ label: '筛选备选空置', question }] },
+      },
+    }] }],
+    evidence: [],
+  }) });
+  render(<AiPage />);
+  fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+  fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+  const summary = within(await screen.findByRole('region', { name: '租约到期聚合' }));
+  expect(summary.getByText('1,500 ㎡')).toBeVisible();
+  expect(summary.getByRole('heading')).toHaveTextContent('前 1 条样本');
+  expect(screen.queryByRole('tablist', { name: '本轮数据视图' })).not.toBeInTheDocument();
+  expect(screen.getByRole('table', { name: '楼层与单元分布' })).toBeVisible();
+  expect(screen.getByRole('table', { name: '可租房源与销控' })).toBeVisible();
+  expect(summary.queryByText('合成租户名称')).not.toBeInTheDocument();
+  expect(screen.getByRole('cell', { name: '合成租户名称' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '导出 Excel' })).not.toBeInTheDocument();
+  fireEvent.click(summary.getByRole('button', { name: '筛选备选空置' }));
+  const composer = screen.getByRole('textbox', { name: '输入问题' });
+  expect(composer).toHaveValue(question);
+  const draft = '请保留这段草稿。\n已有面积要求。';
+  fireEvent.change(composer, { target: { value: draft } });
+  fireEvent.click(summary.getByRole('button', { name: '筛选备选空置' }));
+  expect(composer).toHaveValue(`${draft}\n\n${question}`);
+  expect(screen.getByText('已保留原草稿，并在末尾追加追问。')).toBeVisible();
+  expect(chatCalls()).toHaveLength(0);
+});
