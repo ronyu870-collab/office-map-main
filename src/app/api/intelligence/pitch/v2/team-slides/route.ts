@@ -6,6 +6,11 @@ export const runtime = 'nodejs';
 const table = 'pitch_v2_team_slides';
 const noAccess = () => pitchJson({ error: '没有团队收藏权限' }, 403);
 const failed = () => pitchJson({ error: '团队收藏暂不可用' }, 503);
+const saveReceipt = z.object({ id: z.uuid(), created: z.boolean() });
+const removeReceipt = saveReceipt.pick({ id: true });
+
+// Both service-only RPCs commit the mutation and its private.pitch_events
+// entry together. Return success only after the transaction confirms the ID.
 
 export const GET = withPitchTeamSession(async ({ client, userClient, request, userId }) => {
   const [visible, role] = await Promise.all([
@@ -36,8 +41,10 @@ export const POST = withPitchTeamSession(async ({ client, request, userId, sessi
   if (error?.message === 'PITCH_TEAM_SLIDES_LIMIT') return pitchJson({ error: teamCapacityError }, 409);
   if (error?.code === '23505') return pitchJson({ error: '收藏已变化' }, 409);
   if (error?.code === '42501') return noAccess();
-  if (error || data?.id !== input.data.id) return failed();
-  return pitchJson({ id: data.id, slide, canDelete: true }, data.created ? 201 : 200);
+  if (error) return failed();
+  const receipt = saveReceipt.safeParse(data);
+  if (!receipt.success || receipt.data.id !== input.data.id) return failed();
+  return pitchJson({ id: receipt.data.id, slide, canDelete: true }, receipt.data.created ? 201 : 200);
 });
 
 export const DELETE = withPitchTeamSession(async ({ client, request, userId, sessionId }) => {
@@ -47,6 +54,8 @@ export const DELETE = withPitchTeamSession(async ({ client, request, userId, ses
     p_actor: userId, p_session: sessionId, p_id: id.data,
   }).abortSignal(request.signal);
   if (error?.code === '42501') return noAccess();
-  if (error || data?.id !== id.data) return failed();
-  return pitchJson({ id: id.data });
+  if (error) return failed();
+  const receipt = removeReceipt.safeParse(data);
+  if (!receipt.success || receipt.data.id !== id.data) return failed();
+  return pitchJson({ id: receipt.data.id });
 });

@@ -56,6 +56,35 @@ it('服务端 RPC 以核验后的会话原子保存已清洗副本', async () =>
 });
 
 it.each([
+  { method: 'POST', handler: POST, rpc: 'pitch_v2_team_save', receipt: { id, created: false } },
+  { method: 'DELETE', handler: DELETE, rpc: 'pitch_v2_team_remove', receipt: { id } },
+])('$method 等待带事务审计的 RPC 回执，再确认成功', async ({ method, handler, rpc, receipt }) => {
+  const pending = Promise.withResolvers<{ data: unknown; error: null }>();
+  const req = request(method, method === 'POST' ? { id, slide: draft } : undefined, '?id=' + id);
+  const abortSignal = vi.fn(() => pending.promise);
+  mocks.service.rpc.mockReturnValue({ abortSignal });
+  const settled = vi.fn();
+  const response = handler(req).then(settled.mockImplementation((value: Response) => value));
+  await vi.waitFor(() => expect(mocks.service.rpc).toHaveBeenCalledWith(rpc,
+    expect.objectContaining({ p_actor: owner, p_session: sessionId, p_id: id })));
+  expect(abortSignal).toHaveBeenCalledWith(req.signal);
+  expect(settled).not.toHaveBeenCalled();
+  pending.resolve({ data: receipt, error: null });
+  expect((await response).status).toBe(200);
+});
+
+it.each([
+  { method: 'POST', handler: POST, data: { id }, error: null },
+  { method: 'DELETE', handler: DELETE, data: { id: randomUUID() }, error: null },
+  { method: 'POST', handler: POST, data: { id, created: true }, error: { code: '23514' } },
+  { method: 'DELETE', handler: DELETE, data: { id }, error: { code: '23514' } },
+])('$method 在事务失败或回执无效时不确认成功', async ({ method, handler, data, error }) => {
+  mocks.service.rpc.mockReturnValue(chain(data, error));
+  const response = await handler(request(method, method === 'POST' ? { id, slide: draft } : undefined, '?id=' + id));
+  expect(response.status).toBe(503);
+});
+
+it.each([
   { slide: { ...draft, stackingReference: { id: 'private-floor' } } },
   { slide: { ...draft, kind: 'stacking-plan' } },
   { slide: { ...draft, id: 'ai-reference' } },

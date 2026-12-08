@@ -106,6 +106,35 @@ it('重开分享弹窗可看现有链接、阅读统计和预约详情', async (
   expect(screen.getByText(/^13812345678/)).toBeVisible();
 });
 
+it('keeps the selected client link focused while share insights refresh', async () => {
+  const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+  const insights = (visits: number) => Response.json({
+    activeLink: { id: shareId, expiresAt, visits, longestPage: null }, tourCount: 0, tours: [],
+  });
+  const refresh = Promise.withResolvers<Response>();
+  let refreshing = false;
+  const fetch = vi.fn<typeof globalThis.fetch>(() => refreshing ? refresh.promise : Promise.resolve(insights(4)));
+  vi.stubGlobal('fetch', fetch);
+  render(<ClientShareMenu sourceProject={sourceProject} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  expect(await screen.findByText('已看 4 次')).toBeVisible();
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: '客户分享链接' });
+  act(() => input.focus());
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+
+  refreshing = true;
+  act(() => window.dispatchEvent(new Event('focus')));
+  expect(input).toHaveFocus();
+  await act(async () => refresh.resolve(insights(5)));
+  expect(await screen.findByText('已看 5 次')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '客户分享链接' })).toBe(input);
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+});
+
 it('可在签发时开启预约，并把开关保存到签发请求', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async (_url, options) => Response.json(options?.method === 'POST'
     ? { id: shareId, expiresAt: new Date(Date.now() + 86_400_000).toISOString() } : null));

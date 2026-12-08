@@ -748,6 +748,16 @@
     ]
   },
   {
+    "id": "pitch-v2-client-share-link-focus",
+    "roots": [
+      "src/components/pitch-v2/ClientShareMenu.tsx"
+    ],
+    "file": "src/components/pitch-v2/__tests__/client-share.test.tsx",
+    "cases": [
+      "keeps the selected client link focused while share insights refresh"
+    ]
+  },
+  {
     "id": "pitch-v2-workbench-building-search",
     "roots": [
       "src/components/pitch-v2/PitchStudioV2Preview.tsx"

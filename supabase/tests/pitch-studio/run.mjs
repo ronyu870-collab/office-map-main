@@ -29,9 +29,9 @@ function ctx(uid) {
 }
 const owner=ctx(OWNER);let assetId,projectId,artifact;
 try {
- await check('migration has RLS and explicit no direct writes on all 25 exposed tables',async()=>{
+ await check('migration has RLS and denies direct authenticated inserts on all 26 exposed tables',async()=>{
   const rows=(await db.setup.query("select relname,relrowsecurity from pg_class where relnamespace='public'::regnamespace and relname like 'pitch_%' and relkind='r'")).rows;
-  assert.equal(rows.length,25);assert.ok(rows.every(r=>r.relrowsecurity));
+  assert.equal(rows.length,26);assert.ok(rows.some(r=>r.relname==='pitch_v2_team_slides'));assert.ok(rows.every(r=>r.relrowsecurity));
   for(const r of rows)assert.equal((await db.setup.query("select has_table_privilege('authenticated',$1,'INSERT') allowed",[r.relname])).rows[0].allowed,false);
  });
  await check('only the server role can enter the current Pitch RPC through its invoker wrapper',async()=>{
