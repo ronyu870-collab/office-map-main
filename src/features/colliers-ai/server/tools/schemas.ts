@@ -97,7 +97,8 @@ export const mapGroupTools = ['search_buildings', 'rank_buildings', ...mapCompar
   'check_period_coverage', 'query_transaction_summary', 'query_transaction_records'] as const;
 export const mapSingleTools = ['get_building_profile', 'query_inventory', 'query_floor_info', 'get_building_assets'] as const;
 
-export const BUSINESS_TOOL_COUNT = Object.keys(toolSchemas).length;
+export const COLLIERS_AI_TOOL_NAMES = Object.keys(toolSchemas) as readonly (keyof typeof toolSchemas)[];
+export const BUSINESS_TOOL_COUNT = COLLIERS_AI_TOOL_NAMES.length;
 export type ToolName = keyof typeof toolSchemas | 'query_map_selection';
 export type ToolInput = Record<string, unknown>;
 export type KnowledgeTool = 'search_knowledge_base' | 'read_knowledge_passage' | 'compare_brochure_clauses';

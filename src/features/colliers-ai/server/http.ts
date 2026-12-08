@@ -13,6 +13,7 @@ import { redactSubmittedCredentials } from '@/src/lib/intelligence/query/auditCr
 import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifactFilename';
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
+import { renderChartPng } from '@/src/lib/intelligence/query/chartPng';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
 import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
@@ -29,13 +30,15 @@ import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
 import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
-import { knowledgeDisclosureLedger } from './tools/knowledge';
+import { knowledgeDisclosureLedger, restoreKnowledgeCitations } from './tools/knowledge';
+import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
 import { feedbackReasons, type FeedbackReason } from '../feedback';
+import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const REQUEST_BODY_TIMEOUT_MS = 15_000;
-const GENERATION_DEADLINE_MS = 50_000;
+const GENERATION_DEADLINE_MS = 105_000;
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
 class ReplayedTurn extends ColliersError {
   constructor(readonly retryMessageId?: string) { super('CONFLICT'); }
@@ -55,6 +58,9 @@ const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const exportSchema = z.strictObject({
   conversationId: z.uuid(),
   evidence: z.object({ evidenceId: evidenceIdSchema, digest: digestSchema }).passthrough(),
+  format: z.enum(['xlsx', 'png']).default('xlsx'),
+  variant: z.enum(['internal', 'client']).default('internal'),
+  chartIndex: z.number().int().min(0).max(5).default(0),
 });
 const feedbackSchema = z.strictObject({
   conversationId: z.uuid(),
@@ -302,7 +308,8 @@ export const chat = withAiRequest(async data => {
     if (!writeStarted) await store.markUnwrittenFailure(conversationId, requestId).catch(() => undefined);
     await audit.append(requestId, 'failed', detail);
   }
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode,
+  const disabledTools = new Set(control.config?.disabledTools ?? []);
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode, disabledTools,
     onModelEvidence(disclosedResult) {
       disclosedResult.sources?.forEach(source => sourceNames.add(source));
       permissionDenied ||= !!disclosedResult.permissionDenied;
@@ -321,7 +328,7 @@ export const chat = withAiRequest(async data => {
     const system = buildColliersAiSystemPrompt(queryText) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
-    // Leave time within the route's 60s limit for onEnd to archive and confirm the turn.
+    // Leave time within the route's 120s limit for onEnd to archive and confirm the turn.
     const totalMs = Math.floor(GENERATION_DEADLINE_MS - (performance.now() - data.startedAt));
     if (totalMs <= 0) throw new ColliersError('TIMEOUT');
     const response = streamText({
@@ -329,14 +336,20 @@ export const chat = withAiRequest(async data => {
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(runtime.maxSteps), toolCallConcurrency: 4,
       abortSignal: request.signal, timeout: { totalMs, stepMs: runtime.timeout },
       prepareStep: ({ stepNumber, steps }) => {
-        if (mapAction) return stepNumber === 0
+        if (mapAction) return stepNumber === 0 && !disabledTools.has('query_map_selection')
           ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
           : { activeTools: [], toolChoice: 'none' };
         const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
+        const scopedTools = selection
+          ? [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
+            ...(selection.ids.length === 1 ? mapSingleTools : [])]
+          : disabledTools.size > 0
+            ? (Object.keys(tools) as (keyof typeof tools)[])
+            : undefined;
+        const activeTools = scopedTools?.filter(name => !disabledTools.has(name));
         return {
-          ...(selection && { activeTools: [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
-            ...(selection.ids.length === 1 ? mapSingleTools : [])] }),
+          ...(activeTools && { activeTools }),
           system: system
             + (currentScope ? '\n本轮最新生效的查询条件（数据）\n' + JSON.stringify(currentScope) : '')
             + (invalidInput ? '\n上一步调用未通过参数校验，请根据工具定义修正后重试。权限拒绝或已查明的资料缺项直接说明。' : ''),
@@ -457,31 +470,86 @@ export const knowledgeDocument = withAiRequest(async data => {
   }
 });
 
+function exportFilename(toolName: string, variant: 'internal' | 'client' = 'internal', format: 'xlsx' | 'png' = 'xlsx') {
+  const slug = toolName.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'result';
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  if (format === 'png') return `colliers-ai-${slug}-chart-${date}.png`;
+  const suffix = variant === 'client' ? '-client' : '';
+  return `colliers-ai-${slug}${suffix}-${date}.xlsx`;
+}
+
 export const exportEvidence = withAiRequest(async data => {
   const { request, client, actor, authority } = data;
-  const { conversationId, evidence } = exportSchema.parse(await body(request));
+  const { conversationId, evidence, format, variant, chartIndex } = exportSchema.parse(await body(request));
   if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
   const { turns } = await account(data, actor).read(conversationId);
-  const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence.some(entry => entry.evidenceId === evidence.evidenceId));
-  const stored = receipt?.evidence.find(entry => entry.evidenceId === evidence.evidenceId);
+  const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence[0]?.evidenceId === evidence.evidenceId);
+  const stored = receipt?.evidence[0];
   if (!receipt || !stored || !verifyEvidence(stored, evidence.digest) || !isTrustedEvidencePayload(evidence, stored)) {
     throw new ColliersError('INVALID_EVIDENCE');
   }
-  if (!receipt.result || receipt.evidence[0].evidenceId !== stored.evidenceId) throw new ColliersError('INVALID_EVIDENCE');
+  const isBrochureMatrix = receipt.name === 'compare_brochure_clauses';
+  if (format === 'png' && isBrochureMatrix) {
+    throw new ColliersError('INVALID_EVIDENCE');
+  }
+  if (!isBrochureMatrix && !receipt.result) {
+    throw new ColliersError('INVALID_EVIDENCE');
+  }
+  if (format === 'xlsx' && variant === 'client') {
+    if (INTERNAL_ONLY_EXPORT_TOOLS.has(receipt.name)
+      || receipt.evidence.some(item => item.accessPolicy.classification === 'restricted')) {
+      throw new ColliersError('FORBIDDEN');
+    }
+  }
   const businessContext = context(client, request, actor);
-  validateStoredReceipt(businessContext, receipt, true);
+  if (isBrochureMatrix) {
+    validateStoredReceipt(businessContext, receipt, false);
+    if (receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').length === 0) {
+      throw new ColliersError('INVALID_EVIDENCE');
+    }
+  } else {
+    validateStoredReceipt(businessContext, receipt, true);
+  }
   const requestId = randomUUID();
   const audit = await auditRequest(data, requestId, '', 'export');
   try {
-    const result = needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    if (format === 'png') {
+      const refreshed = await refreshReceipt(businessContext, receipt, true);
+      const available = refreshed.charts?.length ? refreshed.charts : refreshed.chart ? [refreshed.chart] : [];
+      const targetChart = available[chartIndex];
+      if (!targetChart) throw new ColliersError('INVALID_EVIDENCE');
+      const { bytes } = await renderChartPng(targetChart, { provenance: 'attachment' });
+      await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
+      await account(data, actor).read(conversationId);
+      await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'png', chartIndex });
+      return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
+        'Content-Type': 'image/png',
+        'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name, 'internal', 'png')) } });
+    }
+    let result = isBrochureMatrix ? undefined
+      : needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    if (isBrochureMatrix) {
+      const read = await restoreKnowledgeCitations(businessContext, receipt.evidence, receipt.knowledgeRevision, {
+        mode: conversationDisclosureMode(), historical: true,
+      });
+      if (read.unavailable > 0) throw new ColliersError('CONFLICT');
+      if (read.liveEvidence.some(item => item.accessPolicy.classification === 'restricted')) throw new ColliersError('FORBIDDEN');
+      if (!canExportBrochureMatrix(read.liveEvidence, read.citations, true, read.unavailable)) {
+        throw new ColliersError('INVALID_EVIDENCE');
+      }
+      const buildingNames = await resolveBrochureBuildingNames(businessContext, receipt.input, read.citations);
+      result = brochureMatrixToQueryResult(
+        receipt.input, buildBrochureMatrix(receipt.input, read.citations, buildingNames), read.citations, read.liveEvidence,
+      );
+    }
     if (!result) throw new ColliersError('INVALID_EVIDENCE');
-    const bytes = await buildXlsx(result);
+    const bytes = await buildXlsx(result, { clientReady: variant === 'client' });
     await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
     await account(data, actor).read(conversationId);
-    await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx' });
+    await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx', variant });
     return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': 'attachment; filename="colliers-ai-result.xlsx"' } });
+      'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name, variant, 'xlsx')) } });
   } catch (error) {
     await audit.append(requestId, 'failed', { failureCode: errorDetails(error).error.code }).catch(() => undefined);
     throw error;

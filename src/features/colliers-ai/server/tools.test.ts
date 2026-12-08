@@ -42,14 +42,14 @@ describe('V2 rollout', () => {
   });
 });
 
-function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal, maxCalls?: number) {
+function toolsFixture(mapIds?: string[], intent: BuildingSelection['intent'] = 'profile', signal?: AbortSignal, maxCalls?: number, disabledTools?: string[]) {
   const db = fixture();
   const receipts: ToolReceipt[] = [];
   const jobs: (() => Promise<void>)[] = [];
   const tools = createBusinessTools({ context: { client: db.client, request: requestFor('/tools', undefined, { signal }), actor: identity() },
     mapSelection: mapIds ? { ids: mapIds, intent } : undefined, mapAction: !!mapIds && intent !== 'profile',
     authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'fixture' },
-    onResult: receipt => { receipts.push(receipt); }, scheduleKnowledge: job => { jobs.push(job); }, maxCalls });
+    onResult: receipt => { receipts.push(receipt); }, scheduleKnowledge: job => { jobs.push(job); }, maxCalls, disabledTools });
   const call = async (name: ToolName, input: Record<string, unknown>) => {
     const result = await tools[name]!.execute!(input, { toolCallId: name, messages: [], context: {} });
     if (Symbol.asyncIterator in result) throw new Error('Unexpected streaming tool fixture');
@@ -264,6 +264,10 @@ describe('AI comparison charts and building handoffs', () => {
       kind: 'bar', orientation: 'vertical', renderedCount: 2, yUnit: metrics[0] === 'vacancy' ? 'ratio' : 'CNY/m2/month',
       points: Array(2).fill(expect.objectContaining({ y: metrics[0] === 'vacancy' ? 12 : 230 })),
     } });
+    if (metrics.length > 1 && 'charts' in output) {
+      expect(output.charts).toHaveLength(2);
+      expect(output.charts?.map(item => item.yUnit)).toEqual(['ratio', 'CNY/m2/month']);
+    }
   });
 
   it('keeps a submarket without a rent sample on the bar chart axis', async () => {
@@ -285,6 +289,8 @@ describe('AI comparison charts and building handoffs', () => {
     } });
     await expect(call('query_transaction_summary', { ...lease, groupBy: 'industry' }))
       .resolves.toMatchObject({ status: 'ok', chart: undefined });
+    await expect(call('query_transaction_summary', { ...lease, to: '2026-09-30', groupBy: 'quarter' }))
+      .resolves.toMatchObject({ status: 'ok', chart: { kind: 'bar', orientation: 'vertical', title: '各季度租赁成交面积', request: { field: 'area' } } });
   });
 
   it('projects only building identities from profile, search and resolution', async () => {
@@ -427,6 +433,11 @@ describe('site research tools', () => {
       buildings: [{ buildingId: cbdBuildingId, name: '合成 CBD 楼宇' }, { buildingId, name: '合成金融大厦' }],
       chart: { kind: 'bar', orientation: 'horizontal', request: { field: 'netEffectiveRent' }, renderedCount: 2 },
     });
+    if ('charts' in output) {
+      expect(output.charts?.map(item => item.request.kind === 'bar' ? item.request.field : undefined)).toEqual(
+        expect.arrayContaining(['netEffectiveRent', 'vacancy', 'height']),
+      );
+    }
     const receipt = receipts[0];
     expect(receipt.input.building_ids).toEqual([cbdBuildingId, buildingId]);
     const table = resultViewSchema.parse(receipt.result).table;
@@ -466,7 +477,15 @@ describe('site research tools', () => {
       ? id === buildingId ? { netEffectiveRent: '207', vacantArea: '1300' } : { totalArea: null }
       : {};
     const output = await call('compare_buildings', { start: q2, end: q4, building_ids: [viewerId, buildingId] });
-    expect(output).toMatchObject({ status: 'ok', table: { id: 'compare_buildings' } });
+    expect(output).toMatchObject({
+      status: 'ok',
+      table: { id: 'compare_buildings' },
+      chart: { kind: 'faceted_line', yUnit: 'CNY/m2/month', connectNulls: false },
+    });
+    if ('charts' in output) {
+      expect(output.charts).toHaveLength(2);
+      expect(output.charts?.map(item => item.yUnit)).toEqual(['CNY/m2/month', 'ratio']);
+    }
     const receipt = receipts[0];
     const table = resultViewSchema.parse(receipt.result).table;
     expect(table.rows.map(row => row.entityId)).toEqual([buildingId, cbdBuildingId]);
@@ -483,7 +502,13 @@ describe('site research tools', () => {
     ]);
     await expect(refreshReceipt({ actor: identity(), client, request: requestFor('/export') }, receipt, true))
       .resolves.toMatchObject({ result: { table } });
-    await expect(call('compare_buildings', { periods: [q4, q2] })).resolves.toMatchObject({ status: 'ok' });
+    const nonContiguous = await call('compare_buildings', { periods: [q4, q2] });
+    expect(nonContiguous).toMatchObject({ status: 'ok', chart: { kind: 'faceted_line', connectNulls: false } });
+    if ('chart' in nonContiguous && nonContiguous.chart?.facets) {
+      expect(nonContiguous.chart.facets[0].points.map(p => [p.x, p.state])).toEqual([
+        ['2026-Q2', 'valid'], ['2026-Q3', 'unknown'], ['2026-Q4', 'valid'],
+      ]);
+    }
     expect(receipts[1].evidence[0].period).toEqual([q2, q4]);
     for (const input of [{ period: q2, periods: [q2, q4] }, { periods: [q2, q2] }, { start: q1, end: { year: 2028, quarter: 1 } }]) {
       await expect(call('compare_buildings', input)).resolves.toMatchObject({ code: 'INVALID_INPUT' });
@@ -505,6 +530,7 @@ describe('site research tools', () => {
     catalogBuildings[0] = { ...catalogBuildings[0], submarket: 'CBD' };
     const input = { submarkets: ['国贸'], grade: 'a', period: q2, metric: 'rent', building_id: middle };
     const output = await call('query_building_distribution', input);
+    expect(output).toMatchObject({ status: 'ok', chart: { kind: 'histogram', yUnit: 'building_count', distribution: { validCount: 4 } } });
     const primary = receipts[0].result!;
     const table = resultViewSchema.parse({ ...primary, table: primary.parameters.conversationSummary }).table;
     expect(table.rows.slice(0, 4).map(row => row.cells.value)).toEqual([175, 250, 475, 790]
@@ -534,7 +560,10 @@ describe('site research tools', () => {
     settings.marketValues = id => ({ netEffectiveRent: ({ [buildingId]: '100', [middle]: '200', [cbdBuildingId]: '300', [rentOnly]: '900' })[id],
       vacantArea: ({ [buildingId]: '0', [middle]: '1000', [cbdBuildingId]: '2000', [rentOnly]: null })[id] });
     const input = { submarkets: ['CBD'], grade: 'a', period: q2 };
-    await expect(call('query_rent_vacancy_relationship', input)).resolves.toMatchObject({ status: 'ok' });
+    await expect(call('query_rent_vacancy_relationship', input)).resolves.toMatchObject({
+      status: 'ok',
+      chart: { kind: 'scatter', xUnit: 'CNY/m2/month', yUnit: 'ratio', renderedCount: 3 },
+    });
     expect(receipts[0].result?.analysis).toMatchObject({ coverage: { jointValid: 3, rentValid: 4, vacancyValid: 3 },
       correlation: { value: 1 } });
     const primary = receipts[0].result!;
@@ -671,11 +700,19 @@ describe('site research tools', () => {
 
   it('joins Beijing supply batches before limiting and supports scoped submission periods', async () => {
     const { call, calls, receipts, supplyRecords } = toolsFixture();
-    supplyRecords.push({ id: 'supply-02', name: '合成丽泽供应', submarket: '丽泽' },
-      { id: 'supply-01', name: '合成亦庄供应', submarket: '亦庄' });
-    await expect(call('query_future_supply', {})).resolves.toMatchObject({ status: 'ok', table: { rows: [
-      expect.objectContaining({ entityId: 'supply-01' }), expect.objectContaining({ entityId: 'supply-02' }),
-    ] } });
+    supplyRecords.push(
+      { id: 'supply-02', name: '合成丽泽供应', submarket: '丽泽', launchYear: '2026', launchQuarter: 'Q2', catalogArea: '4000' },
+      { id: 'supply-01', name: '合成亦庄供应', submarket: '亦庄', launchYear: '2026', launchQuarter: 'H2', catalogArea: '6000' },
+    );
+    await expect(call('query_future_supply', {})).resolves.toMatchObject({
+      status: 'ok',
+      // Table keeps legacy entityId ordering for archive refresh compatibility; chart sorts chronologically with H2 after Q2.
+      table: { rows: [expect.objectContaining({ entityId: 'supply-01' }), expect.objectContaining({ entityId: 'supply-02' })] },
+      chart: {
+        kind: 'bar', orientation: 'horizontal', title: '未来供应项目体量（目录口径）', renderedCount: 2,
+        points: [expect.objectContaining({ label: '合成丽泽供应' }), expect.objectContaining({ label: '合成亦庄供应' })],
+      },
+    });
     const plans = calls.filter(read => read.name === 'ai_business_research_snapshot').map(read => read.args.p_plan as { submarkets: string[] });
     expect(plans.length).toBeGreaterThan(1);
     expect(plans.every(plan => plan.submarkets.length <= 8)).toBe(true);
@@ -893,7 +930,10 @@ describe('shared knowledge tools', () => {
     customizeKnowledgeSearch(db, (_, result) => { result.candidates = result.candidates.filter(citation => citation.documentId !== ungranted.documentId); });
     const input = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height', 'parking'] };
     const output = await db.call('compare_brochure_clauses', input);
-    expect(output).toMatchObject({ matrix: { buildings: [
+    expect(output).toMatchObject({
+      exportableRows: [buildingId, cbdBuildingId],
+      buildings: [{ buildingId }, { buildingId: cbdBuildingId }],
+      matrix: { buildings: [
       { buildingId, clauses: [
         { topic: 'hvac', status: 'conflict', sources: [{ title: older.title, pageNumber: 3 }, { title: newer.title, locator: '第 4 页' }] },
         { topic: 'height', status: 'disclosed', summary: '吊顶下净高 2.80 米' },
@@ -913,12 +953,22 @@ describe('shared knowledge tools', () => {
     vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
     const { call, knowledge, tools } = toolsFixture();
     const excerpt = '物业管理费 30 元/平方米/月。';
-    Object.assign(knowledge.passages[0], { excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') });
+    Object.assign(knowledge.passages[0], { classification: 'restricted', excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') });
     const input = { buildingIds: [buildingId, cbdBuildingId], topics: ['management'] };
     const output = await call('compare_brochure_clauses', input);
     expect(JSON.stringify(output)).toContain(excerpt.trim());
+    expect(output).not.toHaveProperty('exportableRows');
     const model = await tools.compare_brochure_clauses.toModelOutput!({ input, output, toolCallId: 'compare_brochure_clauses' });
     expect(JSON.stringify(model)).not.toMatch(/matrix|物业管理费|disclosed/);
+  });
+
+  it('blocks tools listed in disabledTools before running any backend query', async () => {
+    const { call, calls, tools } = toolsFixture(undefined, 'profile', undefined, undefined, ['rank_buildings']);
+    const output = await call('rank_buildings', { field: 'height', limit: 3 });
+    expect(output).toMatchObject({ status: 'error', code: 'TOOL_DISABLED', message: '该查询能力当前已暂停。' });
+    expect(calls.some(entry => entry.name === 'ai_query_snapshot_read')).toBe(false);
+    const model = await tools.rank_buildings.toModelOutput!({ input: { field: 'height', limit: 3 }, output, toolCallId: 'rank_buildings' });
+    expect(model).toEqual({ type: 'text', value: '该查询能力当前已暂停。' });
   });
 
   it('registers all native schemas and rejects forged disclosure or storage arguments', () => {

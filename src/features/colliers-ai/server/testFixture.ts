@@ -76,7 +76,7 @@ export function fixture() {
   const knowledge = makeKnowledgeFixture();
   const catalogBuildings = [...buildings];
   const submarketProfiles: Record<string, unknown>[] = [];
-  const supplyRecords: { id: string; name: string; submarket: string }[] = [];
+  const supplyRecords: { id: string; name: string; submarket: string; launchYear?: string; launchQuarter?: string; catalogArea?: string }[] = [];
   const files = new Map<string, Uint8Array>();
   const storageReads: { action: 'download' | 'list'; path: string }[] = [];
   const auditStates = new Map<string, string>();
@@ -161,7 +161,11 @@ export function fixture() {
       }));
       const supply = supplyRecords.filter(row => submarkets?.includes(row.submarket)).map(row => ({
         id: row.id, name: row.name, buildingId: null,
-        data: [record('future_supplies', { name: row.name, submarket: row.submarket, catalogArea: '4000', status: 'future' }, row.id),
+        data: [record('future_supplies', {
+          name: row.name, submarket: row.submarket, catalogArea: row.catalogArea ?? '4000', status: 'future',
+          ...(row.launchYear ? { launchYear: row.launchYear } : {}),
+          ...(row.launchQuarter ? { launchQuarter: row.launchQuarter } : {}),
+        }, row.id),
           ...(source !== 'catalog' ? [record('future_supply_submissions', { submittedArea: '5000', submissionPeriod: '2026Q2' }, row.id, period ?? q2)] : [])],
       }));
       return response({ allowed: true, version: 'business-research/1', permission_revision: settings.revision, export: settings.export,

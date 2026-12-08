@@ -1,3 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { queryMarket, type BusinessQueryContext, type Evidence, type QueryResult } from '@/src/lib/business-core';
+import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
+import type { ResultCell } from '@/src/lib/intelligence/query/result';
 import type { KnowledgeCitation, KnowledgeExcerpt } from './knowledge';
 import { toolSchemas, type BrochureTopic, type ToolInput } from './schemas';
 
@@ -28,10 +32,24 @@ export const brochureTopics = {
       count: /客梯|货梯|电梯|lift/i } },
 } satisfies Record<BrochureTopic, { label: string; query: string; fields: Record<string, RegExp> }>;
 
-type ClauseSource = Pick<KnowledgeCitation, 'documentId' | 'title'> &
+export type BrochureClauseSource = Pick<KnowledgeCitation, 'documentId' | 'title'> &
   Pick<KnowledgeExcerpt, 'chunkId' | 'locator' | 'pageNumber' | 'sectionLabel' | 'lineStart' | 'lineEnd'> & { excerpt: string };
 
-type ClauseMatch = { source: ClauseSource; values: Map<string, Map<string, string>> };
+export type BrochureClauseCell =
+  | { topic: BrochureTopic; status: 'conflict'; summary: string; sources: BrochureClauseSource[] }
+  | { topic: BrochureTopic; status: 'disclosed'; summary: string; sources: BrochureClauseSource[] }
+  | { topic: BrochureTopic; status: 'undisclosed'; summary: null; sources: BrochureClauseSource[] };
+
+export type BrochureMatrix = {
+  topics: { id: BrochureTopic; label: string }[];
+  buildings: {
+    buildingId: string;
+    buildingName: string | null;
+    clauses: BrochureClauseCell[];
+  }[];
+};
+
+type ClauseMatch = { source: BrochureClauseSource; values: Map<string, Map<string, string>> };
 const measure = /(\d+(?:\.\d+)?)\s*(万元|元|厘米|毫米|米\/秒|m\/s|米|kw|kva|w\/m2|小时|分钟|天|个月|月|台|个车位|辆|%)/gi;
 const units: Record<string, readonly [string, number]> = {
   万元: ['元', 10000], 厘米: ['米', .01], 毫米: ['米', .001], 'm/s': ['米/秒', 1], 个月: ['月', 1], 小时: ['分钟', 60],
@@ -127,15 +145,168 @@ export function brochureCell(topic: BrochureTopic, citations: readonly Knowledge
   return { status: 'disclosed' as const, summary: sources.map(source => source.excerpt).join('；'), sources };
 }
 
-export function buildBrochureMatrix(input: ToolInput, citations: readonly KnowledgeCitation[]) {
+export function buildBrochureMatrix(
+  input: ToolInput,
+  citations: readonly KnowledgeCitation[],
+  buildingNames?: ReadonlyMap<string, string>,
+): BrochureMatrix {
   const { buildingIds, topics } = toolSchemas.compare_brochure_clauses.parse(input);
   return {
     topics: topics.map(id => ({ id, label: brochureTopics[id].label })),
     buildings: buildingIds.map(id => {
       const buildingId = id.toLowerCase();
       const scoped = citations.filter(citation => citation.buildingId === buildingId);
-      return { buildingId, buildingName: scoped[0]?.buildingName ?? null,
+      return { buildingId, buildingName: scoped[0]?.buildingName ?? buildingNames?.get(buildingId) ?? null,
         clauses: topics.map(topic => ({ topic, ...brochureCell(topic, scoped) })) };
     }),
+  };
+}
+
+export async function resolveBrochureBuildingNames(
+  context: BusinessQueryContext,
+  input: ToolInput,
+  citations: readonly KnowledgeCitation[],
+): Promise<ReadonlyMap<string, string>> {
+  const { buildingIds } = toolSchemas.compare_brochure_clauses.parse(input);
+  const missingIds = buildingIds.map(id => id.toLowerCase())
+    .filter(id => !citations.some(citation => citation.buildingId === id && citation.buildingName));
+  if (!missingIds.length) return new Map();
+  try {
+    const { result } = await queryMarket(context, {
+      operation: 'list',
+      period: null,
+      fields: [],
+      scope: { inventory: 'tracked', buildingIds: missingIds },
+    }, missingIds.length);
+    const names = new Map<string, string>();
+    for (const row of result.table.rows) {
+      if (row.cells.name?.kind === 'text' && row.cells.name.value.trim()) {
+        names.set(row.entityId.toLowerCase(), row.cells.name.value.trim());
+      }
+    }
+    return names;
+  } catch {
+    context.request.signal.throwIfAborted();
+    return new Map();
+  }
+}
+
+export function formatBrochureSourceLocator(source: Pick<BrochureClauseSource, 'locator' | 'pageNumber' | 'sectionLabel' | 'lineStart' | 'lineEnd'>) {
+  const position = [
+    source.pageNumber && `第 ${source.pageNumber} 页`,
+    source.sectionLabel,
+    source.lineStart && (source.lineEnd && source.lineEnd !== source.lineStart
+      ? `第 ${source.lineStart}–${source.lineEnd} 行` : `第 ${source.lineStart} 行`),
+  ].filter((value): value is string => typeof value === 'string' && value.length > 0 && !source.locator?.includes(value));
+  return [...new Set([source.locator, ...position].filter((value): value is string => Boolean(value)))].join(' · ');
+}
+
+export function canExportBrochureMatrix(
+  liveEvidence: readonly Evidence[],
+  citations: readonly KnowledgeCitation[],
+  hasExportGrant: boolean,
+  unavailableCount = 0,
+) {
+  const chunks = liveEvidence.filter(item => item.sourceType !== 'compare_brochure_clauses');
+  return hasExportGrant && citations.length > 0 && unavailableCount === 0 && chunks.length > 0
+    && chunks.every(item => item.accessPolicy.classification !== 'restricted');
+}
+
+export function brochureMatrixToQueryResult(
+  input: ToolInput,
+  matrix: BrochureMatrix,
+  citations: readonly KnowledgeCitation[],
+  evidence: readonly Evidence[],
+): QueryResult {
+  const citationByDoc = new Map(citations.map(citation => [citation.documentId, citation]));
+  const sources: SourceRef[] = [];
+  const seenSource = new Set<string>();
+  const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+  const columns = [
+    { key: 'name', label: '楼宇', unit: null },
+    ...matrix.topics.map(({ id, label }) => ({ key: id, label, unit: null })),
+  ];
+
+  const rows = matrix.buildings.map(building => {
+    const buildingSourceIds: string[] = [];
+    const cells: Record<string, ResultCell> = {};
+    for (const clause of building.clauses) {
+      if (clause.status === 'undisclosed' || !clause.summary) {
+        cells[clause.topic] = { kind: 'unknown', state: 'missing', reason: 'brochure_clause_undisclosed', sourceIds: [] };
+        continue;
+      }
+      const clauseSourceIds: string[] = [];
+      const sourceLabels: string[] = [];
+      for (const source of clause.sources) {
+        const citation = citationByDoc.get(source.documentId);
+        const version = citation?.sourceSha256 ?? 'unknown';
+        const location = formatBrochureSourceLocator(source);
+        const sourceId = digest(['brochure_matrix', building.buildingId, clause.topic, source.documentId, source.chunkId, version]);
+        clauseSourceIds.push(sourceId);
+        buildingSourceIds.push(sourceId);
+        sourceLabels.push([source.title, location].filter(Boolean).join(' · '));
+        if (!seenSource.has(sourceId)) {
+          seenSource.add(sourceId);
+          sources.push({
+            id: sourceId,
+            table: 'building_sales_materials',
+            recordId: source.documentId,
+            field: clause.topic,
+            entityId: building.buildingId,
+            recordVersion: version,
+            rawValue: source.excerpt,
+            unit: 'text',
+            period: null,
+            recordedAt: null,
+            businessAsOf: null,
+            original: {
+              documentId: source.title,
+              version,
+              ...(location && { location }),
+              ...(source.pageNumber && { page: source.pageNumber }),
+            },
+            verification: 'unreviewed',
+          });
+        }
+      }
+      const prefix = clause.status === 'conflict' ? '【版本冲突·待核】' : '';
+      const attribution = sourceLabels.length ? `（${[...new Set(sourceLabels)].join('；')}）` : '';
+      cells[clause.topic] = { kind: 'text', value: `${prefix}${clause.summary}${attribution}`, sourceIds: clauseSourceIds };
+    }
+    cells.name = {
+      kind: 'text',
+      value: building.buildingName || building.buildingId,
+      sourceIds: [...new Set(buildingSourceIds)],
+    };
+    return { entityId: building.buildingId, cells };
+  });
+
+  const hasConflict = matrix.buildings.some(building => building.clauses.some(clause => clause.status === 'conflict'));
+  const hasUndisclosed = matrix.buildings.some(building => building.clauses.some(clause => clause.status === 'undisclosed'));
+  const permissionRevision = evidence[0]?.accessPolicy.permissionRevision ?? '';
+  const dataVersion = digest([matrix, evidence.map(item => item.digest)]);
+
+  return {
+    resultId: randomUUID(),
+    snapshotId: randomUUID(),
+    createdAt: new Date().toISOString(),
+    dataVersion,
+    scopeFingerprint: digest(['compare_brochure_clauses', permissionRevision, input]),
+    registryVersion: 'colliers-ai-brochure-matrix/1',
+    operation: 'list',
+    analysis: null,
+    parameters: {
+      businessTool: 'compare_brochure_clauses',
+      buildingIds: matrix.buildings.map(building => building.buildingId),
+      topics: matrix.topics.map(topic => topic.id),
+    },
+    table: { id: 'compare_brochure_clauses', columns, rows },
+    sources,
+    limitations: [
+      '条款对比基于当前已获权且已完成检索索引的楼书与项目原件自动提取，签前请以最新原件及业主书面确认为准。',
+      ...(hasConflict ? ['标注“版本冲突·待核”的条目在不同原件中存在差异表述，请核对版本日期并向业主确认。'] : []),
+      ...(hasUndisclosed ? ['留空或标示未记录的条目表示当前获权资料中未查到明确披露，不代表项目无该项配置或免费。'] : []),
+    ],
   };
 }

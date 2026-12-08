@@ -1,7 +1,6 @@
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
-import { REGISTERED_AGENT_TOOL_NAMES } from '../agent/toolRegistry';
 import { isAdministrationAction, runAdministration } from './administration';
-import { environmentControl } from './environment';
+import { environmentControl, GOVERNABLE_TOOL_NAMES } from './environment';
 import type { AuditKeys } from '../query/auditStore';
 import { operationDetailSchema, operationsOverviewSchema, operationsTaskPageSchema } from './operationsView';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -63,7 +62,7 @@ export async function handleManagement(request: Request, dependencies: { client:
           : input.action==='rollback' ? historySchema.parse(await call('history')).versions.find(v=>v.version===input.version)?.config : 'config' in input ? input.config : undefined;
         if(!candidate)return reply({status:'conflict'},409);
         const valid=validateControlConfig(candidate,current.models);
-        if(valid.disabledTools.some(name=>!REGISTERED_AGENT_TOOL_NAMES.has(name)))throw new Error('CONTROL_MODEL_CAPABILITY');
+        if(valid.disabledTools.some(name=>!GOVERNABLE_TOOL_NAMES.has(name)))throw new Error('CONTROL_MODEL_CAPABILITY');
         if(!mayChangeConfiguration(current.config,valid,current.capabilities))throw new Error('CONTROL_DENIED');
         if(input.action==='validate') {
           const live=managementReadSchema.parse(await call('read'));

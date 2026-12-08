@@ -23,3 +23,14 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   query_floor_info: '楼层与单元分布',
   get_building_assets: '楼宇项目资料',
 };
+
+export const COLLIERS_AI_TOOL_NAMES: readonly string[] = Object.keys(TOOL_LABELS);
+
+/** Tools whose outputs contain tenant-level, unit-level, or internal operational records not eligible for client-ready export. */
+export const INTERNAL_ONLY_EXPORT_TOOLS: ReadonlySet<string> = new Set([
+  'query_transaction_records',
+  'query_lease_expiry_leads',
+  'query_stacking_plan',
+  'query_inventory',
+  'query_floor_info',
+]);

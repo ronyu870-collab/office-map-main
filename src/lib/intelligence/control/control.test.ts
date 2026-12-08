@@ -246,4 +246,12 @@ describe('Pitch and ordinary control-plane integration', () => {
     expect(deepseek).not.toHaveBeenCalled();
     expect(rpc.mock.calls.every(([name])=>name==='ai_control_runtime')).toBe(true);
   });
+
+  it('includes Colliers AI V2 tools in governable environment tool list', async () => {
+    const { environmentControl, GOVERNABLE_TOOL_NAMES } = await import('./environment');
+    const env = environmentControl();
+    expect(env.tools).toContain('compare_brochure_clauses');
+    expect(env.tools).toContain('query_lease_expiry_leads');
+    expect(GOVERNABLE_TOOL_NAMES.has('compare_brochure_clauses')).toBe(true);
+  });
 });

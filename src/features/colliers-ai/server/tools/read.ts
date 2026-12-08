@@ -152,9 +152,20 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         Promise.all(groups.map(fields => queryPeriodCoverage(context, { scope, period, fields }))),
       ]);
       const additionalEvidence = coverages.flatMap(coverage => coverage.evidence.evidence);
-      const chart = result.result.operation === 'group_aggregate'
-        ? resultBarChart(result.result, 'value', 'vertical', `${period.year}Q${period.quarter}子市场${metricLabels[metrics[0]]}对比`)
-        : undefined;
+      const groupCharts = result.result.operation === 'group_aggregate'
+        ? metrics.flatMap(metric => {
+            const built = resultBarChart(
+              result.result,
+              'value',
+              'vertical',
+              `${period.year}Q${period.quarter}子市场${metricLabels[metric]}对比`,
+              metrics.length > 1 ? metric : undefined,
+            );
+            return built ? [built] : [];
+          })
+        : [];
+      const chart = groupCharts[0];
+      const charts = groupCharts.length > 1 ? groupCharts : undefined;
       if (metrics.length === 1) return { ...result, coverage: coverages[0].assessment, additionalEvidence, chart };
 
       const primary = result.evidence.evidence[0];
@@ -169,7 +180,7 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       });
       const annotated = { ...result.result, parameters: { ...result.result.parameters, coverageByMetric },
         limitations: [...result.result.limitations, ...notes] };
-      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence, chart };
+      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence, chart, charts };
     }
     case 'query_market_trend': {
       const p = toolSchemas.query_market_trend.parse(input);
@@ -196,10 +207,10 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         sort: p.sort, direction: p.direction, topN: p.limit ?? (details ? 10 : 50),
       }, { category: p.category, districts: p.districts, includeRecordMetadata: details });
       if (!('result' in read) || !('groupBy' in p)) return read;
-      const groupLabels = { submarket: '子市场', building: '楼宇', industry: '行业', area_band: '面积区间' } as const;
+      const groupLabels = { quarter: '季度', submarket: '子市场', building: '楼宇', industry: '行业', area_band: '面积区间' } as const;
       const group = p.groupBy && Object.hasOwn(groupLabels, p.groupBy) ? p.groupBy as keyof typeof groupLabels : undefined;
       const chart = group && read.result
-        ? resultBarChart(read.result, 'area', 'horizontal', `各${groupLabels[group]}租赁成交面积`)
+        ? resultBarChart(read.result, 'area', group === 'quarter' ? 'vertical' : 'horizontal', `各${groupLabels[group]}租赁成交面积`)
         : undefined;
       return { ...read, chart };
     }

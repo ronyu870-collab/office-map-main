@@ -7,7 +7,7 @@ import { conversationDisclosureMode } from './disclosurePolicy';
 import { summarizeEvidence, type ToolReceipt } from './tools';
 import { restoreKnowledgeCitations } from './tools/knowledge';
 import { isKnowledgeTool } from './tools/schemas';
-import { buildBrochureMatrix } from './tools/brochureClauses';
+import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
 import { readBusinessTool } from './tools/read';
 
 export function needsCurrentResult(name: ToolReceipt['name']) {
@@ -51,7 +51,11 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
   if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
     || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
-  return { result: 'result' in current ? current.result : undefined, chart: 'chart' in current ? current.chart as ResultChart : undefined };
+  return {
+    result: 'result' in current ? current.result : undefined,
+    chart: 'chart' in current ? current.chart as ResultChart : undefined,
+    charts: 'charts' in current ? current.charts as ResultChart[] : undefined,
+  };
 }
 
 function coverageWithoutReadTime(value: EvidenceValue) {
@@ -75,13 +79,16 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   for (const receipt of receipts) validateStoredReceipt(context, receipt);
   const receiptKey = (r: ToolReceipt) => JSON.stringify([r.name, r.input, r.knowledgeRevision, r.evidence.map(item => item.digest)]);
   const unique = [...new Map(receipts.filter(receipt => isKnowledgeTool(receipt.name)).map(receipt => [receiptKey(receipt), receipt])).entries()];
-  const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>>>();
+  const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>> & { buildingNames?: ReadonlyMap<string, string> }>();
   const unavailableExpiry = new Set<ToolReceipt>();
   const expiry = receipts.filter(receipt => receipt.name === 'query_lease_expiry_leads');
   const mode = conversationDisclosureMode();
   for (let offset = 0; offset < unique.length; offset += 4) {
     await Promise.all(unique.slice(offset, offset + 4).map(async ([key, receipt]) => {
-      refreshed.set(key, await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, historical: true }));
+      const read = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, historical: true });
+      const buildingNames = receipt.name === 'compare_brochure_clauses' && !read.unavailable
+        ? await resolveBrochureBuildingNames(context, receipt.input, read.citations) : undefined;
+      refreshed.set(key, { ...read, buildingNames });
     }));
   }
   for (let offset = 0; offset < expiry.length; offset += 4) {
@@ -112,11 +119,17 @@ export async function restoreConversation(context: BusinessQueryContext, authori
       const receipt = turn.evidence.find(item => item.name === getToolName(part) && item.toolCallId === part.toolCallId);
       const read = receipt && refreshed.get(receiptKey(receipt));
       if (!receipt || !read) throw new ColliersError('INVALID_EVIDENCE');
-      const { citations, accessibleEvidence } = read;
+      const { citations, accessibleEvidence, liveEvidence, buildingNames } = read;
+      const matrix = receipt.name === 'compare_brochure_clauses' && !read.unavailable
+        ? buildBrochureMatrix(receipt.input, citations, buildingNames) : undefined;
+      const exportableRows = matrix && canExportBrochureMatrix(liveEvidence, citations, authority.grants.includes('export:internal'), read.unavailable)
+        ? matrix.buildings.map(building => building.buildingId) : undefined;
+      const buildings = matrix?.buildings.map(({ buildingId, buildingName }) => ({ buildingId, name: buildingName }));
       return { ...part, output: { status: citations.length ? 'ok' : 'no_data', citations,
         unindexedAuthorizedCount: receipt.name === 'compare_brochure_clauses' && (read.unavailable || !citations.length)
           ? undefined : receipt.unindexedAuthorizedCount,
-        ...(receipt.name === 'compare_brochure_clauses' && !read.unavailable && { matrix: buildBrochureMatrix(receipt.input, citations) }),
+        ...(matrix && { matrix, buildings }),
+        ...(exportableRows && { exportableRows, clientExportable: true }),
         unavailableCitationCount: read.unavailable || undefined, evidence: accessibleEvidence.map(summarizeEvidence),
         modelAllowed: citations.length > 0 && mode === 'open' } };
     });
