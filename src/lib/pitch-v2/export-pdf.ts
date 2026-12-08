@@ -254,7 +254,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection, mark.logo);
+          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops);
           page.drawImage(await (mark.logo ? document.embedPng(data) : document.embedJpg(data)), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
           break;
         }

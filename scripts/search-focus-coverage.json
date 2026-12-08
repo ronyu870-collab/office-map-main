@@ -24,6 +24,16 @@
     ]
   },
   {
+    "id": "colliers-ai-result-table-filter-focus",
+    "roots": [
+      "src/features/colliers-ai/client/MessageContent.tsx"
+    ],
+    "file": "src/app/ai/page.test.tsx",
+    "cases": [
+      "支持多工具视图标签切换、多指标图表切换与 PNG 导出、表格排序筛选勾选联动、客户版导出与富文本表格复制"
+    ]
+  },
+  {
     "id": "homepage-query-composer",
     "roots": [
       "src/components/home/HomeQuery.tsx",

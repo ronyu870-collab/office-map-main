@@ -167,10 +167,11 @@ export function buildCsvPackage(result: QueryResult) {
 }
 
 /** Lazy import keeps the existing map/home bundle free from spreadsheet code. */
-export async function buildXlsx(result: QueryResult): Promise<Uint8Array> {
+export async function buildXlsx(result: QueryResult, options: { clientReady?: boolean } = {}): Promise<Uint8Array> {
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
-  const singleSheet = (result.parameters.agentExport as { singleSheet?: boolean } | undefined)?.singleSheet === true;
+  const clientReady = options.clientReady === true;
+  const singleSheet = !clientReady && (result.parameters.agentExport as { singleSheet?: boolean } | undefined)?.singleSheet === true;
   const append = (name: string, rows: (string | number | null)[][]) => {
     if (rows.length > 1048576 || rows.some(row => row.length > 16384)) throw new Error('XLSX_DIMENSION_LIMIT');
     if (rows.some(row => row.some(value => typeof value === 'string' && value.length > 32767))) throw new Error('XLSX_CELL_LIMIT');
@@ -238,19 +239,83 @@ export async function buildXlsx(result: QueryResult): Promise<Uint8Array> {
     append('口径与快照', methods);
     return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
   }
-  const includeEntityId = !result.parameters.agentExport || !!result.parameters.tableSelection;
+  const includeEntityId = !clientReady && (!result.parameters.agentExport || !!result.parameters.tableSelection);
+  const clientCellValue = (cell: ResultCell | undefined): string | number => {
+    if (!cell) return '—';
+    if (cell.kind === 'unknown') {
+      if (cell.reason === 'disclosure_threshold') return '受控不披露';
+      if (cell.reason === 'no_valid_sample') return '无有效样本';
+      if (cell.reason === 'no_common_valid_sample') return '无共同有效样本';
+      if (cell.state === 'missing') return '—';
+    }
+    return cellValue(cell);
+  };
   const dataSheet = append('数据', [
-    [...(includeEntityId ? ['entity_id'] : []), ...result.table.columns.map(column => `${column.label}${column.unit ? ` (${column.unit})` : ''}`)],
-    ...result.table.rows.map(row => [...(includeEntityId ? [row.entityId] : []), ...result.table.columns.map(column => cellValue(row.cells[column.key]))]),
+    [...(includeEntityId ? ['entity_id'] : []), ...result.table.columns.map(column => {
+      if (!column.unit) return column.label;
+      return clientReady ? `${column.label}（${units[column.unit] ?? column.unit}）` : `${column.label} (${column.unit})`;
+    })],
+    ...result.table.rows.map(row => [...(includeEntityId ? [row.entityId] : []), ...result.table.columns.map(column => {
+      const cell = row.cells[column.key];
+      return clientReady ? clientCellValue(cell) : cellValue(cell);
+    })]),
   ]);
   dataSheet['!autofilter'] = { ref: XLSX.utils.encode_range({ r: 0, c: 0 },
     { r: result.table.rows.length, c: result.table.columns.length - (includeEntityId ? 0 : 1) }) };
   result.table.columns.forEach((column, index) => {
-    if (column.unit === 'ratio') result.table.rows.forEach((_, row) => {
-      const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: index + (includeEntityId ? 1 : 0) })];
-      if (cell?.t === 'n') cell.z = '0.00%';
-    });
+    const colIndex = index + (includeEntityId ? 1 : 0);
+    if (column.unit === 'ratio') {
+      result.table.rows.forEach((_, row) => {
+        const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: colIndex })];
+        if (cell?.t === 'n') cell.z = clientReady ? '0.0%' : '0.00%';
+      });
+    } else if (clientReady) {
+      result.table.rows.forEach((_, row) => {
+        const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: colIndex })];
+        if (cell?.t === 'n') cell.z = Number.isInteger(cell.v) ? '#,##0' : '#,##0.##';
+      });
+    }
   });
+  if (clientReady) {
+    const notes: (string | number | null)[][] = [['项目', '说明']];
+    const formatQ = (value: unknown) => {
+      const parsed = quarterSchema.safeParse(value);
+      return parsed.success ? `${parsed.data.year}Q${parsed.data.quarter}` : null;
+    };
+    const params = result.parameters;
+    const scopeObj = (params.scope && typeof params.scope === 'object' ? params.scope : params) as Record<string, unknown>;
+    const periodText = (() => {
+      if (Array.isArray(params.periods)) {
+        const list = params.periods.map(formatQ).filter((item): item is string => Boolean(item));
+        if (list.length) return list.join('、');
+      }
+      const single = formatQ(params.period);
+      if (single) return single;
+      const start = formatQ(params.start), end = formatQ(params.end);
+      if (start && end) return `${start} 至 ${end}`;
+      const base = formatQ(params.base), current = formatQ(params.current);
+      if (base && current) return `${base} 对比 ${current}`;
+      const from = typeof params.from === 'string' ? params.from : typeof scopeObj.from === 'string' ? scopeObj.from : null;
+      const to = typeof params.to === 'string' ? params.to : typeof scopeObj.to === 'string' ? scopeObj.to : null;
+      if (from && to) return `${from} 至 ${to}`;
+      return null;
+    })();
+    if (periodText) notes.push(['统计期间', periodText]);
+    const scopeParts: string[] = [];
+    const submarkets = Array.isArray(scopeObj.submarkets) ? scopeObj.submarkets.filter((s): s is string => typeof s === 'string') : [];
+    if (submarkets.length) scopeParts.push(`子市场：${submarkets.join('、')}`);
+    const grade = typeof scopeObj.grade === 'string' ? gradeLabel(scopeObj.grade) : null;
+    if (grade) scopeParts.push(`等级：${grade}`);
+    const buildingIds = Array.isArray(scopeObj.buildingIds) ? scopeObj.buildingIds : Array.isArray(params.buildingIds) ? params.buildingIds : [];
+    if (buildingIds.length) scopeParts.push(`指定楼宇 ${buildingIds.length} 栋`);
+    const sourceMap: Record<string, string> = { live: '实时成交台账', history: '历史成交台账', combined: '合并成交台账', catalog: '供应目录', submitted_quarter: '季度填报' };
+    const sourceText = typeof scopeObj.source === 'string' ? sourceMap[scopeObj.source] : typeof params.source === 'string' ? sourceMap[params.source] : null;
+    if (sourceText) scopeParts.push(`数据口径：${sourceText}`);
+    if (scopeParts.length) notes.push(['统计范围', scopeParts.join('；')]);
+    for (const line of result.limitations) notes.push(['口径说明', line]);
+    if (notes.length > 1) append('口径说明', notes);
+    return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
+  }
   if (result.operation === 'cross_aggregate') {
     // Reuse the exact axis/cell validator, then copy original typed cells. No
     // regrouping, pivot aggregate, fresh data read or rounded recomputation.

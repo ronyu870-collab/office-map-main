@@ -13,7 +13,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 45_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 45_000;
 const STREAM_IDLE_TIMEOUT_MS = 30_000;
-const STREAM_TOTAL_TIMEOUT_MS = 95_000;
+const STREAM_TOTAL_TIMEOUT_MS = 140_000;
 
 const timeoutError = () => new ColliersAiClientError('查询超时，请稍后重试。', 504, 'TIMEOUT');
 const disconnectedError = () => new ColliersAiClientError('连接已中断，回答未完整接收。', 503, 'DISCONNECTED');
@@ -104,8 +104,32 @@ export async function saveTurnFeedback(conversationId: string, messageId: string
   }, response => response.text());
 }
 
-export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
-  await download('/export', { conversationId, evidence: { evidenceId, digest } }, 'colliers-ai-result.xlsx', signal);
+export async function downloadEvidenceExcel(
+  conversationId: string,
+  { evidenceId, digest }: EvidenceReference,
+  signal: AbortSignal,
+  variant?: 'internal' | 'client',
+) {
+  await download(
+    '/export',
+    { conversationId, evidence: { evidenceId, digest }, ...(variant === 'client' && { variant }) },
+    variant === 'client' ? 'colliers-ai-client.xlsx' : 'colliers-ai-result.xlsx',
+    signal,
+  );
+}
+
+export async function downloadEvidenceChartPng(
+  conversationId: string,
+  { evidenceId, digest }: EvidenceReference,
+  chartIndex: number,
+  signal: AbortSignal,
+) {
+  await download(
+    '/export',
+    { conversationId, evidence: { evidenceId, digest }, format: 'png', chartIndex },
+    'colliers-ai-chart.png',
+    signal,
+  );
 }
 
 export async function downloadKnowledgeDocument(documentId: string, expectedSourceSha256: string, chunkId: string, signal: AbortSignal) {
@@ -206,7 +230,9 @@ const transport = new DefaultChatTransport<UIMessage>({
   prepareSendMessagesRequest: ({ id, messages, body }) => {
     const last = messages.at(-1);
     if (last?.role !== 'user') throw new Error('Missing user message');
+    const mode = body?.reasoningMode === 'fast' || body?.reasoningMode === 'deep' ? body.reasoningMode : undefined;
     return { body: { conversationId: id, dataClassification: body?.dataClassification, buildingSelection: body?.buildingSelection,
+      ...(mode && { reasoningMode: mode }),
       message: { id: last.id, role: 'user', parts: last.parts.filter(isTextUIPart).map(({ text }) => ({ type: 'text', text })) } } };
   },
   fetch: streamFetch,
@@ -215,6 +241,7 @@ const transport = new DefaultChatTransport<UIMessage>({
 export function createConversationChat(id: string, messages?: UIMessage[], confirmedMessageIds?: string[]) {
   let confirmed = new Set(confirmedMessageIds);
   let pending: { id: string; confirmation?: { title?: string } } | undefined;
+  let lastUnconfirmedAssistant: UIMessage | undefined;
   const chat = new Chat({ id, messages, transport, onData(part) {
     const receipt = part.data;
     if (part.type === 'data-turn-persisted' && receipt && typeof receipt === 'object'
@@ -226,21 +253,34 @@ export function createConversationChat(id: string, messages?: UIMessage[], confi
   return {
     chat,
     isConfirmed: (questionId: string | undefined) => questionId !== undefined && confirmed.has(questionId),
+    takeUnconfirmedAssistant() {
+      const snapshot = lastUnconfirmedAssistant;
+      lastUnconfirmedAssistant = undefined;
+      return snapshot;
+    },
     restore(messages: UIMessage[], confirmedMessageIds?: string[]) {
       confirmed = new Set(confirmedMessageIds);
       chat.messages = messages;
       chat.clearError();
     },
-    async send(message: UIMessage, buildingSelection?: BuildingSelection) {
+    async send(message: UIMessage, buildingSelection?: BuildingSelection, reasoningMode?: 'auto' | 'fast' | 'deep') {
       const previous = chat.messages;
       const turn: NonNullable<typeof pending> = { id: message.id };
       pending = turn;
+      lastUnconfirmedAssistant = undefined;
       try {
-        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection } });
+        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection,
+          ...(reasoningMode === 'fast' || reasoningMode === 'deep' ? { reasoningMode } : {}) } });
         if (turn.confirmation) confirmed.add(message.id);
         return turn.confirmation;
       } finally {
-        if (!turn.confirmation) chat.messages = previous;
+        if (!turn.confirmation) {
+          const added = chat.messages.slice(previous.length);
+          const partial = added.findLast(item => item.role === 'assistant'
+            && item.parts.some(part => isTextUIPart(part) && part.text.trim().length > 0));
+          if (partial) lastUnconfirmedAssistant = { ...partial, parts: [...partial.parts] };
+          chat.messages = previous;
+        }
       }
     },
   };

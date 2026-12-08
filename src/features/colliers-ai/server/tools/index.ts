@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import {
@@ -9,13 +10,15 @@ import { mayDiscloseToModel, type DataClassification, type ModelProvider } from 
 import { errorDetails } from '../errors';
 import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
 import { resultContext } from '../../result-context';
+import { INTERNAL_ONLY_EXPORT_TOOLS } from '../../tool-labels';
 import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
 import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
-import { buildBrochureMatrix } from './brochureClauses';
+import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './brochureClauses';
 import { readBusinessTool } from './read';
-import { comparisonOptions, isKnowledgeTool, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
+import { comparisonOptions, isKnowledgeTool, mapContextTools, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 
 const descriptions: Record<ToolName, string> = {
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
@@ -41,6 +44,7 @@ const descriptions: Record<ToolName, string> = {
   query_inventory: '按 building_id 查询已核验、源记录标注为空置的销控单元；以来源快照为准。',
   query_floor_info: '按 building_id 查询楼栋、楼层及获权单元面积和状态。重复出现的楼层面积不得逐行相加。',
   get_building_assets: '按 building_id 查真实且获权的项目资料与图片目录元数据。通过正式资料入口读取原件。',
+  calculate_lease_economics: '基于给定承租面积、租期及各候选楼宇的日/月租金、物业费、免租期、递增和装补参数，由服务端精确计算表观月租金、折算净有效租金、免租节省与全租期净总成本（TCO）并生成对比图。',
 };
 
 export type ToolReceipt = { name: ToolName; input: ToolInput; evidence: Evidence[]; result?: QueryResult; toolCallId?: string; knowledgeRevision?: string; unindexedAuthorizedCount?: number };
@@ -85,10 +89,12 @@ export function createBusinessTools(input: {
   onModelEvidence?: (input: { sources?: string[]; permissionDenied?: boolean; conflicting?: boolean }) => void;
   disclosureMode?: DisclosureMode;
   maxCalls?: number;
+  disabledTools?: Iterable<string>;
 }) {
   const { context, authority, destination } = input;
   const mode = input.disclosureMode ?? conversationDisclosureMode();
   const disclosure = mode === 'strict' ? knowledgeDisclosure(destination) : undefined;
+  const disabled = new Set(input.disabledTools ?? []);
   let state = input.previous;
   let calls = 0;
   let stateCall = 0;
@@ -109,6 +115,7 @@ export function createBusinessTools(input: {
         const signal = options.abortSignal ?? context.request.signal;
         const request = new Request(context.request.url, { headers: context.request.headers, signal });
         try {
+          if (disabled.has(name)) throw new Error('AGENT_TOOL_DISABLED');
           const call = ++calls;
           if (call > maxCalls) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
           if (name === 'query_map_selection' && !input.mapSelection) throw new Error('QUERY_DENIED');
@@ -120,7 +127,9 @@ export function createBusinessTools(input: {
             if (name === 'query_map_selection') effective = { ...input.mapSelection };
             else if (single && ids.length === 1) effective = { ...effective, building_id: ids[0] };
             else if (name === 'compare_buildings') effective = { ...effective, building_ids: ids };
+            else if (name === 'search_knowledge_base') effective = { ...effective, buildingIds: ids };
             else if (mapGroupTools.some(tool => tool === name)) effective = { ...effective, buildingIds: ids };
+            else if (mapContextTools.some(tool => tool === name)) { /* context/research/economics tools keep validated params */ }
             else throw new Error('QUERY_DENIED');
           }
           if (name === 'query_market_trend' && !effective.metric && Array.isArray(effective.metrics) && effective.metrics.length > 1) {
@@ -131,6 +140,13 @@ export function createBusinessTools(input: {
           const toolContext = { ...context, request };
           const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification, input.scheduleKnowledge);
           if (!('evidence' in data)) return { status: 'clarification' as const, reason: data.reason, detail: data.explicitFilter };
+          if (input.mapSelection && name === 'read_knowledge_passage') {
+            const allowedIds = new Set(input.mapSelection.ids.map(id => id.toLowerCase()));
+            const passageBuildings = data.evidence.evidence.flatMap(item => item.entityIds);
+            if (!passageBuildings.length || passageBuildings.some(id => !allowedIds.has(id.toLowerCase()))) {
+              throw new Error('QUERY_DENIED');
+            }
+          }
           const evidence = [...data.evidence.evidence, ...('additionalEvidence' in data ? data.additionalEvidence : [])];
           await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
           const result = 'result' in data ? data.result : undefined;
@@ -167,38 +183,76 @@ export function createBusinessTools(input: {
             }
           }
           const knowledge = 'knowledgeRevision' in data ? data : undefined;
-          const receipt = { name, input: effective, evidence, result, toolCallId: options.toolCallId, ...(knowledge && {
+          const brochureWrapper = knowledge && name === 'compare_brochure_clauses'
+            ? (() => {
+                const parsed = toolSchemas.compare_brochure_clauses.parse(effective);
+                const buildingIds = parsed.buildingIds.map(id => id.toLowerCase());
+                const restricted = evidence.some(item => item.accessPolicy.classification === 'restricted');
+                return createEvidence({
+                  sourceType: 'compare_brochure_clauses',
+                  sourceVersion: createHash('sha256').update(JSON.stringify([effective, evidence.map(item => item.digest)])).digest('hex'),
+                  observedAt: null,
+                  period: null,
+                  entityIds: buildingIds,
+                  metric: 'brochure_clause_matrix',
+                  unit: null,
+                  scope: { toolCallId: options.toolCallId, buildingIds, topics: parsed.topics },
+                  value: { topics: parsed.topics, buildingIds },
+                  quality: { evidenceCount: evidence.length },
+                  accessPolicy: accessPolicy(context.actor, {
+                    ...authority,
+                    classification: restricted ? 'restricted' : 'internal',
+                    exportAllowedAtRead: authority.grants.includes('export:internal') && !restricted && evidence.length > 0,
+                  }),
+                });
+              })()
+            : undefined;
+          const storedEvidence = brochureWrapper ? [brochureWrapper, ...evidence] : evidence;
+          const receipt = { name, input: effective, evidence: storedEvidence, result, toolCallId: options.toolCallId, ...(knowledge && {
             knowledgeRevision: knowledge.knowledgeRevision, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount,
           }) };
           await input.beforeResult?.(receipt);
-          const restored = knowledge && await restoreKnowledgeCitations(toolContext, evidence, knowledge.knowledgeRevision, { mode, disclosure });
-          // Entity resolution supplies a lookup result without replacing the current filter scope.
-          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state)) {
+          const restored = knowledge && await restoreKnowledgeCitations(toolContext, storedEvidence, knowledge.knowledgeRevision, { mode, disclosure });
+          // Entity resolution and deterministic cost calculators do not replace the active data query scope.
+          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state) && name !== 'calculate_lease_economics') {
             stateCall = call;
             state = next;
           }
           input.onResult(receipt, state);
           const citations = restored && restored.citations;
-          if (knowledge && citations) {
+          if (knowledge && citations && restored) {
             knowledgeReceipts.set(options.toolCallId, receipt);
+            const brochureNames = name === 'compare_brochure_clauses'
+              ? await resolveBrochureBuildingNames(toolContext, effective, citations) : undefined;
+            const matrix = name === 'compare_brochure_clauses'
+              ? buildBrochureMatrix(effective, citations, brochureNames) : undefined;
+            const exportableRows = matrix && canExportBrochureMatrix(restored.liveEvidence, citations, authority.grants.includes('export:internal'), restored.unavailable)
+              ? matrix.buildings.map(building => building.buildingId) : undefined;
+            const buildings = matrix?.buildings.map(({ buildingId, buildingName }) => ({ buildingId, name: buildingName }));
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
-              citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: evidence.map(summarizeEvidence),
-              ...(name === 'compare_brochure_clauses' && { matrix: buildBrochureMatrix(effective, citations) }),
+              citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: storedEvidence.map(summarizeEvidence),
+              ...(matrix && { matrix, buildings }),
+              ...(exportableRows && { exportableRows, clientExportable: true }),
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
           const table = summary ?? result?.table;
           const buildings = result && table && resultBuildings(name, effective, { ...result, table });
+          const exportable = evidence.every(item => item.accessPolicy.exportAllowedAtRead);
+          const clientExportable = exportable
+            && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)
+            && evidence.every(item => item.accessPolicy.classification !== 'restricted');
           return {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
             evidence: evidence.map(summarizeEvidence), coverage, table, buildings,
             context: resultContext({ ...effective, metric: next.input.metric, field: next.input.field }),
             chart: 'chart' in data ? data.chart : undefined,
+            charts: 'charts' in data ? (data.charts as ResultChart[] | undefined) : undefined,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
-            exportableRows: evidence.every(item => item.accessPolicy.exportAllowedAtRead)
-              ? table?.rows.map(row => row.entityId) : undefined,
+            exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
+            clientExportable: clientExportable || undefined,
             limitations: result?.limitations,
-            modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
+            modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || (!input.mapSelection || name === 'calculate_lease_economics') && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
               ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
               dataClassification: policy.classification, externalModelForbidden: policy.externalModel === 'prohibited',
             }, process.env))),
@@ -216,7 +270,7 @@ export function createBusinessTools(input: {
       },
       toModelOutput: async ({ output, toolCallId }) => {
         if (output.status === 'error') {
-          if (output.code === 'FORBIDDEN') input.onModelEvidence?.({ permissionDenied: true });
+          if (output.code === 'FORBIDDEN' || output.code === 'TOOL_DISABLED') input.onModelEvidence?.({ permissionDenied: true });
           return { type: 'text', value: output.message };
         }
         if (output.status === 'clarification') return { type: 'text', value: output.message ?? '请明确行业范围。' };
@@ -227,8 +281,9 @@ export function createBusinessTools(input: {
               if (name === 'compare_brochure_clauses') {
                 const { citations } = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, disclosure });
                 if (citations.every(citation => citation.passages.every(passage => passage.modelAllowed))) {
-                  const matrix = buildBrochureMatrix(receipt.input, citations);
-                  if (mode === 'strict') receipt.evidence.forEach(item => input.onKnowledgeDisclosed?.(item));
+                  const buildingNames = await resolveBrochureBuildingNames(context, receipt.input, citations);
+                  const matrix = buildBrochureMatrix(receipt.input, citations, buildingNames);
+                  if (mode === 'strict') receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').forEach(item => input.onKnowledgeDisclosed?.(item));
                   input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)),
                     conflicting: matrix.buildings.some(row => row.clauses.some(cell => cell.status === 'conflict')) });
                   return { type: 'json', value: { matrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
@@ -289,5 +344,6 @@ export function createBusinessTools(input: {
     check_period_coverage: make('check_period_coverage'), query_transaction_summary: make('query_transaction_summary'),
     query_transaction_records: make('query_transaction_records'), query_inventory: make('query_inventory'),
     query_floor_info: make('query_floor_info'), get_building_assets: make('get_building_assets'),
+    calculate_lease_economics: make('calculate_lease_economics'),
   };
 }

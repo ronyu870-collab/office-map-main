@@ -98,7 +98,15 @@ async function outlineLogo(data: Buffer, width: number, height: number) {
 }
 
 /** Prepare the same proportionate embedded photo for both Office and PDF. */
-export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, background: string, shade?: string, shadeDirection?: 'horizontal', logo?: Extract<PitchMark, { kind: 'image' }>['logo']) {
+export async function preparePitchExportImage(
+  media: PitchMedia,
+  box: PitchBox,
+  background: string,
+  shade?: string,
+  shadeDirection?: 'horizontal',
+  logo?: Extract<PitchMark, { kind: 'image' }>['logo'],
+  shadeStops?: readonly (readonly [number, number])[],
+) {
   const { buffer, format } = await readPitchImage(media.src);
   const input = sharp(buffer, { limitInputPixels: 32_000_000 });
   const metadata = await input.metadata();
@@ -132,7 +140,7 @@ export async function preparePitchExportImage(media: PitchMedia, box: PitchBox, 
   if (!logo) resized = resized.flatten({ background });
   if (shade && fit === 'cover') {
     const horizontal = shadeDirection === 'horizontal';
-    const stops = (horizontal ? pitchAtelierShade : pitchHeroShade).map(([offset, opacity]) => `<stop offset="${offset}%" stop-color="${shade}" stop-opacity="${opacity}"/>`).join('');
+    const stops = (shadeStops ?? (horizontal ? pitchAtelierShade : pitchHeroShade)).map(([offset, opacity]) => `<stop offset="${offset}%" stop-color="${shade}" stop-opacity="${opacity}"/>`).join('');
     const gradient = Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="shade" x2="${horizontal ? 1 : 0}" y2="${horizontal ? 0 : 1}">${stops}</linearGradient></defs><rect width="100%" height="100%" fill="url(#shade)"/></svg>`);
     const photo = await resized.png().toBuffer();
     const data = await sharp(photo).composite([{ input: gradient }]).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
@@ -282,7 +290,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           break;
         }
         case 'image': {
-          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade, mark.shadeDirection, mark.logo);
+          const image = await preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas, mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops);
           slide.addImage({ ...toInches(image.box), data: `data:image/${mark.logo ? 'png' : 'jpeg'};base64,${image.data.toString('base64')}`, altText: mark.media.alt });
           break;
         }

@@ -16,6 +16,7 @@ import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import { readKnowledgeTool, type KnowledgeScheduler } from './knowledge';
 import { resultBarChart } from './barChart';
 import { compareBuildings } from './compare';
+import { calculateLeaseEconomics } from './economics';
 import { readLeaseExpiryLeads } from './leaseExpiry';
 import { readBuildingDistribution, readRentVacancyRelationship } from './quarterlyAnalysis';
 import { readFutureSupply, readSubmarketProfiles } from './project';
@@ -110,6 +111,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     }
     case 'get_building_assets':
       return queryBuildingAssets(context, toolSchemas.get_building_assets.parse(input).building_id);
+    case 'calculate_lease_economics':
+      return calculateLeaseEconomics(context, toolSchemas.calculate_lease_economics.parse(input));
     case 'query_inventory':
     case 'query_floor_info': {
       const p = toolSchemas[name].parse(input);
@@ -119,11 +122,39 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'search_buildings': {
       const p = toolSchemas.search_buildings.parse(input);
       const scope = await scoped(context, p);
-      const bounds = [[p.minArea, 'totalArea', 'gte'], [p.maxArea, 'totalArea', 'lte'],
-        [p.minRent, 'netEffectiveRent', 'gte'], [p.maxRent, 'netEffectiveRent', 'lte']] as const;
-      const terms = bounds.flatMap(([value, field, operator]) => value === undefined ? [] : [{ field, operator, value: String(value) }]);
-      const fields = [...new Set(terms.map(term => term.field))];
-      const period = fields.length ? await formalPeriod(context, scope, p.period, [fields]) : null;
+      // Exact decimal shift (divide percentage by 100) without rounding threshold precision.
+      const pctToRatio = (value: number) => {
+        const plain = value.toString();
+        if (/[eE]/.test(plain)) {
+          const [coeff, expStr] = plain.split(/[eE]/);
+          return `${coeff}e${Number(expStr) - 2}`;
+        }
+        const [intPart, fracPart = ''] = plain.split('.');
+        const digits = `${intPart.padStart(3, '0')}${fracPart}`;
+        const splitAt = digits.length - fracPart.length - 2;
+        const head = digits.slice(0, splitAt).replace(/^0+(?=\d)/, '') || '0';
+        const tail = digits.slice(splitAt).replace(/0+$/, '');
+        return tail ? `${head}.${tail}` : head;
+      };
+      const bounds = [
+        [p.minArea, 'totalArea', 'gte'], [p.maxArea, 'totalArea', 'lte'],
+        [p.minRent, 'netEffectiveRent', 'gte'], [p.maxRent, 'netEffectiveRent', 'lte'],
+        [p.minVacantArea, 'vacantArea', 'gte'], [p.maxVacantArea, 'vacantArea', 'lte'],
+        [p.minHeight, 'height', 'gte'], [p.maxHeight, 'height', 'lte'],
+        [p.minFloors, 'floors', 'gte'], [p.minParking, 'parking', 'gte'],
+      ] as const;
+      const ratioBounds = [
+        [p.minVacancyPct, 'vacancyRate', 'gte'],
+        [p.maxVacancyPct, 'vacancyRate', 'lte'],
+      ] as const;
+      const terms = [
+        ...bounds.flatMap(([value, field, operator]) => value === undefined ? [] : [{ field, operator, value: String(value) }]),
+        ...ratioBounds.flatMap(([value, field, operator]) => value === undefined ? [] : [{ field, operator, value: pctToRatio(value) }]),
+      ];
+      const fields = [...new Set(terms.flatMap((term): NumericField[] =>
+        term.field === 'vacancyRate' ? ['totalArea', 'vacantArea'] : [term.field]))];
+      const quarterRequired = fields.filter(field => field === 'totalArea' || field === 'vacantArea' || field === 'netEffectiveRent');
+      const period = quarterRequired.length ? await formalPeriod(context, scope, p.period, [quarterRequired]) : null;
       return queryMarket(context, { operation: 'list', scope, period, fields,
         filter: terms.length ? { operator: 'and', terms } : undefined }, p.limit ?? 50);
     }
@@ -152,9 +183,20 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         Promise.all(groups.map(fields => queryPeriodCoverage(context, { scope, period, fields }))),
       ]);
       const additionalEvidence = coverages.flatMap(coverage => coverage.evidence.evidence);
-      const chart = result.result.operation === 'group_aggregate'
-        ? resultBarChart(result.result, 'value', 'vertical', `${period.year}Q${period.quarter}子市场${metricLabels[metrics[0]]}对比`)
-        : undefined;
+      const groupCharts = result.result.operation === 'group_aggregate'
+        ? metrics.flatMap(metric => {
+            const built = resultBarChart(
+              result.result,
+              'value',
+              'vertical',
+              `${period.year}Q${period.quarter}子市场${metricLabels[metric]}对比`,
+              metrics.length > 1 ? metric : undefined,
+            );
+            return built ? [built] : [];
+          })
+        : [];
+      const chart = groupCharts[0];
+      const charts = groupCharts.length > 1 ? groupCharts : undefined;
       if (metrics.length === 1) return { ...result, coverage: coverages[0].assessment, additionalEvidence, chart };
 
       const primary = result.evidence.evidence[0];
@@ -169,7 +211,7 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       });
       const annotated = { ...result.result, parameters: { ...result.result.parameters, coverageByMetric },
         limitations: [...result.result.limitations, ...notes] };
-      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence, chart };
+      return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence, chart, charts };
     }
     case 'query_market_trend': {
       const p = toolSchemas.query_market_trend.parse(input);
@@ -196,10 +238,10 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         sort: p.sort, direction: p.direction, topN: p.limit ?? (details ? 10 : 50),
       }, { category: p.category, districts: p.districts, includeRecordMetadata: details });
       if (!('result' in read) || !('groupBy' in p)) return read;
-      const groupLabels = { submarket: '子市场', building: '楼宇', industry: '行业', area_band: '面积区间' } as const;
+      const groupLabels = { quarter: '季度', submarket: '子市场', building: '楼宇', industry: '行业', area_band: '面积区间' } as const;
       const group = p.groupBy && Object.hasOwn(groupLabels, p.groupBy) ? p.groupBy as keyof typeof groupLabels : undefined;
       const chart = group && read.result
-        ? resultBarChart(read.result, 'area', 'horizontal', `各${groupLabels[group]}租赁成交面积`)
+        ? resultBarChart(read.result, 'area', group === 'quarter' ? 'vertical' : 'horizontal', `各${groupLabels[group]}租赁成交面积`)
         : undefined;
       return { ...read, chart };
     }

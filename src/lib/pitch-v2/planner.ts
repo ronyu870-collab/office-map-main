@@ -113,11 +113,13 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
 type Intent = ReturnType<typeof pitchIntent>;
 
 const formats = {
-  cover: 'atelier-editorial', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
+  cover: 'atelier-editorial', agenda: 'colliers-agenda', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
   'executive-summary': 'board-brief', 'dual-showcase': 'side-by-side',
   'renewal-relocation': 'cash-columns', 'mep-esg': 'specification', 'monograph-spread': 'detail-pair',
   'cost-waterfall': 'bridge', 'positioning-matrix': 'quadrants', 'location-schematic': 'transit',
   'stacking-plan': 'vertical', 'credentials-team': 'method-team', 'closing-contact': 'contact',
+  'scenario-options': 'three-columns', 'case-study': 'editorial-case',
+  'fee-structure': 'milestone-fees', 'workstream-roadmap': 'swimlane-gantt',
   'chart-insight': 'kpi-band-chart', 'kpi-showcase': 'hero-four-up', 'property-gallery': 'three-up-cards',
   spotlight: 'data-only', comparison: 'matrix-table', 'decision-matrix': 'three-pillar-verdict',
   'cost-model': 'executive-ledger', timeline: 'milestone-track', freeform: 'two-column-story',
@@ -359,9 +361,10 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const visibility = privatePitchPattern.test(input.prompt) ? splitPitchBrief(input.prompt) : undefined;
   if (visibility) input = { ...input, prompt: visibility.text || '北京办公选址' };
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
+  const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
   const language = input.language ?? referral?.language;
   const tone = input.tone ?? inferPitchTone(input.prompt);
-  const handoffSummary = [input.handoffSummary, referral?.brief].filter(Boolean).join(' · ');
+  const handoffSummary = [input.handoffSummary, referral?.brief, source?.brief].filter(Boolean).join(' · ');
   const intent = pitchIntent(input.prompt, handoffSummary);
   const promptMaterial = extractBriefMaterial(input.prompt);
   const promptBudget = promptMaterial.budgetInput !== undefined || promptMaterial.rentBudget !== undefined
@@ -397,7 +400,6 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   }
   if (input.handoff?.source.kind === 'submarket') intent.scope.submarkets = intent.submarkets = [input.handoff.source.key];
 
-  const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
   const imported = await Promise.all((material?.quotes ?? []).filter(quote => !privatePitchPattern.test(quote.name)).map(async quote => {
     const options = await ports.searchBuildings({ keyword: quote.name, limit: 4, period: referral?.period });
     const exact = options.filter(row => briefNameKey(row.name) === briefNameKey(quote.name));

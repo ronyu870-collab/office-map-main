@@ -83,12 +83,13 @@ describe('AI research report services', () => {
     cited.assistant.parts.push({ type: 'dynamic-tool', toolName: 'read_knowledge_passage', toolCallId: 'read',
       state: 'output-available', input, output: { status: 'ok', excerpt } });
     const history: ConversationHistory = {
-      conversation: { ...identity, id, createdAt: '2026-12-04T00:00:00Z', permissionRevision: revision },
+      conversation: { ...identity, id, title: '自定义研报标题', createdAt: '2026-12-04T00:00:00Z', permissionRevision: revision },
       turns: [turn(1, '合法的既有摘要'), cited, turn(3, '追问复述 ' + excerpt)],
     };
     mocks.verify.mockResolvedValue(identity);
     mocks.read.mockResolvedValue(history);
     const before = await loadAiWebReport(db, id, replayActor, request);
+    expect(before?.headline).toBe('自定义研报标题');
     expect(before?.executiveSummary).toContain(excerpt);
     expect(before?.table.rows).toHaveLength(1);
 

@@ -14,8 +14,15 @@ export function pitchEvidenceDomain(tool: string) {
     case 'query_map_selection':
     case 'search_buildings':
     case 'rank_buildings':
+    case 'compare_buildings':
     case 'query_market_metrics':
-    case 'query_market_trend': return 'quarter';
+    case 'query_market_trend':
+    case 'query_building_distribution':
+    case 'query_rent_vacancy_relationship':
+    case 'query_future_supply':
+    case 'query_submarket_profile':
+    case 'search_research_reports':
+    case 'compare_brochure_clauses': return 'quarter';
     case 'query_transaction_summary':
     case 'query_transaction_records': return 'lease';
     default: return undefined;

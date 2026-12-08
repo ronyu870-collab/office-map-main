@@ -13,7 +13,8 @@ import { STARTER_PROMPTS, type ConversationSummary, type ToolOutputPayload } fro
 import AiPage from './page';
 
 const mocks = vi.hoisted(() => ({
-  session: vi.fn(), appSession: vi.fn(), setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), createUrl: vi.fn(), revokeUrl: vi.fn(),
+  session: vi.fn(), appSession: vi.fn(), setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(),
+  createUrl: vi.fn(), revokeUrl: vi.fn(),
 }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: mocks.appSession }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
@@ -21,8 +22,8 @@ vi.mock('@/src/services/Auth', () => ({ getSessionFast: mocks.session }));
 vi.mock('echarts/core', () => ({
   use: vi.fn(), init: () => ({ setOption: mocks.setOption, resize: mocks.resize, dispose: mocks.dispose }),
 }));
-vi.mock('echarts/charts', () => ({ LineChart: {}, BarChart: {} }));
-vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, TooltipComponent: {} }));
+vi.mock('echarts/charts', () => ({ LineChart: {}, BarChart: {}, ScatterChart: {} }));
+vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, TooltipComponent: {}, MarkLineComponent: {} }));
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 const api = '/api/v2/ai';
@@ -675,7 +676,7 @@ describe('/ai', () => {
     expect(String(mutations[2][1]?.body)).not.toContain(reference.digest);
   });
 
-  it('取消已经开始的流，移除中断内容并恢复草稿', async () => {
+  it('取消已经开始的流，保留未保存内容可复制并恢复草稿，清除后移除', async () => {
     let signal: AbortSignal | null | undefined;
     mockApi({ chat: init => stream(writer => {
       signal = init?.signal;
@@ -689,8 +690,13 @@ describe('/ai', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止' }));
     expect(await screen.findByText('已停止生成。')).toBeInTheDocument();
     expect(signal?.aborted).toBe(true);
-    expect(screen.queryByText('尚未完成')).not.toBeInTheDocument();
+    const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
+    expect(within(unconfirmed).getByText('尚未完成')).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制回答' })).toBeVisible();
+    expect(within(unconfirmed).queryByRole('button', { name: '有帮助' })).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('比较两个季度');
+    fireEvent.click(within(unconfirmed).getByRole('button', { name: '移除暂存内容' }));
+    expect(screen.queryByText('尚未完成')).not.toBeInTheDocument();
   });
 
   it('取消后一次点击原样重试，先发送原 ID，再按审计回执换新 ID', async () => {
@@ -820,7 +826,7 @@ describe('/ai', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each([35_000, 95_000])('原始 SSE 心跳可跨过 30 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
+  it.each([35_000, 140_000])('原始 SSE 心跳可跨过 30 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
     let writer!: ReadableStreamDefaultController<Uint8Array>;
     let questionId!: string;
     let requestSignal: AbortSignal | null | undefined;
@@ -842,12 +848,13 @@ describe('/ai', () => {
     const send = screen.getByRole('button', { name: '发送' });
     expect(send).toBeEnabled();
     fireEvent.click(send);
-    for (let elapsed = 10_000; elapsed < duration; elapsed += 10_000) {
+    const remainder = duration % 10_000 || 10_000;
+    for (let elapsed = 10_000; elapsed <= duration - remainder; elapsed += 10_000) {
       await advance(10_000);
       writer.enqueue(encoder.encode(': keep-alive\n\n'));
       await advance(0);
     }
-    await advance(duration % 10_000 - 1);
+    await advance(remainder - 1);
     expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
     expect(detailCalls()).toHaveLength(0);
     if (duration === 35_000) {
@@ -860,7 +867,7 @@ describe('/ai', () => {
         writer.close();
       });
       expect(screen.getByText('慢工具已完成。')).toBeVisible();
-      await advance(95_000);
+      await advance(140_000);
       expect(requestSignal?.aborted).toBe(false);
       expect(detailCalls()).toHaveLength(0);
     } else {
@@ -1097,9 +1104,12 @@ describe('/ai', () => {
     await openHistory();
     await sendQuestion('保持幂等的问题');
     expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('连接已中断');
-    expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
+    const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
+    expect(within(unconfirmed).getByText('生成了但未确认落盘')).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制回答' })).toBeVisible();
     view.unmount();
     render(<AiPage />);
+    expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
     const retry = await screen.findByRole('button', { name: '重试' });
     await waitFor(() => expect(retry).toBeEnabled());
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('保持幂等的问题');
@@ -1501,5 +1511,400 @@ describe('/ai', () => {
     fireEvent.click(await screen.findByRole('button', { name: emptyHistoryLabel }));
     expect(await screen.findByRole('alert')).toHaveTextContent('当前账号已无法查看此会话');
     expect(screen.queryByRole('button', { name: emptyHistoryLabel })).not.toBeInTheDocument();
+  });
+
+  it('渲染楼书条款对比矩阵、折叠原件卡片、支持导出/提案与网页研报入口，撤权后隐藏矩阵', async () => {
+    vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+    const b1 = '11111111-1111-4111-8111-111111111111';
+    const b2 = '22222222-2222-4222-8222-222222222222';
+    const docId = '33333333-3333-4333-8333-333333333333';
+    const chunkId = '44444444-4444-4444-8444-444444444444';
+    const sha = 'a'.repeat(64);
+    mockApi({
+      existing: true,
+      detail: () => Response.json({
+        conversation: { ...conversation, title: '两栋楼空调与净高比对' },
+        confirmedMessageIds: ['u-matrix'],
+        messages: [
+          { id: 'u-matrix', role: 'user', parts: [{ type: 'text', text: '对比两栋楼空调加时费和净高' }] },
+          {
+            id: 'a-matrix', role: 'assistant', parts: [
+              {
+                type: 'dynamic-tool', toolName: 'compare_brochure_clauses', toolCallId: 'tc-matrix', state: 'output-available',
+                input: { buildingIds: [b1, b2], topics: ['hvac', 'height'] },
+                output: {
+                  status: 'ok',
+                  evidence: [reference],
+                  exportableRows: [b1, b2],
+                  buildings: [{ buildingId: b1, name: '国贸大厦A座' }, { buildingId: b2, name: '正大中心' }],
+                  citations: [{
+                    documentId: docId, title: '国贸大厦A座2025楼书', buildingId: b1, buildingName: '国贸大厦A座', sourceSha256: sha,
+                    passages: [{ chunkId, locator: '第 4 页', pageNumber: 4, sectionLabel: '机电配置', excerpt: '空调加时费 500 元/小时', modelAllowed: true }],
+                  }],
+                  matrix: {
+                    topics: [{ id: 'hvac', label: '空调与加时费' }, { id: 'height', label: '净高与层高' }],
+                    buildings: [
+                      {
+                        buildingId: b1, buildingName: '国贸大厦A座',
+                        clauses: [
+                          { topic: 'hvac', status: 'conflict', summary: '400 元/小时 / 500 元/小时', sources: [{ documentId: docId, title: '国贸大厦A座2025楼书', chunkId, locator: '第 4 页', excerpt: '空调加时费 500 元/小时' }] },
+                          { topic: 'height', status: 'disclosed', summary: '净高 2.85 米', sources: [{ documentId: docId, title: '国贸大厦A座2025楼书', chunkId, locator: '第 4 页', excerpt: '净高 2.85 米' }] },
+                        ],
+                      },
+                      {
+                        buildingId: b2, buildingName: '正大中心',
+                        clauses: [
+                          { topic: 'hvac', status: 'undisclosed', summary: null, sources: [] },
+                          { topic: 'height', status: 'disclosed', summary: '净高 3.0 米', sources: [] },
+                        ],
+                      },
+                    ],
+                  },
+                  modelAllowed: true,
+                },
+              },
+              { type: 'text', text: '两栋楼在空调加时费上存在版本差异，建议签前复核。' },
+            ],
+          },
+        ],
+        evidence: [],
+      }),
+      document: () => apiError('DOCUMENT_UNAVAILABLE', 404),
+    });
+    render(<AiPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+    const matrixTable = await screen.findByRole('table', { name: '楼书条款对比' });
+    expect(within(matrixTable).getByText('国贸大厦A座')).toBeVisible();
+    expect(within(matrixTable).getByText('版本冲突 · 待核')).toBeVisible();
+    expect(within(matrixTable).getByText('未披露')).toBeVisible();
+    expect(screen.getByText('查看引用的原件（1 份）')).toBeVisible();
+    expect(screen.getByRole('button', { name: '导出 Excel' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '楼书条款对比 · 加入提案' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '网页研报' })).toHaveAttribute('href', `/research/ai/${conversation.id}`);
+
+    fireEvent.click(screen.getByText('查看引用的原件（1 份）'));
+    fireEvent.click(screen.getByRole('button', { name: '查看原件' }));
+    await waitFor(() => expect(screen.queryByRole('table', { name: '楼书条款对比' })).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent('权限已变更或原件已下线');
+  });
+
+  it('支持多工具视图标签切换、多指标图表切换与 PNG 导出、表格排序筛选勾选联动、客户版导出与富文本表格复制', async () => {
+    const b1 = '11111111-1111-4111-8111-111111111111';
+    const b2 = '22222222-2222-4222-8222-222222222222';
+    const b3 = '33333333-3333-4333-8333-333333333333';
+    const extraBuildings = Array.from({ length: 7 }, (_, i) => ({
+      buildingId: `44444444-4444-4444-8444-00000000000${i + 1}`,
+      name: `扩展楼宇${i + 1}`,
+      rent: 200 + i * 10,
+      vacancy: 0.08 + i * 0.01,
+    }));
+    const allBuildings = [
+      { buildingId: b1, name: '国贸大厦A座', rent: 320, vacancy: 0.05 },
+      { buildingId: b2, name: '正大中心', rent: 290, vacancy: 0.14 },
+      { buildingId: b3, name: '中国尊', rent: 360, vacancy: 0.04 },
+      ...extraBuildings,
+    ];
+    const exportPayloads: unknown[] = [];
+    const scatterChart: ResultChart = {
+      version: 'result-chart/1', resultId: '55555555-5555-4555-8555-555555555555', tableId: 'relationship',
+      request: { kind: 'scatter', x: 'rent', y: 'vacancy', title: 'CBD 租金与空置率关系' },
+      kind: 'scatter', title: 'CBD 租金与空置率关系', xLabel: '净有效租金', yLabel: '空置率', xUnit: 'CNY/m2/month', yUnit: 'ratio',
+      points: [
+        { label: '国贸大厦A座', x: 260, y: 4, xText: '260', yText: '4.0', xCell: null, yCell: { entityId: b1, key: 'vacancy', sourceIds: [] }, state: 'valid' },
+        { label: '正大中心', x: 320, y: 8, xText: '320', yText: '8.0', xCell: null, yCell: { entityId: b2, key: 'vacancy', sourceIds: [] }, state: 'valid' },
+        { label: '中国尊', x: 380, y: 14, xText: '380', yText: '14.0', xCell: null, yCell: { entityId: b3, key: 'vacancy', sourceIds: [] }, state: 'valid' },
+      ],
+      summary: [], limitations: [], renderedCount: 3, unknownCount: 0, connectNulls: false, zeroBaseline: true,
+    };
+    const num = (n: number) => ({ exact: { numerator: String(n), denominator: '1' }, numeric: n });
+    const histogramChart: ResultChart = {
+      version: 'result-chart/1', resultId: '66666666-6666-4666-8666-666666666666', tableId: 'distribution',
+      request: { kind: 'histogram', title: 'CBD 净有效租金分布' },
+      kind: 'histogram', title: 'CBD 净有效租金分布', xLabel: '净有效租金', yLabel: '楼宇数量', xUnit: 'CNY/m2/month', yUnit: 'count',
+      points: [
+        { label: '净有效租金 [200, 300)', x: '200–300', y: 5, xText: '200–300', yText: '5', xCell: null, yCell: { entityId: 'b0', key: 'count', sourceIds: [] }, state: 'valid' },
+        { label: '净有效租金 [300, 400]', x: '300–400', y: 5, xText: '300–400', yText: '5', xCell: null, yCell: { entityId: 'b1', key: 'count', sourceIds: [] }, state: 'valid' },
+      ],
+      distribution: {
+        label: '净有效租金', unit: 'CNY/m2/month', validCount: 10, excludedCount: 0, outlierCount: 0, assessment: 'iqr_1_5', sourceIds: [],
+        stats: {
+          min: num(200), p05: num(205), q1: num(230), median: num(280), q3: num(320), p95: num(355), max: num(360),
+          mean: num(280), lowerFence: num(95), upperFence: num(455), lowerWhisker: num(200), upperWhisker: num(360),
+        },
+      },
+      summary: [], limitations: [], renderedCount: 2, unknownCount: 0, connectNulls: false, zeroBaseline: true,
+    };
+
+    const writeClipboard = vi.fn<(items: FakeClipboardItem[]) => Promise<void>>(async () => undefined);
+    class FakeClipboardItem {
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { write: writeClipboard, writeText: vi.fn(async () => undefined) },
+    });
+
+    mockApi({
+      existing: true,
+      detail: () => Response.json({
+        conversation: { ...conversation, title: 'CBD 租金空置综合分析' },
+        confirmedMessageIds: ['u-p1'],
+        messages: [
+          { id: 'u-p1', role: 'user', parts: [{ type: 'text', text: '分析 CBD 楼宇租金和空置分布' }] },
+          {
+            id: 'a-p1', role: 'assistant', parts: [
+              {
+                type: 'dynamic-tool', toolName: 'query_submarket_profile', toolCallId: 'tc-profile', state: 'output-available',
+                input: { submarket: 'CBD' },
+                output: {
+                  status: 'ok', evidence: [reference], modelAllowed: true,
+                  table: {
+                    id: 'submarket_profile',
+                    columns: [{ key: 'submarket', label: '片区', unit: null }],
+                    rows: [{ entityId: 'cbd', cells: { submarket: { kind: 'text', value: 'CBD', sourceIds: [] } } }],
+                  },
+                },
+              },
+              {
+                type: 'dynamic-tool', toolName: 'query_building_distribution', toolCallId: 'tc-dist', state: 'output-available',
+                input: { submarkets: ['CBD'], metric: 'rent' },
+                output: {
+                  status: 'ok', evidence: [reference], chart: histogramChart, modelAllowed: true,
+                  table: {
+                    id: 'distribution',
+                    columns: [{ key: 'stat', label: '分位项', unit: null }, { key: 'value', label: '数值', unit: 'CNY/m2/month' }],
+                    rows: [{ entityId: 'median', cells: { stat: { kind: 'text', value: '中位数', sourceIds: [] }, value: { kind: 'number', value: { numeric: 280, exact: { numerator: '280', denominator: '1' } }, sourceIds: [] } } }],
+                  },
+                },
+              },
+              {
+                type: 'dynamic-tool', toolName: 'compare_buildings', toolCallId: 'tc-cmp', state: 'output-available',
+                input: { building_ids: allBuildings.map(b => b.buildingId) },
+                output: {
+                  status: 'ok', evidence: [reference], exportableRows: allBuildings.map(b => b.buildingId),
+                  buildings: allBuildings.map(({ buildingId, name }) => ({ buildingId, name })),
+                  chart: scatterChart, charts: [scatterChart, histogramChart], modelAllowed: true,
+                  table: {
+                    id: 'compare_buildings',
+                    columns: [
+                      { key: 'name', label: '楼宇名称', unit: null },
+                      { key: 'rent', label: '净有效租金', unit: 'CNY/m2/month' },
+                      { key: 'vacancy', label: '空置率', unit: 'ratio' },
+                    ],
+                    rows: allBuildings.map(b => ({
+                      entityId: b.buildingId,
+                      cells: {
+                        name: { kind: 'text', value: b.name, sourceIds: [] },
+                        rent: { kind: 'number', value: { numeric: b.rent, exact: { numerator: String(b.rent), denominator: '1' } }, sourceIds: [] },
+                        vacancy: { kind: 'number', value: { numeric: b.vacancy, exact: { numerator: String(Math.round(b.vacancy * 100)), denominator: '100' } }, sourceIds: [] },
+                      },
+                    })),
+                  },
+                },
+              },
+              { type: 'text', text: '| 楼宇 | 租金 |\n| --- | --- |\n| 中国尊 | 360 |' },
+            ],
+          },
+        ],
+        evidence: [],
+      }),
+    });
+    const baseFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === `${api}/export`) {
+        const parsed = JSON.parse(String(init?.body)) as { format?: string };
+        exportPayloads.push(parsed);
+        const filename = parsed.format === 'png'
+          ? 'colliers-ai-compare_buildings-chart-20261208.png'
+          : 'colliers-ai-compare_buildings-client-20261208.xlsx';
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'content-disposition': `attachment; filename="${filename}"` },
+        });
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<AiPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+
+    // 1. Multi-tool result tabs default to compare_buildings, and can switch to distribution
+    const viewTabs = await screen.findByRole('tablist', { name: '本轮数据视图' });
+    expect(within(viewTabs).getByRole('tab', { name: /多楼行情对比/ })).toHaveAttribute('aria-selected', 'true');
+
+    // 2. Scatter chart renders with median markLine and divergent series; multi-chart tabs & authorized PNG export work
+    await waitFor(() => expect(mocks.setOption).toHaveBeenCalledWith(expect.objectContaining({
+      series: expect.arrayContaining([
+        expect.objectContaining({ type: 'scatter', markLine: expect.objectContaining({ silent: true }) }),
+        expect.objectContaining({ name: '量价背离样本', type: 'scatter' }),
+      ]),
+    })));
+    const activePanel = screen.getByRole('tabpanel');
+    const chartTabs = within(activePanel).getByRole('tablist', { name: '切换图表指标' });
+    fireEvent.click(within(chartTabs).getByRole('tab', { name: '楼宇数量' }));
+    expect(await within(activePanel).findByText(/P25 230 元\/㎡\/月 · 中位数 280 元\/㎡\/月 · P75 320 元\/㎡\/月/)).toBeVisible();
+    fireEvent.click(within(activePanel).getByRole('button', { name: '下载图片' }));
+    await waitFor(() => expect(exportPayloads).toContainEqual(expect.objectContaining({ format: 'png', chartIndex: 1 })));
+
+    // 3. Table quick filter (preserving focus across updates), sorting, and checkbox selection -> BuildingLinks
+    const filterInput = screen.getByRole('searchbox', { name: '筛选多楼行情对比' });
+    filterInput.focus();
+    fireEvent.change(filterInput, { target: { value: '国贸' } });
+    expect(filterInput).toHaveFocus();
+    expect(screen.getByText('国贸大厦A座')).toBeVisible();
+    expect(screen.queryByText('正大中心')).not.toBeInTheDocument();
+    fireEvent.change(filterInput, { target: { value: '' } });
+    expect(filterInput).toHaveFocus();
+
+    const rentSort = screen.getByRole('button', { name: /净有效租金/ });
+    fireEvent.click(rentSort);
+    const bodyRows = within(screen.getByRole('region', { name: '多楼行情对比数据表' })).getAllByRole('row').slice(1);
+    expect(bodyRows[0]).toHaveTextContent('中国尊');
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 国贸大厦A座' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 中国尊' }));
+    expect(screen.getByRole('link', { name: '在地图查看所选 2 栋' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '对比所选 2 栋' })).toBeVisible();
+
+    // 4. Client-ready Excel export sends variant: 'client'
+    fireEvent.click(screen.getByRole('button', { name: '客户版 Excel' }));
+    await waitFor(() => expect(exportPayloads).toContainEqual(expect.objectContaining({ variant: 'client' })));
+
+    // 5. Rich HTML table copy writes both text/html and text/plain
+    fireEvent.click(screen.getByRole('button', { name: '复制回答' }));
+    await waitFor(() => expect(writeClipboard).toHaveBeenCalledTimes(1));
+    const [clipboardItem] = writeClipboard.mock.calls[0][0];
+    expect(Object.keys(clipboardItem.items)).toEqual(expect.arrayContaining(['text/html', 'text/plain']));
+
+    // 6. Switching view tab reveals the distribution table (without PNG download since it has no exportableRows) and preserves selection when returning
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: /楼宇分布与分位/ }));
+    expect(await screen.findByRole('region', { name: '楼宇分布与分位数据表' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '下载图片' })).not.toBeInTheDocument();
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: /多楼行情对比/ }));
+    expect(screen.getByRole('link', { name: '在地图查看所选 2 栋' })).toBeVisible();
+  });
+
+  it('同名不同 ID 楼宇的趋势图各自保留独立序列与可区分图例', async () => {
+    const dupChart: ResultChart = {
+      version: 'result-chart/1', resultId: '77777777-7777-4777-8777-777777777777', tableId: 'compare_buildings',
+      request: { kind: 'grouped_time_series', title: '2026-Q2–2026-Q3 多楼宇净有效租金季度走势' },
+      kind: 'faceted_line', title: '2026-Q2–2026-Q3 多楼宇净有效租金季度走势', xLabel: '季度', yLabel: '净有效租金',
+      xUnit: null, yUnit: 'CNY/m2/month',
+      facets: [
+        { key: 'b-1', label: '国贸中心', points: [
+          { label: '2026-Q2', x: '2026-Q2', y: 310, xText: '2026-Q2', yText: '310', xCell: null, yCell: { entityId: 'b-1', key: '2026-Q2/rent', sourceIds: [] }, state: 'valid' },
+          { label: '2026-Q3', x: '2026-Q3', y: 315, xText: '2026-Q3', yText: '315', xCell: null, yCell: { entityId: 'b-1', key: '2026-Q3/rent', sourceIds: [] }, state: 'valid' },
+        ] },
+        { key: 'b-2', label: '国贸中心', points: [
+          { label: '2026-Q2', x: '2026-Q2', y: 240, xText: '2026-Q2', yText: '240', xCell: null, yCell: { entityId: 'b-2', key: '2026-Q2/rent', sourceIds: [] }, state: 'valid' },
+          { label: '2026-Q3', x: '2026-Q3', y: 245, xText: '2026-Q3', yText: '245', xCell: null, yCell: { entityId: 'b-2', key: '2026-Q3/rent', sourceIds: [] }, state: 'valid' },
+        ] },
+      ],
+      points: [
+        { label: '2026-Q2', x: '2026-Q2', y: 310, xText: '2026-Q2', yText: '310', xCell: null, yCell: { entityId: 'b-1', key: '2026-Q2/rent', sourceIds: [] }, state: 'valid' },
+        { label: '2026-Q3', x: '2026-Q3', y: 315, xText: '2026-Q3', yText: '315', xCell: null, yCell: { entityId: 'b-1', key: '2026-Q3/rent', sourceIds: [] }, state: 'valid' },
+        { label: '2026-Q2', x: '2026-Q2', y: 240, xText: '2026-Q2', yText: '240', xCell: null, yCell: { entityId: 'b-2', key: '2026-Q2/rent', sourceIds: [] }, state: 'valid' },
+        { label: '2026-Q3', x: '2026-Q3', y: 245, xText: '2026-Q3', yText: '245', xCell: null, yCell: { entityId: 'b-2', key: '2026-Q3/rent', sourceIds: [] }, state: 'valid' },
+      ],
+      summary: [], limitations: [], renderedCount: 4, unknownCount: 0, connectNulls: false, zeroBaseline: true,
+    };
+    mockApi({
+      existing: true,
+      detail: () => Response.json({
+        conversation: { ...conversation, title: '同名楼宇走势对比' },
+        confirmedMessageIds: ['u-dup'],
+        messages: [
+          { id: 'u-dup', role: 'user', parts: [{ type: 'text', text: '对比两栋同名楼宇' }] },
+          {
+            id: 'a-dup', role: 'assistant', parts: [
+              {
+                type: 'dynamic-tool', toolName: 'compare_buildings', toolCallId: 'tc-dup', state: 'output-available',
+                input: { building_ids: ['b-1', 'b-2'] },
+                output: { status: 'ok', evidence: [reference], chart: dupChart, modelAllowed: true },
+              },
+              { type: 'text', text: '两栋同名楼宇租金走势已区分。' },
+            ],
+          },
+        ],
+        evidence: [],
+      }),
+    });
+    render(<AiPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+    await waitFor(() => expect(mocks.setOption).toHaveBeenCalledWith(expect.objectContaining({
+      series: [
+        expect.objectContaining({ name: '国贸中心（1）', data: [310, 315] }),
+        expect.objectContaining({ name: '国贸中心（2）', data: [240, 245] }),
+      ],
+    })));
+  });
+
+  it('支持极速/深度模式切换、并行步骤进度展示、@快捷引用与需求文件导入', async () => {
+    let writer!: ReadableStreamDefaultController<UIMessageChunk>;
+    let lastChatBody: Record<string, unknown> | undefined;
+    mockApi({
+      chat: init => {
+        lastChatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return stream(controller => {
+          writer = controller;
+          controller.enqueue({ type: 'start', messageId: 'p2-msg' });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'resolve_entities', toolCallId: 't-1', input: { name: '金融街', kind: 'submarket' } });
+          controller.enqueue({ type: 'tool-output-available', toolCallId: 't-1', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'query_inventory', toolCallId: 't-err', input: {} });
+          controller.enqueue({ type: 'tool-output-available', toolCallId: 't-err', output: { status: 'error', code: 'FORBIDDEN', message: '无权限', evidence: [] } });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'query_market_metrics', toolCallId: 't-2', input: {} });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'query_future_supply', toolCallId: 't-3', input: {} });
+        });
+      },
+    });
+    render(<AiPage />);
+
+    const textarea = await screen.findByRole('textbox', { name: '输入问题' });
+    // 1. @ quick mention inserts canonical submarket and ignores email addresses
+    fireEvent.change(textarea, { target: { value: '对比 user@colliers.com', selectionStart: 20 } });
+    expect(screen.queryByRole('listbox', { name: '快捷引用商圈或楼宇' })).not.toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: '对比 @金', selectionStart: 5 } });
+    const mentionList = await screen.findByRole('listbox', { name: '快捷引用商圈或楼宇' });
+    fireEvent.click(within(mentionList).getByRole('option', { name: /金融街/ }));
+    expect(textarea).toHaveValue('对比 金融街 ');
+
+    // 2. Local brief file import extracts structured requirements and skips private notes
+    const fileInput = screen.getByLabelText('导入需求文件') as HTMLInputElement;
+    const briefContent = '目标区域：CBD\n需求面积：2000平米\n租期：3年\n月预算：50万元\n【内部备注】客户底价 200 元不外传';
+    const briefFile = new File([briefContent], '客户选址需求.txt', { type: 'text/plain' });
+    Object.defineProperty(briefFile, 'arrayBuffer', { value: async () => new TextEncoder().encode(briefContent).buffer });
+    fireEvent.change(fileInput, { target: { files: [briefFile] } });
+    await waitFor(() => expect((textarea as HTMLTextAreaElement).value).toContain('客户选址需求.txt'));
+    expect((textarea as HTMLTextAreaElement).value).toContain('2,000 ㎡');
+    expect((textarea as HTMLTextAreaElement).value).not.toContain('200 元不外传');
+
+    // 3. Switching reasoning mode to 深度 sends reasoningMode: 'deep'
+    const modeGroup = screen.getByRole('group', { name: '思考深度' });
+    fireEvent.click(within(modeGroup).getByRole('button', { name: '深度' }));
+    expect(within(modeGroup).getByRole('button', { name: '深度' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(lastChatBody).toMatchObject({ reasoningMode: 'deep' }));
+
+    // 4. Streaming multi-step & parallel progress renders completed, business-error, and running step chips
+    const stepsList = await screen.findByRole('list', { name: '本轮执行步骤' });
+    expect(stepsList).toHaveTextContent('✓ 实体识别');
+    expect(stepsList).toHaveTextContent('× 可租房源与销控');
+    expect(stepsList).toHaveTextContent('· 季度行情');
+    expect(stepsList).toHaveTextContent('· 未来办公供应');
+    expect(screen.getByRole('status')).toHaveTextContent('正在并行查询 · 季度行情、未来办公供应');
+
+    await act(async () => {
+      writer.enqueue({ type: 'tool-output-available', toolCallId: 't-2', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
+      writer.enqueue({ type: 'tool-output-available', toolCallId: 't-3', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
+      sendText(writer, '已完成分析。');
+      finishTurn(writer, (lastChatBody?.message as { id: string }).id);
+    });
+    expect(await screen.findByText('已完成分析。')).toBeVisible();
   });
 });

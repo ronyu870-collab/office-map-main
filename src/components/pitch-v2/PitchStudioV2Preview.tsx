@@ -1,5 +1,6 @@
 'use client';
 
+import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { bidPageNames, createBidPage, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
 import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, LayoutTemplate, Play, Plus, Star, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
@@ -35,13 +36,21 @@ import styles from './pitch-v2.module.css';
 import { themeNames, slideNames } from './labels';
 
 const slideGroups = [
-  { name: '开篇与结构', kinds: ['cover', 'chapter-divider', 'key-points', 'timeline', 'credentials-team', 'closing-contact'] },
-  { name: '数据与决策', kinds: ['executive-summary', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
-  { name: '项目展示', kinds: ['spotlight', 'dual-showcase', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
-  { name: '财务与自由', kinds: ['cost-model', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
+  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'key-points', 'timeline', 'workstream-roadmap', 'credentials-team', 'closing-contact'] },
+  { name: '数据与决策', kinds: ['executive-summary', 'scenario-options', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
+  { name: '项目展示', kinds: ['spotlight', 'dual-showcase', 'case-study', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
+  { name: '财务与自由', kinds: ['cost-model', 'fee-structure', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
 const layoutNames: Record<PitchSlide['variant'], string> = {
+  'colliers-editorial': '高力画册封面', 'colliers-midnight': '高力深蓝权威', 'colliers-horizon': '高力通幅视界',
+  'colliers-agenda': '高力图文目录', 'clean-index': '极简纯排目录',
+  'colliers-light': '高力留白章节',
+  'colliers-signature': '高力品牌封底', 'colliers-advisory': '高力商务封底',
+  'three-columns': '三情景并列', 'decision-table': '维度对照矩阵',
+  'editorial-case': '画册单案例', 'track-record': '多案例履历墙',
+  'milestone-fees': '分阶段节点报价', 'incentive-tiers': '节费阶梯激励',
+  'swimlane-gantt': '多条线并行甘特', 'phased-workstreams': '分阶段协同矩阵',
   'atelier-editorial': '画册暖奢封面',
   'board-brief': '一页决策', 'decision-split': '侧重行动',
   'side-by-side': '画册并置', 'building-compare': '楼宇对标', 'editorial-feature': '首选在前',
@@ -64,6 +73,14 @@ const layoutNames: Record<PitchSlide['variant'], string> = {
   'three-pillar-verdict': '三项权衡', 'weighted-bars': '加权评分',
 };
 const bidLayoutEnglish: Partial<Record<PitchSlide['variant'], string>> = {
+  'colliers-editorial': 'Colliers Editorial', 'colliers-midnight': 'Colliers Midnight', 'colliers-horizon': 'Colliers Horizon',
+  'colliers-agenda': 'Colliers Agenda', 'clean-index': 'Clean Index',
+  'colliers-light': 'Colliers Light',
+  'colliers-signature': 'Colliers Signature', 'colliers-advisory': 'Colliers Advisory',
+  'three-columns': 'Three Scenarios', 'decision-table': 'Criteria Matrix',
+  'editorial-case': 'Case Study Spread', 'track-record': 'Track Record',
+  'milestone-fees': 'Milestone Fees', 'incentive-tiers': 'Incentive Tiers',
+  'swimlane-gantt': 'Workstream Gantt', 'phased-workstreams': 'Phased Matrix',
   'cash-columns': 'Cash flow columns', 'cash-bars': 'Cash flow bars',
   specification: 'Specification matrix', 'specification-focus': 'Preferred building first',
   'detail-pair': 'Architecture spread', 'detail-pair-tall': 'Tall detail photographs',
@@ -80,9 +97,10 @@ type ExportFormat = 'pptx' | 'pdf';
 
 function slideSummary(slide: PitchSlide) {
   if (slide.subtitle?.trim()) return slide.subtitle;
-  if (isCommercialKind(slide.kind) || isBidKind(slide.kind)) return slideNames[slide.kind];
+  if (isCommercialKind(slide.kind) || isBidKind(slide.kind) || isColliersBidKind(slide.kind)) return slideNames[slide.kind];
   switch (slide.kind) {
     case 'cover': return slide.recommendation;
+    case 'agenda': return `${slide.items.length} 个章节`;
     case 'executive-summary': return slide.verdict;
     case 'dual-showcase': return slide.properties.map(({ name }) => name).join(' · ');
     case 'key-points': return slide.points[0].heading;
@@ -101,6 +119,7 @@ function slideSummary(slide: PitchSlide) {
 
 function createSlide(kind: SlideKind, id: string, examples: PitchSlide[], language?: PitchLanguage): PitchSlide {
   if (isBidKind(kind)) return createBidPage(kind, id, language);
+  if (isColliersBidKind(kind)) return { ...createColliersBidSlide(kind, id, language), title: slideNames[kind] };
   const base = { id, title: slideNames[kind] };
   const example = examples.find(slide => slide.kind === kind);
   if (example) return { ...example, ...base, subtitle: undefined };
@@ -111,6 +130,17 @@ function createSlide(kind: SlideKind, id: string, examples: PitchSlide[], langua
       ...base, kind, variant: 'atelier-editorial',
       subtitle: '提案期次', recommendation: '填写本次提案的核心建议。', image: pitchPhotos.dawn,
       meta: ['提案类型', '目标面积', '对标区位', '计划迁入'].map(label => ({ label, value: '—' })),
+    };
+    case 'agenda': return {
+      ...base, kind, variant: 'colliers-agenda',
+      subtitle: '北京核心区商业地产提案', activeIndex: 0, image: colliersDefaultMedia('agenda'),
+      items: [
+        { title: '项目理解与核心诉求', summary: '对齐面积配置、预算与核心决策条件' },
+        { title: '市场洞察与议价窗口', summary: '拆解核心商圈租金走势、空置格局与新增供给' },
+        { title: '候选楼宇与空间比选', summary: '短名单硬件标准、通勤可达性与交付核验' },
+        { title: '全周期租赁成本测算', summary: '统一口径对比续租与搬迁三年总成本及现金流' },
+        { title: '谈判策略与推进计划', summary: '明确比价筹码、免租补贴诉求与落地节点' },
+      ],
     };
     case 'executive-summary': return {
       ...base, kind, variant: 'board-brief', verdict: '填写本轮决策建议。',
@@ -317,6 +347,22 @@ function variantSlide(slide: PitchSlide, variant: PitchSlide['variant']): PitchS
     pillars: variant === 'three-pillar-verdict' ? slide.pillars ?? decisionPillars() : slide.pillars,
     matrix: variant === 'weighted-bars' ? slide.matrix ?? decisionScores() : slide.matrix,
   };
+  if (slide.kind === 'cover' && !slide.image) {
+    if (variant === 'colliers-editorial') return { ...slide, variant, image: colliersDefaultMedia('cover-editorial') };
+    if (variant === 'colliers-midnight') return { ...slide, variant, image: colliersDefaultMedia('cover-midnight') };
+    if (variant === 'colliers-horizon') return { ...slide, variant, image: colliersDefaultMedia('cover-horizon') };
+  }
+  if (slide.kind === 'agenda' && variant === 'colliers-agenda' && !slide.image) {
+    return { ...slide, variant, image: colliersDefaultMedia('agenda') };
+  }
+  if (slide.kind === 'chapter-divider' && !slide.image) {
+    if (variant === 'colliers-midnight') return { ...slide, variant, image: colliersDefaultMedia('divider-midnight') };
+    if (variant === 'colliers-light') return { ...slide, variant, image: colliersDefaultMedia('divider-light') };
+  }
+  if (slide.kind === 'closing-contact' && !slide.image) {
+    if (variant === 'colliers-signature') return { ...slide, variant, image: colliersDefaultMedia('closing-signature') };
+    if (variant === 'colliers-advisory') return { ...slide, variant, image: colliersDefaultMedia('closing-advisory') };
+  }
   // Choices come from this slide kind's variant list.
   return { ...slide, variant } as PitchSlide;
 }

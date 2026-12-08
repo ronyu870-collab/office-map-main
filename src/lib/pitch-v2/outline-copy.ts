@@ -3,6 +3,7 @@ import { pitchCopy, type PitchLanguage } from './locale';
 
 const copy: Record<SlideKind, [string, string | undefined, string]> = {
   cover: ['办公租赁提案', 'Beijing office proposal', 'Confirm the shortlist and the decision at hand.'],
+  agenda: ['方案目录', 'Agenda', 'Outline the structure and key sections of the proposal.'],
   'chapter-divider': ['选址条件与取舍', 'Selection criteria', 'Apply a common basis across the shortlist.'],
   'key-points': ['核对选址需求', 'Confirm the brief', 'Confirm location, area, budget and move-in.'],
   'executive-summary': ['决策与推进建议', 'Decision and next steps', 'Agree priorities, cost and decision dates.'],
@@ -24,6 +25,10 @@ const copy: Record<SlideKind, [string, string | undefined, string]> = {
   'decision-matrix': ['首轮带看与取舍', 'Shortlist trade-offs', 'Weigh space, access, cost and delivery.'],
   'cost-model': ['按统一租期比较租赁成本', 'Occupancy cost comparison', 'Compare costs on one lease term.'],
   timeline: ['推进安排', 'Delivery roadmap', 'Schedule tours, offers and move-in.'],
+  'scenario-options': ['三情景战略比选', 'Three-scenario strategy', 'Compare renewal, expansion and relocation side by side.'],
+  'case-study': ['标杆业绩案例', 'Selected case study', 'Demonstrate comparable mandate execution and measurable savings.'],
+  'fee-structure': ['服务收费与激励方案', 'Proposed fee structure', 'Align milestones and savings-linked remuneration.'],
+  'workstream-roadmap': ['跨条线协同路线图', 'Integrated workstreams', 'Coordinate Tenant Rep, Workplace and PM delivery milestones.'],
   freeform: ['专题核验', 'Focused due diligence', 'Review the evidence and open items.'],
 };
 

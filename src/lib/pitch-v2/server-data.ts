@@ -1,6 +1,7 @@
 import 'server-only';
 import type { AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
+import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
 import { cellTextWithUnit } from '@/src/lib/intelligence/query/presentation';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -29,7 +30,7 @@ export type PitchBuilding = Omit<OutlineBuildingCandidate, 'matchStatus' | 'matc
 
 export type PitchEvidencePage = { title: string; caption: string; sections: { heading: string; body: string }[] };
 export interface PitchDataPort {
-  readAiReference(ref: AiEvidenceSource): Promise<PitchEvidencePage & { buildingIds: string[] }>;
+  readAiReference(ref: AiEvidenceSource): Promise<PitchEvidencePage & { buildingIds: string[]; brief?: string }>;
   readTopic(topic: 'transactions' | 'floors', ids: string[]): Promise<PitchEvidencePage & { available: boolean }>;
   searchBuildings(query: PitchBuildingQuery): Promise<PitchBuilding[]>;
   readStacking?(buildingId: string, language?: PitchLanguage): ReturnType<typeof readNativeStacking>;
@@ -275,12 +276,17 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const scope = read.result.parameters.scope;
     const scopedIds = scope && typeof scope === 'object' && 'buildingIds' in scope && Array.isArray(scope.buildingIds)
       ? scope.buildingIds.filter((id): id is string => typeof id === 'string') : [];
+    const paramIds = Array.isArray(read.result.parameters.buildingIds)
+      ? read.result.parameters.buildingIds.filter((id): id is string => typeof id === 'string') : [];
     const rankedIds = ['rank', 'list'].includes(read.result.operation) ? read.result.table.rows.map(row => row.entityId) : [];
-    const catalogIds = new Set((await getCatalog()).map(row => row.id));
-    const buildingIds = [...new Set([...rankedIds, ...scopedIds])]
-      .filter(id => catalogIds.has(id)).slice(0, MAX_PITCH_CANDIDATES);
-    return { ...evidencePage(read.domain === 'lease' ? '对话中的成交参照' : '对话中的市场依据',
-      ['Colliers AI', read.periodLabel].filter(Boolean).join(' · '), read.result.table), buildingIds };
+    const catalogById = new Map((await getCatalog()).map(row => [row.id.toLowerCase(), row.id]));
+    const buildingIds = [...new Set([...rankedIds, ...paramIds, ...scopedIds].map(id => catalogById.get(id.toLowerCase())).filter((id): id is string => Boolean(id)))]
+      .slice(0, MAX_PITCH_CANDIDATES);
+    const title = read.domain === 'lease'
+      ? '对话中的成交参照'
+      : TOOL_LABELS[read.tool] ? `对话依据 · ${TOOL_LABELS[read.tool]}` : '对话中的市场依据';
+    return { ...evidencePage(title,
+      ['Colliers AI', read.periodLabel].filter(Boolean).join(' · '), read.result.table), buildingIds, brief: read.conversationBrief };
   }
 
   async function readTopic(topic: 'transactions' | 'floors', ids: string[]) {

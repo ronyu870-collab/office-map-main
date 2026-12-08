@@ -4,12 +4,14 @@ import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
 
 export const pitchThemeIds = [
+  'colliers-official',
   'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate',
   'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
 ] as const;
 export const pitchVariants = {
   // Keep the original variant IDs valid for saved decks.
-  cover: ['atelier-editorial', 'editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
+  cover: ['colliers-editorial', 'colliers-midnight', 'colliers-horizon', 'atelier-editorial', 'editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
+  agenda: ['colliers-agenda', 'clean-index'],
   'executive-summary': ['board-brief', 'decision-split'],
   'dual-showcase': ['side-by-side', 'building-compare', 'editorial-feature'],
   'cost-waterfall': ['bridge'],
@@ -20,7 +22,7 @@ export const pitchVariants = {
   'monograph-spread': ['detail-pair', 'detail-pair-tall'],
   'stacking-plan': ['vertical'],
   'credentials-team': ['method-team'],
-  'closing-contact': ['contact'],
+  'closing-contact': ['contact', 'colliers-signature', 'colliers-advisory'],
   'key-points': ['structured-grid', 'anchor-split', 'numbered-cards', 'numbered-brief'],
   'chart-insight': ['dual-split', 'kpi-band-chart', 'wide-chart'],
   spotlight: ['photo-left', 'banner-trio', 'data-only', 'photo-top'],
@@ -28,10 +30,14 @@ export const pitchVariants = {
   'cost-model': ['summary-breakdown', 'executive-ledger', 'assumption-ledger'],
   timeline: ['horizontal-milestones', 'milestone-track', 'phased-roadmap'],
   freeform: ['two-column-story', 'gallery-strip', 'dark-quote-split', 'photo-notes'],
-  'chapter-divider': ['dark-split', 'oversized-numeral'],
+  'chapter-divider': ['colliers-midnight', 'colliers-light', 'dark-split', 'oversized-numeral'],
   'kpi-showcase': ['hero-four-up', 'featured-metric'],
   'property-gallery': ['three-up-cards', 'featured-plus-two'],
   'decision-matrix': ['three-pillar-verdict', 'weighted-bars'],
+  'scenario-options': ['three-columns', 'decision-table'],
+  'case-study': ['editorial-case', 'track-record'],
+  'fee-structure': ['milestone-fees', 'incentive-tiers'],
+  'workstream-roadmap': ['swimlane-gantt', 'phased-workstreams'],
 } as const;
 
 export const pitchThemeIdSchema = z.enum(pitchThemeIds);
@@ -145,6 +151,13 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     meta: z.array(fact).min(1).max(4).optional(),
   }),
   baseSlide.extend({
+    kind: z.literal('agenda'),
+    variant: z.enum(pitchVariants.agenda),
+    items: z.array(z.object({ title: text, summary: text.optional() })).min(2).max(6),
+    activeIndex: z.number().int().min(0).max(5).optional(),
+    image: pitchMediaSchema.optional(),
+  }),
+  baseSlide.extend({
     kind: z.literal('executive-summary'),
     variant: z.enum(pitchVariants['executive-summary']),
     verdict: text,
@@ -232,7 +245,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     trackRecord: z.array(fact).max(4).optional(), commitment: fact.optional(),
   }),
   baseSlide.extend({
-    kind: z.literal('closing-contact'), variant: z.literal('contact'),
+    kind: z.literal('closing-contact'), variant: z.enum(pitchVariants['closing-contact']),
     message: text.optional(), contacts: z.array(fact).max(4), image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
@@ -306,6 +319,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     chapter: z.number().int().min(1).max(99),
     verdict: text,
     agenda: z.array(text).min(1).max(3),
+    image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('kpi-showcase'),
@@ -345,6 +359,69 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     if (variant === 'three-pillar-verdict' && !pillars) {
       ctx.addIssue({ code: 'custom', path: ['pillars'], message: '请填写三项决策要点' });
     }
+  }),
+  baseSlide.extend({
+    kind: z.literal('scenario-options'),
+    variant: z.enum(pitchVariants['scenario-options']),
+    scenarios: z.array(z.object({
+      name: text,
+      recommended: z.boolean().optional(),
+      headline: text,
+      metric: text,
+      benefits: z.array(text).min(1).max(3),
+      considerations: z.array(text).min(1).max(3),
+      timing: text.optional(),
+    })).min(2).max(3),
+    criteria: z.array(z.object({
+      label: text,
+      values: z.array(text).min(2).max(3),
+    })).max(5).optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('case-study'),
+    variant: z.enum(pitchVariants['case-study']),
+    client: text,
+    facts: z.array(fact).min(2).max(4),
+    challenge: text,
+    strategy: text,
+    outcome: text,
+    image: pitchMediaSchema.optional(),
+    records: z.array(z.object({
+      client: text,
+      location: text,
+      service: text,
+      scale: text,
+      highlight: text,
+    })).min(2).max(4).optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('fee-structure'),
+    variant: z.enum(pitchVariants['fee-structure']),
+    basis: text.optional(),
+    rows: z.array(z.object({
+      stage: text,
+      deliverable: text,
+      fee: text,
+      trigger: text,
+    })).min(2).max(5),
+    totalLabel: text.optional(),
+    totalValue: text.optional(),
+    commitments: z.array(note).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('workstream-roadmap'),
+    variant: z.enum(pitchVariants['workstream-roadmap']),
+    periods: z.array(text).min(3).max(6),
+    streams: z.array(z.object({
+      name: text,
+      tasks: z.array(z.object({
+        label: text,
+        start: z.number().int().min(0).max(5),
+        span: z.number().int().min(1).max(6),
+        milestone: z.boolean().optional(),
+      })).min(1).max(3),
+    })).min(2).max(4),
+    checkpoint: fact.optional(),
   }),
 ]);
 

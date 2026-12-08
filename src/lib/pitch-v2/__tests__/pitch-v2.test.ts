@@ -82,7 +82,7 @@ describe('租赁成本', () => {
 describe('北京选址样板', () => {
   it('保留原五套配色并以暖石金画册打开三张代表页', () => {
     expect(pitchThemeIds).toEqual([
-      'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate', 'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
+      'colliers-official', 'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate', 'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
     ]);
     const sample = createSampleSiteSelectionDeck();
     expect(sample.themeId).toBe('warm-atelier');
@@ -105,7 +105,7 @@ describe('北京选址样板', () => {
           expect(layout.marks.some(mark => mark.kind === 'image')).toBe(false);
         }
         if (page.kind === 'cover' && page.variant === 'full-bleed-hero') {
-          expect(layout.marks.filter(mark => mark.kind === 'image')).toMatchObject([{ shade: expect.any(String) }]);
+          expect(layout.marks.filter(mark => mark.kind === 'image' && !mark.logo)).toMatchObject([{ shade: expect.any(String) }]);
           expect(layout.marks.some(mark => mark.kind === 'surface' && mark.opacity !== undefined)).toBe(false);
         }
         if (page.kind === 'cost-model' && page.variant === 'executive-ledger') {
@@ -146,10 +146,12 @@ describe('北京选址样板', () => {
 });
 
 describe('原生导出', () => {
-  it('横向裁切保留上、下焦点，并覆盖全部 19 张商业图库', async () => {
+  it('横向裁切保留上、下焦点，并覆盖全部 19 张商业图库与 22 张高力官方图库', async () => {
     const files = (await readdir('public/pitch-studio')).filter(name => name.endsWith('.webp')).sort();
-    expect(pitchMediaCatalog.map(photo => photo.src.split('/').at(-1)).sort()).toEqual(files);
+    const brandFiles = (await readdir('public/brand/colliers')).filter(name => name.endsWith('.jpg')).sort();
+    expect(pitchMediaCatalog.map(photo => photo.src.split('/').at(-1)).sort()).toEqual([...files, ...brandFiles].sort());
     expect(files).toHaveLength(19);
+    expect(brandFiles).toHaveLength(22);
     expect(matchPitchPhoto({ scenario: 'quarterly-brief', use: 'cover' })).toBe(pitchPhotos.twilight);
     expect(matchPitchPhoto({ use: 'market', submarket: '望京-酒仙桥' })).toBe(pitchPhotos.wangjing);
     expect(matchPitchPhoto({ use: 'market', submarket: '丽泽' })).toBe(pitchPhotos.lize);

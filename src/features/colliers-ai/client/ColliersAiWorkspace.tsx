@@ -1,8 +1,8 @@
 'use client';
 
 import { useChat } from '@ai-sdk/react';
-import { generateId } from 'ai';
-import { ArrowLeft, ArrowUp, Check, PanelLeft, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
+import { generateId, type UIMessage } from 'ai';
+import { ArrowLeft, ArrowUp, AtSign, Check, FileText, PanelLeft, Paperclip, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -19,7 +19,8 @@ import { WorkspaceState } from './ColliersAiErrorBoundary';
 import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import { clearDrafts, isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
-import { MessageContent, toolProgress } from './MessageContent';
+import { MessageContent, toolProgress, toolProgressSteps } from './MessageContent';
+import { activeMentionQuery, applyMention, collectMentionCandidates, filterMentionCandidates, formatBriefMaterialPrompt } from './composerHelpers';
 import { followUps } from './followUps';
 import { EMPTY_DRAFT, STARTER_PROMPTS, STARTER_PROMPT_LABELS, type ConversationSummary } from './types';
 import styles from './workspace.module.css';
@@ -32,6 +33,13 @@ const shanghaiDay = (date: Date) => Date.parse(SHANGHAI_DATE.format(date)) / 86_
 const MAP_LABELS = { profile: '楼宇概况', compare: '楼宇对比', rent_trend: '租金趋势', peers: '同类楼宇' };
 const WIDE = '(min-width: 60rem)';
 const RECONCILE_DELAY_MS = 1200;
+const REASONING_MODES = [
+  { id: 'auto', label: '自动' },
+  { id: 'fast', label: '极速' },
+  { id: 'deep', label: '深度' },
+] as const;
+type ReasoningMode = (typeof REASONING_MODES)[number]['id'];
+const BRIEF_IMPORT_ACCEPT = '.xlsx,.xls,.csv,.pdf,.txt,.md';
 const subscribeWide = (change: () => void) => {
   const query = window.matchMedia(WIDE);
   query.addEventListener('change', change);
@@ -107,6 +115,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
 
 type ActiveConversation = ReturnType<typeof createConversationChat> & { reference: ConversationSummary };
 type Notice = { message: string; stopped?: boolean };
+type UnconfirmedTurn = { conversationId: string; assistant: UIMessage; stopped: boolean };
 type WorkspaceOperation = 'chat' | 'history' | 'rename';
 
 function Workspace({ onAccessError, draftScope, identity, modelAvailable, checkingModel, onCheckModel }: {
@@ -143,8 +152,15 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   const [unavailableHistory, setUnavailableHistory] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState<WorkspaceOperation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedTurn | null>(null);
+  const [reasoningMode, setReasoningMode] = useState<ReasoningMode>('auto');
+  const [mention, setMention] = useState<{ slotKey: string; start: number; caret: number; query: string } | null>(null);
+  const [importingBrief, setImportingBrief] = useState(false);
   const operation = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const briefInput = useRef<HTMLInputElement>(null);
+  const currentDraftKey = useRef<string>('new');
+  const activeMessageCount = useRef<number>(0);
   const historyButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const focusHistory = useRef(false);
@@ -152,6 +168,10 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   const composing = useRef(false);
   const draftKey = active?.reference.id ?? (drafts.selected && isNewDraftSlot(drafts.selected) ? drafts.selected : 'new');
   const draft: DraftSlot = drafts.slots[draftKey] ?? EMPTY_DRAFT;
+  useEffect(() => {
+    currentDraftKey.current = draftKey;
+    activeMessageCount.current = active?.chat.messages.length ?? 0;
+  }, [draftKey, active]);
   const selection = draft.buildingSelection;
   const [mapPreview, setMapPreview] = useState<{ selection: BuildingSelection; names?: string[]; error?: string } | null>(null);
   useEffect(() => {
@@ -273,6 +293,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     writeDrafts(draftScope, savedDrafts.current, excludedDrafts.current);
     setItems(current => current.filter(item => item.id !== id));
     setActive(current => current?.reference.id === id ? null : current);
+    setUnconfirmed(current => current?.conversationId === id ? null : current);
   }
 
   function closeDrawer() {
@@ -290,6 +311,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       setListState('ready');
     }
     setActive(null);
+    setUnconfirmed(null);
     selectDraft('new');
     setNotice(null);
     if (!wide) closeDrawer();
@@ -321,6 +343,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         const restored = await fetchConversationDetail(id, controller.signal);
         if (!controller.signal.aborted) {
           markReadable(id);
+          setUnconfirmed(null);
           setActive({ reference: restored.conversation, ...createConversationChat(id, restored.messages, restored.confirmedMessageIds) });
           updateTitle(id, restored.conversation.title);
           selectDraft(id);
@@ -362,6 +385,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     if (!canSubmit || !text || composing.current || (isFollowUp && (!active || draft.pending))) return;
     const controller = begin('chat');
     if (!controller) return;
+    setUnconfirmed(null);
     pendingAutoSubmit.current = false;
     const { signal } = controller;
     let thread = active;
@@ -388,7 +412,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         pending = { id: questionId };
         updateDraft(target.reference.id, { ...draft, pending });
       }
-      const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, selection);
+      const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, selection, reasoningMode);
       if (!confirmation) {
         signal.throwIfAborted();
         const error = target.chat.error;
@@ -466,6 +490,10 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
         selectDraft('new');
         setNotice({ message: `${friendlyError(error)} 原草稿可在下方查看。` });
       } else {
+        if (thread) {
+          const partial = thread.takeUnconfirmedAssistant();
+          if (partial) setUnconfirmed({ conversationId: thread.reference.id, assistant: partial, stopped: code === 'ABORTED' });
+        }
         setNotice({ message: code === 'CONFLICT' && pending
           ? '本轮提交尚未确认，可重试核实原请求。' : friendlyError(error), stopped: code === 'ABORTED' });
       }
@@ -488,7 +516,9 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   useEffect(() => { submitHandoff(); }, [listState, modelAvailable, checkingModel, busy]);
 
   const showHistory = wide ? sidebar : drawer;
-  const empty = busy !== 'chat' && !active?.chat.messages.length;
+  const activeUnconfirmed = active && unconfirmed?.conversationId === active.reference.id ? unconfirmed : null;
+  const hasConfirmedTurn = !!active && active.chat.messages.some(message => message.role === 'user' && active.isConfirmed(message.id));
+  const empty = busy !== 'chat' && !active?.chat.messages.length && !activeUnconfirmed;
   function toggleSidebar() {
     focusHistory.current = true;
     setSidebar(value => !value);
@@ -513,8 +543,84 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     input.current?.focus();
   }
 
+  const activeMention = mention && mention.slotKey === draftKey ? mention : null;
+  const mentionCandidates = collectMentionCandidates(active?.chat.messages ?? [], selectedNames);
+  const mentionMatches = activeMention ? filterMentionCandidates(mentionCandidates, activeMention.query) : [];
+
+  function syncMention(text: string, caret: number | null) {
+    if (composing.current || caret === null) { setMention(null); return; }
+    const activeQuery = activeMentionQuery(text, caret);
+    setMention(activeQuery ? { ...activeQuery, slotKey: draftKey, caret } : null);
+  }
+
+  function pickMention(label: string) {
+    if (!activeMention) return;
+    const latestSlot = savedDrafts.current.slots[draftKey] ?? EMPTY_DRAFT;
+    const liveCaret = input.current?.selectionStart ?? activeMention.caret;
+    const verified = activeMentionQuery(latestSlot.text, liveCaret);
+    if (!verified) { setMention(null); return; }
+    const applied = applyMention(latestSlot.text, verified.start, liveCaret, label);
+    updateDraft(draftKey, { ...latestSlot, text: applied.text, pending: undefined });
+    setMention(null);
+    requestAnimationFrame(() => {
+      const element = input.current;
+      if (!element || currentDraftKey.current !== draftKey) return;
+      element.focus();
+      element.setSelectionRange(applied.caret, applied.caret);
+    });
+  }
+
+  function triggerMention() {
+    const element = input.current;
+    const latestSlot = savedDrafts.current.slots[draftKey] ?? EMPTY_DRAFT;
+    const caret = element?.selectionStart ?? latestSlot.text.length;
+    const end = element?.selectionEnd ?? caret;
+    const needsSpace = caret > 0 && /[\p{L}\p{N}_.-]/u.test(latestSlot.text[caret - 1]);
+    const insert = needsSpace ? ' @' : '@';
+    const nextText = `${latestSlot.text.slice(0, caret)}${insert}${latestSlot.text.slice(end)}`;
+    const nextCaret = caret + insert.length;
+    updateDraft(draftKey, { ...latestSlot, text: nextText, pending: undefined });
+    setMention({ slotKey: draftKey, start: nextCaret - 1, caret: nextCaret, query: '' });
+    requestAnimationFrame(() => {
+      const node = input.current;
+      if (!node || currentDraftKey.current !== draftKey) return;
+      node.focus();
+      node.setSelectionRange(nextCaret, nextCaret);
+    });
+  }
+
+  async function importBriefFile(file: File | undefined) {
+    if (!file || importingBrief || busy === 'chat') return;
+    const targetSlotKey = draftKey;
+    const initialMsgCount = activeMessageCount.current;
+    setImportingBrief(true);
+    setNotice(null);
+    try {
+      const { readPitchBriefFile } = await import('@/src/lib/pitch-v2/brief-files');
+      const material = await readPitchBriefFile(file);
+      // Guard against async race: do not overwrite or steal focus if user switched conversations, deleted the slot, or started/sent a turn.
+      if (currentDraftKey.current !== targetSlotKey || operation.current || activeMessageCount.current !== initialMsgCount) return;
+      const latestSlot = savedDrafts.current.slots[targetSlotKey] ?? EMPTY_DRAFT;
+      const summary = formatBriefMaterialPrompt(file.name, material);
+      const merged = latestSlot.text.trim() ? `${latestSlot.text.trim()}\n${summary}` : summary;
+      updateDraft(targetSlotKey, { ...latestSlot, text: merged.slice(0, 8000), pending: undefined });
+      if (material.review?.includes('private-boundary')) {
+        setNotice({ message: '已导入需求要点，并自动跳过文件中的内部备注段落。', stopped: true });
+      }
+      input.current?.focus();
+    } catch (error) {
+      if (currentDraftKey.current === targetSlotKey) {
+        setNotice({ message: error instanceof Error && error.message ? `需求导入失败：${error.message}` : '未能解析需求文件，请检查格式后重试。', stopped: true });
+      }
+    } finally {
+      setImportingBrief(false);
+      if (briefInput.current) briefInput.current.value = '';
+    }
+  }
+
   function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setMention(null);
     if (canSend) void submit();
   }
 
@@ -530,12 +636,21 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
             {(wide || !active?.reference.title) && <Brand />}
           </div>}
           {active?.reference.title && <h1 className={styles.threadTitle} title={active.reference.title}>{active.reference.title}</h1>}
-          <Link href="/" className={`${styles.control} ${styles.backLink}`}><ArrowLeft aria-hidden />返回主页</Link>
+          <div className={styles.headerActions}>
+            {active && hasConfirmedTurn && busy !== 'chat' && (
+              <Link href={`/research/ai/${encodeURIComponent(active.reference.id)}`} target="_blank" rel="noopener noreferrer" prefetch={false}
+                className={`${styles.control} ${styles.reportLink}`}><FileText aria-hidden />网页研报</Link>
+            )}
+            <Link href="/" className={`${styles.control} ${styles.backLink}`}><ArrowLeft aria-hidden />返回主页</Link>
+          </div>
         </header>
         <div className={styles.thread} data-empty-start={empty || undefined}>
           {!empty && (active
             ? <Transcript key={active.reference.id} active={active} streaming={busy === 'chat'} onAccessError={onAccessError}
-              mapBuildingCount={selection?.ids.length} onFollowUp={canSubmit && !notice && !draft.pending ? question => void submit(question) : undefined} />
+              mapBuildingCount={selection?.ids.length} onFollowUp={canSubmit && !notice && !draft.pending ? question => void submit(question) : undefined}
+              unconfirmed={activeUnconfirmed}
+              onDismissUnconfirmed={() => setUnconfirmed(null)}
+              onRetryUnconfirmed={canSubmit && draft.pending ? () => void submit() : undefined} />
             : <div className={styles.scroll}><p className={`${styles.reading} ${styles.muted}`} role="status">正在创建会话…</p></div>)}
           <div className={styles.footer}>
             <div className={styles.reading}>
@@ -562,22 +677,68 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
               </details>}
               {!empty && selection && <p className={styles.scopeSummary} role="status">地图选区 · {selectedNames?.join('、') ?? '正在核对所选楼宇…'}</p>}
               <form className={styles.composer} onSubmit={submitForm} aria-label="提问">
-                <textarea ref={input} rows={2} aria-label="输入问题" placeholder="输入查询问题" maxLength={8000}
+                {activeMention && mentionMatches.length > 0 && (
+                  <div className={styles.mentionMenu} role="listbox" aria-label="快捷引用商圈或楼宇">
+                    {mentionMatches.map(item => (
+                      <button key={`${item.kind}:${item.label}`} type="button" role="option" aria-selected="false"
+                        className={styles.mentionOption}
+                        onPointerDown={event => event.preventDefault()}
+                        onClick={() => pickMention(item.label)}>
+                        <span>{item.label}</span>
+                        <span className={styles.mentionKind}>{item.kind === 'building' ? '楼宇' : '商圈'}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <textarea ref={input} rows={2} aria-label="输入问题" placeholder="输入查询问题（输入 @ 可快捷引用商圈或楼宇）" maxLength={8000}
                   readOnly={busy === 'chat'} value={draft.text} onChange={event => {
                     const text = event.target.value;
                     updateDraft(draftKey, { ...draft, text,
                       pending: text.trim() === draft.text.trim() ? draft.pending : undefined });
+                    syncMention(text, event.target.selectionStart);
                     setNotice(null);
-                  }} onCompositionStart={() => { composing.current = true; pendingAutoSubmit.current = false; }} onCompositionEnd={() => { composing.current = false; }}
+                  }} onClick={event => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+                  onKeyUp={event => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+                  onCompositionStart={() => { composing.current = true; pendingAutoSubmit.current = false; setMention(null); }}
+                  onCompositionEnd={event => { composing.current = false; syncMention(event.currentTarget.value, event.currentTarget.selectionStart); }}
                   onKeyDown={event => {
-                    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+                    if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+                    if (activeMention && event.key === 'Escape') {
+                      event.preventDefault();
+                      setMention(null);
+                      return;
+                    }
+                    if (event.key !== 'Enter' || event.shiftKey) return;
                     event.preventDefault();
+                    setMention(null);
                     if (canSend) void submit();
                   }} />
                 <div className={styles.composerActions}>
-                  {draft.buildingSelection && <button type="button" disabled={!!busy} onClick={() => { updateDraft(draftKey, { text: draft.text === buildingIntentQuestions[draft.buildingSelection!.intent] ? '' : draft.text }); input.current?.focus(); }}>移除选区</button>}
-                  {busy === 'chat' ? <button key="stop" type="button" className={styles.primary} aria-label="停止" title="停止生成" onClick={() => operation.current?.abort()}><Square aria-hidden /></button>
-                    : <button key="submit" type="submit" className={styles.primary} disabled={!canSend} aria-label={draft.pending ? '重试' : '发送'} title={draft.pending ? '重试' : '发送'}><ArrowUp aria-hidden /></button>}
+                  <div className={styles.composerToolbar}>
+                    <div className={styles.modeSwitch} role="group" aria-label="思考深度">
+                      {REASONING_MODES.map(mode => (
+                        <button key={mode.id} type="button" aria-pressed={reasoningMode === mode.id}
+                          disabled={busy === 'chat'}
+                          className={reasoningMode === mode.id ? styles.modeButtonActive : styles.modeButton}
+                          onClick={() => setReasoningMode(mode.id)}>{mode.label}</button>
+                      ))}
+                    </div>
+                    <button type="button" className={styles.toolTrigger} disabled={busy === 'chat'}
+                      onPointerDown={event => event.preventDefault()} onClick={triggerMention}>
+                      <AtSign aria-hidden />引用
+                    </button>
+                    <input ref={briefInput} type="file" accept={BRIEF_IMPORT_ACCEPT} aria-label="导入需求文件"
+                      className={styles.srOnly} onChange={event => void importBriefFile(event.target.files?.[0])} />
+                    <button type="button" className={styles.toolTrigger} disabled={busy === 'chat' || importingBrief}
+                      onClick={() => briefInput.current?.click()}>
+                      <Paperclip aria-hidden />{importingBrief ? '正在解析…' : '导入需求'}
+                    </button>
+                  </div>
+                  <div className={styles.composerSubmit}>
+                    {draft.buildingSelection && <button type="button" disabled={!!busy} onClick={() => { updateDraft(draftKey, { text: draft.text === buildingIntentQuestions[draft.buildingSelection!.intent] ? '' : draft.text }); input.current?.focus(); }}>移除选区</button>}
+                    {busy === 'chat' ? <button key="stop" type="button" className={styles.primary} aria-label="停止" title="停止生成" onClick={() => operation.current?.abort()}><Square aria-hidden /></button>
+                      : <button key="submit" type="submit" className={styles.primary} disabled={!canSend} aria-label={draft.pending ? '重试' : '发送'} title={draft.pending ? '重试' : '发送'}><ArrowUp aria-hidden /></button>}
+                  </div>
                 </div>
               </form>
               {empty && (selection ? <ExampleCards label="地图选区的研究问题" onSelect={changeMapIntent}
@@ -778,10 +939,13 @@ function ExampleCards<Value extends string>({ label, items, onSelect }: {
   </section>;
 }
 
-function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFollowUp }: {
+function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFollowUp, unconfirmed, onDismissUnconfirmed, onRetryUnconfirmed }: {
   active: ActiveConversation; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
   mapBuildingCount?: number;
   onFollowUp?: (question: string) => void;
+  unconfirmed?: UnconfirmedTurn | null;
+  onDismissUnconfirmed?: () => void;
+  onRetryUnconfirmed?: () => void;
 }) {
   const { messages, status } = useChat({ chat: active.chat });
   const [revokedDocuments, setRevokedDocuments] = useState<ReadonlySet<string>>(() => new Set());
@@ -791,10 +955,10 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
   useEffect(() => {
     const element = scroll.current;
     if (element && pinned.current) element.scrollTop = element.scrollHeight;
-  }, [messages, streaming]);
+  }, [messages, streaming, unconfirmed]);
 
   const recent = messages.at(-1);
-  const suggestions = onFollowUp && !streaming && status === 'ready' ? followUps(recent, revokedDocuments, mapBuildingCount) : [];
+  const suggestions = onFollowUp && !streaming && !unconfirmed && status === 'ready' ? followUps(recent, revokedDocuments, mapBuildingCount) : [];
   return <div className={styles.scroll} ref={scroll} onScroll={event => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
     pinned.current = scrollHeight - scrollTop - clientHeight < 70;
@@ -804,10 +968,33 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
         confirmed={active.isConfirmed(messages[index - 1]?.id)}
         streaming={streaming && recent?.id === message.id} onAccessError={onAccessError}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />)}
+      {unconfirmed && !streaming && <section className={styles.unconfirmedTurn} aria-label="未保存的回答内容">
+        <div className={styles.unconfirmedBar}>
+          <span>{unconfirmed.stopped ? '已停止生成 · 尚未收到保存确认，以下已生成内容暂留在当前页面' : '尚未收到保存确认 · 以下已生成内容暂留在当前页面'}</span>
+          <div className={styles.actions}>
+            {onRetryUnconfirmed && <button type="button" onClick={onRetryUnconfirmed}>核实并重试</button>}
+            {onDismissUnconfirmed && <button type="button" onClick={onDismissUnconfirmed}>移除暂存内容</button>}
+          </div>
+        </div>
+        <MessageContent message={unconfirmed.assistant} conversationId={active.reference.id}
+          confirmed={false} unconfirmed streaming={false} onAccessError={onAccessError}
+          revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />
+      </section>}
       {suggestions.length > 0 && <div className={styles.followUps} role="group" aria-label="下一步追问">
         {suggestions.map(question => <button key={question} type="button" onClick={() => onFollowUp?.(question)}>{question}</button>)}
       </div>}
-      {streaming && <p className={styles.muted} role="status">{recent ? toolProgress(recent) : '正在提交问题…'}</p>}
+      {streaming && <div className={styles.progressWrap}>
+        {recent && toolProgressSteps(recent).length > 0 && (
+          <ol className={styles.progressSteps} aria-label="本轮执行步骤">
+            {toolProgressSteps(recent).map(step => (
+              <li key={step.id} className={step.state === 'running' ? styles.stepRunning : step.state === 'error' ? styles.stepError : styles.stepDone}>
+                {step.state === 'done' ? '✓ ' : step.state === 'error' ? '× ' : '· '}{step.label}
+              </li>
+            ))}
+          </ol>
+        )}
+        <p className={styles.muted} role="status">{recent ? toolProgress(recent) : '正在提交问题…'}</p>
+      </div>}
     </div>
   </div>;
 }
