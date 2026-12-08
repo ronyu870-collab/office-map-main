@@ -1,3 +1,4 @@
+import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
@@ -52,6 +53,12 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
   if (slide.subtitle) slide.subtitle = edit('subtitle', slide.subtitle, 110);
   switch (slide.kind) {
     case 'cover': slide.recommendation = edit('recommendation', slide.recommendation, 160); break;
+    case 'agenda':
+      slide.items.forEach((item, index) => {
+        item.title = edit(`items.${index}.title`, item.title, 36);
+        if (item.summary) item.summary = edit(`items.${index}.summary`, item.summary, 68);
+      });
+      break;
     case 'executive-summary':
       slide.verdict = edit('verdict', slide.verdict, 115);
       if (slide.barsHeading) slide.barsHeading = edit('barsHeading', slide.barsHeading, 38);
@@ -127,6 +134,7 @@ function applySlotUpdates(deck: PitchDeck, slide: PitchSlide, updates: Record<st
 }
 
 const namedTemplates = [
+  ['agenda', /目录|议程|agenda|contents/i, '方案目录', 'Agenda'],
   ['cost-waterfall', /瀑布|waterfall/i, '谈判成本桥接', 'Negotiation cost bridge'],
   ['positioning-matrix', /四象限|定位矩阵|positioning matrix|quadrant/i, '候选楼宇定位', 'Shortlist positioning'],
   ['location-schematic', /区位(?:交通|示意)|交通示意|transit schematic|location map/i, '区位与通勤核验', 'Location and commute checks'],
@@ -146,6 +154,16 @@ function commercialInsert(topic: string, deck: PitchDeck, id: string): PitchSlid
   const existing = deck.slides.find(slide => slide.kind === kind);
   if (existing) return { ...structuredClone(existing), id, title };
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  if (kind === 'agenda') return {
+    id, title, kind, variant: 'colliers-agenda',
+    subtitle: deck.title, activeIndex: 0, image: colliersDefaultMedia('agenda'),
+    items: [
+      { title: tr('项目理解与核心诉求', 'Project Understanding'), summary: tr('对齐面积配置、预算与核心决策条件', 'Align space, budget and decision priorities') },
+      { title: tr('市场洞察与议价窗口', 'Market Insights'), summary: tr('核心商圈租金走势、空置与供给窗口', 'Submarket rent, vacancy and supply window') },
+      { title: tr('候选楼宇与空间比选', 'Shortlist Evaluation'), summary: tr('短名单硬件标准、通勤与交付核验', 'Specs, commute access and handover review') },
+      { title: tr('租赁成本与推进计划', 'Cost & Next Steps'), summary: tr('统一口径全周期测算与落地里程碑', 'Total occupancy cost and execution timeline') },
+    ],
+  };
   if (kind === 'executive-summary') return { id, title, kind, variant: 'board-brief',
     verdict: tr('先确认可交付面积与报价', 'Verify deliverable area and written terms'),
     metrics: [{ label: tr('面积', 'Area'), value: '—' }, { label: tr('预算', 'Budget'), value: '—' }],

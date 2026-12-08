@@ -9,6 +9,7 @@ export const scenarioNames: Record<PitchScenario, string> = {
 };
 
 export const themeNames: Record<PitchThemeId, string> = {
+  'colliers-official': '高力官方',
   'warm-atelier': '暖石金画册',
   'pine-editorial': '国际咨询墨翠',
   'obsidian-bronze': '投行黑曜陶土',
@@ -22,6 +23,7 @@ export const themeNames: Record<PitchThemeId, string> = {
 
 export const slideNames: Record<SlideKind, string> = {
   cover: '方案封面',
+  agenda: '方案目录',
   'executive-summary': '执行摘要',
   'dual-showcase': '楼宇深度对标',
   'cost-waterfall': '租赁成本瀑布',

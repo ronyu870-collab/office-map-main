@@ -1,8 +1,9 @@
+import { colliersBrandAssets } from '@/src/lib/presentation/colliers-brand';
 import type { PitchScenario } from './outline-types';
 import type { PitchMedia } from './types';
 
 export const pitchMediaCategories = {
-  cover: '封面与章节', market: '北京商圈', interior: '大堂空间', industry: '行业配套',
+  colliers: '高力官方图库', cover: '封面与章节', market: '北京商圈', interior: '大堂空间', industry: '行业配套',
 } as const;
 export type PitchMediaCategory = keyof typeof pitchMediaCategories;
 
@@ -31,11 +32,21 @@ const entries = {
 type PhotoKey = keyof typeof entries;
 type CatalogPhoto = PitchMedia & { category: PitchMediaCategory };
 
-export const pitchPhotos = Object.fromEntries(Object.entries(entries).map(([id, [category, file, alt]]) => [
-  id, { category, src: `/pitch-studio/${file}.webp`, alt },
-])) as Record<PhotoKey, CatalogPhoto>;
+export const pitchPhotos = {
+  ...(Object.fromEntries(Object.entries(entries).map(([id, [category, file, alt]]) => [
+    id, { category, src: `/pitch-studio/${file}.webp`, alt },
+  ])) as Record<PhotoKey, CatalogPhoto>),
+  colliersAtrium: { category: 'colliers' as const, src: colliersBrandAssets['cover-editorial'].src, alt: colliersBrandAssets['cover-editorial'].alt, focalX: colliersBrandAssets['cover-editorial'].focalX, focalY: colliersBrandAssets['cover-editorial'].focalY },
+  colliersTowers: { category: 'colliers' as const, src: colliersBrandAssets['cover-midnight'].src, alt: colliersBrandAssets['cover-midnight'].alt, focalX: colliersBrandAssets['cover-midnight'].focalX, focalY: colliersBrandAssets['cover-midnight'].focalY },
+  colliersSkyline: { category: 'colliers' as const, src: colliersBrandAssets['cover-horizon'].src, alt: colliersBrandAssets['cover-horizon'].alt, focalX: colliersBrandAssets['cover-horizon'].focalX, focalY: colliersBrandAssets['cover-horizon'].focalY },
+  colliersGlass: { category: 'colliers' as const, src: colliersBrandAssets.agenda.src, alt: colliersBrandAssets.agenda.alt, focalX: colliersBrandAssets.agenda.focalX, focalY: colliersBrandAssets.agenda.focalY },
+  colliersPerspective: { category: 'colliers' as const, src: colliersBrandAssets['divider-midnight'].src, alt: colliersBrandAssets['divider-midnight'].alt, focalX: colliersBrandAssets['divider-midnight'].focalX, focalY: colliersBrandAssets['divider-midnight'].focalY },
+  colliersLobby: { category: 'colliers' as const, src: colliersBrandAssets['divider-light'].src, alt: colliersBrandAssets['divider-light'].alt, focalX: colliersBrandAssets['divider-light'].focalX, focalY: colliersBrandAssets['divider-light'].focalY },
+  colliersWaves: { category: 'colliers' as const, src: colliersBrandAssets['closing-signature'].src, alt: colliersBrandAssets['closing-signature'].alt, focalX: colliersBrandAssets['closing-signature'].focalX, focalY: colliersBrandAssets['closing-signature'].focalY },
+  colliersAdvisors: { category: 'colliers' as const, src: colliersBrandAssets['closing-advisory'].src, alt: colliersBrandAssets['closing-advisory'].alt, focalX: colliersBrandAssets['closing-advisory'].focalX, focalY: colliersBrandAssets['closing-advisory'].focalY },
+};
 
-export const pitchMediaCatalog = Object.values(pitchPhotos);
+export const pitchMediaCatalog: CatalogPhoto[] = Object.values(pitchPhotos);
 
 export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 'space', authorized }: {
   scenario?: PitchScenario;

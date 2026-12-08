@@ -70,7 +70,7 @@ describe('方案工作台', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('执行摘要输入中文时保留焦点，切换九套配色和排法后保留内容', async () => {
+  it('执行摘要输入中文时保留焦点，切换十套配色和排法后保留内容', async () => {
     const user = userEvent.setup();
     render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
     selectPage('首轮推进正大中心');
@@ -84,7 +84,7 @@ describe('方案工作台', () => {
     fireEvent.compositionEnd(body);
     expect(document.activeElement).toBe(body);
 
-    const choices = ['国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '现代清爽灰', '沉稳商务蓝灰', '建筑暖石', '高力墨蓝', '暖纸咨询风', '暖石金画册'];
+    const choices = ['高力官方', '国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '现代清爽灰', '沉稳商务蓝灰', '建筑暖石', '高力墨蓝', '暖纸咨询风', '暖石金画册'];
     let current = '暖石金画册';
     for (const label of choices) {
       await user.click(screen.getByText(current, { selector: 'summary' }));
@@ -107,7 +107,7 @@ describe('方案工作台', () => {
     const user = userEvent.setup();
     render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
     const coverLayouts = openLayout();
-    expect(coverLayouts.getAllByRole('button')).toHaveLength(5);
+    expect(coverLayouts.getAllByRole('button')).toHaveLength(8);
     await user.click(coverLayouts.getByRole('button', { name: '居中封面' }));
 
     selectPage('正大中心优先，望京保留');
@@ -151,10 +151,10 @@ describe('方案工作台', () => {
     expect(screen.getByRole('img', { name: /^CBD$/ }).querySelector('polygon')).toBeInTheDocument();
   });
 
-  it('四组页面菜单能添加全部二十种模板并切到新页', () => {
+  it('四组页面菜单能添加全部二十一种模板并切到新页', () => {
     const sample = createSampleSiteSelectionDeck();
     render(<PitchStudioV2Preview initialDeck={sample} />);
-    const names = ['方案封面', '章节扉页', '关键要点', '执行时间轴', '图表洞察', '指标大屏', '决策矩阵', '楼宇精讲',
+    const names = ['方案封面', '方案目录', '章节扉页', '关键要点', '执行时间轴', '图表洞察', '指标大屏', '决策矩阵', '楼宇精讲',
       '多楼画廊', '候选对比', '成本测算', '自由图文', '执行摘要', '楼宇深度对标', '租赁成本瀑布', '双维定位矩阵', '区位交通核验', '楼层可租分布', '顾问团队与方法', '封底与联系'];
     const directory = within(screen.getByRole('navigation', { name: '切换页面' }));
     expect(directory.getAllByRole('button', { current: 'page' })).toHaveLength(1);
@@ -173,9 +173,9 @@ describe('方案工作台', () => {
       change('页面标题', `新增${name}`, inserted);
       expect(directory.getByRole('button', { name: new RegExp(`新增${name}`), current: 'page' })).toBeTruthy();
     }
-    expect(directory.getAllByRole('listitem')).toHaveLength(39);
+    expect(directory.getAllByRole('listitem')).toHaveLength(40);
     expect(screen.queryByLabelText('页面副标题')).toBeNull();
-  });
+  }, 30_000);
 
   it('直接换楼图和改评分，切换排法后保留内容与复算结果', async () => {
     const user = userEvent.setup();

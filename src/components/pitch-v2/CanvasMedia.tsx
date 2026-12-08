@@ -1,5 +1,6 @@
 import Image from 'next/image';
 import { createContext, useContext, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { COLLIERS_BRAND_EN, COLLIERS_LOGO_PATH } from '@/src/lib/presentation/colliers-brand';
 import { isPitchClientLogo, MAX_CLIENT_LOGO_BYTES } from '@/src/lib/pitch-v2/client-logo';
 import { dragPitchPhoto, nudgePitchPhoto, pitchPhotoFocus, pitchPhotoPosition, pitchPhotoSize } from '@/src/lib/pitch-v2/photo-framing';
 import type { PitchDeck, PitchMedia } from '@/src/lib/pitch-v2/types';
@@ -87,10 +88,11 @@ export function Photo({ media, className, aspectRatio, onFrame }: {
   </div>;
 }
 
-export function CoverBrand({ brand, logo, onChange }: {
+export function CoverBrand({ brand, logo, onChange, official = false }: {
   brand: string;
   logo?: PitchDeck['clientLogo'];
   onChange?: (logo?: PitchDeck['clientLogo']) => void;
+  official?: boolean;
 }) {
   const layer = useRef<HTMLDetailsElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -127,10 +129,15 @@ export function CoverBrand({ brand, logo, onChange }: {
     } catch { fail(); }
   }
 
-  const mark = <><strong>{brand}</strong>{approved && <>
-    <span className={styles.brandDivider} aria-hidden="true" />
-    <Image className={styles.clientLogo} src={approved.src} alt={approved.alt ?? '客户标志'} width={110} height={27} unoptimized />
-  </>}</>;
+  const mark = <>
+    {official
+      ? <Image className={styles.colliersBadge} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={118} height={68} unoptimized />
+      : <strong>{brand}</strong>}
+    {approved && <>
+      <span className={styles.brandDivider} aria-hidden="true" />
+      <Image className={styles.clientLogo} src={approved.src} alt={approved.alt ?? '客户标志'} width={110} height={27} unoptimized />
+    </>}
+  </>;
   if (!onChange) return <div className={styles.brandMark}>{mark}</div>;
 
   return <details ref={layer} className={styles.coverBrand} data-pitch-layer onBlur={event => {

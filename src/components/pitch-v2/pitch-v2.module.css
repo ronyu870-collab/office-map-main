@@ -1598,3 +1598,202 @@ span.itemRow { display: block; }
   .teamDelete { min-inline-size: 44px; min-block-size: 44px; }
   .teamTile:has(.teamDelete) .templateTile > span { padding-inline-end: 44px; }
 }
+
+
+/* ===== Colliers Official Brand Shell (Platform-wide reusable styling) ===== */
+.canvas[data-variant^="colliers-"],
+.canvas[data-kind="agenda"] { padding: 0; }
+
+.colliersBadge { display: block; height: clamp(24px, 3.23cqw, 46px); width: auto; filter: drop-shadow(0 2px 6px rgba(11, 28, 66, 0.14)); }
+.colliersBadgeSm { display: block; height: clamp(22px, 2.85cqw, 40px); width: auto; filter: drop-shadow(0 2px 6px rgba(11, 28, 66, 0.12)); }
+.colliersBadgeLg { display: block; height: clamp(28px, 3.95cqw, 56px); width: auto; filter: drop-shadow(0 4px 14px rgba(0, 7, 40, 0.28)); }
+
+.colliersAnchorBar { display: block; width: clamp(24px, 2.9cqw, 44px); height: 2.5px; background: #1C54F4; }
+.colliersAnchorBarDark { display: block; width: clamp(24px, 2.9cqw, 44px); height: 2.5px; background: #4D93FF; }
+
+.colliersCoverEditorial {
+  display: grid; grid-template-columns: minmax(0, 43fr) minmax(0, 57fr);
+  flex: 1; min-height: 56.25cqw; background: #F6F8FB; color: #0E1A33;
+}
+.colliersCoverMidnight {
+  display: grid; grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+  flex: 1; min-height: 56.25cqw; background: linear-gradient(155deg, #0D214D 0%, #091839 62%, #071330 100%); color: #F6F9FF;
+}
+.colliersCoverLeft {
+  display: flex; flex-direction: column; justify-content: space-between; min-inline-size: 0;
+  padding: clamp(24px, 4.1cqw, 64px) clamp(24px, 4.4cqw, 68px) clamp(22px, 3.8cqw, 58px);
+}
+.colliersCoverBody { margin-block-start: auto; padding-block-end: clamp(18px, 3.1cqw, 48px); }
+.colliersCoverBody h2 {
+  margin-block: clamp(12px, 1.6cqw, 24px) 0;
+  font-size: clamp(22px, 3.2cqw, 48px); font-weight: 600; line-height: 1.24; letter-spacing: -0.015em;
+}
+.colliersCoverSub {
+  margin-block: clamp(10px, 1.25cqw, 20px) 0;
+  font-size: clamp(13px, 1.45cqw, 21px); line-height: 1.52; color: #4B5975;
+}
+.colliersCoverSubDark {
+  margin-block: clamp(10px, 1.25cqw, 20px) 0;
+  font-size: clamp(13px, 1.45cqw, 21px); line-height: 1.52; color: rgba(219, 234, 255, 0.88);
+}
+.colliersLightFoot, .colliersDarkFoot {
+  display: flex; justify-content: space-between; align-items: flex-end; gap: 14px;
+  padding-block-start: clamp(10px, 1.4cqw, 22px);
+  font-size: clamp(12px, 1.15cqw, 16px); line-height: 1.4; font-variant-numeric: tabular-nums;
+}
+.colliersLightFoot { border-block-start: 1px solid #D4DCE9; color: #4B5975; }
+.colliersDarkFoot { border-block-start: 1px solid rgba(195, 230, 255, 0.24); color: rgba(224, 236, 255, 0.88); }
+.colliersMetaStack { display: flex; flex-direction: column; gap: 3px; min-inline-size: 0; }
+.colliersCoverEditorial .colliersMetaStack strong { color: #0E1A33; font-weight: 600; }
+.colliersCoverMidnight .colliersMetaStack strong, .colliersHorizon .colliersMetaStack strong { color: #FFFFFF; font-weight: 600; }
+.colliersTagline { flex: none; letter-spacing: 0.015em; white-space: nowrap; }
+
+.colliersSplitMedia {
+  position: relative; min-inline-size: 0; overflow: hidden; border-inline-start: 1.5px solid #1C54F4;
+}
+.colliersSplitMedia > .photoPicker { position: absolute; inset: 0; }
+.colliersSplitMedia :is(.photoTrigger, .photo) { height: 100%; border-radius: 0; }
+.colliersSplitMedia .photoOptions { inset: auto 8px 8px auto; }
+
+.colliersHorizon, .colliersSignature {
+  position: relative; flex: 1; min-height: 56.25cqw; background: #0B1C42; color: #FFFFFF; overflow: hidden;
+}
+.colliersFullBackdrop { position: absolute; inset: 0; }
+.colliersFullBackdrop .photo { width: 100%; height: 100%; border-radius: 0; }
+.colliersHorizon .colliersFullBackdrop::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(96deg, rgba(9, 23, 56, 0.90) 0%, rgba(11, 28, 66, 0.78) 36%, rgba(11, 28, 66, 0.22) 62%, rgba(11, 28, 66, 0.03) 100%);
+}
+.colliersSignature .colliersFullBackdrop::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(98deg, rgba(9, 23, 56, 0.94) 0%, rgba(11, 28, 66, 0.84) 42%, rgba(11, 28, 66, 0.34) 74%, rgba(11, 28, 66, 0.12) 100%);
+}
+.colliersHorizonInner {
+  position: relative; z-index: 2; display: flex; flex-direction: column; justify-content: space-between;
+  min-height: 56.25cqw; max-width: 56%; pointer-events: none;
+  padding: clamp(24px, 4.1cqw, 64px) clamp(24px, 4.8cqw, 76px) clamp(22px, 3.8cqw, 58px);
+}
+.colliersHorizonInner :is(details, h2, p, span, strong) { pointer-events: auto; }
+.colliersHorizon .coverBrand { color: #FFFFFF; }
+.colliersCoverMidnight .coverBrand { color: #FFFFFF; }
+
+.colliersAgenda {
+  display: grid; grid-template-columns: minmax(0, 31fr) minmax(0, 69fr);
+  flex: 1; min-height: 56.25cqw; background: #F6F8FB; color: #0E1A33;
+}
+.colliersAgenda[data-layout="clean-index"] { grid-template-columns: minmax(0, 1fr); }
+.colliersAgendaMedia {
+  position: relative; min-inline-size: 0; overflow: hidden; border-inline-end: 1.5px solid #1C54F4;
+}
+.colliersAgendaMedia > .photoPicker { position: absolute; inset: 0; }
+.colliersAgendaMedia :is(.photoTrigger, .photo) { height: 100%; border-radius: 0; }
+.colliersAgendaMedia::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(11, 28, 66, 0.36) 0%, rgba(11, 28, 66, 0.05) 45%, rgba(11, 28, 66, 0.66) 100%);
+}
+.colliersAgendaOverlayTop { position: absolute; top: clamp(20px, 3.6cqw, 52px); left: clamp(20px, 3.6cqw, 52px); z-index: 2; pointer-events: none; }
+.colliersAgendaOverlayBottom {
+  position: absolute; bottom: clamp(20px, 3.5cqw, 50px); left: clamp(20px, 3.6cqw, 52px); right: 20px; z-index: 2;
+  color: rgba(235, 244, 255, 0.92); font-size: clamp(12px, 1.15cqw, 16px); pointer-events: none;
+}
+.colliersAgendaRight {
+  display: flex; flex-direction: column; justify-content: space-between; min-inline-size: 0;
+  padding: clamp(24px, 4.4cqw, 68px) clamp(26px, 5.2cqw, 82px) clamp(20px, 3.6cqw, 56px);
+}
+.colliersAgendaHeader {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding-block-end: clamp(12px, 1.8cqw, 28px); border-block-end: 2px solid #0E1A33;
+}
+.colliersAgendaHeader h2 { font-size: clamp(22px, 2.55cqw, 38px); font-weight: 600; color: #0E1A33; }
+.colliersAgendaHeader p { font-size: clamp(13px, 1.25cqw, 18px); color: #4B5975; }
+.colliersAgendaList {
+  list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; justify-content: center;
+}
+.colliersAgendaRow {
+  display: grid; grid-template-columns: clamp(44px, 5.4cqw, 78px) minmax(0, 36fr) minmax(0, 64fr);
+  align-items: baseline; gap: clamp(10px, 1.4cqw, 22px);
+  padding: clamp(11px, 1.8cqw, 28px) 0 clamp(11px, 1.8cqw, 28px) clamp(10px, 1.3cqw, 18px);
+  border-block-end: 1px solid #D4DCE9; border-inline-start: 2.5px solid transparent;
+}
+.colliersAgendaRow:last-of-type { border-block-end: 0; }
+.colliersAgendaRow[data-active="true"] { border-inline-start-color: #1C54F4; }
+.colliersAgendaNum {
+  background: transparent; border: 0; padding: 0; text-align: start; cursor: pointer;
+  font-size: clamp(18px, 2.1cqw, 32px); font-weight: 300; line-height: 1;
+  color: #4B5975; font-variant-numeric: tabular-nums;
+}
+.colliersAgendaRow[data-active="true"] .colliersAgendaNum { color: #1C54F4; font-weight: 600; }
+.colliersAgendaTitle { font-size: clamp(14px, 1.5cqw, 22px); font-weight: 600; color: #0E1A33; }
+.colliersAgendaSummary { font-size: clamp(13px, 1.25cqw, 18px); color: #4B5975; line-height: 1.48; }
+
+.colliersDividerMidnight {
+  display: grid; grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+  flex: 1; min-height: 56.25cqw; background: linear-gradient(160deg, #0E2352 0%, #0A1B40 65%, #071330 100%); color: #FFFFFF;
+}
+.colliersDividerLight {
+  display: grid; grid-template-columns: minmax(0, 44fr) minmax(0, 56fr);
+  flex: 1; min-height: 56.25cqw; background: #F6F8FB; color: #0E1A33;
+}
+.colliersDividerLeft {
+  display: flex; flex-direction: column; justify-content: space-between; min-inline-size: 0;
+  padding: clamp(24px, 4.1cqw, 64px) clamp(24px, 4.8cqw, 76px) clamp(22px, 3.8cqw, 58px);
+}
+.colliersDividerMain { margin-block: auto; padding-block-end: clamp(12px, 2cqw, 28px); }
+.colliersDividerNumDark, .colliersDividerNumLight {
+  font-size: clamp(46px, 6.8cqw, 108px); font-weight: 300; line-height: 0.96; letter-spacing: -0.03em;
+  margin-block-end: clamp(12px, 1.6cqw, 24px); font-variant-numeric: tabular-nums;
+}
+.colliersDividerNumDark { color: #4D93FF; }
+.colliersDividerNumLight { color: #1C54F4; }
+.colliersDividerNumDark input, .colliersDividerNumLight input { inline-size: 2.4ch; color: inherit; font: inherit; background: transparent; border: 0; }
+.colliersDividerMain h2 {
+  margin-block: clamp(12px, 1.6cqw, 24px) 0;
+  font-size: clamp(22px, 3cqw, 46px); font-weight: 600; line-height: 1.24;
+}
+
+.colliersSignatureInner {
+  position: relative; z-index: 2; display: flex; flex-direction: column; justify-content: space-between;
+  min-height: 56.25cqw; padding: clamp(26px, 4.4cqw, 68px) clamp(28px, 5.4cqw, 86px) clamp(22px, 3.8cqw, 60px);
+  pointer-events: none;
+}
+.colliersSignatureInner :is(h2, p, span) { pointer-events: auto; }
+.colliersSignatureHero { margin-block: auto; max-width: 60%; }
+.colliersSloganLg {
+  margin-block: clamp(18px, 2.5cqw, 38px) 0;
+  font-size: clamp(28px, 4.1cqw, 64px); font-weight: 300; letter-spacing: -0.02em; line-height: 1.12; color: #FFFFFF;
+}
+.colliersSloganLg span { color: #4D93FF; font-weight: 600; }
+.colliersSignatureHero h2 { margin-block: clamp(10px, 1.2cqw, 20px) 0; font-size: clamp(16px, 1.8cqw, 26px); font-weight: 600; color: #FFFFFF; }
+.colliersSignatureMsg { margin-block: 8px 0; font-size: clamp(13px, 1.35cqw, 20px); color: rgba(219, 234, 255, 0.88); }
+
+.colliersAdvisory {
+  display: grid; grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
+  flex: 1; min-height: 56.25cqw; background: #F6F8FB; color: #0E1A33;
+}
+.colliersAdvisoryLeft {
+  display: flex; flex-direction: column; justify-content: space-between; min-inline-size: 0;
+  padding: clamp(24px, 4.1cqw, 64px) clamp(26px, 5cqw, 78px) clamp(22px, 3.8cqw, 58px);
+}
+.colliersAdvisoryHero { margin-block-start: auto; padding-block-end: clamp(16px, 2.4cqw, 38px); }
+.colliersSloganMd {
+  margin: 0; font-size: clamp(24px, 3.2cqw, 50px); font-weight: 300; letter-spacing: -0.02em; line-height: 1.14; color: #0E1A33;
+}
+.colliersSloganMd span { color: #1C54F4; font-weight: 600; }
+.colliersAdvisoryHero h2 { margin-block: clamp(10px, 1.2cqw, 18px) 0; font-size: clamp(16px, 1.65cqw, 24px); font-weight: 600; color: #0E1A33; }
+.colliersAdvisoryMsg { margin-block: 6px 0; font-size: clamp(13px, 1.3cqw, 19px); color: #4B5975; }
+.colliersContacts { padding-block-end: clamp(16px, 2.4cqw, 36px); }
+.colliersContacts dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(14px, 2.2cqw, 34px); }
+.colliersContacts dl > div { border-block-start: 1px solid #D4DCE9; padding-block-start: 12px; }
+.colliersContacts dl > div:first-child { border-block-start: 2px solid #1C54F4; }
+
+@container (max-width: 625px) {
+  .colliersCoverEditorial, .colliersCoverMidnight, .colliersAgenda,
+  .colliersDividerMidnight, .colliersDividerLight, .colliersAdvisory { grid-template-columns: minmax(0, 1fr); }
+  .colliersSplitMedia, .colliersAgendaMedia {
+    order: -1; min-height: 180px; border-inline: 0; border-block-end: 1.5px solid #1C54F4;
+  }
+  .colliersHorizonInner, .colliersSignatureHero { max-width: 100%; }
+  .colliersAgendaRow { grid-template-columns: 44px minmax(0, 1fr); }
+  .colliersAgendaSummary { grid-column: 2; }
+  .colliersContacts dl { grid-template-columns: minmax(0, 1fr); }
+}

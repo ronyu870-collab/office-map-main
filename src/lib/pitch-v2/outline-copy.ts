@@ -3,6 +3,7 @@ import { pitchCopy, type PitchLanguage } from './locale';
 
 const copy: Record<SlideKind, [string, string | undefined, string]> = {
   cover: ['办公租赁提案', 'Beijing office proposal', 'Confirm the shortlist and the decision at hand.'],
+  agenda: ['方案目录', 'Agenda', 'Outline the structure and key sections of the proposal.'],
   'chapter-divider': ['选址条件与取舍', 'Selection criteria', 'Apply a common basis across the shortlist.'],
   'key-points': ['核对选址需求', 'Confirm the brief', 'Confirm location, area, budget and move-in.'],
   'executive-summary': ['决策与推进建议', 'Decision and next steps', 'Agree priorities, cost and decision dates.'],

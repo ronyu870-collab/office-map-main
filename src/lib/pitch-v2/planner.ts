@@ -113,7 +113,7 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
 type Intent = ReturnType<typeof pitchIntent>;
 
 const formats = {
-  cover: 'atelier-editorial', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
+  cover: 'atelier-editorial', agenda: 'colliers-agenda', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
   'executive-summary': 'board-brief', 'dual-showcase': 'side-by-side',
   'renewal-relocation': 'cash-columns', 'mep-esg': 'specification', 'monograph-spread': 'detail-pair',
   'cost-waterfall': 'bridge', 'positioning-matrix': 'quadrants', 'location-schematic': 'transit',

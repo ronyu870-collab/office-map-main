@@ -82,6 +82,9 @@ function slideHasLongDecimal(slide: PitchSlide): boolean {
       texts.push(slide.recommendation);
       slide.meta?.forEach(item => texts.push(item.label, item.value));
       break;
+    case 'agenda':
+      slide.items.forEach(item => texts.push(item.title, item.summary ?? ''));
+      break;
     case 'executive-summary':
       texts.push(slide.verdict);
       slide.metrics.forEach(m => texts.push(m.label, m.value, m.detail ?? '', m.delta ?? ''));
@@ -165,6 +168,9 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
   switch (base.kind) {
     case 'cover': return { ...base, recommendation: roundLongDecimals(base.recommendation),
       meta: base.meta?.map(item => ({ label: roundLongDecimals(item.label), value: roundLongDecimals(item.value) })) };
+    case 'agenda': return { ...base, items: base.items.map(item => ({
+      title: roundLongDecimals(item.title), ...(item.summary !== undefined && { summary: cleanText(item.summary) }),
+    })) };
     case 'executive-summary': return {
       ...base, verdict: roundLongDecimals(base.verdict),
       metrics: base.metrics.map(m => ({ ...m, label: roundLongDecimals(m.label), value: roundLongDecimals(m.value), detail: cleanText(m.detail), delta: cleanText(m.delta) })),

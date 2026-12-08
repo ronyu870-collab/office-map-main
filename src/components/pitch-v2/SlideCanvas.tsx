@@ -1,3 +1,8 @@
+import Image from 'next/image';
+import {
+  COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
+  colliersDefaultMedia, isColliersShellVariant,
+} from '@/src/lib/presentation/colliers-brand';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { ImagePlus, Plus, Upload, X } from 'lucide-react';
@@ -926,12 +931,69 @@ function GeographicInputs({ label, value, onChange, clear = true }: {
   </div>;
 }
 
-function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
+function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clientLogo, onLogoChange }: {
   slide: CommercialSlide; onChange: Update<PitchSlide>; colors: CommercialColors; heading: ReactNode;
   buildingPhotos?: AuthorizedBuildingPhoto[];
+  clientLogo?: PitchDeck['clientLogo'];
+  onLogoChange?: (logo?: PitchDeck['clientLogo']) => void;
 }) {
   const tr = useCanvasCopy();
   if (slide.kind === 'closing-contact') {
+    if (slide.variant === 'colliers-signature') {
+      const media = slide.image ?? colliersDefaultMedia('closing-signature');
+      return <div className={styles.colliersSignature}>
+        <div className={styles.colliersFullBackdrop}>
+          <Photo media={{ ...media, fit: 'cover' }} aspectRatio={16 / 9} onFrame={image => onChange({ ...slide, image })} />
+        </div>
+        <div className={styles.colliersSignatureInner}>
+          <div className={styles.colliersSignatureHero}>
+            <Image className={styles.colliersBadgeLg} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={148} height={85} unoptimized />
+            <p className={styles.colliersSloganLg}>{COLLIERS_TAGLINE.slice(0, -1)}<span>.</span></p>
+            <h2><InlineText label="封底标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+            <p className={styles.colliersSignatureMsg}>
+              <InlineText label="封底留言" value={slide.message} placeholder={tr('补充品牌收尾语', 'Add closing message')}
+                onChange={message => onChange({ ...slide, message: message || undefined })} />
+            </p>
+          </div>
+          <div className={styles.colliersDarkFoot}>
+            <span>{COLLIERS_WEBSITE}</span>
+            <span>{tr(`${COLLIERS_BRAND_ZH} · 中国区`, `${COLLIERS_BRAND_EN} China`)}</span>
+          </div>
+        </div>
+        <div className={styles.heroPicker}>
+          <PhotoPicker images={slide.image ? [slide.image] : []} label="更换封底图片" buildingPhotos={buildingPhotos}
+            onSelect={image => onChange({ ...slide, image })} />
+        </div>
+      </div>;
+    }
+    if (slide.variant === 'colliers-advisory') {
+      const media = slide.image ?? colliersDefaultMedia('closing-advisory');
+      return <div className={styles.colliersAdvisory}>
+        <div className={styles.colliersAdvisoryLeft}>
+          <CoverBrand brand={tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN)} logo={clientLogo} onChange={onLogoChange} official />
+          <div className={styles.colliersAdvisoryHero}>
+            <p className={styles.colliersSloganMd}>{COLLIERS_TAGLINE.slice(0, -1)}<span>.</span></p>
+            <h2><InlineText label="封底标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+            <p className={styles.colliersAdvisoryMsg}>
+              <InlineText label="封底留言" value={slide.message} placeholder={tr('期待与您携手推进下一阶段', 'We look forward to working with you')}
+                onChange={message => onChange({ ...slide, message: message || undefined })} />
+            </p>
+          </div>
+          <div className={styles.colliersContacts}>
+            <CommercialFacts items={slide.contacts} label="联系方式" onChange={contacts => onChange({ ...slide, contacts })} />
+          </div>
+          <div className={styles.colliersLightFoot}>
+            <span>{tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`)}</span>
+            <span>{COLLIERS_WEBSITE}</span>
+          </div>
+        </div>
+        <div className={styles.colliersSplitMedia}>
+          <PhotoPicker images={[media]} label="更换封底图片" buildingPhotos={buildingPhotos}
+            preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+            onSelect={image => onChange({ ...slide, image })} />
+        </div>
+      </div>;
+    }
     return <div className={styles.closingContact} data-image={Boolean(slide.image)}>
       <div className={styles.closingContactContent}>
         {heading}
@@ -1330,8 +1392,12 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     const { marks } = layoutPitchPage({ title: deckTitle, themeId, language, slides: [slide] }, slide, pageNumber - 1);
     return new Map(marks.flatMap(mark => mark.kind === 'image' ? [[mark.media, mark.box.w / mark.box.h] as const] : []));
   }, [deckTitle, language, pageNumber, slide, themeId]);
-  const isDarkHeroCover = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
+  const isDarkHeroCover = slide.kind === 'cover' && (slide.variant === 'full-bleed-hero' || slide.variant === 'colliers-horizon');
   const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
+  const colliersShell = (slide.kind === 'cover' && isColliersShellVariant(slide.variant))
+    || slide.kind === 'agenda'
+    || (slide.kind === 'chapter-divider' && isColliersShellVariant(slide.variant))
+    || (slide.kind === 'closing-contact' && isColliersShellVariant(slide.variant));
   const palette = isDarkHeroCover
     ? {
         canvas: theme.darkSurface,
@@ -1368,8 +1434,73 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'cover': {
       const hero = slide.variant === 'full-bleed-hero';
       const image = slide.image;
-      const brand = <CoverBrand brand={tr('高力国际', 'Colliers')} logo={clientLogo} onChange={onLogoChange} />;
+      const officialBrand = themeId === 'colliers-official' || isColliersShellVariant(slide.variant);
+      const brand = <CoverBrand brand={tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN)} logo={clientLogo} onChange={onLogoChange} official={officialBrand} />;
       const frameCover = (next: PitchMedia) => onChange({ ...slide, image: next });
+      if (isColliersShellVariant(slide.variant)) {
+        const useMidnight = slide.variant === 'colliers-midnight';
+        const useHorizon = slide.variant === 'colliers-horizon';
+        const fallback = colliersDefaultMedia(useHorizon ? 'cover-horizon' : useMidnight ? 'cover-midnight' : 'cover-editorial');
+        const media = image ?? fallback;
+        const meta = slide.meta ?? [];
+        const footPrimary = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
+        if (useHorizon) {
+          body = <div className={styles.colliersHorizon}>
+            <div className={styles.colliersFullBackdrop}>
+              <Photo media={{ ...media, fit: 'cover' }} aspectRatio={16 / 9} onFrame={next => frameCover({ ...next, fit: media.fit })} />
+            </div>
+            <div className={styles.colliersHorizonInner}>
+              {brand}
+              <div className={styles.colliersCoverBody}>
+                <span className={styles.colliersAnchorBarDark} aria-hidden="true" />
+                <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+                <p className={styles.colliersCoverSubDark}>
+                  <InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
+                </p>
+              </div>
+              <div className={styles.colliersDarkFoot}>
+                <div className={styles.colliersMetaStack}>
+                  <strong>{footPrimary}</strong>
+                  <span><InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                    onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>
+                </div>
+                <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
+              </div>
+            </div>
+            <div className={styles.heroPicker}>
+              <PhotoPicker images={image ? [image] : []} label="更换封面图片" buildingPhotos={buildingPhotos}
+                onSelect={next => onChange({ ...slide, image: next })} />
+            </div>
+          </div>;
+          break;
+        }
+        body = <div className={useMidnight ? styles.colliersCoverMidnight : styles.colliersCoverEditorial}>
+          <div className={styles.colliersCoverLeft}>
+            {brand}
+            <div className={styles.colliersCoverBody}>
+              <span className={useMidnight ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
+              <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+              <p className={useMidnight ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
+                <InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
+              </p>
+            </div>
+            <div className={useMidnight ? styles.colliersDarkFoot : styles.colliersLightFoot}>
+              <div className={styles.colliersMetaStack}>
+                <strong>{footPrimary}</strong>
+                <span><InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                  onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>
+              </div>
+              <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
+            </div>
+          </div>
+          <div className={styles.colliersSplitMedia}>
+            <PhotoPicker images={[media]} label="更换封面图片" buildingPhotos={buildingPhotos}
+              preview={<Photo media={media} onFrame={frameCover} />}
+              onSelect={next => onChange({ ...slide, image: next })} />
+          </div>
+        </div>;
+        break;
+      }
       if (atelierCover) {
         const meta = slide.meta ?? [];
         body = <div className={styles.atelierCover}>
@@ -1421,6 +1552,59 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       </div>;
       break;
     }
+    case 'agenda': {
+      const hasPhoto = slide.variant === 'colliers-agenda';
+      const media = slide.image ?? colliersDefaultMedia('agenda');
+      const activeIdx = slide.activeIndex ?? 0;
+      body = <div className={styles.colliersAgenda} data-layout={slide.variant}>
+        {hasPhoto && <div className={styles.colliersAgendaMedia}>
+          <PhotoPicker images={[media]} label="更换目录配图" buildingPhotos={buildingPhotos}
+            preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+            onSelect={image => onChange({ ...slide, image })} />
+          <div className={styles.colliersAgendaOverlayTop}>
+            <Image className={styles.colliersBadge} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={118} height={68} unoptimized />
+          </div>
+          <div className={styles.colliersAgendaOverlayBottom}>{COLLIERS_TAGLINE}</div>
+        </div>}
+        <div className={styles.colliersAgendaRight}>
+          {!hasPhoto && <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={104} height={60} unoptimized />}
+          <header className={styles.colliersAgendaHeader}>
+            <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+            <p><InlineText label="目录副标题" value={slide.subtitle} placeholder={tr('补充方案主题', 'Add proposal title')}
+              onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></p>
+          </header>
+          <ol className={`${styles.colliersAgendaList} ${styles.itemGroup}`}>
+            {slide.items.map((item, i) => {
+              const edit = (patch: Partial<typeof item>) => onChange({
+                ...slide, items: slide.items.map((row, index) => index === i ? { ...row, ...patch } : row),
+              });
+              return <li key={i} className={`${styles.colliersAgendaRow} ${styles.itemRow}`} data-active={i === activeIdx}>
+                <button type="button" className={styles.colliersAgendaNum} aria-label={`高亮第 ${i + 1} 项`}
+                  onClick={() => onChange({ ...slide, activeIndex: i })}>
+                  {String(i + 1).padStart(2, '0')}
+                </button>
+                <strong className={styles.colliersAgendaTitle}>
+                  <InlineText label={`目录第 ${i + 1} 项标题`} value={item.title} onChange={title => edit({ title })} />
+                </strong>
+                <span className={styles.colliersAgendaSummary}>
+                  <InlineText label={`目录第 ${i + 1} 项摘要`} value={item.summary} placeholder={tr('补充一句话摘要', 'Add brief summary')}
+                    onChange={summary => edit({ summary: summary || undefined })} />
+                </span>
+                {slide.items.length > 2 && <ItemAction label={`删除目录项 ${i + 1}`}
+                  onClick={() => onChange({ ...slide, items: removeAt(slide.items, i) })} />}
+              </li>;
+            })}
+            {slide.items.length < 6 && <ItemAction add label="添加目录项"
+              onClick={() => onChange({ ...slide, items: [...slide.items, { title: '新增章节', summary: '补充章节核心内容' }] })} />}
+          </ol>
+          <div className={styles.colliersLightFoot}>
+            <span>{tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问服务`, `${COLLIERS_BRAND_EN} Advisory`)}</span>
+            <span>{String(pageNumber).padStart(2, '0')}</span>
+          </div>
+        </div>
+      </div>;
+      break;
+    }
     case 'renewal-relocation':
       body = <RenewalRelocation slide={slide} onChange={onChange} colors={{ language, palette, chartColors: theme.chart, highlightSoft: theme.highlightSoft }} />;
       break;
@@ -1435,6 +1619,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'credentials-team':
     case 'closing-contact':
       body = <CommercialBody slide={slide} onChange={onChange} heading={heading} buildingPhotos={buildingPhotos}
+        clientLogo={clientLogo} onLogoChange={onLogoChange}
         colors={{ language, palette, chartColors: theme.chart, highlightSoft: theme.highlightSoft }} />;
       break;
     case 'key-points':
@@ -1461,6 +1646,36 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'timeline': body = <Timeline slide={slide} onChange={onChange} />; break;
     case 'freeform': body = <Freeform slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'chapter-divider':
+      if (slide.variant === 'colliers-midnight' || slide.variant === 'colliers-light') {
+        const dark = slide.variant === 'colliers-midnight';
+        const media = slide.image ?? colliersDefaultMedia(dark ? 'divider-midnight' : 'divider-light');
+        body = <div className={dark ? styles.colliersDividerMidnight : styles.colliersDividerLight}>
+          <div className={styles.colliersDividerLeft}>
+            <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={104} height={60} unoptimized />
+            <div className={styles.colliersDividerMain}>
+              <div className={dark ? styles.colliersDividerNumDark : styles.colliersDividerNumLight}>
+                <InlineNumber label="章号" min={1} max={99} integer pad value={slide.chapter}
+                  onChange={chapter => onChange({ ...slide, chapter })} />
+              </div>
+              <span className={dark ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
+              <h2><InlineText label="章节标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+              <p className={dark ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
+                <InlineText label="章节导语" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} />
+              </p>
+            </div>
+            <div className={dark ? styles.colliersDarkFoot : styles.colliersLightFoot}>
+              <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
+              <span>{deckTitle}</span>
+            </div>
+          </div>
+          <div className={styles.colliersSplitMedia}>
+            <PhotoPicker images={[media]} label="更换章节配图" buildingPhotos={buildingPhotos}
+              preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+              onSelect={image => onChange({ ...slide, image })} />
+          </div>
+        </div>;
+        break;
+      }
       body = <div className={styles.chapter} data-layout={slide.variant}>
         <div className={styles.chapterNumber}>
           <InlineNumber label="章号" min={1} max={99} integer pad value={slide.chapter}
@@ -1493,9 +1708,9 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   ].filter(Boolean).map(value => plainPitchText(value ?? '')).join(' ');
 
   return <CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.title)}>
-    {slide.kind !== 'monograph-spread' && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
+    {!colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
     {body}
-    {!atelierCover && slide.kind !== 'monograph-spread' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>
+    {!atelierCover && !colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>
       {source && slide.kind !== 'dual-showcase' && <p>{source}</p>}
       <div><span>{isBidKind(slide.kind) ? '' : slide.kind === 'dual-showcase' && source ? source : deckTitle}</span>
         <span>{String(pageNumber).padStart(2, '0')}</span></div>
