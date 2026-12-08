@@ -92,7 +92,7 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
   const visualResults = results.filter(({ output }) => output.status === 'ok'
     && (!!output.table?.rows.length || !!output.matrix || !!output.chart));
   const visualIds = new Set(visualResults.map(item => item.id));
-  const useResultTabs = visualResults.length >= 2;
+  const useResultTabs = visualResults.length >= 3;
   const defaultResultId = (() => {
     const preferred = visualResults.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
     if (preferred) return preferred.id;

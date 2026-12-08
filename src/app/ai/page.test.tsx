@@ -1656,6 +1656,18 @@ describe('/ai', () => {
           {
             id: 'a-p1', role: 'assistant', parts: [
               {
+                type: 'dynamic-tool', toolName: 'query_submarket_profile', toolCallId: 'tc-profile', state: 'output-available',
+                input: { submarket: 'CBD' },
+                output: {
+                  status: 'ok', evidence: [reference], modelAllowed: true,
+                  table: {
+                    id: 'submarket_profile',
+                    columns: [{ key: 'submarket', label: '片区', unit: null }],
+                    rows: [{ entityId: 'cbd', cells: { submarket: { kind: 'text', value: 'CBD', sourceIds: [] } } }],
+                  },
+                },
+              },
+              {
                 type: 'dynamic-tool', toolName: 'query_building_distribution', toolCallId: 'tc-dist', state: 'output-available',
                 input: { submarkets: ['CBD'], metric: 'rent' },
                 output: {
