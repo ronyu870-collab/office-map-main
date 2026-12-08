@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
-import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import type { PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 
@@ -39,6 +39,27 @@ const deck: PitchDeck = {
     },
   ],
 };
+
+const teamDeck: PitchDeck = {
+  title: '交付团队季度汇报', themeId: 'warm-editorial', scenario: 'executive-report',
+  slides: [
+    { id: 'findings', kind: 'key-points', variant: 'structured-grid', title: '季度成果',
+      points: [{ heading: '交付规模', body: '本季度完成 12 个客户项目。' }] },
+    { id: 'team', kind: 'team-roster', variant: 'advisory-grid', title: '项目团队分工',
+      members: [{ name: '待补充', title: '执行董事', roleTag: '总负责', experience: '15 年经验', credentials: ['交付管理'], lead: true }] },
+  ],
+};
+
+function typeRefine(text: string) {
+  const input = screen.getByRole('textbox', { name: '一句话改稿要求' });
+  fireEvent.change(input, { target: { value: text } });
+  return input;
+}
+
+function drafted(input: RefinePitchRequest, title = '影响与建议'): RefinePitchResult {
+  return { deck: { ...input.deck, slides: input.deck.slides.map(slide => slide.id === input.activeSlideId ? { ...slide, title } : slide) },
+    summary: '已精简当前页。', changes: [title], mode: 'ai', affectedSlideIds: [input.activeSlideId] };
+}
 
 afterEach(() => {
   cleanup();
@@ -149,5 +170,160 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
     expect(onDeckChange).toHaveBeenLastCalledWith(expect.objectContaining({ title: '手改方案标题', slides: [
       expect.objectContaining({ title: '手改画布标题' }), deck.slides[1],
     ] }));
+  });
+
+  it('跨范围带上场景和最近六轮对话，应用后可一步撤销和重做', async () => {
+    const onRefine = vi.fn(async (input: RefinePitchRequest) => drafted(input));
+    const privateNote = '会前向票务组确认临时审批窗口';
+    const initialDeck = { ...teamDeck, slides: teamDeck.slides.map(slide => ({ ...slide, speakerNotes: privateNote })) };
+    const initialRefineHistory = Array.from({ length: 8 }, (_, index) => ({ instruction: `第 ${index + 1} 条要求`,
+      summary: index === 7 ? privateNote : '已调整本页。', scope: 'slide' as const, slideId: 'findings', affectedPages: 1 }));
+    const saveTurns = vi.fn();
+    render(<PitchStudioV2Preview initialDeck={initialDeck} initialRefineHistory={initialRefineHistory}
+      onRefineHistoryChange={saveTurns} onRefine={onRefine} />);
+    expect(screen.queryByRole('list', { name: '改稿对话' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '改整套' }));
+    typeRefine('按管理层口吻精简，手机号：13812345678');
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    const preview = await screen.findByRole('region', { name: '改稿预览' });
+    expect(within(preview).getByText('影响 1 页')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('季度成果');
+    expect(onRefine.mock.calls[0][0]).toMatchObject({ scenario: 'executive-report', scope: 'deck',
+      history: initialRefineHistory.slice(-6).map(({ instruction, summary, scope, slideId }) => ({
+        instruction, summary: summary === privateNote ? '已隐藏敏感内容' : summary, scope, slideId,
+      })) });
+    fireEvent.click(within(preview).getByRole('button', { name: '应用改动' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('影响与建议');
+    fireEvent.click(screen.getByRole('button', { name: /改稿记录/ }));
+    expect(screen.getByRole('list', { name: '改稿对话' })).toHaveTextContent('按管理层口吻精简');
+    expect(screen.getByRole('list', { name: '改稿对话' })).not.toHaveTextContent('13812345678');
+    expect(JSON.stringify(saveTurns.mock.lastCall)).not.toContain('13812345678');
+    expect(JSON.stringify(saveTurns.mock.lastCall)).not.toContain(privateNote);
+    fireEvent.click(screen.getByRole('button', { name: '撤销本次改稿' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('季度成果');
+    expect(screen.getByText('上次改稿已撤销')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重做' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('影响与建议');
+    fireEvent.click(screen.getByRole('button', { name: '改当前页' }));
+    typeRefine('再简短一点');
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    await screen.findByRole('region', { name: '改稿预览' });
+    const followUp = onRefine.mock.calls[1][0];
+    expect(followUp).toMatchObject({ scope: 'slide', activeSlideId: 'findings', instruction: '再简短一点' });
+    expect(followUp.history).toHaveLength(6);
+    expect(followUp.history?.at(-1)).toMatchObject({ instruction: expect.stringContaining('按管理层口吻精简'), summary: '已精简当前页。' });
+    expect(JSON.stringify(followUp.history)).not.toContain('13812345678');
+  });
+
+  it('全局撤销最新 AI 改稿后，记录旁快捷撤销不指向前一轮', async () => {
+    const onRefine = vi.fn(async (input: RefinePitchRequest) => drafted(input, input.instruction));
+    render(<PitchStudioV2Preview initialDeck={teamDeck} onRefine={onRefine} />);
+    for (const title of ['第一轮标题', '第二轮标题']) {
+      typeRefine(title);
+      fireEvent.click(screen.getByRole('button', { name: '调整' }));
+      fireEvent.click(await screen.findByRole('button', { name: '应用改动' }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('第一轮标题');
+    expect(screen.getByText('上次改稿已撤销')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '撤销本次改稿' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重做' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('第二轮标题');
+    fireEvent.click(screen.getByRole('button', { name: '撤销本次改稿' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('第一轮标题');
+  });
+
+  it('取消中止请求，原指令可立刻重试，忽略晚到的旧结果', async () => {
+    let complete!: (value: RefinePitchResult) => void;
+    const onRefine = vi.fn(async (input: RefinePitchRequest, signal: AbortSignal) => {
+      signal.throwIfAborted();
+      return drafted(input);
+    });
+    onRefine.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    render(<PitchStudioV2Preview initialDeck={teamDeck} onRefine={onRefine} />);
+    const input = typeRefine('按刚才说的改这页');
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消改稿' }));
+    expect(onRefine.mock.calls[0][1].aborted).toBe(true);
+    expect(input).toHaveValue('按刚才说的改这页');
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    await screen.findByRole('region', { name: '改稿预览' });
+    await act(async () => { complete(drafted(onRefine.mock.calls[0][0], '已取消的旧结果')); });
+    fireEvent.click(screen.getByRole('button', { name: '应用改动' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('影响与建议');
+  });
+
+  it('失败和溢出时保留原稿及当前输入', async () => {
+    const onRefine = vi.fn(async (input: RefinePitchRequest) => drafted(input, '交付成果与改进机会'.repeat(60)));
+    onRefine.mockRejectedValueOnce(new Error('网络中断，请重试。'));
+    const onDeckChange = vi.fn();
+    render(<PitchStudioV2Preview initialDeck={teamDeck} onRefine={onRefine} onDeckChange={onDeckChange} />);
+    const input = typeRefine('改写本页结论');
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('网络中断');
+    expect(input).toHaveValue('改写本页结论');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('已保留原稿'));
+    expect(input).toHaveValue('改写本页结论');
+    expect(screen.queryByRole('region', { name: '改稿预览' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '撤销' })).toBeDisabled();
+    expect(onDeckChange).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['画布', '分享'])('从%s检查定位缺口，预填并提交准确字段', async source => {
+    const onRefine = vi.fn(async (input: RefinePitchRequest) => ({ deck: input.deck, summary: '已收到。', changes: [], mode: 'structured' as const }));
+    render(<PitchStudioV2Preview initialDeck={teamDeck} onRefine={onRefine} />);
+    if (source === '分享') {
+      fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+      fireEvent.click(within(screen.getByRole('region', { name: '客户只读分享' })).getByRole('button', { name: '发前检查' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '发前检查 · 1 项待补充' }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: '补充团队负责人 · 姓名' }));
+    expect(screen.getByText('分享链接', { selector: 'summary' }).closest('details')).not.toHaveAttribute('open');
+    expect(screen.queryByRole('list', { name: '发前检查结果' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('项目团队分工');
+    const input = screen.getByRole('textbox', { name: '一句话改稿要求' });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('补充「团队负责人 · 姓名」：');
+    expect(screen.getByRole('button', { name: '调整' })).toBeDisabled();
+    typeRefine('补充「团队负责人 · 姓名」：张三');
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    await waitFor(() => expect(onRefine).toHaveBeenCalledWith(expect.objectContaining({
+      activeSlideId: 'team', scope: 'slide', gapPath: 'members.0.name', instruction: '补充「团队负责人 · 姓名」：张三',
+    }), expect.any(AbortSignal)));
+  });
+
+  it('换到同名缺口页面时不沿用原页定向文字，选回原缺口恢复已填内容', async () => {
+    const onRefine = vi.fn(async (input: RefinePitchRequest) => ({ deck: input.deck, summary: '已收到。', changes: [], mode: 'structured' as const }));
+    const roster = teamDeck.slides.find(slide => slide.kind === 'team-roster')!;
+    const initialDeck = { ...teamDeck, slides: [...teamDeck.slides, { ...roster, id: 'another-team', title: '另一个项目团队' }] };
+    render(<PitchStudioV2Preview initialDeck={initialDeck} onRefine={onRefine} />);
+    const pickGap = (pageNumber: number) => {
+      fireEvent.click(screen.getByRole('button', { name: '发前检查 · 2 项待补充' }));
+      const row = screen.getByText(`第 ${pageNumber} 页 · 团队负责人 · 姓名`).closest('li')!;
+      fireEvent.click(within(row).getByRole('button', { name: '补充团队负责人 · 姓名' }));
+    };
+    pickGap(2);
+    const draft = '补充「团队负责人 · 姓名」：张三';
+    const input = typeRefine(draft);
+    fireEvent.click(screen.getByRole('button', { name: /另一个项目团队/ }));
+    expect(input).toHaveValue('');
+    expect(screen.getByRole('button', { name: '调整' })).toBeDisabled();
+    fireEvent.submit(input.closest('form')!);
+    expect(onRefine).not.toHaveBeenCalled();
+    pickGap(3);
+    expect(input).toHaveValue('补充「团队负责人 · 姓名」：');
+    expect(screen.getByRole('button', { name: '调整' })).toBeDisabled();
+    pickGap(2);
+    expect(input).toHaveValue(draft);
+    fireEvent.click(screen.getByRole('button', { name: '改整套' }));
+    expect(input).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: '改当前页' }));
+    expect(input).toHaveValue(draft);
+    fireEvent.click(screen.getByRole('button', { name: '调整' }));
+    await waitFor(() => expect(onRefine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      activeSlideId: 'team', scope: 'slide', gapPath: 'members.0.name', instruction: draft,
+    }), expect.any(AbortSignal)));
   });
 });

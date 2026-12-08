@@ -7,8 +7,10 @@ import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
 import { pitchLanguageLabels, pitchTones, type PitchTone, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
-import { isNonOfficePitchScenario, pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
-import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
+import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import type { PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { createPitchDraftStore, type PitchDraft, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { mergeBriefMaterials, privatePitchPattern, splitPitchBrief } from '@/src/lib/pitch-v2/brief-material';
@@ -209,6 +211,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const editDeck = useCallback((deck: PitchDeck) => {
     if (draftRef.current.deck !== deck) edit({ deck });
   }, [edit]);
+  const editRefineHistory = useCallback((refineHistory: PersistedRefineTurn[]) => {
+    if (draftRef.current.refineHistory !== refineHistory) edit({ refineHistory });
+  }, [edit]);
   function editBrief(patch: Partial<PitchDraftContent>) {
     const current = draftRef.current;
     if (current.id !== draft.id || current.mode !== draft.mode || switching.current) return;
@@ -329,10 +334,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     return { deck: parsedDeck, summary: result.summary };
   }, [edit]);
 
-  const handleRefine = useCallback(async (input: {
-    deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string;
-  }, signal: AbortSignal) => {
+  const handleRefine = useCallback(async (input: RefinePitchRequest, signal: AbortSignal) => {
     const result = await pitchRequest<RefinePitchResult>('refine', input, signal);
+    signal.throwIfAborted();
     return { ...result, deck: pitchDeckSchema.parse(result.deck) };
   }, []);
 
@@ -364,7 +368,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     setStage(guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan }, signal));
     signal.throwIfAborted();
-    edit({ plan, deck: next, generatedFrom: plan, language: plan.language, tone: plan.tone, matchesPlan: true, step: 'deck' }, true);
+    edit({ plan, deck: next, generatedFrom: plan, language: plan.language, tone: plan.tone,
+      matchesPlan: true, step: 'deck', refineHistory: undefined }, true);
     setEdition(value => value + 1);
   }
 
@@ -475,12 +480,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }
 
   if (!ready) return <p role="status">正在打开 PPT Studio…</p>;
-  const internalDeck = isNonOfficePitchScenario(generatedFrom?.scenario);
+  const internalDeck = deck && isBusinessPitchDeck({ title: deck.title, scenario: deck.scenario ?? generatedFrom?.scenario });
   return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId} teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
     approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
     candidates={internalDeck ? undefined : generatedFrom?.candidates}
     onSyncBuildings={internalDeck ? undefined : handleSyncBuildings}
     onRefine={handleRefine}
+    initialRefineHistory={draft.refineHistory}
+    onRefineHistoryChange={editRefineHistory}
     loadBuildingPhotos={internalDeck ? undefined : loadBuildingPhotos}
     onDeckChange={editDeck}
     onNew={() => void manage('new')}

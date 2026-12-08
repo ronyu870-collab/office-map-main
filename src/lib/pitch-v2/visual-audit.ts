@@ -42,22 +42,29 @@ function textOverflow(text: string, w: number, h: number, size: number) {
   return Math.max(0, estimateWrappedLines(plainPitchText(text), w, size) - lines);
 }
 
-function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number) {
+function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?: Map<string, number>) {
   const page = layoutPitchPage(deck, slide, index);
   const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
     ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
-  let overflow = slide.kind === 'location-schematic' ? layoutProjectedLocation(slide, pitchLocationGraphic, page)?.unresolved ?? 0 : 0;
-  for (const mark of marks) {
+  let overflow = 0;
+  function add(slot: string, lines: number) {
+    overflow += lines;
+    if (lines > 0) slots?.set(slot, lines);
+  }
+  if (slide.kind === 'location-schematic') {
+    add('location-labels', layoutProjectedLocation(slide, pitchLocationGraphic, page)?.unresolved ?? 0);
+  }
+  for (const [markIndex, mark] of marks.entries()) {
     if (mark.kind === 'text') {
-      overflow += textOverflow(mark.text, mark.box.w, mark.box.h, mark.size);
+      add(`text:${markIndex}:${mark.box.x}:${mark.box.y}`, textOverflow(mark.text, mark.box.w, mark.box.h, mark.size));
     } else if (slide.kind === 'comparison' && mark.kind === 'table') {
       // Match the spacing and font used by the PDF table painter.
       const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
       const inset = mark.showHeader ? 8 : 4;
       const size = mark.showHeader && mark.rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
-      for (const row of rows) {
+      for (const [rowIndex, row] of rows.entries()) {
         row.forEach((cell, col) => {
-          overflow += textOverflow(cell, mark.columns[col].width - 2 * inset, mark.rowHeight - 2, size);
+          add(`table:${markIndex}:${rowIndex}:${col}`, textOverflow(cell, mark.columns[col].width - 2 * inset, mark.rowHeight - 2, size));
         });
       }
     }
@@ -65,7 +72,7 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number) {
   if (slide.kind === 'stacking-plan' && slide.floors.length) {
     const row = stackingRowHeight(pitchStackingGraphicHeight, slide.floors.length, !slide.stackingReference && !!contiguousFloors(slide.floors));
     // Allow a 20 pt label and 6 pt breathing room on each side of the row.
-    if (row < 32) overflow += Math.ceil((32 - row) * slide.floors.length / 32);
+    if (row < 32) add('stacking-rows', Math.ceil((32 - row) * slide.floors.length / 32));
   }
   return overflow;
 }
@@ -452,6 +459,24 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
   return issues;
 }
 
+export function hasPitchVisualRegression(before: PitchDeck, after: PitchDeck) {
+  const knownIssues = new Set(auditPitchDeck(before).map(issue => issue.id));
+  const issues = auditPitchDeck(after);
+  if (issues.some(issue => !knownIssues.has(issue.id))) return true;
+  const overflowing = new Set(issues.filter(issue => issue.kind === 'text-overflow').map(issue => issue.slideId));
+  const originalPages = new Map(before.slides.map((slide, index) => [slide.id, { slide, index }]));
+  return after.slides.some((slide, index) => {
+    const original = originalPages.get(slide.id);
+    if (!original || !overflowing.has(slide.id)) return false;
+    if (slide.variant !== original.slide.variant) return true;
+    const beforeSlots = new Map<string, number>();
+    const afterSlots = new Map<string, number>();
+    pageOverflow(before, original.slide, original.index, beforeSlots);
+    pageOverflow(after, slide, index, afterSlots);
+    return [...afterSlots].some(([slot, overflow]) => overflow > (beforeSlots.get(slot) ?? 0));
+  });
+}
+
 type SlidePair = [PitchSlide, PitchSlide];
 type SplitNote = { body: string };
 
@@ -531,8 +556,14 @@ function improvingSplit(deck: PitchDeck, slide: PitchSlide, index: number, origi
   const pages = proposedSplit(slide);
   if (!pages) return null;
   const [first, next] = pages;
-  const second = { ...next, id: `${slide.id}-cont`, title: `${slide.title.replace(/（续）$/, '')}（续）`, speakerNotes: undefined };
+  const second = continuationPage(next, deck);
   return pageOverflow(deck, first, index) + pageOverflow(deck, second, index + 1) < original ? [first, second] : null;
+}
+
+function continuationPage(slide: PitchSlide, deck: PitchDeck): PitchSlide {
+  const suffix = pitchCopy(deck.language, '（续）', ' (continued)');
+  const title = slide.title.endsWith(suffix) ? slide.title : slide.title + suffix;
+  return { ...slide, id: `${slide.id}-cont`, title, speakerNotes: undefined };
 }
 
 function uniqueContinuationId(id: string, used: Set<string>) {
@@ -541,18 +572,20 @@ function uniqueContinuationId(id: string, used: Set<string>) {
   return next;
 }
 
-export function splitPitchDeckPage(deck: PitchDeck, slideId: string): PitchDeck {
+export function splitPitchDeckPage(deck: PitchDeck, slideId: string, allowFittingPage = false): PitchDeck {
   const index = deck.slides.findIndex(slide => slide.id === slideId);
   if (index < 0) return deck;
-  const pair = improvingSplit(deck, deck.slides[index], index);
+  const pair = improvingSplit(deck, deck.slides[index], index) ?? (allowFittingPage ? proposedSplit(deck.slides[index]) : null);
   if (!pair) return deck;
-  const [first, second] = pair;
+  const [first, next] = pair;
+  const second = next.id === slideId ? continuationPage(next, deck) : next;
   const id = uniqueContinuationId(second.id, new Set(deck.slides.map(slide => slide.id)));
   return { ...deck, slides: [...deck.slides.slice(0, index), first, { ...second, id }, ...deck.slides.slice(index + 1)] };
 }
 
-export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string): { deck: PitchDeck; fixes: string[] } {
-  const issues = auditPitchDeck(deck).filter(item => !onlySlideId || item.slideId === onlySlideId);
+export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string, options?: { preserveNumbers?: boolean }): { deck: PitchDeck; fixes: string[] } {
+  const issues = auditPitchDeck(deck).filter(item => (!onlySlideId || item.slideId === onlySlideId)
+    && (!options?.preserveNumbers || item.kind !== 'long-decimal'));
   const bySlide = new Map<string, Set<VisualAuditIssue['kind']>>();
   for (const issue of issues) {
     const set = bySlide.get(issue.slideId) ?? new Set();

@@ -4,18 +4,37 @@ import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
 import { advisoryCopy, safeRefinedText } from './copy-guard';
+import { cleanPitchText, isPitchContactHeader } from './intake';
 import { pitchTopicGuidance } from './planner';
 import { createCommercialTemplate, isCommercialKind } from './commercial-templates';
 import { localizePitchContent, localizedTerm } from './localized-copy';
 import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
-import { pitchDeckSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
-import { auditPitchDeck, autoFixPitchDeck, splitPitchDeckPage } from './visual-audit';
+import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
+import { autoFixPitchDeck, hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
+import { isNonOfficePitchScenario, pitchScenarioSchema, resolvePitchScenario, type PitchScenario } from './scenarios';
+import { collectPitchGaps, isRefineSourcePage } from './refine-gaps';
+import { sanitizeRefineTurn } from './refine-history';
+import { fillRefineGap, officeRefineCopy, readRefinePageCount, refineLayoutIntent,
+  resizeRefinePages, switchRefineLayout } from './refine-operations';
+
+const refineTurnSchema = z.object({
+  instruction: z.string().trim().min(1).max(600),
+  summary: z.string().trim().max(400),
+  scope: z.enum(['slide', 'deck']).optional(),
+  slideId: z.string().trim().min(1).max(256).optional(),
+});
+export type PitchRefineTurn = z.infer<typeof refineTurnSchema>;
+
+export type PitchRefineAudience = 'cfo' | 'management' | 'owner';
 
 export const refineRequestSchema = z.object({
   deck: pitchDeckSchema,
   activeSlideId: z.string().trim().min(1).max(120),
   scope: z.enum(['slide', 'deck']).default('slide'),
   instruction: z.string().trim().min(2).max(600),
+  scenario: pitchScenarioSchema.optional(),
+  history: z.array(refineTurnSchema).transform(history => history.slice(-6)).optional(),
+  gapPath: z.string().min(1).max(256).optional(),
 });
 
 export type RefinePitchRequest = z.infer<typeof refineRequestSchema>;
@@ -26,6 +45,10 @@ export type PitchRefineWritingPort = (input: {
   slots: { path: string; text: string; maxLength: number; kind?: PitchSlide['kind'] }[];
   language?: PitchLanguage;
   tone?: PitchTone;
+  scenario?: PitchScenario;
+  audience?: PitchRefineAudience;
+  history?: readonly PitchRefineTurn[];
+  signal?: AbortSignal;
 }) => Promise<unknown>;
 
 export interface RefinePitchResult {
@@ -34,6 +57,9 @@ export interface RefinePitchResult {
   changes: string[];
   mode: 'ai' | 'structured';
   focusSlideId?: string;
+  affectedSlideIds?: string[];
+  rejected?: boolean;
+  appliedScope?: 'slide' | 'deck';
 }
 
 type EditCopy = (path: string, text: string, max: number) => string;
@@ -42,11 +68,12 @@ const translatedHeadings = (headings: readonly string[]) =>
   new Set(headings.flatMap(heading => [heading, ...(['en', 'bilingual'] as const).map(language => localizedTerm(heading, language))]));
 const spotlightCopyHeadings = translatedHeadings(['现场核验']);
 const freeformCopyHeadings = translatedHeadings(['带看核验', '形成取舍']);
+const isRefineContactLabel = (value: string) => plainPitchText(value).split(/[/／|｜]/).some(isPitchContactHeader);
 
-function visitCopy(slide: PitchSlide, edit: EditCopy) {
-  if (slide.id.startsWith('handoff-reference-') || (slide.kind === 'stacking-plan' && slide.stackingReference)) return;
+function visitCopy(slide: PitchSlide, edit: EditCopy, nonOffice: boolean) {
+  if (isRefineSourcePage(slide) || isRefineContactLabel(slide.title)) return;
   const notes = (key: string, items?: { heading: string; body: string }[], short = false, editable?: ReadonlySet<string>) => items?.forEach((item, index) => {
-    if (editable && !editable.has(item.heading)) return;
+    if (isRefineContactLabel(item.heading) || editable && !editable.has(item.heading)) return;
     item.heading = edit(`${key}.${index}.heading`, item.heading, short ? 32 : 38);
     item.body = edit(`${key}.${index}.body`, item.body, short ? 100 : 132);
   });
@@ -56,6 +83,7 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
     case 'cover': slide.recommendation = edit('recommendation', slide.recommendation, 160); break;
     case 'agenda':
       slide.items.forEach((item, index) => {
+        if (isRefineContactLabel(item.title)) return;
         item.title = edit(`items.${index}.title`, item.title, 36);
         if (item.summary) item.summary = edit(`items.${index}.summary`, item.summary, 68);
       });
@@ -68,6 +96,7 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
     case 'dual-showcase':
       slide.takeaway = edit('takeaway', slide.takeaway, 110);
       slide.properties.forEach((item, index) => {
+        if (isRefineContactLabel(item.name)) return;
         item.tagline = edit(`properties.${index}.tagline`, item.tagline, 45);
         for (const key of ['note', 'strength', 'watchout'] as const) {
           if (item[key]) item[key] = edit(`properties.${index}.${key}`, item[key], 66);
@@ -77,14 +106,15 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
     case 'cost-waterfall': notes('actions', slide.actions, true); break;
     case 'positioning-matrix': case 'location-schematic': notes('insights', slide.insights, true); break;
     case 'stacking-plan':
-      if (slide.delivery) slide.delivery.value = edit('delivery.value', slide.delivery.value, 55);
+      if (slide.delivery && !isRefineContactLabel(slide.delivery.label)) slide.delivery.value = edit('delivery.value', slide.delivery.value, 55);
       break;
     case 'credentials-team':
       notes('method', slide.method, true);
       slide.team.forEach((member, index) => {
+        if (isRefineContactLabel(member.role)) return;
         member.experience = edit(`team.${index}.experience`, member.experience, 65);
       });
-      if (slide.commitment) slide.commitment.value = edit('commitment.value', slide.commitment.value, 65);
+      if (slide.commitment && !isRefineContactLabel(slide.commitment.label)) slide.commitment.value = edit('commitment.value', slide.commitment.value, 65);
       break;
     case 'closing-contact':
       if (slide.message) slide.message = edit('message', slide.message, 100);
@@ -95,7 +125,7 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
       notes('highlights', slide.highlights, false, slide.sourceNote ? spotlightCopyHeadings : undefined);
       break;
     case 'freeform':
-      notes('sections', slide.sections, false, slide.sourceNote ? freeformCopyHeadings : undefined);
+      notes('sections', slide.sections, false, slide.sourceNote && !nonOffice ? freeformCopyHeadings : undefined);
       break;
     case 'timeline': notes('milestones', slide.milestones); break;
     case 'chapter-divider':
@@ -108,6 +138,7 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
       break;
     case 'scenario-options':
       slide.scenarios.forEach((sc, index) => {
+        if (isRefineContactLabel(sc.name)) return;
         sc.headline = edit(`scenarios.${index}.headline`, sc.headline, 48);
         sc.benefits = sc.benefits.map((b, bi) => edit(`scenarios.${index}.benefits.${bi}`, b, 46));
         sc.considerations = sc.considerations.map((c, ci) => edit(`scenarios.${index}.considerations.${ci}`, c, 46));
@@ -124,11 +155,12 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
       notes('commitments', slide.commitments, true);
       break;
     case 'workstream-roadmap':
-      if (slide.checkpoint) slide.checkpoint.value = edit('checkpoint.value', slide.checkpoint.value, 64);
+      if (slide.checkpoint && !isRefineContactLabel(slide.checkpoint.label)) slide.checkpoint.value = edit('checkpoint.value', slide.checkpoint.value, 64);
       break;
     case 'market-overview':
       slide.takeaway = edit('takeaway', slide.takeaway, 88);
       slide.trends.forEach((item, index) => {
+        if (isRefineContactLabel(item.trend)) return;
         item.trend = edit(`trends.${index}.trend`, item.trend, 48);
         item.impact = edit(`trends.${index}.impact`, item.impact, 84);
       });
@@ -136,6 +168,7 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
     case 'project-highlights':
       slide.positioning = edit('positioning', slide.positioning, 64);
       slide.highlights.forEach((item, index) => {
+        if (isRefineContactLabel(item.heading)) return;
         item.heading = edit(`highlights.${index}.heading`, item.heading, 36);
         item.body = edit(`highlights.${index}.body`, item.body, 78);
       });
@@ -148,6 +181,7 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
       slide.clientContext = edit('clientContext', slide.clientContext, 96);
       slide.commitment = edit('commitment', slide.commitment, 88);
       slide.demands.forEach((d, index) => {
+        if (isRefineContactLabel(d.need)) return;
         d.need = edit(`demands.${index}.need`, d.need, 64);
         d.response = edit(`demands.${index}.response`, d.response, 74);
       });
@@ -156,28 +190,33 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
   }
 }
 
-function collectEditableSlots(slide: PitchSlide) {
+function collectEditableSlots(slide: PitchSlide, nonOffice: boolean) {
   const slots: Parameters<PitchRefineWritingPort>[0]['slots'] = [];
   visitCopy(structuredClone(slide), (path, text, maxLength) => {
     slots.push({ path, text, maxLength, kind: slide.kind });
     return text;
-  });
+  }, nonOffice);
   return slots;
 }
 
-function applySlotUpdates(deck: PitchDeck, slide: PitchSlide, updates: Record<string, unknown>, prefix = '') {
+function applySlotUpdates(slide: PitchSlide, updates: Record<string, unknown>, nonOffice: boolean, prefix = '', evidence?: string) {
   let count = 0;
+  let exceedsLength = false;
+  let rejected = false;
   const next = structuredClone(slide);
-  const before = new Set(auditPitchDeck({ ...deck, slides: [slide] }).map(issue => issue.id));
   visitCopy(next, (path, original, max) => {
     const key = prefix + path;
-    const value = Object.hasOwn(updates, key) ? safeRefinedText(updates[key], original, max) : undefined;
-    if (value === undefined) return original;
+    const raw = Object.hasOwn(updates, key) ? updates[key] : undefined;
+    const value = safeRefinedText(raw, original, max, evidence);
+    if (typeof raw === 'string' && raw.trim().length > max && safeRefinedText(raw, original, raw.length, evidence)) exceedsLength = true;
+    if (value === undefined) {
+      if (raw !== undefined && !(typeof raw === 'string' && raw.trim() === original.trim())) rejected = true;
+      return original;
+    }
     count++;
     return value;
-  });
-  if (!count || auditPitchDeck({ ...deck, slides: [next] }).some(issue => !before.has(issue.id))) return { slide, count: 0 };
-  return { slide: next, count };
+  }, nonOffice);
+  return { slide: count ? next : slide, count, exceedsLength, rejected };
 }
 
 const namedTemplates = [
@@ -240,61 +279,182 @@ function compactText(text: string, max: number): string {
   return cleaned.slice(0, max - 1).trimEnd() + '…';
 }
 
+const followUp = /刚才|上一轮|上次|照前|按前|照旧|同样|继续|再来|same|as before|previous|keep going/i;
+const shorten = /精简|精炼|压缩|太长|简短|简洁|缩写|短一点|短一些|shorten|condense|concise/i;
+const rewrite = /重写|深挖|改写|改稿|撰写|rewrite|rework|redraft/i;
+const sharedAudience = /^(?:整套|全稿|请)?(?:换成|改成|改为)?\s*(?:给|面向)\s*(?:CFO|财务总监|财务负责人|管理层|董事会|老板|高管|业主|资管)(?:\s*看(?:的(?:语气|口吻)?)?|\s*改(?:口吻|语气|写))?\s*$/i;
+const sharedEnglishAudience = /^(?:(?:rewrite|adapt|edit)(?: the (?:deck|copy))?\s+)?(?:for|to) (?:the )?(?:CFO|management|leadership|owner|board(?: of directors)?)$/i;
+const sharedConciseness = /^(?:请\s*)?(?:再)?(?:短一些|短一点|简短(?:一些|一点)?|精[简炼](?:一些|一点|正文)?|简洁(?:一些|一点)?|shorten(?: it)?|(?:make it )?(?:more concise|shorter))$/i;
+
+function refineAudience(instruction: string): PitchRefineAudience | undefined {
+  if (/\bCFO\b|财务总监|财务负责人|chief financial officer/i.test(instruction)) return 'cfo';
+  if (/管理层|董事会|老板|高管|senior management|leadership|executives?|board of directors/i.test(instruction)) return 'management';
+  if (/业主|资管|landlords?|asset managers?|\bowners?\b/i.test(instruction)) return 'owner';
+}
+
+function reusableRefinePreference(instruction: string) {
+  return instruction.split(/[，,。；;.!?\n]/).map(part => part.trim())
+    .find(part => sharedAudience.test(part) || sharedEnglishAudience.test(part) || sharedConciseness.test(part));
+}
+
+function askRefineWriter(provider: PitchRefineWritingPort, input: Parameters<PitchRefineWritingPort>[0]) {
+  const signal = input.signal;
+  signal?.throwIfAborted();
+  return new Promise<unknown>((resolve, reject) => {
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => {
+      signal?.throwIfAborted();
+      return provider(input);
+    }).then(resolve, () => {
+      if (signal?.aborted) abort();
+      else resolve(undefined);
+    }).finally(() => signal?.removeEventListener('abort', abort));
+  });
+}
+
 export async function refinePitchDeck(
   input: RefinePitchRequest,
-  options: { write?: PitchRefineWritingPort } = {},
+  options: { write?: PitchRefineWritingPort; signal?: AbortSignal } = {},
 ): Promise<RefinePitchResult> {
-  const { deck, activeSlideId, scope, instruction } = refineRequestSchema.parse(input);
-  const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim() || []);
-  const safeText = (value: string) => !privatePitchPattern.test(value) && !pitchBudgetText.test(value) && !privateNotes.some(note => value.includes(note));
-  const provider = !deck.privateBrief && safeText(instruction) ? options.write : undefined;
-  const write: PitchRefineWritingPort | undefined = provider && (async input => {
-    const slots = input.slots.filter(slot => safeText(slot.text));
-    if (!slots.length) return;
-    const result = await provider({ ...input, slots });
-    if (!result || typeof result !== 'object') return;
-    const allowed = new Set(slots.map(slot => slot.path));
-    return Object.fromEntries(Object.entries(result).filter(([path]) => allowed.has(path)));
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const { deck, activeSlideId, instruction: rawInstruction, scope: requestedScope, scenario: requestedScenario,
+    history: submittedHistory = [], gapPath } = refineRequestSchema.parse(input);
+  const cleaned = cleanPitchText(rawInstruction);
+  const instruction = cleaned.text;
+  const explicitSlide = /(?:这|这一|当前|本)页|\b(?:this|current) slide\b/i.test(instruction);
+  const explicitDeck = /整体|整套|整稿|全稿|全套|整个方案|\b(?:whole|entire) (?:deck|presentation)\b/i.test(instruction);
+  const scope = gapPath || explicitSlide ? 'slide' : explicitDeck ? 'deck' : requestedScope;
+  const activeIndex = Math.max(0, deck.slides.findIndex(slide => slide.id === activeSlideId));
+  const active = deck.slides[activeIndex];
+  const inferred = resolvePitchScenario(deck.title);
+  const scenario = deck.scenario ?? (isBusinessPitchDeck(deck)
+    ? (isNonOfficePitchScenario(inferred) ? inferred : 'executive-report') : requestedScenario ?? inferred);
+  const nonOffice = isNonOfficePitchScenario(scenario);
+  const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  const reject = (summary: string): RefinePitchResult => ({
+    deck, summary, changes: [], affectedSlideIds: [], mode: 'structured', focusSlideId: active.id, rejected: true,
   });
-  const includeNotes = /讲稿|备注|speaker notes/i.test(instruction);
-  if (includeNotes) {
-    const target = scope === 'slide' ? deck.slides.find(slide => slide.id === activeSlideId) ?? deck.slides[0] : undefined;
+  const finish = (proposed: PitchDeck, summary: string, focusSlideId = active.id,
+    mode: RefinePitchResult['mode'] = 'structured', appliedScope = scope): RefinePitchResult => {
+    signal?.throwIfAborted();
+    const result = pitchDeckSchema.safeParse(proposed);
+    if (!result.success || hasPitchVisualRegression(deck, result.data)) return reject(tr(
+      '这次调整会导致排版异常，已保留原稿。可缩短内容后重试。',
+      'This edit would cause layout issues. Shorten the copy and try again.',
+    ));
+    const previous = new Map(deck.slides.map(slide => [slide.id, slide]));
+    const changed = proposed.slides.filter(slide => previous.get(slide.id) !== slide
+      && JSON.stringify(previous.get(slide.id)) !== JSON.stringify(slide));
+    const currentIds = new Set(proposed.slides.map(slide => slide.id));
+    const affected = [...changed, ...deck.slides.filter(slide => !currentIds.has(slide.id))];
+    return { deck: affected.length ? result.data : deck, summary, mode, focusSlideId, appliedScope,
+      affectedSlideIds: affected.map(slide => slide.id), changes: affected.map(slide => slide.title) };
+  };
+
+  if (!gapPath && /讲稿|备注|speaker notes/i.test(rawInstruction)) {
     const slides = deck.slides.map(slide => {
-      if ((target && slide.id !== target.id) || !slide.speakerNotes) return slide;
+      if (isRefineSourcePage(slide) || (scope === 'slide' && slide.id !== active.id) || !slide.speakerNotes) return slide;
       const speakerNotes = slide.speakerNotes.split(/\r?\n/).map(line => line.trim().replace(/[ \t]+/g, ' '))
         .join('\n').replace(/\n{3,}/g, '\n\n').trim();
       return speakerNotes === slide.speakerNotes ? slide : { ...slide, speakerNotes };
     });
-    const changed = slides.filter((slide, i) => slide !== deck.slides[i]);
-    return { deck: changed.length ? { ...deck, slides } : deck, mode: 'structured',
-      summary: changed.length ? '已整理讲稿段落与空格。' : '讲稿可在备注栏直接改写。',
-      changes: changed.map(slide => slide.title), focusSlideId: target?.id ?? activeSlideId };
+    const hasChange = slides.some((slide, index) => slide !== deck.slides[index]);
+    return finish({ ...deck, slides }, hasChange ? tr('已整理讲稿段落与空格。', 'Tidied the speaker notes.')
+      : tr('讲稿可在备注栏直接改写。', 'Edit the speaker notes in the notes field.'));
   }
-  const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
-  const tone = /语气|口吻|风格|tone|style/i.test(instruction) ? inferPitchTone(instruction) ?? deck.tone : deck.tone;
-  const activeIndex = Math.max(0, deck.slides.findIndex(s => s.id === activeSlideId));
-  const active = deck.slides[activeIndex];
-  const usedIds = new Set(deck.slides.map(s => s.id));
+  if (!instruction || cleaned.privateMaterial) return reject(tr('请使用可写入成稿的信息后重试。', 'Use information suitable for the deck and try again.'));
 
-  // 1. Structural intent: add a custom topic slide
-  const addTopicMatch = scope === 'deck'
+  const officeRequest = nonOffice && officeRefineCopy.test(instruction);
+  const rejectOfficeContent = () => reject(tr('当前是商务汇报，请使用本场景的内容继续改稿。',
+    'This is a business report. Use material relevant to this report.'));
+
+  const fill = fillRefineGap(deck, active, rawInstruction, scope, gapPath);
+  if (fill.attempted) {
+    if (officeRequest) return rejectOfficeContent();
+    if (!fill.slide) return reject(tr(
+      '未能定位到可补充的字段，请确认缺口和补充内容。', 'Choose the missing field and provide its value.',
+    ));
+    const filled = fill.slide;
+    return finish({ ...deck, slides: deck.slides.map(slide => slide.id === filled.id ? filled : slide) },
+      tr('已补全指定内容。', 'Updated the specified fields.'), filled.id, 'structured', 'slide');
+  }
+
+  const pageCount = readRefinePageCount(instruction);
+  if (pageCount !== undefined) {
+    if (scope === 'slide' && !explicitDeck) return reject(tr(
+      '请切换到「改整套」，或明确新的总页数。', 'Switch to Edit deck, or specify that the page count is for the whole deck.',
+    ));
+    const resized = resizeRefinePages(deck, pageCount, active.id);
+    if (!resized.deck) return reject(resized.error);
+    return finish(resized.deck, resized.deck === deck ? tr(`当前已是 ${pageCount} 页。`, `The deck already has ${pageCount} slides.`)
+      : tr(`已将整套调整为 ${pageCount} 页。`, `Adjusted the deck to ${pageCount} slides.`), resized.focusSlideId, 'structured', 'deck');
+  }
+
+  const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim().normalize('NFKC') || []);
+  const safeText = (value: string) => {
+    const safe = cleanPitchText(value);
+    return !safe.privateMaterial && !safe.redactedContact && !isRefineContactLabel(safe.text) && !privatePitchPattern.test(value) && !pitchBudgetText.test(safe.text)
+      && (!nonOffice || !officeRefineCopy.test(safe.text)) && !privateNotes.some(note => value.normalize('NFKC').includes(note));
+  };
+  const localInstructions: string[] = [];
+  const history = submittedHistory.flatMap<PitchRefineTurn>(turn => {
+    if (!safeText(turn.instruction)) return [];
+    const { instruction, summary } = sanitizeRefineTurn(turn, privateNotes);
+    if (!safeText(instruction)) return [];
+    if (scope === 'slide' && turn.scope !== 'deck' && turn.slideId === active.id) {
+      localInstructions.push(instruction);
+      return [{ instruction, summary: safeText(turn.summary) && safeText(summary) ? summary : '', scope: turn.scope }];
+    }
+    const preference = reusableRefinePreference(instruction);
+    return preference ? [{ instruction: preference, summary: '', ...(turn.scope === 'deck' && { scope: 'deck' as const }) }] : [];
+  });
+  const previousInstructions = [...history].reverse().map(turn => turn.instruction);
+  const audience = refineAudience(instruction) ?? previousInstructions.map(refineAudience).find(Boolean);
+  const toneInstruction = [instruction, ...previousInstructions].find(text => /语气|口吻|风格|tone|style/i.test(text) && inferPitchTone(text));
+  const tone = audience === 'cfo' ? 'corporate-finance' : audience === 'owner' && !nonOffice ? 'owner-capital'
+    : (toneInstruction ? inferPitchTone(toneInstruction) : undefined) ?? deck.tone;
+  const provider = !deck.privateBrief && safeText(rawInstruction) ? options.write : undefined;
+  const write = provider && (async (request: Parameters<PitchRefineWritingPort>[0], deckPaths?: ReadonlySet<string>) => {
+    const slots = request.slots.filter(slot => safeText(slot.text));
+    if (!slots.length) return {};
+    const result = await askRefineWriter(provider, { ...request, slots, scenario, audience, history, signal });
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return;
+    const allowed = new Map(slots.map(slot => [slot.path, slot.text]));
+    const entries = Object.entries(result);
+    if (entries.some(([, value]) => typeof value !== 'string')) return;
+    const received = entries.filter(([key]) => allowed.has(key));
+    // Some writing ports echo changes for other deck pages. Apply only the active batch and reject unrecognizable responses.
+    if (entries.length && !received.length && !entries.some(([key]) => deckPaths?.has(key))) return;
+    const safeEntries = received.filter(([, value]) => safeText(value));
+    if (safeEntries.length < received.length && !safeEntries.some(([key, value]) => value.trim() !== allowed.get(key)?.trim())) return;
+    return Object.fromEntries(safeEntries);
+  });
+  const explicitRewrite = rewrite.test(instruction);
+  const usedIds = new Set(deck.slides.map(slide => slide.id));
+
+  const addTopicMatch = !explicitRewrite && (scope === 'deck'
     ? /(?:加|新增|补|插入)(?:一页|1页)(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction)
-    : /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction);
-  const addEnglish = scope === 'deck'
+    : /(?:加|新增|补|插入)(?:一页|1页)?(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction));
+  const addEnglish = !explicitRewrite && (scope === 'deck'
     ? /\b(?:add|insert|include)\s+(?:a |an )?slide\s+(?:(?:on|for|about)\s+)?(.{2,75})/i.exec(instruction)
-    : /\b(?:add|insert|include)\s+(?:a |an )?(?:slide (?:on |for |about )?)?(.{2,75})/i.exec(instruction);
-  if ((addTopicMatch || addEnglish) && deck.slides.length < 30) {
-    const rawTopic = (addTopicMatch ?? addEnglish)![1].replace(/^(?:关于|一下|一页|一个)/, '').trim();
+    : /\b(?:add|insert|include)\s+(?:a |an )?(?:slide (?:on |for |about )?)?(.{2,75})/i.exec(instruction));
+  const addedTopic = addTopicMatch ? addTopicMatch[1] : addEnglish ? addEnglish[1] : undefined;
+  if (addedTopic && deck.slides.length < 30) {
+    const rawTopic = addedTopic.replace(/^(?:关于|一下|一页|一个)/, '').trim();
     let newId = `topic-${Date.now().toString(36)}`;
     while (usedIds.has(newId)) newId += 'x';
 
-    if (isBusinessPitchDeck(deck)) {
+    if (nonOffice) {
       const kind = namedTemplates.find(([, pattern]) => pattern.test(rawTopic))?.[0];
-      const slide = createBusinessSlide(kind && isBusinessSlideKind(kind) ? kind : 'freeform', newId, deck.themeId, deck.language, rawTopic);
+      // Legacy template names can still open a neutral topic page. A market claim cannot be carried into a business report.
+      if (officeRequest && (!kind || /\d|空置(?:率|面积)|\bvacancy\b/i.test(rawTopic))) return rejectOfficeContent();
+      const slide = createBusinessSlide(kind && isBusinessSlideKind(kind) ? kind : 'freeform', newId, deck.themeId, deck.language, officeRefineCopy.test(rawTopic)
+        ? tr('补充议题', 'Additional topic') : rawTopic);
       const slides = [...deck.slides];
       slides.splice(activeIndex + 1, 0, slide);
-      return { deck: pitchDeckSchema.parse({ ...deck, slides }), summary: `已新增「${slide.title}」。`, changes: [slide.title],
-        mode: 'structured', focusSlideId: newId };
+      return finish({ ...deck, slides }, tr(`已新增「${slide.title}」。`, `Added “${slide.title}”.`), newId);
     }
 
     const guidance = pitchTopicGuidance(rawTopic);
@@ -302,8 +462,7 @@ export async function refinePitchDeck(
     if (commercial) {
       const slides = [...deck.slides];
       slides.splice(activeIndex + 1, 0, commercial);
-      return { deck: pitchDeckSchema.parse({ ...deck, slides }), summary: `已新增「${commercial.title}」。`, changes: [commercial.title],
-        mode: 'structured', focusSlideId: newId };
+      return finish({ ...deck, slides }, tr(`已新增「${commercial.title}」。`, `Added “${commercial.title}”.`), newId);
     }
     const commute = /通勤|地铁|commute|transit/i.test(rawTopic);
     let bodyOne = tr(guidance[0]?.action ?? `现场核对「${rawTopic}」的条件与差异`,
@@ -320,7 +479,7 @@ export async function refinePitchDeck(
           { path: 'bodyOne', text: bodyOne, maxLength: 80 },
           { path: 'bodyTwo', text: bodyTwo, maxLength: 80 },
         ],
-      }).catch(() => undefined);
+      });
       if (modelOut && typeof modelOut === 'object') {
         const record = modelOut as Record<string, unknown>;
         const b1 = advisoryCopy(record.bodyOne, 80);
@@ -343,94 +502,84 @@ export async function refinePitchDeck(
     };
     const slides = [...deck.slides];
     slides.splice(activeIndex + 1, 0, newSlide);
-    return {
-      deck: pitchDeckSchema.parse({ ...deck, slides }),
-      summary: `已在第 ${activeIndex + 1} 页后新增「${newSlide.title}」专题页。`,
-      changes: [`新增第 ${activeIndex + 2} 页：${newSlide.title}`],
-      mode,
-      focusSlideId: newId,
-    };
+    return finish({ ...deck, slides }, tr(`已新增「${newSlide.title}」专题页。`, `Added “${newSlide.title}”.`), newId, mode);
   }
 
-  // 2. Structural intent: split current dense slide
+  if (officeRequest) return rejectOfficeContent();
   const splitRequested = scope === 'deck' ? /拆成两页|拆分页|拆分当前页|分两页/ : /拆成两页|拆分|太挤|分两页/;
-  if (splitRequested.test(instruction) && deck.slides.length < 30) {
+  if (splitRequested.test(instruction) && deck.slides.length < 30 && !isRefineSourcePage(active)) {
     const split = splitPitchDeckPage(deck, active.id);
-    if (split !== deck) {
-      const [first, second] = split.slides.slice(activeIndex, activeIndex + 2);
-      return {
-        deck: pitchDeckSchema.parse(split),
-        summary: `已在第 ${activeIndex + 1} 页拆分「${plainPitchText(active.title)}」。`,
-        changes: [`拆分第 ${activeIndex + 1} 页为「${plainPitchText(first.title)}」与「${plainPitchText(second.title)}」`],
-        mode: 'structured',
-        focusSlideId: first.id,
-      };
-    }
+    if (split !== deck) return finish(split,
+      tr(`已拆分第 ${activeIndex + 1} 页「${plainPitchText(active.title)}」。`, `Split slide ${activeIndex + 1}.`));
   }
 
-  // 3. Structural intent: switch layout / optimize layout
-  if (/换(?:一种)?(?:排法|布局|版式)|优化排版|视觉体检/.test(instruction)) {
-    const auditFix = autoFixPitchDeck(deck, scope === 'slide' ? active.id : undefined);
-    if (auditFix.fixes.length) {
-      return {
-        deck: auditFix.deck,
-        summary: `已按排版建议优化：${auditFix.fixes.join('；')}。`,
-        changes: auditFix.fixes,
-        mode: 'structured',
-        focusSlideId: active.id,
-      };
-    }
-    const variants: readonly PitchSlide['variant'][] = pitchVariants[active.kind];
-    const currentIdx = variants.indexOf(active.variant);
-    const nextVariant = variants[(currentIdx + 1) % variants.length];
-    if (nextVariant !== active.variant) {
-      const slides = deck.slides.map((s, idx) => idx === activeIndex ? ({ ...s, variant: nextVariant } as PitchSlide) : s);
-      return {
-        deck: pitchDeckSchema.parse({ ...deck, slides }),
-        summary: `已为第 ${activeIndex + 1} 页切换另一种版式构图，保留全部文字与图片。`,
-        changes: [`第 ${activeIndex + 1} 页切换排法`],
-        mode: 'structured',
-        focusSlideId: active.id,
-      };
-    }
+  const layoutRequested = refineLayoutIntent.test(instruction);
+  if (layoutRequested && !explicitRewrite && /优化排版|视觉体检|optimi[sz]e.{0,20}layout/i.test(instruction)) {
+    const eligible = (scope === 'deck' ? deck.slides : [active]).filter(slide => !isRefineSourcePage(slide));
+    const optimized = eligible.reduce((current, slide) => {
+      const result = autoFixPitchDeck(current, slide.id, { preserveNumbers: true });
+      return result.fixes.length && !hasPitchVisualRegression(current, result.deck) ? result.deck : current;
+    }, deck);
+    if (optimized !== deck) return finish(optimized, tr('已优化排版，保留原有事实与数字。', 'Improved layout and retained the original facts and figures.'));
+  }
+  const layoutSlide = layoutRequested ? switchRefineLayout(deck, active, instruction) : active;
+  if (layoutRequested && !explicitRewrite) {
+    return layoutSlide === active ? reject(tr('当前页没有另一种合适的版式。', 'No other layout fits this slide.'))
+      : finish({ ...deck, slides: deck.slides.map(slide => slide.id === active.id ? layoutSlide : slide) },
+        tr(`已为第 ${activeIndex + 1} 页切换版式。`, `Changed the layout of slide ${activeIndex + 1}.`), active.id, 'structured', 'slide');
   }
 
-  const targets = scope === 'deck' ? deck.slides : [active];
-  const edits = new Map<string, { slide: PitchSlide; count: number }>();
+  const draft = layoutSlide === active ? deck : { ...deck, slides: deck.slides.map(slide => slide.id === active.id ? layoutSlide : slide) };
+  const targets = scope === 'deck' ? draft.slides : [layoutSlide];
+  const pending = new Map<string, Set<string>>();
+  for (const gap of collectPitchGaps(deck)) {
+    const paths = pending.get(gap.slideId) ?? new Set<string>();
+    paths.add(gap.path);
+    if (gap.completionHeading) paths.add(gap.path.replace(/\.body$/, '.heading'));
+    pending.set(gap.slideId, paths);
+  }
+  const availableSlots = (slide: PitchSlide) => collectEditableSlots(slide, nonOffice).filter(slot => !pending.get(slide.id)?.has(slot.path));
+  const edits = new Map<string, ReturnType<typeof applySlotUpdates>>();
+  const isFollowUp = followUp.test(instruction);
+  const writtenEvidence = (text: string) => /(?:补充材料|补充信息|事实依据|参考资料|evidence|source material)\s*[:：]\s*([\s\S]+)/i.exec(text)?.[1];
+  const evidence = scope === 'slide' && (explicitRewrite || isFollowUp)
+    ? writtenEvidence(instruction) ?? (isFollowUp ? localInstructions.map(writtenEvidence).findLast(Boolean) : undefined)
+    : undefined;
+  const failedBatch = () => reject(tr('改稿未完成，已保留原稿。可以重试。', 'Refinement did not finish. Your draft is intact. Try again.'));
   if (write) {
-    // Keep each response within the model's copy-editing token budget.
+    const pageSlots = targets.map((slide, index) => availableSlots(slide).map(slot => ({
+      ...slot, path: scope === 'slide' ? slot.path : `s${index}.${slot.path}`,
+    })));
+    const deckPaths = new Set(pageSlots.flatMap(slots => slots.filter(slot => safeText(slot.text)).map(slot => slot.path)));
+    // Keep each response within the model’s copy-editing token budget.
     for (let start = 0; start < targets.length; start += 4) {
       const group = targets.slice(start, start + 4);
-      const slots = group.flatMap((slide, i) => collectEditableSlots(slide).map(slot => ({
-        ...slot, path: scope === 'slide' ? slot.path : `s${start + i}.${slot.path}`,
-      })));
+      const slots = pageSlots.slice(start, start + 4).flat();
       if (!slots.length) continue;
-      const output = await write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
-      if (!output || typeof output !== 'object' || Array.isArray(output)) continue;
-      group.forEach((slide, i) => edits.set(slide.id, applySlotUpdates(deck, slide, output as Record<string, unknown>,
-        scope === 'slide' ? '' : `s${start + i}.`)));
+      const output = await write({ instruction, scope, slots, language: deck.language, tone }, deckPaths);
+      if (!output) {
+        if (scope === 'slide') break;
+        return failedBatch();
+      }
+      const batch = group.map((slide, i) => applySlotUpdates(slide, output, nonOffice, scope === 'slide' ? '' : `s${start + i}.`, evidence));
+      if (batch.some(item => item.exceedsLength)) return reject(tr(
+        '改写超出当前版式容量，已保留原稿。请缩短内容后重试。', 'The edit was too long for the layout. Shorten it and try again.',
+      ));
+      if (scope === 'deck' && batch.every(item => item.count === 0) && batch.some(item => item.rejected)) return failedBatch();
+      batch.forEach(item => edits.set(item.slide.id, item));
     }
   }
   const aiUpdated = [...edits.values()].some(item => item.count > 0);
-  if (!aiUpdated && /精简|压缩|太长|简短|简洁|shorten|condense|concise/i.test(instruction)) {
+  if (!aiUpdated && (shorten.test(instruction) || isFollowUp && previousInstructions.some(text => shorten.test(text)))) {
     for (const slide of targets) {
-      const updates = Object.fromEntries(collectEditableSlots(slide).filter(slot => slot.path !== 'title')
-        .map(slot => [slot.path, compactText(slot.text, Math.min(70, Math.max(24, Math.floor(slot.text.length * .72))))]));
-      edits.set(slide.id, applySlotUpdates(deck, slide, updates));
+      const updates = Object.fromEntries(availableSlots(slide).filter(slot => slot.path !== 'title')
+        .map(slot => [slot.path, compactText(slot.text, Math.min(slot.maxLength, 70, Math.max(24, Math.floor(slot.text.length * .72))))]));
+      edits.set(slide.id, applySlotUpdates(slide, updates, nonOffice));
     }
   }
-  const changes = [...edits.values()].filter(item => item.count);
-  if (changes.length) {
-    return { deck: pitchDeckSchema.parse({ ...deck, slides: deck.slides.map(slide => edits.get(slide.id)?.slide ?? slide) }),
-      summary: `已调整 ${changes.length} 页文案，保留原有数据。`, changes: changes.map(({ slide }) => slide.title),
-      mode: aiUpdated ? 'ai' : 'structured', focusSlideId: active.id };
-  }
+  const changes = [...edits.values()].filter(item => item.count).length;
+  if (changes > 0) return finish({ ...draft, slides: draft.slides.map(slide => edits.get(slide.id)?.slide ?? slide) },
+    tr(`已调整 ${changes} 页文案。`, `Updated copy on ${changes} slides.`), active.id, aiUpdated ? 'ai' : 'structured');
 
-  return {
-    deck,
-    summary: scope === 'deck' ? '暂无可采用的整稿改写。' : '当前页暂无可采用的改写，可直接修改文字。',
-    changes: [],
-    mode: 'structured',
-    focusSlideId: active.id,
-  };
+  return reject(tr('本次没有可采用的修改。可调整要求后重试。', 'No edits could be applied. Revise the request and try again.'));
 }

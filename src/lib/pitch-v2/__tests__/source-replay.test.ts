@@ -6,7 +6,8 @@ import { createStackingVisual } from '@/src/lib/pitch/visual-data/stacking';
 import { nativeHistoricalFloors } from '../stacking-source';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { generateDeckFromOutline } from '../generator';
-import { createPitchPreset } from '../sample-deck';
+import { refinePitchDeck, type PitchRefineWritingPort } from '../refine';
+import { createPitchPreset, createSampleSiteSelectionDeck } from '../sample-deck';
 import { createCommercialTemplate } from '../commercial-templates';
 import type { PitchDataPort } from '../server-data';
 import type { PitchSlide } from '../types';
@@ -155,6 +156,58 @@ it('客户端删去场景和候选后仍按签发范围复核楼宇及成交，�
   const unrelated = issuePitchSourceReceipt(deck, plan, { buildingIds: [buildingId], topics: [] }, mock.actorId);
   await expect(post(changed, { ...attested, sourceReceipt: unrelated.sourceReceipt, sourceRecordId: unrelated.sourceRecordId }))
     .rejects.toThrow('PITCH_SOURCE_CHANGED');
+});
+
+it('十九页选址样稿压到八页时优先保留季报、首选、结论与首尾页', async () => {
+  const deck = createSampleSiteSelectionDeck();
+  expect(deck.slides).toHaveLength(19);
+  const result = await refinePitchDeck({ deck, activeSlideId: 'fallback', scope: 'deck', instruction: '整体压到 8 页' });
+  expect(result.rejected).toBeUndefined();
+  const kept = result.deck.slides.map(({ id }) => id);
+  expect(kept).toHaveLength(8);
+  expect(kept).toEqual(expect.arrayContaining(['recommendation', 'strategy', 'trade-offs', 'market', 'first-choice', 'contact']));
+  expect(kept).not.toContain('fallback');
+  expect(kept[0]).toBe('recommendation');
+  expect(kept.at(-1)).toBe('contact');
+});
+
+it('逐页带签发编号的旧稿可精修缩页，交接原件和签名仍完整', async () => {
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'test-signing-fixture');
+  const { plan } = createPitchPreset('law-firm');
+  const sample = createSampleSiteSelectionDeck();
+  const original = { id: 'handoff-reference-1', kind: 'freeform', variant: 'two-column-story', title: '客户交接原件',
+    sections: [{ heading: '验收记录', body: '归档原页' }] } satisfies PitchSlide;
+  const chapter = { id: 'basis', kind: 'chapter-divider', variant: 'dark-split',
+    title: '结论与主要依据', verdict: '说明选址路径', agenda: ['首选推荐'], chapter: 1 } satisfies PitchSlide;
+  const fingerprint = 'a'.repeat(64);
+  const deck = issuePitchSourceReceipt({ ...sample, restrictedSource: true, handoffFingerprint: fingerprint,
+    slides: [...sample.slides.slice(0, -1), original, chapter, sample.slides.at(-1)!] }, {
+    ...plan, projectId: sourceId, handoffFingerprint: fingerprint,
+    slides: [...plan.slides, { id: original.id, kind: original.kind, variant: original.variant,
+      title: original.title, purpose: '来源资料', handoffEvidence: true }],
+  }, { buildingIds: [buildingId], topics: [] }, mock.actorId);
+  expect(deck.slides.every(page => page.sourceRecordId === deck.sourceRecordId)).toBe(true);
+
+  const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({ title: '财富金融中心作为备选' });
+  const regular = await refinePitchDeck({ deck, activeSlideId: 'fallback', scope: 'slide', instruction: '改写标题' }, { write });
+  expect(regular.deck.slides.find(page => page.id === 'fallback')).toMatchObject({
+    title: '财富金融中心作为备选', sourceRecordId: deck.sourceRecordId,
+  });
+  expect(write).toHaveBeenCalledOnce();
+
+  const pinned = await refinePitchDeck({ deck: regular.deck, activeSlideId: original.id, scope: 'slide', instruction: '改写标题' }, { write });
+  expect(pinned.deck).toEqual(regular.deck);
+  expect(write).toHaveBeenCalledOnce();
+
+  const compacted = await refinePitchDeck({ deck: regular.deck, activeSlideId: chapter.id, scope: 'deck', instruction: '整体压到 8 页' });
+  expect(compacted.rejected).toBeUndefined();
+  expect(compacted.deck.slides).toHaveLength(8);
+  expect(compacted.deck.slides.find(page => page.id === original.id)).toEqual({ ...original, sourceRecordId: deck.sourceRecordId });
+  expect(compacted.deck.slides.map(page => page.id)).not.toContain(chapter.id);
+  expect(compacted.deck).toMatchObject({ sourceReceipt: deck.sourceReceipt, restrictedSource: true, handoffFingerprint: fingerprint });
+  expect(readPitchSourceReceipt(compacted.deck, mock.actorId)).toMatchObject({ buildingIds: [buildingId], projectId: sourceId,
+    handoffFingerprint: fingerprint, handoffPageIds: [original.id] });
+  expect(() => readPitchSourceReceipt(compacted.deck, 'unrelated-actor')).toThrow('PITCH_SOURCE_CHANGED');
 });
 
 it('只有市场图表的旧稿也不能绕过来源复核', async () => {

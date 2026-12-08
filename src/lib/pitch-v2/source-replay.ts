@@ -1,6 +1,6 @@
 import type { PitchOutlinePlan } from './outline-types';
 import type { ResolvedPitchHandoff } from './server-handoff';
-import type { PitchDeck } from './types';
+import type { PitchDeck, PitchSlide } from './types';
 
 export function assertHandoffReplay(plan: PitchOutlinePlan, current: ResolvedPitchHandoff | undefined, deck?: PitchDeck) {
   const reviewPages = plan.slides.filter(page => page.handoffEvidence);
@@ -12,10 +12,13 @@ export function assertHandoffReplay(plan: PitchOutlinePlan, current: ResolvedPit
   }
 }
 
+export function isPinnedPitchSourcePage(page: PitchSlide) {
+  return Boolean(page.id.startsWith('handoff-reference-') || page.id === 'ai-reference' || (page.kind === 'stacking-plan' &&
+    (page.stackingReference || /楼层销控来源快照|floor availability snapshot/i.test(page.sourceNote ?? ''))));
+}
+
 export function hasRestrictedPitchPage(deck: PitchDeck) {
-  return deck.slides.some(page =>
-    page.id.startsWith('handoff-reference-') || page.id === 'ai-reference' || (page.kind === 'stacking-plan' &&
-      (page.stackingReference || page.sourceNote?.includes('楼层销控来源快照'))));
+  return deck.slides.some(isPinnedPitchSourcePage);
 }
 
 export function pitchBuildingEvidenceNames(deck: PitchDeck) {

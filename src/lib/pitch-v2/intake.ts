@@ -16,10 +16,11 @@ export type PitchIntake = z.infer<typeof pitchIntakeSchema>;
 
 const contactLabel = '(?:客户(?:真实姓名|实名|全名|姓名|手机(?:号)?|电话|邮箱|电邮)|(?:客户)?联系人(?:姓名)?|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机号(?:码)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)';
 const contactHeader = new RegExp(`^${contactLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
-const contactField = new RegExp(`${contactLabel}[ \\t]*[:=][ \\t]*[^\\r\\n\\t,;，；。|·]*`, 'gi');
+const contactField = new RegExp(`${contactLabel}[ \\t]*(?:[:=]|是|为|改为|改成|填写为|设为|\\bis\\b)[ \\t]*[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
 const contactHeading = new RegExp(`^([#*•-]*[ \\t]*)${contactLabel}[ \\t]*[:=]?[ \\t]*$`, 'gim');
+const contactName = /(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名))[ \t]*(?:[:=]|是|为|改为|改成|填写为|设为)?[ \t]*(\p{Script=Han}{2,4}(?:·\p{Script=Han}{1,8})?)(?=[ \t]*(?:[,，;；。！？.!?"”|(（\n]|$))/gu;
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
-const phoneNumber = /(?<![\p{N}.])(?:\+?86[ -]?)?(?:1[3-9]\d[ -]?\d{4}[ -]?\d{4})(?![\p{N}]|[.,]\d|\s*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))/giu;
+const phoneNumber = /(?<![\p{N}.])(?:\+?86[ .-]?)?(?:1[3-9]\d[ .-]?\d{4}[ .-]?\d{4})(?![\p{N}]|[.,]\d|\s*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))/giu;
 const internationalPhone = /(?<![\p{N}.])(?:\+[1-9]\d{7,14}|\+[1-9]\d{0,2}(?:[ -]?\(\d{2,4}\)|[ -]\d{1,4})(?:[ .-]\d{2,5}){1,4})(?![ .,-]?\d|\s*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))/giu;
 
 function normalizePitchText(text: string) {
@@ -101,11 +102,13 @@ function stripMarkdownContactColumns(input: string) {
   return safe.join('\n');
 }
 
-export function cleanPitchText(input: string) {
+export function cleanPitchText(input: string, relatedText = '') {
   const normalized = normalizePitchText(input);
   const withoutContactColumns = stripMarkdownContactColumns(normalized);
-  const safe = withoutContactColumns.replace(contactHeading, '$1内部备注').replace(contactField, '').replace(emailAddress, '')
+  const names = new Set([...normalized.matchAll(contactName), ...normalizePitchText(relatedText).matchAll(contactName)].map(match => match[1]));
+  let safe = withoutContactColumns.replace(contactHeading, '$1内部备注').replace(contactName, '').replace(contactField, '').replace(emailAddress, '')
     .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match).replace(phoneNumber, '');
+  for (const name of names) safe = safe.replaceAll(name, '相关人员');
   return {
     text: splitPitchBrief(safe).text,
     privateMaterial: privatePitchPattern.test(withoutContactColumns) || privatePitchPattern.test(safe),

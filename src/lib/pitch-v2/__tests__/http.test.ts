@@ -67,6 +67,15 @@ it('形状持续错误时停止纠偏，预算上限继续约束整稿慢脑', a
   expect(bodies.map(body => [body.max_tokens, body.reasoning_effort])).toEqual([[1700, 'low'], [1700, 'low']]);
 });
 
+it('线上写作端拒绝其他批次的槽位', async () => {
+  const { response, bodies, context } = setup();
+  response.mockImplementation(completion('{"s0.title":"不属于本批的修改"}'));
+  await expect(pitchRefineWriting(context)({ scope: 'deck', instruction: '精简整套',
+    slots: [{ path: 's4.title', text: '交付风险', maxLength: 32 }],
+  })).resolves.toBeUndefined();
+  expect(bodies).toHaveLength(2);
+});
+
 it('超时、提供方故障或未配置时直接降级', async () => {
   const { response, fetchProvider, context } = setup();
   response.mockImplementation(() => { throw new DOMException('mock timeout', 'TimeoutError'); });
@@ -108,6 +117,23 @@ it('写作端拒绝尚未脱敏的个人邮箱，避免旁路送模', async () =
   const write = pitchWriting(context);
   await expect(write({ stage: 'interview', brief: JSON.stringify({ passages: ['请抄送 ally@example.test'] }) })).resolves.toBeUndefined();
   expect(fetchProvider).not.toHaveBeenCalled();
+});
+
+it('实际改稿载荷给历史中的联系人姓名和点分隔手机二次脱敏', async () => {
+  const { response, bodies, context } = setup();
+  response.mockImplementation(completion('{"title":"阶段交付进展"}'));
+  const write = pitchRefineWriting(context);
+  await expect(write({ scope: 'slide', instruction: '把这一页改短', slots: [{ path: 'title', text: '交付进展', maxLength: 35 }],
+    history: [{ scope: 'slide', slideId: 'old-record', instruction: '结论先行，联系人是张三，138.1234.5678，请李四核对',
+      summary: '已整理结论，客户联系人李四，139.2345.6789，待张三确认' }],
+  })).resolves.toEqual({ title: '阶段交付进展' });
+  const payload = JSON.stringify(bodies[0].messages);
+  expect(payload).toContain('结论先行');
+  expect(payload).toContain('已整理结论');
+  expect(payload).not.toMatch(/张三|李四|138\.1234\.5678|139\.2345\.6789|old-record/);
+  await expect(write({ scope: 'slide', instruction: '联系人是张三，138.1234.5678', slots: [{ path: 'title', text: '交付进展', maxLength: 35 }] }))
+    .resolves.toBeUndefined();
+  expect(bodies).toHaveLength(1);
 });
 
 it('访谈操作取消时中止已发出的提供方请求', async () => {

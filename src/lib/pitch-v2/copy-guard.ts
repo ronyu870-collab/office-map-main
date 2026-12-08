@@ -17,7 +17,7 @@ export function advisoryCopy(input: unknown, max: number) {
   if (value && value.length <= max && !/[\r\n]/.test(value) && !protectedClause(value)) return value;
 }
 
-export function safeRefinedText(next: unknown, original: string, maxLength: number) {
+export function safeRefinedText(next: unknown, original: string, maxLength: number, evidence?: string) {
   if (typeof next !== 'string') return;
   const trimmed = next.trim();
   if (!trimmed || trimmed === original.trim() || trimmed.length > maxLength || /[\r\n]/.test(trimmed)) return;
@@ -25,5 +25,11 @@ export function safeRefinedText(next: unknown, original: string, maxLength: numb
   const facts = (text: string) => text.split(/[。！？；;\r\n]+|(?<=[.!?])\s+(?=\p{Lu})/u).map(clause => clause.trim()).filter(protectedClause);
   const before = facts(original);
   const after = facts(trimmed);
-  if (after.length === before.length && after.every((clause, i) => clause === before[i])) return trimmed;
+  const supplied = new Set(evidence ? facts(evidence) : []);
+  let index = 0;
+  for (const clause of after) {
+    if (clause === before[index]) index++;
+    else if (!supplied.delete(clause)) return;
+  }
+  if (index === before.length) return trimmed;
 }

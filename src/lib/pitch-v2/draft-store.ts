@@ -4,6 +4,7 @@ import { pitchOutlinePlanSchema, pitchScenarioSchema, planRequestSchema } from '
 import { pitchDeckSchema } from './types';
 import { MAX_PITCH_BRIEF_LENGTH } from './intake';
 import { pitchInterviewProgressSchema } from './interview-contract';
+import { persistedRefineHistorySchema } from './refine-history';
 
 export const MAX_PITCH_DRAFTS = 20;
 const databaseName = 'colliers-pitch-drafts';
@@ -36,6 +37,7 @@ const draftContentSchema = planRequestSchema.pick({ pinnedBuildingIds: true, aiE
   deck: editable(pitchDeckSchema).optional(),
   generatedFrom: editable(pitchOutlinePlanSchema).optional(),
   matchesPlan: z.boolean().optional(),
+  refineHistory: persistedRefineHistorySchema.optional().catch(undefined),
   attachments: z.array(z.object({
     id: z.string().min(1).max(128), name: z.string().min(1).max(160), material: briefMaterialSchema,
     text: z.string().max(MAX_PITCH_BRIEF_LENGTH).optional(),
