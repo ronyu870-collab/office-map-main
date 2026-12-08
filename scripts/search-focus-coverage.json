@@ -776,5 +776,15 @@
     "cases": [
       "preserves workbench building search focus, caret and Chinese composition across delayed and empty results"
     ]
+  },
+  {
+    "id": "research-hub-search-focus",
+    "roots": [
+      "src/app/research/ResearchHubPage.tsx"
+    ],
+    "file": "src/app/research/aiWebReport.test.tsx",
+    "cases": [
+      "keeps the hub search input focused with caret and IME across filtering, empty results, and clear"
+    ]
   }
 ]

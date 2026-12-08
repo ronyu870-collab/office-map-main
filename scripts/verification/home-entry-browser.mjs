@@ -77,12 +77,13 @@ try {
     const nav = page.getByRole('navigation', { name: '业务入口' });
     const businessOrder = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
     if (variant === 'after') {
-      assert.deepEqual(businessOrder, ['/map', ...(role === 'admin' ? ['/intelligence'] : []), '/lease-submission', '/update', '/oss', '/research',
-        ...(role === 'admin' ? ['/quarterly-research/v2', '/occupier-insights/v2'] : [])]);
-      for (const name of ['AI 选址', '北京写字楼季度研究', '企业选址洞察报告']) {
-        const link = nav.getByRole('link', { name, exact: true });
-        if (role === 'admin') await link.waitFor({ state: 'visible' });
-        else assert.equal(await link.count(), 0, name);
+      assert.deepEqual(businessOrder, ['/map', ...(role === 'admin' ? ['/intelligence'] : []), '/lease-submission', '/update', '/oss', '/research']);
+      await nav.getByRole('link', { name: '研究报告中心', exact: true }).waitFor({ state: 'visible' });
+      const aiLink = nav.getByRole('link', { name: 'AI 选址', exact: true });
+      if (role === 'admin') await aiLink.waitFor({ state: 'visible' });
+      else assert.equal(await aiLink.count(), 0, 'AI 选址');
+      for (const consolidatedName of ['北京写字楼季度研究', '企业选址洞察报告']) {
+        assert.equal(await nav.getByRole('link', { name: consolidatedName, exact: true }).count(), 0, consolidatedName);
       }
     }
     const initialScrollTop = await page.locator('main > div').evaluate(el => el.scrollTop);
@@ -129,12 +130,13 @@ try {
       await page.getByRole('complementary', { name: '团队动态' }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: fileURLToPath(new URL(`${variant}-activity-${key}.png`, out)), fullPage: true });
       if (role === 'admin') {
-        await page.getByRole('link', { name: '企业选址洞察报告', exact: true }).click();
-        await page.waitForURL('**/occupier-insights/v2');
+        await page.getByRole('link', { name: '研究报告中心', exact: true }).click();
+        await page.waitForURL('**/research');
         await page.goBack();
         await page.getByRole('link', { name: '季度数据填报', exact: true }).waitFor();
       } else {
         assert.equal(await page.getByRole('link', { name: '企业选址洞察报告' }).count(), 0);
+        assert.equal(await page.getByRole('link', { name: '北京写字楼季度研究' }).count(), 0);
         assert.equal(await page.locator('a[href="/intelligence"]').count(), 0);
       }
     }

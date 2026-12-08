@@ -124,10 +124,49 @@ export type AiReportListItem = {
   tag: string;
 };
 
+export type QuarterlyEditionSummary = {
+  edition: string;
+  periodLabel: string;
+  headline: string;
+  summary: string;
+  metrics: Array<{ label: string; value: string }>;
+};
+
+export type ResearchPublicationCategory = 'quarterly' | 'insights' | 'special' | 'atlas';
+
+export type ResearchPublicationItem = {
+  id: string;
+  category: ResearchPublicationCategory;
+  categoryLabel: string;
+  title: string;
+  summary: string;
+  href: string;
+  periodLabel: string;
+  featured?: boolean;
+  heroImage?: string;
+  heroImageAlt?: string;
+  metrics?: Array<{ label: string; value: string }>;
+  editions?: Array<{
+    id: string;
+    label: string;
+    periodLabel: string;
+    headline: string;
+    summary: string;
+    href: string;
+    compareHref?: string;
+    metrics: Array<{ label: string; value: string }>;
+  }>;
+  secondaryLink?: { label: string; href: string };
+  archiveLinks?: Array<{ label: string; href: string }>;
+};
+
 export type ResearchHubPayload = {
   generatedAt: string;
   userRole: string;
   canAccessQuarterly: boolean;
+  publications?: ResearchPublicationItem[];
+  quarterlyEditions?: QuarterlyEditionSummary[];
+  latestDataPeriod?: string | null;
   aiReports: AiReportListItem[];
   quickSubmarkets: string[];
 };

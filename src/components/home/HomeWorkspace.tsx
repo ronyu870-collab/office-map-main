@@ -33,7 +33,6 @@ import { useAppSession, useCanStartHomeNavigation } from '@/src/components/Sessi
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { isDemoMode } from '@/src/config/demoMode';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
-import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
 import { signOut } from '@/src/services/Auth';
 import { getUserRoleLabel, parseUserRole, type UserRole } from '@/src/types/auth';
 import { canAccessAdminConsole } from '@/src/utils/adminAccess';
@@ -48,7 +47,6 @@ type WorkspaceModule = {
   href: string;
   module: string;
   title: string;
-  adminOnly?: boolean;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 };
 
@@ -92,20 +90,6 @@ const BUSINESS_WORKSPACES: WorkspaceModule[] = [
     module: 'research',
     title: '研究报告中心',
     icon: BookOpen,
-  },
-  {
-    href: '/quarterly-research/v2',
-    module: 'quarterly-research',
-    title: '北京写字楼季度研究',
-    adminOnly: true,
-    icon: FileText,
-  },
-  {
-    href: '/occupier-insights/v2',
-    module: 'occupier-insights',
-    title: '企业选址洞察报告',
-    adminOnly: true,
-    icon: FileText,
   },
 ];
 
@@ -433,11 +417,8 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
       try { sessionStorage.removeItem(`trusted-query:last:${previous}`); } catch { /* Storage is optional. */ }
     }
   }, [visibleQueryScope, status, activeSession, isImpersonating, targetUserId]);
-  const canSeeAdminReportCards = canReadQuarterlyResearch(activeRole, isImpersonating);
-  // 首页入口的可见范围不改变企业选址洞察报告的公开分享链接。
-  const visibleBusinessWorkspaces = activeSession ? BUSINESS_WORKSPACES.filter(workspace =>
-    !workspace.adminOnly || canSeeAdminReportCards,
-  ) : [];
+  // 季度研究与企业选址洞察报告统一收敛在研究报告中心（/research），首页不再重复占用网格位置。
+  const visibleBusinessWorkspaces = activeSession ? BUSINESS_WORKSPACES : [];
 
   async function handleLogout() {
     if (!activeSession) return;
