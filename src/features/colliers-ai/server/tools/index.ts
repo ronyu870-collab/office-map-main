@@ -10,6 +10,7 @@ import { mayDiscloseToModel, type DataClassification, type ModelProvider } from 
 import { errorDetails } from '../errors';
 import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
 import { resultContext } from '../../result-context';
+import { INTERNAL_ONLY_EXPORT_TOOLS } from '../../tool-labels';
 import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
 import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
 import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './brochureClauses';
@@ -17,6 +18,7 @@ import { readBusinessTool } from './read';
 import { comparisonOptions, isKnowledgeTool, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 
 const descriptions: Record<ToolName, string> = {
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
@@ -220,20 +222,25 @@ export function createBusinessTools(input: {
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
               citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: storedEvidence.map(summarizeEvidence),
               ...(matrix && { matrix, buildings }),
-              ...(exportableRows && { exportableRows }),
+              ...(exportableRows && { exportableRows, clientExportable: true }),
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
           const table = summary ?? result?.table;
           const buildings = result && table && resultBuildings(name, effective, { ...result, table });
+          const exportable = evidence.every(item => item.accessPolicy.exportAllowedAtRead);
+          const clientExportable = exportable
+            && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)
+            && evidence.every(item => item.accessPolicy.classification !== 'restricted');
           return {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
             evidence: evidence.map(summarizeEvidence), coverage, table, buildings,
             context: resultContext({ ...effective, metric: next.input.metric, field: next.input.field }),
             chart: 'chart' in data ? data.chart : undefined,
+            charts: 'charts' in data ? (data.charts as ResultChart[] | undefined) : undefined,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
-            exportableRows: evidence.every(item => item.accessPolicy.exportAllowedAtRead)
-              ? table?.rows.map(row => row.entityId) : undefined,
+            exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
+            clientExportable: clientExportable || undefined,
             limitations: result?.limitations,
             modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
               ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),

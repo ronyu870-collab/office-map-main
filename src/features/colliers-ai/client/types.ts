@@ -40,9 +40,11 @@ export type ToolOutputPayload =
     coverage?: ReturnType<typeof assessPeriodCoverage>;
     buildings?: { buildingId: string; name: string | null }[];
     chart?: ResultChart;
+    charts?: ResultChart[];
     chartUnavailable?: string;
     context?: ReturnType<typeof import('../result-context').resultContext>;
     exportableRows?: string[];
+    clientExportable?: boolean;
     limitations?: string[];
     modelAllowed: boolean;
   };

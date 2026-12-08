@@ -13,6 +13,7 @@ import { redactSubmittedCredentials } from '@/src/lib/intelligence/query/auditCr
 import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifactFilename';
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
+import { renderChartPng } from '@/src/lib/intelligence/query/chartPng';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
 import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
@@ -32,6 +33,7 @@ import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/inte
 import { knowledgeDisclosureLedger, restoreKnowledgeCitations } from './tools/knowledge';
 import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
 import { feedbackReasons, type FeedbackReason } from '../feedback';
+import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
@@ -56,6 +58,9 @@ const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const exportSchema = z.strictObject({
   conversationId: z.uuid(),
   evidence: z.object({ evidenceId: evidenceIdSchema, digest: digestSchema }).passthrough(),
+  format: z.enum(['xlsx', 'png']).default('xlsx'),
+  variant: z.enum(['internal', 'client']).default('internal'),
+  chartIndex: z.number().int().min(0).max(5).default(0),
 });
 const feedbackSchema = z.strictObject({
   conversationId: z.uuid(),
@@ -465,15 +470,17 @@ export const knowledgeDocument = withAiRequest(async data => {
   }
 });
 
-function exportFilename(toolName: string) {
+function exportFilename(toolName: string, variant: 'internal' | 'client' = 'internal', format: 'xlsx' | 'png' = 'xlsx') {
   const slug = toolName.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'result';
   const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  return `colliers-ai-${slug}-${date}.xlsx`;
+  if (format === 'png') return `colliers-ai-${slug}-chart-${date}.png`;
+  const suffix = variant === 'client' ? '-client' : '';
+  return `colliers-ai-${slug}${suffix}-${date}.xlsx`;
 }
 
 export const exportEvidence = withAiRequest(async data => {
   const { request, client, actor, authority } = data;
-  const { conversationId, evidence } = exportSchema.parse(await body(request));
+  const { conversationId, evidence, format, variant, chartIndex } = exportSchema.parse(await body(request));
   if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
   const { turns } = await account(data, actor).read(conversationId);
   const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence[0]?.evidenceId === evidence.evidenceId);
@@ -482,8 +489,17 @@ export const exportEvidence = withAiRequest(async data => {
     throw new ColliersError('INVALID_EVIDENCE');
   }
   const isBrochureMatrix = receipt.name === 'compare_brochure_clauses';
+  if (format === 'png' && isBrochureMatrix) {
+    throw new ColliersError('INVALID_EVIDENCE');
+  }
   if (!isBrochureMatrix && !receipt.result) {
     throw new ColliersError('INVALID_EVIDENCE');
+  }
+  if (format === 'xlsx' && variant === 'client') {
+    if (INTERNAL_ONLY_EXPORT_TOOLS.has(receipt.name)
+      || receipt.evidence.some(item => item.accessPolicy.classification === 'restricted')) {
+      throw new ColliersError('FORBIDDEN');
+    }
   }
   const businessContext = context(client, request, actor);
   if (isBrochureMatrix) {
@@ -497,6 +513,19 @@ export const exportEvidence = withAiRequest(async data => {
   const requestId = randomUUID();
   const audit = await auditRequest(data, requestId, '', 'export');
   try {
+    if (format === 'png') {
+      const refreshed = await refreshReceipt(businessContext, receipt, true);
+      const available = refreshed.charts?.length ? refreshed.charts : refreshed.chart ? [refreshed.chart] : [];
+      const targetChart = available[chartIndex];
+      if (!targetChart) throw new ColliersError('INVALID_EVIDENCE');
+      const { bytes } = await renderChartPng(targetChart, { provenance: 'attachment' });
+      await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
+      await account(data, actor).read(conversationId);
+      await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'png', chartIndex });
+      return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
+        'Content-Type': 'image/png',
+        'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name, 'internal', 'png')) } });
+    }
     let result = isBrochureMatrix ? undefined
       : needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
     if (isBrochureMatrix) {
@@ -514,13 +543,13 @@ export const exportEvidence = withAiRequest(async data => {
       );
     }
     if (!result) throw new ColliersError('INVALID_EVIDENCE');
-    const bytes = await buildXlsx(result);
+    const bytes = await buildXlsx(result, { clientReady: variant === 'client' });
     await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
     await account(data, actor).read(conversationId);
-    await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx' });
+    await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx', variant });
     return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name)) } });
+      'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name, variant, 'xlsx')) } });
   } catch (error) {
     await audit.append(requestId, 'failed', { failureCode: errorDetails(error).error.code }).catch(() => undefined);
     throw error;

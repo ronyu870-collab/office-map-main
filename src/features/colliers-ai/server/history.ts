@@ -51,7 +51,11 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
   if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
     || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
-  return { result: 'result' in current ? current.result : undefined, chart: 'chart' in current ? current.chart as ResultChart : undefined };
+  return {
+    result: 'result' in current ? current.result : undefined,
+    chart: 'chart' in current ? current.chart as ResultChart : undefined,
+    charts: 'charts' in current ? current.charts as ResultChart[] : undefined,
+  };
 }
 
 function coverageWithoutReadTime(value: EvidenceValue) {
@@ -125,7 +129,7 @@ export async function restoreConversation(context: BusinessQueryContext, authori
         unindexedAuthorizedCount: receipt.name === 'compare_brochure_clauses' && (read.unavailable || !citations.length)
           ? undefined : receipt.unindexedAuthorizedCount,
         ...(matrix && { matrix, buildings }),
-        ...(exportableRows && { exportableRows }),
+        ...(exportableRows && { exportableRows, clientExportable: true }),
         unavailableCitationCount: read.unavailable || undefined, evidence: accessibleEvidence.map(summarizeEvidence),
         modelAllowed: citations.length > 0 && mode === 'open' } };
     });

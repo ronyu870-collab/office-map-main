@@ -11,6 +11,7 @@ import { publicBriefReviewErrors, visibleSubmarketProfile } from '@/src/app/map/
 import { loadBusinessSnapshot } from '@/src/lib/intelligence/business/research';
 import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
 import type { z } from 'zod';
+import { resultBarChart } from './barChart';
 import { toolSchemas } from './schemas';
 
 type ResultTable = QueryResult['table'];
@@ -82,6 +83,8 @@ export async function readFutureSupply(context: BusinessQueryContext, input: z.i
   const policy = commonResearchPolicy(deliveries.map(read => read.evidence.evidence[0].accessPolicy));
   await mayReadBusinessEvidence(context, authority.permissionRevision);
   const first = deliveries[0].result;
+  const areaKey = source === 'catalog' ? 'catalogArea' : 'submittedArea';
+  // Preserve legacy entityId ordering for table rows & slice(0, limit) so archived receipts remain export-compatible on refreshReceipt.
   const rows = [...new Map(deliveries.flatMap(({ result }) => result.table.rows.map(row => [row.entityId, row] as const))).values()]
     .sort((a, b) => a.entityId.localeCompare(b.entityId));
   const combined = projectResultRows({
@@ -91,7 +94,38 @@ export async function readFutureSupply(context: BusinessQueryContext, input: z.i
     parameters: { ...first.parameters, scope: { ...input, source }, businessBindings: deliveries.flatMap(read => read.result.parameters.businessBindings ?? []) },
     limitations: [...first.limitations, ...(rows.length > limit ? [`共匹配 ${rows.length} 个项目，显示前 ${limit} 个。`] : [])],
   }, rows.slice(0, limit));
-  return delivery(combined, policy, { sourceType: 'business-research/1', observedAt: null, period: period ?? null, metric: 'query_future_supply' });
+  const launchOrder = (row: QueryResult['table']['rows'][number]) => {
+    const yearRaw = row.cells.launchYear?.kind === 'text' ? row.cells.launchYear.value : '';
+    const yearMatch = yearRaw.match(/\d{4}/);
+    const year = yearMatch ? Number(yearMatch[0]) : 9999;
+    const periodRaw = (row.cells.launchQuarter?.kind === 'text' ? row.cells.launchQuarter.value : '').trim().toUpperCase();
+    // Preserve half-year precision: Q1 < Q2 < H1 < Q3 < Q4 < H2 < unknown (never conflate H2 with Q2).
+    const periodRank = /^Q1\b|1季度|一季度/.test(periodRaw) ? 1
+      : /^Q2\b|2季度|二季度/.test(periodRaw) ? 2
+      : /^H1\b|上半年/.test(periodRaw) ? 3
+      : /^Q3\b|3季度|三季度/.test(periodRaw) ? 4
+      : /^Q4\b|4季度|四季度/.test(periodRaw) ? 5
+      : /^H2\b|下半年/.test(periodRaw) ? 6
+      : 9;
+    return year * 10 + periodRank;
+  };
+  const areaOrder = (row: QueryResult['table']['rows'][number]) => {
+    const cell = row.cells[areaKey] ?? row.cells.catalogArea;
+    return cell?.kind === 'number' ? cell.value.numeric : -1;
+  };
+  const chartRows = [...combined.table.rows].sort(
+    (a, b) => launchOrder(a) - launchOrder(b) || areaOrder(b) - areaOrder(a) || a.entityId.localeCompare(b.entityId),
+  );
+  const chart = resultBarChart(
+    { ...combined, table: { ...combined.table, rows: chartRows } },
+    combined.table.columns.some(column => column.key === areaKey) ? areaKey : 'catalogArea',
+    'horizontal',
+    source === 'catalog' ? '未来供应项目体量（目录口径）' : '未来供应项目体量（季度填报）',
+  );
+  return {
+    ...delivery(combined, policy, { sourceType: 'business-research/1', observedAt: null, period: period ?? null, metric: 'query_future_supply' }),
+    ...(chart && { chart }),
+  };
 }
 
 const profileColumns = [

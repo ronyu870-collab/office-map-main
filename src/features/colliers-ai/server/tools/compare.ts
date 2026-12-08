@@ -11,7 +11,7 @@ import { quarterRange } from '@/src/lib/intelligence/query/plan';
 import { quarterKey } from '@/src/lib/intelligence/query/contracts';
 import { readComparisonSnapshots } from '@/src/lib/intelligence/query/snapshotReader';
 import { Decimal } from '@/src/lib/intelligence/query/decimal';
-import { resultBarChart } from './barChart';
+import { compareCrossQuarterCharts, resultBarChart } from './barChart';
 import { readDigest, requireCatalog } from './project';
 import { asNumber, exactValue, numberCell } from './quarterlyAnalysis';
 import type { toolSchemas } from './schemas';
@@ -87,11 +87,12 @@ async function compareAcrossQuarters(context: BusinessQueryContext, buildingIds:
       '租金抗跌性按首末季净有效租金变化率比较，跌幅越小越抗跌；空置率变化按百分点计算。缺失值留空，需首末季均有效才计算变化。',
     ])],
   }, rows);
+  const charts = compareCrossQuarterCharts(result, periods);
   return { ...delivery(result, accessPolicy(actor, { ...authority,
     classification: dossierPolicy?.classification ?? 'internal',
     exportAllowedAtRead: authority.grants.includes('export:internal') && (dossierPolicy?.exportAllowedAtRead ?? true),
   }), { sourceType: 'compare_buildings', observedAt: snapshots[0].queryScope!.readAt as string, period: periods, metric: 'compare_buildings' }),
-    additionalEvidence: dossiers?.evidence.evidence ?? [], chart: undefined };
+    additionalEvidence: dossiers?.evidence.evidence ?? [], chart: charts[0], charts: charts.length > 1 ? charts : undefined };
 }
 
 export async function compareBuildings(context: BusinessQueryContext, input: Comparison) {
@@ -148,10 +149,18 @@ export async function compareBuildings(context: BusinessQueryContext, input: Com
       ...(!period ? ['所选楼宇暂无共同指标覆盖的正式季度。'] : []),
     ])],
   }, rows);
-  const metric = columns.find(({ key, unit }) => unit && rows.filter(row => row.cells[key]?.kind === 'number').length >= 2);
+  const periodPrefix = period ? `${quarterKey(period)} ` : '';
+  const charts = columns
+    .filter(({ key, unit }) => unit && rows.filter(row => row.cells[key]?.kind === 'number').length >= 2)
+    .slice(0, 6)
+    .flatMap(metric => {
+      const built = resultBarChart(result, metric.key, 'horizontal', `${periodPrefix}楼宇${metric.label}对比`);
+      return built ? [built] : [];
+    });
   return {
     ...delivery(result, policy, { sourceType: 'compare_buildings', observedAt: market.evidence.evidence[0].observedAt, period, metric: 'compare_buildings' }),
     additionalEvidence: evidence,
-    chart: metric && resultBarChart(result, metric.key, 'horizontal', `楼宇${metric.label}对比`),
+    chart: charts[0],
+    charts: charts.length > 1 ? charts : undefined,
   };
 }

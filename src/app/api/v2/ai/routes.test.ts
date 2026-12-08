@@ -1345,6 +1345,18 @@ describe('V2 authenticated routes', () => {
     const workbook = XLSX.read(await exported.arrayBuffer(), { type: 'array' });
     expect(JSON.stringify(XLSX.utils.sheet_to_json(workbook.Sheets['数据'], { header: 1 }))).toContain('450');
 
+    const clientExported = await download(requestFor(endpoint + '/export', { conversationId, evidence: ref, variant: 'client' }));
+    expect(clientExported.status).toBe(200);
+    expect(clientExported.headers.get('content-disposition')).toContain('colliers-ai-compare_brochure_clauses-client-');
+    const clientBook = XLSX.read(await clientExported.arrayBuffer(), { type: 'array' });
+    expect(clientBook.SheetNames).toContain('数据');
+    expect(clientBook.SheetNames).not.toContain('精确值与来源');
+    expect(clientBook.SheetNames).not.toContain('来源');
+    expect(clientBook.SheetNames).not.toContain('口径与快照');
+    const clientHeader = (XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 })[0] as string[]) ?? [];
+    expect(clientHeader).not.toContain('entity_id');
+    expect(JSON.stringify(XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 }))).toContain('450');
+
     const ctx = { client: db.client, identity: actor, signal: new AbortController().signal };
     const { snapshot } = await aiPitchSnapshot(ctx, { kind: 'ai-evidence', conversationId, ...ref }, 'zh');
     expect(snapshot.content[0].title).toContain('楼书条款对比');
@@ -1361,6 +1373,54 @@ describe('V2 authenticated routes', () => {
     db.knowledge.passages.splice(0);
     expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(409);
     await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
+  });
+
+  it('enforces client export eligibility, embeds period/scope in client xlsx, and authorizes server-rendered chart PNG exports', async () => {
+    const actor = identity();
+    const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
+
+    // 1. Restricted lease transaction records must NOT be exported as client-ready Excel.
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('query_transaction_records', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 5 }),
+      secondStep('已查到内部租赁成交明细。'),
+    ] }));
+    const detailChat = await chat(requestFor(endpoint + '/chat', { message: userMessage('lease-detail', '查上半年成交明细') }));
+    expect(await detailChat.text()).toContain('data-turn-persisted');
+    const detailConvId = detailChat.headers.get('x-colliers-conversation-id')!;
+    const detailPrimary = (await store.read(detailConvId)).turns[0].evidence[0].evidence[0];
+    const detailRef = { evidenceId: detailPrimary.evidenceId, digest: detailPrimary.digest };
+    expect((await download(requestFor(endpoint + '/export', { conversationId: detailConvId, evidence: detailRef }))).status).toBe(200);
+    expect((await download(requestFor(endpoint + '/export', { conversationId: detailConvId, evidence: detailRef, variant: 'client' }))).status).toBe(403);
+
+    // 2. Market metrics multi-submarket query supports client Excel with readable period & scope, and authorized chart PNG export.
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('query_market_metrics', { period: { year: 2026, quarter: 2 }, metrics: ['vacancy', 'rent'], submarkets: ['CBD', 'Financial Street'] }),
+      secondStep('CBD 与金融街 2026Q2 对比已完成。'),
+    ] }));
+    const marketChat = await chat(requestFor(endpoint + '/chat', { message: userMessage('market-png', '比较CBD与金融街2026Q2空置率和租金') }));
+    expect(await marketChat.text()).toContain('data-turn-persisted');
+    const marketConvId = marketChat.headers.get('x-colliers-conversation-id')!;
+    const marketPrimary = (await store.read(marketConvId)).turns[0].evidence[0].evidence[0];
+    const marketRef = { evidenceId: marketPrimary.evidenceId, digest: marketPrimary.digest };
+
+    const clientXlsx = await download(requestFor(endpoint + '/export', { conversationId: marketConvId, evidence: marketRef, variant: 'client' }));
+    expect(clientXlsx.status).toBe(200);
+    const book = XLSX.read(await clientXlsx.arrayBuffer(), { type: 'array' });
+    expect(book.SheetNames).toEqual(['数据', '口径说明']);
+    const notesText = JSON.stringify(XLSX.utils.sheet_to_json(book.Sheets['口径说明'], { header: 1 }));
+    expect(notesText).toContain('2026Q2');
+    expect(notesText).toContain('CBD');
+
+    const chartPng = await download(requestFor(endpoint + '/export', { conversationId: marketConvId, evidence: marketRef, format: 'png', chartIndex: 1 }));
+    expect(chartPng.status).toBe(200);
+    expect(chartPng.headers.get('content-type')).toBe('image/png');
+    expect(chartPng.headers.get('content-disposition')).toContain('colliers-ai-query_market_metrics-chart-');
+    const pngBytes = new Uint8Array(await chartPng.arrayBuffer());
+    expect(Array.from(pngBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // Revoking export grant must immediately block chart PNG export.
+    db.settings.export = false;
+    expect((await download(requestFor(endpoint + '/export', { conversationId: marketConvId, evidence: marketRef, format: 'png', chartIndex: 0 }))).status).toBe(403);
   });
 });
 

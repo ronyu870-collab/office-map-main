@@ -5,12 +5,13 @@ import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
 import { aiConversationHref } from '../conversation-link';
 import { pitchEvidenceDomain } from '@/src/lib/pitch/contracts/ai-evidence';
 import { resultContext } from '../result-context';
-import { ChevronDown, Download } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Download } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { documentUnavailableMessage, downloadEvidenceExcel, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
+import { documentUnavailableMessage, downloadEvidenceChartPng, downloadEvidenceExcel, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
+import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import { ColliersAiChart } from './ColliersAiChart';
 import { TurnFeedback } from './TurnFeedback';
 import {
@@ -51,6 +52,7 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
   message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean; unconfirmed?: boolean;
 }) {
   const answerText = useRef<HTMLDivElement>(null);
+  const [selectedResultTab, setSelectedResultTab] = useState<string | null>(null);
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
   if (message.role === 'user') return <article className={styles.question} aria-label="你的提问">{text}</article>;
   if (message.role !== 'assistant') return null;
@@ -87,24 +89,44 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
     const heading = [...new Set([label, metric || output.chart?.yLabel || coverageMetric, scope].filter(Boolean))].join(' · ');
     return [{ id, heading, lines: [...lines] }];
   });
+  const visualResults = results.filter(({ output }) => output.status === 'ok'
+    && (!!output.table?.rows.length || !!output.matrix || !!output.chart));
+  const visualIds = new Set(visualResults.map(item => item.id));
+  const useResultTabs = visualResults.length >= 2;
+  const defaultResultId = (() => {
+    const preferred = visualResults.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
+    if (preferred) return preferred.id;
+    const charted = visualResults.findLast(({ output }) => output.status === 'ok' && !!output.chart);
+    if (charted) return charted.id;
+    return visualResults.at(-1)?.id;
+  })();
+  const activeResultId = selectedResultTab && visualIds.has(selectedResultTab) ? selectedResultTab : defaultResultId;
+
   return <article className={styles.answer} aria-label="Colliers AI 回答">
     {text && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>
       <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]} components={{
         table: ({ children }) => <div className={styles.tableScroll} role="region" aria-label="回答中的表格" tabIndex={0}><table>{children}</table></div>,
       }}>{text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments)}</ReactMarkdown>
     </div>}
-    {results.map(({ id, name, label, output }) => {
-      const reference = !streaming && !unconfirmed && pitchEvidenceDomain(name) ? exportRef(output) : undefined;
-      const handoff = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
-        source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
-      const showEvidence = !unconfirmed && output.status !== 'clarification' && output.evidence.length > 0
-        && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
-      const navigation = !streaming && (output.status === 'ok' || output.status === 'no_data') && !!output.buildings?.length
-        ? <BuildingLinks ids={output.buildings.map(building => building.buildingId)} conversationId={conversationId} /> : undefined;
-      const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff} navigation={navigation}
-        conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} />;
-      return <ToolResult key={id} label={label} output={output} actions={actions || (navigation && <div className={styles.actions}>{navigation}</div>)}
-        revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
+    {useResultTabs && <div className={styles.resultTabs} role="tablist" aria-label="本轮数据视图">
+      {visualResults.map((item, index) => {
+        const count = item.output.status === 'ok' ? item.output.table?.rows.length ?? item.output.matrix?.buildings.length : undefined;
+        const tabLabel = count ? `${item.label}（${count}）` : item.label;
+        const selected = item.id === activeResultId;
+        return <button key={item.id} type="button" role="tab" aria-selected={selected}
+          className={selected ? styles.resultTabActive : styles.resultTab}
+          onClick={() => setSelectedResultTab(item.id)}>
+          {visualResults.filter(r => r.label === item.label).length > 1 ? `${tabLabel} #${index + 1}` : tabLabel}
+        </button>;
+      })}
+    </div>}
+    {results.map(item => {
+      const tabbed = useResultTabs && visualIds.has(item.id);
+      const visible = !tabbed || item.id === activeResultId;
+      const panel = <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+        streaming={streaming} unconfirmed={unconfirmed} visible={visible} revokedDocuments={revokedDocuments}
+        revokeDocument={revokeDocument} onAccessError={onAccessError} />;
+      return tabbed ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
     })}
     {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
@@ -124,19 +146,62 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
   </article>;
 }
 
+function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
+  item: Result; conversationId: string; streaming: boolean; unconfirmed?: boolean; visible?: boolean;
+}) {
+  const { name, label, output } = item;
+  const [selectedBuildingIds, setSelectedBuildingIds] = useState<string[]>([]);
+  const exportReference = !streaming && !unconfirmed ? exportRef(output) : undefined;
+  const reference = exportReference && pitchEvidenceDomain(name) ? exportReference : undefined;
+  const handoff = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
+    source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
+  const showEvidence = !unconfirmed && output.status !== 'clarification' && output.evidence.length > 0
+    && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
+  const clientExportable = output.status === 'ok' && !!exportReference
+    && (output.clientExportable === true || (output.clientExportable === undefined && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)));
+  const allBuildingIds = (output.status === 'ok' || output.status === 'no_data') && output.buildings?.length
+    ? output.buildings.map(building => building.buildingId) : [];
+  const activeBuildingIds = selectedBuildingIds.length > 0 ? selectedBuildingIds : allBuildingIds;
+  const navigation = !streaming && activeBuildingIds.length > 0
+    ? <BuildingLinks ids={activeBuildingIds} conversationId={conversationId} customSelection={selectedBuildingIds.length > 0} /> : undefined;
+  const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff} navigation={navigation}
+    clientExportable={clientExportable} conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} />;
+  const onDownloadPng = exportReference && output.status === 'ok' && output.chart
+    ? async (chartIndex: number, signal: AbortSignal) => {
+        try {
+          await downloadEvidenceChartPng(conversationId, exportReference, chartIndex, signal);
+        } catch (error) {
+          if (signal.aborted || onAccessError(error)) return;
+          const code = errorCode(error);
+          throw new Error(code === 'FORBIDDEN' ? '当前账号没有导出权限，或来源权限已变化。'
+            : code === 'CONFLICT' ? '来源数据已变化，请重新查询后导出。' : friendlyError(error));
+        }
+      }
+    : undefined;
+  return <ToolResult label={label} output={output} actions={actions || (navigation && <div className={styles.actions}>{navigation}</div>)}
+    buildingIds={allBuildingIds} selectedBuildingIds={selectedBuildingIds} onSelectedBuildingIdsChange={setSelectedBuildingIds}
+    onDownloadPng={onDownloadPng} visible={visible} revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
+}
+
 const MAX_MAP_CANDIDATES = 20;
 
-function BuildingLinks({ ids, conversationId }: { ids: string[]; conversationId: string }) {
+function BuildingLinks({ ids, conversationId, customSelection = false }: { ids: string[]; conversationId: string; customSelection?: boolean }) {
   const mapParams = new URLSearchParams({ source: 'intelligence', v: '1' });
   ids.slice(0, MAX_MAP_CANDIDATES).forEach(id => mapParams.append('candidate', id));
   const compareParams = new URLSearchParams({ buildingId: ids[0], back: aiConversationHref(conversationId) });
   compareParams.set('competitors', ids.slice(1, MAX_COMPARE_SELECTION).join(','));
+  const mapLabel = customSelection
+    ? `在地图查看所选 ${Math.min(ids.length, MAX_MAP_CANDIDATES)} 栋`
+    : ids.length > MAX_MAP_CANDIDATES ? `在地图查看前 ${MAX_MAP_CANDIDATES} 栋` : '在地图查看';
+  const compareLabel = customSelection
+    ? `对比所选 ${Math.min(ids.length, MAX_COMPARE_SELECTION)} 栋`
+    : ids.length > MAX_COMPARE_SELECTION ? `对比前 ${MAX_COMPARE_SELECTION} 栋` : '楼宇对比';
   return <>
     <Link className={styles.pitchLink} prefetch={false} href={ids.length === 1 ? mapBuildingHref(ids[0]) : `/map?${mapParams}`}>
-      {ids.length > MAX_MAP_CANDIDATES ? `在地图查看前 ${MAX_MAP_CANDIDATES} 栋` : '在地图查看'}
+      {mapLabel}
     </Link>
     {ids.length >= 2 && <Link className={styles.pitchLink} prefetch={false} href={`/compare?${compareParams}`}>
-      {ids.length > MAX_COMPARE_SELECTION ? `对比前 ${MAX_COMPARE_SELECTION} 栋` : '楼宇对比'}
+      {compareLabel}
     </Link>}
   </>;
 }
@@ -159,21 +224,50 @@ function copyWithSelection(text: string) {
   }
 }
 
+function buildStyledClipboardHtml(container: HTMLDivElement) {
+  const clone = container.cloneNode(true) as HTMLDivElement;
+  for (const table of clone.querySelectorAll('table')) {
+    table.setAttribute('style', 'border-collapse:collapse;width:100%;font-size:13px;margin:8px 0;');
+  }
+  for (const th of clone.querySelectorAll('th')) {
+    th.setAttribute('style', 'border:1px solid #d0d7de;padding:6px 10px;background:#f3f6fa;text-align:left;font-weight:600;');
+  }
+  for (const td of clone.querySelectorAll('td')) {
+    td.setAttribute('style', 'border:1px solid #d0d7de;padding:6px 10px;text-align:left;');
+  }
+  return clone.innerHTML;
+}
+
 function CopyAnswer({ content }: { content: RefObject<HTMLDivElement | null> }) {
   const [feedback, setFeedback] = useState('');
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(reset.current), []);
   async function copy() {
-    const text = (content.current?.innerText || content.current?.textContent)?.trim();
+    const node = content.current;
+    const text = (node?.innerText || node?.textContent)?.trim();
     if (!text) return;
     let copied = false;
     try {
-      if (navigator.clipboard?.writeText) {
+      if (node && node.querySelector('table') && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const html = buildStyledClipboardHtml(node);
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        })]);
+        copied = true;
+      } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
         copied = true;
       }
     } catch {
-      // Older browsers and restricted contexts can still support copying a selection.
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch {
+        // Older browsers and restricted contexts can still support copying a selection.
+      }
     }
     if (!copied) copied = copyWithSelection(text);
     setFeedback(copied ? '已复制' : '复制失败');
@@ -185,10 +279,15 @@ function CopyAnswer({ content }: { content: RefObject<HTMLDivElement | null> }) 
   </button>;
 }
 
-function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & { label: string; output: ToolOutputPayload; actions?: ReactNode }) {
+function ToolResult({ label, output, actions, buildingIds = [], selectedBuildingIds = [], onSelectedBuildingIdsChange, onDownloadPng, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
+  label: string; output: ToolOutputPayload; actions?: ReactNode;
+  buildingIds?: string[]; selectedBuildingIds?: string[]; onSelectedBuildingIdsChange?: (ids: string[]) => void;
+  onDownloadPng?: (chartIndex: number, signal: AbortSignal) => Promise<void>;
+  visible?: boolean;
+}) {
   if (output.status === 'error') return <section className={styles.result} aria-label={label}><p className={styles.muted}>{label} · {output.message}</p>{actions}</section>;
   if (output.status === 'clarification') return <p className={styles.muted}>{label}需要补充查询条件，请根据回答继续说明。</p>;
-  const { table, chart, chartUnavailable, status, matrix } = output;
+  const { table, chart, charts, chartUnavailable, status, matrix } = output;
   const hasRevoked = !!output.citations?.some(citation => revokedDocuments.has(citation.documentId));
   const showMatrix = !!matrix && !hasRevoked && matrix.buildings.length > 0 && matrix.topics.length > 0;
   const citationNodes = output.citations?.map(citation => revokedDocuments.has(citation.documentId)
@@ -202,10 +301,11 @@ function ToolResult({ label, output, actions, revokedDocuments, revokeDocument, 
         <div className={styles.citationList}>{citationNodes}</div>
       </details>
     ) : citationNodes}
-    {table?.rows.length ? <ResultTable table={table} title={label} /> : null}
-    {status === 'no_data' && !output.unavailableCitationCount && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
-    {chart && <ColliersAiChart chart={chart} />}
+    {chart && <ColliersAiChart chart={chart} charts={charts} onDownloadPng={onDownloadPng} visible={visible} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
+    {table?.rows.length ? <ResultTable table={table} title={label} buildingIds={buildingIds}
+      selectedIds={selectedBuildingIds} onSelectedIdsChange={onSelectedBuildingIdsChange} /> : null}
+    {status === 'no_data' && !output.unavailableCitationCount && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
     {actions}
   </section>;
 }
@@ -298,28 +398,110 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   </section>;
 }
 
-function ResultTable({ table, title }: { table: ToolTablePayload; title: string }) {
+function ResultTable({ table, title, buildingIds = [], selectedIds = [], onSelectedIdsChange }: {
+  table: ToolTablePayload; title: string;
+  buildingIds?: string[]; selectedIds?: string[]; onSelectedIdsChange?: (ids: string[]) => void;
+}) {
   const [page, setPage] = useState(0);
+  const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
+  const [filter, setFilter] = useState('');
   const numericColumns = new Set(table.columns.filter(column =>
     table.rows.some(row => row.cells[column.key]?.kind === 'number')).map(column => column.key));
+  const buildingSet = new Set(buildingIds.map(id => id.toLowerCase()));
+  const selectableRows = table.rows.filter(row => buildingSet.has(row.entityId.toLowerCase()));
+  const showCheckboxes = !!onSelectedIdsChange && selectableRows.length >= 2;
+  const stickyFirst = table.columns.length >= 4 && !showCheckboxes;
+  const selectedSet = new Set(selectedIds);
+  const query = filter.trim().toLowerCase();
+
+  const filteredRows = query
+    ? table.rows.filter(row => table.columns.some(column => formatToolCell(row.cells[column.key], column.unit).toLowerCase().includes(query)))
+    : table.rows;
+
+  const sortedRows = sort ? [...filteredRows].sort((left, right) => {
+    const a = left.cells[sort.key];
+    const b = right.cells[sort.key];
+    const aKnown = a && a.kind !== 'unknown';
+    const bKnown = b && b.kind !== 'unknown';
+    if (!aKnown && !bKnown) return 0;
+    if (!aKnown) return 1;
+    if (!bKnown) return -1;
+    let cmp = 0;
+    if (a.kind === 'number' && b.kind === 'number') cmp = a.value.numeric - b.value.numeric;
+    else cmp = String(a.kind === 'text' ? a.value : a.value.numeric).localeCompare(String(b.kind === 'text' ? b.value : b.value.numeric), 'zh-CN');
+    return sort.dir === 'asc' ? cmp : -cmp;
+  }) : filteredRows;
+
+  function toggleSort(key: string) {
+    setPage(0);
+    setSort(current => current?.key !== key ? { key, dir: numericColumns.has(key) ? 'desc' : 'asc' }
+      : current.dir === 'desc' ? { key, dir: 'asc' } : null);
+  }
+
+  function toggleRow(entityId: string) {
+    if (!onSelectedIdsChange) return;
+    const next = selectedSet.has(entityId) ? selectedIds.filter(id => id !== entityId) : [...selectedIds, entityId];
+    onSelectedIdsChange(next);
+  }
+
   return <div className={styles.result}>
-    <h3>{title}</h3>
-    <div className={styles.tableScroll} role="region" aria-label={`${title}数据表`} tabIndex={0}>
+    <div className={styles.tableHeader}>
+      <h3>{title}</h3>
+      <div className={styles.tableTools}>
+        {showCheckboxes && selectedIds.length > 0 && <span className={styles.selectionHint}>
+          已选 {selectedIds.length} 栋
+          <button type="button" onClick={() => onSelectedIdsChange?.([])}>清空</button>
+        </span>}
+        {table.rows.length > 8 && <input type="search" className={styles.tableFilter} aria-label={`筛选${title}`}
+          placeholder="表内筛选…" value={filter} onChange={event => { setFilter(event.target.value); setPage(0); }} />}
+      </div>
+    </div>
+    <div className={`${styles.tableScroll} ${stickyFirst ? styles.matrixScroll : ''}`} role="region" aria-label={`${title}数据表`} tabIndex={0}>
       <table aria-label={title}>
-        <thead><tr>{table.columns.map(column => <th key={column.key} scope="col" className={numericColumns.has(column.key) ? styles.numeric : undefined}>
-          {column.label}{column.unit && `（${formatUnitLabel(column.unit)}）`}
-        </th>)}</tr></thead>
-        <tbody>{table.rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(row => <tr key={row.entityId}>
-          {table.columns.map(column => {
-            const cell = row.cells[column.key];
-            return <td key={column.key} className={numericColumns.has(column.key) ? styles.numeric : undefined}>
-              {formatToolCell(cell, column.unit)}
-            </td>;
+        <thead><tr>
+          {showCheckboxes && <th scope="col" className={styles.checkboxCol}><span className={styles.srOnly}>选择楼宇</span></th>}
+          {table.columns.map((column, colIndex) => {
+            const active = sort?.key === column.key;
+            const classes = [
+              numericColumns.has(column.key) ? styles.numeric : '',
+              stickyFirst && colIndex === 0 ? styles.stickyCol : '',
+            ].filter(Boolean).join(' ') || undefined;
+            return <th key={column.key} scope="col" className={classes}
+              aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <button type="button" className={styles.sortHeader} onClick={() => toggleSort(column.key)}>
+                <span>{column.label}{column.unit && `（${formatUnitLabel(column.unit)}）`}</span>
+                {active && (sort.dir === 'asc' ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />)}
+              </button>
+            </th>;
           })}
-        </tr>)}</tbody>
+        </tr></thead>
+        <tbody>{sortedRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(row => {
+          const isBuildingRow = buildingSet.has(row.entityId.toLowerCase());
+          const rowName = row.cells.name?.kind === 'text' ? row.cells.name.value : row.entityId;
+          return <tr key={row.entityId}>
+            {showCheckboxes && <td className={styles.checkboxCol}>
+              {isBuildingRow && <input type="checkbox" aria-label={`选择 ${rowName}`}
+                checked={selectedSet.has(row.entityId)} onChange={() => toggleRow(row.entityId)} />}
+            </td>}
+            {table.columns.map((column, colIndex) => {
+              const cell = row.cells[column.key];
+              const formatted = formatToolCell(cell, column.unit);
+              const classes = [
+                numericColumns.has(column.key) ? styles.numeric : '',
+                stickyFirst && colIndex === 0 ? styles.stickyCol : '',
+              ].filter(Boolean).join(' ') || undefined;
+              return <td key={column.key} className={classes}>
+                {colIndex === 0 && column.key === 'name' && isBuildingRow && cell?.kind === 'text'
+                  ? <Link className={styles.tableBuildingLink} href={mapBuildingHref(row.entityId)} target="_blank" rel="noopener noreferrer" prefetch={false}>{formatted}</Link>
+                  : formatted}
+              </td>;
+            })}
+          </tr>;
+        })}</tbody>
       </table>
     </div>
-    <PageControls count={table.rows.length} page={page} onPage={setPage} />
+    {query && sortedRows.length === 0 && <p className={styles.muted}>当前筛选无匹配记录。</p>}
+    <PageControls count={sortedRows.length} page={page} onPage={setPage} />
   </div>;
 }
 
@@ -337,9 +519,9 @@ function exportRef(output: ToolOutputPayload): EvidenceReference | undefined {
   return output.status === 'ok' && output.exportableRows?.length ? output.evidence[0] : undefined;
 }
 
-function EvidenceActions({ output, label, handoff, navigation, conversationId, streaming, onAccessError }: {
+function EvidenceActions({ output, label, handoff, navigation, clientExportable, conversationId, streaming, onAccessError }: {
   output: Exclude<ToolOutputPayload, { status: 'clarification' }>; label: string; handoff?: ReactNode; navigation?: ReactNode;
-  conversationId: string; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
+  clientExportable?: boolean; conversationId: string; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
@@ -352,7 +534,7 @@ function EvidenceActions({ output, label, handoff, navigation, conversationId, s
       <button type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(value => !value)}>
         <ChevronDown aria-hidden />查看依据
       </button>
-      {reference && <EvidenceDownload conversationId={conversationId} reference={reference} disabled={streaming} onAccessError={onAccessError} />}
+      {reference && <EvidenceDownload conversationId={conversationId} reference={reference} clientExportable={clientExportable} disabled={streaming} onAccessError={onAccessError} />}
       {handoff}
       {navigation}
     </div>
@@ -391,21 +573,21 @@ function RowEvidence({ table }: { table: ToolTablePayload }) {
   </details>;
 }
 
-function EvidenceDownload({ conversationId, reference, disabled, onAccessError }: {
-  conversationId: string; reference: EvidenceReference; disabled: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
+function EvidenceDownload({ conversationId, reference, clientExportable, disabled, onAccessError }: {
+  conversationId: string; reference: EvidenceReference; clientExportable?: boolean; disabled: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 }) {
   const operation = useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<'internal' | 'client' | null>(null);
   const [error, setError] = useState('');
   useEffect(() => () => operation.current?.abort(), []);
-  async function download() {
+  async function download(variant: 'internal' | 'client') {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    setLoading(true);
+    setLoading(variant);
     setError('');
     try {
-      await downloadEvidenceExcel(conversationId, reference, controller.signal);
+      await downloadEvidenceExcel(conversationId, reference, controller.signal, variant === 'client' ? 'client' : undefined);
     } catch (error) {
       if (!controller.signal.aborted && !onAccessError(error)) {
         const code = errorCode(error);
@@ -414,13 +596,18 @@ function EvidenceDownload({ conversationId, reference, disabled, onAccessError }
       }
     } finally {
       operation.current = null;
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) setLoading(null);
     }
   }
-  return <div>
-    <button type="button" className={styles.control} disabled={disabled || loading} onClick={() => void download()}>
-      <Download aria-hidden />{loading ? '正在准备 Excel…' : '导出 Excel'}
-    </button>
+  return <div className={styles.downloadGroup}>
+    <div className={styles.actions}>
+      <button type="button" className={styles.control} disabled={disabled || loading !== null} onClick={() => void download('internal')}>
+        <Download aria-hidden />{loading === 'internal' ? '正在准备 Excel…' : '导出 Excel'}
+      </button>
+      {clientExportable && <button type="button" className={styles.control} disabled={disabled || loading !== null} onClick={() => void download('client')}>
+        <Download aria-hidden />{loading === 'client' ? '正在准备客户版…' : '客户版 Excel'}
+      </button>}
+    </div>
     {error && <p className={styles.muted} role="alert">{error}</p>}
   </div>;
 }

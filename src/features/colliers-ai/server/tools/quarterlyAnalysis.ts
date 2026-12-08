@@ -1,7 +1,9 @@
 import 'server-only';
 import type { z } from 'zod';
 import { delivery, queryMarket, type BusinessQueryContext, type QueryDelivery, type QueryPlan } from '@/src/lib/business-core';
-import type { NumericOutput } from '@/src/lib/intelligence/query/contracts';
+import { buildResultChart, type ResultChart } from '@/src/lib/intelligence/query/charts';
+import { quarterKey, type NumericOutput } from '@/src/lib/intelligence/query/contracts';
+import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { Decimal } from '@/src/lib/intelligence/query/decimal';
 import { type7, type DistributionAnalysis } from '@/src/lib/intelligence/query/distribution';
 import type { ResultCell, ResultTable } from '@/src/lib/intelligence/query/result';
@@ -15,12 +17,13 @@ export const exactValue = (value: NumericOutput) => Decimal.fraction(BigInt(valu
 export const asNumber = (value: Decimal): NumericOutput => ({ exact: value.exact(), numeric: value.toNumber() });
 const count = (value: number) => asNumber(Decimal.parse(value)!);
 
-function withTable(read: QueryDelivery, table: ResultTable, notes: string[]) {
+function withTable(read: QueryDelivery, table: ResultTable, notes: string[], chart?: ResultChart) {
   const primary = read.evidence.evidence[0];
   return {
     ...delivery({ ...read.result, parameters: { ...read.result.parameters, conversationSummary: table },
       limitations: [...read.result.limitations, ...notes] }, primary.accessPolicy, primary),
     summaryTable: table,
+    ...(chart && { chart }),
   };
 }
 
@@ -49,11 +52,22 @@ export async function readBuildingDistribution(context: BusinessQueryContext, sc
       detail: textCell(index === 0 ? `有效样本 ${coverage.valid} / ${coverage.total} 栋` : '') },
   }));
   const rows = [...summaries, ...ranked.sort((a, b) => Number(b.entityId === requested) - Number(a.entityId === requested))];
+  let chart: ResultChart | undefined;
+  if (coverage.valid >= 2) {
+    try {
+      chart = buildResultChart(resultViewSchema.parse(read.result), {
+        kind: 'histogram',
+        title: `${quarterKey(input.period)} ${input.metric === 'vacancy' ? '空置率' : '净有效租金'}分布直方图`,
+      });
+    } catch {
+      chart = undefined;
+    }
+  }
   return withTable(read, { ...table, columns: [table.columns[0], table.columns[1], { key: 'detail', label: '样本及分位梯队', unit: null }],
     rows: coverage.total || requested ? rows : [] }, [
     ...(requested && !ranked.some(row => row.entityId === requested) ? ['指定楼宇未出现在本次获权范围。'] : []),
     ...(coverage.valid < 4 ? ['有效样本不足四栋，无法判定离群。'] : []),
-  ]);
+  ], chart);
 }
 
 export async function readRentVacancyRelationship(context: BusinessQueryContext, scope: QueryPlan['scope'],
@@ -88,7 +102,20 @@ export async function readRentVacancyRelationship(context: BusinessQueryContext,
     cells: { name: textCell(label), rent: textCell(''), vacancy: textCell(''), joint: textCell(detail),
       statistic: numberCell(value, refs) },
   }));
+  let chart: ResultChart | undefined;
+  if (coverage.jointValid >= 2) {
+    try {
+      chart = buildResultChart(resultViewSchema.parse(read.result), {
+        kind: 'scatter',
+        x: 'rent',
+        y: 'vacancy',
+        title: `${quarterKey(input.period)} 租金与空置率四象限分布`,
+      });
+    } catch {
+      chart = undefined;
+    }
+  }
   return withTable(read, { ...table, columns: [...table.columns.slice(0, 3), { key: 'joint', label: '样本说明', unit: null },
     { key: 'statistic', label: '统计结果', unit: null }], rows: coverage.candidates ? [...summary, ...outliers] : [] },
-  ['背离样本按联合有效楼宇的租金和空置率中位数识别，两项均高或均低者列出。']);
+  ['背离样本按联合有效楼宇的租金和空置率中位数识别，两项均高或均低者列出。'], chart);
 }

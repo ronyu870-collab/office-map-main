@@ -104,8 +104,32 @@ export async function saveTurnFeedback(conversationId: string, messageId: string
   }, response => response.text());
 }
 
-export async function downloadEvidenceExcel(conversationId: string, { evidenceId, digest }: EvidenceReference, signal: AbortSignal) {
-  await download('/export', { conversationId, evidence: { evidenceId, digest } }, 'colliers-ai-result.xlsx', signal);
+export async function downloadEvidenceExcel(
+  conversationId: string,
+  { evidenceId, digest }: EvidenceReference,
+  signal: AbortSignal,
+  variant?: 'internal' | 'client',
+) {
+  await download(
+    '/export',
+    { conversationId, evidence: { evidenceId, digest }, ...(variant === 'client' && { variant }) },
+    variant === 'client' ? 'colliers-ai-client.xlsx' : 'colliers-ai-result.xlsx',
+    signal,
+  );
+}
+
+export async function downloadEvidenceChartPng(
+  conversationId: string,
+  { evidenceId, digest }: EvidenceReference,
+  chartIndex: number,
+  signal: AbortSignal,
+) {
+  await download(
+    '/export',
+    { conversationId, evidence: { evidenceId, digest }, format: 'png', chartIndex },
+    'colliers-ai-chart.png',
+    signal,
+  );
 }
 
 export async function downloadKnowledgeDocument(documentId: string, expectedSourceSha256: string, chunkId: string, signal: AbortSignal) {
