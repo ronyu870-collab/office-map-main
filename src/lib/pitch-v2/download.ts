@@ -1,3 +1,4 @@
+import { plainPitchText } from './emphasis';
 import type { PitchDeck } from './types';
 import { exportPitchV2Pdf } from '@/src/lib/pitch-v2/export-pdf';
 import { exportPitchV2Pptx, isPitchExportImageSource } from '@/src/lib/pitch-v2/export-pptx';
@@ -21,6 +22,7 @@ function attachment(title: string, format: keyof typeof mime) {
 export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
   const images = deck.slides.flatMap(slide => {
     if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') return slide.properties.map(property => property.image);
+    if (slide.kind === 'monograph-spread') return [slide.image, slide.detailLeft, slide.detailRight];
     if (slide.kind === 'freeform') return slide.images ?? [];
     return 'image' in slide ? [slide.image] : [];
   });
@@ -33,7 +35,7 @@ export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
       headers: {
         ...noStore,
         'Content-Type': mime[format],
-        'Content-Disposition': attachment(deck.title, format),
+        'Content-Disposition': attachment(plainPitchText(deck.title), format),
         'X-Content-Type-Options': 'nosniff',
       },
     });

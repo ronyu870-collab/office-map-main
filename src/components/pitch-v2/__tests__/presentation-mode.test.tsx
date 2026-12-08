@@ -49,7 +49,7 @@ describe('顾问演示模式', () => {
 
   it('使用原生全屏并可退回演示，Safari 式拒绝时可继续翻页', async () => {
     const onExit = vi.fn();
-    render(<PitchPresentation mode="studio" deck={presentation} notes={[]} onExit={onExit} />);
+    render(<PitchPresentation mode="present" deck={presentation} notes={[]} onExit={onExit} />);
     const view = screen.getByRole('dialog', { name: '演示模式' });
     let native: Element | null = null;
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => native });

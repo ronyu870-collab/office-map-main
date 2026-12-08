@@ -4,6 +4,11 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/intelligence/pitch/workspace/route.ts',['handleWorkspaceRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/business/route.ts',['handleBusinessRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/library/route.ts',['handleLibraryRequest(', 'pitch_studio_access']],
+  // Both service-only team RPCs write private.pitch_events in the mutation transaction.
+  ['src/app/api/intelligence/pitch/v2/team-slides/route.ts',[
+    "await client.rpc('pitch_v2_team_save'", "await client.rpc('pitch_v2_team_remove'",
+    'saveReceipt.safeParse(data)', 'removeReceipt.safeParse(data)',
+  ]],
   ['src/app/api/intelligence/pitch/route.ts',['handlePitchRequest(', 'pitch_studio_access']],
   // Atomic ai_management_events and mandatory encrypted protocol-test audit are
   // enforced in the delegated handler/RPCs; PostgreSQL and real Auth tests cover failures.

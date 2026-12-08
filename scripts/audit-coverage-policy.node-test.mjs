@@ -24,3 +24,12 @@ test('atomic lease transfer requires its awaited audited RPC and ambiguous-resul
  assert.ok(reliableSourceGaps(path,"void client.rpc('transfer_lease_submission_v1',p)").length);
  assert.deepEqual(reliableSourceGaps(path,"await client.rpc('transfer_lease_submission_v1',p); if (error) return failure('unknown','TRANSFER_UNCONFIRMED',503);"),[]);
 });
+test('team slides require both awaited audited mutations and their validated receipts',()=>{
+ const path='src/app/api/intelligence/pitch/v2/team-slides/route.ts';
+ const save="await client.rpc('pitch_v2_team_save',p); saveReceipt.safeParse(data);";
+ const remove="await client.rpc('pitch_v2_team_remove',p); removeReceipt.safeParse(data);";
+ assert.equal(reliableSourceGaps(path,save).length,2);
+ assert.equal(reliableSourceGaps(path,remove).length,2);
+ assert.equal(reliableSourceGaps(path,save+remove.replace('await','void')).length,1);
+ assert.deepEqual(reliableSourceGaps(path,save+remove),[]);
+});

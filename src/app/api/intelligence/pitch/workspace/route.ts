@@ -6,6 +6,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 export async function GET(request: Request) {
+  if (new URL(request.url).searchParams.get("action") === "share_v2_insights") {
+    const { getShareInsights } = await import("@/src/lib/pitch/workspace/sharing-v2");
+    return getShareInsights(request);
+  }
   try {
     return await handleWorkspaceRequest(request, pitchDependencies(), (task) =>
       after(task),

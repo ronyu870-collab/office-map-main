@@ -1,3 +1,5 @@
+import { pitchTextRuns, slicePitchRuns } from './emphasis';
+
 const closing = /^[，。！？；：、）】》〉」』％…,.!?;:%)\]}]/u;
 const opening = /[（【《〈「『(\[{]$/u;
 const wordOrGlyph = /[\p{Script=Latin}\d]+(?:[.\-/'’][\p{Script=Latin}\d]+)*|[^\S\n]+|./gu;
@@ -22,6 +24,22 @@ export function wrapPitchParagraph(text: string, available: number, measure: (te
     while (start < words.length && !words[start].trim()) start++;
   }
   return lines.length ? lines : [''];
+}
+
+export function wrapPitchTextRuns(value: string, available: number, measure: (text: string) => number) {
+  const runs = pitchTextRuns(value.replace(/\r\n?/g, '\n'));
+  const plain = runs.map(run => run.text).join('');
+  let paragraphStart = 0;
+  return plain.split('\n').flatMap(paragraph => {
+    let offset = 0;
+    const lines = wrapPitchParagraph(paragraph, available, measure).map(line => {
+      const start = paragraph.indexOf(line, offset);
+      offset = start + line.length;
+      return slicePitchRuns(runs, paragraphStart + start, paragraphStart + offset);
+    });
+    paragraphStart += paragraph.length + 1;
+    return lines;
+  });
 }
 
 // Use a conservative width for shared layouts whose renderers use different fonts.

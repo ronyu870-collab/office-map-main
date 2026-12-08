@@ -107,3 +107,14 @@
   .workbenchActions { flex-wrap: wrap; }
   .draftActions { flex-wrap: wrap; }
 }
+
+.briefInput[data-dragging="true"] { outline: 2px solid #29698a; outline-offset: 5px; border-radius: 5px; }
+.briefAttachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-block-end: 10px; }
+.attachmentChip { display: inline-flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; gap: 5px; padding-inline-start: 10px; border-radius: 20px; background: #edeae1; }
+.attachmentChip > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachAction, .attachmentChip button { display: inline-grid; place-items: center; flex: none; min-inline-size: 34px; min-block-size: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.attachAction:hover, .attachmentChip button:hover { background: #e0dbcd; }
+.attachmentError { color: #903627; overflow-wrap: anywhere; }
+@media (max-width: 740px) {
+  .attachAction, .attachmentChip button { min-inline-size: 44px; min-block-size: 44px; }
+}

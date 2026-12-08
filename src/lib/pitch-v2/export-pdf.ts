@@ -1,3 +1,4 @@
+import { pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -58,7 +59,7 @@ const pitchFontkit = {
   },
 };
 
-function pdfPainter(page: PDFPage, font: PDFFont) {
+function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
   const sizes = new Map<string, number>();
   const measure = (text: string, size: number) => {
     let unscaled = sizes.get(text);
@@ -78,21 +79,33 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
     if (maxLines < 1) return;
     const available = box.w - (bold ? .5 : .1);
     const lineWidth = (line: string) => measure(line, size);
-    const lines = mark.text.replace(/\r\n?/g, '\n').split('\n').flatMap(line => wrapPitchParagraph(line, available, lineWidth));
-    if (lines.length > maxLines) {
+    const runs = pitchTextRuns(mark.text.replace(/\r\n?/g, '\n'));
+    const plain = runs.map(run => run.text).join('');
+    const lines = plain.split('\n').flatMap(line => wrapPitchParagraph(line, available, lineWidth));
+    const clipped = lines.length > maxLines;
+    if (clipped) {
       lines.length = maxLines;
       const last = Array.from(lines[maxLines - 1]);
       while (last.length && lineWidth(last.join('') + '…') > available) last.pop();
-      lines[maxLines - 1] = last.join('').trimEnd() + '…';
+      lines[maxLines - 1] = last.join('').trimEnd();
     }
-    const fill = color(mark.color);
     page.pushOperators(pushGraphicsState(), rectangle(box.x, height - box.y - box.h, box.w, box.h), clip(), endPath());
-    if (bold) page.pushOperators(setStrokingColor(fill), setLineWidth(.23), setTextRenderingMode(TextRenderingMode.FillAndOutline));
+    let start = 0;
     lines.forEach((line, i) => {
-      if (!line) return;
-      const lineW = lineWidth(line);
-      const offset = align === 'center' ? (box.w - lineW) / 2 : align === 'right' ? box.w - lineW : 0;
-      page.drawText(line, { font, size, color: fill, x: box.x + offset, y: height - box.y - baseline - i * leading });
+      const offset = plain.indexOf(line, start);
+      const segments = slicePitchRuns(runs, offset, offset + line.length);
+      start = offset + line.length;
+      if (clipped && i === lines.length - 1) segments.push({ text: '…' });
+      const lineW = segments.reduce((total, run) => total + lineWidth(run.text), 0);
+      let x = box.x + (align === 'center' ? (box.w - lineW) / 2 : align === 'right' ? box.w - lineW : 0);
+      for (const run of segments) {
+        const fill = color(run.emphasis ? mark.emphasisColor ?? accent : mark.color);
+        page.pushOperators(pushGraphicsState());
+        if (bold || run.emphasis) page.pushOperators(setStrokingColor(fill), setLineWidth(.23), setTextRenderingMode(TextRenderingMode.FillAndOutline));
+        page.drawText(run.text, { font, size, color: fill, x, y: height - box.y - baseline - i * leading });
+        page.pushOperators(popGraphicsState());
+        x += lineWidth(run.text);
+      }
     });
     page.pushOperators(popGraphicsState());
   }
@@ -107,11 +120,12 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
   function fill({ x, y, w, h }: PitchBox, shade: string, opacity?: number) {
     page.drawRectangle({ x, y: height - y - h, width: w, height: h, color: color(shade), opacity });
   }
-  function surface({ box, color: shade, opacity, shape: kind }: Extract<PitchMark, { kind: 'surface' }>) {
+  function surface({ box, color: shade, opacity, shape: kind, stroke }: Extract<PitchMark, { kind: 'surface' }>) {
     const { x, y, w, h } = box;
     if (kind === 'rectangle') return fill(box, shade, opacity);
     if (kind === 'circle') {
-      return page.drawEllipse({ x: x + w / 2, y: height - y - h / 2, xScale: w / 2, yScale: h / 2, color: color(shade), opacity });
+      return page.drawEllipse({ x: x + w / 2, y: height - y - h / 2, xScale: w / 2, yScale: h / 2, color: color(shade), opacity,
+        ...(stroke && { borderColor: color(stroke), borderWidth: .75 }) });
     }
     const r = Math.min(7, w / 2, h / 2);
     const shape = `M ${r} 0 H ${w - r} Q ${w} 0 ${w} ${r} V ${h - r} Q ${w} ${h} ${w - r} ${h} H ${r} Q 0 ${h} 0 ${h - r} V ${r} Q 0 0 ${r} 0 Z`;
@@ -130,7 +144,7 @@ function pdfPainter(page: PDFPage, font: PDFFont) {
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
-        const lines = cell.split('\n').flatMap(value => wrapPitchParagraph(value, width - 2 * inset, line => measure(line, size)));
+        const lines = plainPitchText(cell).split('\n').flatMap(value => wrapPitchParagraph(value, width - 2 * inset, line => measure(line, size)));
         const textHeight = size * 1.21 + (lines.length - 1) * size * 1.31;
         const padding = Math.max((rowHeight - textHeight) / 2, 1);
         write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 },
@@ -212,7 +226,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
   const model = pitchDeckSchema.parse(deck);
   const document = await PDFDocument.create();
   document.registerFontkit(pitchFontkit);
-  document.setTitle(model.title);
+  document.setTitle(plainPitchText(model.title));
   document.setSubject(model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案');
   document.setLanguage(model.language === 'en' ? 'en-US' : 'zh-CN');
   const prefix = Array.from({ length: 6 }, () => String.fromCharCode(65 + randomInt(26))).join('');
@@ -222,7 +236,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
   for (const [index, slide] of model.slides.entries()) {
     const layout = layoutPitchPage(model, slide, index);
     const page = document.addPage([width, height]);
-    const draw = pdfPainter(page, font);
+    const draw = pdfPainter(page, font, layout.palette.accent);
     draw.fill({ x: 0, y: 0, w: width, h: height }, layout.palette.canvas);
     const marks = layout.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
       ? layoutChartGraphic(mark.chart, mark.box, layout, mark.showLegend) : [mark]);
@@ -240,8 +254,8 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection);
-          page.drawImage(await document.embedJpg(data), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
+          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection, mark.logo);
+          page.drawImage(await (mark.logo ? document.embedPng(data) : document.embedJpg(data)), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
           break;
         }
       }

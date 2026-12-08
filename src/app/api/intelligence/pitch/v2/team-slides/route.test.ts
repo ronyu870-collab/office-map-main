@@ -1,0 +1,118 @@
+// @vitest-environment node
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DELETE, GET, POST } from './route';
+
+const mocks = vi.hoisted(() => ({ service: { from: vi.fn(), rpc: vi.fn() }, user: { from: vi.fn() }, verify: vi.fn(), create: vi.fn() }));
+vi.mock('server-only', () => ({}));
+vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.create }));
+vi.mock('@/src/lib/business-core', async original => ({
+  ...await original<typeof import('@/src/lib/business-core')>(),
+  verifyQueryIdentity: mocks.verify,
+}));
+
+const owner = randomUUID();
+const sessionId = randomUUID();
+const id = randomUUID();
+const draft = {
+  kind: 'cover', variant: 'minimal-center', id: 'previous-proposal', title: '可复用封面', recommendation: '客户私密底线 456789',
+  speakerNotes: '口播内容', clientLogo: { src: '/internal-logo.webp' }, image: { src: '/internal-image.webp', alt: '实景图' },
+};
+const request = (method: string, body?: unknown, query = '', loggedIn = true) => new Request(
+  'https://test.invalid/api/intelligence/pitch/v2/team-slides' + query, {
+    method, headers: loggedIn ? { Authorization: 'Bearer team-token' } : {}, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  },
+);
+
+function chain(data: unknown, error: unknown = null) {
+  const result = { data, error };
+  const builder = {
+    eq: vi.fn(() => builder), select: vi.fn(() => builder), order: vi.fn(() => builder), limit: vi.fn(() => builder),
+    abortSignal: vi.fn(() => builder), maybeSingle: vi.fn(async () => result),
+    then: (resolve: (value: typeof result) => void) => Promise.resolve(result).then(resolve),
+  };
+  return builder;
+}
+
+beforeEach(() => {
+  vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://test.invalid');
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'test-service');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'test-public');
+  mocks.create.mockImplementation((_url, key) => key === 'test-service' ? mocks.service : mocks.user);
+  mocks.verify.mockResolvedValue({ actorId: owner, effectiveUserId: owner, sessionId });
+});
+
+afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks(); });
+
+it('服务端 RPC 以核验后的会话原子保存已清洗副本', async () => {
+  mocks.service.rpc.mockReturnValue(chain({ id, created: true }));
+  const response = await POST(request('POST', { id, slide: draft }));
+  expect(response.status).toBe(201);
+  expect(mocks.user.from).not.toHaveBeenCalled();
+  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_save', { p_actor: owner, p_session: sessionId, p_id: id,
+    p_slide: { id: 'team-template', kind: 'cover', variant: 'minimal-center', title: '可复用封面', recommendation: '—' } });
+  expect(JSON.stringify(await response.json())).not.toMatch(/speakerNotes|456789|internal-image|clientLogo/);
+});
+
+it.each([
+  { method: 'POST', handler: POST, rpc: 'pitch_v2_team_save', receipt: { id, created: false } },
+  { method: 'DELETE', handler: DELETE, rpc: 'pitch_v2_team_remove', receipt: { id } },
+])('$method 等待带事务审计的 RPC 回执，再确认成功', async ({ method, handler, rpc, receipt }) => {
+  const pending = Promise.withResolvers<{ data: unknown; error: null }>();
+  const req = request(method, method === 'POST' ? { id, slide: draft } : undefined, '?id=' + id);
+  const abortSignal = vi.fn(() => pending.promise);
+  mocks.service.rpc.mockReturnValue({ abortSignal });
+  const settled = vi.fn();
+  const response = handler(req).then(settled.mockImplementation((value: Response) => value));
+  await vi.waitFor(() => expect(mocks.service.rpc).toHaveBeenCalledWith(rpc,
+    expect.objectContaining({ p_actor: owner, p_session: sessionId, p_id: id })));
+  expect(abortSignal).toHaveBeenCalledWith(req.signal);
+  expect(settled).not.toHaveBeenCalled();
+  pending.resolve({ data: receipt, error: null });
+  expect((await response).status).toBe(200);
+});
+
+it.each([
+  { method: 'POST', handler: POST, data: { id }, error: null },
+  { method: 'DELETE', handler: DELETE, data: { id: randomUUID() }, error: null },
+  { method: 'POST', handler: POST, data: { id, created: true }, error: { code: '23514' } },
+  { method: 'DELETE', handler: DELETE, data: { id }, error: { code: '23514' } },
+])('$method 在事务失败或回执无效时不确认成功', async ({ method, handler, data, error }) => {
+  mocks.service.rpc.mockReturnValue(chain(data, error));
+  const response = await handler(request(method, method === 'POST' ? { id, slide: draft } : undefined, '?id=' + id));
+  expect(response.status).toBe(503);
+});
+
+it.each([
+  { slide: { ...draft, stackingReference: { id: 'private-floor' } } },
+  { slide: { ...draft, kind: 'stacking-plan' } },
+  { slide: { ...draft, id: 'ai-reference' } },
+  { slide: draft, source: { restrictedSource: true } },
+  { slide: draft, source: { projectSource: true } },
+])('拒绝受限页面，服务端清洗不能把它变成团队素材', async body => {
+  const response = await POST(request('POST', { id, ...body }));
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: '受限来源或私有销控页无法收藏到团队页' });
+  expect(mocks.service.rpc).not.toHaveBeenCalled();
+});
+
+it('将团队容量冲突映射为明确的中文错误', async () => {
+  mocks.service.rpc.mockReturnValue(chain(null, { message: 'PITCH_TEAM_SLIDES_LIMIT', code: 'P0001' }));
+  const response = await POST(request('POST', { id, slide: draft }));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: '团队收藏已达 60 页上限，请先移除旧页再收藏' });
+});
+
+it('列表走 RLS，删除走受控 RPC，匿名和代操作被拒绝', async () => {
+  mocks.user.from.mockReturnValueOnce(chain([{ id, slide: draft, created_by: randomUUID() }]));
+  mocks.service.from.mockReturnValue(chain({ role: 'editor' }));
+  mocks.service.rpc.mockReturnValue(chain(null, { code: '42501' }));
+  expect(await (await GET(request('GET'))).json()).toMatchObject({ items: [{ id, canDelete: false }] });
+  expect((await DELETE(request('DELETE', undefined, '?id=' + id))).status).toBe(403);
+  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_remove', { p_actor: owner, p_session: sessionId, p_id: id });
+  expect((await GET(request('GET', undefined, '', false))).status).toBe(401);
+  mocks.verify.mockResolvedValue({ actorId: owner, effectiveUserId: randomUUID() });
+  expect((await POST(request('POST', { id, slide: draft }))).status).toBe(403);
+  expect(mocks.user.from).toHaveBeenCalledTimes(1);
+});

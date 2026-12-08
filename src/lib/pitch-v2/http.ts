@@ -7,6 +7,7 @@ import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai
 import { loadDataAuthority, verifyQueryIdentity } from '@/src/lib/business-core';
 import { parseModelJson } from '@/src/lib/intelligence/modelJson.mjs';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
+import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { pitchWritingStyle } from './locale';
 import type { PitchWritingPort } from './planner';
 import type { PitchRefineWritingPort } from './refine';
@@ -19,7 +20,7 @@ export function pitchJson(body: unknown, status = 200) {
   return Response.json(body, { status, headers: privateHeaders });
 }
 
-async function authenticate(request: Request) {
+async function verifiedPitchSession(request: Request) {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token || token.length > 16377) throw new Error('QUERY_UNAUTHENTICATED');
   if (process.env.PITCH_STUDIO_V2_ENABLED !== 'true') throw new Error('QUERY_DENIED');
@@ -31,16 +32,21 @@ async function authenticate(request: Request) {
   });
   const client = createClient(url, secret, { auth, global: { fetch: noStoreFetch } });
   const actor = await verifyQueryIdentity(request, client);
+  const getUserClient = () => {
+    const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    if (!key) throw new Error('QUERY_READ_UNAVAILABLE');
+    return createClient(url, key, { auth, accessToken: async () => token, global: { fetch: noStoreFetch } });
+  };
+  return { request, client, actor, getUserClient };
+}
+
+async function authenticate(request: Request) {
+  const { client, actor, getUserClient } = await verifiedPitchSession(request);
   const authority = await loadDataAuthority(client, actor, request.signal);
   if (!authority.grants.includes('query:catalog') || !authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
 
   const context = { request, client, actor, authority };
-  const ports = () => {
-    const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    if (!key) throw new Error('QUERY_READ_UNAVAILABLE');
-    const userClient = createClient(url, key, { auth, accessToken: async () => token, global: { fetch: noStoreFetch } });
-    return createPitchDataPort({ ...context, userClient });
-  };
+  const ports = () => createPitchDataPort({ ...context, userClient: getUserClient() });
   return { ...context, ports };
 }
 type PitchRequestContext = Awaited<ReturnType<typeof authenticate>>;
@@ -60,6 +66,23 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
       if (code === 'PITCH_ASSUMPTIONS_OUT_OF_RANGE') return pitchJson({ error: '测算金额超出可计算范围，请检查面积和费用假设。' }, 400);
       return pitchJson({ error: '暂时无法读取提案资料，请稍后重试。' }, 503);
+    }
+  };
+}
+
+export function withPitchTeamSession(handler: (context: {
+  request: Request; userClient: ReturnType<Awaited<ReturnType<typeof verifiedPitchSession>>['getUserClient']>;
+  client: Awaited<ReturnType<typeof verifiedPitchSession>>['client']; userId: string; sessionId: string;
+}) => Promise<Response>) {
+  return async (request: Request) => {
+    try {
+      const { client, actor, getUserClient } = await verifiedPitchSession(request);
+      if (actor.actorId !== actor.effectiveUserId) return pitchJson({ error: '请切回本人账号' }, 403);
+      return await handler({ request, client, userClient: getUserClient(), userId: actor.actorId, sessionId: actor.sessionId });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      return pitchJson({ error: code === 'QUERY_UNAUTHENTICATED' ? '请登录' : '团队收藏暂不可用' },
+        code === 'QUERY_UNAUTHENTICATED' ? 401 : code === 'QUERY_DENIED' ? 403 : 503);
     }
   };
 }
@@ -86,7 +109,7 @@ async function writePitchJson(context: PitchRequestContext, input: {
   slow: boolean;
 }) {
   const keys = auditKeys();
-  if (!keys) return;
+  if (!keys || privatePitchPattern.test(input.brief) || pitchBudgetText.test(input.brief)) return;
   const { request, client, actor, authority } = context;
   const requestId = randomUUID();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]);

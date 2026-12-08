@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  editPlainPitchText, emphasizePitchSelection, pitchTextRuns, plainPitchText,
+  replacePitchSelection, simplifyPitchSelection, slicePitchRuns, type PitchTextRun,
+} from '@/src/lib/pitch-v2/emphasis';
+import styles from './pitch-v2.module.css';
+
+function selectedTop(mirror: HTMLElement, start: number, end: number) {
+  const walker = document.createTreeWalker(mirror, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let offset = 0;
+  let started = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (!started && start < offset + length) {
+      range.setStart(node, start - offset);
+      started = true;
+    }
+    if (started && end <= offset + length) {
+      range.setEnd(node, end - offset);
+      return range.getClientRects?.()[0];
+    }
+    offset += length;
+  }
+}
+
+export function InlineText({ label, value = '', placeholder, onChange, inputRef }: {
+  label: string;
+  value?: string;
+  placeholder?: string;
+  onChange: (value: string) => void;
+  inputRef?: (element: HTMLTextAreaElement | null) => void;
+}) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  const mirror = useRef<HTMLSpanElement>(null);
+  const simplified = useRef<{ start: number; before: PitchTextRun[]; after: string }[]>([]);
+  const [selection, setSelection] = useState<{ left: number; top: number; start: number; end: number; text: string }>();
+  const runs = pitchTextRuns(value);
+  const plain = runs.map(run => run.text).join('');
+  const styled = runs.some(run => run.emphasis);
+  const active = selection?.text === plain ? selection : undefined;
+
+  useEffect(() => {
+    if (!active) return;
+    const dismiss = () => setSelection(undefined);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [active]);
+
+  function shiftSimplifications(start: number, end: number, delta: number) {
+    simplified.current = simplified.current.flatMap(edit => {
+      if (edit.start + edit.after.length <= start) return [edit];
+      if (edit.start >= end) return [{ ...edit, start: edit.start + delta }];
+      return [];
+    });
+  }
+
+  function readSelection(field: HTMLTextAreaElement) {
+    const start = field.selectionStart;
+    const end = field.selectionEnd;
+    if (!field.value.slice(start, end).trim()) {
+      setSelection(undefined);
+      return;
+    }
+    const rect = (mirror.current && selectedTop(mirror.current, start, end)) || field.getBoundingClientRect();
+    setSelection({ start, end, text: field.value, top: Math.max(45, rect.top - 6),
+      left: Math.min(window.innerWidth - 86, Math.max(86, (rect.left + rect.right) / 2)) });
+  }
+
+  function apply(action: 'emphasize' | 'simplify' | 'restore') {
+    if (!active) return;
+    const { start, end } = active;
+    let next = value;
+    let bounds = { start, end };
+    if (action === 'simplify') {
+      const selected = plain.slice(start, end);
+      const shorter = simplifyPitchSelection(selected);
+      if (shorter !== selected) {
+        const before = slicePitchRuns(runs, start, end);
+        shiftSimplifications(start, end, shorter.length - selected.length);
+        simplified.current.push({ start, before, after: shorter });
+        const marked = editPlainPitchText(replacePitchSelection('', 0, 0, before), shorter);
+        next = replacePitchSelection(value, start, end, pitchTextRuns(marked));
+        bounds.end = start + shorter.length;
+      }
+    } else {
+      const previous = action === 'restore' ? simplified.current.findLast(edit => start >= edit.start
+        && end <= edit.start + edit.after.length && plain.slice(edit.start, edit.start + edit.after.length) === edit.after) : undefined;
+      if (previous) {
+        next = replacePitchSelection(value, previous.start, previous.start + previous.after.length, previous.before);
+        bounds = { start: previous.start, end: previous.start + previous.before.reduce((sum, run) => sum + run.text.length, 0) };
+        shiftSimplifications(previous.start, previous.start + previous.after.length, bounds.end - previous.start - previous.after.length);
+      } else {
+        next = emphasizePitchSelection(value, start, end, action === 'restore');
+      }
+    }
+    if (value !== next) onChange(next);
+    const field = input.current;
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    const text = plainPitchText(next);
+    setSelection({ ...active, ...bounds, text });
+    requestAnimationFrame(() => {
+      if (document.activeElement !== field || field.value !== text) return;
+      field.setSelectionRange(bounds.start, bounds.end);
+      readSelection(field);
+    });
+  }
+
+  return <span className={styles.inlineText} data-emphasized={styled || undefined}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSelection(undefined); }}
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || !active) return;
+      event.stopPropagation();
+      input.current?.setSelectionRange(active.end, active.end);
+      input.current?.focus({ preventScroll: true });
+      setSelection(undefined);
+    }}>
+    <span ref={mirror} className={styles.textMeasure} aria-hidden="true">{runs.length ? runs.map((run, index) =>
+      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{run.text}</strong> : run.text) : placeholder}{'\u200b'}</span>
+    <textarea ref={element => { input.current = element; inputRef?.(element); }} rows={1} aria-label={label}
+      data-pitch-undo spellCheck={false} placeholder={placeholder} value={plain}
+      onSelect={event => readSelection(event.currentTarget)}
+      onChange={event => {
+        setSelection(undefined);
+        simplified.current = [];
+        onChange(editPlainPitchText(value, event.target.value));
+      }} />
+    {active && <span role="group" aria-label="文字选区" className={styles.selectionBar}
+      style={{ left: active.left, top: active.top }} onPointerDown={event => event.preventDefault()}>
+      <button type="button" onClick={() => apply('emphasize')}>强调</button>
+      <button type="button" onClick={() => apply('simplify')}>精简</button>
+      <button type="button" onClick={() => apply('restore')}>还原</button>
+    </span>}
+  </span>;
+}

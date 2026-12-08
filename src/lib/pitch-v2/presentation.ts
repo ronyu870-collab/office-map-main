@@ -1,3 +1,7 @@
+import { clientInteractionSchema } from './client-interactions';
+import { tourBuildingSchema } from './client-share';
+import { plainPitchText } from './emphasis';
+import { pitchMediaSchema, pitchClientLogoSchema } from './types';
 import { pitchLanguageSchema } from './locale';
 import { z } from 'zod';
 import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
@@ -9,24 +13,29 @@ const number = z.number();
 const box = z.object({ x: number, y: number, w: number, h: number });
 const mark = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), box, text: z.string(), size: number, color,
-    align: z.enum(['left', 'center', 'right']), bold: z.boolean(), serif: z.boolean().optional() }),
-  z.object({ kind: z.literal('surface'), box, color, shape: z.enum(['rectangle', 'circle']).optional(), opacity: number.optional() }),
+    align: z.enum(['left', 'center', 'right']), bold: z.boolean(), serif: z.boolean().optional(), emphasisColor: color.optional() }),
+  z.object({ kind: z.literal('surface'), box, color, shape: z.enum(['rectangle', 'circle']).optional(), opacity: number.optional(), stroke: color.optional() }),
   z.object({ kind: z.literal('line'), x1: number, y1: number, x2: number, y2: number, color, thickness: number.optional(), dashed: z.boolean().optional() }),
   z.object({ kind: z.literal('polygon'), color, points: z.array(z.object({ x: number, y: number })).max(240) }),
-  z.object({ kind: z.literal('image'), box, media: z.object({ src: z.string(), alt: z.string(),
-    fit: z.enum(['cover', 'contain']).optional(), position: z.enum(['top', 'center', 'bottom']).optional() }),
+  z.object({ kind: z.literal('image'), box, media: pitchMediaSchema.extend({ alt: z.string() }), logo: z.literal([true, 'outlined']).optional(),
     background: color.optional(), shade: color.optional(), shadeDirection: z.literal('horizontal').optional() }),
   z.object({ kind: z.literal('table'), box, columns: z.array(z.object({ label: z.string(), width: number, numeric: z.boolean().optional() })),
     rows: z.array(z.array(z.string())), rowHeight: number, showHeader: z.boolean().optional(), highlightRows: z.array(number).optional() }),
-]);
-export const presentationDeckSchema = z.object({
+]).superRefine((value, ctx) => {
+  if (value.kind === 'image' && value.logo && !pitchClientLogoSchema.shape.src.safeParse(value.media.src).success) {
+    ctx.addIssue({ code: 'custom', path: ['media', 'src'], message: '客户标志无效' });
+  }
+});
+export const presenterDeckSchema = z.object({
   format: z.literal('pitch-v2-presentation/1'),
   title: z.string(),
   language: pitchLanguageSchema.optional(),
+  tourBuildings: z.array(tourBuildingSchema).min(1).max(30).optional(),
   slides: z.array(z.object({ id: z.string(), title: z.string(), palette: z.object({ canvas: color, ink: color, accent: color, line: color, soft: color }),
-    marks: z.array(mark).max(650) })).min(1).max(50),
+    interaction: clientInteractionSchema.optional(), marks: z.array(mark).max(650) })).min(1),
 });
-export type PresentationDeck = z.infer<typeof presentationDeckSchema>;
+export const presentationDeckSchema = presenterDeckSchema.extend({ slides: presenterDeckSchema.shape.slides.max(50) });
+export type PresentationDeck = z.infer<typeof presenterDeckSchema>;
 
 type Mark = z.infer<typeof mark>;
 
@@ -92,11 +101,11 @@ function legacyChartMarks({ chart, box }: Extract<PitchMark, { kind: 'chart' }>,
 export function presentationFromDeck(deck: PitchDeck): PresentationDeck {
   return {
     format: 'pitch-v2-presentation/1',
-    title: deck.title,
+    title: plainPitchText(deck.title),
     ...(deck.language && { language: deck.language }),
     slides: deck.slides.map((slide, index) => {
       const page = layoutPitchPage(deck, slide, index);
-      return { id: slide.id, title: slide.title, palette: page.palette, marks: page.marks.flatMap<Mark>(item => {
+      return { id: slide.id, title: plainPitchText(slide.title), palette: page.palette, marks: page.marks.flatMap<Mark>(item => {
         if (item.kind !== 'chart') return [item];
         return isAdvancedChart(item.chart) ? layoutChartGraphic(item.chart, item.box, page, item.showLegend) : legacyChartMarks(item, page);
       }) };

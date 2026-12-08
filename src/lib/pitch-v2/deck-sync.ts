@@ -1,3 +1,5 @@
+import { pitchLocationFromCandidates, refreshPitchLocation } from './location-catalog';
+import { editPlainPitchText, pitchTextRuns, plainPitchText, replacePitchSelection, slicePitchRuns, type PitchTextRun } from './emphasis';
 import { DAYS_PER_RENT_MONTH } from './cost-model';
 import { pitchCopy } from './locale';
 import { localizedNameForms, localizedTerm } from './localized-copy';
@@ -41,21 +43,54 @@ function officialValues(row: PitchBuilding): Record<string, string | number> {
   };
 }
 
+function syncCoverSummary(value: string, candidates: readonly PitchBuilding[]) {
+  const plain = plainPitchText(value);
+  const match = /^本轮核验[^\S\n]*([^\n。]+)。/.exec(plain);
+  if (!match) return value;
+  const names = candidates.slice(0, 3).map(row => row.name);
+  const suffix = candidates.length > 3 ? `等 ${candidates.length} 栋楼宇` : '';
+  if (names.join('、') + suffix === match[1]) return value;
+
+  const runs = pitchTextRuns(value);
+  const start = match[0].length - match[1].length - 1;
+  const end = match[0].length - 1;
+  const oldSuffix = /等 \d+ 栋楼宇$/.exec(match[1])?.[0] ?? '';
+  const namesEnd = end - oldSuffix.length;
+  const nameRuns = slicePitchRuns(runs, start, namesEnd);
+  const listEmphasized: PitchTextRun['emphasis'] = nameRuns.every(run => run.emphasis || !run.text.trim()) ? true : undefined;
+  let offset = start;
+  const separators: PitchTextRun[][] = [];
+  const prior = new Map(plain.slice(start, namesEnd).split('、').map(name => {
+    const styled = slicePitchRuns(runs, offset, offset + name.length);
+    offset += name.length;
+    if (offset < namesEnd) separators.push(slicePitchRuns(runs, offset, offset + 1));
+    offset++;
+    return [name, styled] as const;
+  }));
+  const replacement = names.flatMap<PitchTextRun>((name, index) => [
+    ...(index ? separators[index - 1] ?? [{ text: '、', emphasis: listEmphasized }] : []),
+    ...(prior.get(name) ?? [{ text: name, emphasis: listEmphasized }]),
+  ]);
+  if (suffix) replacement.push(...(suffix === oldSuffix ? slicePitchRuns(runs, namesEnd, end) : [{ text: suffix, emphasis: listEmphasized }]));
+  return replacePitchSelection(value, start, end, replacement);
+}
+
 /**
  * Syncs all building-linked slides in an active deck when the consultant adds,
  * removes, or swaps candidate buildings—while preserving hand-written titles,
  * custom comparison columns, custom cell notes, custom photos, and lease terms.
  */
-export function syncDeckWithCandidates(
+export async function syncDeckWithCandidates(
   deck: PitchDeck,
   candidates: readonly PitchBuilding[],
   market?: PitchMarketSnapshot,
-): { deck: PitchDeck; summary: string } {
+): Promise<{ deck: PitchDeck; summary: string }> {
   if (!candidates.length) {
     return { deck, summary: '至少保留 1 栋候选楼宇后再同步方案。' };
   }
   const byName = new Map(candidates.map(b => [b.name, b]));
   const candidateByDisplayName = new Map(candidates.flatMap(row => [...localizedNameForms(row.name)].map(name => [name, row] as const)));
+  const matchDisplayName = (name: string) => candidateByDisplayName.get(plainPitchText(name));
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
   const nameFor = (row: PitchBuilding) => localizedTerm(row.name, deck.language, 'name');
   const marketFor = (row: PitchBuilding) => localizedTerm(row.submarket, deck.language, 'submarket');
@@ -70,14 +105,14 @@ export function syncDeckWithCandidates(
       case 'spotlight': return [slide.buildingName];
       default: return [];
     }
-  }))];
+  }).map(plainPitchText))];
   const updatedAreas = new Set<string>();
 
   function references(oldNames: string[], nextRows: readonly PitchBuilding[]) {
-    const retained = new Set(oldNames.map(name => candidateByDisplayName.get(name)));
+    const retained = new Set(oldNames.map(matchDisplayName));
     const additions = nextRows.filter(row => !retained.has(row));
     const replacements = new Map<string, string>();
-    oldNames.filter(name => !nextRows.some(row => row === candidateByDisplayName.get(name))).forEach((name, index) => {
+    oldNames.filter(name => !nextRows.some(row => row === matchDisplayName(name))).forEach((name, index) => {
       const replacement = additions[index];
       for (const alias of localizedNameForms(name)) {
         const eastAsian = /\p{Script=Han}/u.test(alias);
@@ -91,25 +126,32 @@ export function syncDeckWithCandidates(
       return /\p{Script=Han}/u.test(name) ? escaped : `(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`;
     });
     const matcher = patterns.length ? new RegExp(patterns.join('|'), 'gu') : undefined;
-    return (text: string) => matcher ? text.replace(matcher, match => replacements.get(match) ?? match) : text;
+    return (text: string) => {
+      if (!matcher) return text;
+      const plain = plainPitchText(text);
+      const next = plain.replace(matcher, match => replacements.get(match) ?? match);
+      return next === plain ? text : editPlainPitchText(text, next);
+    };
   }
 
+  const catalogLocation = deck.slides.some(slide => slide.kind === 'location-schematic' && slide.followCandidates)
+    ? await pitchLocationFromCandidates(candidates, deck.language) : undefined;
   const nextSlides: PitchSlide[] = deck.slides.map(slide => {
     switch (slide.kind) {
       case 'cover': {
-        const namesText = candidates.slice(0, 3).map(b => b.name).join('、')
-          + (candidates.length > 3 ? `等 ${candidates.length} 栋楼宇` : '');
-        const nextRec = slide.recommendation.replace(
-          /^本轮核验\s+[^\n。]+。/,
-          `本轮核验 ${namesText}。`,
-        );
+        const nextRec = syncCoverSummary(slide.recommendation, candidates);
         if (nextRec !== slide.recommendation) updatedAreas.add('封面候选摘要');
         return nextRec === slide.recommendation ? slide : { ...slide, recommendation: nextRec };
       }
 
+      case 'location-schematic':
+        if (!slide.followCandidates || !catalogLocation) return slide;
+        updatedAreas.add('区位图');
+        return refreshPitchLocation(slide, catalogLocation, deck.language);
+
       case 'comparison': {
         if (candidates.length < 2) return slide;
-        const previousByName = new Map(slide.options.map(opt => [opt.name, opt]));
+        const previousByName = new Map(slide.options.map(opt => [plainPitchText(opt.name), opt]));
         const subset = candidates.slice(0, 4);
         const options = subset.map(row => {
           const prev = previousByName.get(row.name);
@@ -123,7 +165,7 @@ export function syncDeckWithCandidates(
             }
           }
           return {
-            name: row.name,
+            name: prev?.name ?? row.name,
             values,
             ...(prev?.score !== undefined && { score: prev.score }),
             ...(prev?.recommended !== undefined && { recommended: prev.recommended }),
@@ -135,16 +177,16 @@ export function syncDeckWithCandidates(
 
       case 'dual-showcase': {
         const subset = candidates.slice(0, 3);
-        const oldNames = slide.properties.map(item => item.name);
+        const oldNames = slide.properties.map(item => plainPitchText(item.name));
         const replace = references(oldNames, subset);
-        const previous = new Map(slide.properties.map(item => [candidateByDisplayName.get(item.name), item]));
+        const previous = new Map(slide.properties.map(item => [matchDisplayName(item.name), item]));
         const priorPreferred = slide.properties.find(item => item.recommended);
-        const priorPreferredRow = priorPreferred && candidateByDisplayName.get(priorPreferred.name);
+        const priorPreferredRow = priorPreferred && matchDisplayName(priorPreferred.name);
         const preferred = priorPreferred && (priorPreferredRow && subset.includes(priorPreferredRow) ? priorPreferredRow : subset[0]);
         const changed = oldNames.length !== subset.length || subset.some(row => !previous.has(row));
         const properties = subset.map(row => {
           const prior = previous.get(row);
-          const terms = leaseTerms.find(item => candidateByDisplayName.get(item.buildingName) === row);
+          const terms = leaseTerms.find(item => matchDisplayName(item.buildingName) === row);
           const area = row.vacantArea ?? row.totalArea;
           const knownArea = row.vacantArea != null
             ? (deck.language === 'bilingual' ? '空置 / Vacant area' : tr('空置面积', 'Vacant area'))
@@ -161,7 +203,7 @@ export function syncDeckWithCandidates(
             { label: tr('免租期', 'Rent-free'), value: terms ? measure(terms.rentFreeMonths, deck.language === 'en' ? 'mo' : '个月') : freeRent ?? pending },
           ].map(fact => fact.value === pending ? { ...fact, value: tr(pending, 'Pending') } : fact);
           return {
-            ...prior, name: nameFor(row), submarket: marketFor(row),
+            ...prior, name: prior?.name ?? nameFor(row), submarket: marketFor(row),
             tagline: prior?.tagline ?? marketFor(row), recommended: row === preferred,
             role: row === preferred && !prior?.recommended ? undefined : prior?.role,
             image: prior?.image ?? matchPitchPhoto({ use: 'market', submarket: row.submarket, authorized: photoFor(row) }),
@@ -184,7 +226,7 @@ export function syncDeckWithCandidates(
       }
 
       case 'executive-summary': {
-        const barNames = slide.bars?.map(item => item.name) ?? [];
+        const barNames = slide.bars?.map(item => plainPitchText(item.name)) ?? [];
         const oldNames = linkedNames.length ? linkedNames : barNames;
         const replace = references(oldNames, candidates);
         const title = replace(slide.title);
@@ -197,10 +239,10 @@ export function syncDeckWithCandidates(
           return label === item.label && detail === item.detail ? item : { ...item, label, detail, value: '—', delta: undefined };
         });
         const bars = slide.bars?.flatMap(item => {
-          const row = candidateByDisplayName.get(item.name);
-          if (row) return [{ ...item, name: nameFor(row), sub: marketFor(row) }];
+          const row = matchDisplayName(item.name);
+          if (row) return [{ ...item, name: plainPitchText(item.name) === nameFor(row) ? item.name : nameFor(row), sub: marketFor(row) }];
           // A previous building's cost cannot be attributed to its replacement.
-          return oldNames.includes(item.name) ? [] : [item];
+          return oldNames.includes(plainPitchText(item.name)) ? [] : [item];
         });
         const speakerNotes = slide.speakerNotes && replace(slide.speakerNotes) === slide.speakerNotes ? slide.speakerNotes : undefined;
         const next = { ...slide, title, verdict, rationale, actions, metrics, speakerNotes, bars: bars?.length ? bars : undefined };
@@ -211,11 +253,11 @@ export function syncDeckWithCandidates(
 
       case 'property-gallery': {
         if (candidates.length < 2) return slide;
-        const prevPhotoByName = new Map(slide.properties.map(p => [p.name, p.image]));
+        const prior = new Map(slide.properties.map(p => [plainPitchText(p.name), p]));
         const properties = candidates.slice(0, 4).map((row, idx) => ({
-          name: row.name,
+          name: prior.get(row.name)?.name ?? row.name,
           ...(idx === 0 && slide.properties[0]?.recommended ? { recommended: true } : {}),
-          image: prevPhotoByName.get(row.name) ?? (row.photoSrc ? { src: row.photoSrc, alt: row.name } : undefined),
+          image: prior.get(row.name)?.image ?? (row.photoSrc ? { src: row.photoSrc, alt: row.name } : undefined),
           facts: [
             { label: '商圈', value: row.submarket },
             { label: '楼宇等级', value: gradeName(row.grade) },
@@ -227,10 +269,11 @@ export function syncDeckWithCandidates(
       }
 
       case 'spotlight': {
-        const matched = byName.get(slide.buildingName) ?? candidates[0];
-        const renamed = matched.name !== slide.buildingName;
-        const nextTitle = renamed && slide.title.includes(slide.buildingName)
-          ? slide.title.replace(slide.buildingName, matched.name)
+        const previousName = plainPitchText(slide.buildingName);
+        const matched = byName.get(previousName) ?? candidates[0];
+        const renamed = matched.name !== previousName;
+        const nextTitle = renamed
+          ? editPlainPitchText(slide.title, plainPitchText(slide.title).replace(previousName, matched.name))
           : slide.title;
         const nextImage = renamed
           ? (matched.photoSrc ? { src: matched.photoSrc, alt: matched.name } : undefined)
@@ -239,7 +282,7 @@ export function syncDeckWithCandidates(
         return {
           ...slide,
           title: nextTitle,
-          buildingName: matched.name,
+          buildingName: renamed ? matched.name : slide.buildingName,
           variant: nextImage ? slide.variant : 'data-only',
           image: nextImage,
           facts: [

@@ -1,3 +1,5 @@
+import { layoutProjectedLocation } from './location-projection';
+import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
 import type { PitchBox, PitchMark, PitchPage } from './themes';
 import type { PitchChart, PitchSlide } from './types';
@@ -253,7 +255,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     line.forEach((value, i) => {
       p.dot(center(i), dy(value), 3, palette.accent);
       const label = chartNumber(value);
-      const labelW = Math.min(step, label.length * 8 + 9);
+      const labelW = Math.min(step, plainPitchText(label).length * 8 + 9);
       const labelY = dy(value) + 5;
       p.box(center(i) - labelW / 2, labelY, labelW, 19, palette.canvas);
       p.text(label, center(i) - labelW / 2, labelY, labelW, 'center', true, palette.accent);
@@ -270,7 +272,7 @@ export const floorLabel = {
 type DiagramPoint = { x: number; y: number };
 type RouteSegment = readonly [DiagramPoint, DiagramPoint];
 const labelWidth = (name: string) => commercialBody * Math.max(3,
-  Math.ceil(Array.from(name).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? .6 : 1), .1)));
+  Math.ceil(Array.from(plainPitchText(name)).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? .6 : 1), .1)));
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 const overlaps = (a: PitchBox, b: PitchBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
@@ -311,25 +313,51 @@ function mapLabel(p: ReturnType<typeof painter>, name: string, point: DiagramPoi
   occupied.push(fallback);
 }
 
-export function contiguousFloors(floors: Extract<PitchSlide, { kind: 'stacking-plan' }>['floors']) {
-  const eligible = floors.flatMap(floor => {
-    const number = /^(?:L|F)?\s*(\d+)\s*(?:层|F)?$/i.exec(floor.label);
-    return number && (floor.status === 'available' || floor.status === 'target')
-      ? [{ floor: Number(number[1]), area: floor.area }] : [];
-  }).sort((a, b) => a.floor - b.floor);
-  const groups: (typeof eligible)[] = [];
-  let group: typeof eligible = [];
-  for (const item of eligible) {
-    if (item.floor === group.at(-1)?.floor) continue;
-    if (group.length && item.floor !== group.at(-1)!.floor + 1) { groups.push(group); group = []; }
-    group.push(item);
+type StackingFloors = Extract<PitchSlide, { kind: 'stacking-plan' }>['floors'];
+
+function contiguousFloorGroups(floors: StackingFloors) {
+  const eligible = new Map<number, { floor: number; area?: number; indices: number[] }>();
+  floors.forEach(({ label, status, area }, index) => {
+    if (status !== 'available' && status !== 'target') return;
+    const match = /^(?:L|F)?\s*(\d+)\s*(?:层|F)?$/i.exec(plainPitchText(label).trim());
+    if (!match) return;
+    const floor = Number(match[1]);
+    const existing = eligible.get(floor);
+    if (existing) existing.indices.push(index);
+    else eligible.set(floor, { floor, area, indices: [index] });
+  });
+  const sorted = [...eligible.values()].sort((a, b) => a.floor - b.floor);
+  const groups: (typeof sorted)[] = [];
+  for (const item of sorted) {
+    const group = groups.at(-1);
+    if (group && item.floor === group.at(-1)!.floor + 1) group.push(item);
+    else groups.push([item]);
   }
-  groups.push(group);
-  return groups.filter(items => items.length > 1).sort((a, b) => b.length - a.length).map(items => ({
-    label: `${items[0].floor}–${items.at(-1)!.floor} 层`,
-    area: items.every(item => item.area !== undefined) ? total(items.map(item => item.area!)) : undefined,
-  }))[0];
+  return groups.filter(group => group.length > 1);
 }
+
+export function contiguousFloors(floors: StackingFloors) {
+  const group = contiguousFloorGroups(floors).sort((a, b) => b.length - a.length)[0];
+  if (!group) return;
+  return {
+    label: `${group[0].floor}–${group.at(-1)!.floor} 层`,
+    area: group.every(item => item.area !== undefined) ? total(group.map(item => item.area!)) : undefined,
+  };
+}
+
+export function stackingSplitIndex(floors: StackingFloors) {
+  const groups = contiguousFloorGroups(floors).map(group => {
+    const indices = group.flatMap(item => item.indices);
+    return { first: Math.min(...indices), last: Math.max(...indices) };
+  });
+  const middle = floors.length / 2;
+  return floors.slice(1).map((_, index) => index + 1)
+    .filter(index => groups.every(({ first, last }) => index <= first || index > last))
+    .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle) || b - a)[0];
+}
+
+export const stackingRowHeight = (height: number, rows: number, hasContinuous: boolean) =>
+  Math.min(46, (height - (hasContinuous ? 83 : 60)) / rows);
 
 export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: PitchBox, colors: CommercialColors): GraphicMark[] {
   const tr = (zh: string, en: string) => pitchCopy(colors.language, zh, en);
@@ -377,6 +405,8 @@ export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: Pitc
     return p.marks;
   }
   if (slide.kind === 'location-schematic') {
+    const projected = layoutProjectedLocation(slide, box, colors);
+    if (projected) return projected.marks;
     const left = x + 18;
     const top = y + 27;
     const dx = (v: number) => left + v * (w - 36) / 100;
@@ -434,7 +464,7 @@ export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: Pitc
     return p.marks;
   }
   const statusColor = { target: palette.accent, available: chartColors[2], negotiation: palette.secondary, leased: palette.ink, unconfirmed: palette.line };
-  const row = Math.min(46, (h - (continuous ? 83 : 60)) / floors.length);
+  const row = stackingRowHeight(h, floors.length, !!continuous);
   floors.forEach((floor, i) => {
     const top = y + 31 + i * row;
     const fill = floor.status === 'target' ? highlightSoft : floor.status === 'available' ? palette.soft : palette.canvas;

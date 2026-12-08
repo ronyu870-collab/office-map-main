@@ -1,3 +1,5 @@
+import { pitchBudgetText, privatePitchPattern } from './brief-material';
+import { plainPitchText } from './emphasis';
 import { z } from 'zod';
 import { advisoryCopy, safeRefinedText } from './copy-guard';
 import { pitchTopicGuidance } from './planner';
@@ -5,7 +7,7 @@ import { createCommercialTemplate, isCommercialKind } from './commercial-templat
 import { localizePitchContent, localizedTerm } from './localized-copy';
 import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
 import { pitchDeckSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
-import { auditPitchDeck, autoFixPitchDeck, splitSlideIfDense } from './visual-audit';
+import { auditPitchDeck, autoFixPitchDeck, splitPitchDeckPage } from './visual-audit';
 
 export const refineRequestSchema = z.object({
   deck: pitchDeckSchema,
@@ -169,6 +171,17 @@ export async function refinePitchDeck(
   options: { write?: PitchRefineWritingPort } = {},
 ): Promise<RefinePitchResult> {
   const { deck, activeSlideId, scope, instruction } = refineRequestSchema.parse(input);
+  const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim() || []);
+  const safeText = (value: string) => !privatePitchPattern.test(value) && !pitchBudgetText.test(value) && !privateNotes.some(note => value.includes(note));
+  const provider = !deck.privateBrief && safeText(instruction) ? options.write : undefined;
+  const write: PitchRefineWritingPort | undefined = provider && (async input => {
+    const slots = input.slots.filter(slot => safeText(slot.text));
+    if (!slots.length) return;
+    const result = await provider({ ...input, slots });
+    if (!result || typeof result !== 'object') return;
+    const allowed = new Set(slots.map(slot => slot.path));
+    return Object.fromEntries(Object.entries(result).filter(([path]) => allowed.has(path)));
+  });
   const includeNotes = /讲稿|备注|speaker notes/i.test(instruction);
   if (includeNotes) {
     const target = scope === 'slide' ? deck.slides.find(slide => slide.id === activeSlideId) ?? deck.slides[0] : undefined;
@@ -216,8 +229,8 @@ export async function refinePitchDeck(
       'Request written confirmations on the same basis from each landlord');
     let mode: 'ai' | 'structured' = 'structured';
 
-    if (options.write) {
-      const modelOut = await options.write({
+    if (write) {
+      const modelOut = await write({
         instruction: `围绕「${rawTopic}」写两句客观具体的办公选址现场核验或对比建议`,
         scope: 'slide', language: deck.language, tone,
         slots: [
@@ -259,17 +272,13 @@ export async function refinePitchDeck(
   // 2. Structural intent: split current dense slide
   const splitRequested = scope === 'deck' ? /拆成两页|拆分页|拆分当前页|分两页/ : /拆成两页|拆分|太挤|分两页/;
   if (splitRequested.test(instruction) && deck.slides.length < 30) {
-    const split = splitSlideIfDense(active);
-    if (split) {
-      const [first, second] = split;
-      let nextId = second.id;
-      while (usedIds.has(nextId)) nextId += '-2';
-      const slides = [...deck.slides];
-      slides.splice(activeIndex, 1, first, { ...second, id: nextId });
+    const split = splitPitchDeckPage(deck, active.id);
+    if (split !== deck) {
+      const [first, second] = split.slides.slice(activeIndex, activeIndex + 2);
       return {
-        deck: pitchDeckSchema.parse({ ...deck, slides }),
-        summary: `已将第 ${activeIndex + 1} 页「${active.title}」拆分为两页，留白更舒展。`,
-        changes: [`拆分第 ${activeIndex + 1} 页为「${first.title}」与「${second.title}」`],
+        deck: pitchDeckSchema.parse(split),
+        summary: `已在第 ${activeIndex + 1} 页拆分「${plainPitchText(active.title)}」。`,
+        changes: [`拆分第 ${activeIndex + 1} 页为「${plainPitchText(first.title)}」与「${plainPitchText(second.title)}」`],
         mode: 'structured',
         focusSlideId: first.id,
       };
@@ -305,7 +314,7 @@ export async function refinePitchDeck(
 
   const targets = scope === 'deck' ? deck.slides : [active];
   const edits = new Map<string, { slide: PitchSlide; count: number }>();
-  if (options.write) {
+  if (write) {
     // Keep each response within the model's copy-editing token budget.
     for (let start = 0; start < targets.length; start += 4) {
       const group = targets.slice(start, start + 4);
@@ -313,7 +322,7 @@ export async function refinePitchDeck(
         ...slot, path: scope === 'slide' ? slot.path : `s${start + i}.${slot.path}`,
       })));
       if (!slots.length) continue;
-      const output = await options.write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
+      const output = await write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
       if (!output || typeof output !== 'object' || Array.isArray(output)) continue;
       group.forEach((slide, i) => edits.set(slide.id, applySlotUpdates(deck, slide, output as Record<string, unknown>,
         scope === 'slide' ? '' : `s${start + i}.`)));

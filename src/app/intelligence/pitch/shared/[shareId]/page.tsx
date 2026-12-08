@@ -31,7 +31,8 @@ export default async function SharedPitchPage({ params, searchParams }: {
   if (readFailed) {
     if (clientView) return <PitchShareMessage temporary />;
   } else {
-    if (snapshot?.status === "ready") return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt} />;
+    if (snapshot?.status === "ready") return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt}
+      shareId={id} allowTourBooking={snapshot.allowTourBooking} />;
     if (snapshot?.status === "unavailable" || clientView) return <PitchShareMessage />;
   }
   return <SharedPresentation shareId={id} />;

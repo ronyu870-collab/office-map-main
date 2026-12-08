@@ -1,3 +1,4 @@
+import { briefNameKey, extractBriefMaterial, mergeBriefMaterials, modelPitchBrief, privatePitchPattern, splitPitchBrief } from './brief-material';
 import { inferPitchTone, pitchCopy, pitchTones, type PitchLanguage, type PitchTone } from './locale';
 import { outlineCopy } from './outline-copy';
 import { localizedTerm } from './localized-copy';
@@ -114,6 +115,7 @@ type Intent = ReturnType<typeof pitchIntent>;
 const formats = {
   cover: 'atelier-editorial', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
   'executive-summary': 'board-brief', 'dual-showcase': 'side-by-side',
+  'renewal-relocation': 'cash-columns', 'mep-esg': 'specification', 'monograph-spread': 'detail-pair',
   'cost-waterfall': 'bridge', 'positioning-matrix': 'quadrants', 'location-schematic': 'transit',
   'stacking-plan': 'vertical', 'credentials-team': 'method-team', 'closing-contact': 'contact',
   'chart-insight': 'kpi-band-chart', 'kpi-showcase': 'hero-four-up', 'property-gallery': 'three-up-cards',
@@ -346,8 +348,6 @@ function clientBrief(intent: Intent) {
   const facts = [
     intent.submarkets.length ? `重点商圈 ${intent.submarkets.join('、')}` : '北京写字楼',
     intent.minAreaSqm ? `目标面积 ${intent.minAreaSqm}${intent.maxAreaSqm ? `–${intent.maxAreaSqm}` : ''} ㎡` : '',
-    intent.monthlyTotal ? `月度预算上限 ${intent.monthlyTotal.toLocaleString('zh-CN')} 元`
-      : intent.unitBudget ? `租金上限 ${intent.unitBudget} 元/㎡/${intent.unitPeriod}` : '',
     intent.move ? `计划 ${intent.move}迁入` : '',
     intent.topics.length ? `重点核对${intent.topics.join('、')}` : '',
   ].filter(Boolean);
@@ -355,22 +355,62 @@ function clientBrief(intent: Intent) {
 }
 
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
+  const privateBrief = Boolean(input.privateBrief || input.briefMaterial || privatePitchPattern.test(input.prompt));
+  const visibility = privatePitchPattern.test(input.prompt) ? splitPitchBrief(input.prompt) : undefined;
+  if (visibility) input = { ...input, prompt: visibility.text || '北京办公选址' };
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
   const language = input.language ?? referral?.language;
   const tone = input.tone ?? inferPitchTone(input.prompt);
   const handoffSummary = [input.handoffSummary, referral?.brief].filter(Boolean).join(' · ');
   const intent = pitchIntent(input.prompt, handoffSummary);
-  if (input.handoff?.source.kind === 'submarket') intent.submarkets = [input.handoff.source.key];
+  const promptMaterial = extractBriefMaterial(input.prompt);
+  const promptBudget = promptMaterial.budgetInput !== undefined || promptMaterial.rentBudget !== undefined
+    || promptMaterial.review?.includes('budget-period');
+  const attachments = input.briefMaterial;
+  const material = (attachments || promptBudget) ? mergeBriefMaterials([{
+    markets: [], quotes: [], termMonths: intent.assumedTerm ? undefined : intent.termMonths,
+  }, {
+    markets: attachments?.markets ?? [], quotes: attachments?.quotes ?? [], areaSqm: attachments?.areaSqm,
+    termMonths: attachments?.termMonths,
+    budgetInput: promptBudget ? promptMaterial.budgetInput : attachments?.budgetInput,
+    monthlyBudget: promptBudget ? promptMaterial.monthlyBudget : attachments?.monthlyBudget,
+    rentBudget: promptBudget ? promptMaterial.rentBudget : attachments?.rentBudget,
+    review: [...(attachments?.review ?? []).filter(review => !promptBudget || review !== 'budget-period'), ...(promptMaterial.review ?? [])],
+  }]) : undefined;
+  if (material) {
+    if (!intent.minAreaSqm && material.areaSqm) {
+      intent.minAreaSqm = intent.areaForCost = material.areaSqm;
+      intent.scope.minAreaSqm = material.areaSqm;
+    }
+    if (intent.assumedTerm && material.termMonths) {
+      intent.assumedTerm = false;
+      intent.termMonths = material.termMonths;
+    }
+    if (promptBudget || material.budgetInput || material.monthlyBudget !== undefined || material.rentBudget !== undefined
+      || material.review?.includes('budget-period')) {
+      intent.monthlyTotal = material.monthlyBudget;
+      intent.scope.maxRentPerMonth = material.rentBudget ?? (material.monthlyBudget && intent.minAreaSqm
+        ? material.monthlyBudget / intent.areaForCost : undefined);
+    }
+    intent.submarkets = [...new Set([...intent.submarkets, ...material.markets])].slice(0, 8);
+    if (intent.submarkets.length) intent.scope.submarkets = intent.submarkets;
+  }
+  if (input.handoff?.source.kind === 'submarket') intent.scope.submarkets = intent.submarkets = [input.handoff.source.key];
 
   const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
-  const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? []), ...(referral?.buildingIds ?? [])])].slice(0, MAX_PITCH_CANDIDATES);
+  const imported = await Promise.all((material?.quotes ?? []).filter(quote => !privatePitchPattern.test(quote.name)).map(async quote => {
+    const options = await ports.searchBuildings({ keyword: quote.name, limit: 4, period: referral?.period });
+    const exact = options.filter(row => briefNameKey(row.name) === briefNameKey(quote.name));
+    return exact.length === 1 ? exact[0].id : undefined;
+  }));
+  const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? []), ...(referral?.buildingIds ?? []), ...imported.flatMap(id => id ?? [])])].slice(0, MAX_PITCH_CANDIDATES);
   const selection = source && !pinnedBuildingIds.length && !intent.submarkets.length && !intent.named
     ? { selected: [], missingPins: false }
     : await selectCandidates({ ...input, pinnedBuildingIds }, ports, intent, referral?.period, referral?.periods);
   const { selected: candidates, missingPins } = selection;
   const [marketSnapshot, knowledgeHighlights] = await Promise.all([
     ports.getMarketTrends(pitchMarketTargets(intent, candidates), ...(referral?.period ? [referral.period] : [])),
-    ports.searchBrochureHighlights(candidates.map(row => row.name), input.prompt, candidates.map(row => row.id)),
+    privateBrief ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), modelPitchBrief(input.prompt), candidates.map(row => row.id)),
   ]);
   const outline = buildSlides(intent, candidates, marketSnapshot);
   if (source && input.aiEvidence) {
@@ -391,7 +431,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     'leasing-agency': 'Leasing Agency Proposal', 'quarterly-brief': 'Beijing Office Market Brief',
   };
   let title = pitchCopy(language, outline.title, titles[intent.scenario]);
-  const publicIntent = pitchIntent(input.prompt);
+  const publicIntent = { ...pitchIntent(input.prompt), submarkets: intent.submarkets, minAreaSqm: intent.minAreaSqm, areaForCost: intent.areaForCost };
   let clientSummary = pitchCopy(language, clientBrief(publicIntent),
     [publicIntent.submarkets.map(market => localizedTerm(market, 'en')).join(', ') || 'Beijing office leasing',
       publicIntent.minAreaSqm ? `${publicIntent.areaForCost.toLocaleString('en-US')} m²` : undefined, publicIntent.move,
@@ -405,10 +445,10 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     'leasing-agency': '招商代理提案',
     'quarterly-brief': '季度市场简报',
   };
-  if (options.write) {
+  if (options.write && !privateBrief) {
     const result = await options.write({ stage: 'outline', language, tone,
       brief: JSON.stringify({ format: formatLabel[intent.scenario], guidance: commercialAdvisory[intent.scenario],
-        clientRequest: input.prompt, focus: publicIntent.topics,
+        clientRequest: modelPitchBrief(input.prompt), focus: publicIntent.topics,
         slides: outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
           ? { kind: slide.kind } : { kind: slide.kind, role: slide.purpose, defaultTitle: slide.title }) }),
     }).catch(() => undefined);
@@ -426,7 +466,16 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     }
   }
   if (outline.slides[0].kind === 'cover') outline.slides[0].title = title;
+  const reviewNotes = {
+    'budget-period': '预算期间待核对，暂未纳入筛选与测算',
+    'fee-unit': '部分物业费单位待核对，暂未采用附件值',
+    'rent-free-unit': '部分免租期单位待核对，暂未采用附件值',
+    'private-boundary': '内部段落截止位置待核对，相关内容已隔离',
+  } as const;
+  const reviews = new Set([...((material ?? promptMaterial).review ?? []), ...(visibility?.review ? ['private-boundary' as const] : [])]);
   const dataNotes = [
+    ...[...reviews].map(item => reviewNotes[item]),
+    ...(imported.some(id => !id) ? ['部分附件楼名待核对'] : []),
     ...(missingPins ? ['部分带入楼宇当前不可读取，已保留其余获权候选。'] : []),
     ...(!candidates.length ? ['当前没有可确认的候选楼宇，可补充获权楼宇后再生成对比。'] : []),
     ...(intent.monthlyTotal && !intent.minAreaSqm ? ['月度总预算需要租赁面积才能换算筛选单价。'] : []),
@@ -445,7 +494,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     'quarterly-brief': 'colliers-ink',
   };
   return pitchOutlinePlanSchema.parse({
-    title, prompt: input.prompt, clientSummary, scenario: intent.scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
+    title, prompt: input.prompt, clientSummary, briefMaterial: material, privateBrief: privateBrief ? true : undefined, scenario: intent.scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
     themeId: input.themeId ?? defaultTheme[intent.scenario], candidates,
     quarterLabel: candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     assumptions: { areaSqm: intent.areaForCost, termMonths: intent.termMonths, fitOutPerSqm: 0, depositMonths: 3 },

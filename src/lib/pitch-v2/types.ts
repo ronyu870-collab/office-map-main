@@ -1,3 +1,4 @@
+import { isPitchClientLogo } from './client-logo';
 import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
@@ -14,6 +15,9 @@ export const pitchVariants = {
   'cost-waterfall': ['bridge'],
   'positioning-matrix': ['quadrants'],
   'location-schematic': ['transit'],
+  'renewal-relocation': ['cash-columns', 'cash-bars'],
+  'mep-esg': ['specification', 'specification-focus'],
+  'monograph-spread': ['detail-pair', 'detail-pair-tall'],
   'stacking-plan': ['vertical'],
   'credentials-team': ['method-team'],
   'closing-contact': ['contact'],
@@ -41,13 +45,28 @@ const metric = fact.extend({ detail: text.optional(), delta: text.optional() });
 const score = z.number().min(0).max(100);
 const point = z.object({ x: score, y: score });
 const namedPoint = point.extend({ name: text });
+export const latitudeSchema = z.number().min(-90).max(90);
+export const longitudeSchema = z.number().min(-180).max(180);
+const geographicPoint = z.object({
+  x: score.default(50), y: score.default(50),
+  lat: latitudeSchema.optional(), lng: longitudeSchema.optional(),
+}).refine(({ lat, lng }) => (lat === undefined) === (lng === undefined), { message: '请同时填写经纬度' });
+export const renewalCostFields = ['occupancy', 'fitOut', 'disruption', 'incentives'] as const;
+export const MAX_RENEWAL_AMOUNT = 1_000_000;
+const renewalAmount = amount.max(MAX_RENEWAL_AMOUNT).nullable();
+const renewalPlan = z.object({
+  name: text, occupancy: renewalAmount, fitOut: renewalAmount, disruption: renewalAmount, incentives: renewalAmount,
+});
+
 const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall'] as const;
 export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
-const media = z.object({
+export const pitchMediaSchema = z.object({
   src: text,
   alt: text,
   fit: z.enum(['cover', 'contain']).optional(),
   position: z.enum(['top', 'center', 'bottom']).optional(),
+  focalX: score.optional(),
+  focalY: score.optional(),
 });
 
 const summaryBar = z.object({
@@ -122,7 +141,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('cover'),
     variant: z.enum(pitchVariants.cover),
     recommendation: text,
-    image: media.optional(),
+    image: pitchMediaSchema.optional(),
     meta: z.array(fact).min(1).max(4).optional(),
   }),
   baseSlide.extend({
@@ -131,7 +150,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     verdict: text,
     metrics: z.array(metric).min(2).max(4),
     rationale: z.array(note).min(2).max(3),
-    image: media.optional(),
+    image: pitchMediaSchema.optional(),
     bars: z.array(summaryBar).min(1).max(4).optional(),
     barsUnit: text.optional(),
     barsHeading: text.optional(),
@@ -147,7 +166,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       submarket: text,
       tagline: text,
       recommended: z.boolean().optional(),
-      image: media.optional(),
+      image: pitchMediaSchema.optional(),
       facts: z.array(fact.extend({ ratio: score.optional() })).min(3).max(4),
       note: text.optional(),
       specs: text.optional(),
@@ -173,8 +192,33 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   }),
   baseSlide.extend({
     kind: z.literal('location-schematic'), variant: z.literal('transit'),
-    routes: z.array(z.object({ name: text, points: z.array(point.extend({ station: text.optional() })).min(2).max(8) })).max(4),
-    properties: z.array(namedPoint).max(6), commutes: z.array(fact).max(4), insights: z.array(note).min(1).max(3),
+    followCandidates: z.literal(true).optional(),
+    routes: z.array(z.object({ name: text, catalogGenerated: z.literal(true).optional(), points: z.array(geographicPoint.safeExtend({ station: text.optional() })).min(2).max(8) })).max(4),
+    properties: z.array(geographicPoint.safeExtend({ name: text, catalogGenerated: z.literal(true).optional() })).max(6),
+    commuteRings: z.array(z.object({
+      lat: latitudeSchema, lng: longitudeSchema,
+      radiusMeters: z.number().positive().max(100_000),
+      minutes: z.number().int().positive().max(180),
+      mode: z.enum(['walk', 'drive', 'metro']),
+    })).max(4).optional(),
+    commutes: z.array(fact).max(4), insights: z.array(note).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('renewal-relocation'), variant: z.enum(pitchVariants['renewal-relocation']),
+    plans: z.tuple([renewalPlan, renewalPlan]),
+  }),
+  baseSlide.extend({
+    kind: z.literal('mep-esg'), variant: z.enum(pitchVariants['mep-esg']),
+    buildings: z.array(text).min(2).max(3),
+    preferred: z.number().int().min(0).optional(),
+    rows: z.array(z.object({ label: text, values: z.array(text).min(2).max(3) })).min(1).max(6),
+    verification: text.optional(),
+  }).refine(slide => slide.rows.every(row => row.values.length === slide.buildings.length)
+    && (slide.preferred === undefined || slide.preferred < slide.buildings.length), { message: '规格与首选须对应候选楼宇' }),
+  baseSlide.extend({
+    kind: z.literal('monograph-spread'), variant: z.enum(pitchVariants['monograph-spread']),
+    positioning: text.optional(), facts: z.tuple([fact, fact, fact, fact]),
+    image: pitchMediaSchema.optional(), detailLeft: pitchMediaSchema.optional(), detailRight: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('stacking-plan'), variant: z.literal('vertical'),
@@ -189,7 +233,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   }),
   baseSlide.extend({
     kind: z.literal('closing-contact'), variant: z.literal('contact'),
-    message: text.optional(), contacts: z.array(fact).max(4), image: media.optional(),
+    message: text.optional(), contacts: z.array(fact).max(4), image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('key-points'),
@@ -209,7 +253,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     buildingName: text,
     facts: z.array(fact).min(1).max(6),
     highlights: z.array(note).min(1).max(3),
-    image: media.optional(),
+    image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('comparison'),
@@ -242,6 +286,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('cost-model'),
     variant: z.enum(pitchVariants['cost-model']),
     assumptions: leaseCostAssumptionsSchema,
+    budget: amount.optional(),
     candidates: z.array(leaseCostCandidateSchema).min(1).max(6),
   }),
   baseSlide.extend({
@@ -253,7 +298,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('freeform'),
     variant: z.enum(pitchVariants.freeform),
     sections: z.array(note).min(1).max(4),
-    images: z.array(media).max(3).optional(),
+    images: z.array(pitchMediaSchema).max(3).optional(),
   }),
   baseSlide.extend({
     kind: z.literal('chapter-divider'),
@@ -274,7 +319,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     properties: z.array(z.object({
       name: text,
       facts: z.array(fact).min(2).max(3),
-      image: media.optional(),
+      image: pitchMediaSchema.optional(),
       recommended: z.boolean().optional(),
     })).min(2).max(4),
   }),
@@ -303,13 +348,20 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+export const pitchClientLogoSchema = z.object({
+  src: z.string().refine(isPitchClientLogo, '客户标志须为有效的小尺寸 PNG、JPEG 或 WebP'),
+  alt: z.string().trim().min(1).max(120).optional(),
+});
+
 export const pitchDeckSchema = z.object({
+  clientLogo: pitchClientLogoSchema.optional(),
   title: text,
   themeId: pitchThemeIdSchema.default('warm-editorial'),
   slides: z.array(pitchSlideSchema).min(1),
   language: pitchLanguageSchema.optional(),
   tone: pitchToneSchema.optional(),
   restrictedSource: z.literal(true).optional(),
+  privateBrief: z.literal(true).optional(),
   handoffFingerprint: visualSha256.optional(),
 }).superRefine(({ slides }, ctx) => {
   if (new Set(slides.map(({ id }) => id)).size !== slides.length) {
@@ -322,7 +374,7 @@ export type SlideKind = z.infer<typeof slideKindSchema>;
 export type PitchSlide = z.infer<typeof pitchSlideSchema>;
 export type PitchDeck = z.infer<typeof pitchDeckSchema>;
 export type PitchChart = z.infer<typeof pitchChartSchema>;
-export type PitchMedia = z.infer<typeof media>;
+export type PitchMedia = z.infer<typeof pitchMediaSchema>;
 export type LeaseCostAssumptions = z.infer<typeof leaseCostAssumptionsSchema>;
 export type LeaseCostCandidate = z.infer<typeof leaseCostCandidateSchema>;
 

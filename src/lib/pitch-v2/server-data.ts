@@ -2,6 +2,7 @@ import 'server-only';
 import type { AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
 import { cellTextWithUnit } from '@/src/lib/intelligence/query/presentation';
+import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryLatestFormalPeriods, queryMarket, queryProject, queryTransactions,
@@ -49,6 +50,8 @@ type CatalogRow = {
   grade: string | null;
   completion_year: string | null;
   former_names: unknown;
+  location_lat: number | null;
+  location_lng: number | null;
 };
 type Cells = QueryResult['table']['rows'][number]['cells'];
 type Metric = 'rent' | 'vacancy';
@@ -81,7 +84,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const rows: CatalogRow[] = [];
     const pageSize = 500;
     for (let start = 0; ; start += pageSize) {
-      const { data, error } = await userClient.from('buildings').select('id,name,submarket,grade,completion_year,former_names')
+      const { data, error } = await userClient.from('buildings').select('id,name,submarket,grade,completion_year,former_names,location_lat,location_lng')
         .in('city', ['北京', '北京市']).eq('is_active', true).eq('tracking_scope', 'tracked').is('merged_into_id', null)
         .order('id').range(start, start + pageSize - 1).abortSignal(signal);
       if (error) throw new Error('QUERY_READ_UNAVAILABLE');
@@ -157,6 +160,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       const year = /^\s*(\d{4})(?:\s*年|[-/]|\s*$)/.exec(String(row.completion_year ?? ''));
       return [{
         id: row.id, name: row.name, submarket: marketName(row.submarket), grade: row.grade || undefined,
+        ...(hasMapCoordinates(row) && { lat: row.location_lat, lng: row.location_lng }),
         completionYear: year ? Number(year[1]) : null, effectiveRent, totalArea, vacantArea, vacancyRate,
         ...(latest && [effectiveRent, totalArea, vacantArea].some(value => value !== null) && { quarterLabel: label(latest) }),
       }];

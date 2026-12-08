@@ -1,18 +1,21 @@
+import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
-import Image from 'next/image';
 import { ImagePlus, Plus, Upload, X } from 'lucide-react';
-import { createContext, useContext, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
 import { CommercialFigure } from './CommercialFigure';
+import { CoverBrand, Photo, PhotoAspectRatios } from './CanvasMedia';
+import { InlineText } from './CanvasText';
+import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { CanvasDataEditor, ItemAction } from './CanvasControls';
 import type { CommercialSlide } from '@/src/lib/pitch-v2/commercial-templates';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
 import { pitchMediaCatalog, pitchMediaCategories, pitchPhotos, type PitchMediaCategory } from '@/src/lib/pitch-v2/media-catalog';
 import {
-  pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchHeroShade, pitchThemes,
-  isFlagshipTheme, pitchTypography, resolveSpotlightVariant, showcasePropertyOrder, summaryStackedChart, usesSerifTitle,
+  pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchHeroBrand, pitchHeroShade, pitchThemes,
+  isFlagshipTheme, layoutPitchPage, pitchTypography, resolveSpotlightVariant, showcasePropertyOrder, summaryStackedChart, usesSerifTitle,
 } from '@/src/lib/pitch-v2/themes';
-import { floorStatuses, pitchChartSchema, type PitchChart, type PitchMedia, type PitchSlide, type PitchThemeId } from '@/src/lib/pitch-v2/types';
+import { floorStatuses, MAX_RENEWAL_AMOUNT, pitchChartSchema, renewalCostFields, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from '@/src/lib/pitch-v2/types';
 import styles from './pitch-v2.module.css';
 
 export interface AuthorizedBuildingPhoto {
@@ -41,27 +44,6 @@ const maxChartValue = Number.MAX_SAFE_INTEGER;
 const removeAt = <T,>(items: T[], index: number) => items.filter((_, i) => i !== index);
 const newNote = () => ({ heading: '待确认事项', body: '补充依据与跟进安排' });
 
-export function InlineText({ label, value = '', placeholder, onChange, inputRef }: {
-  label: string;
-  value?: string;
-  placeholder?: string;
-  onChange: (value: string) => void;
-  inputRef?: (element: HTMLTextAreaElement | null) => void;
-}) {
-  return <span className={styles.inlineText}>
-    <span className={styles.textMeasure} aria-hidden="true">{value || placeholder}{'\u200b'}</span>
-    <textarea
-      ref={inputRef}
-      rows={1}
-      aria-label={label}
-      spellCheck={false}
-      placeholder={placeholder}
-      value={value}
-      onChange={event => onChange(event.target.value)}
-    />
-  </span>;
-}
-
 function Notes({ items, onChange, className, numbered, label = '要点', bounds }: {
   items: Note[];
   onChange: (items: Note[]) => void;
@@ -81,19 +63,6 @@ function Notes({ items, onChange, className, numbered, label = '要点', bounds 
       </div>
     </section>;
   })}{bounds && items.length < bounds[1] && <ItemAction add label={`添加${label}`} onClick={() => onChange([...items, newNote()])} />}</div>;
-}
-
-function Photo({ media, className }: { media: PitchMedia; className?: string }) {
-  return <div className={`${styles.photo} ${className ?? ''}`}>
-    <Image
-      src={media.src}
-      alt={media.alt}
-      fill
-      unoptimized
-      sizes="(max-width: 740px) 90vw, 650px"
-      style={{ objectFit: media.fit ?? 'cover', objectPosition: `center ${media.position ?? 'center'}` }}
-    />
-  </div>;
 }
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
@@ -134,9 +103,8 @@ async function fileToPitchDataUrl(file: File): Promise<string> {
 const pickerTabs = [
   ['authorized', '楼宇实景照'], ...Object.entries(pitchMediaCategories), ['upload', '本地上传'],
 ] as [PitchMediaCategory | 'authorized' | 'upload', string][];
-const cropOptions = [['top', '靠上'], ['center', '居中'], ['bottom', '靠下']] as const;
 
-function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos, buildingName, onSelect, onCrop }: {
+function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos, buildingName, onSelect }: {
   images: PitchMedia[];
   multiple?: boolean;
   preview?: ReactNode;
@@ -144,18 +112,14 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
   buildingPhotos?: AuthorizedBuildingPhoto[];
   buildingName?: string;
   onSelect: (image?: PitchMedia) => void;
-  onCrop?: (index: number, position: NonNullable<PitchMedia['position']>) => void;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<typeof pickerTabs[number][0]>();
-  const [cropIndex, setCropIndex] = useState(0);
   const [uploadError, setUploadError] = useState('');
   const scoped = (buildingPhotos ?? []).filter(photo => !buildingName || photo.buildingName === buildingName);
   const realPhotos = scoped.length ? scoped : (buildingPhotos ?? []);
   const currentTab = tab ?? (realPhotos.length ? 'authorized' : pitchMediaCatalog.find(image => image.src === images[0]?.src)?.category ?? 'cover');
-  const index = Math.min(cropIndex, images.length - 1);
-  const currentPhoto = images[index];
   const gallery: PitchMedia[] = currentTab === 'authorized'
     ? realPhotos.map(photo => ({ src: photo.dataUrl, alt: photo.caption }))
     : pitchMediaCatalog.filter(photo => photo.category === currentTab);
@@ -210,16 +174,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
           <Photo media={{ ...image, alt: '' }} /><span>{image.alt}</span>
         </button>)}
       </div> : <p className={styles.galleryEmpty}>暂无已获权的楼宇实景照</p>}
-      {currentPhoto && <div className={styles.galleryFoot}>
-        {multiple && <select aria-label="选择要裁切的图片" value={index}
-          onChange={event => setCropIndex(Number(event.target.value))}>
-          {images.map((image, i) => <option value={i} key={image.src}>{image.alt}</option>)}
-        </select>}
-        <div className={styles.cropOptions} role="group" aria-label="裁切焦点">
-          {cropOptions.map(([position, name]) => <button type="button" key={position}
-            aria-pressed={(currentPhoto.position ?? 'center') === position}
-            onClick={() => onCrop ? onCrop(index, position) : onSelect({ ...currentPhoto, position })}>{name}</button>)}
-        </div>
+      {images.length > 0 && <div className={styles.galleryFoot}>
         <button type="button" className={styles.danger} onClick={() => select()}>{multiple ? '移除全部图片' : '移除图片'}</button>
       </div>}
     </div>
@@ -243,7 +198,7 @@ function Chart({ chart, colors, heading }: { chart: PitchChart; colors: readonly
       <span className={styles.summaryLegend} aria-label="图例">{chart.series.map((series, i) => <span key={i}>
         <i style={{ background: legendColors[i] }} aria-hidden="true" />{series.name}</span>)}</span>
     </figcaption> : chart.type !== 'waterfall' && <figcaption>{chart.unit}</figcaption>}
-    <CommercialFigure label={chart.series.map(series => series.name).join('、')}
+    <CommercialFigure label={chart.series.map(series => series.name).join('、')} accent={theme.palette.accent}
       layout={box => layoutChartGraphic(chart, box, theme, !heading)} />
   </figure>;
 }
@@ -455,8 +410,8 @@ function Spotlight({ slide, onChange, buildingPhotos }: {
   const variant = resolveSpotlightVariant(slide);
   const image = variant !== 'data-only' ? slide.image : undefined;
   const picker = <PhotoPicker images={slide.image ? [slide.image] : []}
-    buildingPhotos={buildingPhotos} buildingName={slide.buildingName}
-    preview={image && <Photo media={image} />} label={image ? '更换楼宇图片' : undefined}
+    buildingPhotos={buildingPhotos} buildingName={plainPitchText(slide.buildingName)}
+    preview={image && <Photo media={image} onFrame={next => onChange({ ...slide, image: next })} />} label={image ? '更换楼宇图片' : undefined}
     onSelect={next => onChange({
       ...slide, image: next,
       variant: !next ? 'data-only' : slide.variant === 'data-only' ? 'photo-left' : slide.variant,
@@ -524,7 +479,7 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
           ...slide, columns: columns.map(item => item.key === column.key ? { ...item, label } : item),
         })} />
       {columns.length > 1 && <button type="button" className={styles.removeColBtn}
-        aria-label={`删除列 ${column.label}`} title="删除该列" onClick={() => removeColumn(column.key)}>
+        aria-label={`删除列 ${plainPitchText(column.label)}`} title="删除该列" onClick={() => removeColumn(column.key)}>
         <X size={13} aria-hidden="true" />
       </button>}
     </span>;
@@ -540,7 +495,7 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
 
   function cell(index: number, { key, label }: (typeof columns)[number]) {
     const option = options[index];
-    return <InlineText label={`${option.name} · ${label.replace(/\n/g, ' ')}`}
+    return <InlineText label={`${plainPitchText(option.name)} · ${plainPitchText(label).replace(/\n/g, ' ')}`}
       value={Object.hasOwn(option.values, key) ? String(option.values[key]) : ''} placeholder="—"
       onChange={value => {
         const values = { ...option.values, [key]: value };
@@ -671,11 +626,10 @@ function Freeform({ slide, onChange, buildingPhotos }: {
   const [lead, ...rest] = slide.sections;
   const photos = <div className={styles.freeformPhotos}>
     <div className={styles.photoGrid} style={{ '--items': Math.max(1, images.length) } as CSSProperties}>
-      {images.map((image, index) => <Photo key={index} media={image} />)}
+      {images.map((image, index) => <Photo key={index} media={image}
+        onFrame={next => onChange({ ...slide, images: images.map((item, i) => i === index ? next : item) })} />)}
     </div>
-    <PhotoPicker images={images} multiple buildingPhotos={buildingPhotos} onCrop={(index, position) => onChange({
-      ...slide, images: images.map((image, i) => i === index ? { ...image, position } : image),
-    })} onSelect={image => {
+    <PhotoPicker images={images} multiple buildingPhotos={buildingPhotos} onSelect={image => {
       const next = !image ? [] : images.some(item => item.src === image.src)
         ? images.filter(item => item.src !== image.src) : [...images.slice(-2), image];
       onChange({ ...slide, images: next });
@@ -730,18 +684,19 @@ function Conclusion({ value, onChange }: { value: string; onChange: (value: stri
   </p>;
 }
 
-function InlineNumber({ label, value, min, max, integer, pad, onChange }: {
-  label: string; value: number; min: number; max: number; integer?: boolean; pad?: boolean;
-  onChange: (value: number) => void;
+function InlineNumber({ label, value, min, max, integer, pad, onChange, onClear }: {
+  label: string; value: number | null; min: number; max: number; integer?: boolean; pad?: boolean;
+  onChange: (value: number) => void; onClear?: () => void;
 }) {
   const [draft, setDraft] = useState<string>();
   return <input className={styles.inlineNumber} type="number" inputMode={integer ? 'numeric' : 'decimal'}
     aria-label={label} min={min} max={max} step={integer ? 1 : 'any'}
-    value={draft ?? (pad ? String(value).padStart(2, '0') : value)}
+    value={draft ?? (value === null ? '' : pad ? String(value).padStart(2, '0') : value)}
     onChange={event => {
       const input = event.currentTarget;
       setDraft(input.value);
-      if (input.validity.valid && Number.isFinite(input.valueAsNumber)) onChange(input.valueAsNumber);
+      if (!input.value && !input.validity.badInput) onClear?.();
+      else if (input.validity.valid && Number.isFinite(input.valueAsNumber)) onChange(input.valueAsNumber);
     }}
     onBlur={() => setDraft(undefined)} />;
 }
@@ -764,9 +719,9 @@ function PropertyGallery({ slide, onChange, buildingPhotos }: {
       ) });
       return <section key={index} className={`${styles.property} ${styles.itemRow}`} data-recommended={item.recommended}>
         <div className={styles.propertyPhoto}>
-          <PhotoPicker images={item.image ? [item.image] : []} label={`更换${item.name}图片`}
-            buildingPhotos={buildingPhotos} buildingName={item.name}
-            preview={item.image && <Photo media={item.image} />} onSelect={image => edit({ image })} />
+          <PhotoPicker images={item.image ? [item.image] : []} label={`更换${plainPitchText(item.name)}图片`}
+            buildingPhotos={buildingPhotos} buildingName={plainPitchText(item.name)}
+            preview={item.image && <Photo media={item.image} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
           {item.recommended && <span className={styles.recommended}>首选推荐</span>}
         </div>
         <div className={styles.propertyInfo}>
@@ -803,7 +758,8 @@ function SummaryChart({ slide, onChange, colors }: {
           onChange({ ...slide, barsLegend: i ? [legend[0], event.target.value] : [event.target.value, legend[1]] })} /></label>)}
       </div>
       {bars.map((bar, index) => <div className={styles.commercialEditorField} key={index}>
-        <InlineText label={`对比方案 ${index + 1} 名称`} value={bar.name} onChange={name => update(index, { name })} />
+        <input aria-label={`对比方案 ${index + 1} 名称`} value={plainPitchText(bar.name)}
+          onChange={event => update(index, { name: event.target.value })} />
         <InlineNumber label={`方案 ${index + 1} 第一项数值`} min={0} max={Number.MAX_SAFE_INTEGER}
           value={bar.primary} onChange={primary => update(index, { primary })} />
         <InlineNumber label={`方案 ${index + 1} 第二项数值`} min={0} max={Number.MAX_SAFE_INTEGER}
@@ -839,7 +795,7 @@ function ExecutiveSummary({ slide, onChange, buildingPhotos, colors, heading }: 
       {slide.bars?.length ? <SummaryChart slide={slide} onChange={onChange} colors={colors} /> : <section className={styles.executiveRationale}>
         <div className={styles.executivePhoto}>
           <PhotoPicker images={image ? [image] : []} label={image ? '更换推荐理由配图' : '添加推荐理由配图'}
-            buildingPhotos={buildingPhotos} preview={image && <Photo media={image} />}
+            buildingPhotos={buildingPhotos} preview={image && <Photo media={image} onFrame={next => onChange({ ...slide, image: next })} />}
             onSelect={next => onChange({ ...slide, image: next })} />
         </div>
         <Notes label="推荐理由" bounds={[2, 3]} items={slide.rationale} onChange={rationale => onChange({ ...slide, rationale })} />
@@ -892,13 +848,13 @@ function DualShowcase({ slide, onChange, buildingPhotos }: {
         return <section className={`${styles.showcaseProperty} ${styles.itemRow}`} key={index} data-preferred={Boolean(item.recommended)}>
           <div className={styles.showcasePhoto} data-image={Boolean(item.image)}>
             <PhotoPicker images={item.image ? [item.image] : []}
-              label={`${item.image ? '更换' : '添加'}${item.name}图片`}
-              buildingPhotos={buildingPhotos} buildingName={item.name}
-              preview={item.image && <Photo media={item.image} />} onSelect={image => edit({ image })} />
+              label={`${item.image ? '更换' : '添加'}${plainPitchText(item.name)}图片`}
+              buildingPhotos={buildingPhotos} buildingName={plainPitchText(item.name)}
+              preview={item.image && <Photo media={item.image} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
           </div>
           <div className={styles.showcaseIdentity}>
             <div><h3><InlineText label={`${label} 名称`} value={item.name} onChange={name => edit({ name })} /></h3>
-              <button type="button" className={styles.showcaseRecommendation} aria-label={`${item.name}首选推荐`}
+              <button type="button" className={styles.showcaseRecommendation} aria-label={`${plainPitchText(item.name)}首选推荐`}
                 aria-pressed={Boolean(item.recommended)} onClick={() => {
                   const recommended = !item.recommended;
                   onChange({ ...slide, properties: slide.properties.map((property, i) =>
@@ -943,6 +899,33 @@ function CommercialFacts({ items, label, onChange, limit = 4 }: {
   </>;
 }
 
+type GeoInput = { lng?: number; lat?: number };
+
+function GeographicInputs({ label, value, onChange, clear = true }: {
+  label: string; value: GeoInput; onChange: (next: GeoInput) => void; clear?: boolean;
+}) {
+  const tr = useCanvasCopy();
+  const [draft, setDraft] = useState<Partial<Record<keyof GeoInput, string>>>({});
+  const longitude = draft.lng ?? String(value.lng ?? '');
+  const latitude = draft.lat ?? String(value.lat ?? '');
+  const lng = Number(longitude);
+  const lat = Number(latitude);
+  const valid = longitude.trim() !== '' && latitude.trim() !== ''
+    && Number.isFinite(lng) && Math.abs(lng) <= 180 && Number.isFinite(lat) && Math.abs(lat) <= 90;
+  return <div className={styles.geoInputs}>
+    <input aria-label={`${label} · ${tr('经度', 'Longitude')}`} placeholder={tr('经度', 'Longitude')} type="number" min={-180} max={180}
+      step="any" value={longitude} onChange={event => setDraft({ ...draft, lng: event.target.value })} />
+    <input aria-label={`${label} · ${tr('纬度', 'Latitude')}`} placeholder={tr('纬度', 'Latitude')} type="number" min={-90} max={90}
+      step="any" value={latitude} onChange={event => setDraft({ ...draft, lat: event.target.value })} />
+    <button type="button" disabled={!valid || (value.lat === lat && value.lng === lng)}
+      onClick={() => { onChange({ lng, lat }); setDraft({}); }}>{tr('应用坐标', 'Apply coordinates')}</button>
+    {clear && value.lng !== undefined && <button type="button" onClick={() => {
+      onChange({ lng: undefined, lat: undefined });
+      setDraft({});
+    }}>{tr('清除坐标', 'Clear coordinates')}</button>}
+  </div>;
+}
+
 function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
   slide: CommercialSlide; onChange: Update<PitchSlide>; colors: CommercialColors; heading: ReactNode;
   buildingPhotos?: AuthorizedBuildingPhoto[];
@@ -957,7 +940,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
         {!slide.image && <PhotoPicker images={[]} label="添加封底图片" buildingPhotos={buildingPhotos} onSelect={image => onChange({ ...slide, image })} />}
       </div>
       {slide.image && <div className={styles.closingContactImage}><PhotoPicker images={[slide.image]} label="更换封底图片"
-        buildingPhotos={buildingPhotos} preview={<Photo media={slide.image} />} onSelect={image => onChange({ ...slide, image })} /></div>}
+        buildingPhotos={buildingPhotos} preview={<Photo media={slide.image} onFrame={image => onChange({ ...slide, image })} />} onSelect={image => onChange({ ...slide, image })} /></div>}
     </div>;
   }
   if (slide.kind === 'credentials-team') {
@@ -1023,7 +1006,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
       <div className={styles.commercialAnchor}><span>{tr('合计变动', 'Net change')}</span><strong>{signedChartNumber(end - slide.start.value)} {slide.unit}</strong></div>
     </>;
   } else if (slide.kind === 'positioning-matrix' || slide.kind === 'location-schematic') {
-    const points = slide.kind === 'positioning-matrix' ? slide.points : slide.properties;
+    const points: (SlideOf<'positioning-matrix'>['points'][number] & GeoInput & { catalogGenerated?: true })[] = slide.kind === 'positioning-matrix' ? slide.points : slide.properties;
     const editPoints = (next: typeof points) => onChange(slide.kind === 'positioning-matrix' ? { ...slide, points: next } : { ...slide, properties: next });
     editor = <>
       {slide.kind === 'positioning-matrix' && <div className={styles.dataFields}>
@@ -1039,18 +1022,18 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
         <span>楼宇</span><span>横坐标</span><span>纵坐标</span>
       </div>}
       {points.map((point, i) => {
-        const change = (patch: Partial<typeof point>) => editPoints(points.map((item, j) => i === j ? { ...item, ...patch } : item));
-        return <div className={styles.commercialEditorField} key={i}>
+        const change = (patch: Partial<typeof point>) => editPoints(points.map((item, j) => i === j ? { ...item, ...patch, catalogGenerated: undefined } : item));
+        return <div key={i}><div className={styles.commercialEditorField}>
           <InlineText label={`点位 ${i + 1} 楼名`} value={point.name} onChange={name => change({ name })} />
           <InlineNumber label={`点位 ${i + 1} 横坐标`} value={point.x} min={0} max={100} onChange={x => change({ x })} />
           <InlineNumber label={`点位 ${i + 1} 纵坐标`} value={point.y} min={0} max={100} onChange={y => change({ y })} />
           <button type="button" aria-label={`删除楼宇点位 ${i + 1}`} onClick={() => editPoints(removeAt(points, i))}><X size={15} aria-hidden="true" /></button>
-        </div>;
+        </div>{slide.kind === 'location-schematic' && <GeographicInputs label={point.name} value={point} onChange={change} />}</div>;
       })}
       {points.length < 6 && <button type="button" onClick={() => editPoints([...points, { name: '楼宇名称', x: 50, y: 50 }])}>添加楼宇点位</button>}
       {slide.kind === 'location-schematic' && <>
         {slide.routes.map((route, i) => {
-          const update = (patch: Partial<typeof route>) => onChange({ ...slide, routes: slide.routes.map((item, j) => i === j ? { ...route, ...patch } : item) });
+          const update = (patch: Partial<typeof route>) => onChange({ ...slide, routes: slide.routes.map((item, j) => i === j ? { ...route, ...patch, catalogGenerated: undefined } : item) });
           return <fieldset key={i}><legend>线路 {i + 1}</legend>
             <label>线路名称 <input aria-label={`线路 ${i + 1} 名称`} value={route.name} onChange={event => update({ name: event.target.value })} /></label>
             <div className={`${styles.commercialEditorField} ${styles.dataColumnLabels}`} aria-hidden="true">
@@ -1058,13 +1041,13 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
             </div>
             {route.points.map((point, j) => {
               const change = (patch: Partial<typeof point>) => update({ points: route.points.map((item, k) => j === k ? { ...item, ...patch } : item) });
-              return <div className={styles.commercialEditorField} key={j}>
+              return <div key={j}><div className={styles.commercialEditorField}>
                 <InlineText label={`站点 ${j + 1} 名称`} value={point.station} placeholder="站点名称" onChange={station => change({ station: station || undefined })} />
                 <InlineNumber label={`站点 ${j + 1} 横坐标`} value={point.x} min={0} max={100} onChange={x => change({ x })} />
                 <InlineNumber label={`站点 ${j + 1} 纵坐标`} value={point.y} min={0} max={100} onChange={y => change({ y })} />
                 {route.points.length > 2 && <button type="button" aria-label={`删除线路 ${i + 1} 站点 ${j + 1}`}
                   onClick={() => update({ points: removeAt(route.points, j) })}><X size={15} aria-hidden="true" /></button>}
-              </div>;
+              </div><GeographicInputs label={`${route.name} · ${point.station ?? j + 1}`} value={point} onChange={change} /></div>;
             })}
             {route.points.length < 8 && <button type="button" onClick={() => update({ points: [...route.points, { x: 50, y: 50 }] })}>添加站点</button>}
             <button type="button" onClick={() => onChange({ ...slide, routes: removeAt(slide.routes, i) })}>{`删除线路 ${i + 1}`}</button>
@@ -1073,6 +1056,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
         {slide.routes.length < 4 && <button type="button" onClick={() => onChange({
           ...slide, routes: [...slide.routes, { name: '地铁线路', points: [{ x: 20, y: 50 }, { x: 75, y: 50 }] }],
         })}>添加地铁线路</button>}
+        <CommuteRingEditor slide={slide} onChange={onChange} />
       </>}
     </>;
     analysis = <>
@@ -1116,9 +1100,163 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos }: {
     </>;
   }
   return <div className={styles.commercialBody} data-graphic={slide.kind}>
-    <CommercialFigure label={slide.title} tall layout={box => layoutCommercialGraphic(slide, box, colors)} />
+    <CommercialFigure label={slide.title} accent={colors.palette.accent} tall layout={box => layoutCommercialGraphic(slide, box, colors)} />
     <aside className={styles.commercialAnalysis}>{analysis}</aside>
     <CanvasDataEditor label="编辑图形数据">{editor}</CanvasDataEditor>
+  </div>;
+}
+
+function CommuteRingEditor({ slide, onChange }: {
+  slide: SlideOf<'location-schematic'>; onChange: Update<SlideOf<'location-schematic'>>;
+}) {
+  const tr = useCanvasCopy();
+  const rings = slide.commuteRings ?? [];
+  const anchor = slide.properties.find(point => point.lat !== undefined && point.lng !== undefined);
+  return <fieldset><legend>{tr('通勤圈', 'Commute circles')}</legend>
+    {rings.map((ring, index) => {
+      const edit = (patch: Partial<typeof ring>) => onChange({ ...slide, commuteRings: rings.map((value, i) => i === index ? { ...value, ...patch } : value) });
+      const label = `${tr('通勤圈', 'Commute circle')} ${index + 1}`;
+      return <div key={index}>
+        <div className={styles.dataFields}>
+          <label>{tr('方式', 'Mode')}<select aria-label={`${label} · ${tr('方式', 'Mode')}`} value={ring.mode}
+            onChange={event => edit({ mode: event.target.value as typeof ring.mode })}>
+            <option value="walk">{tr('步行', 'Walk')}</option><option value="drive">{tr('车行', 'Drive')}</option>
+            <option value="metro">{tr('地铁', 'Metro')}</option>
+          </select></label>
+          <label>{tr('时长（分钟）', 'Minutes')}<InlineNumber label={`${label} · ${tr('时长', 'Minutes')}`}
+            value={ring.minutes} min={1} max={180} integer onChange={minutes => edit({ minutes })} /></label>
+          <label>{tr('直线半径（米）', 'Radius (m)')}<InlineNumber label={`${label} · ${tr('直线半径', 'Radius')}`}
+            value={ring.radiusMeters} min={1} max={100000} onChange={radiusMeters => edit({ radiusMeters })} /></label>
+        </div>
+        <GeographicInputs label={label} value={ring} clear={false} onChange={next => {
+          if (next.lat !== undefined && next.lng !== undefined) edit({ lat: next.lat, lng: next.lng });
+        }} />
+        <button type="button" onClick={() => onChange({ ...slide, commuteRings: removeAt(rings, index) })}>{tr('删除', 'Remove')} · {label}</button>
+      </div>;
+    })}
+    {anchor && rings.length < 4 && <button type="button" onClick={() => onChange({ ...slide, commuteRings: [...rings,
+      { lat: anchor.lat!, lng: anchor.lng!, radiusMeters: 800, minutes: 10, mode: 'walk' },
+    ] })}>{tr('添加通勤圈', 'Add commute circle')}</button>}
+  </fieldset>;
+}
+
+function RenewalRelocation({ slide, onChange, colors }: {
+  slide: SlideOf<'renewal-relocation'>; onChange: Update<SlideOf<'renewal-relocation'>>; colors: CommercialColors;
+}) {
+  const tr = useCanvasCopy();
+  const labels = renewalLabels(colors.language);
+  const totals = renewalTotals(slide);
+  const difference = renewalDifference(slide, colors.language);
+  const rows = [...renewalTableRows(slide, colors.language), [labels.total, ...totals.map(bidAmount)]];
+  const update = (index: number, patch: Partial<typeof slide.plans[number]>) => {
+    const plans: typeof slide.plans = [...slide.plans];
+    plans[index] = { ...plans[index], ...patch };
+    onChange({ ...slide, plans });
+  };
+  return <div className={styles.renewalPage}>
+    <CommercialFigure label={labels.heading} accent={colors.palette.accent} tall layout={box => layoutRenewalChart(slide, box, colors)} />
+    <div className={styles.renewalLedger}>
+      <table className={styles.bidTable}>
+        <thead><tr><th scope="col">{labels.unit}</th>{slide.plans.map((plan, i) => <th scope="col" key={i}>
+          <InlineText label={`${tr('方案', 'Plan')} ${i + 1}`} value={plan.name} onChange={name => name && update(i, { name })} />
+        </th>)}</tr></thead>
+        <tbody>{rows.map(([label, ...values], i) => <tr key={label} data-total={i === rows.length - 1}>
+          <th scope="row">{label}</th>{values.map((value, j) => <td key={j} data-preferred={i === rows.length - 1
+            && totals[j] !== null && totals[1 - j] !== null && totals[j]! < totals[1 - j]!}>{value}</td>)}
+        </tr>)}</tbody>
+      </table>
+      {difference && <p className={styles.renewalDifference} aria-live="polite">{difference}</p>}
+    </div>
+    <CanvasDataEditor label={tr('编辑现金流数据', 'Edit cash flow')}>
+      {slide.plans.map((plan, i) => <fieldset key={i}><legend>{plan.name} · {labels.unit}</legend>
+        <div className={styles.dataFields}>{renewalCostFields.map(field => <label key={field}>{labels.fields[field]}
+          <InlineNumber label={`${plan.name} · ${labels.fields[field]}`} value={plan[field]} min={0} max={MAX_RENEWAL_AMOUNT}
+            onChange={value => update(i, { [field]: Math.round(value * 100) / 100 })} onClear={() => update(i, { [field]: null })} />
+        </label>)}</div>
+      </fieldset>)}
+    </CanvasDataEditor>
+  </div>;
+}
+
+function MepEsg({ slide, onChange }: { slide: SlideOf<'mep-esg'>; onChange: Update<SlideOf<'mep-esg'>> }) {
+  const tr = useCanvasCopy();
+  const order = mepBuildingOrder(slide);
+  const setRow = (index: number, row: typeof slide.rows[number]) =>
+    onChange({ ...slide, rows: slide.rows.map((value, i) => i === index ? row : value) });
+  const verificationLabel = tr('现场核验', 'On-site check');
+  return <div className={styles.mepPage}>
+    <table className={styles.bidTable}>
+      <thead><tr><th scope="col" aria-label={tr('核验项', 'Specification')} />
+        {order.map(index => <th scope="col" key={index} data-preferred={index === slide.preferred}>
+          <InlineText label={`${tr('候选楼宇', 'Building')} ${index + 1}`} value={slide.buildings[index]}
+            onChange={name => name && onChange({ ...slide, buildings: slide.buildings.map((value, i) => i === index ? name : value) })} />
+        </th>)}
+      </tr></thead>
+      <tbody>{slide.rows.map((row, i) => <tr key={i}>
+        <th scope="row"><InlineText label={`${tr('核验项', 'Specification')} ${i + 1}`} value={row.label}
+          onChange={label => setRow(i, { ...row, label: label || '—' })} /></th>
+        {order.map(index => <td key={index} data-preferred={index === slide.preferred && row.values[index] !== '—'}>
+          <InlineText label={`${row.label} · ${slide.buildings[index]}`} value={row.values[index]} onChange={value =>
+            setRow(i, { ...row, values: row.values.map((current, j) => j === index ? value || '—' : current) })} />
+        </td>)}
+      </tr>)}</tbody>
+    </table>
+    {slide.verification && <div className={styles.mepVerification}><strong>{verificationLabel}</strong>
+      <InlineText label={verificationLabel} value={slide.verification} onChange={verification => onChange({ ...slide, verification: verification || undefined })} />
+    </div>}
+    <CanvasDataEditor label={tr('编辑核验项目', 'Edit checks')}>
+      <label>{tr('首选楼宇', 'Preferred building')}
+        <select value={slide.preferred ?? ''} onChange={event => onChange({ ...slide, preferred: event.target.value === '' ? undefined : Number(event.target.value) })}>
+          <option value="">{tr('未选择', 'None selected')}</option>
+          {slide.buildings.map((building, i) => <option key={i} value={i}>{building}</option>)}
+        </select>
+      </label>
+      {slide.rows.length > 1 && slide.rows.map((row, i) => <button type="button" key={i}
+        onClick={() => onChange({ ...slide, rows: removeAt(slide.rows, i) })}>{tr('删除', 'Remove')} · {row.label}</button>)}
+      {slide.rows.length < 6 && <button type="button" onClick={() => onChange({ ...slide,
+        rows: [...slide.rows, { label: tr('核验项', 'Specification'), values: slide.buildings.map(() => '—') }],
+      })}>{tr('添加核验行', 'Add specification row')}</button>}
+      {!slide.verification && <InlineText label={verificationLabel} placeholder={verificationLabel}
+        onChange={verification => onChange({ ...slide, verification: verification || undefined })} />}
+    </CanvasDataEditor>
+  </div>;
+}
+
+function MonographSpread({ slide, onChange, buildingPhotos }: {
+  slide: SlideOf<'monograph-spread'>; onChange: Update<SlideOf<'monograph-spread'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
+}) {
+  const tr = useCanvasCopy();
+  const image = (key: 'image' | 'detailLeft' | 'detailRight', label: string) => {
+    const media = slide[key];
+    const apply = (image?: PitchMedia) => onChange({ ...slide, [key]: image });
+    return <div className={styles.monographPicture} data-image={Boolean(media)}>
+      <PhotoPicker images={media ? [media] : []} label={label}
+        preview={media && <Photo media={media} onFrame={apply} />} buildingPhotos={buildingPhotos} buildingName={slide.title}
+        onSelect={apply} />
+    </div>;
+  };
+  return <div className={styles.monographPage}>
+    {image('image', tr('更换建筑主图', 'Replace main photograph'))}
+    <div className={styles.monographCopy}>
+      <h2><InlineText label={tr('楼宇名称', 'Building name')} value={slide.title} onChange={title => title && onChange({ ...slide, title })} /></h2>
+      <div className={styles.monographPositioning}><InlineText label={tr('楼宇定位', 'Building profile')} value={slide.positioning}
+        placeholder={tr('填写楼宇定位', 'Add a building profile')} onChange={positioning => onChange({ ...slide, positioning: positioning || undefined })} /></div>
+      <dl className={styles.monographFacts}>{slide.facts.map((fact, i) => {
+        const edit = (field: keyof Fact, value: string) => {
+          const facts: typeof slide.facts = [...slide.facts];
+          facts[i] = { ...fact, [field]: value || '—' };
+          onChange({ ...slide, facts });
+        };
+        return <div key={i}><dt><InlineText label={`${tr('指标名称', 'Fact label')} ${i + 1}`} value={fact.label} onChange={value => edit('label', value)} /></dt>
+          <dd><InlineText label={fact.label} value={fact.value} onChange={value => edit('value', value)} /></dd></div>;
+      })}</dl>
+      <div className={styles.monographPair}>
+        {image('detailLeft', tr('更换左侧细节图', 'Replace left detail photograph'))}
+        {image('detailRight', tr('更换右侧细节图', 'Replace right detail photograph'))}
+      </div>
+      {slide.sourceNote && <InlineText label={tr('图片来源', 'Photo source')} value={slide.sourceNote}
+        onChange={sourceNote => onChange({ ...slide, sourceNote: sourceNote || undefined })} />}
+    </div>
   </div>;
 }
 
@@ -1175,17 +1313,23 @@ function DecisionMatrix({ slide, onChange, colors }: {
   </>;
 }
 
-export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language }: {
+export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange }: {
   slide: PitchSlide;
   language?: PitchLanguage;
   themeId: PitchThemeId;
   deckTitle: string;
+  clientLogo?: PitchDeck['clientLogo'];
+  onLogoChange?: (logo?: PitchDeck['clientLogo']) => void;
   pageNumber: number;
   onChange: Update<PitchSlide>;
   buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[themeId];
+  const photoRatios = useMemo(() => {
+    const { marks } = layoutPitchPage({ title: deckTitle, themeId, language, slides: [slide] }, slide, pageNumber - 1);
+    return new Map(marks.flatMap(mark => mark.kind === 'image' ? [[mark.media, mark.box.w / mark.box.h] as const] : []));
+  }, [deckTitle, language, pageNumber, slide, themeId]);
   const isDarkHeroCover = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
   const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
   const palette = isDarkHeroCover
@@ -1204,15 +1348,17 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     '--sidebar': palette.soft,
     '--slide-base-ink': palette.ink, '--slide-base-accent': palette.accent, '--slide-base-secondary': palette.secondary,
     '--slide-ink': palette.ink, '--slide-secondary': palette.secondary, '--slide-accent': palette.accent,
+    '--bid-emphasis': commercialAccentText(palette),
     '--slide-line': palette.line, '--slide-font': pitchTypography.fonts.web,
     '--display-font': usesSerifTitle(themeId) ? pitchTypography.fonts.serifWeb : pitchTypography.fonts.web,
     '--slide-dark': theme.darkSurface, '--slide-on-dark': theme.darkInk, '--slide-muted-dark': theme.darkMuted,
     '--slide-accent-dark': theme.darkAccent, '--slide-highlight': theme.highlightSoft,
+    '--hero-brand-canvas': pitchHeroBrand.canvas, '--hero-brand-ink': pitchHeroBrand.ink,
     '--hero-shade': `linear-gradient(${pitchHeroShade.map(([stop, opacity]) => `${theme.darkSurface}${Math.round(opacity * 255).toString(16).padStart(2, '0')} ${stop}%`).join(', ')})`,
   } as CSSProperties;
   const heading = <header className={styles.slideHeading}>
     <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-    {slide.subtitle && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' ? <div className={styles.subtitle}>
+    {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' ? <div className={styles.subtitle}>
       <InlineText label="页面副标题" value={slide.subtitle}
         onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
     </div> : null}
@@ -1222,11 +1368,13 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'cover': {
       const hero = slide.variant === 'full-bleed-hero';
       const image = slide.image;
+      const brand = <CoverBrand brand={tr('高力国际', 'Colliers')} logo={clientLogo} onChange={onLogoChange} />;
+      const frameCover = (next: PitchMedia) => onChange({ ...slide, image: next });
       if (atelierCover) {
         const meta = slide.meta ?? [];
         body = <div className={styles.atelierCover}>
           <div className={styles.atelierContent}>
-            <strong className={styles.atelierBrand}>{tr('高力国际', 'Colliers')}</strong>
+            {brand}
             <div className={styles.atelierHeading}>
               <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
               <p><InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} /></p>
@@ -1247,14 +1395,16 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
           </div>
           <div className={styles.atelierPicker} data-image={Boolean(image)}>
             <PhotoPicker images={image ? [image] : []} label={image ? '更换封面图片' : '添加封面图片'}
-              preview={image && <Photo media={image} />} buildingPhotos={buildingPhotos}
+              preview={image && <Photo media={image} onFrame={frameCover} />} buildingPhotos={buildingPhotos}
               onSelect={next => onChange({ ...slide, image: next })} />
           </div>
         </div>;
         break;
       }
       body = <div className={styles.cover} data-image={Boolean(image)}>
-        {hero && image && <div className={styles.heroBackdrop}><Photo media={{ ...image, fit: 'cover' }} /></div>}
+        {hero && image && <div className={styles.heroBackdrop}><Photo media={{ ...image, fit: 'cover' }} aspectRatio={16 / 9}
+          onFrame={next => frameCover({ ...next, fit: image.fit })} /></div>}
+        <div className={styles.coverBrandPosition}>{brand}</div>
         <div className={styles.coverCopy}>
           {heading}
           <p className={styles.recommendation}>
@@ -1265,12 +1415,17 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         <div className={hero ? styles.heroPicker : styles.coverMedia}>
           <PhotoPicker images={image ? [image] : []} label={image ? '更换封面图片' : undefined}
             buildingPhotos={buildingPhotos}
-            preview={!hero && image ? <Photo media={image} className={styles.coverPhoto} /> : undefined}
+            preview={!hero && image ? <Photo media={image} className={styles.coverPhoto} onFrame={frameCover} /> : undefined}
             onSelect={next => onChange({ ...slide, image: next })} />
         </div>
       </div>;
       break;
     }
+    case 'renewal-relocation':
+      body = <RenewalRelocation slide={slide} onChange={onChange} colors={{ language, palette, chartColors: theme.chart, highlightSoft: theme.highlightSoft }} />;
+      break;
+    case 'mep-esg': body = <MepEsg slide={slide} onChange={onChange} />; break;
+    case 'monograph-spread': body = <MonographSpread slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'executive-summary': body = <ExecutiveSummary slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} colors={theme.chart} heading={heading} />; break;
     case 'dual-showcase': body = <DualShowcase slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'cost-waterfall':
@@ -1335,15 +1490,15 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   const source = [
     slide.sourceNote,
     slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined,
-  ].filter(Boolean).join(' ');
+  ].filter(Boolean).map(value => plainPitchText(value ?? '')).join(' ');
 
-  return <CanvasLanguage.Provider value={language}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={slide.title}>
-    {slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
+  return <CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.title)}>
+    {slide.kind !== 'monograph-spread' && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
     {body}
-    {!atelierCover && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>
+    {!atelierCover && slide.kind !== 'monograph-spread' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>
       {source && slide.kind !== 'dual-showcase' && <p>{source}</p>}
-      <div><span>{slide.kind === 'dual-showcase' && source ? source : deckTitle}</span>
+      <div><span>{isBidKind(slide.kind) ? '' : slide.kind === 'dual-showcase' && source ? source : deckTitle}</span>
         <span>{String(pageNumber).padStart(2, '0')}</span></div>
     </footer>}
-  </article></CanvasLanguage.Provider>;
+  </article></PhotoAspectRatios.Provider></CanvasLanguage.Provider>;
 }

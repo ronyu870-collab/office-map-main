@@ -1,80 +1,21 @@
-/* eslint-disable @next/next/no-img-element -- staged photos already have slide-specific crop geometry. */
-
 'use client';
 
+import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 
-import { ArrowLeft, ArrowRight, Maximize, Minimize, StickyNote, X } from 'lucide-react';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ArrowLeft, ArrowRight, Maximize, Minimize, PanelsTopLeft, StickyNote, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
-import { pitchAtelierShade, pitchCanvas, pitchHeroShade, pitchTypography, type PitchBox } from '@/src/lib/pitch-v2/themes';
+import { ClientFloorDetails, ClientTrialControls, clientTrialPage, TourBooking, useShareTelemetry } from './ClientPitchTools';
+import { PresenterView, usePitchPresenter } from './PitchPresenter';
+import { SlideFrame } from './SlideFrame';
 import styles from './presentation.module.css';
 
-type Page = PresentationDeck['slides'][number];
 type Props = { deck: PresentationDeck; initialIndex?: number } & (
-  | { mode: 'studio'; notes: (string | undefined)[]; onExit: (index: number) => void }
-  | { mode: 'client'; expiresAt: string }
+  | { mode: 'present'; notes: (string | undefined)[]; onExit: (index: number) => void }
+  | { mode: 'client'; expiresAt: string; shareId?: string; allowTourBooking?: boolean }
 );
-const viewBox = `0 0 ${pitchCanvas.width} ${pitchCanvas.height}`;
-const displayImage = /^(?:\/(?!\/)[a-z0-9/_-]+\.(?:webp|png|jpe?g|avif)|data:image\/(?:webp|png|jpeg);base64,[a-z0-9+/]+=*)$/i;
-const boxStyle = ({ x, y, w, h }: PitchBox): CSSProperties => ({
-  left: `${x / pitchCanvas.width * 100}%`, top: `${y / pitchCanvas.height * 100}%`,
-  width: `${w / pitchCanvas.width * 100}%`, height: `${h / pitchCanvas.height * 100}%`,
-});
-const displaySize = (size: number) => `${size / pitchCanvas.width * 100}cqw`;
 const numberLabel = (index: number) => String(index).padStart(2, '0');
-
-function SlideFrame({ page }: { page: Page }) {
-  const vars = { '--page-rule': page.palette.line, '--page-highlight': page.palette.soft, '--page-accent': page.palette.accent } as CSSProperties;
-  return <article aria-label={page.title} className={styles.slide}
-    style={{ ...vars, background: page.palette.canvas, color: page.palette.ink, fontFamily: pitchTypography.fonts.web }}>
-    {page.marks.map((mark, i) => {
-      const box = 'box' in mark ? boxStyle(mark.box) : undefined;
-      switch (mark.kind) {
-        case 'text':
-          return <div key={i} className={styles.slideText} style={{ ...box, color: mark.color, textAlign: mark.align,
-            fontSize: displaySize(mark.size), fontWeight: mark.bold ? 600 : 400, fontFamily: mark.serif ? pitchTypography.fonts.serifWeb : undefined,
-          }}>{mark.text}</div>;
-        case 'surface':
-          return <div key={i} aria-hidden="true" className={styles.slideMark} style={{ ...box, background: mark.color,
-            opacity: mark.opacity, borderRadius: mark.shape === 'circle' ? '50%' : undefined }} />;
-        case 'line':
-          return <svg key={i} aria-hidden="true" className={styles.slideVector} viewBox={viewBox}>
-            <line x1={mark.x1} y1={mark.y1} x2={mark.x2} y2={mark.y2} stroke={mark.color}
-              strokeWidth={mark.thickness ?? .75} strokeDasharray={mark.dashed ? '4 3' : undefined} />
-          </svg>;
-        case 'polygon':
-          return <svg key={i} aria-hidden="true" className={styles.slideVector} viewBox={viewBox}>
-            <polygon points={mark.points.map(point => `${point.x},${point.y}`).join(' ')} fill={mark.color} />
-          </svg>;
-        case 'image': {
-          const gradient = mark.shade && `linear-gradient(${mark.shadeDirection === 'horizontal' ? 'to right, ' : ''}
-            ${(mark.shadeDirection === 'horizontal' ? pitchAtelierShade : pitchHeroShade).map(([stop, alpha]) =>
-              `${mark.shade}${Math.round(alpha * 255).toString(16).padStart(2, '0')} ${stop}%`).join(', ')})`;
-          return <div key={i} className={styles.slideMark} style={{ ...box, background: mark.background }}>
-            {displayImage.test(mark.media.src) && <img src={mark.media.src} alt={mark.media.alt} draggable={false} referrerPolicy="no-referrer"
-              style={{ objectFit: mark.media.fit ?? 'cover', objectPosition: `center ${mark.media.position ?? 'center'}` }} />}
-            {gradient && <div className={styles.slideShade} style={{ background: gradient }} />}
-          </div>;
-        }
-        case 'table':
-          return <div key={i} className={styles.slideMark} style={{ ...box, fontSize: displaySize(pitchTypography.table) }}>
-            <table className={styles.slideTable}>
-              <colgroup>{mark.columns.map((column, j) =>
-                <col key={j} style={{ width: `${column.width / mark.box.w * 100}%` }} />)}</colgroup>
-              {mark.showHeader !== false && <thead><tr style={{ height: displaySize(mark.rowHeight) }}>
-                {mark.columns.map((column, j) => <th key={j} scope="col" data-numeric={column.numeric}>{column.label}</th>)}
-              </tr></thead>}
-              <tbody>{mark.rows.map((row, j) =>
-                <tr key={j} style={{ height: displaySize(mark.rowHeight) }} data-highlight={mark.highlightRows?.includes(j)}>
-                  {row.map((cell, k) => <td key={k} data-numeric={mark.columns[k]?.numeric}>{cell}</td>)}
-                </tr>)}</tbody>
-            </table>
-          </div>;
-      }
-    })}
-  </article>;
-}
 
 export function PitchShareMessage({ temporary = false, language }: { temporary?: boolean; language?: PitchLanguage }) {
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
@@ -90,6 +31,9 @@ export function PitchPresentation(props: Props) {
   const { deck, mode } = props;
   const [index, setIndex] = useState(() => Math.max(0, Math.min(props.initialIndex ?? 0, deck.slides.length - 1)));
   const [notesOpen, setNotesOpen] = useState(false);
+  const [trials, setTrials] = useState<Record<string, { areaSqm: number; freeMonths: number } | undefined>>({});
+  const tourAttempts = useRef(new Map<string, string>());
+  const [booked, setBooked] = useState(false);
   const [clientPlaying, setClientPlaying] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [theater, setTheater] = useState(false);
@@ -97,10 +41,18 @@ export function PitchPresentation(props: Props) {
   const frame = useRef<HTMLElement>(null);
   const wasFullscreen = useRef(false);
   const usingFullscreenButton = useRef(false);
-  const playback = mode === 'studio' || clientPlaying;
-  const note = mode === 'studio' && notesOpen ? props.notes[index]?.trim() : undefined;
+  const playback = mode === 'present' || clientPlaying;
+  const note = mode === 'present' && notesOpen ? plainPitchText(props.notes[index] ?? '').trim() : undefined;
   const page = deck.slides[index];
   const expiresAt = mode === 'client' ? props.expiresAt : undefined;
+  const shareId = mode === 'client' ? props.shareId : undefined;
+  const interaction = mode === 'client' && !playback ? page.interaction : undefined;
+  const floor = interaction?.kind === 'stacking-plan' ? interaction : undefined;
+  const model = interaction && 'candidates' in interaction ? interaction : undefined;
+  const bookingEnabled = mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length;
+  const booking = bookingEnabled && interaction?.kind === 'closing-contact';
+  const presentation = usePitchPresenter(deck, mode === 'present' ? props.notes : undefined, index, setIndex);
+  useShareTelemetry(shareId, index + 1, expired);
 
   useEffect(() => { frame.current?.focus(); }, [playback]);
   useEffect(() => {
@@ -128,8 +80,10 @@ export function PitchPresentation(props: Props) {
   function endPlayback() {
     if (document.fullscreenElement === frame.current) void document.exitFullscreen?.().catch(() => {});
     setTheater(false);
-    if (props.mode === 'studio') props.onExit(index);
-    else setClientPlaying(false);
+    if (props.mode === 'present') {
+      presentation.close();
+      props.onExit(index);
+    } else setClientPlaying(false);
   }
   async function toggleFullscreen() {
     const element = frame.current;
@@ -162,22 +116,28 @@ export function PitchPresentation(props: Props) {
       if (leftNative) {
         setTheater(false);
         if (usingFullscreenButton.current) usingFullscreenButton.current = false;
-        else endPlayback();
+        else if (!presentation.hasWindow() && !presentation.inline) endPlayback();
       }
     }
     function keyDown(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : undefined;
+      if (event.key === 'Escape' && presentation.inline && !event.defaultPrevented) {
+        event.preventDefault();
+        presentation.setInline(false);
+        return;
+      }
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
         target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
       if (event.key === 'Tab' && playback) {
-        const buttons = frame.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
-        const first = buttons?.[0];
-        const last = buttons?.[buttons.length - 1];
+        const controls = Array.from(frame.current?.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]') ?? [])
+          .filter(control => !control.closest('[hidden]'));
+        const first = controls[0];
+        const last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       } else if (event.key === 'Escape' && playback) { event.preventDefault(); endPlayback(); }
-      else if (event.key === 'ArrowRight' || (event.key === ' ' && !target?.closest('button,a'))) { event.preventDefault(); move(1); }
-      else if (event.key === 'ArrowLeft') { event.preventDefault(); move(-1); }
+      else if (event.key === 'ArrowRight' || (presentation.inline && event.key === 'ArrowDown') || (event.key === ' ' && !target?.closest('button,a[href],summary,label,[role="button"]'))) { event.preventDefault(); move(1); }
+      else if (event.key === 'ArrowLeft' || (presentation.inline && event.key === 'ArrowUp')) { event.preventDefault(); move(-1); }
       else if (event.key === 'Home') { event.preventDefault(); setIndex(0); }
       else if (event.key === 'End') { event.preventDefault(); setIndex(deck.slides.length - 1); }
     }
@@ -193,17 +153,27 @@ export function PitchPresentation(props: Props) {
   if (expired) return <PitchShareMessage language={deck.language} />;
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
   const fullscreenActive = nativeFullscreen || theater || (mode === 'client' && clientPlaying);
-  return <section ref={frame} tabIndex={-1} role={mode === 'studio' ? 'dialog' : undefined} aria-modal={mode === 'studio' || undefined}
-    lang={deck.language === 'en' ? 'en' : 'zh-CN'} aria-label={mode === 'studio' ? tr('演示模式', 'Presentation') : tr('客户演示', 'Client presentation')} data-playing={playback} className={styles.presentation}>
+  return <section ref={frame} tabIndex={-1} role={mode === 'present' ? 'dialog' : undefined} aria-modal={mode === 'present' || undefined}
+    lang={deck.language === 'en' ? 'en' : 'zh-CN'} aria-label={mode === 'present' ? tr('演示模式', 'Presentation') : tr('客户演示', 'Client presentation')} data-playing={playback} data-reader-tools={Boolean(model || booking) || undefined} className={styles.presentation}>
     {!playback && <header className={styles.readerHeader}><span>{tr('高力国际', 'Colliers')}</span><h1>{deck.title}</h1>
       <button type="button" onClick={() => void toggleFullscreen()}><Maximize size={16} aria-hidden="true" />{tr('全屏播放', 'Play fullscreen')}</button>
     </header>}
-    <div className={styles.screen} aria-label={tr('演示画布', 'Slide')}>
-      <SlideFrame key={page.id} page={page} />
-    </div>
-    {mode === 'studio' && notesOpen && <aside className={styles.notes} aria-label="当前页讲稿备注">{note || tr('本页没有讲稿备注', 'No notes for this slide')}</aside>}
+    {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter}>
+      <PresenterView deck={deck} notes={props.notes} index={index} onPage={setIndex} />
+    </div> : <div className={model || booking ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
+      <SlideFrame key={page.id} page={model ? clientTrialPage(page, model, trials[page.id], deck.language) : page}>
+        {floor && <ClientFloorDetails floors={floor.floors} language={deck.language} />}
+      </SlideFrame>
+      {model && <ClientTrialControls model={model} trial={trials[page.id]} language={deck.language}
+        onChange={trial => setTrials(current => ({ ...current, [page.id]: trial }))} />}
+      {bookingEnabled && shareId && deck.tourBuildings && <div hidden={!booking}>
+        <TourBooking shareId={shareId} buildings={deck.tourBuildings} language={deck.language}
+          booked={booked} attempts={tourAttempts} onBooked={() => setBooked(true)} />
+      </div>}
+    </div>}
+    {mode === 'present' && !presentation.inline && notesOpen && <aside className={styles.notes} aria-label="当前页讲稿备注">{note || tr('本页没有讲稿备注', 'No notes for this slide')}</aside>}
     <nav className={styles.controls} aria-label={tr('放映控制', 'Playback controls')}>
-      <div className={styles.pagination}>
+      <div className={styles.pagination} hidden={presentation.inline}>
         <button type="button" aria-label={tr('上一页', 'Previous slide')} title={tr('上一页', 'Previous slide')} disabled={index === 0}
           onClick={() => { move(-1); frame.current?.focus(); }}><ArrowLeft size={17} aria-hidden="true" /></button>
         <span aria-live="polite" className={styles.pageNumber}>{numberLabel(index + 1)} / {numberLabel(deck.slides.length)}</span>
@@ -211,9 +181,11 @@ export function PitchPresentation(props: Props) {
           onClick={() => { move(1); frame.current?.focus(); }}><ArrowRight size={17} aria-hidden="true" /></button>
       </div>
       {playback && <div className={styles.playbackActions}>
-        {mode === 'studio' && <button type="button" aria-pressed={notesOpen} onClick={() => setNotesOpen(open => !open)}>
+        {mode === 'present' && !presentation.inline && <button type="button" aria-pressed={notesOpen} onClick={() => setNotesOpen(open => !open)}>
           <StickyNote size={16} aria-hidden="true" />{tr('讲稿备注', 'Speaker notes')}
         </button>}
+        {mode === 'present' && <button type="button" aria-label={tr('提词屏', 'Presenter view')} title={tr('提词屏', 'Presenter view')}
+          aria-pressed={presentation.inline} onClick={presentation.open}><PanelsTopLeft size={17} aria-hidden="true" /></button>}
         <button type="button" aria-label={fullscreenActive ? tr('退出全屏', 'Exit fullscreen') : tr('全屏', 'Fullscreen')} onClick={() => void toggleFullscreen()}>
           {fullscreenActive ? <Minimize size={16} aria-hidden="true" /> : <Maximize size={16} aria-hidden="true" />}
         </button>

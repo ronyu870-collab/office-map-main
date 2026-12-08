@@ -1,40 +1,138 @@
 'use client';
 
 import { ExternalLink, Link2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { clientShareDays, clientShareReceiptSchema } from '@/src/lib/pitch-v2/client-share';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
 import type { ApprovedShareSource } from '@/src/lib/pitch/workspace/client-share-source';
 import { pitchClientSharePath } from '@/src/lib/pitch/workspace/shareLink';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
 import styles from './pitch-v2.module.css';
 
-type Result = { path: string; url: string; expiresAt: string };
+type Result = { id: string; path: string; url: string; expiresAt: string };
 const defaultFailure = '暂时无法生成链接，请稍后重试。';
 const expiryFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const tourKey = (tour: ShareInsights['tours'][number]) => tour.shareId + ':' + tour.requestId;
 
-export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pitch?classic=1', disabled }: {
-  sourceProject?: ApprovedShareSource; projectHref?: string; disabled?: boolean;
+function liveLink(receipt: { id: string; expiresAt: string }): Result | undefined {
+  const path = pitchClientSharePath(receipt.id);
+  if (path && Date.parse(receipt.expiresAt) > Date.now()) return { ...receipt, path, url: new URL(path, window.location.origin).href };
+}
+
+export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pitch?classic=1', disabled, historyOnly = false, onCheck, checkResult }: {
+  sourceProject?: ApprovedShareSource; projectHref?: string; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
 }) {
   const [days, setDays] = useState(7);
   const [approved, setApproved] = useState(false);
+  const [allowTourBooking, setAllowTourBooking] = useState(false);
+  const [insights, setInsights] = useState<ShareInsights>();
+  const [fetching, setFetching] = useState(false);
+  const [readError, setReadError] = useState(false);
+  const [offset, setOffset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const menu = useRef<HTMLDetailsElement>(null);
   const link = useRef<HTMLInputElement>(null);
-  const request = useRef<{ key: string; id: string } | undefined>(undefined);
+  const readSequence = useRef(0);
+  const readController = useRef<AbortController>(null);
+  const drafting = useRef(false);
+  const publishing = useRef(false);
+  const cancelRead = useCallback(() => {
+    readSequence.current++;
+    readController.current?.abort();
+  }, []);
+  const projectId = sourceProject?.projectId;
+  const revision = sourceProject?.revision;
+  const request = useRef<{ key: string; id: string }>(undefined);
+
+  const refresh = useCallback(async (nextOffset = 0) => {
+    if (!projectId || !revision || publishing.current) return;
+    cancelRead();
+    const sequence = readSequence.current;
+    const controller = new AbortController();
+    readController.current = controller;
+    setFetching(true);
+    setReadError(false);
+    try {
+      const query = new URLSearchParams({ action: 'share_v2_insights', projectId, revision: String(revision) });
+      if (nextOffset) query.set('offset', String(nextOffset));
+      const { response, payload } = await withRequestTimeout(20_000, controller.signal, async signal => {
+        const headers = await pitchHeaders();
+        signal.throwIfAborted();
+        const response = await fetch('/api/intelligence/pitch/workspace?' + query, { cache: 'no-store', headers, signal });
+        return { response, payload: response.ok ? await response.json() : null };
+      });
+      if (readSequence.current !== sequence) return;
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          setResult(undefined);
+          setInsights(undefined);
+          setMessage('');
+        }
+        setReadError(true);
+        return;
+      }
+      const receipt = shareInsightsSchema.safeParse(payload);
+      if (!receipt.success) {
+        setReadError(true);
+        return;
+      }
+      const { data } = receipt;
+      if (!nextOffset && !drafting.current && !historyOnly) {
+        const active = data.activeLink && liveLink(data.activeLink);
+        setResult(active || undefined);
+        if (!active) setMessage('');
+      }
+      setInsights(previous => !nextOffset || !previous ? data : {
+        ...data, tours: [...new Map([...previous.tours, ...data.tours].map(tour => [tourKey(tour), tour])).values()],
+      });
+      setOffset(nextOffset + data.tours.length);
+    } catch {
+      if (readSequence.current === sequence) setReadError(true);
+    } finally {
+      if (readSequence.current === sequence) {
+        readController.current = null;
+        setFetching(false);
+      }
+    }
+  }, [projectId, revision, historyOnly, cancelRead]);
 
   useEffect(() => {
     function close(event: PointerEvent) {
       if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) menu.current.open = false;
     }
+    function focus() { if (menu.current?.open) void refresh(); }
     document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
-  }, []);
+    window.addEventListener('focus', focus);
+    return () => {
+      cancelRead();
+      document.removeEventListener('pointerdown', close);
+      window.removeEventListener('focus', focus);
+    };
+  }, [refresh, cancelRead]);
 
-  async function copy(url: string) {
+  useEffect(() => {
+    if (!result) return;
+    const expiresAt = Date.parse(result.expiresAt);
+    let timer: number;
+    function check() {
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(check, Math.min(2_147_483_647, remaining));
+        return;
+      }
+      setResult(undefined);
+      setMessage('');
+      if (menu.current?.open) void refresh();
+    }
+    check();
+    return () => window.clearTimeout(timer);
+  }, [result, refresh]);
+
+  async function copy({ url, expiresAt }: Result) {
+    if (Date.parse(expiresAt) <= Date.now()) { setResult(undefined); setMessage(''); return; }
     try {
       await navigator.clipboard.writeText(url);
       setMessage('链接已复制');
@@ -45,12 +143,16 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
   }
 
   async function publish() {
-    if (busy || !approved || disabled || !sourceProject) return;
+    if (publishing.current || !approved || disabled || !sourceProject || historyOnly) return;
     setError('');
     setMessage('');
-    const key = JSON.stringify([sourceProject.projectId, sourceProject.revision, days]);
+    drafting.current = true;
+    cancelRead();
+    setFetching(false);
+    const key = JSON.stringify([sourceProject.projectId, sourceProject.revision, days, allowTourBooking]);
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
     const requestId = request.current.id;
+    publishing.current = true;
     setBusy(true);
     try {
       const shared = await withRequestTimeout(60_000, undefined, async signal => {
@@ -61,7 +163,7 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
           method: 'POST', cache: 'no-store', signal,
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            expiresInDays: days, clientApproved: true, requestId, sourceProject,
+            expiresInDays: days, clientApproved: true, requestId, sourceProject, allowTourBooking,
           }),
         });
         return { response, payload: await response.json().catch(() => null) };
@@ -69,50 +171,83 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
       if (!shared) { setError('请先登录工作台，再创建客户链接。'); return; }
       const { response, payload } = shared;
       if (!response.ok) {
+        if (response.status < 500) request.current = undefined;
         setError(response.status === 401 ? '请先登录工作台，再创建客户链接。'
           : response.status >= 500 ? '分享服务暂不可用，请稍后重试。'
             : typeof payload?.error === 'string' ? payload.error : defaultFailure);
         return;
       }
       const receipt = clientShareReceiptSchema.safeParse(payload);
-      const path = receipt.success ? pitchClientSharePath(receipt.data.id) : undefined;
-      if (!receipt.success || !path) { setError(defaultFailure); return; }
-      const url = new URL(path, window.location.origin).href;
-      setResult({ path, url, expiresAt: receipt.data.expiresAt });
-      await copy(url);
+      if (!receipt.success) { setError(defaultFailure); return; }
+      request.current = undefined;
+      const saved = liveLink(receipt.data);
+      if (!saved) { setError('链接已失效，请重新生成。'); return; }
+      drafting.current = false;
+      setResult(saved);
+      await copy(saved);
     } catch {
       setError(defaultFailure);
     } finally {
+      publishing.current = false;
       setBusy(false);
+      if (!drafting.current) void refresh();
     }
   }
 
-  return <details ref={menu} name="pitch-studio-toolbar" data-pitch-layer className={`${styles.toolbarMenu} ${styles.shareMenu}`}>
+  const stats = result && insights?.activeLink?.id === result.id ? insights.activeLink : undefined;
+  return <details ref={menu} onToggle={event => { if (event.currentTarget.open) void refresh(); }}
+    name={historyOnly ? undefined : 'pitch-studio-toolbar'} data-pitch-layer data-share-history={historyOnly || undefined}
+    className={`${styles.toolbarMenu} ${styles.shareMenu}`}>
     <summary className={styles.button}><Link2 size={17} aria-hidden="true" />分享链接</summary>
     <section className={styles.sharePanel} aria-label="客户只读分享">
-      <h2>客户只读分享</h2>
-      {!sourceProject ? <p>请从通过核验的已保存对客稿创建链接。 <a href={projectHref}>打开项目工作台</a></p>
-        : <p>持链接者可查看已保存的对客版本。</p>}
-      {result ? <>
+      <div className={styles.shareHeading}>
+        <h2>客户只读分享</h2>
+        {onCheck && <button type="button" className={styles.button} onClick={onCheck}>发前检查</button>}
+      </div>
+      {checkResult}
+      {!sourceProject && <p>请从通过核验的已保存对客稿创建链接。 <a href={projectHref}>打开项目工作台</a></p>}
+      {result && !historyOnly ? <>
         <input ref={link} aria-label="客户分享链接" readOnly value={result.url} onFocus={event => event.currentTarget.select()} />
         <p>有效至 {expiryFormat.format(Date.parse(result.expiresAt))}</p>
+        {stats && <p className={styles.shareInsight}>已看 {stats.visits} 次{stats.longestPage && ` · 停留最久：第 ${stats.longestPage} 页`}</p>}
         <div className={styles.shareActions}>
-          <button type="button" className={styles.button} onClick={() => void copy(result.url)}>复制链接</button>
+          <button type="button" className={styles.button} onClick={() => void copy(result)}>复制链接</button>
           <a className={styles.button} href={result.path} target="_blank" rel="noopener noreferrer">预览<ExternalLink size={14} aria-hidden="true" /></a>
-          <button type="button" className={styles.button} onClick={() => { request.current = undefined; setResult(undefined); setApproved(false); setMessage(''); }}>创建新链接</button>
+          <button type="button" className={styles.button} onClick={() => {
+            drafting.current = true;
+            setResult(undefined);
+            setApproved(false);
+            setAllowTourBooking(false);
+            setMessage('');
+          }}>创建新链接</button>
         </div>
         {message && <p role="status">{message}</p>}
-      </> : sourceProject && <>
+      </> : sourceProject && !historyOnly && <>
         <label className={styles.shareExpiry}>有效期
           <select value={days} disabled={busy} onChange={event => setDays(Number(event.target.value))}>
             {clientShareDays.map(day => <option key={day} value={day}>{day} 天</option>)}
           </select>
         </label>
+        <label className={styles.shareApproval}><input type="checkbox" checked={allowTourBooking} disabled={busy}
+          onChange={event => setAllowTourBooking(event.target.checked)} />允许客户在封底预约带看</label>
         <label className={styles.shareApproval}><input type="checkbox" checked={approved} disabled={busy}
           onChange={event => setApproved(event.target.checked)} />我确认稿件与图片已获准对客分享</label>
         <button type="button" className={`${styles.button} ${styles.primary}`} disabled={busy || !approved || disabled}
           onClick={() => void publish()}>{busy ? '正在生成…' : '生成并复制链接'}</button>
       </>}
+      {!!insights?.tourCount && <details className={styles.shareTours}>
+        <summary>收到 {insights.tourCount} 条带看预约</summary>
+        <ul>{insights.tours.map(tour => <li key={tourKey(tour)}>
+          <strong>{tour.buildings.join('、')}</strong>
+          <span>{tourSlotLabels[tour.slot][0]} · {tour.name}</span>
+          <span>{tour.contact} · <time dateTime={tour.createdAt}>{expiryFormat.format(Date.parse(tour.createdAt))}</time></span>
+        </li>)}</ul>
+        {offset < insights.tourCount && <button className={styles.button} type="button" disabled={fetching}
+          onClick={() => void refresh(offset)}>查看更多</button>}
+      </details>}
+      {historyOnly && insights?.tourCount === 0 && <p>暂无带看预约</p>}
+      {historyOnly && fetching && !insights && <p role="status">正在读取预约…</p>}
+      {readError && <p className={styles.shareError}>暂时无法刷新阅读及预约记录</p>}
       {error && <p className={styles.shareError} role="alert">{error}</p>}
     </section>
   </details>;

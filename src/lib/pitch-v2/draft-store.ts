@@ -1,3 +1,4 @@
+import { briefMaterialSchema } from './brief-material';
 import { z } from 'zod';
 import { pitchOutlinePlanSchema, pitchScenarioSchema, planRequestSchema } from './outline-types';
 import { pitchDeckSchema } from './types';
@@ -30,6 +31,7 @@ const draftContentSchema = planRequestSchema.pick({ pinnedBuildingIds: true, aiE
   deck: editable(pitchDeckSchema).optional(),
   generatedFrom: editable(pitchOutlinePlanSchema).optional(),
   matchesPlan: z.boolean().optional(),
+  attachments: z.array(z.object({ id: z.string().min(1).max(128), name: z.string().min(1).max(160), material: briefMaterialSchema })).max(6).optional(),
 });
 const draftSchema = draftContentSchema.extend({
   updatedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),

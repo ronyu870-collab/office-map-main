@@ -4,6 +4,7 @@ import { POST } from '@/src/app/api/intelligence/pitch/workspace/route';
 import { readV2ClientShare } from '@/src/lib/pitch/workspace/sharing-v2';
 import { layoutFixture } from '@/src/lib/pitch/fixtures/layouts';
 import { DEFAULT_THEME } from '@/src/lib/pitch/design/theme';
+import { DAYS_PER_RENT_MONTH, YUAN_PER_WAN } from '../cost-model';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 
 const mock = vi.hoisted(() => ({
@@ -119,7 +120,7 @@ describe('V2 对客分享', () => {
     expect((await POST(request())).status).toBe(503);
     mock.rpc.mockReturnValueOnce(ok({ status: 'unavailable' })).mockReturnValueOnce(ok({ status: 'ready', expiresAt, deck: frozen }));
     await expect(readV2ClientShare(uuid)).resolves.toEqual({ status: 'unavailable' });
-    await expect(readV2ClientShare(uuid)).resolves.toEqual({ status: 'ready', expiresAt, deck: frozen });
+    await expect(readV2ClientShare(uuid)).resolves.toEqual({ status: 'ready', expiresAt, allowTourBooking: false, deck: frozen });
   });
 
   it('保留 Classic 收件人分享接口', async () => {
@@ -131,4 +132,42 @@ describe('V2 对客分享', () => {
     expect(mock.classic).toHaveBeenCalledWith(classic, expect.anything(), expect.anything());
     expect(mock.rpc).not.toHaveBeenCalled();
   });
+});
+
+it('签发从审核稿的可见条款与联系封底生成试算和预约能力，拒绝缺失的封底', async () => {
+  const columns = ['候选楼宇', '面积（㎡）', '租期（月）', '租金（元/㎡/天）', '物业费（元/㎡/月）', '免租（月）', '年递增（%）', '装修（元/㎡）'];
+  const rows = [['正大中心', 1200, 36, 10, 50, 2, 3, 300]];
+  const categories = ['正大中心'];
+  const recurring = (1200 * 10 * DAYS_PER_RENT_MONTH * (10 + 12 * 1.03 + 12 * 1.03 ** 2) + 1200 * 50 * 36) / YUAN_PER_WAN;
+  const series = [{ name: '经常性支出', values: [recurring], unit: '万元' }, { name: '装修', values: [36], unit: '万元' }];
+  const sourceIds = [approved.sources[0].id];
+  const savedCost = {
+    id: uuid,
+    content: { ...approved, title: '三年租赁支出', blocks: [
+      { kind: 'table', columns, rows, sourceIds },
+      { kind: 'chart', chartType: 'stacked-column', categories, series, sourceIds },
+    ] },
+    scene: { ...scene, rendererVersion: 'pitch-scene/2', designVersion: 1, elements: [
+      ...scene.elements,
+      { kind: 'table', columns, rows, columnWidths: columns.map(() => 1.4), rowHeights: [.5, .5], x: 1, y: 3, w: 11.2, h: 1 },
+      { kind: 'chart', chartType: 'stacked-column', categories, series, x: 1, y: 4.1, w: 10, h: 3.1 },
+    ] },
+  };
+  const closing = { id: second, content: { ...approved, title: '联系项目顾问' }, scene };
+  let slides = [savedCost];
+  mock.rpc.mockImplementation((name, args) => {
+    if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility'
+      ? { ...report, pages: slides.map(({ id }) => ({ id, reasons: [] })) }
+      : { ...stored, slides });
+    expect(name).toBe('pitch_workspace_v2_share_create');
+    expect(args.p_allow_tour_booking).toBe(true);
+    expect(args.p_snapshot.tourBuildings).toEqual(['正大中心']);
+    expect(args.p_snapshot.slides[0].interaction).toMatchObject({ kind: 'cost-model', areaSqm: 1200 });
+    expect(args.p_snapshot.slides[1].interaction).toEqual({ kind: 'closing-contact' });
+    expect(JSON.stringify(args.p_snapshot)).not.toContain('speakerNotes');
+    return ok({ id: uuid, expiresAt });
+  });
+  expect((await POST(request({ allowTourBooking: true }))).status).toBe(422);
+  slides = [savedCost, closing as typeof savedCost];
+  expect((await POST(request({ allowTourBooking: true }))).status).toBe(201);
 });

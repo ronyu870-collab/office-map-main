@@ -1,9 +1,10 @@
+import { briefMaterialSchema } from './brief-material';
 import { visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation';
 import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from 'zod';
-import { leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
+import { latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 
 export const MAX_PITCH_CANDIDATES = 20;
 export const pitchScenarioSchema = z.enum(['site-selection', 'single-building', 'leasing-agency', 'quarterly-brief']);
@@ -25,6 +26,8 @@ export const outlineBuildingCandidateSchema = z.object({
   totalArea: amount.describe('季度总面积，㎡'),
   vacantArea: amount.describe('季度空置面积，㎡'),
   completionYear: z.number().int().positive().nullish(),
+  lat: latitudeSchema.optional(),
+  lng: longitudeSchema.optional(),
   metroSummary: text(240).optional(),
   matchStatus: z.enum(['matched', 'relaxed', 'pinned']),
   matchReason: text(400),
@@ -76,6 +79,8 @@ export const pitchOutlinePlanSchema = z.object({
   tone: pitchToneSchema.optional(),
   handoff: pitchHandoffNavigationSchema.optional(),
   projectId: z.uuid().optional(),
+  privateBrief: z.literal(true).optional(),
+  briefMaterial: briefMaterialSchema.optional(),
   title: text(160),
   prompt: text(4000),
   clientSummary: text(800),
@@ -103,6 +108,8 @@ export const planRequestSchema = z.strictObject({
   handoff: pitchHandoffNavigationSchema.optional(),
   projectId: z.uuid().optional(),
   prompt: text(4000),
+  privateBrief: z.literal(true).optional(),
+  briefMaterial: briefMaterialSchema.optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
   pinnedBuildingIds: z.array(id).max(MAX_PITCH_CANDIDATES).optional(),
   themeId: pitchThemeIdSchema.optional(),
