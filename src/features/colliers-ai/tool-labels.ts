@@ -22,6 +22,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   query_inventory: '可租房源与销控',
   query_floor_info: '楼层与单元分布',
   get_building_assets: '楼宇项目资料',
+  calculate_lease_economics: '租期成本与 TCO 试算',
 };
 
 export const COLLIERS_AI_TOOL_NAMES: readonly string[] = Object.keys(TOOL_LABELS);

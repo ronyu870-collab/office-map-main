@@ -1422,6 +1422,58 @@ describe('V2 authenticated routes', () => {
     db.settings.export = false;
     expect((await download(requestFor(endpoint + '/export', { conversationId: marketConvId, evidence: marketRef, format: 'png', chartIndex: 0 }))).status).toBe(403);
   });
+
+  it('respects explicit reasoningMode overrides, unlocks map context tools, and exports lease economics xlsx & PNG', async () => {
+    const actor = identity();
+    const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
+
+    // 1. reasoningMode: 'deep' forces deep mode on a simple query
+    installMockModel(new MockLanguageModelV3({ doStream: [secondStep('深度分析已完成。')] }));
+    const deepRes = await chat(requestFor(endpoint + '/chat', {
+      reasoningMode: 'deep',
+      message: userMessage('mode-deep', '金融街租金多少'),
+    }));
+    expect(await deepRes.text()).toContain('data-turn-persisted');
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'deep', reasoningEffort: 'high' } });
+
+    // 2. reasoningMode: 'fast' forces fast mode even on a proposal drafting query, and map selection exposes context tools
+    const mapModel = new MockLanguageModelV3({ doStream: [secondStep('极速回答已完成。')] });
+    installMockModel(mapModel);
+    const fastMapRes = await chat(requestFor(endpoint + '/chat', {
+      reasoningMode: 'fast',
+      buildingSelection: { ids: [buildingId], intent: 'profile' },
+      message: userMessage('mode-fast-map', '请帮我起草完整的选址提案并结合商圈画像'),
+    }));
+    expect(await fastMapRes.text()).toContain('data-turn-persisted');
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'fast' } });
+    const exposedTools = (mapModel.doStreamCalls[0]?.tools ?? []).map(t => t.name);
+    expect(exposedTools).toEqual(expect.arrayContaining([
+      'query_submarket_profile', 'query_future_supply', 'search_research_reports', 'search_knowledge_base', 'calculate_lease_economics',
+    ]));
+
+    // 3. calculate_lease_economics exports both client Excel and chart PNG
+    installMockModel(new MockLanguageModelV3({ doStream: [
+      firstStep('calculate_lease_economics', {
+        areaSqm: 1000, termMonths: 36,
+        options: [
+          { label: '楼宇A', monthlyRentPerSqm: 300, managementFeePerSqmMonth: 30, rentFreeMonths: 3 },
+          { label: '楼宇B', monthlyRentPerSqm: 280, managementFeePerSqmMonth: 35, rentFreeMonths: 2 },
+        ],
+      }),
+      secondStep('两套方案 36 个月净总成本试算完成。'),
+    ] }));
+    const econRes = await chat(requestFor(endpoint + '/chat', { message: userMessage('econ-export', '试算两套方案36个月TCO') }));
+    expect(await econRes.text()).toContain('data-turn-persisted');
+    const econConvId = econRes.headers.get('x-colliers-conversation-id')!;
+    const econPrimary = (await store.read(econConvId)).turns[0].evidence[0].evidence[0];
+    const econRef = { evidenceId: econPrimary.evidenceId, digest: econPrimary.digest };
+
+    const econClient = await download(requestFor(endpoint + '/export', { conversationId: econConvId, evidence: econRef, variant: 'client' }));
+    expect(econClient.status).toBe(200);
+    const econPng = await download(requestFor(endpoint + '/export', { conversationId: econConvId, evidence: econRef, format: 'png', chartIndex: 0 }));
+    expect(econPng.status).toBe(200);
+    expect(econPng.headers.get('content-type')).toBe('image/png');
+  });
 });
 
 it.each(['', 'synthetic-invalid-key'])('live E2E preflight rejects a missing or invalid key before fixture startup', key => {

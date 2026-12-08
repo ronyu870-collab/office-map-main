@@ -230,7 +230,9 @@ const transport = new DefaultChatTransport<UIMessage>({
   prepareSendMessagesRequest: ({ id, messages, body }) => {
     const last = messages.at(-1);
     if (last?.role !== 'user') throw new Error('Missing user message');
+    const mode = body?.reasoningMode === 'fast' || body?.reasoningMode === 'deep' ? body.reasoningMode : undefined;
     return { body: { conversationId: id, dataClassification: body?.dataClassification, buildingSelection: body?.buildingSelection,
+      ...(mode && { reasoningMode: mode }),
       message: { id: last.id, role: 'user', parts: last.parts.filter(isTextUIPart).map(({ text }) => ({ type: 'text', text })) } } };
   },
   fetch: streamFetch,
@@ -261,13 +263,14 @@ export function createConversationChat(id: string, messages?: UIMessage[], confi
       chat.messages = messages;
       chat.clearError();
     },
-    async send(message: UIMessage, buildingSelection?: BuildingSelection) {
+    async send(message: UIMessage, buildingSelection?: BuildingSelection, reasoningMode?: 'auto' | 'fast' | 'deep') {
       const previous = chat.messages;
       const turn: NonNullable<typeof pending> = { id: message.id };
       pending = turn;
       lastUnconfirmedAssistant = undefined;
       try {
-        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection } });
+        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection,
+          ...(reasoningMode === 'fast' || reasoningMode === 'deep' ? { reasoningMode } : {}) } });
         if (turn.confirmation) confirmed.add(message.id);
         return turn.confirmation;
       } finally {

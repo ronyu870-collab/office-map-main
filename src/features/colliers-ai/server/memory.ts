@@ -18,6 +18,7 @@ export const businessSourceNames: Partial<Record<ToolName, string>> = {
   query_lease_expiry_leads: '租约到期线索',
   check_period_coverage: '季度覆盖核查', query_transaction_summary: '租赁成交台账', query_transaction_records: '租赁成交台账',
   query_inventory: '楼层销控', query_floor_info: '楼层资料', query_map_selection: '地图选区资料', get_building_assets: '项目资料目录',
+  calculate_lease_economics: '租期成本试算',
 };
 
 const families: Partial<Record<ToolName, string>> = {
