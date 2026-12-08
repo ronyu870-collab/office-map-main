@@ -15,6 +15,14 @@ const highlight = ['highlights', 'project-highlights', '项目要点与依据', 
 const value = ['value', 'value-proposition', '需求与建议的对应关系', 'Priorities and recommended response'] as const;
 const kpis = ['metrics', 'kpi-showcase', '关键指标与实际达成', 'Key performance metrics'] as const;
 const responses = ['constraints', 'key-points', '主要卡点与应对', 'Blockers and responses'] as const;
+const comparison = ['comparison', 'comparison', '候选楼宇对照', 'Shortlist comparison'] as const;
+const spotlight = ['property-profile', 'spotlight', '楼宇数据与现场核验', 'Building data and site checks'] as const;
+const rentTrend = ['rent-trend', 'chart-insight', '净有效租金走势', 'Net effective rent trend'] as const;
+const vacancyTrend = ['vacancy-trend', 'chart-insight', '空置率走势', 'Vacancy rate trend'] as const;
+const metricRoles = [
+  { metric: 'rent', role: rentTrend, term: '净有效租金|租金|(?:net effective )?rent' },
+  { metric: 'vacancy', role: vacancyTrend, term: '空置率?|vacancy(?: rate)?' },
+] as const;
 
 const officeDetail: readonly Role[] = [
   ['requirements', 'key-points', '需求与筛选条件', 'Requirements and screening criteria'],
@@ -52,14 +60,16 @@ const variants: Partial<Record<SlideKind, string>> = {
   'project-highlights': 'hero-pillars', 'team-roster': 'advisory-grid', 'value-proposition': 'brief-alignment',
   'scenario-options': 'decision-table', 'case-study': 'editorial-case', 'fee-structure': 'milestone-fees',
   'workstream-roadmap': 'swimlane-gantt', 'key-points': 'anchor-split', 'kpi-showcase': 'hero-four-up', freeform: 'two-column-story',
+  comparison: 'matrix-table', spotlight: 'data-only', 'chart-insight': 'wide-chart',
 };
 const officialVariants: Partial<Record<SlideKind, string>> = {
   cover: 'colliers-editorial', agenda: 'colliers-agenda', 'chapter-divider': 'colliers-midnight',
   'closing-contact': 'colliers-signature',
 };
 
-function briefTitle(prompt: string, language?: PitchLanguage) {
+function briefTitle(prompt: string, language?: PitchLanguage, explicitOnly = false) {
   const explicit = /(?:^|\n)\s*(?:标题|主题|题目|title|subject)\s*[:：]\s*([^\n。！？；;]+)/i.exec(prompt)?.[1];
+  if (explicitOnly && !explicit) return;
   const candidate = (explicit ?? prompt.split(/[\n。！？；;]/, 1)[0])
     .replace(/^\s*#{1,6}\s+/, '').replace(/^\s*(?:请|帮我|麻烦)\s*/, '')
     .replace(/^(?:做|写|制作|生成|准备|create|make|draft|prepare)\s*(?:一份|一个|个|a\s+|an\s+)?\s*/i, '')
@@ -76,7 +86,7 @@ function briefTitle(prompt: string, language?: PitchLanguage) {
 }
 
 export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId, language?: PitchLanguage, pageCount = 8,
-  brief?: { prompt: string; material: string }) {
+  brief?: { prompt: string; material: string; candidateCount?: number; marketMetrics?: ('rent' | 'vacancy')[]; marketFocus?: string }) {
   const profile = profiles[scenario];
   const make = ([id, kind, zh, en]: Role): OutlineSlideDraft => {
     const title = pitchCopy(language, zh, en);
@@ -84,15 +94,23 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   };
   const cover = make(['opening', 'cover', ...profile.title]);
   const internal = isNonOfficePitchScenario(scenario);
-  if (internal && brief) cover.title = briefTitle(brief.prompt, language) ?? cover.title;
+  if (brief) cover.title = briefTitle(brief.prompt, language, !internal) ?? cover.title;
   const close = make(['close', 'closing-contact', '后续沟通', 'Follow-up']);
   const agenda = make(['agenda', 'agenda', '目录', 'Agenda']);
   const findings = make(['basis', 'chapter-divider', '结论与主要依据', 'Findings and evidence']);
   const long = pageCount >= 12;
   const short = pageCount <= 6;
   const useSections = long || (!short && theme === 'colliers-official');
-  const priority = scenario === 'project-review' ? caseStudy : scenario === 'quarterly-brief' ? market
-    : scenario === 'single-building' || scenario === 'leasing-agency' ? highlight : options;
+  const marketFocus = brief?.marketFocus || brief?.prompt || '';
+  const trends = scenario === 'quarterly-brief' ? metricRoles.flatMap(({ metric, role, term }) => {
+    const excluded = new RegExp(`(?:不看|不展示|不含|without|exclude|omit)\\s*(?:${term})`, 'i').test(marketFocus);
+    const mention = marketFocus.search(new RegExp(term, 'i'));
+    return brief?.marketMetrics?.includes(metric) && !excluded ? [{ role, rank: mention < 0 ? Infinity : mention }] : [];
+  }).sort((a, b) => a.rank - b.rank).map(({ role }) => role) : [];
+  const officePriority = scenario === 'site-selection' && short && (brief?.candidateCount ?? 0) >= 2 ? comparison
+    : scenario === 'single-building' && brief?.candidateCount === 1 ? spotlight : undefined;
+  const priority = officePriority ?? (scenario === 'project-review' ? caseStudy : scenario === 'quarterly-brief' ? trends[0] ?? market
+    : scenario === 'single-building' || scenario === 'leasing-agency' ? highlight : options);
   if (pageCount <= 2) return {
     title: cover.title,
     slides: pageCount === 1 ? [{ ...make(executive), title: cover.title }] : [cover, make(executive)],
@@ -100,6 +118,8 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   let roles = short && pageCount >= 4
     ? [executive, priority, ...profile.roles.filter(role => role[0] !== executive[0] && role[0] !== priority[0])]
     : [...profile.roles];
+  if (!short && officePriority) roles.splice(2, 0, officePriority);
+  if (trends.length) roles.splice(2, 0, ...trends.filter(role => !roles.includes(role)));
   if (internal && brief) {
     const text = [brief.prompt, brief.material].join('\n');
     const quantified = /(?:KPI|完成率|达成率|净利润|营收|预算执行率|收入|增长率|转化率|指标|续约率|revenue|margin|completion rate|conversion|metric|growth)[^\n；;。]{0,28}[:：=\t ]\s*(?:(?:CNY|USD|RMB|人民币|[¥$€])\s*)?\d|(?:完成|交付|实现|签约|节约)\s*\d[\d.]*\s*(?:项|场|笔|单|%|％|万|亿)|\b(?:completed|delivered|closed|saved)\s+\d+\b/i.test(text);

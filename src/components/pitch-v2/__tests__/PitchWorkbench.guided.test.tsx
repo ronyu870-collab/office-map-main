@@ -262,7 +262,7 @@ it.each(['跳过直接生成', '先看大纲'] as const)('%s 使用已答内容�
   fireEvent.click(await screen.findByRole('button', { name: '管理层' }));
   click(action);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(action === '先看大纲' ? plan.title : deck.title);
-  expect(api.mock.calls[1][1]).toMatchObject({ skip: true, askedQuestionIds: ['audience', 'kpi-results'],
+  expect(api.mock.calls[1][1]).toMatchObject({ skip: true, scenario: input.scenario, askedQuestionIds: ['audience', 'kpi-results'],
     answers: [{ questionId: 'audience', optionIds: ['executives'] }],
   });
   expect(api.mock.calls[2][1]).toEqual(input);

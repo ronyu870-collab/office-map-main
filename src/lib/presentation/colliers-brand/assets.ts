@@ -240,7 +240,7 @@ export const colliersBrandAssets: Record<ColliersAssetRole, ColliersBrandAsset> 
 
 export const colliersBrandAssetList: readonly ColliersBrandAsset[] = Object.values(colliersBrandAssets);
 
-export function colliersDefaultMedia(role: ColliersAssetRole) {
-  const { src, alt, focalX, focalY } = colliersBrandAssets[role];
-  return { src, alt, fit: 'cover' as const, focalX, focalY };
+export function colliersDefaultMedia(role: ColliersAssetRole, language?: 'zh' | 'en' | 'bilingual') {
+  const { src, alt, altEn, focalX, focalY } = colliersBrandAssets[role];
+  return { src, alt: language === 'en' ? altEn : alt, fit: 'cover' as const, focalX, focalY };
 }

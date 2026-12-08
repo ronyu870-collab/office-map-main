@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
+import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
 import type { RecordPitchMarketUse } from './market-request';
 import type { OutlineSlideDraft } from './outline-types';
@@ -358,7 +359,7 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
   const factList = (list: PageFact[], count: number) => distinct(list.filter(fact => !usedText.has(fact.value)), fact => `${heading(fact)}:${fact.value}`).slice(0, count).map(asFact);
   const field = (row: PageFact[], key: PageField, max?: number) => take(first(row, key), max);
   const value = (row: PageFact[], key: PageField, max?: number) => field(row, key, max) ?? dash;
-  const group = (keys: PageField[], max: number) => distinct(facts.filter(fact => keys.includes(fact.field)), fact => fact.record).slice(0, max)
+  const group = (keys: PageField[], max = Infinity) => distinct(facts.filter(fact => keys.includes(fact.field)), fact => fact.record).slice(0, max)
     .map(fact => recordOf(facts, fact));
   const hits = (keys: PageField[]) => facts.filter(fact => keys.includes(fact.field) && !usedText.has(fact.value));
   const sourceNote = (page: PitchSlide) => {
@@ -446,7 +447,9 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
     switch (kind) {
       case 'freeform':
       case 'key-points': {
-        const paired = responseNotes(relevantResponses());
+        const pairs = relevantResponses();
+        const paired = isNonOfficePitchScenario(writing.evidence.plan.scenario) && draft.id === 'constraints'
+          ? pairs.slice(0, 2).flatMap(({ issue, response }) => [asNote(issue), asNote(response)]) : responseNotes(pairs);
         const selected = [...paired, ...notes(facts, 4 - paired.length)];
         if (!selected.length) return;
         if (facts.every(fact => fact.field === 'focus')) {
@@ -473,13 +476,15 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
           used.clear();
           usedText.clear();
           const decision = first(facts, 'decision', 'outcome', 'context');
-          const available = notes(distinct([...(decision ? [decision] : []), ...facts], fact => fact.value), 4);
+          const internal = isNonOfficePitchScenario(writing.evidence.plan.scenario);
+          const proof = internal ? first(considered, 'outcome', 'metric') : undefined;
+          const available = notes(distinct([decision, proof, ...facts].filter(fact => fact !== undefined), fact => fact.value), 4);
           if (!available.length) return;
           if (!decision && available.length < 4) available.push({ heading: label('decision'), body: pending });
           const related = references();
           if (available.length === 1 && related.length) available.push(...related);
-          return isNonOfficePitchScenario(writing.evidence.plan.scenario)
-            ? { ...base, kind: 'key-points', variant: 'anchor-split', points: available }
+          return internal
+            ? { ...base, kind: 'key-points', variant: 'structured-grid', points: available }
             : { ...base, kind: 'freeform', variant: 'two-column-story', sections: available };
         }
         return { ...base, kind, variant: draft.variant as SlideOf<'executive-summary'>['variant'], verdict, metrics, rationale, actions };
@@ -510,13 +515,17 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         return { ...base, kind, variant: draft.variant as SlideOf<'timeline'>['variant'], milestones };
       }
       case 'team-roster': {
-        const members = group(['member'], 7).map(row => {
+        const members = group(['member', 'role']).map(row => {
           const credentials = distinct(row.filter(fact => fact.field === 'credential' && compatible(fact, 48)), fact => fact.value)
             .slice(0, 2).map(fact => take(fact)!);
-          return { name: value(row, 'member', 42), title: value(row, 'job', 52), roleTag: value(row, 'role', 45),
+          const roleTag = value(row, 'role', 45);
+          const lead = pitchTeamLeadRole.test(roleTag);
+          return { name: value(row, 'member', 42), title: value(row, 'job', 52), roleTag, lead: lead || undefined,
             experience: value(row, 'experience', 90), credentials: credentials.length ? credentials : [dash] };
         });
-        const people = distinct(members.filter(member => member.name !== dash), member => member.name).slice(0, 4);
+        const named = distinct(members.filter(member => member.name !== dash), member => member.name);
+        const leads = [...named.filter(member => member.lead), ...members.filter(member => member.name === dash && member.lead)];
+        const people = [...leads, ...named.filter(member => !member.lead)].slice(0, 4);
         if (people.length < 3) return;
         return { ...base, kind, variant: draft.variant as SlideOf<'team-roster'>['variant'], members: people,
           governanceNote: take(first(facts, 'governance')), supportNote: take(first(facts, 'support')),

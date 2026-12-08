@@ -383,7 +383,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const fallback = colliersDefaultMedia(useMidnight ? 'cover-midnight' : 'cover-editorial');
         photo(slide.image ?? fallback, { x: split, y: 0, w: width - split, h: pitchCanvas.height }, bg);
         marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: colliersAccent, thickness: 1.5 });
-        const titleSize = international ? 25 : 27;
+        const defaultTitleSize = international ? 25 : 27;
+        const title = plainPitchText(slide.title);
+        const titleWidth = estimatePitchTextWidth(title, defaultTitleSize);
+        const titleSize = !title.includes('\n') && titleWidth > copyW && titleWidth <= copyW * 1.12
+          ? Math.floor(defaultTitleSize * (copyW - 2) / titleWidth) : defaultTitleSize;
         const titleLines = Math.min(3, Math.max(1, wrapPitchTextRuns(slide.title, copyW, text => estimatePitchTextWidth(text, titleSize)).length));
         const titleTop = titleLines >= 3 ? 210 : titleLines === 2 ? 236 : 264;
         const titleH = Math.ceil(titleLines * titleSize * 1.31 + titleSize * 0.28);
@@ -941,7 +945,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const count = slide.columns.length;
       const optionRows = slide.options.map(({ name, values }) => [name, ...slide.columns.map(({ key }) => label(Object.hasOwn(values, key) ? values[key] : undefined))]);
       if (slide.variant === 'matrix-table') {
-        const weights = slide.columns.map(({ numeric, label }) => numeric ? 1 : label === '商圈' ? 1.2 : label.length <= 2 ? .95 : 1.45);
+        const weights = slide.columns.map(({ numeric, label }) => numeric ? (label.length > 8 ? 1.4 : 1)
+          : label === '商圈' ? 1.2 : label.length <= 2 ? .95 : 1.45);
         const nameWidth = 156;
         const remaining = contentWidth - nameWidth;
         const totalWeight = weights.reduce((a, b) => a + b, 0);

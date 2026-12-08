@@ -71,7 +71,7 @@ export function pitchIntent(prompt: string, handoffSummary?: string, explicitSce
   const pageMatch = new RegExp(`(${count})(?:\\s*[-–—~～至到]\\s*(${count}))?\\s*(?:页|slides?|pages?)`, 'i').exec(original);
   const explicitPages = numberValue(pageMatch?.[2] || pageMatch?.[1]);
   const pageCount = explicitPages && explicitPages <= 30 ? explicitPages : undefined;
-  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼|写字楼|办公楼)`).exec(original)?.[1]);
+  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼宇|楼|写字楼|办公楼)`).exec(original)?.[1]);
   const submarkets = markets.map(([name, alias]) => ({ name, index: text.search(alias) }))
     .filter(item => item.index >= 0).sort((a, b) => a.index - b.index).map(item => item.name);
   const move = /(?:搬迁|迁入|入驻|启用|交付|进驻)(?:时间|日期|计划|目标|要求)?[\s为在于:：]*(20\d{2}\s*(?:年\s*)?(?:第?[一二三四1-4]\s*季(?:度)?|Q[1-4]|\d{1,2}\s*月(?:\d{1,2}\s*日)?|年底|年初|年中)?)/i.exec(text)?.[1]
@@ -508,7 +508,11 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     privateBrief || !candidates.length ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), modelPitchBrief(input.prompt), candidates.map(row => row.id)),
   ]);
   const marketSnapshot = matchesPitchMarketPeriod(marketReading, marketRequest?.period);
-  const outline = guided ? buildGuidedOutline(scenario, guidedTheme, language, count) : buildSlides(intent, candidates, marketSnapshot);
+  const outline = guided ? buildGuidedOutline(scenario, guidedTheme, language, count, {
+    prompt: input.prompt, material: intakeText, candidateCount: candidates.length,
+    marketMetrics: marketSnapshot?.series.map(series => series.metric ?? 'rent'),
+    marketFocus: input.intake?.answers.find(answer => /^(?:focus:)?market-metrics$/.test(answer.id))?.value,
+  }) : buildSlides(intent, candidates, marketSnapshot);
   const basePages = outline.slides.length;
   if (source && input.aiEvidence) {
     const slide = { ...draft('ai-reference', 'freeform', source.title, source.caption), aiEvidence: input.aiEvidence };

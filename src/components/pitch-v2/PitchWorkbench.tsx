@@ -391,7 +391,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       const round = current.step === 'interview' && action === 'continue' ? 2 : prior.round;
       setStage('正在阅读资料…');
       const raw = await pitchRequest('interview', {
-        ...briefSource(current, true), round, skip: action !== 'continue',
+        ...briefSource(current, true), scenario: current.selectedScenario ?? prior.scenario, round, skip: action !== 'continue',
         askedQuestionIds: prior.askedQuestionIds,
         answers: prior.answers.map(answer => ({ ...answer, text: answer.text?.trim() }))
           .filter(answer => answer.text || answer.optionIds?.length),

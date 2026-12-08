@@ -1,4 +1,5 @@
 import { cleanPitchText } from './intake';
+import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
 import { collectPitchGaps, isPitchGapMarker, isRefineSourcePage, type PitchGap } from './refine-gaps';
 import { pitchSlideSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
@@ -6,8 +7,8 @@ import { hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
 
 export const officeRefineCopy = /写字楼|办公楼|办公物业|办公空间|办公面积|楼宇|楼盘|楼层销控|叠楼|办公选址|国贸|商圈|租金|免租|招商|退租|续租|租赁|带看|楼座|物业费|空置(?:率|面积)|候选.{0,6}通勤|4,?200\s*(?:㎡|m2|平方米)|\b(?:office[\s-]+(?:leasing|market|towers?|buildings?|properties|property|space|rent|vacancy|occupancy)|commercial[\s-]+property|vacancy[\s-]+(?:rate|rates|trend|trends|figures)|rent(?:al|[ -]free)?|landlords?|occupancy cost|lease term|shortlisted buildings?|submarket|floor availability|CBD)\b/i;
 
-const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保留|页数[至到为：:=]?)[ ]*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
-const englishPageCount = /\b(?:cut|condense|shorten|reduce|compress|trim|limit|resize|expand|extend|set|keep)(?:\s+\w+){0,5}\s+(?:(?:to|at)\s+)?([0-9]{1,4})\s+pages?\b/i;
+const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保持|保留|页数[至到为：:=]?)[ ]*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
+const englishPageCount = /\b(?:cut|condense|shorten|reduce|compress|trim|limit|resize|expand|extend|set|keep)(?:\s+\w+){0,5}\s+(?:(?:to|at)\s+)?([0-9]{1,4})\s+(?:pages?|slides?)\b/i;
 
 export function readRefinePageCount(instruction: string) {
   const count = pageCountIntent.exec(instruction)?.[1] ?? englishPageCount.exec(instruction)?.[1];
@@ -108,7 +109,6 @@ export function switchRefineLayout(deck: PitchDeck, slide: PitchSlide, instructi
 
 const leadInstruction = /^(?:请\s*)?(?:把|将)?\s*(?:团队负责人|项目负责人|团队主管|项目主管)\s*(?:改为|改成|更新为|换成|填写为|填成|是|为|:)?\s*(.+)$/i;
 const englishLeadInstruction = /^(?:please )?(?:set|update|replace|change|fill in) (?:the )?(?:team|project) lead(?: (?:to|with|as)|:)?\s+(.+)$/i;
-const leadRole = /负责人|项目总监|团队主管|\b(?:team lead|project lead|project director)\b/i;
 
 function updateLead(slide: PitchSlide, instruction: string, deck: PitchDeck): PitchSlide | undefined {
   const raw = (leadInstruction.exec(instruction) ?? englishLeadInstruction.exec(instruction))?.[1];
@@ -117,8 +117,9 @@ function updateLead(slide: PitchSlide, instruction: string, deck: PitchDeck): Pi
   if (!name || name.length > 42 || (title && title.length > 52) || (experience && (experience.length > 65
     || !/(?:[0-9一二两三四五六七八九十]+\s*(?:年|years?\b)|经验|experience)/i.test(experience)))) return;
   const team = slide.kind === 'team-roster' ? slide.members : slide.team;
-  const marked = team.flatMap((person, index) => (('lead' in person && person.lead) || ('roleTag' in person && leadRole.test(String(person.roleTag)))
-    || ('role' in person && leadRole.test(String(person.role)))) ? [index] : []);
+  const explicit = team.flatMap((person, index) => 'lead' in person && person.lead ? [index] : []);
+  const marked = explicit.length ? explicit : team.flatMap((person, index) =>
+    pitchTeamLeadRole.test('roleTag' in person ? person.roleTag : person.role) ? [index] : []);
   if (marked.length > 1) return;
   const position = marked[0] ?? team.findIndex(person => isPitchGapMarker(person.name));
   if (position < 0) return;

@@ -99,7 +99,10 @@ function marketChart(market: PitchMarketSnapshot | undefined, topic: string, sho
   return {
     chart: { type: categories.length > 1 ? 'line' : 'bar', unit: metric === 'rent' ? '净有效租金（元/㎡/月）' : '空置率（%）',
       categories, series: selected.map(series => ({
-        name: series.name, values: categories.map(category => series.values[series.categories.indexOf(category)] * (metric === 'vacancy' ? 100 : 1)),
+        name: series.name, values: categories.map(category => {
+          const value = series.values[series.categories.indexOf(category)];
+          return metric === 'vacancy' ? Number((value * 100).toPrecision(15)) : value;
+        }),
       })) },
     ...(metrics.length ? { metrics } : {}),
     sourceNote: market.sourceNote,
@@ -187,7 +190,8 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
   recordMarket?: RecordPitchMarketUse): PitchSlide {
   const { id, kind, title, purpose, buildingId } = draft;
   const insight = (slot: string) => copy?.get(`${id}.${slot}`);
-  const base = { id, title, subtitle: insight(kind === 'cover' ? 'summary' : 'subtitle') ?? purpose };
+  const subtitle = insight(kind === 'cover' ? 'summary' : 'subtitle') ?? (plan.authoring && title === purpose ? undefined : purpose);
+  const base = { id, title, subtitle };
   const row = buildingId ? buildings.find(item => item.id === buildingId) : buildings[0];
   const intent = pitchIntent(plan.prompt);
   const advised = contextualNotes(draft, buildings, highlights, suggestion);
@@ -514,7 +518,7 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
   if (kind === 'closing-contact') return {
     id, title, kind, variant: variant as SlideOf<'closing-contact'>['variant'], contacts: [],
     ...(sourced ? { message: manual ?? plan.intake?.answers.find(answer => answer.id === 'next-actions')?.value,
-      ...(internal && { image: businessShellMedia(kind) }) }
+      ...(internal && { image: businessShellMedia(kind, plan.language) }) }
       : { message: '欢迎与顾问团队联系', ...(!isColliersShellVariant(variant) && { image: pitchPhotos.closing }) }),
   };
   if (!sourced) return;
@@ -522,7 +526,7 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
   switch (kind) {
     case 'cover': return {
       id, title, kind, variant: variant as SlideOf<'cover'>['variant'],
-      image: internal ? businessShellMedia(kind) : !isColliersShellVariant(variant) ? colliersDefaultMedia('brand-rings') : colliersDefaultMedia(
+      image: internal ? businessShellMedia(kind, plan.language) : !isColliersShellVariant(variant) ? colliersDefaultMedia('brand-rings') : colliersDefaultMedia(
         variant === 'colliers-midnight' ? 'cover-midnight' : variant === 'colliers-horizon' ? 'cover-horizon' : 'cover-editorial'),
       recommendation: manual ?? recommendation ?? pitchCopy(plan.language, '主要结论待补充', 'Findings pending confirmation'),
       ...(plan.quarterLabel && !internal && { subtitle: plan.quarterLabel }),
@@ -533,7 +537,7 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
       if (items.length < 2) items.push(...(items.length ? [{ title: pitchCopy(plan.language, '后续事项', 'Follow-up') }]
         : [{ title: pitchCopy(plan.language, '主要结论', 'Findings') }, { title: pitchCopy(plan.language, '后续事项', 'Follow-up') }]));
       return { id, title, kind, variant: variant as SlideOf<'agenda'>['variant'], items, subtitle: manual,
-        ...(internal && { image: businessShellMedia(kind) }) };
+        ...(internal && { image: businessShellMedia(kind, plan.language) }) };
     }
     case 'chapter-divider': {
       const next = plan.slides.slice(plan.slides.indexOf(draft) + 1);
@@ -541,13 +545,28 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
       const section = next.slice(0, end >= 0 ? end : undefined).slice(0, 3);
       const agenda = section.map(item => item.title);
       return { id, title, kind, variant: variant as SlideOf<'chapter-divider'>['variant'], chapter,
-        verdict: manual ?? section[0]?.title ?? purpose, agenda: agenda.length ? agenda : [purpose], ...(internal && { image: businessShellMedia(kind) }) };
+        verdict: manual ?? section[0]?.title ?? purpose, agenda: agenda.length ? agenda : [purpose], ...(internal && { image: businessShellMedia(kind, plan.language) }) };
     }
   }
 }
 
 function authoredPage(draft: OutlineSlideDraft, writing: Awaited<ReturnType<typeof preparePitchPageWriting>>, plan: PitchOutlinePlan,
   buildings: PitchBuilding[], chapter: number, recommendation?: string, internal = false, recordMarket?: RecordPitchMarketUse): PitchSlide {
+  const market = writing.evidence.market;
+  if (draft.kind === 'cover' && plan.scenario === 'quarterly-brief' && market && !recommendation && !draft.manualPurpose) {
+    const trends = plan.slides.filter(slide => slide.kind === 'chart-insight' && /^(?:rent|vacancy)-trend$/.test(slide.id));
+    const headlines = market.headlineMetrics.flatMap(item => {
+      const use = pitchMarketHeadlineUse(market, item);
+      return use && item.detail === market.quarterLabel && (!trends.length || trends.some(page => page.id === `${use.metric}-trend`))
+        ? [{ item, use }] : [];
+    }).slice(0, 2);
+    if (headlines.length) recommendation = headlines.map(({ item, use }) => {
+      recordMarket?.(use);
+      const name = localizedTerm(use.name, plan.language, 'submarket');
+      const label = use.metric === 'rent' ? pitchCopy(plan.language, '净有效租金', 'net effective rent') : pitchCopy(plan.language, '空置率', 'vacancy');
+      return `${name} ${label} ${localizedTerm(item.value, plan.language, 'value')}`;
+    }).join(' · ');
+  }
   return shellPage(draft, plan, chapter, true, recommendation, internal)
     ?? writePitchPage(draft, writing, buildings, recordMarket) ?? pendingPage(draft, plan);
 }
@@ -574,7 +593,10 @@ function nonOfficeDraft(draft: OutlineSlideDraft, plan: PitchOutlinePlan): Outli
 
 function readyForGuidedOfficePage(draft: OutlineSlideDraft, buildings: PitchBuilding[], market?: PitchMarketSnapshot) {
   switch (draft.kind) {
-    case 'chart-insight': return Boolean(market?.series.length);
+    case 'chart-insight': {
+      const expected = draft.id === 'rent-trend' ? 'rent' : draft.id === 'vacancy-trend' ? 'vacancy' : undefined;
+      return market?.series.some(series => !expected || (series.metric ?? 'rent') === expected) ?? false;
+    }
     case 'comparison': case 'dual-showcase': case 'property-gallery': return buildings.length >= 2;
     case 'spotlight': return buildings.length > 0 && (!draft.buildingId || buildings.some(row => row.id === draft.buildingId));
     case 'positioning-matrix': return buildings.some(row => row.effectiveRent != null && row.vacancyRate != null);

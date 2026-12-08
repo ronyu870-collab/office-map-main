@@ -7,9 +7,11 @@ const shellArtwork = {
   cover: 'brand-3d-blue', agenda: 'agenda', 'chapter-divider': 'brand-rings', 'closing-contact': 'closing-signature',
 } as const satisfies Partial<Record<SlideKind, ColliersAssetRole>>;
 
-export function businessShellMedia(kind: keyof typeof shellArtwork) {
-  return colliersDefaultMedia(shellArtwork[kind]);
+export function businessShellMedia(kind: keyof typeof shellArtwork, language?: PitchLanguage) {
+  return colliersDefaultMedia(shellArtwork[kind], language);
 }
+
+export const pitchTeamLeadRole = /(?:^|[ /·])(?:团队负责人|本?项目负责人|总负责人|项目总监|团队主管|team lead|project lead|project director|engagement lead)(?=$|[ /·])/i;
 
 export function isBusinessPitchDeck(deck: Pick<PitchDeck, 'scenario' | 'title'>) {
   return deck.scenario ? isNonOfficePitchScenario(deck.scenario)
@@ -39,12 +41,12 @@ export function createBusinessSlide(kind: BusinessKind, id: string, theme: Pitch
   const official = theme === 'colliers-official';
   const metric = (zh: string, en: string) => ({ label: tr(zh, en), value: missing });
   switch (kind) {
-    case 'cover': return { ...base, kind, variant: official ? 'colliers-editorial' : 'atelier-editorial', image: businessShellMedia(kind), recommendation: missing };
-    case 'agenda': return { ...base, kind, variant: official ? 'colliers-agenda' : 'clean-index', image: businessShellMedia(kind),
+    case 'cover': return { ...base, kind, variant: official ? 'colliers-editorial' : 'atelier-editorial', image: businessShellMedia(kind, language), recommendation: missing };
+    case 'agenda': return { ...base, kind, variant: official ? 'colliers-agenda' : 'clean-index', image: businessShellMedia(kind, language),
       items: [{ title: tr('主要结论', 'Findings') }, { title: tr('后续安排', 'Next steps') }] };
-    case 'chapter-divider': return { ...base, kind, variant: official ? 'colliers-midnight' : 'dark-split', image: businessShellMedia(kind),
+    case 'chapter-divider': return { ...base, kind, variant: official ? 'colliers-midnight' : 'dark-split', image: businessShellMedia(kind, language),
       chapter: 1, verdict: missing, agenda: [missing] };
-    case 'closing-contact': return { ...base, kind, variant: official ? 'colliers-signature' : 'contact', image: businessShellMedia(kind), contacts: [] };
+    case 'closing-contact': return { ...base, kind, variant: official ? 'colliers-signature' : 'contact', image: businessShellMedia(kind, language), contacts: [] };
     case 'executive-summary': return { ...base, kind, variant: 'board-brief', verdict: missing,
       metrics: [metric('指标', 'Metric'), metric('结果', 'Result')],
       rationale: [{ ...pending, heading: tr('主要依据', 'Evidence') }, { ...pending, heading: tr('当前风险', 'Risk') }], actions: [pending] };
@@ -61,7 +63,7 @@ export function createBusinessSlide(kind: BusinessKind, id: string, theme: Pitch
     case 'team-roster': return { ...base, kind, variant: 'advisory-grid', members: Array.from({ length: 3 }, () => ({
       name: missing, title: missing, roleTag: missing, experience: missing, credentials: [missing],
     })) };
-    case 'case-study': return { ...base, kind, variant: 'editorial-case', image: businessShellMedia('chapter-divider'),
+    case 'case-study': return { ...base, kind, variant: 'editorial-case', image: businessShellMedia('chapter-divider', language),
       client: missing, challenge: missing, strategy: missing, outcome: missing, facts: [metric('范围', 'Scope'), metric('结果', 'Result')] };
     case 'freeform': return { ...base, kind, variant: 'two-column-story', sections: [pending] };
   }

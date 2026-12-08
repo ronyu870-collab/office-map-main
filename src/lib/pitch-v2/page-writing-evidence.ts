@@ -6,8 +6,8 @@ import type { OutlineSlideDraft, PitchOutlinePlan } from './outline-types';
 import type { PitchBuilding } from './server-data';
 
 const fields = {
-  decision: ['需拍板事项', 'Decision', /^(?:待决策|拍板事项|需拍板事项|决策|建议|结论|方向|decision|recommendation|takeaway)$/i],
-  outcome: ['成果', 'Results', /^(?:成果|成效|结果|完成情况|项目成果|实际|actuals?|outcomes?|results?|achievements?)$/i],
+  decision: ['需拍板事项', 'Decision', /^(?:待决策|拍板事项|需拍板事项|决策事项|决策请求|决策|建议|结论|方向|decision(?: requested| needed)?|recommendation|takeaway)$/i],
+  outcome: ['成果', 'Results', /^(?:成果|成效|结果|完成情况|关键成果|项目成果|实际|actuals?|outcomes?|results?|achievements?)$/i],
   blocker: ['阻塞事项', 'Blockers', /^(?:当前卡点|主要卡点|卡点|约束|风险|阻塞事项|阻塞点|阻碍|痛点|招商难点|blockers?|constraints?|risks?|pain points?)$/i],
   lesson: ['复盘启示', 'Lessons', /^(?:经验|复盘启示|教训|经验教训|待改进(?:项)?|改进(?:点|项)|lessons?|learnings?|areas? for improvement)$/i],
   action: ['下一步', 'Next action', /^(?:下一步|后续行动|行动|跟进|next (?:steps?|actions?)|follow-up)$/i],
@@ -194,6 +194,12 @@ function textRecords(text: string, source: Source, trustedAttachment = false) {
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim().replace(identifier, '').trim();
     if (!line) { columns = []; section = undefined; continue; }
+    if (/^(?:标题|主题|题目|subject)\s*[:：=]/i.test(line)
+      || section?.field !== 'member' && /^title\s*[:：=]/i.test(line)) {
+      columns = [];
+      section = undefined;
+      continue;
+    }
     const heading = fieldFor(line.replace(/[:：]\s*$/, ''));
     if (heading) { section = { field: heading, line: index }; continue; }
     const cells = tableCells(raw);
@@ -242,6 +248,7 @@ function textRecords(text: string, source: Source, trustedAttachment = false) {
         }
         continue;
       }
+      if (/^[\p{L}][\p{L}\p{N} _/-]{0,28}\s*[:：=]/u.test(clause)) section = undefined;
       const parsed = businessMeasure(clause) ?? (section && index - section.line <= 8 && ['outcome', 'blocker', 'lesson', 'action', 'strength', 'spec', 'metric'].includes(section.field)
         ? { field: section.field, value: clause }
         : prose(clause));

@@ -145,11 +145,13 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
-        const lines = plainPitchText(cell).split('\n').flatMap(value => wrapPitchParagraph(value, width - 2 * inset, line => measure(line, size)));
+        const bold = header || Boolean(highlighted && !j);
+        const usableWidth = width - 2 * inset - (bold ? .5 : .1);
+        const lines = plainPitchText(cell).split('\n').flatMap(value => wrapPitchParagraph(value, usableWidth, line => measure(line, size)));
         const textHeight = size * 1.21 + (lines.length - 1) * size * 1.31;
         const padding = Math.max((rowHeight - textHeight) / 2, 1);
         write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 },
-          highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', header || Boolean(highlighted && !j));
+          highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', bold);
         x += width;
       });
       line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, palette.line, .75);
@@ -173,7 +175,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       const value = min + tick * unit;
       const top = y(value);
       line(plot.x, top, plot.x + plot.w, top, palette.line);
-      write(axisLabel(value), { x: box.x, y: top - 7, w: 40, h: 15 }, palette.secondary, labelSize, 'right');
+      write(axisLabel(value), { x: box.x, y: top - 9, w: 40, h: 20 }, palette.secondary, labelSize, 'right');
     }
 
     chart.categories.forEach((category, i) => {
@@ -205,7 +207,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
           if (chart.categories.length <= 4 && chart.series.length <= 2) {
             const near = chart.series.some((series, k) => j !== k && Math.abs(y(series.values[i]) - y(value)) < 20);
             const labelY = y(value) + (near && j === 1 ? 5 : -19);
-            write(axisLabel(value), { x: position(i) - step / 2, y: labelY, w: step, h: 16 }, palette.ink, labelSize, 'center');
+            write(axisLabel(value), { x: position(i) - step / 2, y: labelY, w: step, h: 20 }, palette.ink, labelSize, 'center');
           }
         });
       });
