@@ -1,7 +1,7 @@
 import Image from 'next/image';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
-  colliersDefaultMedia, colliersIconPath, isColliersBidKind, isColliersShellVariant, type ColliersIconId,
+  colliersDefaultMedia, colliersDiffIconIds, colliersHighlightIconIds, colliersIconPath, colliersMarketIconIds, isColliersBidKind, isColliersShellVariant, type ColliersIconId,
 } from '@/src/lib/presentation/colliers-brand';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
@@ -1690,9 +1690,9 @@ function WorkstreamRoadmapView({ slide, onChange, heading }: {
   </div>;
 }
 
-const marketIconIds: readonly ColliersIconId[] = ['market-trend', 'office-tower', 'building-search', 'accelerate-up'];
-const highlightIconIds: readonly ColliersIconId[] = ['map-location', 'office-tower', 'esg-tree', 'key-handover'];
-const diffIconIds: readonly ColliersIconId[] = ['global-network', 'handshake', 'trophy'];
+const marketIconIds = colliersMarketIconIds;
+const highlightIconIds = colliersHighlightIconIds;
+const diffIconIds = colliersDiffIconIds;
 
 function parsePctValue(raw: string) {
   const m = raw.match(/(\d+(?:\.\d+)?)\s*%/);

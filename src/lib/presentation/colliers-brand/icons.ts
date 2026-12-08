@@ -67,3 +67,7 @@ export function colliersIconMedia(id: ColliersIconId, tone: ColliersIconTone = '
     focalY: 50,
   };
 }
+
+export const colliersMarketIconIds: readonly ColliersIconId[] = ['market-trend', 'office-tower', 'building-search', 'accelerate-up'];
+export const colliersHighlightIconIds: readonly ColliersIconId[] = ['map-location', 'office-tower', 'esg-tree', 'key-handover'];
+export const colliersDiffIconIds: readonly ColliersIconId[] = ['global-network', 'handshake', 'trophy'];

@@ -1,6 +1,6 @@
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_ASPECT, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
-  colliersBrandColors, colliersDefaultMedia, colliersHorizonShade, colliersIconMedia, colliersSignatureShade, colliersThemeTokens,
+  colliersBrandColors, colliersDefaultMedia, colliersDiffIconIds, colliersHighlightIconIds, colliersHorizonShade, colliersIconMedia, colliersMarketIconIds, colliersSignatureShade, colliersThemeTokens,
   isColliersBidKind, isColliersShellVariant, type ColliersIconId, type ColliersIconTone,
 } from '@/src/lib/presentation/colliers-brand';
 import { hasLocationCoordinates } from './location-projection';
@@ -1525,7 +1525,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'market-overview': {
       rule(margin, 32, contentWidth, accent, 1.5);
       write(slide.title, { x: margin, y: 40, w: contentWidth, h: 62 }, 23, ink, true, 'left', serifTitle);
-      const kpiIcons: readonly ColliersIconId[] = ['market-trend', 'office-tower', 'building-search', 'accelerate-up'];
+      const kpiIcons = colliersMarketIconIds;
       const metrics = slide.metrics.slice(0, 4);
       const parsePct = (raw: string) => {
         const m = raw.match(/(\d+(?:\.\d+)?)\s*%/);
@@ -1625,7 +1625,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
     case 'project-highlights': {
-      const hlIcons: readonly ColliersIconId[] = ['map-location', 'office-tower', 'esg-tree', 'key-handover'];
+      const hlIcons = colliersHighlightIconIds;
       const specs = slide.specs.slice(0, 4);
       const highlights = slide.highlights.slice(0, 4);
       const pillBox = (text: string, rightEdge: number, y: number, maxW = 148) => {
@@ -1811,7 +1811,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         fill({ x: margin, y: 108, w: 2.5, h: 46 }, accent, { shape: 'rectangle' });
         write(slide.clientContext, { x: margin + 16, y: 120, w: contentWidth - 196, h: 26 }, 14, ink, true);
         write(COLLIERS_TAGLINE, { x: width - margin - 174, y: 120, w: 162, h: 24 }, 14, accent, true, 'right');
-        const diffIcons: readonly ColliersIconId[] = ['global-network', 'handshake', 'trophy'];
+        const diffIcons = colliersDiffIconIds;
         const pillars = slide.pillars.slice(0, 3);
         const gap = 20;
         const colW = (contentWidth - (pillars.length - 1) * gap) / pillars.length;
