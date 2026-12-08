@@ -34,6 +34,10 @@ export const pitchVariants = {
   'kpi-showcase': ['hero-four-up', 'featured-metric'],
   'property-gallery': ['three-up-cards', 'featured-plus-two'],
   'decision-matrix': ['three-pillar-verdict', 'weighted-bars'],
+  'scenario-options': ['three-columns', 'decision-table'],
+  'case-study': ['editorial-case', 'track-record'],
+  'fee-structure': ['milestone-fees', 'incentive-tiers'],
+  'workstream-roadmap': ['swimlane-gantt', 'phased-workstreams'],
 } as const;
 
 export const pitchThemeIdSchema = z.enum(pitchThemeIds);
@@ -355,6 +359,69 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     if (variant === 'three-pillar-verdict' && !pillars) {
       ctx.addIssue({ code: 'custom', path: ['pillars'], message: '请填写三项决策要点' });
     }
+  }),
+  baseSlide.extend({
+    kind: z.literal('scenario-options'),
+    variant: z.enum(pitchVariants['scenario-options']),
+    scenarios: z.array(z.object({
+      name: text,
+      recommended: z.boolean().optional(),
+      headline: text,
+      metric: text,
+      benefits: z.array(text).min(1).max(3),
+      considerations: z.array(text).min(1).max(3),
+      timing: text.optional(),
+    })).min(2).max(3),
+    criteria: z.array(z.object({
+      label: text,
+      values: z.array(text).min(2).max(3),
+    })).max(5).optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('case-study'),
+    variant: z.enum(pitchVariants['case-study']),
+    client: text,
+    facts: z.array(fact).min(2).max(4),
+    challenge: text,
+    strategy: text,
+    outcome: text,
+    image: pitchMediaSchema.optional(),
+    records: z.array(z.object({
+      client: text,
+      location: text,
+      service: text,
+      scale: text,
+      highlight: text,
+    })).min(2).max(4).optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('fee-structure'),
+    variant: z.enum(pitchVariants['fee-structure']),
+    basis: text.optional(),
+    rows: z.array(z.object({
+      stage: text,
+      deliverable: text,
+      fee: text,
+      trigger: text,
+    })).min(2).max(5),
+    totalLabel: text.optional(),
+    totalValue: text.optional(),
+    commitments: z.array(note).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('workstream-roadmap'),
+    variant: z.enum(pitchVariants['workstream-roadmap']),
+    periods: z.array(text).min(3).max(6),
+    streams: z.array(z.object({
+      name: text,
+      tasks: z.array(z.object({
+        label: text,
+        start: z.number().int().min(0).max(5),
+        span: z.number().int().min(1).max(6),
+        milestone: z.boolean().optional(),
+      })).min(1).max(3),
+    })).min(2).max(4),
+    checkpoint: fact.optional(),
   }),
 ]);
 

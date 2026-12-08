@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, colliersBrandAssetList, colliersBrandAssets, colliersDefaultMedia,
+  COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, colliersBidKinds, colliersBrandAssetList, colliersBrandAssets,
+  colliersDefaultMedia, createColliersBidSlide,
 } from '@/src/lib/presentation/colliers-brand';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
@@ -94,7 +95,7 @@ describe('高力国际官方品牌底座与八款外衣集成', () => {
   it('官方徽标与全部提取素材均在 public 目录下真实可用', () => {
     const publicDir = path.join(process.cwd(), 'public');
     expect(existsSync(path.join(publicDir, COLLIERS_LOGO_PATH.replace(/^\//, '')))).toBe(true);
-    expect(colliersBrandAssetList).toHaveLength(8);
+    expect(colliersBrandAssetList).toHaveLength(10);
     for (const asset of Object.values(colliersBrandAssets)) {
       expect(existsSync(path.join(publicDir, asset.src.replace(/^\//, '')))).toBe(true);
     }
@@ -146,6 +147,50 @@ describe('高力国际官方品牌底座与八款外衣集成', () => {
     expect(pptxBytes[0]).toBe(0x50);
     expect(pptxBytes[1]).toBe(0x4b);
     expect(pdfBytes.length).toBeGreaterThan(50_000);
+    expect(Buffer.from(pdfBytes.slice(0, 5)).toString('ascii')).toBe('%PDF-');
+  }, 30_000);
+
+  it('四款竞标业务内页及其全部变体零溢出、支持改稿插入并可端到端导出 PPTX 与 PDF', async () => {
+    const slides = [
+      createColliersBidSlide('scenario-options', 'sc-1'),
+      { ...createColliersBidSlide('scenario-options', 'sc-2'), variant: 'decision-table' as const },
+      createColliersBidSlide('case-study', 'cs-1'),
+      { ...createColliersBidSlide('case-study', 'cs-2'), variant: 'track-record' as const },
+      createColliersBidSlide('fee-structure', 'fee-1'),
+      { ...createColliersBidSlide('fee-structure', 'fee-2'), variant: 'incentive-tiers' as const },
+      createColliersBidSlide('workstream-roadmap', 'ws-1'),
+      { ...createColliersBidSlide('workstream-roadmap', 'ws-2'), variant: 'phased-workstreams' as const },
+    ];
+    const bidDeck = pitchDeckSchema.parse({
+      title: '高力国际租户代表竞标提案',
+      themeId: 'colliers-official',
+      slides,
+    });
+    expect(colliersBidKinds).toHaveLength(4);
+    expect(auditPitchDeck(bidDeck)).toEqual([]);
+
+    for (const [instruction, expectedKind] of [
+      ['加一页三情景策略', 'scenario-options'],
+      ['加一页案例卡', 'case-study'],
+      ['加一页收费方案', 'fee-structure'],
+      ['加一页跨条线协同', 'workstream-roadmap'],
+    ] as const) {
+      const res = await refinePitchDeck({
+        deck: { ...bidDeck, slides: [slides[0]] },
+        activeSlideId: slides[0].id,
+        scope: 'slide',
+        instruction,
+      });
+      expect(res.deck.slides[1]?.kind).toBe(expectedKind);
+    }
+
+    const [pptxBytes, pdfBytes] = await Promise.all([
+      exportPitchV2Pptx(bidDeck),
+      exportPitchV2Pdf(bidDeck),
+    ]);
+    expect(pptxBytes.length).toBeGreaterThan(40_000);
+    expect(pptxBytes[0]).toBe(0x50);
+    expect(pdfBytes.length).toBeGreaterThan(40_000);
     expect(Buffer.from(pdfBytes.slice(0, 5)).toString('ascii')).toBe('%PDF-');
   }, 30_000);
 });

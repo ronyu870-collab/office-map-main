@@ -44,6 +44,8 @@ export const pitchPhotos = {
   colliersLobby: { category: 'colliers' as const, src: colliersBrandAssets['divider-light'].src, alt: colliersBrandAssets['divider-light'].alt, focalX: colliersBrandAssets['divider-light'].focalX, focalY: colliersBrandAssets['divider-light'].focalY },
   colliersWaves: { category: 'colliers' as const, src: colliersBrandAssets['closing-signature'].src, alt: colliersBrandAssets['closing-signature'].alt, focalX: colliersBrandAssets['closing-signature'].focalX, focalY: colliersBrandAssets['closing-signature'].focalY },
   colliersAdvisors: { category: 'colliers' as const, src: colliersBrandAssets['closing-advisory'].src, alt: colliersBrandAssets['closing-advisory'].alt, focalX: colliersBrandAssets['closing-advisory'].focalX, focalY: colliersBrandAssets['closing-advisory'].focalY },
+  colliersLandmark: { category: 'colliers' as const, src: colliersBrandAssets['case-landmark'].src, alt: colliersBrandAssets['case-landmark'].alt, focalX: colliersBrandAssets['case-landmark'].focalX, focalY: colliersBrandAssets['case-landmark'].focalY },
+  colliersHarbour: { category: 'colliers' as const, src: colliersBrandAssets['case-harbour'].src, alt: colliersBrandAssets['case-harbour'].alt, focalX: colliersBrandAssets['case-harbour'].focalX, focalY: colliersBrandAssets['case-harbour'].focalY },
 };
 
 export const pitchMediaCatalog: CatalogPhoto[] = Object.values(pitchPhotos);

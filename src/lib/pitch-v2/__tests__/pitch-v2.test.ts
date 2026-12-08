@@ -146,12 +146,12 @@ describe('北京选址样板', () => {
 });
 
 describe('原生导出', () => {
-  it('横向裁切保留上、下焦点，并覆盖全部 19 张商业图库与 8 张高力官方图库', async () => {
+  it('横向裁切保留上、下焦点，并覆盖全部 19 张商业图库与 10 张高力官方图库', async () => {
     const files = (await readdir('public/pitch-studio')).filter(name => name.endsWith('.webp')).sort();
     const brandFiles = (await readdir('public/brand/colliers')).filter(name => name.endsWith('.jpg')).sort();
     expect(pitchMediaCatalog.map(photo => photo.src.split('/').at(-1)).sort()).toEqual([...files, ...brandFiles].sort());
     expect(files).toHaveLength(19);
-    expect(brandFiles).toHaveLength(8);
+    expect(brandFiles).toHaveLength(10);
     expect(matchPitchPhoto({ scenario: 'quarterly-brief', use: 'cover' })).toBe(pitchPhotos.twilight);
     expect(matchPitchPhoto({ use: 'market', submarket: '望京-酒仙桥' })).toBe(pitchPhotos.wangjing);
     expect(matchPitchPhoto({ use: 'market', submarket: '丽泽' })).toBe(pitchPhotos.lize);

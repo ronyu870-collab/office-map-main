@@ -1,6 +1,6 @@
 'use client';
 
-import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
+import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { bidPageNames, createBidPage, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
 import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, LayoutTemplate, Play, Plus, Star, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
@@ -36,10 +36,10 @@ import styles from './pitch-v2.module.css';
 import { themeNames, slideNames } from './labels';
 
 const slideGroups = [
-  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'key-points', 'timeline', 'credentials-team', 'closing-contact'] },
-  { name: '数据与决策', kinds: ['executive-summary', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
-  { name: '项目展示', kinds: ['spotlight', 'dual-showcase', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
-  { name: '财务与自由', kinds: ['cost-model', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
+  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'key-points', 'timeline', 'workstream-roadmap', 'credentials-team', 'closing-contact'] },
+  { name: '数据与决策', kinds: ['executive-summary', 'scenario-options', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
+  { name: '项目展示', kinds: ['spotlight', 'dual-showcase', 'case-study', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
+  { name: '财务与自由', kinds: ['cost-model', 'fee-structure', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
 const layoutNames: Record<PitchSlide['variant'], string> = {
@@ -47,6 +47,10 @@ const layoutNames: Record<PitchSlide['variant'], string> = {
   'colliers-agenda': '高力图文目录', 'clean-index': '极简纯排目录',
   'colliers-light': '高力留白章节',
   'colliers-signature': '高力品牌封底', 'colliers-advisory': '高力商务封底',
+  'three-columns': '三情景并列', 'decision-table': '维度对照矩阵',
+  'editorial-case': '画册单案例', 'track-record': '多案例履历墙',
+  'milestone-fees': '分阶段节点报价', 'incentive-tiers': '节费阶梯激励',
+  'swimlane-gantt': '多条线并行甘特', 'phased-workstreams': '分阶段协同矩阵',
   'atelier-editorial': '画册暖奢封面',
   'board-brief': '一页决策', 'decision-split': '侧重行动',
   'side-by-side': '画册并置', 'building-compare': '楼宇对标', 'editorial-feature': '首选在前',
@@ -73,6 +77,10 @@ const bidLayoutEnglish: Partial<Record<PitchSlide['variant'], string>> = {
   'colliers-agenda': 'Colliers Agenda', 'clean-index': 'Clean Index',
   'colliers-light': 'Colliers Light',
   'colliers-signature': 'Colliers Signature', 'colliers-advisory': 'Colliers Advisory',
+  'three-columns': 'Three Scenarios', 'decision-table': 'Criteria Matrix',
+  'editorial-case': 'Case Study Spread', 'track-record': 'Track Record',
+  'milestone-fees': 'Milestone Fees', 'incentive-tiers': 'Incentive Tiers',
+  'swimlane-gantt': 'Workstream Gantt', 'phased-workstreams': 'Phased Matrix',
   'cash-columns': 'Cash flow columns', 'cash-bars': 'Cash flow bars',
   specification: 'Specification matrix', 'specification-focus': 'Preferred building first',
   'detail-pair': 'Architecture spread', 'detail-pair-tall': 'Tall detail photographs',
@@ -89,7 +97,7 @@ type ExportFormat = 'pptx' | 'pdf';
 
 function slideSummary(slide: PitchSlide) {
   if (slide.subtitle?.trim()) return slide.subtitle;
-  if (isCommercialKind(slide.kind) || isBidKind(slide.kind)) return slideNames[slide.kind];
+  if (isCommercialKind(slide.kind) || isBidKind(slide.kind) || isColliersBidKind(slide.kind)) return slideNames[slide.kind];
   switch (slide.kind) {
     case 'cover': return slide.recommendation;
     case 'agenda': return `${slide.items.length} 个章节`;
@@ -111,6 +119,7 @@ function slideSummary(slide: PitchSlide) {
 
 function createSlide(kind: SlideKind, id: string, examples: PitchSlide[], language?: PitchLanguage): PitchSlide {
   if (isBidKind(kind)) return createBidPage(kind, id, language);
+  if (isColliersBidKind(kind)) return { ...createColliersBidSlide(kind, id, language), title: slideNames[kind] };
   const base = { id, title: slideNames[kind] };
   const example = examples.find(slide => slide.kind === kind);
   if (example) return { ...example, ...base, subtitle: undefined };

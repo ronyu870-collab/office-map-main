@@ -11,7 +11,9 @@ export type ColliersAssetRole =
   | 'divider-midnight'
   | 'divider-light'
   | 'closing-signature'
-  | 'closing-advisory';
+  | 'closing-advisory'
+  | 'case-landmark'
+  | 'case-harbour';
 
 export interface ColliersBrandAsset {
   id: ColliersAssetRole;
@@ -20,7 +22,7 @@ export interface ColliersBrandAsset {
   altEn: string;
   focalX: number;
   focalY: number;
-  sourceTemplate: 'china-2025' | 'apac-tr-2024';
+  sourceTemplate: 'china-2025' | 'apac-tr-2024' | 'apac-generic-2024';
 }
 
 export const colliersBrandAssets: Record<ColliersAssetRole, ColliersBrandAsset> = {
@@ -95,6 +97,24 @@ export const colliersBrandAssets: Record<ColliersAssetRole, ColliersBrandAsset> 
     focalX: 50,
     focalY: 40,
     sourceTemplate: 'china-2025',
+  },
+  'case-landmark': {
+    id: 'case-landmark',
+    src: '/brand/colliers/case-landmark.jpg',
+    alt: '高力官方 · 现代地标综合体',
+    altEn: 'Colliers · Modern Landmark Complex',
+    focalX: 50,
+    focalY: 45,
+    sourceTemplate: 'china-2025',
+  },
+  'case-harbour': {
+    id: 'case-harbour',
+    src: '/brand/colliers/case-harbour.jpg',
+    alt: '高力官方 · 国际海港商务区',
+    altEn: 'Colliers · International Harbour CBD',
+    focalX: 50,
+    focalY: 48,
+    sourceTemplate: 'apac-generic-2024',
   },
 };
 

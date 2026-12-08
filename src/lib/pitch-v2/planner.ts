@@ -118,6 +118,8 @@ const formats = {
   'renewal-relocation': 'cash-columns', 'mep-esg': 'specification', 'monograph-spread': 'detail-pair',
   'cost-waterfall': 'bridge', 'positioning-matrix': 'quadrants', 'location-schematic': 'transit',
   'stacking-plan': 'vertical', 'credentials-team': 'method-team', 'closing-contact': 'contact',
+  'scenario-options': 'three-columns', 'case-study': 'editorial-case',
+  'fee-structure': 'milestone-fees', 'workstream-roadmap': 'swimlane-gantt',
   'chart-insight': 'kpi-band-chart', 'kpi-showcase': 'hero-four-up', 'property-gallery': 'three-up-cards',
   spotlight: 'data-only', comparison: 'matrix-table', 'decision-matrix': 'three-pillar-verdict',
   'cost-model': 'executive-ledger', timeline: 'milestone-track', freeform: 'two-column-story',

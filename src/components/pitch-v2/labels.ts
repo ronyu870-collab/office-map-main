@@ -46,4 +46,8 @@ export const slideNames: Record<SlideKind, string> = {
   'kpi-showcase': '指标大屏',
   'property-gallery': '多楼画廊',
   'decision-matrix': '决策矩阵',
+  'scenario-options': '三情景策略',
+  'case-study': '业绩案例卡',
+  'fee-structure': '服务收费方案',
+  'workstream-roadmap': '跨条线协同',
 };

@@ -1,4 +1,4 @@
-import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
+import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
@@ -105,6 +105,26 @@ function visitCopy(slide: PitchSlide, edit: EditCopy) {
       slide.conclusion = edit('conclusion', slide.conclusion, 115);
       if (slide.kind === 'decision-matrix') notes('pillars', slide.pillars);
       break;
+    case 'scenario-options':
+      slide.scenarios.forEach((sc, index) => {
+        sc.headline = edit(`scenarios.${index}.headline`, sc.headline, 48);
+        sc.benefits = sc.benefits.map((b, bi) => edit(`scenarios.${index}.benefits.${bi}`, b, 46));
+        sc.considerations = sc.considerations.map((c, ci) => edit(`scenarios.${index}.considerations.${ci}`, c, 46));
+      });
+      break;
+    case 'case-study':
+      slide.challenge = edit('challenge', slide.challenge, 110);
+      slide.strategy = edit('strategy', slide.strategy, 110);
+      slide.outcome = edit('outcome', slide.outcome, 110);
+      break;
+    case 'fee-structure':
+      if (slide.basis) slide.basis = edit('basis', slide.basis, 88);
+      if (slide.totalValue) slide.totalValue = edit('totalValue', slide.totalValue, 68);
+      notes('commitments', slide.commitments, true);
+      break;
+    case 'workstream-roadmap':
+      if (slide.checkpoint) slide.checkpoint.value = edit('checkpoint.value', slide.checkpoint.value, 64);
+      break;
     case 'comparison': case 'property-gallery': case 'cost-model': break;
   }
 }
@@ -135,6 +155,10 @@ function applySlotUpdates(deck: PitchDeck, slide: PitchSlide, updates: Record<st
 
 const namedTemplates = [
   ['agenda', /目录|议程|agenda|contents/i, '方案目录', 'Agenda'],
+  ['scenario-options', /三情景|情景策略|续租.*搬迁.*情景|scenario|options/i, '三情景战略比选', 'Three-scenario strategy'],
+  ['case-study', /案例|业绩|履历|case study|track record/i, '同类标杆业绩案例', 'Selected case study'],
+  ['fee-structure', /收费|报价方案|佣金|激励|proposed fee|fee structure/i, '服务收费与激励方案', 'Proposed fee structure'],
+  ['workstream-roadmap', /跨条线|并行.*路线|工作流.*甘特|workstream|integrated timeline/i, '跨条线协同路线图', 'Integrated workstream roadmap'],
   ['cost-waterfall', /瀑布|waterfall/i, '谈判成本桥接', 'Negotiation cost bridge'],
   ['positioning-matrix', /四象限|定位矩阵|positioning matrix|quadrant/i, '候选楼宇定位', 'Shortlist positioning'],
   ['location-schematic', /区位(?:交通|示意)|交通示意|transit schematic|location map/i, '区位与通勤核验', 'Location and commute checks'],
@@ -151,6 +175,7 @@ function commercialInsert(topic: string, deck: PitchDeck, id: string): PitchSlid
   const [kind, , zh, en] = template;
   const title = pitchCopy(deck.language, zh, en);
   if (isCommercialKind(kind)) return { ...localizePitchContent(createCommercialTemplate(kind, id, zh), deck.language), title };
+  if (isColliersBidKind(kind)) return createColliersBidSlide(kind, id, deck.language);
   const existing = deck.slides.find(slide => slide.kind === kind);
   if (existing) return { ...structuredClone(existing), id, title };
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);

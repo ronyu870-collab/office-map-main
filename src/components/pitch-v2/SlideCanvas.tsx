@@ -1,7 +1,7 @@
 import Image from 'next/image';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
-  colliersDefaultMedia, isColliersShellVariant,
+  colliersDefaultMedia, isColliersBidKind, isColliersShellVariant,
 } from '@/src/lib/presentation/colliers-brand';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
@@ -1375,6 +1375,295 @@ function DecisionMatrix({ slide, onChange, colors }: {
   </>;
 }
 
+function ScenarioOptionsView({ slide, onChange, heading }: {
+  slide: SlideOf<'scenario-options'>; onChange: Update<SlideOf<'scenario-options'>>; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  const updateScenario = (index: number, patch: Partial<typeof slide.scenarios[number]>) => onChange({
+    ...slide,
+    scenarios: slide.scenarios.map((item, i) => i === index ? { ...item, ...patch } : item),
+  });
+  const setRecommended = (index: number) => onChange({
+    ...slide,
+    scenarios: slide.scenarios.map((item, i) => ({ ...item, recommended: i === index })),
+  });
+  if (slide.variant === 'decision-table') {
+    const rows = slide.criteria?.length ? slide.criteria : [
+      { label: tr('核心定位', 'Positioning'), values: slide.scenarios.map(s => s.headline) },
+      { label: tr('核心收益', 'Key benefit'), values: slide.scenarios.map(s => s.benefits[0] ?? '—') },
+      { label: tr('关键考量', 'Consideration'), values: slide.scenarios.map(s => s.considerations[0] ?? '—') },
+      { label: tr('推进时间窗', 'Timing'), values: slide.scenarios.map(s => s.timing ?? '—') },
+    ];
+    return <div className={styles.colliersBidPage}>
+      {heading}
+      <div className={styles.tableScroll} role="region" aria-label="三情景维度对照表" tabIndex={0}>
+        <table className={`${styles.bidTable} ${styles.colliersMatrixTable}`}>
+          <thead>
+            <tr>
+              <th scope="col">{tr('评估维度', 'Criteria')}</th>
+              {slide.scenarios.map((sc, i) => <th scope="col" key={i} data-preferred={sc.recommended}>
+                <InlineText label={`情景 ${i + 1} 名称`} value={sc.name} onChange={name => updateScenario(i, { name })} />
+                <div className={styles.colliersMatrixSub}>
+                  <InlineText label={`情景 ${i + 1} 核心指标`} value={sc.metric} onChange={metric => updateScenario(i, { metric })} />
+                </div>
+              </th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, r) => <tr key={r}>
+              <th scope="row">
+                <InlineText label={`评估维度 ${r + 1}`} value={row.label} onChange={label => {
+                  const next = rows.map((item, ri) => ri === r ? { ...item, label } : item);
+                  onChange({ ...slide, criteria: next });
+                }} />
+              </th>
+              {slide.scenarios.map((sc, ci) => <td key={ci} data-preferred={sc.recommended}>
+                <InlineText label={`${row.label} · ${sc.name}`} value={row.values[ci] ?? '—'} onChange={value => {
+                  const next = rows.map((item, ri) => ri === r
+                    ? { ...item, values: slide.scenarios.map((_, idx) => idx === ci ? value : (item.values[idx] ?? '—')) } : item);
+                  onChange({ ...slide, criteria: next });
+                }} />
+              </td>)}
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </div>;
+  }
+  return <div className={styles.colliersBidPage}>
+    {heading}
+    <div className={styles.colliersScenarioGrid} style={{ '--cols': slide.scenarios.length } as CSSProperties}>
+      {slide.scenarios.map((sc, i) => <section key={i} className={styles.colliersScenarioCol} data-recommended={Boolean(sc.recommended)}>
+        <div className={styles.colliersScenarioHead}>
+          <h3><InlineText label={`情景 ${i + 1} 名称`} value={sc.name} onChange={name => updateScenario(i, { name })} /></h3>
+          <button type="button" className={styles.colliersPreferBtn} aria-pressed={Boolean(sc.recommended)}
+            onClick={() => setRecommended(i)}>
+            {sc.recommended ? tr('首选推荐', 'Preferred') : tr('设为首选', 'Set preferred')}
+          </button>
+        </div>
+        <p className={styles.colliersScenarioHeadline}>
+          <InlineText label={`情景 ${i + 1} 定位`} value={sc.headline} onChange={headline => updateScenario(i, { headline })} />
+        </p>
+        <p className={styles.colliersScenarioMetric}>
+          <InlineText label={`情景 ${i + 1} 核心指标`} value={sc.metric} onChange={metric => updateScenario(i, { metric })} />
+        </p>
+        <div className={styles.colliersScenarioGroup}>
+          <strong>{tr('核心收益', 'Benefits')}</strong>
+          <ul>
+            {sc.benefits.map((b, bi) => <li key={bi}>
+              <InlineText label={`情景 ${i + 1} 收益 ${bi + 1}`} value={b} onChange={value => updateScenario(i, {
+                benefits: sc.benefits.map((item, idx) => idx === bi ? value : item),
+              })} />
+            </li>)}
+          </ul>
+        </div>
+        <div className={styles.colliersScenarioGroup} data-muted="true">
+          <strong>{tr('关键考量', 'Considerations')}</strong>
+          <ul>
+            {sc.considerations.map((c, ci) => <li key={ci}>
+              <InlineText label={`情景 ${i + 1} 考量 ${ci + 1}`} value={c} onChange={value => updateScenario(i, {
+                considerations: sc.considerations.map((item, idx) => idx === ci ? value : item),
+              })} />
+            </li>)}
+          </ul>
+        </div>
+      </section>)}
+    </div>
+  </div>;
+}
+
+function CaseStudyView({ slide, onChange, buildingPhotos, heading }: {
+  slide: SlideOf<'case-study'>; onChange: Update<SlideOf<'case-study'>>;
+  buildingPhotos?: AuthorizedBuildingPhoto[]; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  if (slide.variant === 'track-record') {
+    const records = slide.records?.length ? slide.records : [{
+      client: slide.client, location: slide.facts[0]?.value ?? '—',
+      service: slide.facts[1]?.value ?? '—', scale: slide.facts[2]?.value ?? '—', highlight: slide.outcome,
+    }];
+    const editRecord = (index: number, patch: Partial<typeof records[number]>) => onChange({
+      ...slide, records: records.map((item, i) => i === index ? { ...item, ...patch } : item),
+    });
+    return <div className={styles.colliersBidPage}>
+      {heading}
+      <div className={`${styles.tableScroll} ${styles.itemGroup}`} role="region" aria-label="精选成交履历" tabIndex={0}>
+        <table className={`${styles.bidTable} ${styles.colliersRecordTable}`}>
+          <thead>
+            <tr>
+              <th scope="col">{tr('客户与项目', 'Client')}</th>
+              <th scope="col">{tr('商圈', 'Location')}</th>
+              <th scope="col">{tr('规模', 'Scale')}</th>
+              <th scope="col">{tr('服务类型', 'Service')}</th>
+              <th scope="col">{tr('交付成果', 'Key outcome')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {records.map((rec, i) => <tr key={i}>
+              <th scope="row"><InlineText label={`业绩 ${i + 1} 客户`} value={rec.client} onChange={client => editRecord(i, { client })} /></th>
+              <td><InlineText label={`业绩 ${i + 1} 商圈`} value={rec.location} onChange={location => editRecord(i, { location })} /></td>
+              <td><InlineText label={`业绩 ${i + 1} 规模`} value={rec.scale} onChange={scale => editRecord(i, { scale })} /></td>
+              <td><InlineText label={`业绩 ${i + 1} 服务`} value={rec.service} onChange={service => editRecord(i, { service })} /></td>
+              <td data-preferred="true"><InlineText label={`业绩 ${i + 1} 成果`} value={rec.highlight} onChange={highlight => editRecord(i, { highlight })} /></td>
+            </tr>)}
+          </tbody>
+        </table>
+        {records.length < 4 && <ItemAction add label="添加业绩记录" onClick={() => onChange({
+          ...slide, records: [...records, { client: '新增标杆客户', location: '北京 CBD', service: '租户代表', scale: '2,000 ㎡', highlight: '补充量化降本或交付成果' }],
+        })} />}
+      </div>
+    </div>;
+  }
+  const media = slide.image ?? colliersDefaultMedia('case-landmark');
+  return <div className={styles.colliersCaseSpread}>
+    <div className={styles.colliersCaseLeft}>
+      <div className={styles.colliersCasePhoto}>
+        <PhotoPicker images={[media]} label="更换案例图片" buildingPhotos={buildingPhotos}
+          preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+          onSelect={image => onChange({ ...slide, image })} />
+      </div>
+      <dl className={styles.colliersCaseFacts}>
+        {slide.facts.map((item, i) => <div key={i}>
+          <dt><InlineText label={`案例指标 ${i + 1} 名称`} value={item.label} onChange={label => onChange({
+            ...slide, facts: slide.facts.map((f, idx) => idx === i ? { ...f, label } : f),
+          })} /></dt>
+          <dd><InlineText label={`案例指标 ${i + 1} 数值`} value={item.value} onChange={value => onChange({
+            ...slide, facts: slide.facts.map((f, idx) => idx === i ? { ...f, value } : f),
+          })} /></dd>
+        </div>)}
+      </dl>
+    </div>
+    <div className={styles.colliersCaseRight}>
+      <p className={styles.colliersCaseClient}>
+        <InlineText label="案例客户名称" value={slide.client} onChange={client => onChange({ ...slide, client })} />
+      </p>
+      <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+      <div className={styles.colliersCaseSteps}>
+        <section>
+          <span>01</span>
+          <div>
+            <h3>{tr('核心挑战', 'Challenge')}</h3>
+            <p><InlineText label="核心挑战" value={slide.challenge} onChange={challenge => onChange({ ...slide, challenge })} /></p>
+          </div>
+        </section>
+        <section>
+          <span>02</span>
+          <div>
+            <h3>{tr('高力策略', 'Strategy')}</h3>
+            <p><InlineText label="高力策略" value={slide.strategy} onChange={strategy => onChange({ ...slide, strategy })} /></p>
+          </div>
+        </section>
+        <section data-focus="true">
+          <span>03</span>
+          <div>
+            <h3>{tr('交付成果', 'Outcome')}</h3>
+            <p><InlineText label="交付成果" value={slide.outcome} onChange={outcome => onChange({ ...slide, outcome })} /></p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>;
+}
+
+function FeeStructureView({ slide, onChange, heading }: {
+  slide: SlideOf<'fee-structure'>; onChange: Update<SlideOf<'fee-structure'>>; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  const isTier = slide.variant === 'incentive-tiers';
+  const editRow = (index: number, patch: Partial<typeof slide.rows[number]>) => onChange({
+    ...slide, rows: slide.rows.map((row, i) => i === index ? { ...row, ...patch } : row),
+  });
+  return <div className={styles.colliersFeePage}>
+    <div className={styles.colliersFeeMain}>
+      {heading}
+      {slide.basis && <p className={styles.colliersFeeBasis}>
+        <InlineText label="收费口径说明" value={slide.basis} onChange={basis => onChange({ ...slide, basis: basis || undefined })} />
+      </p>}
+      <div className={`${styles.tableScroll} ${styles.itemGroup}`} role="region" aria-label="服务收费明细表" tabIndex={0}>
+        <table className={styles.bidTable}>
+          <thead>
+            <tr>
+              <th scope="col">{isTier ? tr('节费档位', 'Savings tier') : tr('服务阶段', 'Stage')}</th>
+              <th scope="col">{isTier ? tr('触发条件', 'Basis') : tr('核心交付', 'Deliverable')}</th>
+              <th scope="col">{isTier ? tr('激励费率', 'Fee rate') : tr('费用安排', 'Fee')}</th>
+              <th scope="col">{tr('结算节点', 'Milestone')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {slide.rows.map((row, i) => <tr key={i}>
+              <th scope="row"><InlineText label={`收费第 ${i + 1} 行阶段`} value={row.stage} onChange={stage => editRow(i, { stage })} /></th>
+              <td><InlineText label={`收费第 ${i + 1} 行交付`} value={row.deliverable} onChange={deliverable => editRow(i, { deliverable })} /></td>
+              <td data-preferred="true"><InlineText label={`收费第 ${i + 1} 行费用`} value={row.fee} onChange={fee => editRow(i, { fee })} /></td>
+              <td><InlineText label={`收费第 ${i + 1} 行节点`} value={row.trigger} onChange={trigger => editRow(i, { trigger })} /></td>
+            </tr>)}
+          </tbody>
+        </table>
+        {slide.rows.length < 5 && <ItemAction add label="添加收费阶段" onClick={() => onChange({
+          ...slide, rows: [...slide.rows, { stage: '新增阶段', deliverable: '补充核心交付成果', fee: '待约定', trigger: '节点确认' }],
+        })} />}
+      </div>
+      {(slide.totalLabel || slide.totalValue) && <div className={styles.colliersHighlightBand}>
+        <strong><InlineText label="结算原则标题" value={slide.totalLabel ?? tr('结算原则', 'Summary')}
+          onChange={totalLabel => onChange({ ...slide, totalLabel: totalLabel || undefined })} /></strong>
+        <span><InlineText label="结算原则内容" value={slide.totalValue ?? ''}
+          onChange={totalValue => onChange({ ...slide, totalValue: totalValue || undefined })} /></span>
+      </div>}
+    </div>
+    <aside className={styles.colliersFeeRail}>
+      <h3>{tr('利益绑定与服务边界', 'Alignment & scope')}</h3>
+      <Notes items={slide.commitments} bounds={[1, 3]} numbered label="服务承诺"
+        onChange={commitments => onChange({ ...slide, commitments })} />
+    </aside>
+  </div>;
+}
+
+function WorkstreamRoadmapView({ slide, onChange, heading }: {
+  slide: SlideOf<'workstream-roadmap'>; onChange: Update<SlideOf<'workstream-roadmap'>>; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  const cols = slide.periods.length;
+  return <div className={styles.colliersBidPage}>
+    {heading}
+    <div className={styles.colliersGantt} data-layout={slide.variant} style={{ '--periods': cols } as CSSProperties}>
+      <div className={styles.colliersGanttHeader}>
+        <span>{tr('专业工作流', 'Workstream')}</span>
+        {slide.periods.map((period, pi) => <span key={pi}>
+          <InlineText label={`阶段 ${pi + 1}`} value={period} onChange={value => onChange({
+            ...slide, periods: slide.periods.map((p, idx) => idx === pi ? value : p),
+          })} />
+        </span>)}
+      </div>
+      {slide.streams.map((stream, si) => <div key={si} className={styles.colliersGanttRow}>
+        <strong className={styles.colliersStreamName}>
+          <InlineText label={`工作流 ${si + 1} 名称`} value={stream.name} onChange={name => onChange({
+            ...slide, streams: slide.streams.map((s, idx) => idx === si ? { ...s, name } : s),
+          })} />
+        </strong>
+        <div className={styles.colliersGanttTrack} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+          {stream.tasks.map((task, ti) => {
+            const start = Math.max(0, Math.min(cols - 1, task.start)) + 1;
+            const span = Math.max(1, Math.min(cols - start + 1, task.span));
+            return <div key={ti} className={styles.colliersGanttBar} data-milestone={Boolean(task.milestone)} data-primary={si === 0}
+              style={{ gridColumn: `${start} / span ${span}` }}>
+              <InlineText label={`${stream.name} 任务 ${ti + 1}`} value={task.label} onChange={label => onChange({
+                ...slide,
+                streams: slide.streams.map((s, idx) => idx === si
+                  ? { ...s, tasks: s.tasks.map((t, tidx) => tidx === ti ? { ...t, label } : t) } : s),
+              })} />
+            </div>;
+          })}
+        </div>
+      </div>)}
+    </div>
+    {slide.checkpoint && <div className={styles.colliersHighlightBand}>
+      <strong><InlineText label="里程碑名称" value={slide.checkpoint.label}
+        onChange={label => onChange({ ...slide, checkpoint: { ...slide.checkpoint!, label } })} /></strong>
+      <span><InlineText label="里程碑内容" value={slide.checkpoint.value}
+        onChange={value => onChange({ ...slide, checkpoint: { ...slide.checkpoint!, value } })} /></span>
+    </div>}
+  </div>;
+}
+
 export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange }: {
   slide: PitchSlide;
   language?: PitchLanguage;
@@ -1397,7 +1686,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   const colliersShell = (slide.kind === 'cover' && isColliersShellVariant(slide.variant))
     || slide.kind === 'agenda'
     || (slide.kind === 'chapter-divider' && isColliersShellVariant(slide.variant))
-    || (slide.kind === 'closing-contact' && isColliersShellVariant(slide.variant));
+    || (slide.kind === 'closing-contact' && isColliersShellVariant(slide.variant))
+    || isColliersBidKind(slide.kind);
   const palette = isDarkHeroCover
     ? {
         canvas: theme.darkSurface,
@@ -1701,6 +1991,10 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       break;
     case 'property-gallery': body = <PropertyGallery slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'decision-matrix': body = <DecisionMatrix slide={slide} onChange={onChange} colors={theme.chart} />; break;
+    case 'scenario-options': body = <ScenarioOptionsView slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'case-study': body = <CaseStudyView slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
+    case 'fee-structure': body = <FeeStructureView slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'workstream-roadmap': body = <WorkstreamRoadmapView slide={slide} onChange={onChange} heading={heading} />; break;
   }
   const source = [
     slide.sourceNote,

@@ -1,4 +1,4 @@
-import { colliersDefaultMedia, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
+import { colliersDefaultMedia, createColliersBidSlide, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, modelPitchBrief, privatePitchPattern, publicPitchBrief } from './brief-material';
 import { createBidPage } from './bid-pages';
 import { pitchLocationFromCandidates } from './location-catalog';
@@ -231,6 +231,13 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         verdict: purpose, agenda: ['核对选址优先级', '比较候选楼宇', '明确首轮谈判事项'],
         ...(draft.variant === 'colliers-midnight' ? { image: colliersDefaultMedia('divider-midnight') }
           : draft.variant === 'colliers-light' ? { image: colliersDefaultMedia('divider-light') } : {}) };
+    case 'scenario-options':
+    case 'case-study':
+    case 'fee-structure':
+    case 'workstream-roadmap': {
+      const created = createColliersBidSlide(kind, id, plan.language);
+      return { ...created, variant: draft.variant, title } as PitchSlide;
+    }
     case 'executive-summary': {
       const shortlist = buildings.slice(0, 4);
       const cost = shortlist.length >= 2 && plan.scenario !== 'quarterly-brief' ? costSlide(shortlist, plan, market) : undefined;
