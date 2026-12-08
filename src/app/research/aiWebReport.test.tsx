@@ -204,13 +204,14 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByRole('heading', { name: page === 'hub' ? '北京写字楼市场季度研究' : aiReportFixture.headline })).toBeVisible();
   });
 
-  it('renders ResearchHubPage with edition switching, collapsible archive, unified submarkets, and two-tab AI reports', async () => {
+  it('renders ResearchHubPage with dynamic spotlight, unified extensible catalog, edition switching, and submarket shortcuts', async () => {
     render(<ResearchHubPage />);
 
     expect(await screen.findByRole('heading', { name: '北京写字楼市场季度研究', level: 1 })).toBeInTheDocument();
     expect(screen.getByText('56.9 万㎡')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /阅读本期季报/ })).toHaveAttribute('href', '/quarterly-research/v2');
-    expect(screen.getByRole('link', { name: /阅读洞察报告/ })).toHaveAttribute('href', '/occupier-insights/v2');
+    expect(screen.getByRole('link', { name: '中国企业办公需求洞察报告' })).toHaveAttribute('href', '/occupier-insights/v2');
+    expect(screen.getByRole('link', { name: '旧版对照' })).toHaveAttribute('href', '/occupier-insights');
     expect(screen.getByRole('link', { name: /进入完整图鉴/ })).toHaveAttribute('href', '/research/submarkets');
 
     // Direct portal links in top bar (no redundant drawer)
@@ -231,22 +232,75 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByRole('link', { name: /2026 Q2 新老版本对照/ })).toHaveAttribute('href', '/quarterly-research/compare?edition=2026Q2');
     expect(screen.getByRole('link', { name: /2026 Q3 老版演示稿/ })).toHaveAttribute('href', '/quarterly-research?edition=2026Q3');
 
-    // Featured AI reports visible by default with real data period label (not today's date)
+    // Default "全部研报" tab unifies publications, featured AI reports, and personal AI reports
     expect(screen.getByText('CBD 与望京-酒仙桥核心指标对标')).toBeInTheDocument();
     expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeInTheDocument();
-    expect(screen.getAllByText('2026 Q3 实时数据').length).toBeGreaterThan(0);
-    expect(screen.queryByText('科技总部 5,000 ㎡ 选址建议')).not.toBeInTheDocument();
-
-    // Switch to personal AI reports tab
-    fireEvent.click(screen.getByRole('tab', { name: /我的 AI 研报/ }));
     expect(screen.getByText('科技总部 5,000 ㎡ 选址建议')).toBeInTheDocument();
+    expect(screen.getAllByText('2026 Q3 实时数据').length).toBeGreaterThan(0);
+
+    // Filter to 正式刊物 tab (includes spotlight publication as well)
+    fireEvent.click(screen.getByRole('tab', { name: /正式刊物/ }));
+    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v2');
+    expect(screen.getByRole('link', { name: '中国企业办公需求洞察报告' })).toHaveAttribute('href', '/occupier-insights/v2');
     expect(screen.queryByText('CBD 与望京-酒仙桥核心指标对标')).not.toBeInTheDocument();
 
-    // Quick submarket link in unified atlas section
+    // Filter to personal AI reports tab
+    fireEvent.click(screen.getByRole('tab', { name: /我的 AI 研报/ }));
+    expect(screen.getByText('科技总部 5,000 ㎡ 选址建议')).toBeInTheDocument();
+    expect(screen.queryByText('中国企业办公需求洞察报告')).not.toBeInTheDocument();
+
+    // Quick submarket link in permanent spatial index band
     expect(screen.getByRole('link', { name: /望京-酒仙桥/ })).toHaveAttribute(
       'href',
       '/research/submarkets?submarket=%E6%9C%9B%E4%BA%AC-%E9%85%92%E4%BB%99%E6%A1%A5',
     );
+  });
+
+  it('scales cleanly when arbitrary future publications and more than 10 reports are supplied by the API', async () => {
+    const extraReports = Array.from({ length: 12 }, (_, idx) => ({
+      id: `extra-report-${idx + 1}`,
+      sourceKind: 'live_benchmark' as const,
+      composition: 'submarket_comparison' as const,
+      compositionLabel: '专题研报',
+      title: `拓展研报条目 ${idx + 1}`,
+      question: `验证第 ${idx + 1} 篇动态研报的可扩展目录承接能力`,
+      updatedAt: '2026-12-08T10:00:00Z',
+      tag: '行业白皮书',
+    }));
+    activeHubFixture = {
+      ...hubAdminFixture,
+      publications: [
+        {
+          id: 'esg-outlook-2027',
+          category: 'special',
+          categoryLabel: 'ESG 专题',
+          title: '2027 北京绿色办公楼溢价白皮书',
+          summary: '评估 LEED 与碳中和认证对核心写字楼租金与去化的长期影响。',
+          href: '/research/submarkets',
+          periodLabel: '2027 展望',
+          featured: true,
+        },
+        {
+          id: 'park-investment-2026',
+          category: 'special',
+          categoryLabel: '产业园专题',
+          title: '北京产业园研发办公资产估值研究',
+          summary: '梳理亦庄、上地与北清路片区研发园区租户结构变化。',
+          href: '/research/submarkets?submarket=%E4%BA%A6%E5%BA%84',
+          periodLabel: '2026 下半年',
+        },
+      ],
+      aiReports: extraReports,
+    };
+
+    render(<ResearchHubPage />);
+
+    expect(await screen.findByRole('heading', { name: '2027 北京绿色办公楼溢价白皮书', level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('北京产业园研发办公资产估值研究')).toBeInTheDocument();
+    expect(screen.queryByText('拓展研报条目 12')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /展开其余 3 篇研报/ }));
+    expect(screen.getByText('拓展研报条目 12')).toBeInTheDocument();
   });
 
   it('promotes Occupier Insights to the flagship lead without a locked placeholder for non-admin users', async () => {
@@ -285,15 +339,17 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeInTheDocument();
     expect(screen.queryByText('CBD 与望京-酒仙桥核心指标对标')).not.toBeInTheDocument();
 
-    // Mid-word caret edit into cross-tab match ("科技总部" is in 我的 AI 研报)
+    // Switch to 精选专题 tab and search for an item that only exists in 我的 AI 研报
+    fireEvent.click(screen.getByRole('tab', { name: /精选专题/ }));
+    searchInput.focus();
     fireEvent.change(searchInput, { target: { value: '科技总部' } });
     searchInput.setSelectionRange(2, 2);
     expect(searchInput).toHaveFocus();
     expect(searchInput.selectionStart).toBe(2);
-    expect(screen.getByText(/没有找到与“科技总部”匹配的精选专题/)).toBeInTheDocument();
+    expect(screen.getByText(/当前分类下没有找到与“科技总部”匹配的研报/)).toBeInTheDocument();
 
-    // Cross-tab hint lets user jump directly to matching personal report
-    fireEvent.click(screen.getByRole('button', { name: /查看「我的 AI 研报」（1）/ }));
+    // Cross-tab hint lets user jump directly to all matching reports
+    fireEvent.click(screen.getByRole('button', { name: /查看全部匹配（1）/ }));
     expect(screen.getByText('科技总部 5,000 ㎡ 选址建议')).toBeInTheDocument();
 
     // Clear button restores focus to the search input

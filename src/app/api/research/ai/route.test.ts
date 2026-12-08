@@ -87,32 +87,41 @@ describe('research hub api endpoint security and summary payload', () => {
     expect(res.headers.get('cache-control')).toContain('no-store');
   });
 
-  it('returns real quarterly edition summaries and latest data period for authorized admins', async () => {
+  it('returns real quarterly edition summaries, publications catalog, and latest data period for authorized admins', async () => {
     const res = await GET(makeRequest('admin'));
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       payload: {
         canAccessQuarterly: boolean;
         latestDataPeriod: string | null;
+        publications?: Array<{ id: string; featured?: boolean }>;
         quarterlyEditions?: Array<{ edition: string; metrics: Array<{ label: string; value: string }> }>;
       };
     };
     expect(body.payload.canAccessQuarterly).toBe(true);
     expect(body.payload.latestDataPeriod).toBe('2026 Q3');
+    expect(body.payload.publications?.map(p => p.id)).toEqual(['beijing-office-quarterly', 'occupier-insights']);
+    expect(body.payload.publications?.[0].featured).toBe(true);
     expect(body.payload.quarterlyEditions?.map(e => e.edition)).toEqual(['2026Q3', '2026Q2']);
     expect(body.payload.quarterlyEditions?.[0].metrics.some(m => m.value.includes('56.9'))).toBe(true);
     expect(body.payload.quarterlyEditions?.[1].metrics.some(m => m.value.includes('17.5'))).toBe(true);
   });
 
-  it('omits quarterly edition summaries for viewer, editor, and impersonated sessions', async () => {
+  it('omits quarterly edition summaries and quarterly publication for viewer, editor, and impersonated sessions', async () => {
     for (const req of [makeRequest('viewer'), makeRequest('editor'), makeRequest('admin', 'viewer')]) {
       const res = await GET(req);
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
-        payload: { canAccessQuarterly: boolean; quarterlyEditions?: unknown };
+        payload: {
+          canAccessQuarterly: boolean;
+          publications?: Array<{ id: string; featured?: boolean }>;
+          quarterlyEditions?: unknown;
+        };
       };
       expect(body.payload.canAccessQuarterly).toBe(false);
       expect(body.payload.quarterlyEditions).toBeUndefined();
+      expect(body.payload.publications?.map(p => p.id)).toEqual(['occupier-insights']);
+      expect(body.payload.publications?.[0].featured).toBe(true);
     }
   });
 });

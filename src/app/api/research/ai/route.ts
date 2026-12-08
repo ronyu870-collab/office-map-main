@@ -6,6 +6,7 @@ import { loadQuarterlyEditionSummaries } from '@/src/lib/quarterly-research/flag
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { parseUserRole } from '@/src/types/auth';
 import { listAiWebReports } from '@/src/lib/research-studio/aiReportService';
+import { buildResearchPublications } from '@/src/lib/research-studio/publicationCatalog';
 import type { ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
 
 export const dynamic = 'force-dynamic';
@@ -82,10 +83,16 @@ export async function GET(request: NextRequest) {
       readLatestFormalQuarter(client),
     ]);
 
+    const publications = buildResearchPublications({
+      canAccessQuarterly,
+      quarterlyEditions: canAccessQuarterly ? quarterlyEditions : [],
+    });
+
     const payload: ResearchHubPayload = {
       generatedAt: new Date().toISOString(),
       userRole: role,
       canAccessQuarterly,
+      publications,
       ...(canAccessQuarterly ? { quarterlyEditions } : {}),
       latestDataPeriod,
       aiReports,

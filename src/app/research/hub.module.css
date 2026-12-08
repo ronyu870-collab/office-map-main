@@ -22,7 +22,7 @@
   padding-inline: clamp(16px, 3vw, 32px);
 }
 
-/* Band 0: Crisp Top Navigation Bar on Warm Ivory */
+/* Band 0: Quiet Top Bar on Warm Ivory */
 .topBar {
   position: sticky;
   top: 0;
@@ -37,7 +37,7 @@
   margin: 0 auto;
   padding: 10px clamp(16px, 3vw, 32px);
   display: grid;
-  grid-template-columns: auto minmax(200px, 300px) auto;
+  grid-template-columns: auto minmax(220px, 340px) auto;
   align-items: center;
   gap: 20px;
   min-height: 58px;
@@ -171,10 +171,10 @@
   flex-direction: column;
 }
 
-/* Band 1: Warm Alabaster Full-Bleed Hero Band */
+/* Band 1: Full-Bleed Warm Alabaster Spotlight */
 .heroBand {
   background: var(--hub-stone);
-  padding-block: clamp(36px, 4.6vw, 56px);
+  padding-block: clamp(36px, 4.4vw, 54px);
 }
 
 .leadSpread {
@@ -370,74 +370,68 @@
   display: block;
 }
 
-/* Band 2: Full-Bleed Warm Ivory Section — Clear Architectural Tonal Boundary */
+/* Band 2: Full-Bleed Warm Ivory — Unified Extensible Research Catalog */
 .ivoryBand {
   background: var(--hub-ivory);
   border-top: 1px solid var(--hub-rule);
   border-bottom: 1px solid var(--hub-rule);
-  padding-block: clamp(36px, 4.4vw, 52px);
+  padding-block: clamp(40px, 4.8vw, 56px);
 }
 
-.dualGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: clamp(28px, 4.2vw, 56px);
-  align-items: stretch;
-}
-
-.dualGridSingle {
-  grid-template-columns: 1fr;
-}
-
-.editorialCol {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 18px;
-  min-width: 0;
-}
-
-.editorialColSplit {
-  padding-left: clamp(28px, 4vw, 52px);
-  border-left: 1px solid var(--hub-rule);
-}
-
-.colTop {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.colHeaderRow {
+.sectionHeader {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: baseline;
+  gap: 28px;
   flex-wrap: wrap;
 }
 
-.colTitle {
+.sectionTitle {
   margin: 0;
   font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
-  font-size: clamp(21px, 1.6vw, 24px);
+  font-size: clamp(21px, 1.6vw, 25px);
   line-height: 1.3;
   font-weight: 600;
   color: var(--rs-ink);
 }
 
-.colDesc {
-  margin: 0;
-  max-width: 38em;
-  font-size: var(--rs-fs-meta);
-  line-height: 1.7;
-  color: var(--rs-ink-muted);
+.tabGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
 }
 
-.colActions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+.tabBtn {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--rs-ink-soft);
+  font-size: var(--rs-fs-meta);
+  font-weight: 500;
+  padding: 4px 0 6px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.tabBtn:hover {
+  color: var(--rs-ink);
+}
+
+.tabBtnActive {
+  color: var(--rs-ink);
+  font-weight: 600;
+  border-bottom-color: var(--rs-brand);
 }
 
 .inlineAction,
@@ -486,153 +480,63 @@
   color: var(--rs-brand);
 }
 
-/* Aligned Footnote Strip Across Both Columns */
-.colFootnoteMetrics {
-  margin: 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--hub-rule);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px 28px;
-}
-
-.footnoteMetricItem {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  min-height: 36px;
-}
-
-.footnoteMetricVal {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--rs-ink);
-}
-
-.footnoteMetricLbl {
-  margin: 0;
-  font-size: 13px;
-  color: var(--rs-ink-muted);
-}
-
-.submarketList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--hub-rule);
-}
-
-.submarketLink {
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  font-size: var(--rs-fs-meta);
-  color: var(--rs-ink);
-  text-decoration: none;
-  white-space: nowrap;
-  transition: color 140ms ease;
-}
-
-.submarketLink:hover {
-  color: var(--rs-brand);
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-
-.directoryEmpty {
-  margin: 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--hub-rule);
-  font-size: var(--rs-fs-meta);
-  color: var(--rs-ink-muted);
-}
-
-/* Band 3: Alabaster Stone Full-Bleed Band — Editorial AI Index */
-.stoneBand {
-  background: var(--hub-stone);
-  padding-block: clamp(40px, 4.8vw, 56px);
-}
-
-.sectionHeader {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-bottom: 18px;
-}
-
-.headerLeft {
-  display: flex;
-  align-items: baseline;
-  gap: 28px;
-  flex-wrap: wrap;
-}
-
-.sectionTitle {
-  margin: 0;
-  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
-  font-size: clamp(21px, 1.6vw, 24px);
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--rs-ink);
-}
-
-.tabGroup {
-  display: inline-flex;
-  align-items: center;
-  gap: 20px;
-}
-
-.tabBtn {
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--rs-ink-soft);
-  font-size: var(--rs-fs-meta);
-  font-weight: 500;
-  padding: 4px 0 6px;
-  cursor: pointer;
-  font-family: inherit;
-  white-space: nowrap;
-  transition: color 140ms ease, border-color 140ms ease;
-}
-
-.tabBtn:hover {
-  color: var(--rs-ink);
-}
-
-.tabBtnActive {
-  color: var(--rs-ink);
-  font-weight: 600;
-  border-bottom-color: var(--rs-brand);
-}
-
 .indexList {
   display: flex;
   flex-direction: column;
   border-top: 1.5px solid var(--hub-rule-strong);
 }
 
-.indexRow {
+.indexRowWrap {
+  position: relative;
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr) auto;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 20px;
   padding: 18px 10px;
   margin-inline: -10px;
-  border-radius: 6px;
-  text-decoration: none;
-  color: inherit;
   border-bottom: 1px solid var(--hub-rule);
+  border-radius: 6px;
   transition: background-color 140ms ease;
 }
 
-.indexRow:hover {
-  background: var(--hub-ivory);
+.indexRowWrap:hover {
+  background: var(--hub-stone);
+}
+
+.indexTitleRow {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.indexTitleLink {
+  text-decoration: none;
+  color: inherit;
+}
+
+.indexTitleLink::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.rowSecondaryLink {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--rs-ink-soft);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.rowSecondaryLink:hover {
+  color: var(--rs-brand);
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .indexCategory {
@@ -655,7 +559,7 @@
   transition: color 140ms ease;
 }
 
-.indexRow:hover .indexTitle {
+.indexRowWrap:hover .indexTitle {
   color: var(--rs-brand);
 }
 
@@ -673,6 +577,8 @@
   align-items: center;
   gap: 14px;
   white-space: nowrap;
+  text-decoration: none;
+  color: inherit;
 }
 
 .indexMeta {
@@ -685,9 +591,34 @@
   transition: color 140ms ease, transform 140ms ease;
 }
 
-.indexRow:hover .indexArrow {
+.indexRowWrap:hover .indexArrow {
   color: var(--rs-brand);
   transform: translate(2px, -1px);
+}
+
+.loadMoreBar {
+  display: flex;
+  justify-content: center;
+  padding-top: 22px;
+}
+
+.loadMoreBtn {
+  min-height: 40px;
+  padding: 0 20px;
+  border: 1px solid var(--hub-rule-strong);
+  border-radius: var(--rs-radius-pill);
+  background: transparent;
+  color: var(--rs-ink-muted);
+  font-size: var(--rs-fs-meta);
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.loadMoreBtn:hover {
+  border-color: var(--rs-brand);
+  color: var(--rs-brand);
 }
 
 .emptyPanel {
@@ -717,6 +648,81 @@
   align-items: center;
   gap: 18px;
   flex-wrap: wrap;
+}
+
+/* Band 3: Full-Bleed Alabaster Stone — Permanent Spatial Submarket Index */
+.stoneBand {
+  background: var(--hub-stone);
+  padding-block: clamp(36px, 4.4vw, 48px);
+}
+
+.atlasRow {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  gap: clamp(24px, 4vw, 56px);
+  align-items: center;
+}
+
+.atlasIntro {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.atlasHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.atlasActions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.atlasDesc {
+  margin: 0;
+  font-size: var(--rs-fs-meta);
+  line-height: 1.7;
+  color: var(--rs-ink-muted);
+}
+
+.submarketCol {
+  padding-left: clamp(24px, 3.6vw, 48px);
+  border-left: 1px solid var(--hub-rule);
+}
+
+.submarketList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+}
+
+.submarketLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.submarketLink:hover {
+  color: var(--rs-brand);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.directoryEmpty {
+  margin: 0;
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
 }
 
 /* Footer Band */
@@ -777,7 +783,9 @@
 .quietBtn:focus-visible,
 .submarketLink:focus-visible,
 .tabBtn:focus-visible,
-.indexRow:focus-visible,
+.indexTitleLink:focus-visible,
+.rowSecondaryLink:focus-visible,
+.loadMoreBtn:focus-visible,
 .statusLink:focus-visible,
 .retryBtn:focus-visible {
   outline: 2px solid var(--rs-brand);
@@ -786,15 +794,15 @@
 }
 
 /* Responsive */
-@media (max-width: 1080px) {
-  .dualGrid {
+@media (max-width: 1040px) {
+  .atlasRow {
     grid-template-columns: 1fr;
-    gap: 32px;
+    gap: 20px;
   }
 
-  .editorialColSplit {
+  .submarketCol {
     padding-left: 0;
-    padding-top: 32px;
+    padding-top: 18px;
     border-left: 0;
     border-top: 1px solid var(--hub-rule);
   }
@@ -842,7 +850,14 @@
     font-size: 18px;
   }
 
-  .indexRow {
+  .tabGroup {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    padding-bottom: 2px;
+  }
+
+  .indexRowWrap {
     grid-template-columns: 1fr;
     gap: 6px;
     padding: 16px 4px;
@@ -878,9 +893,11 @@
   .quietBtn,
   .submarketLink,
   .tabBtn,
-  .indexRow,
+  .indexRowWrap,
   .indexTitle,
-  .indexArrow {
+  .indexArrow,
+  .rowSecondaryLink,
+  .loadMoreBtn {
     transition: none;
   }
 }
