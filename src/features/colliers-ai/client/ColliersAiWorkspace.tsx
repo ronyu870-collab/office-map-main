@@ -11,7 +11,7 @@ import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { runAbortable } from '@/src/lib/requestTimeout';
 import {
   ColliersAiClientError, createConversation, createConversationChat, deleteConversationById, errorCode,
-  fetchAiStatus, fetchMapSelection, fetchConversationDetail, fetchConversations, friendlyError, renameConversationById, retryMessageIdFromConflict,
+  fetchAiStatus, fetchMapSelection, fetchConversationDetail, fetchConversations, friendlyError, parseBriefImage, renameConversationById, retryMessageIdFromConflict,
 } from './api';
 import { cleanConversationTitle } from '../conversation-title';
 import { aiConversationId } from '../conversation-link';
@@ -20,7 +20,7 @@ import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intel
 import { clearDrafts, isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
 import { MessageContent, toolProgress, toolProgressSteps } from './MessageContent';
-import { activeMentionQuery, applyMention, collectMentionCandidates, filterMentionCandidates, formatBriefMaterialPrompt } from './composerHelpers';
+import { activeMentionQuery, appendImageBriefPrompt, applyMention, collectMentionCandidates, filterMentionCandidates, formatBriefMaterialPrompt } from './composerHelpers';
 import { followUps } from './followUps';
 import { EMPTY_DRAFT, STARTER_PROMPTS, STARTER_PROMPT_LABELS, type ConversationSummary } from './types';
 import styles from './workspace.module.css';
@@ -39,7 +39,11 @@ const REASONING_MODES = [
   { id: 'deep', label: '深度' },
 ] as const;
 type ReasoningMode = (typeof REASONING_MODES)[number]['id'];
-const BRIEF_IMPORT_ACCEPT = '.xlsx,.xls,.csv,.pdf,.txt,.md';
+const BRIEF_IMPORT_ACCEPT = '.xlsx,.xls,.csv,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif';
+const BRIEF_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const BRIEF_IMAGE_EXTENSION = /\.(?:png|jpe?g|webp|gif)$/i;
+const BRIEF_IMAGE_MIME = /^image\/(?:png|jpeg|webp|gif)$/i;
+const isImageFile = (file: File) => file.type.startsWith('image/') || BRIEF_IMAGE_EXTENSION.test(file.name);
 const subscribeWide = (change: () => void) => {
   const query = window.matchMedia(WIDE);
   query.addEventListener('change', change);
@@ -72,6 +76,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
   const [access, setAccess] = useState<Access>('loading');
   const [attempt, setAttempt] = useState(0);
   const [modelAvailable, setModelAvailable] = useState(false);
+  const [briefImageAvailable, setBriefImageAvailable] = useState(false);
   const [checkingModel, setCheckingModel] = useState(false);
   const checkSession = useCallback((error: unknown, workspaceAccess = false) => {
     const code = errorCode(error);
@@ -88,6 +93,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
       if (controller.signal.aborted) return;
       setAccess(result.enabled ? 'available' : 'disabled');
       setModelAvailable(result.model.available);
+      setBriefImageAvailable(result.briefImageAvailable);
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (!checkSession(error, true)) setAccess(current => current === 'available' ? current : 'unavailable');
@@ -109,7 +115,8 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
       setAttempt(value => value + 1);
     }}>重新检查</button>} />;
     case 'available': return <Workspace onAccessError={checkSession} draftScope={draftScope} identity={identity} modelAvailable={modelAvailable}
-      checkingModel={checkingModel} onCheckModel={() => { setCheckingModel(true); setAttempt(value => value + 1); }} />;
+      briefImageAvailable={briefImageAvailable} checkingModel={checkingModel}
+      onCheckModel={() => { setCheckingModel(true); setAttempt(value => value + 1); }} />;
   }
 }
 
@@ -117,10 +124,11 @@ type ActiveConversation = ReturnType<typeof createConversationChat> & { referenc
 type Notice = { message: string; stopped?: boolean };
 type UnconfirmedTurn = { conversationId: string; assistant: UIMessage; stopped: boolean };
 type WorkspaceOperation = 'chat' | 'history' | 'rename';
+type BriefImagePreview = { file: File; url: string; slotKey: string; clientRequestId: string };
 
-function Workspace({ onAccessError, draftScope, identity, modelAvailable, checkingModel, onCheckModel }: {
+function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefImageAvailable, checkingModel, onCheckModel }: {
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean; draftScope: string | null; modelAvailable: boolean;
-  identity: HandoffIdentity | null; checkingModel: boolean; onCheckModel: () => void;
+  identity: HandoffIdentity | null; briefImageAvailable: boolean; checkingModel: boolean; onCheckModel: () => void;
 }) {
   const wide = useSyncExternalStore(subscribeWide, isWide, serverIsWide);
   const [sidebar, setSidebar] = useState(true);
@@ -156,6 +164,16 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   const [reasoningMode, setReasoningMode] = useState<ReasoningMode>('auto');
   const [mention, setMention] = useState<{ slotKey: string; start: number; caret: number; query: string } | null>(null);
   const [importingBrief, setImportingBrief] = useState(false);
+  const [imagePreview, setImagePreview] = useState<BriefImagePreview | null>(null);
+  const [recognizingImage, setRecognizingImage] = useState(false);
+  const imageImport = useRef<{ preview: BriefImagePreview; controller?: AbortController } | null>(null);
+  const releaseImagePreview = useCallback(() => {
+    const current = imageImport.current;
+    if (!current) return;
+    imageImport.current = null;
+    current.controller?.abort();
+    URL.revokeObjectURL(current.preview.url);
+  }, []);
   const operation = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const briefInput = useRef<HTMLInputElement>(null);
@@ -168,6 +186,12 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   const composing = useRef(false);
   const draftKey = active?.reference.id ?? (drafts.selected && isNewDraftSlot(drafts.selected) ? drafts.selected : 'new');
   const draft: DraftSlot = drafts.slots[draftKey] ?? EMPTY_DRAFT;
+  const preview = imagePreview?.slotKey === draftKey ? imagePreview : null;
+  const imageUnavailable = busy || listState === 'loading' ? '请等当前会话操作完成后再识别。'
+    : importingBrief ? '请等需求文件解析完成后再识别。'
+      : checkingModel ? '正在检查截图识别是否可用…'
+        : !briefImageAvailable ? '截图识别暂不可用。' : '';
+  useLayoutEffect(() => () => releaseImagePreview(), [draftKey, releaseImagePreview]);
   useEffect(() => {
     currentDraftKey.current = draftKey;
     activeMessageCount.current = active?.chat.messages.length ?? 0;
@@ -304,6 +328,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
   }
 
   function startNew() {
+    clearImagePreview();
     restoreSlot.current = undefined;
     if (restoreOperation.current) {
       restoreOperation.current.abort();
@@ -319,6 +344,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
 
   function begin(kind: WorkspaceOperation) {
     if (operation.current || listState === 'loading') return null;
+    if (kind === 'chat' || kind === 'history') clearImagePreview();
     const controller = new AbortController();
     operation.current = controller;
     setBusy(kind);
@@ -603,8 +629,77 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
     });
   }
 
+  function clearImagePreview() {
+    releaseImagePreview();
+    setImagePreview(null);
+    setRecognizingImage(false);
+  }
+
+  function previewBriefImage(file: File) {
+    clearImagePreview();
+    setNotice(null);
+    setMention(null);
+    if (!file.size || file.size > BRIEF_IMAGE_MAX_BYTES) {
+      setNotice({ message: file.size ? '截图不能超过 4 MB，请裁剪或压缩后重试。' : '请选择非空的截图文件。', stopped: true });
+      return;
+    }
+    if (!BRIEF_IMAGE_EXTENSION.test(file.name) && !BRIEF_IMAGE_MIME.test(file.type)) {
+      setNotice({ message: '请选择 PNG、JPEG、WebP 或 GIF 图片。', stopped: true });
+      return;
+    }
+    const preview = { file, clientRequestId: crypto.randomUUID(), url: URL.createObjectURL(file), slotKey: draftKey };
+    imageImport.current = { preview };
+    setImagePreview(preview);
+  }
+
+  async function confirmBriefImage() {
+    const current = imageImport.current;
+    if (!current || current.controller || current.preview.slotKey !== draftKey || imageUnavailable || operation.current) return;
+    const controller = new AbortController();
+    current.controller = controller;
+    setRecognizingImage(true);
+    setNotice(null);
+    try {
+      const { file, clientRequestId } = current.preview;
+      const result = await parseBriefImage(file, clientRequestId, controller.signal);
+      if (imageImport.current !== current || controller.signal.aborted) return;
+      clearImagePreview();
+      if (result.status !== 'recognized' || !result.prompt.trim()) {
+        setNotice({ message: result.status !== 'recognized' ? result.message : '截图中未识别到可用的选址需求或租赁报价。', stopped: true });
+        input.current?.focus();
+        return;
+      }
+      const latestSlot = savedDrafts.current.slots[draftKey] ?? EMPTY_DRAFT;
+      const text = appendImageBriefPrompt(latestSlot.text, result.prompt);
+      if (text === null) {
+        setNotice({ message: '追加截图内容会超过 8000 字，原草稿已保留。请缩短草稿后重试。', stopped: true });
+        return;
+      }
+      updateDraft(draftKey, { ...latestSlot, text, pending: undefined });
+      setNotice({ message: '已从截图整理需求草稿，请核对面积、预算和报价口径后再发送', stopped: true });
+      input.current?.focus();
+    } catch (error) {
+      if (imageImport.current !== current || controller.signal.aborted || onAccessError(error)) return;
+      const code = errorCode(error);
+      const message = error instanceof ColliersAiClientError && (code === 'INVALID_INPUT' || code === 'CONFLICT') ? error.message
+        : code === 'DISCONNECTED' || code === 'TIMEOUT' ? '未收到截图识别结果，可再次确认同一张截图。重复确认不会再次计费。'
+          : friendlyError(error);
+      setNotice({ message, stopped: true });
+    } finally {
+      if (imageImport.current === current) {
+        current.controller = undefined;
+        setRecognizingImage(false);
+      }
+    }
+  }
+
   async function importBriefFile(file: File | undefined) {
     if (!file || importingBrief || busy === 'chat') return;
+    if (isImageFile(file)) {
+      previewBriefImage(file);
+      return;
+    }
+    clearImagePreview();
     const targetSlotKey = draftKey;
     const initialMsgCount = activeMessageCount.current;
     setImportingBrief(true);
@@ -628,7 +723,6 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
       }
     } finally {
       setImportingBrief(false);
-      if (briefInput.current) briefInput.current.value = '';
     }
   }
 
@@ -712,6 +806,12 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
                       pending: text.trim() === draft.text.trim() ? draft.pending : undefined });
                     syncMention(text, event.target.selectionStart);
                     setNotice(null);
+                  }} onPaste={event => {
+                    const file = Array.from(event.clipboardData.files ?? []).find(isImageFile)
+                      ?? Array.from(event.clipboardData.items ?? []).find(item => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+                    if (!file) return;
+                    event.preventDefault();
+                    previewBriefImage(file);
                   }} onClick={event => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
                   onKeyUp={event => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
                   onCompositionStart={() => { composing.current = true; pendingAutoSubmit.current = false; setMention(null); }}
@@ -728,6 +828,21 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
                     setMention(null);
                     if (canSend) void submit();
                   }} />
+                {preview && <div className={styles.imagePreview} role="region" aria-label="截图识别确认">
+                  {/* A local blob preview should never go through the image optimizer. */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={preview.url} alt="" width={56} height={56} />
+                  <div className={styles.imagePreviewDetails}>
+                    <p><strong>{preview.file.name}</strong> <span>{Math.ceil(preview.file.size / 1024).toLocaleString('zh-CN')} KB</span></p>
+                    <p>原图仅用于本次识别，不会保存。发送前请确认已遮挡客户名、手机号及内部底价。</p>
+                    {(imageUnavailable || recognizingImage) && <p role="status">{imageUnavailable || '正在识别截图…'}</p>}
+                  </div>
+                  <div className={styles.imagePreviewActions}>
+                    <button type="button" onClick={() => { clearImagePreview(); input.current?.focus(); }}>取消</button>
+                    <button type="button" className={styles.imageConfirm} disabled={!!imageUnavailable || recognizingImage}
+                      onClick={() => void confirmBriefImage()}>确认识别并填入草稿</button>
+                  </div>
+                </div>}
                 <div className={styles.composerActions}>
                   <div className={styles.composerToolbar}>
                     <div className={styles.modeSwitch} role="group" aria-label="思考深度">
@@ -743,7 +858,11 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, checki
                       <AtSign aria-hidden />引用
                     </button>
                     <input ref={briefInput} type="file" accept={BRIEF_IMPORT_ACCEPT} aria-label="导入需求文件"
-                      className={styles.srOnly} onChange={event => void importBriefFile(event.target.files?.[0])} />
+                      className={styles.srOnly} onChange={event => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = '';
+                        void importBriefFile(file);
+                      }} />
                     <button type="button" className={styles.toolTrigger} disabled={busy === 'chat' || importingBrief}
                       onClick={() => briefInput.current?.click()}>
                       <Paperclip aria-hidden />{importingBrief ? '正在解析…' : '导入需求'}

@@ -1,5 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/v2/ai/brief-image/route.ts": {
+      "supportsCancellation": true
+    }
+  },
   "git": {
     "deploymentEnabled": {
       "**": false,

@@ -61,6 +61,12 @@ export function applyMention(text: string, start: number, caret: number, value: 
   return { text: `${prefix}${inserted}${suffix}`, caret: prefix.length + inserted.length };
 }
 
+/** Keep the screenshot's review notice and the entire existing draft together. */
+export function appendImageBriefPrompt(draft: string, prompt: string): string | null {
+  const combined = draft.trim() ? `${draft}\n\n${prompt}` : prompt;
+  return combined.length <= 8000 ? combined : null;
+}
+
 export function formatBriefMaterialPrompt(filename: string, material: BriefMaterial): string {
   const parts: string[] = [];
   if (material.markets.length) parts.push(`目标片区：${material.markets.join('、')}`);

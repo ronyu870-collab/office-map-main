@@ -23,7 +23,7 @@ import { checkDeliveryConsistency } from './deliveryConsistency';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
 import { conversationMemory, structuredWorkingState, workingScope } from './memory';
-import { controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
+import { briefImageModelAvailable, controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { buildColliersAiSystemPrompt } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
@@ -36,6 +36,8 @@ import { feedbackReasons, type FeedbackReason } from '../feedback';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { buildTurnBundle } from './turnBundle';
+import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
+import { InvalidBriefImage, readBriefImage, recognizeBriefImage } from './briefImage';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const REQUEST_BODY_TIMEOUT_MS = 15_000;
@@ -102,11 +104,12 @@ type RequestContext = {
   request: Request; startedAt: number; client: SupabaseClient; actor: VerifiedQueryIdentity; authority: DataAuthority;
   keys?: AuditKeys; feature: ReturnType<typeof getColliersAiV2Status>;
 };
-export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { always?: boolean } = {}) {
+export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { always?: boolean; rejectImpersonation?: boolean } = {}) {
   return async (request: Request) => {
     const startedAt = performance.now();
     try {
       if (!request.headers.has('authorization')) throw new ColliersError('UNAUTHENTICATED');
+      if (options.rejectImpersonation && request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new ColliersError('FORBIDDEN');
       const { client, keys } = dependencies();
       const actor = await verifyQueryIdentity(request, client);
       const feature = getColliersAiV2Status(actor);
@@ -146,7 +149,8 @@ async function body(request: Request, sizeError: 'LIMIT_REACHED' | 'INVALID_INPU
 
 export const status = withAiRequest(async ({ client, request, actor, feature }) => {
   const control = await readModelControl(client, actor, request.signal);
-  return json({ ...feature, model: modelRoleSummary(control, actor.actorId) });
+  return json({ ...feature, model: modelRoleSummary(control, actor.actorId),
+    briefImageAvailable: briefImageModelAvailable(control, actor.actorId) });
 }, { always: true });
 
 export const listConversations = withAiRequest(async data => {
@@ -217,6 +221,39 @@ async function auditRequest(data: RequestContext, requestId: string, text: strin
   return audit;
 }
 
+export const briefImage = withAiRequest(async data => {
+  const { actor, client, request, authority } = data;
+  if (actor.actorId !== actor.effectiveUserId) throw new ColliersError('FORBIDDEN');
+  const input = await readBriefImage(request, REQUEST_BODY_TIMEOUT_MS)
+    .then(image => ({ image }), (error: unknown) => ({ error }));
+  const requestId = 'image' in input ? stableRequestId(['colliers-ai-v2-brief-image/1', actor.actorId,
+    input.image.clientRequestId, createHash('sha256').update(input.image.bytes).digest('hex')]) : randomUUID();
+  const metadata = 'image' in input ? { mimeType: input.image.mimeType, byteLength: input.image.byteLength } : undefined;
+  const audit = await auditRequest(data, requestId, '', 'brief_image', undefined, metadata).catch((error: unknown) => {
+    if (error instanceof ColliersError && error.code === 'CONFLICT') return null;
+    throw error;
+  });
+  if (!audit) return json({ error: { code: 'CONFLICT',
+    message: '这次截图识别已受理，重复确认不会再次计费。如需重新识别，请取消后重新选图。' } }, 409);
+  try {
+    if ('error' in input) throw input.error;
+    const checkAuthority = (signal: AbortSignal) => mayReadBusinessEvidence(
+      context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
+    const control = await readModelControl(client, actor, request.signal);
+    const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: 'internal',
+      control, signal: request.signal, checkAuthority, visionOnly: true });
+    const result = await recognizeBriefImage(input.image, runtime, request.signal);
+    await checkAuthority(request.signal);
+    await audit.append(requestId, 'succeeded', { status: 'completed' });
+    return json(result);
+  } catch (error) {
+    const { error: failure, status } = errorDetails(error);
+    await audit.append(requestId, failure.code === 'ABORTED' ? 'cancelled' : 'failed', { failureCode: failure.code }).catch(() => undefined);
+    if (error instanceof InvalidBriefImage) return json({ error: { ...failure, message: error.hint } }, status);
+    throw error;
+  }
+}, { rejectImpersonation: true });
+
 async function retryableReplay(data: RequestContext, store: ConversationStore, conversationId: string, requestId: string, messageId: string) {
   const { client, actor, request, authority } = data;
   // The owned status RPC verifies the audit chain and current login, and its terminal states cannot reopen.
@@ -232,7 +269,11 @@ async function retryableReplay(data: RequestContext, store: ConversationStore, c
 }
 
 function turnRequestId(actorId: string, conversationId: string, messageId: string) {
-  const bytes = createHash('sha256').update(JSON.stringify(['colliers-ai-v2-turn/1', actorId, conversationId, messageId])).digest().subarray(0, 16);
+  return stableRequestId(['colliers-ai-v2-turn/1', actorId, conversationId, messageId]);
+}
+
+function stableRequestId(parts: readonly string[]) {
+  const bytes = createHash('sha256').update(JSON.stringify(parts)).digest().subarray(0, 16);
   bytes[6] = (bytes[6] & 15) | 128;
   bytes[8] = (bytes[8] & 63) | 128;
   const hex = bytes.toString('hex');

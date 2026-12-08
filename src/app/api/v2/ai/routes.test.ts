@@ -26,6 +26,7 @@ import { GET as open, DELETE as remove, PATCH as rename } from './conversations/
 import { POST as documentProxy } from './knowledge/document/route';
 import { POST as download } from './export/route';
 import { POST as feedback } from './feedback/route';
+import { POST as briefImage } from './brief-image/route';
 
 vi.mock('server-only', () => ({}));
 const mocks = vi.hoisted(() => ({ createClient: vi.fn(), controlledSdkModel: vi.fn(), after: vi.fn() }));
@@ -456,7 +457,7 @@ describe('V2 authenticated routes', () => {
     expect((await chat(requestFor(endpoint + '/chat', {}))).status).toBe(403);
     vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', buildingId);
     const response = await status(requestFor(endpoint + '/status'));
-    expect(await response.json()).toEqual({ enabled: true, rollout: 'actor',
+    expect(await response.json()).toEqual({ enabled: true, rollout: 'actor', briefImageAvailable: false,
       model: { role: 'chat.agent', available: true, provider: 'deepseek' } });
     db.settings.revoke = true;
     expect((await list(requestFor(endpoint + '/conversations'))).status).toBe(403);
@@ -1832,4 +1833,263 @@ it('keeps old agent and planner imports out of V2', () => {
   inspect('src/features/colliers-ai');
   inspect('src/app/api/v2/ai');
   inspect('src/lib/shared-intelligence/models');
+});
+
+describe('截图识别导入需求', () => {
+  const path = endpoint + '/brief-image';
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const jpeg = [0xff, 0xd8, 0xff, 0xe0];
+  const originalName = '内部客户原图.png';
+
+  function screenshot(bytes: BlobPart, options: { confirmed?: string; signed?: boolean; impersonation?: boolean;
+    requestId?: string; signal?: AbortSignal } = {}) {
+    const form = new FormData();
+    if (options.confirmed !== 'missing') form.set('confirmedRedacted', options.confirmed ?? 'true');
+    if (options.requestId !== 'missing') form.set('requestId', options.requestId ?? randomUUID());
+    form.set('file', new Blob([bytes], { type: 'image/png' }), originalName);
+    const headers = requestFor(path, undefined, { signed: options.signed }).headers;
+    headers.delete('content-type');
+    if (options.impersonation) headers.set('x-colliers-impersonate-user', viewerId);
+    return new Request('https://example.test' + path, { method: 'POST', body: form, headers, signal: options.signal });
+  }
+
+  async function enableFlash({ tokens = 5000, model = 'deepseek-v4-flash' } = {}) {
+    const limits = { tokens, usd: .1, outputTokens: 2400, timeoutMs: 15000, attempts: 4, tools: 4 };
+    const normal = { model: 'approved-flash', fallback: null, limits };
+    Object.assign(db.control, { version: randomUUID(), models: [{
+      id: normal.model, provider: 'deepseek', model, name: 'Main', enabled: true,
+      verification: 'verified', verifiedAt: '2026-12-07T00:00:00Z', vision: true, tools: true, structured: true, streaming: true, reasoning: true,
+      continuation: true, contextLimit: 20000, outputLimit: 4000, inputRate: .3, cachedInputRate: null,
+      outputRate: 1.2, currency: 'USD', priceSource: 'fixture', priceDate: null,
+    }], config: {
+      protocol: 'ai-control-config/1', modes: { quick: normal, professional: normal, deep: normal },
+      purposes: { semantic_intent: null, synthesis: null }, disabledTools: [],
+      budget: { kind: 'hard', dailyUsd: 1, monthlyUsd: 5, testDailyUsd: 0, warningPercent: [80] },
+    } });
+    const real = await vi.importActual<typeof import('@/src/features/colliers-ai/server/modelControl')>('@/src/features/colliers-ai/server/modelControl');
+    mocks.controlledSdkModel.mockImplementationOnce(real.controlledSdkModel);
+  }
+
+  function completion(text: string) {
+    return Response.json({ id: 'fixture-image', created: 1, model: 'deepseek-v4-flash',
+      choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 2003, completion_tokens: 80, total_tokens: 2083 } });
+  }
+
+  function auditContent() {
+    const [requestId, state] = [...db.auditStates.entries()].at(-1)!;
+    const events = db.calls.filter(({ name, args }) => name.startsWith('ai_query_audit_') && args.p_request_id === requestId);
+    expect(events.slice(1).map(({ args }) => args.p_kind)).toEqual(['running', state]);
+    return { state, contents: events.map(({ args }) => JSON.parse(decryptAuditContent(args.p_cipher,
+      { requestId, eventId: String(args.p_event_id), actorId: buildingId, effectiveUserId: buildingId },
+      new Map([['fixture', Buffer.from(encryptionKey, 'hex')]]))).content) };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [{ model: 'deepseek-v4-pro' }, 503, 'SERVICE_UNAVAILABLE'],
+    [{ tokens: 2000 }, 429, 'BUDGET_EXCEEDED'],
+  ] as const)('状态和执行都拒绝不满足识图准入的 %j', async (config, statusCode, code) => {
+    await enableFlash(config);
+    const available = await status(requestFor(endpoint + '/status'));
+    expect(available.status).toBe(200);
+    expect(await available.json()).toMatchObject({ briefImageAvailable: false });
+    const response = await briefImage(screenshot(new Uint8Array(png)));
+    expect(response.status).toBe(statusCode);
+    expect(await response.json()).toMatchObject({ error: { code } });
+    expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
+  });
+
+  it.each([
+    ['PNG', new Uint8Array(png), 'image/png'], ['JPEG', new Uint8Array(jpeg), 'image/jpeg'],
+    ['GIF', new TextEncoder().encode('GIF89a'), 'image/gif'],
+    ['WebP', new TextEncoder().encode('RIFF0000WEBPVP8X'), 'image/webp'],
+  ] as const)('以 %s 魔数选择 MIME，经 Flash 计费后返回脱敏结构化草稿', async (_format, magic, mimeType) => {
+    await enableFlash();
+    // Exercise actual SDK serialization and the real guarded fetch with a multi-MB upload.
+    const bytes = new Uint8Array(3 * 1024 * 1024);
+    bytes.set(magic);
+    const encoded = Buffer.from(bytes).toString('base64');
+    const provider = vi.fn<typeof fetch>(async (_url, init) => {
+      expect(db.calls.filter(call => call.name === 'ai_query_authority')).toHaveLength(2);
+      expect(db.calls.filter(call => call.name === 'ai_model_budget').map(({ args }) => args.p_action)).toEqual(['reserve']);
+      const payload = JSON.parse(String(init?.body));
+      expect(payload).toMatchObject({ model: 'deepseek-v4-flash', max_tokens: 1200, thinking: { type: 'disabled' } });
+      expect(payload.messages[1].content[0].image_url.url === 'data:' + mimeType + ';base64,' + encoded).toBe(true);
+      return completion('目标片区：金融街\n需求面积：800平方米\n租期：3年\n月预算：20万元\n' +
+        '候选楼宇：合成大厦；租金 8元/平方米/天；物业费 20元/平方米/月；免租期 2个月\n' +
+        '入住时间：次年二月\n硬件要求：独立空调，联系人 138 0013 8000、010-12345678、person@fixture.test\n' +
+        '客户公司：合成隐私主体\n微信号：fixture_wx\n银行账号：1234567890123456\n内部备注：内部底价 100 元');
+    });
+    vi.stubGlobal('fetch', provider);
+    const response = await briefImage(screenshot(bytes));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const result = await response.json();
+    expect(result).toMatchObject({ status: 'recognized', material: { markets: ['金融街'], areaSqm: 800, termMonths: 36, monthlyBudget: 200000,
+      quotes: [{ name: '合成大厦', dailyRent: 8, managementFee: 20, rentFreeMonths: 2 }] },
+      warnings: [expect.stringContaining('截图识别内容请先核对')] });
+    expect(result.prompt).toContain('入住时间：次年二月'.normalize('NFKC'));
+    expect(result.prompt).toContain('[电话已遮挡]');
+    expect(result.prompt).toContain('[邮箱已遮挡]');
+    expect(JSON.stringify(result)).not.toMatch(/138|0013|12345678|person@fixture|合成隐私主体|fixture_wx|内部底价/);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(db.calls.filter(call => call.name === 'ai_query_authority')).toHaveLength(3);
+    expect(db.calls.filter(call => call.name === 'ai_model_budget').map(({ args }) => [args.p_action, args.p_input])).toEqual([
+      ['reserve', expect.objectContaining({ attempt: 1, modelId: 'approved-flash', provider: 'deepseek' })],
+      ['settle', expect.objectContaining({ attempt: 1, usageStatus: 'provider_reported' })],
+    ]);
+    expect(auditContent()).toMatchObject({ state: 'succeeded', contents: [
+      { submittedText: '', plan: { operation: 'brief_image' }, metadata: { mimeType, byteLength: bytes.byteLength } },
+      { executionRoute: 'bounded_agent' }, { status: 'completed' },
+    ] });
+    expect(JSON.stringify(auditContent())).not.toMatch(/base64|内部客户原图|合成大厦|person@fixture/);
+    expect(db.files.size).toBe(0);
+  });
+
+  it.each([
+    ['伪装 SVG', '<svg xmlns="http://www.w3.org/2000/svg"/>', 'true', 'PNG'],
+    ['伪装文本', 'not an image', 'true', 'PNG'],
+    ['伪装 PDF', '%PDF-1.4', 'true', 'PNG'],
+    ['空文件', '', 'true', '非空'],
+    ['超出 4 MB', new Uint8Array(4 * 1024 * 1024 + 1), 'true', '4 MB'],
+    ['未确认', new Uint8Array(png), 'missing', '敏感信息已遮挡'],
+    ['错误确认值', new Uint8Array(png), 'false', '敏感信息已遮挡'],
+  ] as const)('拒绝%s并写入无原件信息的失败审计', async (_scenario, bytes, confirmed, hint) => {
+    const response = await briefImage(screenshot(bytes, { confirmed }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT', message: expect.stringContaining(hint) } });
+    expect(auditContent()).toMatchObject({ state: 'failed', contents: [
+      { submittedText: '', plan: { operation: 'brief_image' } },
+      { executionRoute: 'bounded_agent' }, { failureCode: 'INVALID_INPUT' },
+    ] });
+    expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
+    expect(db.files.size).toBe(0);
+  });
+
+  it('按登录、代操作、目录权限和灰度开关拒绝访问', async () => {
+    expect((await briefImage(screenshot(new Uint8Array(png), { signed: false }))).status).toBe(401);
+    const impersonation = await briefImage(screenshot(new Uint8Array(png), { impersonation: true }));
+    expect(impersonation.status).toBe(403);
+    expect(await impersonation.json()).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    db.settings.catalog = false;
+    expect((await briefImage(screenshot(new Uint8Array(png)))).status).toBe(403);
+    db.settings.catalog = true;
+    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'false');
+    const disabled = await briefImage(screenshot(new Uint8Array(png)));
+    expect(disabled.status).toBe(403);
+    expect(await disabled.json()).toMatchObject({ error: { code: 'FEATURE_DISABLED' } });
+    expect(db.auditStates.size).toBe(0);
+  });
+
+  it('服务中途撤权时仍结算并写失败审计，不返回识别结果', async () => {
+    await enableFlash();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      db.settings.revoke = true;
+      return completion('需求面积：800平方米');
+    }));
+    const response = await briefImage(screenshot(new Uint8Array(png)));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: { code: 'FORBIDDEN', message: '当前账号无权执行此操作。' } });
+    expect(db.calls.filter(call => call.name === 'ai_model_budget').map(({ args }) => args.p_action)).toEqual(['reserve', 'settle']);
+    expect(auditContent()).toMatchObject({ state: 'failed', contents: [expect.anything(), expect.anything(), { failureCode: 'FORBIDDEN' }] });
+  });
+
+  it('先按内部标题截断整段，再筛除公开正文里剩余的敏感行', async () => {
+    await enableFlash();
+    vi.stubGlobal('fetch', vi.fn(async () => completion(
+      '需求面积：800平方米\n客户名称：公开段落里的私名\n### 内部备注及客户名称\n月预算：97万元\n'
+      + '候选楼宇：隐私大厦\n对外报价：楼宇名称：华贸 1 号楼；租金 8元/平方米/天；物业费 20元/平方米/月；免租期 2个月'
+      + '\n### 内部备注及客户名称\n总预算：778万元',
+    )));
+    const response = await briefImage(screenshot(new Uint8Array(png)));
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result).toMatchObject({ status: 'recognized', material: { areaSqm: 800, review: ['private-boundary'],
+      quotes: [{ name: '华贸 1 号楼', dailyRent: 8, managementFee: 20, rentFreeMonths: 2 }] } });
+    expect(result.material.monthlyBudget).toBeUndefined();
+    expect(result.material.budgetInput).toBeUndefined();
+    expect(result.material.termMonths).toBeUndefined();
+    expect(result.prompt).not.toMatch(/私名|97万|778万|隐私大厦/);
+  });
+
+  it('保留没有结构化字段的公开入住和硬件需求', async () => {
+    await enableFlash();
+    vi.stubGlobal('fetch', vi.fn(async () => completion('入住时间：次年二月\n硬件要求：独立空调')));
+    const result = await (await briefImage(screenshot(new Uint8Array(png)))).json();
+    expect(result).toMatchObject({ status: 'recognized', material: { markets: [], quotes: [] }, prompt: expect.stringContaining('独立空调') });
+  });
+
+  it.each(['missing', 'not-a-uuid'])('拒绝请求标识 %s', async requestId => {
+    const response = await briefImage(screenshot(new Uint8Array(png), { requestId }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT', message: expect.stringContaining('请求标识') } });
+    expect(auditContent().state).toBe('failed');
+    expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
+  });
+
+  it('相同截图的并发确认和完成后重试同用审计与预算标识，只计费一次', async () => {
+    await enableFlash();
+    const requestId = randomUUID();
+    const send = () => briefImage(screenshot(new Uint8Array(png), { requestId }));
+    let arrived!: () => void;
+    let complete!: () => void;
+    const started = new Promise<void>(resolve => { arrived = resolve; });
+    const completeProvider = new Promise<void>(resolve => { complete = resolve; });
+    const provider = vi.fn(async () => {
+      arrived();
+      await completeProvider;
+      return completion('需求面积：800平方米');
+    });
+    vi.stubGlobal('fetch', provider);
+    const first = send();
+    await Promise.race([started, first.then(response => { throw new Error(`未进入模型调用，状态码 ${response.status}`); })]);
+    try {
+      const retry = await send();
+      expect(retry.status).toBe(409);
+      expect(await retry.json()).toMatchObject({ error: { code: 'CONFLICT', message: expect.stringContaining('不会再次计费') } });
+    } finally { complete(); }
+    expect((await first).status).toBe(200);
+    expect((await send()).status).toBe(409);
+    expect(provider).toHaveBeenCalledOnce();
+    const [auditId] = db.auditStates.keys();
+    expect(db.auditStates.size).toBe(1);
+    expect(auditId).not.toBe(requestId);
+    const budget = db.calls.filter(call => call.name === 'ai_model_budget');
+    expect(budget.map(({ args }) => [args.p_request_id, args.p_action])).toEqual([[auditId, 'reserve'], [auditId, 'settle']]);
+    expect(db.calls.filter(call => call.name.startsWith('ai_query_audit_receive')).map(({ args }) => args.p_request_id))
+      .toEqual([auditId, auditId, auditId]);
+    expect(db.files.size).toBe(0);
+  });
+
+  it('只为截图函数启用请求取消，取消后记录已发出的模型用量', async () => {
+    const vercel = JSON.parse(readFileSync(join(process.cwd(), 'vercel.json'), 'utf8'));
+    expect(vercel.functions).toMatchObject({ 'src/app/api/v2/ai/brief-image/route.ts': { supportsCancellation: true } });
+    await enableFlash();
+    const controller = new AbortController();
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_target, init) => {
+      controller.abort();
+      init?.signal?.throwIfAborted();
+      throw new Error('abort should reach the provider');
+    }));
+    const response = await briefImage(screenshot(new Uint8Array(png), { signal: controller.signal }));
+    expect(response.status).toBe(499);
+    expect(auditContent()).toMatchObject({ state: 'cancelled', contents: [expect.anything(), expect.anything(), { failureCode: 'ABORTED' }] });
+    expect(db.calls.find(({ args }) => args.p_action === 'settle')?.args.p_input)
+      .toMatchObject({ usageStatus: 'unknown_reserved' });
+  });
+
+  it.each([
+    ['UNREADABLE', 'unreadable', '截图看不清'],
+    ['NO_BRIEF', 'no_brief', '未识别到可用'],
+    ['客户名称：合成租户', 'no_brief', '未识别到可用'],
+  ])('返回 %s 对应的状态和提示，草稿为空', async (answer, expected, hint) => {
+    await enableFlash();
+    vi.stubGlobal('fetch', vi.fn(async () => completion(answer)));
+    const response = await briefImage(screenshot(new Uint8Array(png)));
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result).toMatchObject({ status: expected, prompt: '', material: { markets: [], quotes: [] }, message: expect.stringContaining(hint) });
+  });
 });

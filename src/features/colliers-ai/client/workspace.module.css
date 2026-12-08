@@ -143,6 +143,43 @@
   border-radius: 8px;
 }
 .composer textarea::placeholder { color: var(--cd-color-text-secondary); }
+.imagePreview {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .5rem .75rem;
+  margin: .125rem .25rem;
+  padding: .75rem;
+  border-radius: 12px;
+  background: var(--ai-sidebar);
+  font-size: .875rem;
+}
+.imagePreview img {
+  display: block;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 6px;
+  background: var(--ai-white);
+  object-fit: contain;
+}
+.imagePreviewDetails {
+  display: grid;
+  gap: .25rem;
+  align-content: start;
+}
+.imagePreviewDetails span { margin-inline-start: .375rem; white-space: nowrap; }
+.imagePreviewActions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: .25rem;
+}
+.workspace .imageConfirm {
+  padding-inline: .875rem;
+  background: var(--cd-color-brand);
+  color: white;
+}
+.workspace .imageConfirm:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
 .scopeSummary { margin-block-end: .5rem; color: var(--cd-color-text-secondary); }
 .composerActions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
 .workspace .primary { margin-inline-start: auto; width: 44px; border-radius: 10px; background: var(--cd-color-brand); color: white; }

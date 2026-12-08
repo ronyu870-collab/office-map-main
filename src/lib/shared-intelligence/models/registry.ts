@@ -5,7 +5,7 @@ import type { ModelProvider } from './policy';
 import { modelRoles, type ModelRole } from './roles';
 
 export type ModelTarget = Readonly<{ provider: ModelProvider; modelId?: string }>;
-export type VerifiedRoleModel = RegisteredModel & { vision?: boolean };
+export type VerifiedRoleModel = RegisteredModel;
 /** Trusted runtime configuration. A role override can select a model, never issue a disclosure grant. */
 export type RoleRoutingConfig = Readonly<{
   primary?: ModelTarget;
@@ -54,14 +54,14 @@ export function configuredModel(provider: ModelProvider, modelId: string, config
   const registration = config?.registeredModels?.find(entry => entry.provider === provider && entry.model === modelId);
   if (!registration && provider === 'openai' && (!env.OPENAI_AGENT_INPUT_USD_PER_MILLION?.trim()
     || !env.OPENAI_AGENT_OUTPUT_USD_PER_MILLION?.trim())) return null;
-  const parsed = registration && modelSchema.safeParse(Object.fromEntries(Object.entries(registration).filter(([key]) => key !== 'vision')));
+  const parsed = registration && modelSchema.safeParse(registration);
   const model = registration
     ? parsed?.success && parsed.data.enabled && parsed.data.verification === 'verified' && parsed.data.verifiedAt ? parsed.data : null
     : environmentModels(env).find(entry => entry.provider === provider && entry.model === modelId);
   if (!model?.streaming) return null;
   return {
     provider, modelId, registrationId: model.id, baseUrl, apiKeyEnv, contextLimit: model.contextLimit, outputLimit: model.outputLimit,
-    capabilities: { supportsTools: model.tools, supportsStructuredOutput: model.structured, supportsVision: registration?.vision === true },
+    capabilities: { supportsTools: model.tools, supportsStructuredOutput: model.structured, supportsVision: model.vision === true },
     rates: { inputUsdPerMillion: model.inputRate, outputUsdPerMillion: model.outputRate, basis: model.priceSource },
   } as const;
 }

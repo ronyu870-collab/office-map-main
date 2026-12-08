@@ -13,6 +13,7 @@ export type { BrochureMatrix, ConversationSummary, KnowledgeCitation };
 
 export type ColliersAiStatus = ({ enabled: false; rollout: 'off' } | { enabled: true; rollout: 'actor' | 'cohort' | 'global' }) & {
   model: { role: string } & ({ available: true; provider: string } | { available: false; reason: string });
+  briefImageAvailable: boolean;
 };
 
 export type RestoredConversation = {
