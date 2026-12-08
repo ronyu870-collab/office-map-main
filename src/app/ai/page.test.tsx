@@ -1842,4 +1842,69 @@ describe('/ai', () => {
       ],
     })));
   });
+
+  it('支持极速/深度模式切换、并行步骤进度展示、@快捷引用与需求文件导入', async () => {
+    let writer!: ReadableStreamDefaultController<UIMessageChunk>;
+    let lastChatBody: Record<string, unknown> | undefined;
+    mockApi({
+      chat: init => {
+        lastChatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return stream(controller => {
+          writer = controller;
+          controller.enqueue({ type: 'start', messageId: 'p2-msg' });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'resolve_entities', toolCallId: 't-1', input: { name: '金融街', kind: 'submarket' } });
+          controller.enqueue({ type: 'tool-output-available', toolCallId: 't-1', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'query_inventory', toolCallId: 't-err', input: {} });
+          controller.enqueue({ type: 'tool-output-available', toolCallId: 't-err', output: { status: 'error', code: 'FORBIDDEN', message: '无权限', evidence: [] } });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'query_market_metrics', toolCallId: 't-2', input: {} });
+          controller.enqueue({ type: 'tool-input-available', toolName: 'query_future_supply', toolCallId: 't-3', input: {} });
+        });
+      },
+    });
+    render(<AiPage />);
+
+    const textarea = await screen.findByRole('textbox', { name: '输入问题' });
+    // 1. @ quick mention inserts canonical submarket and ignores email addresses
+    fireEvent.change(textarea, { target: { value: '对比 user@colliers.com', selectionStart: 20 } });
+    expect(screen.queryByRole('listbox', { name: '快捷引用商圈或楼宇' })).not.toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: '对比 @金', selectionStart: 5 } });
+    const mentionList = await screen.findByRole('listbox', { name: '快捷引用商圈或楼宇' });
+    fireEvent.click(within(mentionList).getByRole('option', { name: /金融街/ }));
+    expect(textarea).toHaveValue('对比 金融街 ');
+
+    // 2. Local brief file import extracts structured requirements and skips private notes
+    const fileInput = screen.getByLabelText('导入需求文件') as HTMLInputElement;
+    const briefContent = '目标区域：CBD\n需求面积：2000平米\n租期：3年\n月预算：50万元\n【内部备注】客户底价 200 元不外传';
+    const briefFile = new File([briefContent], '客户选址需求.txt', { type: 'text/plain' });
+    Object.defineProperty(briefFile, 'arrayBuffer', { value: async () => new TextEncoder().encode(briefContent).buffer });
+    fireEvent.change(fileInput, { target: { files: [briefFile] } });
+    await waitFor(() => expect((textarea as HTMLTextAreaElement).value).toContain('客户选址需求.txt'));
+    expect((textarea as HTMLTextAreaElement).value).toContain('2,000 ㎡');
+    expect((textarea as HTMLTextAreaElement).value).not.toContain('200 元不外传');
+
+    // 3. Switching reasoning mode to 深度 sends reasoningMode: 'deep'
+    const modeGroup = screen.getByRole('group', { name: '思考深度' });
+    fireEvent.click(within(modeGroup).getByRole('button', { name: '深度' }));
+    expect(within(modeGroup).getByRole('button', { name: '深度' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(lastChatBody).toMatchObject({ reasoningMode: 'deep' }));
+
+    // 4. Streaming multi-step & parallel progress renders completed, business-error, and running step chips
+    const stepsList = await screen.findByRole('list', { name: '本轮执行步骤' });
+    expect(stepsList).toHaveTextContent('✓ 实体识别');
+    expect(stepsList).toHaveTextContent('× 可租房源与销控');
+    expect(stepsList).toHaveTextContent('· 季度行情');
+    expect(stepsList).toHaveTextContent('· 未来办公供应');
+    expect(screen.getByRole('status')).toHaveTextContent('正在并行查询 · 季度行情、未来办公供应');
+
+    await act(async () => {
+      writer.enqueue({ type: 'tool-output-available', toolCallId: 't-2', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
+      writer.enqueue({ type: 'tool-output-available', toolCallId: 't-3', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
+      sendText(writer, '已完成分析。');
+      finishTurn(writer, (lastChatBody?.message as { id: string }).id);
+    });
+    expect(await screen.findByText('已完成分析。')).toBeVisible();
+  });
 });

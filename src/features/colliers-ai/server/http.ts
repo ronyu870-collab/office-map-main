@@ -28,7 +28,7 @@ import { buildColliersAiSystemPrompt } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
-import { isKnowledgeTool, mapComparisonTools, mapGroupTools, mapSingleTools } from './tools/schemas';
+import { isKnowledgeTool, mapComparisonTools, mapContextTools, mapGroupTools, mapSingleTools } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
 import { knowledgeDisclosureLedger, restoreKnowledgeCitations } from './tools/knowledge';
 import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
@@ -51,6 +51,7 @@ const userMessageSchema = z.object({
 const chatSchema = z.object({
   buildingSelection: buildingSelectionSchema.optional(),
   conversationId: z.uuid().optional(), id: z.uuid().optional(), dataClassification: z.enum(['internal', 'confidential', 'restricted']).default('internal'),
+  reasoningMode: z.enum(['auto', 'fast', 'deep']).optional(),
   message: z.unknown().optional(), messages: z.array(z.unknown()).min(1).max(2 * MAX_TURNS + 1).optional(),
 }).refine(data => (data.message !== undefined) !== (data.messages !== undefined));
 const evidenceIdSchema = z.string().regex(/^ev1-[a-f0-9]{64}$/);
@@ -276,8 +277,10 @@ export const chat = withAiRequest(async data => {
   const disclosureMode = conversationDisclosureMode();
   const disclosed = knowledgeDisclosureLedger(disclosureMode);
   const queryText = redactedParts.map(part => part.text).join('\n');
-  const complexity = mapAction ? { mode: 'fast' as const } : routeComplexity(queryText,
-    { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
+  const complexity = mapAction ? { mode: 'fast' as const }
+    : payload.reasoningMode === 'fast' ? { mode: 'fast' as const }
+      : payload.reasoningMode === 'deep' ? { mode: 'deep' as const, reasoningEffort: 'high' as const }
+        : routeComplexity(queryText, { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
     control, signal: request.signal, checkAuthority, complexity,
     checkKnowledgeDisclosure: (signal, destination) => disclosed.check(context(client, new Request(request.url, { signal }), actor), destination),
@@ -342,8 +345,11 @@ export const chat = withAiRequest(async data => {
         const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
         const scopedTools = selection
-          ? [...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
-            ...(selection.ids.length === 1 ? mapSingleTools : [])]
+          ? [
+              ...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
+              ...(selection.ids.length === 1 ? mapSingleTools : []),
+              ...mapContextTools,
+            ]
           : disabledTools.size > 0
             ? (Object.keys(tools) as (keyof typeof tools)[])
             : undefined;

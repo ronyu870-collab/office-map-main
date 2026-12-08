@@ -14,7 +14,7 @@ const scope = {
   grade: z.enum(['a', 'b', 'park']).optional().describe('a 为甲级（含超甲级），b 为乙级，park 为产业园'),
 };
 const followup = { inherit: z.boolean().optional().describe('同主题追问为 true，只覆盖本次传入的筛选项。同主题若要求移除某筛选项，用 reset。'),
-  reset: z.array(z.enum(['submarkets', 'districts', 'buildingIds', 'grade', 'period', 'metric', 'metrics', 'from', 'to', 'category', 'industries', 'minArea', 'maxArea', 'minRent', 'maxRent'])).max(15).optional() };
+  reset: z.array(z.enum(['submarkets', 'districts', 'buildingIds', 'grade', 'period', 'metric', 'metrics', 'from', 'to', 'category', 'industries', 'minArea', 'maxArea', 'minRent', 'maxRent', 'minVacantArea', 'maxVacantArea', 'minVacancyPct', 'maxVacancyPct', 'minHeight', 'maxHeight', 'minFloors', 'minParking'])).max(20).optional() };
 const market = { ...scope, ...followup, metric: metric.optional() };
 const leases = {
   ...followup, source: leasePlanSchema.shape.source.optional(), from: leasePlanSchema.shape.from.optional(), to: leasePlanSchema.shape.to.optional(),
@@ -51,6 +51,20 @@ export const comparisonOptions = comparisonBase.refine(validComparisonWindow, co
 const area = z.number().min(0).max(1e9);
 const statisticalScope = { ...scope, ...followup, period: quarterSchema };
 
+const leaseEconomicsOption = z.strictObject({
+  label: z.string().trim().min(1).max(80).describe('方案或楼宇名称'),
+  monthlyRentPerSqm: z.number().min(0).max(1e6).optional().describe('表观月租金，元/㎡/月（与 dailyRentPerSqm 二选一）'),
+  dailyRentPerSqm: z.number().min(0).max(1e5).optional().describe('表观日租金，元/㎡/天，按 365/12 折算月租金（与 monthlyRentPerSqm 二选一）'),
+  managementFeePerSqmMonth: z.number().min(0).max(1e5).optional().describe('物业费，元/㎡/月'),
+  rentFreeMonths: z.number().min(0).max(240).optional().describe('免租期总月数，默认 0'),
+  annualEscalationPct: z.number().min(0).max(30).refine(v => Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-9, '年递增百分比最多保留四位小数').optional().describe('年租金递增百分比（如 3 表示每年递增 3%），默认 0'),
+  fitoutAllowanceTotal: z.number().min(0).max(1e10).optional().describe('业主装修补贴总额（元），计入成本抵扣'),
+  fitoutCostTotal: z.number().min(0).max(1e10).optional().describe('租户自付装修改造总额（元），计入总成本'),
+}).refine(
+  option => (option.monthlyRentPerSqm !== undefined) !== (option.dailyRentPerSqm !== undefined),
+  '每个方案必须且只能提供 monthlyRentPerSqm 或 dailyRentPerSqm 其中之一。',
+);
+
 export const toolSchemas = {
   search_knowledge_base: z.strictObject({
     query: hybridSearchInputSchema.shape.query, ...knowledgeFiltersSchema.pick({ buildingIds: true, submarkets: true, documentTypes: true }).shape,
@@ -65,7 +79,15 @@ export const toolSchemas = {
     minArea: z.number().min(0).max(1e9).optional().describe('同季度总面积下限，平方米'),
     maxArea: z.number().min(0).max(1e9).optional(),
     minRent: z.number().min(0).max(1e6).optional().describe('同季度净有效租金下限，元/平方米/月'),
-    maxRent: z.number().min(0).max(1e6).optional() }),
+    maxRent: z.number().min(0).max(1e6).optional(),
+    minVacantArea: z.number().min(0).max(1e9).optional().describe('同季度空置面积下限，平方米'),
+    maxVacantArea: z.number().min(0).max(1e9).optional(),
+    minVacancyPct: z.number().min(0).max(100).optional().describe('同季度空置率下限，百分数 0–100（如 15 表示 15%）'),
+    maxVacancyPct: z.number().min(0).max(100).optional().describe('同季度空置率上限，百分数 0–100（如 15 表示 15%）'),
+    minHeight: z.number().min(0).max(2000).optional().describe('建筑高度下限，米'),
+    maxHeight: z.number().min(0).max(2000).optional(),
+    minFloors: z.number().int().min(1).max(300).optional().describe('地上/总楼层数下限'),
+    minParking: z.number().int().min(0).max(50000).optional().describe('车位数下限') }),
   get_building_profile: z.strictObject({ building_id: z.uuid(), fields: z.array(z.enum(profileFieldNames)).min(1).max(29).optional() }),
   compare_buildings: z.strictObject({ ...comparisonShape, building_ids: namedBuildings }).refine(validComparisonWindow, comparisonError),
   query_submarket_profile: z.strictObject({ submarkets: names.optional() }),
@@ -89,6 +111,14 @@ export const toolSchemas = {
   query_inventory: z.strictObject({ building_id: z.uuid() }),
   query_floor_info: z.strictObject({ building_id: z.uuid() }),
   get_building_assets: z.strictObject({ building_id: z.uuid() }),
+  calculate_lease_economics: z.strictObject({
+    areaSqm: z.number().min(1).max(1e6).describe('承租面积，平方米'),
+    termMonths: z.number().int().min(1).max(240).default(36).describe('租期总月数，默认 36 个月'),
+    options: z.array(leaseEconomicsOption).min(1).max(10).describe('待试算或横向对比的报价方案'),
+  }).refine(
+    input => input.options.every(option => (option.rentFreeMonths ?? 0) <= input.termMonths),
+    '免租期不能超过总租期月数。',
+  ),
 };
 
 export const mapComparisonTools = ['compare_buildings', 'compare_brochure_clauses'] as const;
@@ -96,6 +126,8 @@ export const mapGroupTools = ['search_buildings', 'rank_buildings', ...mapCompar
   'query_building_distribution', 'query_rent_vacancy_relationship', 'query_lease_expiry_leads',
   'check_period_coverage', 'query_transaction_summary', 'query_transaction_records'] as const;
 export const mapSingleTools = ['get_building_profile', 'query_inventory', 'query_floor_info', 'get_building_assets'] as const;
+export const mapContextTools = ['query_submarket_profile', 'query_future_supply', 'search_research_reports',
+  'search_knowledge_base', 'read_knowledge_passage', 'calculate_lease_economics'] as const;
 
 export const COLLIERS_AI_TOOL_NAMES = Object.keys(toolSchemas) as readonly (keyof typeof toolSchemas)[];
 export const BUSINESS_TOOL_COUNT = COLLIERS_AI_TOOL_NAMES.length;

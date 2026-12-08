@@ -33,9 +33,25 @@ function asToolOutput(value: unknown): ToolOutputPayload | undefined {
   }
 }
 
+export type ProgressStep = { id: string; label: string; state: 'running' | 'done' | 'error' };
+
+export function toolProgressSteps(message: UIMessage): ProgressStep[] {
+  return message.parts.filter(isToolUIPart).map(part => {
+    const label = toolLabel(getToolName(part));
+    const output = part.state === 'output-available' ? asToolOutput(part.output) : undefined;
+    const state = part.state === 'input-streaming' || part.state === 'input-available'
+      ? 'running'
+      : part.state === 'output-error' || part.state === 'output-denied' || output?.status === 'error'
+        ? 'error'
+        : 'done';
+    return { id: part.toolCallId, label, state };
+  });
+}
+
 export function toolProgress(message: UIMessage) {
-  const tool = message.parts.filter(isToolUIPart).findLast(part => part.state === 'input-streaming' || part.state === 'input-available');
-  if (tool) return `正在查询 · ${toolLabel(getToolName(tool))}`;
+  const running = message.parts.filter(isToolUIPart).filter(part => part.state === 'input-streaming' || part.state === 'input-available');
+  if (running.length === 1) return `正在查询 · ${toolLabel(getToolName(running[0]))}`;
+  if (running.length > 1) return `正在并行查询 · ${[...new Set(running.map(part => toolLabel(getToolName(part))))].join('、')}`;
   if (message.parts.some(isTextUIPart)) return message.role === 'assistant' ? '正在生成回答…' : '正在处理问题…';
   return '正在整理查询结果…';
 }

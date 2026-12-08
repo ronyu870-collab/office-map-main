@@ -1112,3 +1112,79 @@ it('scopes advisory guidance to the current question', () => {
   expect(active('写 CBD 季度简报，分析租金和空置。')).toEqual(['季度市场简报：']);
   expect(active('请同时写招商代理、季度简报、选址提案和单楼推介。')).toHaveLength(2);
 });
+
+describe('P2 business tools: expanded search, deterministic lease economics, and map context tools', () => {
+  it('filters search_buildings by brochure height without requiring a quarter and supports vacancy rate & vacant area bounds', async () => {
+    const { call, calls } = toolsFixture();
+    const brochureOnly = await call('search_buildings', { submarkets: ['金融街'], minHeight: 200 });
+    expect(brochureOnly).toMatchObject({ status: 'ok', table: { rows: [expect.objectContaining({ entityId: buildingId })] } });
+    expect(calls.filter(c => c.name === 'ai_query_available_periods')).toHaveLength(0);
+
+    // Fixture buildings have totalArea 10000 and vacantArea 1200 -> vacancyRate = 12%
+    await expect(call('search_buildings', { period: q2, minVacantArea: 1000, maxVacancyPct: 15 }))
+      .resolves.toMatchObject({ status: 'ok', table: { rows: expect.arrayContaining([expect.objectContaining({ entityId: buildingId })]) } });
+    // Exact decimal threshold precision: 11.999999% must NOT round up to 12%
+    await expect(call('search_buildings', { period: q2, maxVacancyPct: 11.999999 }))
+      .resolves.toMatchObject({ status: 'no_data', table: { rows: [] } });
+  });
+
+  it('computes exact lease economics & TCO on server, emits comparison charts, and round-trips refreshReceipt', async () => {
+    const { call, receipts, client } = toolsFixture();
+    // Invalid input: rentFreeMonths > termMonths, or both monthly and daily rent provided
+    await expect(call('calculate_lease_economics', {
+      areaSqm: 1000, termMonths: 12, options: [{ label: 'A', monthlyRentPerSqm: 200, rentFreeMonths: 15 }],
+    })).resolves.toMatchObject({ status: 'error', code: 'INVALID_INPUT' });
+    await expect(call('calculate_lease_economics', {
+      areaSqm: 1000, termMonths: 36, options: [{ label: 'A', monthlyRentPerSqm: 200, dailyRentPerSqm: 7 }],
+    })).resolves.toMatchObject({ status: 'error', code: 'INVALID_INPUT' });
+
+    const output = await call('calculate_lease_economics', {
+      areaSqm: 1000,
+      termMonths: 36,
+      options: [
+        { label: '方案甲（月租直报）', monthlyRentPerSqm: 300, managementFeePerSqmMonth: 30, rentFreeMonths: 3, fitoutAllowanceTotal: 180000 },
+        { label: '方案乙（日租含递增）', dailyRentPerSqm: 9, managementFeePerSqmMonth: 35, rentFreeMonths: 2, annualEscalationPct: 3, fitoutCostTotal: 200000 },
+      ],
+    });
+    expect(output).toMatchObject({
+      status: 'ok',
+      clientExportable: true,
+      chart: { kind: 'bar', orientation: 'horizontal', renderedCount: 2 },
+    });
+    if ('charts' in output) {
+      expect(output.charts).toHaveLength(2);
+    }
+    const rowA = output.status === 'ok' ? output.table?.rows[0].cells : undefined;
+    // Paid base rent for option A: 300 * 1000 * (36 - 3) = 9,900,000; mgmt = 30 * 1000 * 36 = 1,080,000; TI allowance = -180,000 -> net TCO = 10,800,000
+    expect(rowA?.totalTermCost).toMatchObject({ kind: 'number', value: { numeric: 10800000 } });
+    // Effective rent = (9,900,000 - 180,000) / (1000 * 36) = 270
+    expect(rowA?.netEffectiveRent).toMatchObject({ kind: 'number', value: { numeric: 270 } });
+    expect(rowA?.rentFreeSaving).toMatchObject({ kind: 'number', value: { numeric: 900000 } });
+    const receipt = receipts.at(-1)!;
+    expect(verifyEvidence(receipt.evidence[0])).toBe(true);
+    const refreshed = await refreshReceipt({ actor: identity(), client, request: requestFor('/export') }, receipt, true);
+    expect(refreshed.charts).toHaveLength(2);
+    expect(refreshed.result?.table.rows[0].cells.totalTermCost).toMatchObject({ value: { numeric: 10800000 } });
+  });
+
+  it('unlocks context/research/economics tools in map selection mode while binding brochure search & passage reads to selected buildings', async () => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
+    const { call, calls, submarketProfiles, knowledge } = toolsFixture([buildingId]);
+    submarketProfiles.push({ submarket: '金融街', is_published: true, headline: '金融核心区', overview: '总部聚集', industries: '金融', transport: '地铁直达' });
+    await expect(call('query_submarket_profile', { submarkets: ['金融街'] })).resolves.toMatchObject({ status: 'ok' });
+    await expect(call('search_research_reports', { query: '净吸纳量' })).resolves.toMatchObject({ status: 'ok' });
+    // Deterministic lease economics remains modelAllowed in strict map selection mode
+    await expect(call('calculate_lease_economics', {
+      areaSqm: 500, termMonths: 24, options: [{ label: '所选楼', monthlyRentPerSqm: 260, rentFreeMonths: 2 }],
+    })).resolves.toMatchObject({ status: 'ok', modelAllowed: true });
+    await expect(call('search_knowledge_base', { query: '技术说明', buildingIds: [cbdBuildingId] })).resolves.toMatchObject({ status: 'ok' });
+    expect(calls.find(c => c.name === 'ai_knowledge_hybrid_search')?.args).toMatchObject({
+      p_filters: expect.objectContaining({ buildingIds: [buildingId] }),
+    });
+    // read_knowledge_passage for a building outside map selection must be denied
+    const outsideDoc = { ...knowledge.passages[0], documentId: randomUUID(), chunkId: randomUUID(), buildingId: cbdBuildingId, buildingName: '合成 CBD 楼宇' };
+    knowledge.passages.push(outsideDoc);
+    await expect(call('read_knowledge_passage', { documentId: outsideDoc.documentId, chunkId: outsideDoc.chunkId }))
+      .resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
+  });
+});

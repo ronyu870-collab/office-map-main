@@ -15,7 +15,7 @@ import { businessSourceNames, citationLabel, inheritBusinessState, type Business
 import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
 import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './brochureClauses';
 import { readBusinessTool } from './read';
-import { comparisonOptions, isKnowledgeTool, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
+import { comparisonOptions, isKnowledgeTool, mapContextTools, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
@@ -44,6 +44,7 @@ const descriptions: Record<ToolName, string> = {
   query_inventory: '按 building_id 查询已核验、源记录标注为空置的销控单元；以来源快照为准。',
   query_floor_info: '按 building_id 查询楼栋、楼层及获权单元面积和状态。重复出现的楼层面积不得逐行相加。',
   get_building_assets: '按 building_id 查真实且获权的项目资料与图片目录元数据。通过正式资料入口读取原件。',
+  calculate_lease_economics: '基于给定承租面积、租期及各候选楼宇的日/月租金、物业费、免租期、递增和装补参数，由服务端精确计算表观月租金、折算净有效租金、免租节省与全租期净总成本（TCO）并生成对比图。',
 };
 
 export type ToolReceipt = { name: ToolName; input: ToolInput; evidence: Evidence[]; result?: QueryResult; toolCallId?: string; knowledgeRevision?: string; unindexedAuthorizedCount?: number };
@@ -126,7 +127,9 @@ export function createBusinessTools(input: {
             if (name === 'query_map_selection') effective = { ...input.mapSelection };
             else if (single && ids.length === 1) effective = { ...effective, building_id: ids[0] };
             else if (name === 'compare_buildings') effective = { ...effective, building_ids: ids };
+            else if (name === 'search_knowledge_base') effective = { ...effective, buildingIds: ids };
             else if (mapGroupTools.some(tool => tool === name)) effective = { ...effective, buildingIds: ids };
+            else if (mapContextTools.some(tool => tool === name)) { /* context/research/economics tools keep validated params */ }
             else throw new Error('QUERY_DENIED');
           }
           if (name === 'query_market_trend' && !effective.metric && Array.isArray(effective.metrics) && effective.metrics.length > 1) {
@@ -137,6 +140,13 @@ export function createBusinessTools(input: {
           const toolContext = { ...context, request };
           const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification, input.scheduleKnowledge);
           if (!('evidence' in data)) return { status: 'clarification' as const, reason: data.reason, detail: data.explicitFilter };
+          if (input.mapSelection && name === 'read_knowledge_passage') {
+            const allowedIds = new Set(input.mapSelection.ids.map(id => id.toLowerCase()));
+            const passageBuildings = data.evidence.evidence.flatMap(item => item.entityIds);
+            if (!passageBuildings.length || passageBuildings.some(id => !allowedIds.has(id.toLowerCase()))) {
+              throw new Error('QUERY_DENIED');
+            }
+          }
           const evidence = [...data.evidence.evidence, ...('additionalEvidence' in data ? data.additionalEvidence : [])];
           await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
           const result = 'result' in data ? data.result : undefined;
@@ -203,8 +213,8 @@ export function createBusinessTools(input: {
           }) };
           await input.beforeResult?.(receipt);
           const restored = knowledge && await restoreKnowledgeCitations(toolContext, storedEvidence, knowledge.knowledgeRevision, { mode, disclosure });
-          // Entity resolution supplies a lookup result without replacing the current filter scope.
-          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state)) {
+          // Entity resolution and deterministic cost calculators do not replace the active data query scope.
+          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state) && name !== 'calculate_lease_economics') {
             stateCall = call;
             state = next;
           }
@@ -242,7 +252,7 @@ export function createBusinessTools(input: {
             exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
             clientExportable: clientExportable || undefined,
             limitations: result?.limitations,
-            modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || !input.mapSelection && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
+            modelAllowed: name !== 'query_lease_expiry_leads' && (mode === 'open' || (!input.mapSelection || name === 'calculate_lease_economics') && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
               ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
               dataClassification: policy.classification, externalModelForbidden: policy.externalModel === 'prohibited',
             }, process.env))),
@@ -334,5 +344,6 @@ export function createBusinessTools(input: {
     check_period_coverage: make('check_period_coverage'), query_transaction_summary: make('query_transaction_summary'),
     query_transaction_records: make('query_transaction_records'), query_inventory: make('query_inventory'),
     query_floor_info: make('query_floor_info'), get_building_assets: make('get_building_assets'),
+    calculate_lease_economics: make('calculate_lease_economics'),
   };
 }
