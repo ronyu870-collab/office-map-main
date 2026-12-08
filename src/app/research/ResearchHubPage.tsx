@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   ArrowUpRight,
   ChevronDown,
+  LayoutGrid,
+  List,
   Search,
   X,
 } from 'lucide-react';
@@ -23,9 +25,11 @@ import {
 } from '@/src/lib/research-studio/contract';
 import { buildResearchPublications } from '@/src/lib/research-studio/publicationCatalog';
 import type {
+  AiReportListItem,
   ResearchHubPayload,
   ResearchPublicationItem,
 } from '@/src/lib/research-studio/aiReportTypes';
+import { ReportCoverArt, type CoverVisualVariant } from './ReportCoverArt';
 import styles from './hub.module.css';
 
 const HUB_SCENES = [
@@ -35,6 +39,7 @@ const HUB_SCENES = [
 ] as const;
 
 type CatalogTabKey = 'all' | 'publications' | 'featured' | 'mine';
+type ViewMode = 'gallery' | 'list';
 
 type CatalogEntry = {
   id: string;
@@ -44,16 +49,36 @@ type CatalogEntry = {
   summary: string;
   href: string;
   periodLabel: string;
+  coverImage?: string;
+  coverImageAlt?: string;
+  visualVariant: CoverVisualVariant;
   secondaryLink?: { label: string; href: string };
   isSpotlight?: boolean;
   searchBlob: string;
 };
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 9;
 
 function matchesSearch(blob: string, normalizedQuery: string) {
   if (!normalizedQuery) return true;
   return blob.toLowerCase().includes(normalizedQuery);
+}
+
+function resolveAiVisualVariant(item: AiReportListItem): CoverVisualVariant {
+  if (item.sourceKind === 'v2_conversation') return 'my_research';
+  if (item.id.includes('park') || item.tag.includes('产业园')) return 'park_comparison';
+  if (item.composition === 'supply_outlook') return 'supply_outlook';
+  if (item.composition === 'site_selection') return 'site_selection';
+  if (item.composition === 'asset_comparison') return 'asset_comparison';
+  return 'submarket_comparison';
+}
+
+function resolvePublicationVisualVariant(pub: ResearchPublicationItem): CoverVisualVariant {
+  if (pub.category === 'quarterly') return 'submarket_comparison';
+  if (pub.category === 'atlas') return 'site_selection';
+  if (pub.categoryLabel.includes('产业园')) return 'park_comparison';
+  if (pub.categoryLabel.includes('供应')) return 'supply_outlook';
+  return 'special';
 }
 
 export function ResearchHubPage() {
@@ -73,6 +98,7 @@ export function ResearchHubPage() {
   const [selectedEditionId, setSelectedEditionId] = useState<string>('');
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<CatalogTabKey>('all');
+  const [viewMode, setViewMode] = useState<ViewMode>('gallery');
   const [searchQuery, setSearchQuery] = useState('');
   const [isComposing, setIsComposing] = useState(false);
   const [expandedCount, setExpandedCount] = useState(PAGE_SIZE);
@@ -192,6 +218,9 @@ export function ResearchHubPage() {
         summary: pub.summary,
         href: pub.href,
         periodLabel: pub.periodLabel,
+        coverImage: pub.heroImage,
+        coverImageAlt: pub.heroImageAlt ?? pub.title,
+        visualVariant: resolvePublicationVisualVariant(pub),
         secondaryLink: pub.secondaryLink,
         isSpotlight: spotlight?.id === pub.id,
         searchBlob: `${pub.title} ${pub.summary} ${pub.categoryLabel} ${pub.periodLabel}`,
@@ -208,6 +237,7 @@ export function ResearchHubPage() {
         summary: item.question,
         href: `/research/ai/${encodeURIComponent(item.id)}`,
         periodLabel: isMine ? item.updatedAt.slice(0, 10) : benchmarkPeriodLabel,
+        visualVariant: resolveAiVisualVariant(item),
         searchBlob: `${item.title} ${item.question} ${item.tag} ${item.compositionLabel}`,
       });
     }
@@ -221,7 +251,6 @@ export function ResearchHubPage() {
   );
 
   const counts = useMemo(() => {
-    // In default "all" browse (no search), omit the top spotlight item to avoid immediate duplication
     const allBrowse = normalizedQuery
       ? searchedEntries
       : searchedEntries.filter(entry => !entry.isSpotlight);
@@ -386,7 +415,7 @@ export function ResearchHubPage() {
       </header>
 
       <main className={styles.main}>
-        {/* Band 1: Full-Bleed Dynamic Spotlight (Always 1 featured publication regardless of total catalog size) */}
+        {/* Band 1: Full-Bleed Dynamic Spotlight */}
         {spotlight && (
           <section id="hub-spotlight" className={styles.heroBand} aria-label="本期焦点刊物">
             <div className={styles.bandInner}>
@@ -476,8 +505,8 @@ export function ResearchHubPage() {
                   )}
                 </div>
 
-                {spotlight.heroImage && (
-                  <div className={styles.leadPhotoWrap}>
+                <div className={styles.leadPhotoWrap}>
+                  {spotlight.heroImage ? (
                     <Image
                       src={spotlight.heroImage}
                       alt={spotlight.heroImageAlt ?? spotlight.title}
@@ -487,14 +516,19 @@ export function ResearchHubPage() {
                       unoptimized
                       className={styles.leadPhoto}
                     />
-                  </div>
-                )}
+                  ) : (
+                    <ReportCoverArt
+                      variant={resolvePublicationVisualVariant(spotlight)}
+                      className={styles.leadPhoto}
+                    />
+                  )}
+                </div>
               </article>
             </div>
           </section>
         )}
 
-        {/* Band 2: Unified, Infinitely Extensible Research Catalog on Warm Ivory */}
+        {/* Band 2: Full-Bleed Warm Ivory — Visual Frameless Cover Gallery + Optional List View */}
         <section id="hub-catalog" className={styles.ivoryBand} aria-labelledby="catalog-heading">
           <div className={styles.bandInner}>
             <div className={styles.sectionHeader}>
@@ -516,10 +550,33 @@ export function ResearchHubPage() {
                 </div>
               </div>
 
-              <Link href="/intelligence" className={styles.inlineAction}>
-                <span>用 AI 生成新研报</span>
-                <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-              </Link>
+              <div className={styles.headerRight}>
+                <div className={styles.viewSwitch} role="group" aria-label="切换展示方式">
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'gallery'}
+                    aria-label="画廊视图"
+                    className={`${styles.viewBtn} ${viewMode === 'gallery' ? styles.viewBtnActive : ''}`}
+                    onClick={() => setViewMode('gallery')}
+                  >
+                    <LayoutGrid size={15} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'list'}
+                    aria-label="列表视图"
+                    className={`${styles.viewBtn} ${viewMode === 'list' ? styles.viewBtnActive : ''}`}
+                    onClick={() => setViewMode('list')}
+                  >
+                    <List size={15} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                </div>
+
+                <Link href="/intelligence" className={styles.inlineAction}>
+                  <span>用 AI 生成新研报</span>
+                  <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                </Link>
+              </div>
             </div>
 
             {visibleEntries.length === 0 ? (
@@ -565,35 +622,72 @@ export function ResearchHubPage() {
               </div>
             ) : (
               <>
-                <div className={styles.indexList} role="tabpanel">
-                  {visibleEntries.map(entry => (
-                    <div key={entry.id} className={styles.indexRowWrap}>
-                      <span className={styles.indexCategory}>{entry.categoryLabel}</span>
-                      <div className={styles.indexMain}>
-                        <div className={styles.indexTitleRow}>
-                          <Link href={entry.href} className={styles.indexTitleLink}>
-                            <h3 className={styles.indexTitle}>{entry.title}</h3>
-                          </Link>
+                {viewMode === 'gallery' ? (
+                  <div className={styles.galleryGrid} role="tabpanel">
+                    {visibleEntries.map(entry => (
+                      <article key={entry.id} className={styles.galleryItem}>
+                        <div className={styles.coverFrame}>
+                          {entry.coverImage ? (
+                            <Image
+                              src={entry.coverImage}
+                              alt={entry.coverImageAlt ?? entry.title}
+                              width={640}
+                              height={400}
+                              unoptimized
+                              className={styles.coverMedia}
+                            />
+                          ) : (
+                            <ReportCoverArt variant={entry.visualVariant} className={styles.coverMedia} />
+                          )}
+                        </div>
+                        <div className={styles.galleryMeta}>
+                          <span className={styles.galleryCategory}>{entry.categoryLabel}</span>
+                          <span className={styles.metaDot} aria-hidden="true">·</span>
+                          <span className={styles.galleryPeriod}>{entry.periodLabel}</span>
                           {entry.secondaryLink && (
-                            <Link href={entry.secondaryLink.href} className={styles.rowSecondaryLink}>
+                            <Link href={entry.secondaryLink.href} className={styles.gallerySecondaryLink}>
                               {entry.secondaryLink.label}
                             </Link>
                           )}
                         </div>
-                        <p className={styles.indexSummary}>{entry.summary}</p>
+                        <Link href={entry.href} className={styles.galleryTitleLink}>
+                          <h3 className={styles.galleryTitle}>{entry.title}</h3>
+                        </Link>
+                        <p className={styles.gallerySummary}>{entry.summary}</p>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className={styles.indexList} role="tabpanel">
+                    {visibleEntries.map(entry => (
+                      <div key={entry.id} className={styles.indexRowWrap}>
+                        <span className={styles.indexCategory}>{entry.categoryLabel}</span>
+                        <div className={styles.indexMain}>
+                          <div className={styles.indexTitleRow}>
+                            <Link href={entry.href} className={styles.indexTitleLink}>
+                              <h3 className={styles.indexTitle}>{entry.title}</h3>
+                            </Link>
+                            {entry.secondaryLink && (
+                              <Link href={entry.secondaryLink.href} className={styles.rowSecondaryLink}>
+                                {entry.secondaryLink.label}
+                              </Link>
+                            )}
+                          </div>
+                          <p className={styles.indexSummary}>{entry.summary}</p>
+                        </div>
+                        <Link href={entry.href} className={styles.indexTrail} tabIndex={-1} aria-hidden="true">
+                          <span className={styles.indexMeta}>{entry.periodLabel}</span>
+                          <ArrowUpRight
+                            size={15}
+                            strokeWidth={1.65}
+                            aria-hidden="true"
+                            className={styles.indexArrow}
+                          />
+                        </Link>
                       </div>
-                      <Link href={entry.href} className={styles.indexTrail} tabIndex={-1} aria-hidden="true">
-                        <span className={styles.indexMeta}>{entry.periodLabel}</span>
-                        <ArrowUpRight
-                          size={15}
-                          strokeWidth={1.65}
-                          aria-hidden="true"
-                          className={styles.indexArrow}
-                        />
-                      </Link>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
 
                 {remainingCount > 0 && (
                   <div className={styles.loadMoreBar}>
@@ -611,10 +705,21 @@ export function ResearchHubPage() {
           </div>
         </section>
 
-        {/* Band 3: Permanent Beijing Spatial Index (Submarket Atlas + Quick Submarkets) */}
+        {/* Band 3: Full-Bleed Warm Alabaster — Visual Beijing Submarket Atlas Strip */}
         <section id="hub-submarkets" className={styles.stoneBand} aria-labelledby="submarkets-heading">
           <div className={styles.bandInner}>
             <div className={styles.atlasRow}>
+              <div className={styles.atlasMediaWrap}>
+                <Image
+                  src="/occupier-insights/office-cover.webp"
+                  alt="北京核心商务区建筑外立面"
+                  width={480}
+                  height={300}
+                  unoptimized
+                  className={styles.atlasMedia}
+                />
+              </div>
+
               <div className={styles.atlasIntro}>
                 <div className={styles.atlasHead}>
                   <h2 id="submarkets-heading" className={styles.sectionTitle}>北京 16 个子市场图鉴</h2>
@@ -635,14 +740,15 @@ export function ResearchHubPage() {
 
               <div className={styles.submarketCol}>
                 {filteredSubmarkets.length > 0 ? (
-                  <div className={styles.submarketList} aria-label="热门商圈速达">
+                  <div className={styles.submarketGrid} aria-label="热门商圈速达">
                     {filteredSubmarkets.map(sub => (
                       <Link
                         key={sub}
                         href={`/research/submarkets?submarket=${encodeURIComponent(sub)}`}
                         className={styles.submarketLink}
                       >
-                        {sub}
+                        <span>{sub}</span>
+                        <ArrowUpRight size={13} strokeWidth={1.6} aria-hidden="true" className={styles.submarketArrow} />
                       </Link>
                     ))}
                   </div>

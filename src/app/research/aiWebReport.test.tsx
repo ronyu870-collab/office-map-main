@@ -299,7 +299,13 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByText('北京产业园研发办公资产估值研究')).toBeInTheDocument();
     expect(screen.queryByText('拓展研报条目 12')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /展开其余 3 篇研报/ }));
+    // Switch between gallery and list views cleanly
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    expect(screen.getByRole('button', { name: '列表视图' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '画廊视图' }));
+    expect(screen.getByRole('button', { name: '画廊视图' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: /展开其余 4 篇研报/ }));
     expect(screen.getByText('拓展研报条目 12')).toBeInTheDocument();
   });
 
