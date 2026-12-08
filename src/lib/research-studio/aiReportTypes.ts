@@ -106,10 +106,20 @@ export type AiReportListItem = {
   tag: string;
 };
 
+export type QuarterlyEditionSummary = {
+  edition: string;
+  periodLabel: string;
+  headline: string;
+  summary: string;
+  metrics: Array<{ label: string; value: string }>;
+};
+
 export type ResearchHubPayload = {
   generatedAt: string;
   userRole: string;
   canAccessQuarterly: boolean;
+  quarterlyEditions?: QuarterlyEditionSummary[];
+  latestDataPeriod?: string | null;
   aiReports: AiReportListItem[];
   quickSubmarkets: string[];
 };

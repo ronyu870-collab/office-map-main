@@ -204,18 +204,17 @@ describe('Home workspace behavior', () => {
     ]);
   });
 
-  it('places site selection next to the map and keeps the authorized business entries', () => {
+  it('places site selection next to the map and consolidates report entries into the research hub', () => {
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research', '/quarterly-research/v2', '/occupier-insights/v2',
+      '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research',
     ]);
     expect(navigation.getByRole('link', { name: 'AI 选址' })).toHaveAttribute('href', '/intelligence');
-    for (const name of ['北京写字楼季度研究', '企业选址洞察报告']) {
-      const link = navigation.getByRole('link', { name });
-      expect(fireEvent.click(link)).toBe(true);
-    }
+    expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
+    expect(navigation.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
+    expect(navigation.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();
   });
 
   it('does not expose the admin entry while impersonating', () => {

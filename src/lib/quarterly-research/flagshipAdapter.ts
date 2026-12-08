@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ResearchEdition } from '@/src/config/quarterlyResearch';
+import { researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import type { QuarterlyEditionSummary } from '@/src/lib/research-studio/aiReportTypes';
 import {
   normalizeSubmarket,
   resolveBuildingEntity,
@@ -95,6 +96,7 @@ type RawEditionBundle = {
       absorption_previous?: number | null;
       absorption_ytd?: number | null;
       supply?: number | null;
+      new_projects?: number | null;
       source?: string;
     };
     stock?: {
@@ -261,6 +263,47 @@ async function loadRawEdition(edition: ResearchEdition): Promise<RawEditionBundl
 export async function loadClassicResearchDetails(edition:ResearchEdition) {
   const {pack,report}=await loadRawEdition(edition);
   return {leed:pack.leed,demand:report.demand_comparison,demandNote:report.demand_comparison_note,rail:report.rail};
+}
+
+export async function loadQuarterlyEditionSummaries(): Promise<QuarterlyEditionSummary[]> {
+  const summaries: QuarterlyEditionSummary[] = [];
+  for (const edition of researchEditions) {
+    try {
+      const { pack, report } = await loadRawEdition(edition);
+      const cityRow = (pack.metrics ?? []).find(row => row.area === '全市');
+      const supplyNum = report.city?.supply;
+      const newProjects = report.city?.new_projects;
+      const absorptionNum = report.city?.absorption;
+      const metrics: Array<{ label: string; value: string }> = [];
+
+      if (typeof supplyNum === 'number') {
+        metrics.push({ label: '新增供应', value: `${supplyNum} 万㎡` });
+      } else if (newProjects === 0) {
+        metrics.push({ label: '新增供应', value: '无新增项目' });
+      }
+      if (typeof absorptionNum === 'number') {
+        metrics.push({ label: '净吸纳量', value: `${absorptionNum} 万㎡` });
+      }
+      if (cityRow?.vacancy != null && String(cityRow.vacancy).trim() !== '') {
+        const rawVacancy = String(cityRow.vacancy).trim();
+        metrics.push({ label: '甲级空置率', value: rawVacancy.endsWith('%') ? rawVacancy : `${rawVacancy}%` });
+      }
+      if (cityRow?.rent != null && String(cityRow.rent).trim() !== '') {
+        metrics.push({ label: '净有效租金', value: `${String(cityRow.rent).trim()} 元/㎡/月` });
+      }
+
+      summaries.push({
+        edition,
+        periodLabel: pack.title || edition.replace('Q', ' Q'),
+        headline: pack.headline || '北京写字楼市场季度研究',
+        summary: pack.intro || '',
+        metrics,
+      });
+    } catch {
+      // Skip unreadable edition in partial test environments
+    }
+  }
+  return summaries;
 }
 
 function toDataStatus(value: string | undefined, fallback: ResearchDataStatus = 'reported'): ResearchDataStatus {

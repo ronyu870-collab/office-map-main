@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
+import { loadQuarterlyEditionSummaries } from '@/src/lib/quarterly-research/flagshipAdapter';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { parseUserRole } from '@/src/types/auth';
 import { listAiWebReports } from '@/src/lib/research-studio/aiReportService';
@@ -18,6 +19,27 @@ const privateHeaders = {
 };
 
 const QUICK_SUBMARKETS = ['CBD', '金融街', '中关村', '望京-酒仙桥', '丽泽', '亦庄', '北清路', '上地'];
+
+async function readLatestFormalQuarter(client: SupabaseClient): Promise<string | null> {
+  try {
+    const { data, error } = await client
+      .from('building_metrics')
+      .select('record_year,record_quarter')
+      .eq('is_locked', true)
+      .eq('is_draft', false)
+      .order('record_year', { ascending: false })
+      .order('record_quarter', { ascending: false })
+      .limit(1);
+    if (error || !Array.isArray(data) || !data.length) return null;
+    const row = data[0] as { record_year?: number | null; record_quarter?: number | null };
+    if (typeof row.record_year === 'number' && typeof row.record_quarter === 'number') {
+      return `${row.record_year} Q${row.record_quarter}`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(request: NextRequest) {
   const reject = (error: string, status: number) =>
@@ -44,20 +66,28 @@ export async function GET(request: NextRequest) {
       return reject('当前账号无权访问报告中心', 403);
     }
 
+    const canAccessQuarterly =
+      canReadQuarterlyResearch(identity.callerRole, identity.isImpersonating)
+      && canReadQuarterlyResearch(identity.effectiveRole);
+
     const tokenDigest = createHash('sha256').update(authHeader).digest('hex').slice(0, 16);
-    const aiReports = await listAiWebReports(client, {
-      actorId: identity.caller.id,
-      effectiveUserId: identity.effectiveUserId,
-      sessionId: `hub-${tokenDigest}`,
-      role,
-    });
+    const [aiReports, quarterlyEditions, latestDataPeriod] = await Promise.all([
+      listAiWebReports(client, {
+        actorId: identity.caller.id,
+        effectiveUserId: identity.effectiveUserId,
+        sessionId: `hub-${tokenDigest}`,
+        role,
+      }),
+      canAccessQuarterly ? loadQuarterlyEditionSummaries() : Promise.resolve([]),
+      readLatestFormalQuarter(client),
+    ]);
 
     const payload: ResearchHubPayload = {
       generatedAt: new Date().toISOString(),
       userRole: role,
-      canAccessQuarterly:
-        canReadQuarterlyResearch(identity.callerRole, identity.isImpersonating)
-        && canReadQuarterlyResearch(identity.effectiveRole),
+      canAccessQuarterly,
+      ...(canAccessQuarterly ? { quarterlyEditions } : {}),
+      latestDataPeriod,
       aiReports,
       quickSubmarkets: QUICK_SUBMARKETS,
     };

@@ -181,15 +181,19 @@ export async function listAiWebReports(
       );
       const conversations = await store.list();
       for (const conv of conversations.slice(0, 12)) {
+        const cleanTitle = conv.title?.trim();
+        const composition = cleanTitle ? selectAiReportComposition(cleanTitle) : 'submarket_comparison';
         items.push({
           id: conv.id,
           sourceKind: 'v2_conversation',
-          composition: 'submarket_comparison',
-          compositionLabel: '已保存 AI 研究会话',
-          title: `AI 研究会话（${conv.createdAt.slice(0, 10)}）`,
-          question: '查看这次对话的提问、回答和引用来源。',
+          composition,
+          compositionLabel: cleanTitle ? COMPOSITION_LABELS[composition] : '已保存 AI 研报',
+          title: cleanTitle || `AI 研究会话（${conv.createdAt.slice(0, 10)}）`,
+          question: cleanTitle
+            ? '已保存的 AI 专题研究，包含完整分析结论、图表与数据引用。'
+            : '查看这次对话的提问、回答和引用来源。',
           updatedAt: conv.createdAt,
-          tag: '我的会话',
+          tag: '我的研报',
         });
       }
     } catch {

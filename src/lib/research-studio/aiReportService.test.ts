@@ -6,9 +6,9 @@ import { readKnowledgePassage, HYBRID_KNOWLEDGE_VERSION } from '@/src/lib/shared
 import { PARSER_VERSION } from '@/src/lib/intelligence/knowledge/parser';
 import type { ConversationHistory } from '@/src/features/colliers-ai/server/conversations';
 vi.mock('server-only', () => ({}));
-const mocks = vi.hoisted(() => ({ read: vi.fn(), verify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), list: vi.fn(), verify: vi.fn() }));
 vi.mock('@/src/features/colliers-ai/server/conversations', () => ({
-  privateConversationStore: () => ({ read: mocks.read }),
+  privateConversationStore: () => ({ read: mocks.read, list: mocks.list }),
 }));
 vi.mock('@/src/lib/business-core', async original => ({
   ...await original<typeof import('@/src/lib/business-core')>(),
@@ -171,5 +171,20 @@ describe('AI research report services', () => {
     const empty = await loadAiWebReport(client({ buildings: [] }), 'benchmark-cbd-vs-wangjing', actor);
     expect(empty?.headline).toContain('不足以比较');
     expect(empty?.chart.items.every(i => i.primaryValue === null && i.secondaryValue === null)).toBe(true);
+  });
+
+  it('surfaces real saved conversation titles and infers composition when listing AI reports', async () => {
+    vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', '1'.repeat(64));
+    mocks.list.mockResolvedValueOnce([
+      { id: '11111111-1111-4111-8111-111111111111', createdAt: '2026-12-06T09:00:00Z', title: '望京 3000 ㎡ 选址推荐' },
+      { id: '22222222-2222-4222-8222-222222222222', createdAt: '2026-12-05T09:00:00Z' },
+    ]);
+    const items = await listAiWebReports(client({}), actor);
+    const saved = items.filter(item => item.sourceKind === 'v2_conversation');
+    expect(saved).toHaveLength(2);
+    expect(saved[0].title).toBe('望京 3000 ㎡ 选址推荐');
+    expect(saved[0].composition).toBe('site_selection');
+    expect(saved[0].tag).toBe('我的研报');
+    expect(saved[1].title).toBe('AI 研究会话（2026-12-05）');
   });
 });
