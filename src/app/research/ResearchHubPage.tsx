@@ -314,321 +314,344 @@ export function ResearchHubPage() {
       </header>
 
       <main className={styles.main}>
-        {/* Band 1: Open Editorial Hero (Single Visual Anchor) */}
-        <section id="hub-flagships" className={styles.heroSection} aria-label="核心研究刊物">
-          {canAccessQuarterly ? (
-            <article className={styles.leadSpread}>
-              <div className={styles.leadBody}>
-                <div className={styles.editionSwitch} role="group" aria-label="选择季报期数">
-                  {researchEditions.map(edition => (
+        {/* Band 1: Warm Alabaster Full-Bleed Hero Band */}
+        <section id="hub-flagships" className={styles.heroBand} aria-label="核心研究刊物">
+          <div className={styles.bandInner}>
+            {canAccessQuarterly ? (
+              <article className={styles.leadSpread}>
+                <div className={styles.leadBody}>
+                  <div className={styles.editionSwitch} role="group" aria-label="选择季报期数">
+                    {researchEditions.map(edition => (
+                      <button
+                        key={edition}
+                        type="button"
+                        aria-pressed={selectedEdition === edition}
+                        className={`${styles.editionBtn} ${selectedEdition === edition ? styles.editionBtnActive : ''}`}
+                        onClick={() => {
+                          setSelectedEdition(edition);
+                          trackReportInteraction(
+                            descriptor,
+                            true,
+                            'hub-flagships',
+                            `select_edition_${edition}`,
+                            'v2_research_hub',
+                          );
+                        }}
+                      >
+                        {formatEditionShort(edition)}
+                      </button>
+                    ))}
+                  </div>
+
+                  <h1 className={styles.leadTitle}>北京写字楼市场季度研究</h1>
+
+                  <p className={styles.leadSummary}>
+                    {activeQuarterlySummary
+                      ? `${activeQuarterlySummary.headline}。${activeQuarterlySummary.summary}`
+                      : '覆盖北京甲级、乙级、产业园及核心子市场的季度租金、空置率与供需表现。'}
+                  </p>
+
+                  {heroMetrics.length > 0 && (
+                    <dl className={styles.kpiRow}>
+                      {heroMetrics.map(metric => (
+                        <div key={metric.label} className={styles.kpiCell}>
+                          <dd className={styles.kpiValue}>{metric.value}</dd>
+                          <dt className={styles.kpiLabel}>{metric.label}</dt>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+
+                  <div className={styles.leadActions}>
+                    <Link href={quarterlyReadHref} className={styles.primaryBtn}>
+                      <span>{quarterlyReadLabel}</span>
+                      <ArrowUpRight size={15} strokeWidth={1.75} aria-hidden="true" />
+                    </Link>
                     <button
-                      key={edition}
                       type="button"
-                      aria-pressed={selectedEdition === edition}
-                      className={`${styles.editionBtn} ${selectedEdition === edition ? styles.editionBtnActive : ''}`}
-                      onClick={() => {
-                        setSelectedEdition(edition);
-                        trackReportInteraction(
-                          descriptor,
-                          true,
-                          'hub-flagships',
-                          `select_edition_${edition}`,
-                          'v2_research_hub',
-                        );
-                      }}
+                      aria-expanded={archiveOpen}
+                      aria-controls="quarterly-archive-panel"
+                      className={styles.textTrigger}
+                      onClick={() => setArchiveOpen(open => !open)}
                     >
-                      {formatEditionShort(edition)}
+                      <span>历史版本与对照</span>
+                      <ChevronDown
+                        size={14}
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                        className={`${styles.chevron} ${archiveOpen ? styles.chevronOpen : ''}`}
+                      />
                     </button>
-                  ))}
+                  </div>
+
+                  {archiveOpen && (
+                    <div id="quarterly-archive-panel" className={styles.archiveLinks}>
+                      <Link
+                        href={`/quarterly-research/compare?edition=${selectedEdition}`}
+                        className={styles.archiveLink}
+                      >
+                        {formatEditionShort(selectedEdition)} 新老版本对照
+                      </Link>
+                      {researchEditions.map(edition => (
+                        <Link
+                          key={edition}
+                          href={`/quarterly-research?edition=${edition}`}
+                          className={styles.archiveLink}
+                        >
+                          {formatEditionShort(edition)} 老版演示稿
+                        </Link>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                <h1 className={styles.leadTitle}>北京写字楼市场季度研究</h1>
-
-                <p className={styles.leadSummary}>
-                  {activeQuarterlySummary
-                    ? `${activeQuarterlySummary.headline}。${activeQuarterlySummary.summary}`
-                    : '覆盖北京甲级、乙级、产业园及核心子市场的季度租金、空置率与供需表现。'}
-                </p>
-
-                {heroMetrics.length > 0 && (
+                <div className={styles.leadPhotoWrap}>
+                  <Image
+                    src="/occupier-insights/office-district.webp"
+                    alt="北京商务区写字楼建筑群"
+                    loading="eager"
+                    width={1200}
+                    height={800}
+                    unoptimized
+                    className={styles.leadPhoto}
+                  />
+                </div>
+              </article>
+            ) : (
+              <article className={styles.leadSpread}>
+                <div className={styles.leadBody}>
+                  <h1 className={styles.leadTitle}>中国企业办公需求洞察报告</h1>
+                  <p className={styles.leadSummary}>
+                    71.6% 的中国大陆受访企业处于空间优化或办公整合阶段，结合三类行业特征提供北京选址看楼核验清单。
+                  </p>
                   <dl className={styles.kpiRow}>
-                    {heroMetrics.map(metric => (
-                      <div key={metric.label} className={styles.kpiCell}>
-                        <dd className={styles.kpiValue}>{metric.value}</dd>
-                        <dt className={styles.kpiLabel}>{metric.label}</dt>
+                    {OCCUPIER_METRICS.map(item => (
+                      <div key={item.label} className={styles.kpiCell}>
+                        <dd className={styles.kpiValue}>{item.value}</dd>
+                        <dt className={styles.kpiLabel}>{item.label}</dt>
                       </div>
                     ))}
                   </dl>
-                )}
-
-                <div className={styles.leadActions}>
-                  <Link href={quarterlyReadHref} className={styles.primaryBtn}>
-                    <span>{quarterlyReadLabel}</span>
-                    <ArrowUpRight size={15} strokeWidth={1.75} aria-hidden="true" />
-                  </Link>
-                  <button
-                    type="button"
-                    aria-expanded={archiveOpen}
-                    aria-controls="quarterly-archive-panel"
-                    className={styles.textTrigger}
-                    onClick={() => setArchiveOpen(open => !open)}
-                  >
-                    <span>历史版本与对照</span>
-                    <ChevronDown
-                      size={14}
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                      className={`${styles.chevron} ${archiveOpen ? styles.chevronOpen : ''}`}
-                    />
-                  </button>
-                </div>
-
-                {archiveOpen && (
-                  <div id="quarterly-archive-panel" className={styles.archiveLinks}>
-                    <Link
-                      href={`/quarterly-research/compare?edition=${selectedEdition}`}
-                      className={styles.archiveLink}
-                    >
-                      {formatEditionShort(selectedEdition)} 新老版本对照
+                  <div className={styles.leadActions}>
+                    <Link href="/occupier-insights/v2" className={styles.primaryBtn}>
+                      <span>阅读洞察报告</span>
+                      <ArrowUpRight size={15} strokeWidth={1.75} aria-hidden="true" />
                     </Link>
-                    {researchEditions.map(edition => (
-                      <Link
-                        key={edition}
-                        href={`/quarterly-research?edition=${edition}`}
-                        className={styles.archiveLink}
-                      >
-                        {formatEditionShort(edition)} 老版演示稿
-                      </Link>
-                    ))}
+                    <Link href="/occupier-insights" className={styles.quietLink}>
+                      旧版对照
+                    </Link>
                   </div>
-                )}
-              </div>
-
-              <div className={styles.leadPhotoWrap}>
-                <Image
-                  src="/occupier-insights/office-district.webp"
-                  alt="北京商务区写字楼建筑群"
-                  loading="eager"
-                  width={1200}
-                  height={800}
-                  unoptimized
-                  className={styles.leadPhoto}
-                />
-              </div>
-            </article>
-          ) : (
-            <article className={styles.leadSpread}>
-              <div className={styles.leadBody}>
-                <h1 className={styles.leadTitle}>中国企业办公需求洞察报告</h1>
-                <p className={styles.leadSummary}>
-                  71.6% 的中国大陆受访企业处于空间优化或办公整合阶段，结合三类行业特征提供北京选址看楼核验清单。
-                </p>
-                <dl className={styles.kpiRow}>
-                  {OCCUPIER_METRICS.map(item => (
-                    <div key={item.label} className={styles.kpiCell}>
-                      <dd className={styles.kpiValue}>{item.value}</dd>
-                      <dt className={styles.kpiLabel}>{item.label}</dt>
-                    </div>
-                  ))}
-                </dl>
-                <div className={styles.leadActions}>
-                  <Link href="/occupier-insights/v2" className={styles.primaryBtn}>
-                    <span>阅读洞察报告</span>
-                    <ArrowUpRight size={15} strokeWidth={1.75} aria-hidden="true" />
-                  </Link>
-                  <Link href="/occupier-insights" className={styles.quietLink}>
-                    旧版对照
-                  </Link>
                 </div>
-              </div>
-              <div className={styles.leadPhotoWrap}>
-                <Image
-                  src="/occupier-insights/office-workplace-panorama.webp"
-                  alt="企业办公空间场景"
-                  loading="eager"
-                  width={1200}
-                  height={800}
-                  unoptimized
-                  className={styles.leadPhoto}
-                />
-              </div>
-            </article>
-          )}
-        </section>
-
-        {/* Band 2: Pure Typographic Secondary Publications & Submarket Directory */}
-        <section id="hub-submarkets" className={styles.editorialBand} aria-label="精选报告与片区研究">
-          <div className={`${styles.dualGrid} ${canAccessQuarterly ? '' : styles.dualGridSingle}`}>
-            {canAccessQuarterly && (
-              <article className={styles.editorialCol}>
-                <h2 className={styles.colTitle}>中国企业办公需求洞察报告</h2>
-                <p className={styles.colDesc}>
-                  71.6% 的中国大陆受访企业处于空间优化或办公整合阶段，按三类行业梳理北京选址看楼核验清单。
-                </p>
-                <div className={styles.colActions}>
-                  <Link href="/occupier-insights/v2" className={styles.inlineAction}>
-                    <span>阅读洞察报告</span>
-                    <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                  </Link>
-                  <Link href="/occupier-insights" className={styles.quietLink}>
-                    旧版对照
-                  </Link>
+                <div className={styles.leadPhotoWrap}>
+                  <Image
+                    src="/occupier-insights/office-workplace-panorama.webp"
+                    alt="企业办公空间场景"
+                    loading="eager"
+                    width={1200}
+                    height={800}
+                    unoptimized
+                    className={styles.leadPhoto}
+                  />
                 </div>
               </article>
             )}
+          </div>
+        </section>
 
-            <article className={`${styles.editorialCol} ${canAccessQuarterly ? styles.editorialColSplit : ''}`}>
-              <div className={styles.colHeaderRow}>
-                <h2 className={styles.colTitle}>北京 16 个子市场图鉴</h2>
-                <div className={styles.colActions}>
-                  <Link href="/research/submarkets" className={styles.inlineAction}>
-                    <span>进入完整图鉴</span>
+        {/* Band 2: Warm Ivory Full-Bleed Band (Unmistakable Section Boundary, Zero Patches) */}
+        <section id="hub-submarkets" className={styles.ivoryBand} aria-label="精选报告与片区研究">
+          <div className={styles.bandInner}>
+            <div className={`${styles.dualGrid} ${canAccessQuarterly ? '' : styles.dualGridSingle}`}>
+              {canAccessQuarterly && (
+                <article className={styles.editorialCol}>
+                  <div className={styles.colTop}>
+                    <div className={styles.colHeaderRow}>
+                      <h2 className={styles.colTitle}>中国企业办公需求洞察报告</h2>
+                      <div className={styles.colActions}>
+                        <Link href="/occupier-insights/v2" className={styles.inlineAction}>
+                          <span>阅读洞察报告</span>
+                          <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </Link>
+                        <Link href="/occupier-insights" className={styles.quietLink}>
+                          旧版对照
+                        </Link>
+                      </div>
+                    </div>
+                    <p className={styles.colDesc}>
+                      71.6% 的中国大陆受访企业处于空间优化或办公整合阶段，按三类行业梳理北京选址看楼核验清单。
+                    </p>
+                  </div>
+
+                  <dl className={styles.colFootnoteMetrics}>
+                    {OCCUPIER_METRICS.map(item => (
+                      <div key={item.label} className={styles.footnoteMetricItem}>
+                        <dd className={styles.footnoteMetricVal}>{item.value}</dd>
+                        <dt className={styles.footnoteMetricLbl}>{item.label}</dt>
+                      </div>
+                    ))}
+                  </dl>
+                </article>
+              )}
+
+              <article className={`${styles.editorialCol} ${canAccessQuarterly ? styles.editorialColSplit : ''}`}>
+                <div className={styles.colTop}>
+                  <div className={styles.colHeaderRow}>
+                    <h2 className={styles.colTitle}>北京 16 个子市场图鉴</h2>
+                    <div className={styles.colActions}>
+                      <Link href="/research/submarkets" className={styles.inlineAction}>
+                        <span>进入完整图鉴</span>
+                        <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Link>
+                      <Link href={origin.mapHref} className={styles.quietLink}>
+                        楼宇地图
+                      </Link>
+                    </div>
+                  </div>
+                  <p className={styles.colDesc}>
+                    对比核心商务区与重点产业园的租金、空置率、存量与代表楼宇档案。
+                  </p>
+                </div>
+
+                {filteredSubmarkets.length > 0 ? (
+                  <div className={styles.submarketList} aria-label="热门商圈速达">
+                    {filteredSubmarkets.map(sub => (
+                      <Link
+                        key={sub}
+                        href={`/research/submarkets?submarket=${encodeURIComponent(sub)}`}
+                        className={styles.submarketLink}
+                      >
+                        {sub}
+                      </Link>
+                    ))}
+                  </div>
+                ) : (
+                  <p className={styles.directoryEmpty}>
+                    未找到包含“{searchQuery.trim()}”的常用商圈，可进入完整图鉴查看全部 16 个子市场。
+                  </p>
+                )}
+              </article>
+            </div>
+          </div>
+        </section>
+
+        {/* Band 3: Alabaster Stone Full-Bleed Band — Editorial Index of AI Reports */}
+        <section id="hub-ai" className={styles.stoneBand} aria-labelledby="ai-reports-heading">
+          <div className={styles.bandInner}>
+            <div className={styles.sectionHeader}>
+              <div className={styles.headerLeft}>
+                <h2 id="ai-reports-heading" className={styles.sectionTitle}>专题智能研报</h2>
+                <div className={styles.tabGroup} role="tablist" aria-label="研报来源切换">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={aiTab === 'featured'}
+                    className={`${styles.tabBtn} ${aiTab === 'featured' ? styles.tabBtnActive : ''}`}
+                    onClick={() => {
+                      setAiTab('featured');
+                      trackReportInteraction(descriptor, true, 'hub-ai', 'tab_featured', 'v2_research_hub');
+                    }}
+                  >
+                    精选专题（{normalizedQuery ? filteredFeatured.length : featuredReports.length}）
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={aiTab === 'mine'}
+                    className={`${styles.tabBtn} ${aiTab === 'mine' ? styles.tabBtnActive : ''}`}
+                    onClick={() => {
+                      setAiTab('mine');
+                      trackReportInteraction(descriptor, true, 'hub-ai', 'tab_mine', 'v2_research_hub');
+                    }}
+                  >
+                    我的 AI 研报（{normalizedQuery ? filteredMine.length : myReports.length}）
+                  </button>
+                </div>
+              </div>
+
+              <Link href="/intelligence" className={styles.inlineAction}>
+                <span>用 AI 生成新研报</span>
+                <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
+              </Link>
+            </div>
+
+            {visibleAiReports.length === 0 ? (
+              <div className={styles.emptyPanel}>
+                <div className={styles.emptyCopy}>
+                  <strong>
+                    {normalizedQuery
+                      ? `没有找到与“${searchQuery.trim()}”匹配的${aiTab === 'featured' ? '精选专题' : '个人研报'}`
+                      : '还没有已保存的 AI 研报'}
+                  </strong>
+                  <p>
+                    {normalizedQuery
+                      ? otherTabMatches > 0
+                        ? `在「${otherTabKey === 'mine' ? '我的 AI 研报' : '精选专题'}」中找到 ${otherTabMatches} 篇相关内容。`
+                        : '可调整关键词，或直接用 AI 生成新的专题研究。'
+                      : '在 AI 选址完成一次市场问答并保存后，会自动沉淀在这里。'}
+                  </p>
+                </div>
+                <div className={styles.emptyActions}>
+                  {normalizedQuery && otherTabMatches > 0 && (
+                    <button
+                      type="button"
+                      className={styles.inlineBtn}
+                      onClick={() => setAiTab(otherTabKey)}
+                    >
+                      查看「{otherTabKey === 'mine' ? '我的 AI 研报' : '精选专题'}」（{otherTabMatches}）
+                    </button>
+                  )}
+                  {normalizedQuery && (
+                    <button
+                      type="button"
+                      className={styles.quietBtn}
+                      onClick={handleClearSearch}
+                    >
+                      清空搜索
+                    </button>
+                  )}
+                  <Link href="/intelligence" className={styles.inlineAction}>
+                    <span>前往 AI 选址</span>
                     <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
                   </Link>
-                  <Link href={origin.mapHref} className={styles.quietLink}>
-                    楼宇地图
+                </div>
+              </div>
+            ) : (
+              <div className={styles.indexList} role="tabpanel">
+                {visibleAiReports.map(item => (
+                  <Link
+                    key={item.id}
+                    href={`/research/ai/${encodeURIComponent(item.id)}`}
+                    className={styles.indexRow}
+                  >
+                    <span className={styles.indexCategory}>{item.tag}</span>
+                    <div className={styles.indexMain}>
+                      <h3 className={styles.indexTitle}>{item.title}</h3>
+                      <p className={styles.indexSummary}>{item.question}</p>
+                    </div>
+                    <div className={styles.indexTrail}>
+                      <span className={styles.indexMeta}>
+                        {item.sourceKind === 'v2_conversation'
+                          ? item.updatedAt.slice(0, 10)
+                          : benchmarkPeriodLabel}
+                      </span>
+                      <ArrowUpRight
+                        size={15}
+                        strokeWidth={1.65}
+                        aria-hidden="true"
+                        className={styles.indexArrow}
+                      />
+                    </div>
                   </Link>
-                </div>
+                ))}
               </div>
-              <p className={styles.colDesc}>
-                对比核心商务区与重点产业园的租金、空置率、存量与代表楼宇档案。
-              </p>
-
-              {filteredSubmarkets.length > 0 ? (
-                <div className={styles.submarketList} aria-label="热门商圈速达">
-                  {filteredSubmarkets.map(sub => (
-                    <Link
-                      key={sub}
-                      href={`/research/submarkets?submarket=${encodeURIComponent(sub)}`}
-                      className={styles.submarketLink}
-                    >
-                      {sub}
-                    </Link>
-                  ))}
-                </div>
-              ) : (
-                <p className={styles.directoryEmpty}>
-                  未找到包含“{searchQuery.trim()}”的常用商圈，可进入完整图鉴查看全部 16 个子市场。
-                </p>
-              )}
-            </article>
+            )}
           </div>
         </section>
 
-        {/* Band 3: Minimal Editorial Index of AI Research Reports */}
-        <section id="hub-ai" className={styles.editorialBand} aria-labelledby="ai-reports-heading">
-          <div className={styles.sectionHeader}>
-            <div className={styles.headerLeft}>
-              <h2 id="ai-reports-heading" className={styles.sectionTitle}>专题智能研报</h2>
-              <div className={styles.tabGroup} role="tablist" aria-label="研报来源切换">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={aiTab === 'featured'}
-                  className={`${styles.tabBtn} ${aiTab === 'featured' ? styles.tabBtnActive : ''}`}
-                  onClick={() => {
-                    setAiTab('featured');
-                    trackReportInteraction(descriptor, true, 'hub-ai', 'tab_featured', 'v2_research_hub');
-                  }}
-                >
-                  精选专题（{normalizedQuery ? filteredFeatured.length : featuredReports.length}）
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={aiTab === 'mine'}
-                  className={`${styles.tabBtn} ${aiTab === 'mine' ? styles.tabBtnActive : ''}`}
-                  onClick={() => {
-                    setAiTab('mine');
-                    trackReportInteraction(descriptor, true, 'hub-ai', 'tab_mine', 'v2_research_hub');
-                  }}
-                >
-                  我的 AI 研报（{normalizedQuery ? filteredMine.length : myReports.length}）
-                </button>
-              </div>
-            </div>
-
-            <Link href="/intelligence" className={styles.inlineAction}>
-              <span>用 AI 生成新研报</span>
-              <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-            </Link>
+        <footer className={styles.footerBand}>
+          <div className={styles.bandInner}>
+            <span className={styles.footerText}>高力国际北京研究部</span>
           </div>
-
-          {visibleAiReports.length === 0 ? (
-            <div className={styles.emptyPanel}>
-              <div className={styles.emptyCopy}>
-                <strong>
-                  {normalizedQuery
-                    ? `没有找到与“${searchQuery.trim()}”匹配的${aiTab === 'featured' ? '精选专题' : '个人研报'}`
-                    : '还没有已保存的 AI 研报'}
-                </strong>
-                <p>
-                  {normalizedQuery
-                    ? otherTabMatches > 0
-                      ? `在「${otherTabKey === 'mine' ? '我的 AI 研报' : '精选专题'}」中找到 ${otherTabMatches} 篇相关内容。`
-                      : '可调整关键词，或直接用 AI 生成新的专题研究。'
-                    : '在 AI 选址完成一次市场问答并保存后，会自动沉淀在这里。'}
-                </p>
-              </div>
-              <div className={styles.emptyActions}>
-                {normalizedQuery && otherTabMatches > 0 && (
-                  <button
-                    type="button"
-                    className={styles.inlineBtn}
-                    onClick={() => setAiTab(otherTabKey)}
-                  >
-                    查看「{otherTabKey === 'mine' ? '我的 AI 研报' : '精选专题'}」（{otherTabMatches}）
-                  </button>
-                )}
-                {normalizedQuery && (
-                  <button
-                    type="button"
-                    className={styles.quietBtn}
-                    onClick={handleClearSearch}
-                  >
-                    清空搜索
-                  </button>
-                )}
-                <Link href="/intelligence" className={styles.inlineAction}>
-                  <span>前往 AI 选址</span>
-                  <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                </Link>
-              </div>
-            </div>
-          ) : (
-            <div className={styles.indexList} role="tabpanel">
-              {visibleAiReports.map(item => (
-                <Link
-                  key={item.id}
-                  href={`/research/ai/${encodeURIComponent(item.id)}`}
-                  className={styles.indexRow}
-                >
-                  <span className={styles.indexCategory}>{item.tag}</span>
-                  <div className={styles.indexMain}>
-                    <h3 className={styles.indexTitle}>{item.title}</h3>
-                    <p className={styles.indexSummary}>{item.question}</p>
-                  </div>
-                  <div className={styles.indexTrail}>
-                    <span className={styles.indexMeta}>
-                      {item.sourceKind === 'v2_conversation'
-                        ? item.updatedAt.slice(0, 10)
-                        : benchmarkPeriodLabel}
-                    </span>
-                    <ArrowUpRight
-                      size={15}
-                      strokeWidth={1.65}
-                      aria-hidden="true"
-                      className={styles.indexArrow}
-                    />
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <footer className={styles.footer}>
-          <span>高力国际北京研究部</span>
         </footer>
       </main>
     </div>
