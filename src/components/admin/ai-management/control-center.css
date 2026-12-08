@@ -38,3 +38,8 @@
 .ai-control-center .cc-detail{padding:16px;background:var(--cd-color-surface-alt);border-left:2px solid var(--cd-color-brand);}
 @media(max-width:1023px){.ai-control-center .cc-metrics{grid-template-columns:repeat(3,minmax(0,1fr));}.ai-control-center .cc-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:639px){.ai-control-center{padding:16px;}.ai-control-center header{align-items:flex-start;flex-direction:column;}.ai-control-center .cc-grid,.ai-control-center .cc-columns{grid-template-columns:minmax(0,1fr);}.ai-control-center .cc-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.ai-control-center .cc-row>*{max-width:100%;}}
+
+.ai-control-center .cc-tool-group { border: 0; border-block-end: 1px solid var(--cd-color-border); border-radius: 0; padding: 0 0 16px; }
+.ai-control-center .cc-tool-actions { margin: 8px 0 12px; }
+.ai-control-center .cc-tool { min-height: 44px; overflow-wrap: anywhere; }
+.ai-control-center .cc-tool small { display: block; color: var(--cd-color-text-secondary); font-size: 12px; }

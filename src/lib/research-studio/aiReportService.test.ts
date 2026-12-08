@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readKnowledgePassage, HYBRID_KNOWLEDGE_VERSION } from '@/src/lib/shared-intelligence/knowledge';
 import { PARSER_VERSION } from '@/src/lib/intelligence/knowledge/parser';
+import { createEvidence, createEvidencePackage } from '@/src/lib/business-core/evidence';
+import * as businessReads from '@/src/features/colliers-ai/server/tools/read';
+import type { QueryResult } from '@/src/lib/intelligence/query/result';
 import type { ConversationHistory } from '@/src/features/colliers-ai/server/conversations';
 vi.mock('server-only', () => ({}));
 const mocks = vi.hoisted(() => ({ read: vi.fn(), list: vi.fn(), verify: vi.fn() }));
@@ -21,6 +24,7 @@ const actor = { actorId: 'u1', effectiveUserId: 'u1', sessionId: 's1', role: 'ad
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 function metric(rent: number | null, vacant: number | null, quarter = 3) {
   return { record_year: 2026, record_quarter: quarter, total_area: 100, net_effective_rent: rent, vacant_area: vacant,
@@ -106,6 +110,92 @@ describe('AI research report services', () => {
     expect(JSON.stringify(after)).not.toContain('旧约定摘要');
     expect(JSON.stringify(after)).not.toContain('追问复述');
     expect(requests.mock.calls.filter(([url]) => String(url).endsWith('/ai_knowledge_read_passage'))).toHaveLength(3);
+  });
+
+  it('revalidates saved business projections and withholds visuals and exports after permission changes', async () => {
+    vi.stubEnv('AI_QUERY_AUDIT_ENCRYPTION_KEY', '1'.repeat(64));
+    const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const identity = { actorId: id, effectiveUserId: id, role: 'admin', sessionId, expiresAt: Date.now() + 60_000 };
+    const revision = '2'.repeat(64);
+    const primary = createEvidence({ sourceType: 'fixture', sourceVersion: '1', observedAt: null,
+      entityIds: [], metric: 'test', period: null, unit: null, scope: null, value: null, quality: null,
+      accessPolicy: { actorId: id, effectiveUserId: id, sessionId, classification: 'internal', exportAllowedAtRead: true,
+        externalModel: 'prohibited', permissionRevision: revision, policyVersion: '1' },
+    });
+    const { evidenceId, digest } = primary;
+    const table: QueryResult['table'] = { id: 'table', columns: [{ key: 'name', label: '楼宇', unit: null }],
+      rows: [{ entityId: id, cells: { name: { kind: 'text', value: '样本楼', sourceIds: [] } } }] };
+    const request = new Request('https://example.invalid/api/research/ai/' + id);
+    let currentRevision = revision;
+    let exportAllowed = true;
+    let lostProjection = false;
+    const result: QueryResult = { resultId: id, createdAt: '2026-12-04T00:00:00Z', snapshotId: revision,
+      dataVersion: revision, scopeFingerprint: revision, registryVersion: 'fixture/1', operation: 'list',
+      parameters: {}, table, analysis: null, sources: [], limitations: [],
+    };
+    const unlinked = { ...result, table: { ...table, rows: [{ ...table.rows[0], entityId: 'unlinked' }] } };
+    const refreshRead = vi.spyOn(businessReads, 'readBusinessTool').mockImplementation(async (_context, tool) => {
+      if (lostProjection && tool === 'search_buildings') throw new Error('QUERY_DENIED');
+      return {
+        evidence: createEvidencePackage([primary]),
+        result: lostProjection && tool === 'query_inventory' ? { ...result, table: { ...table, rows: [] } }
+          : tool === 'rank_buildings' ? unlinked : result,
+      };
+    });
+    const db = createClient('https://example.invalid', 'fixture-only', { auth: { persistSession: false }, global: { fetch: async () => Response.json({
+      allowed: true, access_policy: 'admin-only/1', actor_id: id, effective_user_id: id, session_id: sessionId,
+      permission_revision: currentRevision, policy_version: '1', capabilities: ['query:catalog', ...(exportAllowed ? ['export:internal'] : [])], fields: [],
+      all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
+    }) } });
+    const outputs = [
+      { name: 'query_inventory', status: 'ok', exportableRows: [id] },
+      { name: 'search_buildings', status: 'ok', exportableRows: [id] },
+      { name: 'rank_buildings', status: 'ok', exportableRows: undefined },
+      { name: 'query_market_metrics', status: 'no_data', exportableRows: undefined },
+      { name: 'get_building_assets', status: 'ok', exportableRows: undefined },
+    ] as const;
+    const history: ConversationHistory = {
+      conversation: { ...identity, id, createdAt: '2026-12-04T00:00:00Z', permissionRevision: revision },
+      turns: [{
+        user: { id: 'ask', role: 'user', parts: [{ type: 'text', text: '查看楼宇' }] },
+        assistant: { id: 'result', role: 'assistant', parts: outputs.map(({ name, ...output }) => ({
+          type: 'dynamic-tool', toolName: name, toolCallId: name, state: 'output-available', input: {},
+          output: { ...output, table: name === 'get_building_assets' ? { ...table, rows: [] } : table, evidence: [primary] },
+        })) },
+        evidence: outputs.map(({ name }) => ({
+          name, toolCallId: name, input: {}, evidence: [primary], result: name === 'rank_buildings' ? unlinked : result,
+        })),
+      }],
+    };
+    mocks.verify.mockResolvedValue(identity);
+    mocks.read.mockResolvedValue(history);
+    const report = await loadAiWebReport(db, id, identity, request);
+    expect(report?.richVisuals).toHaveLength(3);
+    expect(report?.richVisuals).toMatchObject([
+      { turnIndex: 0, toolName: 'query_inventory', table, exportReference: { evidenceId, digest }, clientExportable: false },
+      { turnIndex: 0, toolName: 'search_buildings', table, exportReference: { evidenceId, digest }, clientExportable: true },
+      { turnIndex: 0, toolName: 'rank_buildings', table: { rows: [{ entityId: 'unlinked' }] } },
+    ]);
+    expect(report?.richVisuals?.[2]).not.toHaveProperty('exportReference');
+    expect(refreshRead.mock.calls.map(([, tool]) => tool)).toEqual(['query_inventory', 'search_buildings', 'rank_buildings']);
+
+    exportAllowed = false;
+    const readOnly = await loadAiWebReport(db, id, identity, request);
+    expect(readOnly?.richVisuals).toHaveLength(3);
+    expect(readOnly?.richVisuals?.every(item => !item.exportReference)).toBe(true);
+
+    lostProjection = true;
+    const scoped = await loadAiWebReport(db, id, identity, request);
+    expect(scoped?.richVisuals?.map(item => item.toolName)).toEqual(['rank_buildings']);
+    expect(scoped?.citedBuildings).toEqual([]);
+
+    refreshRead.mockClear();
+    currentRevision = '3'.repeat(64);
+    const revoked = await loadAiWebReport(db, id, identity, request);
+    expect(revoked?.richVisuals).toBeUndefined();
+    expect(revoked?.citedBuildings).toEqual([]);
+    expect(refreshRead).not.toHaveBeenCalled();
   });
 
   it('labels catalogue grades in Chinese without changing the stored code', () => {

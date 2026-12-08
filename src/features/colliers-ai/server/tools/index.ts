@@ -18,6 +18,7 @@ import { readBusinessTool } from './read';
 import { comparisonOptions, isKnowledgeTool, mapContextTools, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { LeaseExpirySummary } from '../../client/types';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 
 const descriptions: Record<ToolName, string> = {
@@ -238,7 +239,7 @@ export function createBusinessTools(input: {
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
           const table = summary ?? result?.table;
           const buildings = result && table && resultBuildings(name, effective, { ...result, table });
-          const exportable = evidence.every(item => item.accessPolicy.exportAllowedAtRead);
+          const exportable = name !== 'query_lease_expiry_leads' && evidence.every(item => item.accessPolicy.exportAllowedAtRead);
           const clientExportable = exportable
             && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)
             && evidence.every(item => item.accessPolicy.classification !== 'restricted');
@@ -248,6 +249,7 @@ export function createBusinessTools(input: {
             context: resultContext({ ...effective, metric: next.input.metric, field: next.input.field }),
             chart: 'chart' in data ? data.chart : undefined,
             charts: 'charts' in data ? (data.charts as ResultChart[] | undefined) : undefined,
+            leaseExpirySummary: 'leaseExpirySummary' in data ? data.leaseExpirySummary as LeaseExpirySummary | undefined : undefined,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
             exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
             clientExportable: clientExportable || undefined,
@@ -307,9 +309,9 @@ export function createBusinessTools(input: {
           input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
         }
+        if (name === 'query_lease_expiry_leads') return output.status === 'no_data'
+          ? { type: 'text', value: '当前获权范围内暂无匹配的到期线索。' } : controlledReply;
         if (!output.modelAllowed) {
-          if (name === 'query_lease_expiry_leads') return output.status === 'no_data'
-            ? { type: 'text', value: '当前获权范围内暂无匹配的到期线索。' } : controlledReply;
           input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
         }

@@ -5,6 +5,8 @@ import {
   accessPolicy, canonicalBusinessSubmarket, delivery, loadDataAuthority, queryLatestFormalPeriods, queryMarket,
   type BusinessQueryContext, type QueryDelivery,
 } from '@/src/lib/business-core';
+import type { LeaseExpiryCount, LeaseExpirySummary } from '../../client/types';
+import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
 import { Decimal } from '@/src/lib/intelligence/query/decimal';
 import type { ResultCell, ResultTable } from '@/src/lib/intelligence/query/result';
@@ -71,6 +73,77 @@ function alternativesFor(lead: Lead, inventory?: QueryDelivery) {
     : textCell('暂无匹配的获权存量楼宇');
 }
 
+const areaThresholds = [500, 1000, 3000].map(value => Decimal.parse(value)!);
+const areaLabels = ['<500㎡', '500–1,000㎡', '1,000–3,000㎡', '3,000㎡+'];
+
+function countsBy<T>(items: T[], labelOf: (item: T) => string | undefined | null): LeaseExpiryCount[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const label = labelOf(item)?.trim();
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].map(([label, count]) => ({ label, count }));
+}
+
+function byCount(a: LeaseExpiryCount, b: LeaseExpiryCount) {
+  return b.count - a.count || a.label.localeCompare(b.label, 'zh-CN');
+}
+
+function expiryFollowUps(input: Input): LeaseExpirySummary['followUps'] {
+  const submarkets = [...new Set(input.submarkets?.map(canonicalBusinessSubmarket).filter(Boolean))];
+  const market = submarkets.length ? `目标片区为${submarkets.join('、')}。` : '请先让我补充目标片区。';
+  const formatArea = (area: number) => area.toLocaleString('zh-CN', { maximumFractionDigits: 20 });
+  const area = [
+    input.minArea !== undefined && `不少于 ${formatArea(input.minArea)} ㎡`,
+    input.maxArea !== undefined && `不超过 ${formatArea(input.maxArea)} ㎡`,
+  ].filter(Boolean).join('、');
+  const scope = `${market}到期窗口为未来 ${input.months ?? 6} 个月。${area ? `面积条件为${area}。` : ''}`;
+  return [
+    { label: '筛选备选空置', question: `请筛选获权的备选空置，列出可核实的面积、交付时间与数据期间。${scope}请省略租户和逐条线索。` },
+    { label: '准备租期成本试算', question: `请准备匿名租期成本对比，列出需确认的租期、租金、物业费和免租期等输入。${scope}` },
+    { label: '梳理跟进节奏', question: `请按预计到期月份和面积段给出匿名跟进节奏，仅列核实起租日、续租意向和备选楼宇的步骤。${scope}` },
+  ];
+}
+
+function aggregateLeads(leads: Lead[], resultId: string, input: Input, sampleBoundary?: string) {
+  const months = countsBy(leads, lead => lead.expiryStart.slice(0, 7)).sort((a, b) => a.label.localeCompare(b.label));
+  const submarkets = countsBy(leads, lead => lead.submarket?.trim() && canonicalBusinessSubmarket(lead.submarket)).sort(byCount);
+  const industries = countsBy(leads, lead => lead.industry).sort(byCount);
+  const areas = leads.flatMap(lead => {
+    const area = Decimal.parse(lead.area);
+    return area && area.compare(Decimal.zero()) > 0 ? [area] : [];
+  });
+  const bands = countsBy(areas, area => {
+    const index = areaThresholds.findIndex(threshold => area.compare(threshold) < 0);
+    return areaLabels[index < 0 ? areaLabels.length - 1 : index];
+  }).sort((a, b) => areaLabels.indexOf(a.label) - areaLabels.indexOf(b.label));
+  const leaseExpirySummary: LeaseExpirySummary = {
+    total: leads.length,
+    truncated: !!sampleBoundary,
+    disclosedAreaSqm: areas.length ? areas.reduce((total, area) => total.add(area), Decimal.zero()).toNumber() : null,
+    peakMonth: [...months].sort(byCount)[0] ?? null,
+    submarkets, industries,
+    priorityCount: areas.filter(area => area.compare(areaThresholds[1]) >= 0).length,
+    followUps: expiryFollowUps(input),
+  };
+  const dimensions = [
+    { label: '到期月份', counts: months, orientation: 'vertical' },
+    { label: '片区', counts: submarkets, orientation: 'horizontal' },
+    { label: '行业', counts: industries, orientation: 'horizontal' },
+    { label: '面积段', counts: bands, orientation: 'horizontal' },
+  ] as const;
+  const charts = dimensions.flatMap(({ label, counts, orientation }): ResultChart[] => counts.length ? [{
+    version: 'result-chart/1', resultId, tableId: 'lease_expiry_aggregate', request: { kind: 'bar', field: 'count' },
+    kind: 'bar', title: `按${label}查看线索${sampleBoundary ? `（前 ${leads.length} 条样本）` : ''}`, xLabel: label, xUnit: null, yLabel: label, yUnit: '条', orientation,
+    points: counts.map(({ label, count }) => ({
+      label, x: label, xText: label, y: count, yText: String(count), xCell: null,
+      yCell: { entityId: label, key: 'count', sourceIds: [] }, state: 'valid',
+    })),
+    summary: [], limitations: sampleBoundary ? [sampleBoundary] : [], renderedCount: counts.length, unknownCount: 0, connectNulls: false, zeroBaseline: true,
+  }] : []);
+  return { leaseExpirySummary, chart: charts[0], charts };
+}
+
 export async function readLeaseExpiryLeads(context: BusinessQueryContext, input: Input) {
   if (process.env.LEASE_EXPIRY_REVIEW_ENABLED !== 'true' || context.request.headers.has(IMPERSONATION_REQUEST_HEADER))
     throw new Error('QUERY_DENIED');
@@ -90,6 +163,7 @@ export async function readLeaseExpiryLeads(context: BusinessQueryContext, input:
   if (error) throw new Error('QUERY_READ_UNAVAILABLE');
   const { items, windowEnd, leaseRevision } = resultSchema.parse(data);
   const leads = items.slice(0, limit);
+  const sampleBoundary = items.length > limit ? `聚合仅涵盖按预计到期先后选取的前 ${leads.length} 条样本。` : undefined;
   const inventory = input.includeAlternatives ? await alternativeInventory(context, leads, input.buildingIds) : undefined;
   const current = await loadDataAuthority(client, actor, signal);
   if (current.permissionRevision !== authority.permissionRevision || current.policyVersion !== authority.policyVersion
@@ -117,9 +191,10 @@ export async function readLeaseExpiryLeads(context: BusinessQueryContext, input:
   });
   const alternativeRefs = new Set(rows.flatMap(row => [...row.cells.alternatives?.sourceIds ?? []]));
   const version = readDigest([leaseRevision, asOf, windowEnd, leads, inventory?.read.result.dataVersion]);
+  const resultId = randomUUID();
   return {
     ...delivery({
-      resultId: randomUUID(), createdAt: new Date().toISOString(), dataVersion: version, snapshotId: version,
+      resultId, createdAt: new Date().toISOString(), dataVersion: version, snapshotId: version,
       scopeFingerprint: readDigest([authority.permissionRevision, leaseRevision, input, asOf]), registryVersion: 'lease-expiry-context/1',
       operation: 'list', parameters: { ...input, asOf, windowEnd, leaseRevision }, analysis: null,
       table: { id: 'lease_expiry_leads', columns: input.includeAlternatives
@@ -127,13 +202,15 @@ export async function readLeaseExpiryLeads(context: BusinessQueryContext, input:
       sources: [...sources, ...inventory?.read.result.sources.filter(source => alternativeRefs.has(source.id)) ?? []],
       limitations: [
         '到期窗口按成交日期或季度加记录租期估算，续约、实际起租日及搬迁意向需核实。',
-        ...(items.length > limit ? [`按预计到期先后列出前 ${limit} 条获权线索。`] : []),
+        '聚合按预计最早到期月份归组，面积只统计已披露的正值。',
+        ...(sampleBoundary ? [sampleBoundary] : []),
         ...(input.includeAlternatives ? [inventory
           ? `备选依据 ${inventory.period.year}Q${inventory.period.quarter} 楼宇总空置面积，连续可租面积与交付日期需另核实。`
           : '暂无可用于筛选备选楼宇的获权正式空置数据。'] : []),
       ],
     }, accessPolicy(actor, { ...authority, classification: 'restricted', exportAllowedAtRead: false }),
     { sourceType: 'lease-expiry-context/1', observedAt: null, period: { from: asOf, to: windowEnd }, metric: 'estimated_lease_expiry' }),
+    ...(leads.length ? aggregateLeads(leads, resultId, input, sampleBoundary) : {}),
     additionalEvidence: inventory ? [...inventory.read.evidence.evidence, ...inventory.periodEvidence] : [],
   };
 }

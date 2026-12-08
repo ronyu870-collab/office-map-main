@@ -25,6 +25,16 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   calculate_lease_economics: '租期成本与 TCO 试算',
 };
 
+export const TOOL_GROUPS = [
+  { label: '楼宇与选址检索', tools: ['query_map_selection', 'resolve_entities', 'search_buildings', 'get_building_profile',
+    'compare_buildings', 'rank_buildings', 'query_inventory', 'query_floor_info', 'get_building_assets'] },
+  { label: '市场行情与趋势', tools: ['query_submarket_profile', 'query_future_supply', 'query_market_metrics',
+    'query_market_trend', 'query_building_distribution', 'query_rent_vacancy_relationship', 'check_period_coverage'] },
+  { label: '成交与商机线索', tools: ['query_transaction_summary', 'query_transaction_records', 'query_lease_expiry_leads'] },
+  { label: '资料研报与报价试算', tools: ['search_research_reports', 'search_knowledge_base', 'compare_brochure_clauses',
+    'read_knowledge_passage', 'calculate_lease_economics'] },
+] as const;
+
 export const COLLIERS_AI_TOOL_NAMES: readonly string[] = Object.keys(TOOL_LABELS);
 
 /** Tools whose outputs contain tenant-level, unit-level, or internal operational records not eligible for client-ready export. */

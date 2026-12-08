@@ -10,18 +10,20 @@ import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { documentUnavailableMessage, downloadEvidenceChartPng, downloadEvidenceExcel, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
+import { documentUnavailableMessage, downloadEvidenceChartPng, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
+import { EvidenceDownload, evidenceExportError } from './EvidenceDownload';
+import { LeaseExpirySummaryCard } from './LeaseExpirySummaryCard';
 import { ColliersAiChart } from './ColliersAiChart';
 import { TurnFeedback } from './TurnFeedback';
 import {
-  formatPeriodLabel, formatToolCell, formatUnitLabel, TOOL_LABELS,
-  type BrochureMatrix, type KnowledgeCitation, type EvidenceReference, type ToolOutputPayload, type ToolTablePayload,
+  formatPeriodLabel, formatToolCell, formatUnitLabel, TOOL_LABELS, toolExportReference, canExportToolForClient,
+  type BrochureMatrix, type KnowledgeCitation, type ToolOutputPayload, type ToolTablePayload,
 } from './types';
 import styles from './workspace.module.css';
 
+export const RESULT_TABLE_PAGE_SIZE = 20;
 const toolLabel = (name: string) => TOOL_LABELS[name] ?? '业务查询';
-const PAGE_SIZE = 20;
 const preparingDocuments = '部分资料正在整理中，稍后再试。';
 const COMPARABILITY = { no_formal_sample: '缺少正式样本', paired_sample_only: '仅配对样本可比', unverified: '跨期可比性待核验' };
 
@@ -64,8 +66,9 @@ type CitationAccess = {
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 };
 
-export function MessageContent({ message, conversationId, streaming, confirmed, unconfirmed, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
+export function MessageContent({ message, conversationId, streaming, confirmed, unconfirmed, onAskFollowUp, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
   message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean; unconfirmed?: boolean;
+  onAskFollowUp?: (question: string) => void;
 }) {
   const answerText = useRef<HTMLDivElement>(null);
   const [selectedResultTab, setSelectedResultTab] = useState<string | null>(null);
@@ -106,7 +109,7 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
     return [{ id, heading, lines: [...lines] }];
   });
   const visualResults = results.filter(({ output }) => output.status === 'ok'
-    && (!!output.table?.rows.length || !!output.matrix || !!output.chart));
+    && (!!output.table?.rows.length || !!output.matrix || !!output.chart || !!output.charts?.length));
   const visualIds = new Set(visualResults.map(item => item.id));
   const hasDirectDelivery = visualResults.some(({ name, output }) =>
     INTERNAL_ONLY_EXPORT_TOOLS.has(name) || (output.status === 'ok' && output.modelAllowed === false));
@@ -114,7 +117,7 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
   const defaultResultId = (() => {
     const preferred = visualResults.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
     if (preferred) return preferred.id;
-    const charted = visualResults.findLast(({ output }) => output.status === 'ok' && !!output.chart);
+    const charted = visualResults.findLast(({ output }) => output.status === 'ok' && (!!output.chart || !!output.charts?.length));
     if (charted) return charted.id;
     return visualResults.at(-1)?.id;
   })();
@@ -143,7 +146,7 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
       const visible = !tabbed || item.id === activeResultId;
       const panel = <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
         streaming={streaming} unconfirmed={unconfirmed} visible={visible} revokedDocuments={revokedDocuments}
-        revokeDocument={revokeDocument} onAccessError={onAccessError} />;
+        revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />;
       return tabbed ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
     })}
     {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
@@ -164,19 +167,19 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
   </article>;
 }
 
-function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
+function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible = true, revokedDocuments, revokeDocument, onAccessError, onAskFollowUp }: CitationAccess & {
   item: Result; conversationId: string; streaming: boolean; unconfirmed?: boolean; visible?: boolean;
+  onAskFollowUp?: (question: string) => void;
 }) {
   const { name, label, output } = item;
   const [selectedBuildingIds, setSelectedBuildingIds] = useState<string[]>([]);
-  const exportReference = !streaming && !unconfirmed ? exportRef(output) : undefined;
+  const exportReference = !streaming && !unconfirmed ? toolExportReference(output) : undefined;
   const reference = exportReference && pitchEvidenceDomain(name) ? exportReference : undefined;
   const handoff = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
     source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
   const showEvidence = !unconfirmed && output.status !== 'clarification' && output.evidence.length > 0
     && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
-  const clientExportable = output.status === 'ok' && !!exportReference
-    && (output.clientExportable === true || (output.clientExportable === undefined && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)));
+  const clientExportable = !!exportReference && canExportToolForClient(name, output);
   const allBuildingIds = (output.status === 'ok' || output.status === 'no_data') && output.buildings?.length
     ? output.buildings.map(building => building.buildingId) : [];
   const activeBuildingIds = selectedBuildingIds.length > 0 ? selectedBuildingIds : allBuildingIds;
@@ -184,21 +187,19 @@ function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible
     ? <BuildingLinks ids={activeBuildingIds} conversationId={conversationId} customSelection={selectedBuildingIds.length > 0} /> : undefined;
   const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff} navigation={navigation}
     clientExportable={clientExportable} conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} />;
-  const onDownloadPng = exportReference && output.status === 'ok' && output.chart
+  const onDownloadPng = exportReference && output.status === 'ok' && (output.chart || output.charts?.length)
     ? async (chartIndex: number, signal: AbortSignal) => {
         try {
           await downloadEvidenceChartPng(conversationId, exportReference, chartIndex, signal);
         } catch (error) {
           if (signal.aborted || onAccessError(error)) return;
-          const code = errorCode(error);
-          throw new Error(code === 'FORBIDDEN' ? '当前账号没有导出权限，或来源权限已变化。'
-            : code === 'CONFLICT' ? '来源数据已变化，请重新查询后导出。' : friendlyError(error));
+          throw new Error(evidenceExportError(error));
         }
       }
     : undefined;
   return <ToolResult label={label} output={output} actions={actions || (navigation && <div className={styles.actions}>{navigation}</div>)}
     buildingIds={allBuildingIds} selectedBuildingIds={selectedBuildingIds} onSelectedBuildingIdsChange={setSelectedBuildingIds}
-    onDownloadPng={onDownloadPng} visible={visible} revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
+    onDownloadPng={onDownloadPng} onAskFollowUp={onAskFollowUp} visible={visible} revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
 }
 
 const MAX_MAP_CANDIDATES = 20;
@@ -297,15 +298,17 @@ function CopyAnswer({ content }: { content: RefObject<HTMLDivElement | null> }) 
   </button>;
 }
 
-function ToolResult({ label, output, actions, buildingIds = [], selectedBuildingIds = [], onSelectedBuildingIdsChange, onDownloadPng, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
+function ToolResult({ label, output, actions, buildingIds = [], selectedBuildingIds = [], onSelectedBuildingIdsChange, onDownloadPng, onAskFollowUp, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
   label: string; output: ToolOutputPayload; actions?: ReactNode;
   buildingIds?: string[]; selectedBuildingIds?: string[]; onSelectedBuildingIdsChange?: (ids: string[]) => void;
   onDownloadPng?: (chartIndex: number, signal: AbortSignal) => Promise<void>;
+  onAskFollowUp?: (question: string) => void;
   visible?: boolean;
 }) {
   if (output.status === 'error') return <section className={styles.result} aria-label={label}><p className={styles.muted}>{label} · {output.message}</p>{actions}</section>;
   if (output.status === 'clarification') return <p className={styles.muted}>{label}需要补充查询条件，请根据回答继续说明。</p>;
-  const { table, chart, charts, chartUnavailable, status, matrix } = output;
+  const { table, charts, chartUnavailable, status, matrix, leaseExpirySummary } = output;
+  const chart = output.chart ?? charts?.[0];
   const hasRevoked = !!output.citations?.some(citation => revokedDocuments.has(citation.documentId));
   const showMatrix = !!matrix && !hasRevoked && matrix.buildings.length > 0 && matrix.topics.length > 0;
   const citationNodes = output.citations?.map(citation => revokedDocuments.has(citation.documentId)
@@ -319,6 +322,7 @@ function ToolResult({ label, output, actions, buildingIds = [], selectedBuilding
         <div className={styles.citationList}>{citationNodes}</div>
       </details>
     ) : citationNodes}
+    {leaseExpirySummary && <LeaseExpirySummaryCard summary={leaseExpirySummary} onAskFollowUp={onAskFollowUp} />}
     {chart && <ColliersAiChart chart={chart} charts={charts} onDownloadPng={onDownloadPng} visible={visible} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
     {table?.rows.length ? <ResultTable table={table} title={label} buildingIds={buildingIds}
@@ -335,7 +339,7 @@ function formatClauseLocation(source: { locator?: string; pageNumber?: number | 
   return [...new Set([source.locator, ...position].filter((value): value is string => Boolean(value)))].join(' · ');
 }
 
-function BrochureMatrixTable({ matrix, title }: { matrix: BrochureMatrix; title: string }) {
+export function BrochureMatrixTable({ matrix, title }: { matrix: BrochureMatrix; title: string }) {
   return <div className={styles.result}>
     <h3>{title}</h3>
     <div className={`${styles.tableScroll} ${styles.matrixScroll}`} role="region" aria-label={`${title}对比表`} tabIndex={0}>
@@ -416,7 +420,7 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   </section>;
 }
 
-function ResultTable({ table, title, buildingIds = [], selectedIds = [], onSelectedIdsChange }: {
+export function ResultTable({ table, title, buildingIds = [], selectedIds = [], onSelectedIdsChange }: {
   table: ToolTablePayload; title: string;
   buildingIds?: string[]; selectedIds?: string[]; onSelectedIdsChange?: (ids: string[]) => void;
 }) {
@@ -493,7 +497,7 @@ function ResultTable({ table, title, buildingIds = [], selectedIds = [], onSelec
             </th>;
           })}
         </tr></thead>
-        <tbody>{sortedRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(row => {
+        <tbody>{sortedRows.slice(page * RESULT_TABLE_PAGE_SIZE, (page + 1) * RESULT_TABLE_PAGE_SIZE).map(row => {
           const isBuildingRow = buildingSet.has(row.entityId.toLowerCase());
           const rowName = row.cells.name?.kind === 'text' ? row.cells.name.value : row.entityId;
           return <tr key={row.entityId}>
@@ -524,17 +528,13 @@ function ResultTable({ table, title, buildingIds = [], selectedIds = [], onSelec
 }
 
 function PageControls({ count, page, onPage }: { count: number; page: number; onPage: (page: number) => void }) {
-  if (count <= PAGE_SIZE) return null;
-  const pages = Math.ceil(count / PAGE_SIZE);
+  if (count <= RESULT_TABLE_PAGE_SIZE) return null;
+  const pages = Math.ceil(count / RESULT_TABLE_PAGE_SIZE);
   return <div className={styles.actions}>
     <span className={styles.muted}>{page + 1} / {pages} 页</span>
     <button type="button" disabled={!page} onClick={() => onPage(page - 1)}>上一页</button>
     <button type="button" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>下一页</button>
   </div>;
-}
-
-function exportRef(output: ToolOutputPayload): EvidenceReference | undefined {
-  return output.status === 'ok' && output.exportableRows?.length ? output.evidence[0] : undefined;
 }
 
 function EvidenceActions({ output, label, handoff, navigation, clientExportable, conversationId, streaming, onAccessError }: {
@@ -543,7 +543,7 @@ function EvidenceActions({ output, label, handoff, navigation, clientExportable,
 }) {
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
-  const reference = exportRef(output);
+  const reference = toolExportReference(output);
   const periods = [...new Set(output.evidence.flatMap(item => item.period ? [formatPeriodLabel(item.period)] : []))];
   const table = output.status !== 'error' ? output.table : undefined;
   const sourceCount = new Set(output.evidence.map(item => item.evidenceId)).size;
@@ -574,11 +574,11 @@ function RowEvidence({ table }: { table: ToolTablePayload }) {
     <summary>条目依据</summary>
     {open && <>
       <ol className={styles.rowEvidence}>
-        {table.rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((row, index) => {
+        {table.rows.slice(page * RESULT_TABLE_PAGE_SIZE, (page + 1) * RESULT_TABLE_PAGE_SIZE).map((row, index) => {
           const title = table.columns.map(column => row.cells[column.key]).find(cell => cell?.kind === 'text' && cell.value);
           return <li key={row.entityId}>
             <details>
-              <summary>{page * PAGE_SIZE + index + 1}. {title?.kind === 'text' ? title.value : '记录'}</summary>
+              <summary>{page * RESULT_TABLE_PAGE_SIZE + index + 1}. {title?.kind === 'text' ? title.value : '记录'}</summary>
               <dl className={styles.metadata}>{table.columns.filter(column => row.cells[column.key]?.sourceIds.length).map(column => <div key={column.key}>
                 <dt>{column.label}</dt><dd>{formatToolCell(row.cells[column.key], column.unit)}</dd>
               </div>)}</dl>
@@ -589,43 +589,4 @@ function RowEvidence({ table }: { table: ToolTablePayload }) {
       <PageControls count={table.rows.length} page={page} onPage={setPage} />
     </>}
   </details>;
-}
-
-function EvidenceDownload({ conversationId, reference, clientExportable, disabled, onAccessError }: {
-  conversationId: string; reference: EvidenceReference; clientExportable?: boolean; disabled: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
-}) {
-  const operation = useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState<'internal' | 'client' | null>(null);
-  const [error, setError] = useState('');
-  useEffect(() => () => operation.current?.abort(), []);
-  async function download(variant: 'internal' | 'client') {
-    if (operation.current) return;
-    const controller = new AbortController();
-    operation.current = controller;
-    setLoading(variant);
-    setError('');
-    try {
-      await downloadEvidenceExcel(conversationId, reference, controller.signal, variant === 'client' ? 'client' : undefined);
-    } catch (error) {
-      if (!controller.signal.aborted && !onAccessError(error)) {
-        const code = errorCode(error);
-        setError(code === 'FORBIDDEN' ? '当前账号没有导出权限，或来源权限已变化。'
-          : code === 'CONFLICT' ? '来源数据已变化，请重新查询后导出。' : friendlyError(error));
-      }
-    } finally {
-      operation.current = null;
-      if (!controller.signal.aborted) setLoading(null);
-    }
-  }
-  return <div className={styles.downloadGroup}>
-    <div className={styles.actions}>
-      <button type="button" className={styles.control} disabled={disabled || loading !== null} onClick={() => void download('internal')}>
-        <Download aria-hidden />{loading === 'internal' ? '正在准备 Excel…' : '导出 Excel'}
-      </button>
-      {clientExportable && <button type="button" className={styles.control} disabled={disabled || loading !== null} onClick={() => void download('client')}>
-        <Download aria-hidden />{loading === 'client' ? '正在准备客户版…' : '客户版 Excel'}
-      </button>}
-    </div>
-    {error && <p className={styles.muted} role="alert">{error}</p>}
-  </div>;
 }
