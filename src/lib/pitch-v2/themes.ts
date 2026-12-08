@@ -1,3 +1,5 @@
+import { hasLocationCoordinates } from './location-projection';
+import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, monographImageBoxes, monographImageSlots, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from './bid-pages';
 import { isPitchClientLogo } from './client-logo';
 import { encodePitchRuns, plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
@@ -96,6 +98,7 @@ export const pitchTypography = {
 } as const;
 
 export const pitchStackingGraphicHeight = 378;
+export const pitchLocationGraphic = { x: 48, y: 105, w: 552, h: pitchStackingGraphicHeight };
 export const pitchHeroBrand = { canvas: '#FAF8F4', ink: '#151618', divider: '#75716A' } as const;
 export const pitchHeroShade = [[0, .22], [23, .24], [50, .76], [69, .92], [100, .94]] as const;
 export const pitchAtelierShade = [[0, .93], [34, .85], [62, .49], [86, .13], [100, .28]] as const;
@@ -111,7 +114,7 @@ export type PitchBox = { x: number; y: number; w: number; h: number };
 type Alignment = 'left' | 'center' | 'right';
 export type PitchMark =
   | { kind: 'text'; box: PitchBox; text: string; size: number; color: string; align: Alignment; bold: boolean; serif?: boolean; emphasisColor?: string }
-  | { kind: 'surface'; box: PitchBox; color: string; shape?: 'rectangle' | 'circle'; opacity?: number }
+  | { kind: 'surface'; box: PitchBox; color: string; shape?: 'rectangle' | 'circle'; opacity?: number; stroke?: string }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; thickness?: number; dashed?: boolean }
   | { kind: 'polygon'; points: { x: number; y: number }[]; color: string }
   | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string; shadeDirection?: 'horizontal'; logo?: true | 'outlined' }
@@ -293,7 +296,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 
   const fullBleed = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
   const serifTitle = usesSerifTitle(deck.themeId);
-  if (slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact') {
+  if (!isBidKind(slide.kind) && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact') {
     write(slide.title, { x: margin, y: 46, w: contentWidth, h: slide.subtitle ? 40 : 75 }, type.title, ink, true, 'left', serifTitle);
     if (isFlagshipTheme(deck.themeId)) rule(margin, 37, contentWidth, accent, 1.5);
     if (slide.subtitle) write(slide.subtitle, { x: margin, y: 92, w: contentWidth, h: 33 }, type.body, secondary);
@@ -457,24 +460,88 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       if (slide.sourceNote) write(slide.sourceNote, { x, y: 514, w, h: 22 }, 14, secondary);
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
+    case 'renewal-relocation': {
+      write(slide.title, { x: 48, y: 45, w: 864, h: 72 }, type.title, ink, true, 'left', serifTitle);
+      marks.push(...layoutRenewalChart(slide, { x: 48, y: 118, w: 428, h: 356 }, { language, palette }));
+      const labels = renewalLabels(language);
+      const totals = renewalTotals(slide);
+      const cells = [[labels.unit, ...slide.plans.map(plan => plan.name)], ...renewalTableRows(slide, language), [labels.total, ...totals.map(bidAmount)]];
+      const columns = [{ x: 521, w: 155 }, { x: 681, w: 108 }, { x: 797, w: 115 }];
+      cells.forEach((row, i) => {
+        const y = 119 + 50 * i;
+        if (i) rule(521, y - 4, 391);
+        row.forEach((value, j) => {
+          const preferred = i === cells.length - 1 && j > 0 && totals[j - 1] !== null && totals[2 - j] !== null && totals[j - 1]! < totals[2 - j]!;
+          write(value, { ...columns[j], y: y + 7, h: 38 }, 14, preferred ? commercialAccentText(palette) : ink, i === 0 || i === cells.length - 1, j ? 'right' : 'left');
+        });
+      });
+      const difference = renewalDifference(slide, language);
+      if (difference) {
+        rule(521, 429, 391, line);
+        write(difference, { x: 521, y: 445, w: 391, h: 53 }, 14, commercialAccentText(palette), true);
+      }
+      break;
+    }
+    case 'mep-esg': {
+      write(slide.title, { x: 48, y: 45, w: 864, h: 72 }, type.title, ink, true, 'left', serifTitle);
+      const order = mepBuildingOrder(slide);
+      const span = 630 / order.length;
+      order.forEach((index, col) => write(slide.buildings[index], { x: 282 + col * span, y: 114, w: span - 18, h: 40 },
+        14, slide.preferred === index ? commercialAccentText(palette) : ink, true));
+      const rowHeight = (432 - 160) / slide.rows.length;
+      slide.rows.forEach((row, i) => {
+        const y = 160 + i * rowHeight;
+        rule(48, y, 864);
+        write(row.label, { x: 48, y: y + 9, w: 221, h: rowHeight - 10 }, 14, ink, true);
+        order.forEach((index, col) => write(row.values[index], { x: 282 + col * span, y: y + 9, w: span - 18, h: rowHeight - 10 },
+          14, slide.preferred === index && row.values[index] !== '—' ? commercialAccentText(palette) : ink, slide.preferred === index && row.values[index] !== '—'));
+      });
+      rule(48, 432, 864);
+      if (slide.verification) {
+        write(tr('现场核验', 'On-site check'), { x: 48, y: 449, w: 148, h: 45 }, 14, ink, true);
+        write(slide.verification, { x: 196, y: 449, w: 716, h: 45 }, 14, ink);
+      }
+      break;
+    }
+    case 'monograph-spread': {
+      const boxes = monographImageBoxes(slide.variant);
+      monographImageSlots.forEach(key => {
+        const media = slide[key];
+        if (media) photo(media, boxes[key], palette.canvas);
+      });
+      write(slide.title, { x: 568, y: 45, w: 344, h: 67 }, 25, ink, true, 'left', serifTitle);
+      if (slide.positioning) write(slide.positioning, { x: 568, y: 118, w: 344, h: 43 }, 14, secondary);
+      const rowsY = slide.variant === 'detail-pair-tall' ? 162 : 173;
+      const step = (boxes.detailLeft.y - rowsY - 16) / 4;
+      slide.facts.forEach((fact, i) => {
+        const y = rowsY + i * step;
+        rule(568, y, 344);
+        write(fact.label, { x: 568, y: y + 4, w: 167, h: step - 4 }, 14, secondary);
+        write(fact.value, { x: 743, y: y + 4, w: 169, h: step - 4 }, 14, ink, true, 'right');
+      });
+      if (slide.sourceNote) write(slide.sourceNote, { x: 568, y: 500, w: 344, h: 38 }, 14, secondary);
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+    }
     case 'cost-waterfall':
     case 'positioning-matrix':
     case 'location-schematic':
     case 'stacking-plan': {
       const railX = 630;
       const railW = width - margin - railX;
-      const graphic = { x: margin, y: 105, w: 552, h: pitchStackingGraphicHeight };
+      const graphic = pitchLocationGraphic;
       marks.push(...layoutCommercialGraphic(slide, graphic, { language, palette, chartColors: theme.chart, highlightSoft }));
       let y = 111;
+      const projected = slide.kind === 'location-schematic' && (slide.commuteRings?.length
+        || slide.properties.some(hasLocationCoordinates) || slide.routes.some(route => route.points.some(hasLocationCoordinates)));
       const stackNotes = (items: Note[]) => items.forEach(item => {
         write(item.heading, { x: railX, y, w: railW, h: bilingual ? 36 : 22 }, 14, ink, true);
-        write(item.body, { x: railX, y: y + (bilingual ? 37 : 24), w: railW, h: bilingual ? 40 : 43 }, 14, secondary);
-        y += bilingual ? 83 : 73;
+        write(item.body, { x: railX, y: y + (bilingual ? 37 : 24), w: railW, h: bilingual ? projected ? 58 : 40 : 43 }, 14, secondary);
+        y += bilingual ? projected ? 101 : 83 : 73;
       });
-      const stackFacts = (items: Fact[], step = 28, emphasis = false) => items.forEach(item => {
+      const stackFacts = (items: Fact[], step = 28, emphasis = false, compact = false) => items.forEach(item => {
         rule(railX, y, railW);
-        write(item.label, { x: railX, y: y + 4, w: railW * (international ? .47 : .45), h: bilingual && (step >= 40 || emphasis) ? 38 : 22 }, 14, secondary);
-        write(item.value, { x: railX + railW * (international ? .48 : .46), y: y + 4, w: railW * (international ? .52 : .54), h: step >= 40 || emphasis ? 38 : 22 }, 14, emphasis ? accent : ink, true, 'right');
+        write(item.label, { x: railX, y: y + 4, w: railW * (international ? .47 : .45), h: compact ? 35 : bilingual && (step >= 40 || emphasis) ? 38 : 22 }, 14, secondary);
+        write(item.value, { x: railX + railW * (international ? .48 : .46), y: y + 4, w: railW * (international ? .52 : .54), h: compact ? 35 : step >= 40 || emphasis ? 38 : 22 }, 14, emphasis ? accent : ink, true, 'right');
         y += step;
       });
       if (slide.kind === 'cost-waterfall') {
@@ -487,9 +554,22 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       } else if (slide.kind === 'positioning-matrix') {
         stackNotes(slide.insights);
       } else if (slide.kind === 'location-schematic') {
-        stackNotes(slide.insights);
-        y = graphic.y + graphic.h - slide.commutes.length * 28;
-        stackFacts(slide.commutes);
+        const end = graphic.y + graphic.h;
+        const normalStep = projected && international ? 42 : 28;
+        const normalNotes = bilingual ? projected ? 101 : 83 : 73;
+        const compact = bilingual && y + slide.insights.length * normalNotes + slide.commutes.length * normalStep > end;
+        const commuteStep = compact ? 39 : normalStep;
+        const commuteStart = end - slide.commutes.length * commuteStep;
+        if (compact) {
+          const noteStep = (commuteStart - y) / slide.insights.length;
+          slide.insights.forEach(item => {
+            write(item.heading, { x: railX, y, w: railW, h: 35 }, 14, ink, true);
+            write(item.body, { x: railX, y: y + 35, w: railW, h: noteStep - 36 }, 14, secondary);
+            y += noteStep;
+          });
+        } else stackNotes(slide.insights);
+        y = commuteStart;
+        stackFacts(slide.commutes, commuteStep, false, compact);
       } else {
         stackFacts(slide.specs, 47);
         if (slide.delivery) {
@@ -956,7 +1036,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
   }
 
-  if (['cost-waterfall', 'positioning-matrix', 'location-schematic', 'stacking-plan', 'credentials-team'].includes(slide.kind)) {
+  if (isBidKind(slide.kind) || ['cost-waterfall', 'positioning-matrix', 'location-schematic', 'stacking-plan', 'credentials-team'].includes(slide.kind)) {
     if (slide.sourceNote) write(slide.sourceNote, { x: margin, y: 506, w: 805, h: 24 }, 14, secondary);
     write(String(pageIndex + 1).padStart(2, '0'), { x: 876, y: 506, w: 36, h: 24 }, 14, secondary, false, 'right');
     return { language, palette, chartColors: theme.chart, highlightSoft, marks };

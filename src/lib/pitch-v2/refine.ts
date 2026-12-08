@@ -1,3 +1,4 @@
+import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
 import { advisoryCopy, safeRefinedText } from './copy-guard';
@@ -170,6 +171,17 @@ export async function refinePitchDeck(
   options: { write?: PitchRefineWritingPort } = {},
 ): Promise<RefinePitchResult> {
   const { deck, activeSlideId, scope, instruction } = refineRequestSchema.parse(input);
+  const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim() || []);
+  const safeText = (value: string) => !privatePitchPattern.test(value) && !pitchBudgetText.test(value) && !privateNotes.some(note => value.includes(note));
+  const provider = !deck.privateBrief && safeText(instruction) ? options.write : undefined;
+  const write: PitchRefineWritingPort | undefined = provider && (async input => {
+    const slots = input.slots.filter(slot => safeText(slot.text));
+    if (!slots.length) return;
+    const result = await provider({ ...input, slots });
+    if (!result || typeof result !== 'object') return;
+    const allowed = new Set(slots.map(slot => slot.path));
+    return Object.fromEntries(Object.entries(result).filter(([path]) => allowed.has(path)));
+  });
   const includeNotes = /讲稿|备注|speaker notes/i.test(instruction);
   if (includeNotes) {
     const target = scope === 'slide' ? deck.slides.find(slide => slide.id === activeSlideId) ?? deck.slides[0] : undefined;
@@ -217,8 +229,8 @@ export async function refinePitchDeck(
       'Request written confirmations on the same basis from each landlord');
     let mode: 'ai' | 'structured' = 'structured';
 
-    if (options.write) {
-      const modelOut = await options.write({
+    if (write) {
+      const modelOut = await write({
         instruction: `围绕「${rawTopic}」写两句客观具体的办公选址现场核验或对比建议`,
         scope: 'slide', language: deck.language, tone,
         slots: [
@@ -302,7 +314,7 @@ export async function refinePitchDeck(
 
   const targets = scope === 'deck' ? deck.slides : [active];
   const edits = new Map<string, { slide: PitchSlide; count: number }>();
-  if (options.write) {
+  if (write) {
     // Keep each response within the model's copy-editing token budget.
     for (let start = 0; start < targets.length; start += 4) {
       const group = targets.slice(start, start + 4);
@@ -310,7 +322,7 @@ export async function refinePitchDeck(
         ...slot, path: scope === 'slide' ? slot.path : `s${start + i}.${slot.path}`,
       })));
       if (!slots.length) continue;
-      const output = await options.write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
+      const output = await write({ instruction, scope, slots, language: deck.language, tone }).catch(() => undefined);
       if (!output || typeof output !== 'object' || Array.isArray(output)) continue;
       group.forEach((slide, i) => edits.set(slide.id, applySlotUpdates(deck, slide, output as Record<string, unknown>,
         scope === 'slide' ? '' : `s${start + i}.`)));

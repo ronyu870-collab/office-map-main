@@ -1,3 +1,4 @@
+import { modelPitchBrief } from './brief-material';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
 import { advisoryCopy } from './copy-guard';
 import { outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
@@ -62,7 +63,7 @@ export async function writeScenarioInsights(
   const candidates = buildings.map(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>
     ({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }));
   const output = await write({ stage: 'insights', language: plan.language, tone: plan.tone, brief: JSON.stringify({
-    scenario, guidance: commercialAdvisory[scenario], clientRequest: plan.prompt,
+    scenario, guidance: commercialAdvisory[scenario], clientRequest: modelPitchBrief(plan.prompt),
     series: market?.series, candidates, slots: Object.fromEntries(slots), topics,
   }) }).catch(() => undefined);
   const record = output && typeof output === 'object' ? output as Record<string, unknown> : {};

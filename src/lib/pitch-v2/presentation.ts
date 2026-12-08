@@ -14,7 +14,7 @@ const box = z.object({ x: number, y: number, w: number, h: number });
 const mark = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), box, text: z.string(), size: number, color,
     align: z.enum(['left', 'center', 'right']), bold: z.boolean(), serif: z.boolean().optional(), emphasisColor: color.optional() }),
-  z.object({ kind: z.literal('surface'), box, color, shape: z.enum(['rectangle', 'circle']).optional(), opacity: number.optional() }),
+  z.object({ kind: z.literal('surface'), box, color, shape: z.enum(['rectangle', 'circle']).optional(), opacity: number.optional(), stroke: color.optional() }),
   z.object({ kind: z.literal('line'), x1: number, y1: number, x2: number, y2: number, color, thickness: number.optional(), dashed: z.boolean().optional() }),
   z.object({ kind: z.literal('polygon'), color, points: z.array(z.object({ x: number, y: number })).max(240) }),
   z.object({ kind: z.literal('image'), box, media: pitchMediaSchema.extend({ alt: z.string() }), logo: z.literal([true, 'outlined']).optional(),

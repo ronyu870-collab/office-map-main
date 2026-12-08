@@ -121,7 +121,19 @@ export function OutlineEditor({ plan, onChange }: Props) {
         {([['areaSqm','租赁面积（㎡）'], ['termMonths','租期（月）'], ['fitOutPerSqm','装修单价（元/㎡）'], ['depositMonths','押金（月）']] as const).map(([key, label]) =>
           <label key={key}>{label}<input type="number" required step="any" min={key === 'areaSqm' || key === 'termMonths' ? 0.01 : 0}
             max={key === 'termMonths' ? MAX_LEASE_TERM_MONTHS : undefined} value={Number.isFinite(plan.assumptions[key]) ? plan.assumptions[key] : ''}
-            onChange={e => onChange({ ...plan, assumptions: { ...plan.assumptions, [key]: e.target.valueAsNumber } })} /></label>)}</details>
+            onChange={e => onChange({ ...plan, assumptions: { ...plan.assumptions, [key]: e.target.valueAsNumber } })} /></label>)}
+        {plan.briefMaterial && (['monthlyBudget', 'rentBudget'] as const).map(key => {
+          const material = plan.briefMaterial!;
+          if (material[key] === undefined) return null;
+          const label = key === 'monthlyBudget' ? '月度预算（元）' : '租金预算（元/㎡/月）';
+          return <label key={key}>{label}<input type="number" min={1} step="any" value={material[key]} onChange={event => {
+            const value = event.target.valueAsNumber;
+            if (Number.isFinite(value) && value > 0) onChange({ ...plan, briefMaterial: { ...material, [key]: value,
+              ...(key === 'monthlyBudget' && { budgetInput: { amount: value, period: 'month' } }),
+            } });
+          }} /></label>;
+        })}
+      </details>
       {plan.dataNotes.length > 0 && <details><summary>资料与口径</summary><ul>{plan.dataNotes.map(n => <li key={n}>{n}</li>)}</ul></details>}
     </aside></div></>;
 }

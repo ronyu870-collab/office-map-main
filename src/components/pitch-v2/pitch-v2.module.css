@@ -1532,3 +1532,69 @@ span.itemRow { display: block; }
 .shareTours li + li { border-block-start: 1px solid var(--share-line); }
 
 .shareMenu[data-share-history] .sharePanel { position: static; width: 100%; margin-block: 5px; }
+
+.renewalPage { display: grid; grid-template-columns: minmax(0, 52fr) minmax(0, 48fr); gap: 12px clamp(19px, 4cqw, 58px); }
+.renewalLedger { display: flex; min-inline-size: 0; flex-direction: column; justify-content: space-between; }
+.bidTable { inline-size: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.bidTable :is(th, td) { padding: clamp(9px, 1.15cqw, 17px) 0; text-align: start; vertical-align: top; }
+.bidTable :is(th, td):not(:last-child) { padding-inline-end: 10px; }
+.bidTable tbody tr { border-block-start: 1px solid var(--slide-line); }
+.bidTable tbody th { font-weight: 500; }
+.bidTable [data-preferred="true"], .renewalDifference { color: var(--bid-emphasis); font-weight: 600; }
+.renewalLedger .bidTable thead th:first-child { inline-size: 42%; }
+.renewalLedger .bidTable :is(th, td):not(:first-child) { text-align: end; }
+.renewalLedger .bidTable [data-total="true"] { font-weight: 600; }
+.renewalDifference { border-block-start: 1px solid var(--slide-line); padding-block: 13px 0; }
+.renewalPage > .dataEditor { grid-column: 1 / -1; }
+.mepPage { min-inline-size: 0; }
+.mepPage .bidTable thead th:first-child { inline-size: 27%; }
+.mepVerification { display: grid; grid-template-columns: minmax(110px, 17fr) minmax(0, 83fr); gap: 9px; border-block-start: 1px solid var(--slide-line); padding-block: 13px; }
+.geoInputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto auto; gap: 5px; padding-block: 4px; }
+
+.canvas[data-kind="monograph-spread"] { padding: 0; }
+.monographPage { display: grid; grid-template-columns: minmax(0, 56fr) minmax(0, 44fr); flex: 1; }
+.monographCopy { display: flex; flex-direction: column; gap: clamp(8px, 1.12cqw, 15px); min-inline-size: 0; padding: clamp(24px, 4.7cqw, 68px) clamp(18px, 5cqw, 69px) 14px clamp(17px, 3.17cqw, 47px); }
+.monographCopy h2 { font-family: var(--display-font); }
+.monographPositioning { color: var(--slide-secondary); }
+.monographFacts { flex: 1; display: flex; flex-direction: column; justify-content: space-evenly; }
+.monographFacts > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 6px; padding-block: clamp(7px, 0.85cqw, 13px); border-block-start: 1px solid var(--slide-line); }
+.monographFacts dd { text-align: end; font-weight: 600; }
+.monographPair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.monographPicture { position: relative; display: grid; place-items: center; min-inline-size: 0; min-block-size: 72px; background: var(--slide-soft); }
+.monographPair .monographPicture { aspect-ratio: 169 / 127; }
+.canvas[data-variant="detail-pair-tall"] .monographPair .monographPicture { aspect-ratio: 169 / 154; }
+.monographPicture[data-image="true"] > .photoPicker { position: absolute; inset: 0; }
+.monographPicture :is(.photoTrigger, .photo) { height: 100%; border-radius: 0; }
+.monographPicture .photoTrigger:hover .photo { opacity: 1; }
+.monographPicture .photoOptions { inset: auto 6px 6px auto; }
+.monographPage > .monographPicture .photoOptions { inset-inline: 6px auto; }
+
+@container (max-width: 625px) {
+  .renewalPage, .monographPage { grid-template-columns: minmax(0, 1fr); }
+  .monographPage > .monographPicture { min-block-size: 235px; aspect-ratio: 4 / 3; }
+  .canvas .monographPage > .monographPicture .photo[data-photo-ratio][data-frame] {
+    aspect-ratio: auto;
+    block-size: 100%;
+  }
+}
+@media (max-width: 740px) {
+  .geoInputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mepVerification { grid-template-columns: minmax(0, 1fr); }
+  .monographPicture .photoOptions,
+  .monographPage > .monographPicture .photoOptions { position: fixed; inset: auto 12px 12px; inline-size: auto; }
+}
+
+.teamTile { position: relative; min-inline-size: 0; }
+.teamTile .templateTile { inline-size: 100%; }
+.teamTile:has(.teamDelete) .templateTile > span { padding-inline-end: 34px; }
+.teamDelete { position: absolute; display: grid; place-items: center; inset: auto 3px 0 auto; min-inline-size: 34px; min-block-size: 34px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--work-muted); cursor: pointer; }
+.teamDelete:hover { color: var(--danger); background: var(--selected); }
+.shareHeading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.criticList { margin: 0; padding: 0; list-style: none; }
+.criticList li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 7px; border-block-start: 1px solid var(--work-line, var(--share-line)); }
+.criticList li > .button { flex: none; }
+.criticClear { margin: 5px 0; }
+@media (max-width: 740px) {
+  .teamDelete { min-inline-size: 44px; min-block-size: 44px; }
+  .teamTile:has(.teamDelete) .templateTile > span { padding-inline-end: 44px; }
+}

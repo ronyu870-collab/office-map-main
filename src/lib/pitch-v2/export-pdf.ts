@@ -120,11 +120,12 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
   function fill({ x, y, w, h }: PitchBox, shade: string, opacity?: number) {
     page.drawRectangle({ x, y: height - y - h, width: w, height: h, color: color(shade), opacity });
   }
-  function surface({ box, color: shade, opacity, shape: kind }: Extract<PitchMark, { kind: 'surface' }>) {
+  function surface({ box, color: shade, opacity, shape: kind, stroke }: Extract<PitchMark, { kind: 'surface' }>) {
     const { x, y, w, h } = box;
     if (kind === 'rectangle') return fill(box, shade, opacity);
     if (kind === 'circle') {
-      return page.drawEllipse({ x: x + w / 2, y: height - y - h / 2, xScale: w / 2, yScale: h / 2, color: color(shade), opacity });
+      return page.drawEllipse({ x: x + w / 2, y: height - y - h / 2, xScale: w / 2, yScale: h / 2, color: color(shade), opacity,
+        ...(stroke && { borderColor: color(stroke), borderWidth: .75 }) });
     }
     const r = Math.min(7, w / 2, h / 2);
     const shape = `M ${r} 0 H ${w - r} Q ${w} 0 ${w} ${r} V ${h - r} Q ${w} ${h} ${w - r} ${h} H ${r} Q 0 ${h} 0 ${h - r} V ${r} Q 0 0 ${r} 0 Z`;

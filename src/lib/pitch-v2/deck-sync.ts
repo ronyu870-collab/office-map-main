@@ -1,3 +1,4 @@
+import { pitchLocationFromCandidates, refreshPitchLocation } from './location-catalog';
 import { editPlainPitchText, pitchTextRuns, plainPitchText, replacePitchSelection, slicePitchRuns, type PitchTextRun } from './emphasis';
 import { DAYS_PER_RENT_MONTH } from './cost-model';
 import { pitchCopy } from './locale';
@@ -79,11 +80,11 @@ function syncCoverSummary(value: string, candidates: readonly PitchBuilding[]) {
  * removes, or swaps candidate buildings—while preserving hand-written titles,
  * custom comparison columns, custom cell notes, custom photos, and lease terms.
  */
-export function syncDeckWithCandidates(
+export async function syncDeckWithCandidates(
   deck: PitchDeck,
   candidates: readonly PitchBuilding[],
   market?: PitchMarketSnapshot,
-): { deck: PitchDeck; summary: string } {
+): Promise<{ deck: PitchDeck; summary: string }> {
   if (!candidates.length) {
     return { deck, summary: '至少保留 1 栋候选楼宇后再同步方案。' };
   }
@@ -133,6 +134,8 @@ export function syncDeckWithCandidates(
     };
   }
 
+  const catalogLocation = deck.slides.some(slide => slide.kind === 'location-schematic' && slide.followCandidates)
+    ? await pitchLocationFromCandidates(candidates, deck.language) : undefined;
   const nextSlides: PitchSlide[] = deck.slides.map(slide => {
     switch (slide.kind) {
       case 'cover': {
@@ -140,6 +143,11 @@ export function syncDeckWithCandidates(
         if (nextRec !== slide.recommendation) updatedAreas.add('封面候选摘要');
         return nextRec === slide.recommendation ? slide : { ...slide, recommendation: nextRec };
       }
+
+      case 'location-schematic':
+        if (!slide.followCandidates || !catalogLocation) return slide;
+        updatedAreas.add('区位图');
+        return refreshPitchLocation(slide, catalogLocation, deck.language);
 
       case 'comparison': {
         if (candidates.length < 2) return slide;

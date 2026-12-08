@@ -15,6 +15,9 @@ export const pitchVariants = {
   'cost-waterfall': ['bridge'],
   'positioning-matrix': ['quadrants'],
   'location-schematic': ['transit'],
+  'renewal-relocation': ['cash-columns', 'cash-bars'],
+  'mep-esg': ['specification', 'specification-focus'],
+  'monograph-spread': ['detail-pair', 'detail-pair-tall'],
   'stacking-plan': ['vertical'],
   'credentials-team': ['method-team'],
   'closing-contact': ['contact'],
@@ -42,6 +45,19 @@ const metric = fact.extend({ detail: text.optional(), delta: text.optional() });
 const score = z.number().min(0).max(100);
 const point = z.object({ x: score, y: score });
 const namedPoint = point.extend({ name: text });
+export const latitudeSchema = z.number().min(-90).max(90);
+export const longitudeSchema = z.number().min(-180).max(180);
+const geographicPoint = z.object({
+  x: score.default(50), y: score.default(50),
+  lat: latitudeSchema.optional(), lng: longitudeSchema.optional(),
+}).refine(({ lat, lng }) => (lat === undefined) === (lng === undefined), { message: '请同时填写经纬度' });
+export const renewalCostFields = ['occupancy', 'fitOut', 'disruption', 'incentives'] as const;
+export const MAX_RENEWAL_AMOUNT = 1_000_000;
+const renewalAmount = amount.max(MAX_RENEWAL_AMOUNT).nullable();
+const renewalPlan = z.object({
+  name: text, occupancy: renewalAmount, fitOut: renewalAmount, disruption: renewalAmount, incentives: renewalAmount,
+});
+
 const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall'] as const;
 export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
 export const pitchMediaSchema = z.object({
@@ -176,8 +192,33 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   }),
   baseSlide.extend({
     kind: z.literal('location-schematic'), variant: z.literal('transit'),
-    routes: z.array(z.object({ name: text, points: z.array(point.extend({ station: text.optional() })).min(2).max(8) })).max(4),
-    properties: z.array(namedPoint).max(6), commutes: z.array(fact).max(4), insights: z.array(note).min(1).max(3),
+    followCandidates: z.literal(true).optional(),
+    routes: z.array(z.object({ name: text, catalogGenerated: z.literal(true).optional(), points: z.array(geographicPoint.safeExtend({ station: text.optional() })).min(2).max(8) })).max(4),
+    properties: z.array(geographicPoint.safeExtend({ name: text, catalogGenerated: z.literal(true).optional() })).max(6),
+    commuteRings: z.array(z.object({
+      lat: latitudeSchema, lng: longitudeSchema,
+      radiusMeters: z.number().positive().max(100_000),
+      minutes: z.number().int().positive().max(180),
+      mode: z.enum(['walk', 'drive', 'metro']),
+    })).max(4).optional(),
+    commutes: z.array(fact).max(4), insights: z.array(note).min(1).max(3),
+  }),
+  baseSlide.extend({
+    kind: z.literal('renewal-relocation'), variant: z.enum(pitchVariants['renewal-relocation']),
+    plans: z.tuple([renewalPlan, renewalPlan]),
+  }),
+  baseSlide.extend({
+    kind: z.literal('mep-esg'), variant: z.enum(pitchVariants['mep-esg']),
+    buildings: z.array(text).min(2).max(3),
+    preferred: z.number().int().min(0).optional(),
+    rows: z.array(z.object({ label: text, values: z.array(text).min(2).max(3) })).min(1).max(6),
+    verification: text.optional(),
+  }).refine(slide => slide.rows.every(row => row.values.length === slide.buildings.length)
+    && (slide.preferred === undefined || slide.preferred < slide.buildings.length), { message: '规格与首选须对应候选楼宇' }),
+  baseSlide.extend({
+    kind: z.literal('monograph-spread'), variant: z.enum(pitchVariants['monograph-spread']),
+    positioning: text.optional(), facts: z.tuple([fact, fact, fact, fact]),
+    image: pitchMediaSchema.optional(), detailLeft: pitchMediaSchema.optional(), detailRight: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('stacking-plan'), variant: z.literal('vertical'),
@@ -245,6 +286,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('cost-model'),
     variant: z.enum(pitchVariants['cost-model']),
     assumptions: leaseCostAssumptionsSchema,
+    budget: amount.optional(),
     candidates: z.array(leaseCostCandidateSchema).min(1).max(6),
   }),
   baseSlide.extend({
@@ -319,6 +361,7 @@ export const pitchDeckSchema = z.object({
   language: pitchLanguageSchema.optional(),
   tone: pitchToneSchema.optional(),
   restrictedSource: z.literal(true).optional(),
+  privateBrief: z.literal(true).optional(),
   handoffFingerprint: visualSha256.optional(),
 }).superRefine(({ slides }, ctx) => {
   if (new Set(slides.map(({ id }) => id)).size !== slides.length) {

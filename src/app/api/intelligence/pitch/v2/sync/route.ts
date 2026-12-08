@@ -20,7 +20,7 @@ export const POST = withPitchRequest(async context => {
   if (rows.length !== ids.length) throw new Error('PITCH_BUILDING_UNAVAILABLE');
   const submarkets = [...new Set(rows.map(row => row.submarket).filter(s => s !== '待核实'))];
   const market = await ports.getMarketTrends(submarkets);
-  const synced = syncDeckWithCandidates(parsed.data.deck, rows, market);
+  const synced = await syncDeckWithCandidates(parsed.data.deck, rows, market);
   return pitchJson({
     deck: synced.deck,
     candidates: rows.map(row => ({ ...row, matchStatus: 'pinned' as const, matchReason: '工作台已同步楼宇。' })),

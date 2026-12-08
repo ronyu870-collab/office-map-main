@@ -1,10 +1,16 @@
+import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { isAdvancedChart, layoutChartGraphic } from '@/src/lib/pitch-v2/commercial-graphics';
 import { layoutPitchPage, pitchCanvas } from '@/src/lib/pitch-v2/themes';
 import type { PitchSlide, PitchThemeId } from '@/src/lib/pitch-v2/types';
 import styles from './pitch-v2.module.css';
 
-export function LayoutThumbnail({ slide, themeId }: { slide: PitchSlide; themeId: PitchThemeId }) {
-  const page = layoutPitchPage({ title: slide.title, themeId, slides: [slide] }, slide, 0);
+export function LayoutThumbnail({ slide, themeId, language }: { slide: PitchSlide; themeId: PitchThemeId; language?: PitchLanguage }) {
+  const preview = slide.kind === 'renewal-relocation' && slide.plans.every(plan => plan.occupancy === null)
+    ? { ...slide, plans: [
+      { ...slide.plans[0], occupancy: 900, fitOut: 220, disruption: 0, incentives: 80 },
+      { ...slide.plans[1], occupancy: 620, fitOut: 370, disruption: 45, incentives: 150 },
+    ] } as typeof slide : slide;
+  const page = layoutPitchPage({ title: preview.title, themeId, language, slides: [preview] }, preview, 0);
   const { palette } = page;
   const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
     ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
@@ -16,7 +22,7 @@ export function LayoutThumbnail({ slide, themeId }: { slide: PitchSlide; themeId
       if (mark.kind === 'polygon') return <polygon key={i} points={mark.points.map(({ x, y }) => `${x},${y}`).join(' ')} fill={mark.color} />;
       const { x, y, w, h } = mark.box;
       if (mark.kind === 'surface') return mark.shape === 'circle'
-        ? <circle key={i} cx={x + w / 2} cy={y + h / 2} r={Math.max(6, w / 2)} fill={mark.color} />
+        ? <circle key={i} cx={x + w / 2} cy={y + h / 2} r={Math.max(6, w / 2)} fill={mark.color} fillOpacity={mark.opacity} stroke={mark.stroke} strokeWidth={3} />
         : <rect key={i} x={x} y={y} width={w} height={h} fill={mark.color} opacity={mark.opacity} />;
       if (mark.kind === 'text') {
         const row = Math.max(4, mark.size * .34);

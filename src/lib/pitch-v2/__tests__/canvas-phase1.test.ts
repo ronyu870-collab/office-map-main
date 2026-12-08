@@ -127,7 +127,7 @@ describe('目录和拆页', () => {
     expect(splitPitchDeckPage({ ...base, slides: [page] }, page.id).slides).toEqual([page]);
   });
 
-  it('对比表只拆维度，候选同步保留每页全部楼宇及手填资料', () => {
+  it('对比表只拆维度，候选同步保留每页全部楼宇及手填资料', async () => {
     const building = ['楼宇甲', '楼宇乙', '楼宇丙', '楼宇丁'];
     const comparison: PitchSlide = {
       id: 'table', title: '推荐对比', kind: 'comparison', variant: 'matrix-table',
@@ -142,7 +142,7 @@ describe('目录和拆页', () => {
     expect([...left.columns, ...right.columns]).toEqual(comparison.columns);
     expect(left.options.map((option, index) => ({ ...option.values, ...right.options[index].values }))).toEqual(comparison.options.map(option => option.values));
     const names = [...building.slice(0, 3), '楼宇戊'];
-    const refreshed = syncDeckWithCandidates(table, names.map((name, i) => ({ id: String(i), name, submarket: 'CBD' }))).deck;
+    const refreshed = (await syncDeckWithCandidates(table, names.map((name, i) => ({ id: String(i), name, submarket: 'CBD' })))).deck;
     for (const [index, page] of refreshed.slides.entries()) {
       const prior = [left, right][index];
       expect(page).toMatchObject({ columns: prior.columns, options: [...prior.options.slice(0, 3), { name: '楼宇戊', values: {} }] });
@@ -204,7 +204,7 @@ describe('强调和联名的导出边界', () => {
     expect(simplifyPitchSelection('总体而言，成本在一定程度上下降')).toBe('总体而言，成本在一定程度上下降');
   });
 
-  it('换楼后按封面可见摘要匹配，保留留存楼名与其他强调', () => {
+  it('换楼后按封面可见摘要匹配，保留留存楼名与其他强调', async () => {
     const cover = sample.slides.find(slide => slide.kind === 'cover')!;
     const recommendations = [
       '**本轮核验 旧楼一、留存楼、旧楼二。**\n**保留判断**',
@@ -212,9 +212,9 @@ describe('强调和联名的导出边界', () => {
       '本轮核验旧楼一、**留存楼**、旧楼二。',
     ];
     const candidates = ['替换楼一', '留存楼', '替换楼二'].map((name, i) => ({ id: String(i), name, submarket: 'CBD' }));
-    const refreshed = syncDeckWithCandidates({ ...base, slides: recommendations.map((recommendation, i) => ({
+    const refreshed = (await syncDeckWithCandidates({ ...base, slides: recommendations.map((recommendation, i) => ({
       ...cover, id: `cover-${i}`, recommendation,
-    })) }, candidates).deck;
+    })) }, candidates)).deck;
     expect(refreshed.slides).toMatchObject([
       { recommendation: '**本轮核验 替换楼一、留存楼、替换楼二。**\n**保留判断**' },
       { recommendation: '**本轮核验** 替换楼一、**留存楼**、替换楼二。\n**保留判断**' },

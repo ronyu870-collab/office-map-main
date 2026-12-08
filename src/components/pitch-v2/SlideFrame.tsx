@@ -36,7 +36,7 @@ export function SlideFrame({ page, thumbnail = false, children }: {
           }}><DisplayText value={mark.text} accent={mark.emphasisColor ?? page.palette.accent} /></div>;
         case 'surface':
           return <div key={i} aria-hidden="true" className={styles.slideMark} style={{ ...box, background: mark.color,
-            opacity: mark.opacity, borderRadius: mark.shape === 'circle' ? '50%' : undefined }} />;
+            opacity: mark.opacity, outline: mark.stroke ? `1px solid ${mark.stroke}` : undefined, outlineOffset: -1, borderRadius: mark.shape === 'circle' ? '50%' : undefined }} />;
         case 'line':
           return <svg key={i} aria-hidden="true" className={styles.slideVector} viewBox={viewBox}>
             <line x1={mark.x1} y1={mark.y1} x2={mark.x2} y2={mark.y2} stroke={mark.color}

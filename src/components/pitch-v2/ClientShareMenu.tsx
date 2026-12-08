@@ -1,7 +1,7 @@
 'use client';
 
 import { ExternalLink, Link2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
 import type { ApprovedShareSource } from '@/src/lib/pitch/workspace/client-share-source';
 import { pitchClientSharePath } from '@/src/lib/pitch/workspace/shareLink';
@@ -18,8 +18,8 @@ function liveLink(receipt: { id: string; expiresAt: string }): Result | undefine
   if (path && Date.parse(receipt.expiresAt) > Date.now()) return { ...receipt, path, url: new URL(path, window.location.origin).href };
 }
 
-export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pitch?classic=1', disabled, historyOnly = false }: {
-  sourceProject?: ApprovedShareSource; projectHref?: string; disabled?: boolean; historyOnly?: boolean;
+export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pitch?classic=1', disabled, historyOnly = false, onCheck, checkResult }: {
+  sourceProject?: ApprovedShareSource; projectHref?: string; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
 }) {
   const [days, setDays] = useState(7);
   const [approved, setApproved] = useState(false);
@@ -179,7 +179,11 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
     className={`${styles.toolbarMenu} ${styles.shareMenu}`}>
     <summary className={styles.button}><Link2 size={17} aria-hidden="true" />分享链接</summary>
     <section className={styles.sharePanel} aria-label="客户只读分享">
-      <h2>客户只读分享</h2>
+      <div className={styles.shareHeading}>
+        <h2>客户只读分享</h2>
+        {onCheck && <button type="button" className={styles.button} onClick={onCheck}>发前检查</button>}
+      </div>
+      {checkResult}
       {!sourceProject && <p>请从通过核验的已保存对客稿创建链接。 <a href={projectHref}>打开项目工作台</a></p>}
       {result && !historyOnly ? <>
         <input ref={link} aria-label="客户分享链接" readOnly value={result.url} onFocus={event => event.currentTarget.select()} />

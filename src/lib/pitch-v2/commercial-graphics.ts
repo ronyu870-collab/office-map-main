@@ -1,3 +1,4 @@
+import { layoutProjectedLocation } from './location-projection';
 import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
 import type { PitchBox, PitchMark, PitchPage } from './themes';
@@ -404,6 +405,8 @@ export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: Pitc
     return p.marks;
   }
   if (slide.kind === 'location-schematic') {
+    const projected = layoutProjectedLocation(slide, box, colors);
+    if (projected) return projected.marks;
     const left = x + 18;
     const top = y + 27;
     const dx = (v: number) => left + v * (w - 36) / 100;

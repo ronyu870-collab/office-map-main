@@ -10,6 +10,8 @@ import { pitchOutlinePlanSchema, type OutlineBuildingCandidate } from '@/src/lib
 import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { createPitchDraftStore, type PitchDraft, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
+import { mergeBriefMaterials, privatePitchPattern, splitPitchBrief } from '@/src/lib/pitch-v2/brief-material';
+import { BriefAttachments } from './BriefAttachments';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { createPitchPreset, pitchPresets, type PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchStudioV2Preview } from './PitchStudioV2Preview';
@@ -55,6 +57,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const [edition, setEdition] = useState(0);
   const [busy, setBusy] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
   const [saveStatus, setSaveStatus] = useState('');
   const saved = useRef<PitchDraftContent | null>(null);
@@ -236,12 +239,21 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }, []);
 
   async function submit() {
-    if (busy || changing) return;
+    if (busy || changing || reading) return;
     setBusy(true); setError('');
     try {
       if (step === 'brief') {
-        if (!plan || prompt.trim() !== plan.prompt || draft.language !== plan.language || draft.tone !== plan.tone) {
-          const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', { prompt: prompt.trim(), pinnedBuildingIds: pins, aiEvidence: ai, handoff: draft.handoff, projectId: draft.projectId, language: draft.language, tone: draft.tone }));
+        const privatePrompt = privatePitchPattern.test(prompt);
+        const visible = privatePrompt ? splitPitchBrief(prompt) : undefined;
+        const cleaned = (visible?.text ?? prompt.trim()) || '北京办公选址';
+        const attachmentFacts = (draft.attachments ?? []).map(file => file.material);
+        if (visible?.review) attachmentFacts.push({ markets: [], quotes: [], review: ['private-boundary'] });
+        const briefMaterial = attachmentFacts.length ? mergeBriefMaterials(attachmentFacts) : undefined;
+        if (!plan || cleaned !== plan.prompt || draft.language !== plan.language || draft.tone !== plan.tone) {
+          const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', {
+            prompt: cleaned, briefMaterial, privateBrief: privatePrompt ? true : undefined,
+            pinnedBuildingIds: pins, aiEvidence: ai, handoff: draft.handoff, projectId: draft.projectId, language: draft.language, tone: draft.tone,
+          }));
           edit({ plan: next, language: next.language, tone: next.tone, step: 'outline', matchesPlan: false });
         } else edit({ step: 'outline' });
       } else {
@@ -257,7 +269,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }
 
   if (!ready) return <p role="status">正在打开提案…</p>;
-  return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck}
+  return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId} teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
     approvedProjectHref={classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
     candidates={generatedFrom?.candidates}
     onSyncBuildings={handleSyncBuildings}
@@ -283,9 +295,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
           <label htmlFor="pitch-brief">客户需求</label>
           {(ai || pins || draft.handoff || draft.projectId) && <p>{ai ? '已带入 Colliers AI 查询结果' : pins ? '已带入选择的 ' + pins.length + ' 栋楼' : '已带入来源与查询条件'}</p>}
+          <BriefAttachments key={draft.id} attachments={draft.attachments} disabled={busy || changing || reading}
+            onReading={setReading} onChange={attachments => {
+              setDraft(current => current.id === draft.id ? { ...current, attachments, plan: undefined, matchesPlan: false } : current);
+            }}>
           <textarea id="pitch-brief" rows={4} maxLength={4000} value={prompt} disabled={busy || changing}
             placeholder="例如，为律所比较北京 CBD 和望京的办公楼，约 2,000 ㎡。用四页讲清成本、通勤与谈判空间。"
-            onChange={e => edit({ prompt: e.target.value })} required />
+            onChange={e => edit({ prompt: e.target.value })} />
+          </BriefAttachments>
           <div className={styles.preferences}>
             <label>提案语言<select value={draft.language ?? 'zh'} disabled={busy || changing}
               onChange={event => edit({ language: event.target.value as PitchLanguage })}>
@@ -297,7 +314,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
               {Object.entries(pitchTones).map(([id, tone]) => <option key={id} value={id}>{tone.label}</option>)}
             </select></label>
           </div>
-          <div className={styles.submit}><button className={styles.primary} disabled={busy || changing || !prompt.trim()}>
+          <div className={styles.submit}><button className={styles.primary} disabled={busy || changing || reading || (!prompt.trim() && !draft.attachments?.length)}>
             {busy ? '正在查资料、拟大纲…' : '生成大纲'} <ArrowRight size={18} /></button></div>
         </form>
         {!ai && !pins && <div className={styles.examples} aria-label="快捷需求示例">

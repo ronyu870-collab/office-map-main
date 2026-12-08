@@ -256,7 +256,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
             : mark.shape === 'rectangle' ? pptx.ShapeType.rect : pptx.ShapeType.roundRect;
           slide.addShape(shape, {
             ...toInches(mark.box), rectRadius: .09,
-            line: { transparency: 100 },
+            line: mark.stroke ? { color: hex(mark.stroke), width: .75 } : { transparency: 100 },
             fill: { color: hex(mark.color), transparency: mark.opacity === undefined ? undefined : Math.round(100 * (1 - mark.opacity)) },
           });
           break;

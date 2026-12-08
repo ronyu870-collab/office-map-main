@@ -69,11 +69,11 @@ describe('Stage 3 自动视觉体检与一键优化', () => {
 });
 
 describe('Stage 3 顶部换楼全文联动', () => {
-  it('律所双语画册换楼刷新楼名、地区、条款和推荐图片，摘要清理旧楼名与成本', () => {
+  it('律所双语画册换楼刷新楼名、地区、条款和推荐图片，摘要清理旧楼名与成本', async () => {
     const { deck } = createPitchPreset('law-firm', 'bilingual');
     const retained = { ...b2, name: '财富金融中心' };
     const replacement = { ...b1, name: '新科中心', submarket: '金融街', photoSrc: '/pitch-studio/submarket-lize-atrium.webp' };
-    const { deck: synced, summary } = syncDeckWithCandidates(deck, [replacement, retained, b3]);
+    const { deck: synced, summary } = await syncDeckWithCandidates(deck, [replacement, retained, b3]);
     const original = deck.slides.find(slide => slide.kind === 'dual-showcase')!;
     const showcase = synced.slides.find(slide => slide.kind === 'dual-showcase')!;
     expect(showcase.properties.map(item => item.name)).toEqual(['新科中心', 'FFC', b3.name]);
@@ -96,11 +96,11 @@ describe('Stage 3 顶部换楼全文联动', () => {
     expect(summary).toContain('楼宇对标画册');
     expect(summary).toContain('执行摘要');
 
-    const reduced = syncDeckWithCandidates(synced, [replacement]).deck.slides.find(slide => slide.kind === 'dual-showcase')!;
+    const reduced = (await syncDeckWithCandidates(synced, [replacement])).deck.slides.find(slide => slide.kind === 'dual-showcase')!;
     expect(reduced.properties.map(item => item.name)).toEqual([replacement.name]);
   });
 
-  it('替换候选楼宇后同步对比表、画廊、精讲、成本与封面，同时保留自定义列、手写备注与条款', () => {
+  it('替换候选楼宇后同步对比表、画廊、精讲、成本与封面，同时保留自定义列、手写备注与条款', async () => {
     const deck: PitchDeck = {
       title: '北京办公选址方案',
       themeId: 'warm-editorial',
@@ -134,7 +134,7 @@ describe('Stage 3 顶部换楼全文联动', () => {
       ],
     };
 
-    const { deck: synced, summary } = syncDeckWithCandidates(deck, [b1, b2, b3]);
+    const { deck: synced, summary } = await syncDeckWithCandidates(deck, [b1, b2, b3]);
     expect(summary).toContain('对比表');
     expect(summary).toContain('成本测算');
 

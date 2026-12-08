@@ -1,5 +1,7 @@
+import { monographImageSlots } from './bid-pages';
+import { layoutProjectedLocation } from './location-projection';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
-import { layoutPitchPage, pitchStackingGraphicHeight, pitchTypography } from './themes';
+import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
 
@@ -42,7 +44,7 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number) {
   const page = layoutPitchPage(deck, slide, index);
   const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
     ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
-  let overflow = 0;
+  let overflow = slide.kind === 'location-schematic' ? layoutProjectedLocation(slide, pitchLocationGraphic, page)?.unresolved ?? 0 : 0;
   for (const mark of marks) {
     if (mark.kind === 'text') {
       overflow += textOverflow(mark.text, mark.box.w, mark.box.h, mark.size);
@@ -224,6 +226,11 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
     case 'location-schematic': return { ...base, insights: base.insights.map(cleanNote), commutes: base.commutes.map(cleanFact),
       properties: base.properties.map(point => ({ ...point, name: roundLongDecimals(point.name) })),
       routes: base.routes.map(route => ({ ...route, name: roundLongDecimals(route.name) })) };
+    case 'renewal-relocation': return { ...base, plans: base.plans.map(plan => ({ ...plan, name: roundLongDecimals(plan.name) })) as typeof base.plans };
+    case 'mep-esg': return { ...base, buildings: base.buildings.map(roundLongDecimals),
+      rows: base.rows.map(row => ({ label: roundLongDecimals(row.label), values: row.values.map(roundLongDecimals) })),
+      verification: cleanText(base.verification) };
+    case 'monograph-spread': return { ...base, positioning: cleanText(base.positioning), facts: base.facts.map(cleanFact) as typeof base.facts };
     case 'stacking-plan': return { ...base, specs: base.specs.map(cleanFact), delivery: base.delivery && cleanFact(base.delivery) };
     case 'credentials-team': return { ...base, method: base.method.map(cleanNote), trackRecord: base.trackRecord?.map(cleanFact), commitment: base.commitment && cleanFact(base.commitment) };
     case 'closing-contact': return { ...base, message: cleanText(base.message) };
@@ -259,7 +266,8 @@ export function auditPitchDeck(deck: PitchDeck): VisualAuditIssue[] {
       });
     }
     const missingEditorialImage = (slide.kind === 'cover' && slide.variant === 'atelier-editorial' && !slide.image)
-      || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image));
+      || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image))
+      || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => !slide[key]));
     if (missingEditorialImage) {
       issues.push({
         id: `${slide.id}:missing-photo`, slideId: slide.id, slideIndex, kind: 'missing-photo',

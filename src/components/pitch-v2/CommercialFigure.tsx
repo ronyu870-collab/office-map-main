@@ -35,7 +35,7 @@ export function CommercialFigure({ label, layout, accent, tall = false }: {
           case 'surface':
             return mark.shape === 'circle'
               ? <ellipse key={index} cx={mark.box.x + mark.box.w / 2} cy={mark.box.y + mark.box.h / 2}
-                rx={mark.box.w / 2} ry={mark.box.h / 2} fill={mark.color} />
+                rx={mark.box.w / 2} ry={mark.box.h / 2} fill={mark.color} fillOpacity={mark.opacity} stroke={mark.stroke} strokeWidth={.75} />
               : <rect key={index} x={mark.box.x} y={mark.box.y} width={mark.box.w} height={mark.box.h} fill={mark.color} opacity={mark.opacity} />;
           case 'polygon':
             return <polygon key={index} points={mark.points.map(point => `${point.x},${point.y}`).join(' ')} fill={mark.color} />;

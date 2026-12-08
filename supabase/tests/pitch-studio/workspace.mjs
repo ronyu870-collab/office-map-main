@@ -14,6 +14,7 @@ import {
   VIEWER,
   sessionFor,
 } from "./database.mjs";
+import { checkPitchTeamSlides } from "./team-slides.mjs";
 import { businessFixture, dynamicFixture, TEST_SCOPE as scope } from "./business-fixtures.mjs";
 import { installPitchDataFixture } from "./business-data-fixture.mjs";
 import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial,
@@ -214,6 +215,7 @@ try {
       maintainer: user === OWNER || user === ADMIN,
       client: true,
     });
+  await check("team slides scope, ownership, admin deletion and privacy constraints", () => checkPitchTeamSlides(db));
   category = (await db.rpc(OWNER, { action: "catalog" })).categories.find(
     (c) => c.system_code === "general",
   ).id;
