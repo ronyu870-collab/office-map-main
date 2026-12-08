@@ -23,13 +23,13 @@ import {
   trackReportInteraction,
   type ReportDocumentDescriptor,
 } from '@/src/lib/research-studio/contract';
+import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import { buildResearchPublications } from '@/src/lib/research-studio/publicationCatalog';
+import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
 import type {
-  AiReportListItem,
   ResearchHubPayload,
   ResearchPublicationItem,
 } from '@/src/lib/research-studio/aiReportTypes';
-import { ReportCoverArt, type CoverVisualVariant } from './ReportCoverArt';
 import styles from './hub.module.css';
 
 const HUB_SCENES = [
@@ -49,9 +49,8 @@ type CatalogEntry = {
   summary: string;
   href: string;
   periodLabel: string;
-  coverImage?: string;
-  coverImageAlt?: string;
-  visualVariant: CoverVisualVariant;
+  coverImage: string;
+  coverImageAlt: string;
   secondaryLink?: { label: string; href: string };
   isSpotlight?: boolean;
   searchBlob: string;
@@ -62,23 +61,6 @@ const PAGE_SIZE = 9;
 function matchesSearch(blob: string, normalizedQuery: string) {
   if (!normalizedQuery) return true;
   return blob.toLowerCase().includes(normalizedQuery);
-}
-
-function resolveAiVisualVariant(item: AiReportListItem): CoverVisualVariant {
-  if (item.sourceKind === 'v2_conversation') return 'my_research';
-  if (item.id.includes('park') || item.tag.includes('产业园')) return 'park_comparison';
-  if (item.composition === 'supply_outlook') return 'supply_outlook';
-  if (item.composition === 'site_selection') return 'site_selection';
-  if (item.composition === 'asset_comparison') return 'asset_comparison';
-  return 'submarket_comparison';
-}
-
-function resolvePublicationVisualVariant(pub: ResearchPublicationItem): CoverVisualVariant {
-  if (pub.category === 'quarterly') return 'submarket_comparison';
-  if (pub.category === 'atlas') return 'site_selection';
-  if (pub.categoryLabel.includes('产业园')) return 'park_comparison';
-  if (pub.categoryLabel.includes('供应')) return 'supply_outlook';
-  return 'special';
 }
 
 export function ResearchHubPage() {
@@ -206,10 +188,43 @@ export function ResearchHubPage() {
     ? `${payload.latestDataPeriod} 实时数据`
     : '实时市场数据';
 
+  const spotlightPhoto = useMemo(
+    () => (spotlight
+      ? resolveResearchCoverPhoto({
+          coverImage: spotlight.heroImage,
+          coverImageAlt: spotlight.heroImageAlt,
+          title: spotlight.title,
+          summary: spotlight.summary,
+          tag: spotlight.categoryLabel,
+          category: spotlight.category,
+        })
+      : null),
+    [spotlight],
+  );
+
   const allCatalogEntries: CatalogEntry[] = useMemo(() => {
+    const usedSrcs = new Set<string>();
+    if (spotlightPhoto?.src) usedSrcs.add(spotlightPhoto.src);
+    // Reserve the submarket atlas strip photo so the gallery never duplicates it
+    usedSrcs.add(pitchPhotos.closing.src);
+
     const entries: CatalogEntry[] = [];
 
     for (const pub of publications) {
+      const isSpotlight = spotlight?.id === pub.id;
+      const cover = isSpotlight && spotlightPhoto
+        ? spotlightPhoto
+        : resolveResearchCoverPhoto(
+            {
+              coverImage: pub.heroImage,
+              coverImageAlt: pub.heroImageAlt,
+              title: pub.title,
+              summary: pub.summary,
+              tag: pub.categoryLabel,
+              category: pub.category,
+            },
+            usedSrcs,
+          );
       entries.push({
         id: `pub-${pub.id}`,
         group: 'publications',
@@ -218,17 +233,26 @@ export function ResearchHubPage() {
         summary: pub.summary,
         href: pub.href,
         periodLabel: pub.periodLabel,
-        coverImage: pub.heroImage,
-        coverImageAlt: pub.heroImageAlt ?? pub.title,
-        visualVariant: resolvePublicationVisualVariant(pub),
+        coverImage: cover.src,
+        coverImageAlt: cover.alt,
         secondaryLink: pub.secondaryLink,
-        isSpotlight: spotlight?.id === pub.id,
+        isSpotlight,
         searchBlob: `${pub.title} ${pub.summary} ${pub.categoryLabel} ${pub.periodLabel}`,
       });
     }
 
     for (const item of payload?.aiReports ?? []) {
       const isMine = item.sourceKind === 'v2_conversation';
+      const cover = resolveResearchCoverPhoto(
+        {
+          title: item.title,
+          summary: item.question,
+          tag: item.tag,
+          composition: item.composition,
+          isPersonal: isMine,
+        },
+        usedSrcs,
+      );
       entries.push({
         id: item.id,
         group: isMine ? 'mine' : 'featured',
@@ -237,13 +261,14 @@ export function ResearchHubPage() {
         summary: item.question,
         href: `/research/ai/${encodeURIComponent(item.id)}`,
         periodLabel: isMine ? item.updatedAt.slice(0, 10) : benchmarkPeriodLabel,
-        visualVariant: resolveAiVisualVariant(item),
+        coverImage: cover.src,
+        coverImageAlt: cover.alt,
         searchBlob: `${item.title} ${item.question} ${item.tag} ${item.compositionLabel}`,
       });
     }
 
     return entries;
-  }, [publications, payload?.aiReports, spotlight?.id, benchmarkPeriodLabel]);
+  }, [publications, payload?.aiReports, spotlight?.id, spotlightPhoto, benchmarkPeriodLabel]);
 
   const searchedEntries = useMemo(
     () => allCatalogEntries.filter(entry => matchesSearch(entry.searchBlob, normalizedQuery)),
@@ -505,24 +530,19 @@ export function ResearchHubPage() {
                   )}
                 </div>
 
-                <div className={styles.leadPhotoWrap}>
-                  {spotlight.heroImage ? (
+                {spotlightPhoto && (
+                  <div className={styles.leadPhotoWrap}>
                     <Image
-                      src={spotlight.heroImage}
-                      alt={spotlight.heroImageAlt ?? spotlight.title}
+                      src={spotlightPhoto.src}
+                      alt={spotlightPhoto.alt}
                       loading="eager"
                       width={1200}
                       height={800}
                       unoptimized
                       className={styles.leadPhoto}
                     />
-                  ) : (
-                    <ReportCoverArt
-                      variant={resolvePublicationVisualVariant(spotlight)}
-                      className={styles.leadPhoto}
-                    />
-                  )}
-                </div>
+                  </div>
+                )}
               </article>
             </div>
           </section>
@@ -627,18 +647,14 @@ export function ResearchHubPage() {
                     {visibleEntries.map(entry => (
                       <article key={entry.id} className={styles.galleryItem}>
                         <div className={styles.coverFrame}>
-                          {entry.coverImage ? (
-                            <Image
-                              src={entry.coverImage}
-                              alt={entry.coverImageAlt ?? entry.title}
-                              width={640}
-                              height={400}
-                              unoptimized
-                              className={styles.coverMedia}
-                            />
-                          ) : (
-                            <ReportCoverArt variant={entry.visualVariant} className={styles.coverMedia} />
-                          )}
+                          <Image
+                            src={entry.coverImage}
+                            alt={entry.coverImageAlt}
+                            width={640}
+                            height={400}
+                            unoptimized
+                            className={styles.coverMedia}
+                          />
                         </div>
                         <div className={styles.galleryMeta}>
                           <span className={styles.galleryCategory}>{entry.categoryLabel}</span>
@@ -711,8 +727,8 @@ export function ResearchHubPage() {
             <div className={styles.atlasRow}>
               <div className={styles.atlasMediaWrap}>
                 <Image
-                  src="/occupier-insights/office-cover.webp"
-                  alt="北京核心商务区建筑外立面"
+                  src={pitchPhotos.closing.src}
+                  alt="北京核心商务区城市天际线全景"
                   width={480}
                   height={300}
                   unoptimized

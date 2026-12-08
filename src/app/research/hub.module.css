@@ -1036,10 +1036,9 @@
   }
 
   .tabGroup {
-    flex-wrap: nowrap;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    gap: 4px 16px;
     max-width: 100%;
-    padding-bottom: 2px;
   }
 
   .galleryGrid {
