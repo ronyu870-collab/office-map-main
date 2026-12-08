@@ -28,6 +28,22 @@ function topTen() {
 }
 
 describe('AI5 chart bindings and coordinate geometry', () => {
+  it.each([plot, { kind: 'bar', field: 'netEffectiveRent' }] as const)('renders bundle footers and preserves attachment footers for $kind', request => {
+    const chart = buildResultChart(view(topTen()), request);
+    const visibleText = (svg: string) => [...doc(svg).querySelectorAll('text')].map(node => node.textContent).join(' ');
+    const filename = '00-打包清单与口径说明.md';
+    for (const label of ['内部使用', '客户参考']) {
+      const footer = `${label}。数据来源与统计口径见同包 ${filename}。`;
+      const text = visibleText(renderChartSvg(chart, { footer }));
+      expect(text).toContain(footer);
+      expect(text).not.toMatch(/内部研究|内部分析|manifest\.json/);
+    }
+    const attachment = visibleText(renderChartSvg(chart, { provenance: 'attachment' }));
+    expect(attachment).toContain('manifest.json');
+    expect(attachment).toContain('内部研究');
+    expect(attachment).not.toContain(filename);
+  });
+
   it('fits horizontal bars inside a phone viewport without changing their scale or source bindings', () => {
     const chart = buildResultChart(view(topTen()), plot);
     const preview = doc(renderCartesianSvg(chart, { previewWidth: 356 }));

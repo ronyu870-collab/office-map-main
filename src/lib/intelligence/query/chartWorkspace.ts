@@ -1,5 +1,5 @@
 import type { ChartRequest } from './chartSpec';
-import type { ChartPoint, ResultChart } from './charts';
+import type { ChartExportOptions, ChartPoint, ResultChart } from './charts';
 import { cellText, resultScopeText, resultSummary, units, type QueryResultView } from './presentation';
 
 type Plot = Extract<ChartRequest, { kind: 'plot' }>;
@@ -182,7 +182,7 @@ export function cartesianGeometry(chart: ResultChart, previewWidth?: number) {
   return { width, height, left, right, top, bottom, horizontal, categories, titleLines, extraTitleHeight, xd, yd, numericX, numericY, category };
 }
 
-export function renderCartesianSvg(chart: ResultChart, options?: { provenance: 'attachment' } | { previewWidth: number }): string {
+export function renderCartesianSvg(chart: ResultChart, options?: ChartExportOptions | { previewWidth: number }): string {
   const previewWidth = options && 'previewWidth' in options ? options.previewWidth : undefined;
   const g = cartesianGeometry(chart, previewWidth), elements: string[] = [];
   const inset = previewWidth ? 12 : 32;
@@ -255,9 +255,11 @@ export function renderCartesianSvg(chart: ResultChart, options?: { provenance: '
     svgHeight = y;
   } else {
     text(g.left, g.height - 150, g.horizontal ? `${chart.yLabel}（${units[chart.yUnit] ?? chart.yUnit}）` : `${chart.xLabel}${chart.xUnit ? '（' + (units[chart.xUnit] ?? chart.xUnit) + '）' : ''}`);
-    text(32, g.height - 108, '来源、期间、精确值、样本和计算口径见同包 manifest.json；缺失不按零绘制。');
+    const footer = options && 'footer' in options ? options.footer : undefined;
+    text(32, g.height - 108, footer ?? '来源、期间、精确值、样本和计算口径见同包 manifest.json；缺失不按零绘制。');
     if (period) text(32, g.height - 76, Array.from(period).slice(0, 65).join(''));
-    text(32, g.height - 44, options && 'provenance' in options && options.provenance === 'attachment' ? '内部研究；完整来源与结果版本见本文件内来源附件。' : `结果版本 ${chart.resultId}；仅供内部分析。`);
+    if (footer === undefined) text(32, g.height - 44, options && 'provenance' in options && options.provenance === 'attachment'
+      ? '内部研究；完整来源与结果版本见本文件内来源附件。' : `结果版本 ${chart.resultId}；仅供内部分析。`);
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${g.width}" height="${svgHeight}" viewBox="0 0 ${g.width} ${svgHeight}" role="img"><title>${xml(chart.title)}</title><metadata>${xml(JSON.stringify(chart))}</metadata><rect width="100%" height="100%" fill="#f9fafb"/><g font-family="Noto Sans SC, Arial, sans-serif" font-size="14" font-weight="400" fill="#172033">${elements.join('')}</g></svg>`;
 }

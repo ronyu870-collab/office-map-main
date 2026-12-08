@@ -254,7 +254,7 @@ export function createBusinessTools(input: {
             leaseExpirySummary: 'leaseExpirySummary' in data ? data.leaseExpirySummary as LeaseExpirySummary | undefined : undefined,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
             exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
-            clientExportable: name === 'search_vacant_units' ? false : clientExportable || undefined,
+            clientExportable,
             limitations: result?.limitations,
             modelAllowed: name !== 'query_lease_expiry_leads' && name !== 'search_vacant_units'
               && (mode === 'open' || (!input.mapSelection || name === 'calculate_lease_economics') && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({

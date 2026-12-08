@@ -1,5 +1,5 @@
 import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai';
-import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { MAX_PITCH_BUILDINGS, PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
 import { mapBuildingHref } from '@/src/lib/broker/links';
 import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
 import { aiConversationHref } from '../conversation-link';
@@ -10,7 +10,7 @@ import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { documentUnavailableMessage, downloadEvidenceChartPng, downloadKnowledgeDocument, errorCode, friendlyError } from './api';
+import { documentUnavailableMessage, downloadEvidenceChartPng, downloadKnowledgeDocument, downloadTurnBundle, errorCode, friendlyError } from './api';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import { EvidenceDownload, evidenceExportError } from './EvidenceDownload';
 import { LeaseExpirySummaryCard } from './LeaseExpirySummaryCard';
@@ -89,6 +89,17 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
     && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
   const hasUnavailableCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
     && !!output.unavailableCitationCount);
+  let bundleArtifacts = 0;
+  let clientBundleArtifacts = 0;
+  if (!streaming && !unconfirmed && confirmed && !hasRevokedCitation) {
+    for (const { name, output } of results) {
+      if (output.status !== 'ok' || !toolExportReference(output)) continue;
+      const chartCount = output.matrix ? 0 : Math.min(6, output.charts?.length || (output.chart ? 1 : 0));
+      const count = 1 + chartCount;
+      bundleArtifacts += count;
+      if (canExportToolForClient(name, output)) clientBundleArtifacts += count;
+    }
+  }
   const methodology = results.flatMap(({ id, label, input, output }) => {
     if (output.status !== 'ok' && output.status !== 'no_data') return [];
     if (output.citations?.some(citation => revokedDocuments.has(citation.documentId))) return [];
@@ -160,11 +171,50 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
         </div>)}
       </section>
     </details>}
-    {!streaming && text.trim() && !hasRevokedCitation && <div className={styles.answerActions}>
-      <CopyAnswer content={answerText} />
-      {confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
+    {!streaming && !hasRevokedCitation && (text.trim() || bundleArtifacts >= 2) && <div className={styles.answerActions}>
+      {text.trim() && <CopyAnswer content={answerText} />}
+      {text.trim() && confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
+      {bundleArtifacts >= 2 && <TurnBundleActions key={`${conversationId}:${message.id}`} conversationId={conversationId}
+        messageId={message.id} clientExportable={clientBundleArtifacts >= 2} onAccessError={onAccessError} />}
     </div>}
   </article>;
+}
+
+function TurnBundleActions({ conversationId, messageId, clientExportable, onAccessError }: Pick<CitationAccess, 'onAccessError'> & {
+  conversationId: string; messageId: string; clientExportable: boolean;
+}) {
+  const operation = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState<'internal' | 'client' | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => () => operation.current?.abort(), []);
+
+  async function download(variant: 'internal' | 'client') {
+    if (operation.current) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    setLoading(variant);
+    setError('');
+    try {
+      await downloadTurnBundle(conversationId, messageId, variant, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted && !onAccessError(error)) setError(evidenceExportError(error));
+    } finally {
+      operation.current = null;
+      if (!controller.signal.aborted) setLoading(null);
+    }
+  }
+
+  return <div className={styles.downloadGroup}>
+    <div className={styles.actions}>
+      <button type="button" className={styles.control} disabled={loading !== null} onClick={() => void download('internal')}>
+        <Download aria-hidden />{loading === 'internal' ? '正在打包…' : '打包本轮成果'}
+      </button>
+      {clientExportable && <button type="button" className={styles.control} disabled={loading !== null} onClick={() => void download('client')}>
+        <Download aria-hidden />{loading === 'client' ? '正在打包客户版…' : '客户版打包'}
+      </button>}
+    </div>
+    {error && <p className={styles.muted} role="alert">{error}</p>}
+  </div>;
 }
 
 function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible = true, revokedDocuments, revokeDocument, onAccessError, onAskFollowUp }: CitationAccess & {
@@ -173,18 +223,21 @@ function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible
 }) {
   const { name, label, output } = item;
   const [selectedBuildingIds, setSelectedBuildingIds] = useState<string[]>([]);
-  const exportReference = !streaming && !unconfirmed ? toolExportReference(output) : undefined;
+  const hasRevokedCitation = (output.status === 'ok' || output.status === 'no_data')
+    && output.citations?.some(citation => revokedDocuments.has(citation.documentId));
+  const exportReference = !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(output) : undefined;
   const reference = exportReference && pitchEvidenceDomain(name) ? exportReference : undefined;
   const handoff = reference && <PitchHandoffLink className={styles.pitchLink} label={label + ' · 加入提案'} text="加入提案"
     source={{ kind: 'ai-evidence', conversationId, evidenceId: reference.evidenceId, digest: reference.digest }} />;
   const showEvidence = !unconfirmed && output.status !== 'clarification' && output.evidence.length > 0
-    && !(output.status === 'ok' && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
+    && !hasRevokedCitation;
   const clientExportable = !!exportReference && canExportToolForClient(name, output);
   const allBuildingIds = (output.status === 'ok' || output.status === 'no_data') && output.buildings?.length
     ? output.buildings.map(building => building.buildingId) : [];
   const activeBuildingIds = selectedBuildingIds.length > 0 ? selectedBuildingIds : allBuildingIds;
   const navigation = !streaming && activeBuildingIds.length > 0
-    ? <BuildingLinks ids={activeBuildingIds} conversationId={conversationId} customSelection={selectedBuildingIds.length > 0} /> : undefined;
+    ? <BuildingLinks ids={activeBuildingIds} conversationId={conversationId} customSelection={selectedBuildingIds.length > 0}
+        canHandoffBuildings={!!exportReference} /> : undefined;
   const actions = showEvidence && <EvidenceActions output={output} label={label} handoff={handoff} navigation={navigation}
     clientExportable={clientExportable} conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} />;
   const onDownloadPng = exportReference && output.status === 'ok' && (output.chart || output.charts?.length)
@@ -204,7 +257,9 @@ function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible
 
 const MAX_MAP_CANDIDATES = 20;
 
-function BuildingLinks({ ids, conversationId, customSelection = false }: { ids: string[]; conversationId: string; customSelection?: boolean }) {
+function BuildingLinks({ ids, conversationId, customSelection, canHandoffBuildings }: {
+  ids: string[]; conversationId: string; customSelection: boolean; canHandoffBuildings: boolean;
+}) {
   const mapParams = new URLSearchParams({ source: 'intelligence', v: '1' });
   ids.slice(0, MAX_MAP_CANDIDATES).forEach(id => mapParams.append('candidate', id));
   const compareParams = new URLSearchParams({ buildingId: ids[0], back: aiConversationHref(conversationId) });
@@ -222,6 +277,9 @@ function BuildingLinks({ ids, conversationId, customSelection = false }: { ids: 
     {ids.length >= 2 && <Link className={styles.pitchLink} prefetch={false} href={`/compare?${compareParams}`}>
       {compareLabel}
     </Link>}
+    {customSelection && canHandoffBuildings && ids.length >= 1 && ids.length <= MAX_PITCH_BUILDINGS
+      && <PitchHandoffLink className={styles.pitchLink} label={`所选 ${ids.length} 栋加入提案`} text={`所选 ${ids.length} 栋加入提案`}
+        source={{ kind: 'buildings', buildingIds: ids.slice(0, MAX_PITCH_BUILDINGS) }} />}
   </>;
 }
 

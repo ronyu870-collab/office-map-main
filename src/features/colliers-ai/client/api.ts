@@ -132,6 +132,11 @@ export async function downloadEvidenceChartPng(
   );
 }
 
+export async function downloadTurnBundle(conversationId: string, messageId: string, variant: 'internal' | 'client', signal: AbortSignal) {
+  await download('/export', { conversationId, messageId, format: 'zip', variant },
+    variant === 'client' ? 'colliers-ai-bundle-client.zip' : 'colliers-ai-bundle.zip', signal);
+}
+
 export async function downloadKnowledgeDocument(documentId: string, expectedSourceSha256: string, chunkId: string, signal: AbortSignal) {
   await download('/knowledge/document', { documentId, expectedSourceSha256, chunkId }, 'original', signal);
 }

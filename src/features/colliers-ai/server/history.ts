@@ -57,6 +57,7 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
     || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
   return {
+    evidence,
     result: 'result' in current ? current.result : undefined,
     table: ('summaryTable' in current ? current.summaryTable : undefined) ?? ('result' in current ? current.result?.table : undefined),
     chart: 'chart' in current ? current.chart as ResultChart : undefined,
