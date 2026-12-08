@@ -120,6 +120,8 @@ const formats = {
   'stacking-plan': 'vertical', 'credentials-team': 'method-team', 'closing-contact': 'contact',
   'scenario-options': 'three-columns', 'case-study': 'editorial-case',
   'fee-structure': 'milestone-fees', 'workstream-roadmap': 'swimlane-gantt',
+  'market-overview': 'pulse-submarkets', 'project-highlights': 'hero-pillars',
+  'team-roster': 'advisory-grid', 'value-proposition': 'brief-alignment',
   'chart-insight': 'kpi-band-chart', 'kpi-showcase': 'hero-four-up', 'property-gallery': 'three-up-cards',
   spotlight: 'data-only', comparison: 'matrix-table', 'decision-matrix': 'three-pillar-verdict',
   'cost-model': 'executive-ledger', timeline: 'milestone-track', freeform: 'two-column-story',

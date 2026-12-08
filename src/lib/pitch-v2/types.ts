@@ -38,6 +38,10 @@ export const pitchVariants = {
   'case-study': ['editorial-case', 'track-record'],
   'fee-structure': ['milestone-fees', 'incentive-tiers'],
   'workstream-roadmap': ['swimlane-gantt', 'phased-workstreams'],
+  'market-overview': ['pulse-submarkets', 'trend-implications'],
+  'project-highlights': ['hero-pillars', 'spec-cards'],
+  'team-roster': ['advisory-grid', 'governance-split'],
+  'value-proposition': ['brief-alignment', 'colliers-difference'],
 } as const;
 
 export const pitchThemeIdSchema = z.enum(pitchThemeIds);
@@ -422,6 +426,70 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       })).min(1).max(3),
     })).min(2).max(4),
     checkpoint: fact.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('market-overview'),
+    variant: z.enum(pitchVariants['market-overview']),
+    periodLabel: text.optional(),
+    metrics: z.array(z.object({
+      label: text,
+      value: text,
+      delta: text.optional(),
+    })).min(3).max(4),
+    submarkets: z.array(z.object({
+      name: text,
+      rent: text,
+      vacancy: text,
+      supply: text,
+      signal: text,
+    })).min(2).max(5),
+    trends: z.array(z.object({
+      trend: text,
+      impact: text,
+    })).min(2).max(4),
+    takeaway: text,
+  }),
+  baseSlide.extend({
+    kind: z.literal('project-highlights'),
+    variant: z.enum(pitchVariants['project-highlights']),
+    projectName: text,
+    positioning: text,
+    specs: z.array(fact).min(3).max(4),
+    highlights: z.array(z.object({
+      heading: text,
+      metric: text.optional(),
+      body: text,
+    })).min(3).max(4),
+    image: pitchMediaSchema.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('team-roster'),
+    variant: z.enum(pitchVariants['team-roster']),
+    governanceNote: text.optional(),
+    members: z.array(z.object({
+      name: text,
+      title: text,
+      roleTag: text,
+      experience: text,
+      credentials: z.array(text).min(1).max(2),
+      lead: z.boolean().optional(),
+    })).min(3).max(4),
+    supportNote: text.optional(),
+  }),
+  baseSlide.extend({
+    kind: z.literal('value-proposition'),
+    variant: z.enum(pitchVariants['value-proposition']),
+    clientContext: text,
+    demands: z.array(z.object({
+      need: text,
+      response: text,
+    })).min(3).max(4),
+    pillars: z.array(z.object({
+      stat: text,
+      heading: text,
+      body: text,
+    })).min(3).max(3),
+    commitment: text,
   }),
 ]);
 

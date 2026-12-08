@@ -171,7 +171,7 @@ describe('高力国际官方品牌底座与八款外衣集成', () => {
       themeId: 'colliers-official',
       slides,
     });
-    expect(colliersBidKinds).toHaveLength(4);
+    expect(colliersBidKinds).toHaveLength(8);
     expect(auditPitchDeck(bidDeck)).toEqual([]);
 
     for (const [instruction, expectedKind] of [
@@ -196,6 +196,50 @@ describe('高力国际官方品牌底座与八款外衣集成', () => {
     expect(pptxBytes.length).toBeGreaterThan(40_000);
     expect(pptxBytes[0]).toBe(0x50);
     expect(pdfBytes.length).toBeGreaterThan(40_000);
+    expect(Buffer.from(pdfBytes.slice(0, 5)).toString('ascii')).toBe('%PDF-');
+  }, 30_000);
+
+  it('第二批四款常用官方业务页型（市场概览、项目亮点、专属团队、项目理解与优势）零溢出且支持改稿与导出', async () => {
+    const slides = [
+      createColliersBidSlide('market-overview', 'mo-1'),
+      { ...createColliersBidSlide('market-overview', 'mo-2'), variant: 'trend-implications' as const },
+      createColliersBidSlide('project-highlights', 'ph-1'),
+      { ...createColliersBidSlide('project-highlights', 'ph-2'), variant: 'spec-cards' as const },
+      createColliersBidSlide('team-roster', 'tr-1'),
+      { ...createColliersBidSlide('team-roster', 'tr-2'), variant: 'governance-split' as const },
+      createColliersBidSlide('value-proposition', 'vp-1'),
+      { ...createColliersBidSlide('value-proposition', 'vp-2'), variant: 'colliers-difference' as const },
+    ];
+    const bizDeck = pitchDeckSchema.parse({
+      title: '高力国际通用商业业务提案',
+      themeId: 'colliers-official',
+      slides,
+    });
+    expect(auditPitchDeck(bizDeck)).toEqual([]);
+
+    for (const [instruction, expectedKind] of [
+      ['加一页市场概览', 'market-overview'],
+      ['加一页项目亮点', 'project-highlights'],
+      ['加一页专属团队', 'team-roster'],
+      ['加一页项目理解与高力优势', 'value-proposition'],
+    ] as const) {
+      const res = await refinePitchDeck({
+        deck: { ...bizDeck, slides: [slides[0]] },
+        activeSlideId: slides[0].id,
+        scope: 'slide',
+        instruction,
+      });
+      expect(res.deck.slides[1]?.kind).toBe(expectedKind);
+    }
+
+    const [pptxBytes, pdfBytes] = await Promise.all([
+      exportPitchV2Pptx(bizDeck),
+      exportPitchV2Pdf(bizDeck),
+    ]);
+    expect(pptxBytes.length).toBeGreaterThan(50_000);
+    expect(pptxBytes[0]).toBe(0x50);
+    expect(pptxBytes[1]).toBe(0x4b);
+    expect(pdfBytes.length).toBeGreaterThan(50_000);
     expect(Buffer.from(pdfBytes.slice(0, 5)).toString('ascii')).toBe('%PDF-');
   }, 30_000);
 });

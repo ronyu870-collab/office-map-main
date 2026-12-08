@@ -1690,6 +1690,354 @@ function WorkstreamRoadmapView({ slide, onChange, heading }: {
   </div>;
 }
 
+const marketIconIds: readonly ColliersIconId[] = ['market-trend', 'office-tower', 'building-search', 'accelerate-up'];
+const highlightIconIds: readonly ColliersIconId[] = ['map-location', 'office-tower', 'esg-tree', 'key-handover'];
+const diffIconIds: readonly ColliersIconId[] = ['global-network', 'handshake', 'trophy'];
+
+function MarketOverviewView({ slide, onChange, heading }: {
+  slide: SlideOf<'market-overview'>; onChange: Update<SlideOf<'market-overview'>>; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  const updateMetric = (i: number, patch: Partial<SlideOf<'market-overview'>['metrics'][number]>) => onChange({
+    ...slide, metrics: slide.metrics.map((m, idx) => idx === i ? { ...m, ...patch } : m),
+  });
+  const updateSubmarket = (i: number, patch: Partial<SlideOf<'market-overview'>['submarkets'][number]>) => onChange({
+    ...slide, submarkets: slide.submarkets.map((s, idx) => idx === i ? { ...s, ...patch } : s),
+  });
+  const updateTrend = (i: number, patch: Partial<SlideOf<'market-overview'>['trends'][number]>) => onChange({
+    ...slide, trends: slide.trends.map((t, idx) => idx === i ? { ...t, ...patch } : t),
+  });
+  if (slide.variant === 'trend-implications') {
+    return <div className={styles.colliersBidPage}>
+      {heading}
+      <div className={styles.colliersMarketSplit}>
+        <div className={styles.colliersMarketKpiStack}>
+          {slide.metrics.slice(0, 4).map((m, i) => <div key={i} className={styles.colliersMarketKpiItem} data-primary={i === 0}>
+            <div className={styles.colliersIconTitle}>
+              <ColliersIcon id={marketIconIds[i % marketIconIds.length]} tone={i === 0 ? 'cobalt' : 'ink'} size={18} />
+              <span><InlineText label={`指标 ${i + 1} 名称`} value={m.label} onChange={label => updateMetric(i, { label })} /></span>
+            </div>
+            <strong><InlineText label={`指标 ${i + 1} 数值`} value={m.value} onChange={value => updateMetric(i, { value })} /></strong>
+            {m.delta && <small><InlineText label={`指标 ${i + 1} 同比`} value={m.delta} onChange={delta => updateMetric(i, { delta })} /></small>}
+          </div>)}
+        </div>
+        <div className={styles.colliersMarketTrends}>
+          <div className={styles.colliersTrendHeader}>
+            <span>{tr('市场趋势信号', 'Market trend signal')}</span>
+            <span>{tr('对客户的影响与高力策略', 'Client impact & Colliers strategy')}</span>
+          </div>
+          {slide.trends.slice(0, 4).map((item, i) => <div key={i} className={styles.colliersTrendRow}>
+            <div className={styles.colliersTrendSignal}>
+              <span className={styles.colliersStepNum}>{String(i + 1).padStart(2, '0')}</span>
+              <strong><InlineText label={`趋势 ${i + 1}`} value={item.trend} onChange={trend => updateTrend(i, { trend })} /></strong>
+            </div>
+            <p><InlineText label={`策略影响 ${i + 1}`} value={item.impact} onChange={impact => updateTrend(i, { impact })} /></p>
+          </div>)}
+          <div className={styles.colliersHighlightBand}>
+            <span className={styles.colliersIconTitle}>
+              <ColliersIcon id="accelerate-up" tone="cobalt" size={18} />
+              <InlineText label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>;
+  }
+  return <div className={styles.colliersBidPage}>
+    {heading}
+    <div className={styles.colliersMarketKpiBar} style={{ '--cols': slide.metrics.slice(0, 4).length } as CSSProperties}>
+      {slide.metrics.slice(0, 4).map((m, i) => <div key={i} className={styles.colliersMarketKpiItem} data-primary={i === 0}>
+        <div className={styles.colliersIconTitle}>
+          <ColliersIcon id={marketIconIds[i % marketIconIds.length]} tone={i === 0 ? 'cobalt' : 'ink'} size={18} />
+          <span><InlineText label={`指标 ${i + 1} 名称`} value={m.label} onChange={label => updateMetric(i, { label })} /></span>
+        </div>
+        <strong><InlineText label={`指标 ${i + 1} 数值`} value={m.value} onChange={value => updateMetric(i, { value })} /></strong>
+        {m.delta && <small><InlineText label={`指标 ${i + 1} 同比`} value={m.delta} onChange={delta => updateMetric(i, { delta })} /></small>}
+      </div>)}
+    </div>
+    <table className={styles.colliersMatrixTable}>
+      <thead>
+        <tr>
+          <th>{tr('核心商圈', 'Submarket')}</th>
+          <th>{tr('净有效租金', 'Net Eff. Rent')}</th>
+          <th>{tr('空置率', 'Vacancy')}</th>
+          <th>{tr('未来供应', 'New Supply')}</th>
+          <th data-focus="true">{tr('高力议价研判', 'Colliers Advisory Signal')}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {slide.submarkets.slice(0, 5).map((row, i) => <tr key={i}>
+          <td><strong><InlineText label={`商圈 ${i + 1}`} value={row.name} onChange={name => updateSubmarket(i, { name })} /></strong></td>
+          <td><InlineText label={`商圈 ${i + 1} 租金`} value={row.rent} onChange={rent => updateSubmarket(i, { rent })} /></td>
+          <td data-focus="true"><InlineText label={`商圈 ${i + 1} 空置率`} value={row.vacancy} onChange={vacancy => updateSubmarket(i, { vacancy })} /></td>
+          <td><InlineText label={`商圈 ${i + 1} 供应`} value={row.supply} onChange={supply => updateSubmarket(i, { supply })} /></td>
+          <td><InlineText label={`商圈 ${i + 1} 研判`} value={row.signal} onChange={signal => updateSubmarket(i, { signal })} /></td>
+        </tr>)}
+      </tbody>
+    </table>
+    <div className={styles.colliersHighlightBand}>
+      <span className={styles.colliersIconTitle}>
+        <ColliersIcon id="market-trend" tone="cobalt" size={18} />
+        <InlineText label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
+      </span>
+    </div>
+  </div>;
+}
+
+function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
+  slide: SlideOf<'project-highlights'>; onChange: Update<SlideOf<'project-highlights'>>; buildingPhotos?: AuthorizedBuildingPhoto[]; heading: ReactNode;
+}) {
+  const updateSpec = (i: number, patch: Partial<Fact>) => onChange({
+    ...slide, specs: slide.specs.map((s, idx) => idx === i ? { ...s, ...patch } : s),
+  });
+  const updateHighlight = (i: number, patch: Partial<SlideOf<'project-highlights'>['highlights'][number]>) => onChange({
+    ...slide, highlights: slide.highlights.map((h, idx) => idx === i ? { ...h, ...patch } : h),
+  });
+  const media = slide.image ?? colliersDefaultMedia('arch-curved-sky');
+  if (slide.variant === 'spec-cards') {
+    return <div className={styles.colliersBidPage}>
+      <div className={styles.colliersHighlightsHead}>
+        <div>
+          {heading}
+          <p className={styles.colliersCaseClient}>
+            <InlineText label="项目定位" value={slide.positioning} onChange={positioning => onChange({ ...slide, positioning })} />
+          </p>
+        </div>
+        <div className={styles.colliersHighlightsThumb}>
+          <PhotoPicker images={[media]} label="更换项目配图" buildingPhotos={buildingPhotos}
+            preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+            onSelect={image => onChange({ ...slide, image })} />
+        </div>
+      </div>
+      <div className={styles.colliersHighlightsGrid}>
+        {slide.highlights.slice(0, 4).map((hl, i) => <section key={i} className={styles.colliersHighlightCard} data-primary={i === 0}>
+          <div className={styles.colliersHighlightCardHead}>
+            <span className={styles.colliersIconTitle}>
+              <ColliersIcon id={highlightIconIds[i % highlightIconIds.length]} tone="cobalt" size={20} />
+              <strong><InlineText label={`亮点 ${i + 1} 标题`} value={hl.heading} onChange={headingVal => updateHighlight(i, { heading: headingVal })} /></strong>
+            </span>
+            {hl.metric && <em><InlineText label={`亮点 ${i + 1} 指标`} value={hl.metric} onChange={metric => updateHighlight(i, { metric })} /></em>}
+          </div>
+          <p><InlineText label={`亮点 ${i + 1} 说明`} value={hl.body} onChange={body => updateHighlight(i, { body })} /></p>
+        </section>)}
+      </div>
+      <dl className={styles.colliersSpecStrip} style={{ '--cols': slide.specs.slice(0, 4).length } as CSSProperties}>
+        {slide.specs.slice(0, 4).map((sp, i) => <div key={i}>
+          <dt><InlineText label={`规格 ${i + 1} 名称`} value={sp.label} onChange={label => updateSpec(i, { label })} /></dt>
+          <dd><InlineText label={`规格 ${i + 1} 数值`} value={sp.value} onChange={value => updateSpec(i, { value })} /></dd>
+        </div>)}
+      </dl>
+    </div>;
+  }
+  return <div className={styles.colliersCaseSpread}>
+    <div className={styles.colliersCaseLeft}>
+      <div className={styles.colliersCasePhoto}>
+        <PhotoPicker images={[media]} label="更换项目主图" buildingPhotos={buildingPhotos}
+          preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+          onSelect={image => onChange({ ...slide, image })} />
+      </div>
+      <div className={styles.colliersHighlightsPlinth}>
+        <p className={styles.colliersCaseClient}>
+          <InlineText label="项目名称" value={slide.projectName} onChange={projectName => onChange({ ...slide, projectName })} />
+        </p>
+        <dl className={styles.colliersCaseFacts}>
+          {slide.specs.slice(0, 4).map((sp, i) => <div key={i}>
+            <dt><InlineText label={`规格 ${i + 1} 名称`} value={sp.label} onChange={label => updateSpec(i, { label })} /></dt>
+            <dd><InlineText label={`规格 ${i + 1} 数值`} value={sp.value} onChange={value => updateSpec(i, { value })} /></dd>
+          </div>)}
+        </dl>
+      </div>
+    </div>
+    <div className={styles.colliersCaseRight}>
+      <p className={styles.colliersCaseClient}>
+        <InlineText label="项目定位" value={slide.positioning} onChange={positioning => onChange({ ...slide, positioning })} />
+      </p>
+      <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+      <div className={styles.colliersHighlightList}>
+        {slide.highlights.slice(0, 4).map((hl, i) => <section key={i} className={styles.colliersHighlightListItem}>
+          <div className={styles.colliersHighlightCardHead}>
+            <span className={styles.colliersIconTitle}>
+              <ColliersIcon id={highlightIconIds[i % highlightIconIds.length]} tone="cobalt" size={20} />
+              <strong><InlineText label={`亮点 ${i + 1} 标题`} value={hl.heading} onChange={headingVal => updateHighlight(i, { heading: headingVal })} /></strong>
+            </span>
+            {hl.metric && <em><InlineText label={`亮点 ${i + 1} 指标`} value={hl.metric} onChange={metric => updateHighlight(i, { metric })} /></em>}
+          </div>
+          <p><InlineText label={`亮点 ${i + 1} 说明`} value={hl.body} onChange={body => updateHighlight(i, { body })} /></p>
+        </section>)}
+      </div>
+    </div>
+  </div>;
+}
+
+function TeamRosterView({ slide, onChange, heading }: {
+  slide: SlideOf<'team-roster'>; onChange: Update<SlideOf<'team-roster'>>; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  const members = slide.members.slice(0, 4);
+  const monogram = (name: string) => Array.from(name.trim())[0] ?? 'C';
+  const updateMember = (i: number, patch: Partial<SlideOf<'team-roster'>['members'][number]>) => onChange({
+    ...slide, members: slide.members.map((m, idx) => idx === i ? { ...m, ...patch } : m),
+  });
+  if (slide.variant === 'governance-split') {
+    const leadIdx = Math.max(0, members.findIndex(m => m.lead));
+    const lead = members[leadIdx];
+    const others = members.map((m, idx) => ({ m, idx })).filter(item => item.idx !== leadIdx);
+    return <div className={styles.colliersBidPage}>
+      {heading}
+      <div className={styles.colliersTeamSplit}>
+        <section className={styles.colliersTeamLeadCard}>
+          <div className={styles.colliersMemberHead}>
+            <span className={styles.colliersMonogram} data-lead="true">{monogram(lead.name)}</span>
+            <div>
+              <strong><InlineText label="负责人姓名" value={lead.name} onChange={name => updateMember(leadIdx, { name })} /></strong>
+              <p><InlineText label="负责人职级" value={lead.title} onChange={title => updateMember(leadIdx, { title })} /></p>
+            </div>
+          </div>
+          <div className={styles.colliersMemberRole}>
+            <InlineText label="负责人职责" value={lead.roleTag} onChange={roleTag => updateMember(leadIdx, { roleTag })} />
+          </div>
+          <p className={styles.colliersMemberExp}>
+            <InlineText label="负责人资历" value={lead.experience} onChange={experience => updateMember(leadIdx, { experience })} />
+          </p>
+          <ul className={styles.colliersMemberCreds}>
+            {lead.credentials.slice(0, 2).map((cred, ci) => <li key={ci}>
+              <InlineText label={`负责人业绩 ${ci + 1}`} value={cred} onChange={val => updateMember(leadIdx, {
+                credentials: lead.credentials.map((c, idx) => idx === ci ? val : c),
+              })} />
+            </li>)}
+          </ul>
+          <div className={styles.colliersGovBox}>
+            <span className={styles.colliersIconTitle}>
+              <ColliersIcon id="team-people" tone="cobalt" size={18} />
+              <strong>{tr('单一接口治理机制', 'SPOC Governance')}</strong>
+            </span>
+            <p><InlineText label="治理说明" value={slide.governanceNote ?? ''} onChange={governanceNote => onChange({ ...slide, governanceNote })} /></p>
+          </div>
+        </section>
+        <div className={styles.colliersTeamOthers}>
+          {others.map(({ m, idx }) => <section key={idx} className={styles.colliersTeamRow}>
+            <span className={styles.colliersMonogram}>{monogram(m.name)}</span>
+            <div className={styles.colliersTeamRowBody}>
+              <div className={styles.colliersHighlightCardHead}>
+                <strong><InlineText label={`成员 ${idx + 1} 姓名`} value={m.name} onChange={name => updateMember(idx, { name })} /></strong>
+                <em><InlineText label={`成员 ${idx + 1} 职责`} value={m.roleTag} onChange={roleTag => updateMember(idx, { roleTag })} /></em>
+              </div>
+              <p className={styles.colliersMemberMeta}>
+                <InlineText label={`成员 ${idx + 1} 职级`} value={m.title} onChange={title => updateMember(idx, { title })} />
+                {' · '}
+                <InlineText label={`成员 ${idx + 1} 资历`} value={m.experience} onChange={experience => updateMember(idx, { experience })} />
+              </p>
+              <p className={styles.colliersMemberSummary}>
+                <InlineText label={`成员 ${idx + 1} 履历`} value={m.credentials.join('；')} onChange={val => updateMember(idx, { credentials: [val] })} />
+              </p>
+            </div>
+          </section>)}
+          {slide.supportNote && <div className={styles.colliersSupportStrip}>
+            <ColliersIcon id="global-network" tone="cobalt" size={18} />
+            <InlineText label="后台平台支持" value={slide.supportNote} onChange={supportNote => onChange({ ...slide, supportNote })} />
+          </div>}
+        </div>
+      </div>
+    </div>;
+  }
+  return <div className={styles.colliersBidPage}>
+    {heading}
+    <div className={styles.colliersTeamGrid} style={{ '--cols': members.length } as CSSProperties}>
+      {members.map((m, i) => <section key={i} className={styles.colliersTeamCol} data-lead={Boolean(m.lead)}>
+        <div className={styles.colliersMemberHead}>
+          <span className={styles.colliersMonogram} data-lead={Boolean(m.lead)}>{monogram(m.name)}</span>
+          <div>
+            <strong><InlineText label={`成员 ${i + 1} 姓名`} value={m.name} onChange={name => updateMember(i, { name })} /></strong>
+            <p><InlineText label={`成员 ${i + 1} 职级`} value={m.title} onChange={title => updateMember(i, { title })} /></p>
+          </div>
+        </div>
+        <div className={styles.colliersMemberRole}>
+          <InlineText label={`成员 ${i + 1} 职责`} value={m.roleTag} onChange={roleTag => updateMember(i, { roleTag })} />
+        </div>
+        <p className={styles.colliersMemberExp}>
+          <InlineText label={`成员 ${i + 1} 资历`} value={m.experience} onChange={experience => updateMember(i, { experience })} />
+        </p>
+        <ul className={styles.colliersMemberCreds}>
+          {m.credentials.slice(0, 2).map((cred, ci) => <li key={ci}>
+            <InlineText label={`成员 ${i + 1} 业绩 ${ci + 1}`} value={cred} onChange={val => updateMember(i, {
+              credentials: m.credentials.map((c, idx) => idx === ci ? val : c),
+            })} />
+          </li>)}
+        </ul>
+      </section>)}
+    </div>
+    {slide.supportNote && <div className={styles.colliersSupportStrip}>
+      <ColliersIcon id="global-network" tone="cobalt" size={18} />
+      <InlineText label="后台平台支持" value={slide.supportNote} onChange={supportNote => onChange({ ...slide, supportNote })} />
+    </div>}
+  </div>;
+}
+
+function ValuePropositionView({ slide, onChange, heading }: {
+  slide: SlideOf<'value-proposition'>; onChange: Update<SlideOf<'value-proposition'>>; heading: ReactNode;
+}) {
+  const tr = useCanvasCopy();
+  const updateDemand = (i: number, patch: Partial<SlideOf<'value-proposition'>['demands'][number]>) => onChange({
+    ...slide, demands: slide.demands.map((d, idx) => idx === i ? { ...d, ...patch } : d),
+  });
+  const updatePillar = (i: number, patch: Partial<SlideOf<'value-proposition'>['pillars'][number]>) => onChange({
+    ...slide, pillars: slide.pillars.map((p, idx) => idx === i ? { ...p, ...patch } : p),
+  });
+  if (slide.variant === 'colliers-difference') {
+    return <div className={styles.colliersBidPage}>
+      {heading}
+      <div className={styles.colliersPromiseBar}>
+        <p><InlineText label="项目理解主旨" value={slide.clientContext} onChange={clientContext => onChange({ ...slide, clientContext })} /></p>
+        <span>{COLLIERS_TAGLINE}</span>
+      </div>
+      <div className={styles.colliersDiffGrid}>
+        {slide.pillars.slice(0, 3).map((p, i) => <section key={i} className={styles.colliersDiffCol} data-primary={i === 0}>
+          <ColliersIcon id={diffIconIds[i % diffIconIds.length]} tone="cobalt" size={22} />
+          <strong className={styles.colliersDiffStat}>
+            <InlineText label={`优势 ${i + 1} 指标`} value={p.stat} onChange={stat => updatePillar(i, { stat })} />
+          </strong>
+          <h3><InlineText label={`优势 ${i + 1} 标题`} value={p.heading} onChange={headingVal => updatePillar(i, { heading: headingVal })} /></h3>
+          <p><InlineText label={`优势 ${i + 1} 说明`} value={p.body} onChange={body => updatePillar(i, { body })} /></p>
+        </section>)}
+      </div>
+      <div className={styles.colliersHighlightBand}>
+        <span className={styles.colliersIconTitle}>
+          <ColliersIcon id="handshake" tone="cobalt" size={18} />
+          <InlineText label="高力服务承诺" value={slide.commitment} onChange={commitment => onChange({ ...slide, commitment })} />
+        </span>
+      </div>
+    </div>;
+  }
+  return <div className={styles.colliersBidPage}>
+    {heading}
+    <p className={styles.colliersFeeBasis}>
+      <InlineText label="项目背景理解" value={slide.clientContext} onChange={clientContext => onChange({ ...slide, clientContext })} />
+    </p>
+    <div className={styles.colliersAlignList}>
+      <div className={styles.colliersAlignHeader}>
+        <span>{tr('客户核心诉求与现实约束', 'Client priorities & constraints')}</span>
+        <span>{tr('高力定制破局动作与交付标准', 'Colliers tailored response & deliverables')}</span>
+      </div>
+      {slide.demands.slice(0, 4).map((d, i) => <div key={i} className={styles.colliersAlignRow}>
+        <div className={styles.colliersAlignNeed}>
+          <span className={styles.colliersStepNum}>{String(i + 1).padStart(2, '0')}</span>
+          <InlineText label={`诉求 ${i + 1}`} value={d.need} onChange={need => updateDemand(i, { need })} />
+        </div>
+        <span className={styles.colliersStepNum} style={{ textAlign: 'center' }} aria-hidden="true">→</span>
+        <div className={styles.colliersAlignResponse}>
+          <InlineText label={`破局动作 ${i + 1}`} value={d.response} onChange={response => updateDemand(i, { response })} />
+        </div>
+      </div>)}
+    </div>
+    <div className={styles.colliersHighlightBand}>
+      <span className={styles.colliersIconTitle}>
+        <ColliersIcon id="handshake" tone="cobalt" size={18} />
+        <InlineText label="高力服务承诺" value={slide.commitment} onChange={commitment => onChange({ ...slide, commitment })} />
+      </span>
+    </div>
+  </div>;
+}
+
 export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange }: {
   slide: PitchSlide;
   language?: PitchLanguage;
@@ -2021,6 +2369,10 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'case-study': body = <CaseStudyView slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
     case 'fee-structure': body = <FeeStructureView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'workstream-roadmap': body = <WorkstreamRoadmapView slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'market-overview': body = <MarketOverviewView slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'project-highlights': body = <ProjectHighlightsView slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
+    case 'team-roster': body = <TeamRosterView slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'value-proposition': body = <ValuePropositionView slide={slide} onChange={onChange} heading={heading} />; break;
   }
   const source = [
     slide.sourceNote,

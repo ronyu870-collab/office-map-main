@@ -29,6 +29,10 @@ const copy: Record<SlideKind, [string, string | undefined, string]> = {
   'case-study': ['标杆业绩案例', 'Selected case study', 'Demonstrate comparable mandate execution and measurable savings.'],
   'fee-structure': ['服务收费与激励方案', 'Proposed fee structure', 'Align milestones and savings-linked remuneration.'],
   'workstream-roadmap': ['跨条线协同路线图', 'Integrated workstreams', 'Coordinate Tenant Rep, Workplace and PM delivery milestones.'],
+  'market-overview': ['市场概览与洞察', 'Market overview', 'Summarize headline office rent, vacancy, submarket pulse and occupier strategy.'],
+  'project-highlights': ['项目与楼宇亮点', 'Project highlights', 'Showcase architectural positioning, core building specs and value pillars.'],
+  'team-roster': ['专属服务团队', 'Dedicated project team', 'Present SPOC leadership governance and specialist credentials.'],
+  'value-proposition': ['项目理解与高力优势', 'Project understanding & Colliers advantage', 'Align client priorities with tailored execution and Colliers platform strengths.'],
   freeform: ['专题核验', 'Focused due diligence', 'Review the evidence and open items.'],
 };
 
