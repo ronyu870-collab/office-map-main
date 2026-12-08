@@ -1,5 +1,6 @@
 'use client';
 import * as React from 'react';
+import { TOOL_GROUPS, TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
 import { controlConfigSchema, type ControlConfig, type RegisteredModel } from '@/src/lib/intelligence/control/config';
 import { configurationDiff, type ManagementRead } from '@/src/lib/intelligence/control/managementView';
 import type { ControlAction } from './common';
@@ -31,6 +32,18 @@ export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=f
  const fields=['tokens','usd','outputTokens','timeoutMs','attempts','tools'] as const;
  const names={tokens:'请求 Token 上界',usd:'请求费用上界（USD）',outputTokens:'单次输出 Token',timeoutMs:'供应商超时（毫秒）',attempts:'最多模型尝试',tools:'最多工具调用'};
  const diff=configurationDiff(initial,config);
+ const knownTools = new Set<string>(TOOL_GROUPS.flatMap(group => [...group.tools]));
+ const groups = [
+  ...TOOL_GROUPS.map(({ label, tools }) => ({ label, tools: availableTools.filter(name => tools.some(tool => tool === name)) })),
+  { label: '其他工具', tools: availableTools.filter(name => !knownTools.has(name)) },
+ ].filter(group => group.tools.length > 0);
+ const enabledCount = availableTools.filter(name => !config.disabledTools.includes(name)).length;
+ function setToolsEnabled(tools: string[], enabled: boolean) {
+  if (!canModels || !config) return;
+  const disabledTools = enabled ? config.disabledTools.filter(name => !tools.includes(name))
+    : [...new Set([...config.disabledTools, ...tools])];
+  edit({ ...config, disabledTools });
+ }
  return <section aria-label="配置编辑">
   <p>发布后，新请求使用新配置。</p>
   {!budgetOnly&&<details><summary>筛选可选模型</summary><div className="cc-row"><label>模型名称或 ID<input value={modelSearch} maxLength={120} onChange={e=>setModelSearch(e.target.value)}/></label><label>模型供应商<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="">全部供应商</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option></select></label></div></details>}
@@ -40,7 +53,25 @@ export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=f
    {fields.map(key=><label key={key}>{names[key]}<input disabled={!canBudget} type="number" step={key==='usd'?'0.000001':'1'} value={config.modes[mode].limits[key]} onChange={e=>edit({...config,modes:{...config.modes,[mode]:{...config.modes[mode],limits:{...config.modes[mode].limits,[key]:Number(e.target.value)}}}})} /></label>)}
   </fieldset>)}</div>
   {!budgetOnly&&<><div className="cc-grid">{(['semantic_intent','synthesis'] as const).map(purpose=><label key={purpose}>{purpose==='semantic_intent'?'语义解析模型':'结果总结模型'}<select disabled={!canModels} value={config.purposes[purpose]??''} onChange={e=>edit({...config,purposes:{...config.purposes,[purpose]:e.target.value||null}})}><option value="">继承模式模型</option>{options(config.purposes[purpose]??'',purpose==='semantic_intent'?'semantic':'agent',Math.max(...Object.values(config.modes).map(m=>m.limits.outputTokens)))}</select></label>)}</div>
-   <details><summary>可用工具</summary><div className="cc-grid">{availableTools.map(name=><label key={name}><input type="checkbox" disabled={!canModels} checked={!config.disabledTools.includes(name)} onChange={e=>edit({...config,disabledTools:e.target.checked?config.disabledTools.filter(v=>v!==name):[...config.disabledTools,name]})} />{name}</label>)}</div></details></>}
+   <details className="cc-tools">
+    <summary>可用工具（已启用 {enabledCount} / {availableTools.length}）</summary>
+    {groups.map(({ label, tools }) => <fieldset key={label} className="cc-tool-group">
+     <legend>{label}</legend>
+     <div className="cc-row cc-tool-actions">
+      <button type="button" disabled={!canModels || tools.every(name => !config.disabledTools.includes(name))}
+        onClick={() => setToolsEnabled(tools, true)}>本组全开</button>
+      <button type="button" disabled={!canModels || tools.every(name => config.disabledTools.includes(name))}
+        onClick={() => setToolsEnabled(tools, false)}>本组全停</button>
+     </div>
+     <div className="cc-grid">
+      {tools.map(name => <label key={name} className="cc-tool">
+       <input type="checkbox" aria-label={TOOL_LABELS[name] ?? name} disabled={!canModels}
+         checked={!config.disabledTools.includes(name)} onChange={event => setToolsEnabled([name], event.target.checked)} />
+       <span>{TOOL_LABELS[name] ?? name}{TOOL_LABELS[name] && <small>{name}</small>}</span>
+      </label>)}
+     </div>
+    </fieldset>)}
+   </details></>}
   <fieldset><legend>跨请求预算</legend><div className="cc-grid">
    <label>控制方式<select disabled={!canBudget} value={config.budget.kind} onChange={e=>edit({...config,budget:{...config.budget,kind:e.target.value as ControlConfig['budget']['kind']}})}><option value="observe">仅观察</option><option value="soft">软提醒</option><option value="hard">硬限制</option></select></label>
    {(['dailyUsd','monthlyUsd','testDailyUsd'] as const).map(key=><label key={key}>{{dailyUsd:'日预算（USD）',monthlyUsd:'月预算（USD）',testDailyUsd:'测试日硬预算（USD）'}[key]}<input disabled={!canBudget} type="number" step="0.001" value={config.budget[key]} onChange={e=>edit({...config,budget:{...config.budget,[key]:Number(e.target.value)}})} /></label>)}

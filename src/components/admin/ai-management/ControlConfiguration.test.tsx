@@ -49,3 +49,29 @@ it('filters models by provider and name while retaining selected, ineligible, ca
  fireEvent.change(input,{target:{value:''}});expect(input).toHaveFocus();expect(within(choices).getAllByRole('option')).toHaveLength(2);
  expect(props.act).not.toHaveBeenCalled();
 });
+
+it('groups every known tool and stages group changes without affecting other groups or unknown tools', async () => {
+ const { COLLIERS_AI_TOOL_NAMES, TOOL_GROUPS } = await import('@/src/features/colliers-ai/tool-labels');
+ expect(TOOL_GROUPS.flatMap(group => [...group.tools]).sort()).toEqual([...COLLIERS_AI_TOOL_NAMES].sort());
+ const initial = { ...config, disabledTools: ['rank_buildings', 'future_tool'] };
+ const availableTools = ['rank_buildings', 'search_buildings', 'query_market_metrics', 'future_tool'];
+ const act = vi.fn(async () => ({}));
+ const props = { initial, availableTools, onDirty: vi.fn(), act, busy: false };
+ const view = render(<ControlConfiguration {...props} read={read} />);
+ const summary = screen.getByText('可用工具（已启用 2 / 4）');
+ fireEvent.click(summary);
+ const site = within(screen.getByRole('group', { name: '楼宇与选址检索' }));
+ expect(site.getByText('search_buildings')).toBeVisible();
+ expect(site.getByRole('checkbox', { name: '楼宇排名' })).not.toBeChecked();
+ fireEvent.click(site.getByRole('button', { name: '本组全停' }));
+ expect(summary).toHaveTextContent('已启用 1 / 4');
+ expect(screen.getByRole('checkbox', { name: '季度行情' })).toBeChecked();
+ fireEvent.click(site.getByRole('button', { name: '本组全开' }));
+ expect(summary).toHaveTextContent('已启用 3 / 4');
+ expect(within(screen.getByRole('group', { name: '其他工具' })).getByRole('checkbox', { name: 'future_tool' })).not.toBeChecked();
+ fireEvent.click(screen.getByRole('button', { name: '校验并预览' }));
+ await waitFor(() => expect(act).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ disabledTools: ['future_tool'] }) })));
+ view.rerender(<ControlConfiguration {...props} read={{ ...read, capabilities: ['budgets:write'] }} />);
+ expect(site.getByRole('button', { name: '本组全停' })).toBeDisabled();
+ expect(site.getByRole('checkbox', { name: '楼宇筛选' })).toBeDisabled();
+});

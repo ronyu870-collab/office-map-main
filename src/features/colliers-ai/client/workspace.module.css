@@ -573,3 +573,23 @@
   background: rgba(180, 83, 9, .1);
   color: #B45309;
 }
+
+.expirySummary { display: grid; gap: .875rem; padding: .875rem 0 1rem; border-block-end: 1px solid var(--cd-color-border); }
+.expiryMetrics { display: flex; flex-wrap: wrap; gap: .75rem 1.75rem; }
+.expiryMetrics dd { font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.expiryHighlights { display: grid; gap: .375rem; }
+.expiryHighlights > div { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.expirySummary dt { font-size: .875rem; color: var(--cd-color-text-secondary); }
+.expiryHighlights dt { min-width: 7em; }
+.expirySummary .followUps { margin: 0; }
+
+@media print {
+  .printableResult :is(.tableTools, .actions) { display: none; }
+  .printableResult .tableScroll { overflow: visible; }
+  .printableResult .tableScroll table { width: 100%; font-size: 9pt; }
+  .printableResult .tableScroll :is(th, td) { position: static; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .printableResult .matrixCell { min-width: 0; }
+  .printableResult tr { break-inside: avoid; }
+  .chartTools { display: none; }
+  .chart { break-inside: avoid; }
+}
