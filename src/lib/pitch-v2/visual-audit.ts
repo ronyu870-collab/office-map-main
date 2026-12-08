@@ -82,6 +82,9 @@ function slideHasLongDecimal(slide: PitchSlide): boolean {
       texts.push(slide.recommendation);
       slide.meta?.forEach(item => texts.push(item.label, item.value));
       break;
+    case 'agenda':
+      slide.items.forEach(item => texts.push(item.title, item.summary ?? ''));
+      break;
     case 'executive-summary':
       texts.push(slide.verdict);
       slide.metrics.forEach(m => texts.push(m.label, m.value, m.detail ?? '', m.delta ?? ''));
@@ -121,6 +124,24 @@ function slideHasLongDecimal(slide: PitchSlide): boolean {
     case 'decision-matrix':
       texts.push(slide.conclusion);
       slide.pillars?.forEach(p => texts.push(p.heading, p.body));
+      break;
+    case 'scenario-options':
+      slide.scenarios.forEach(s => texts.push(s.name, s.headline, s.metric, s.timing ?? '', ...s.benefits, ...s.considerations));
+      slide.criteria?.forEach(c => texts.push(c.label, ...c.values));
+      break;
+    case 'case-study':
+      texts.push(slide.client, slide.challenge, slide.strategy, slide.outcome);
+      slide.facts.forEach(f => texts.push(f.label, f.value));
+      slide.records?.forEach(r => texts.push(r.client, r.location, r.service, r.scale, r.highlight));
+      break;
+    case 'fee-structure':
+      texts.push(slide.basis ?? '', slide.totalLabel ?? '', slide.totalValue ?? '');
+      slide.rows.forEach(r => texts.push(r.stage, r.deliverable, r.fee, r.trigger));
+      slide.commitments.forEach(c => texts.push(c.heading, c.body));
+      break;
+    case 'workstream-roadmap':
+      texts.push(...slide.periods, slide.checkpoint?.label ?? '', slide.checkpoint?.value ?? '');
+      slide.streams.forEach(s => texts.push(s.name, ...s.tasks.map(t => t.label)));
       break;
     case 'cost-model': break;
     case 'cost-waterfall':
@@ -165,6 +186,9 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
   switch (base.kind) {
     case 'cover': return { ...base, recommendation: roundLongDecimals(base.recommendation),
       meta: base.meta?.map(item => ({ label: roundLongDecimals(item.label), value: roundLongDecimals(item.value) })) };
+    case 'agenda': return { ...base, items: base.items.map(item => ({
+      title: roundLongDecimals(item.title), ...(item.summary !== undefined && { summary: cleanText(item.summary) }),
+    })) };
     case 'executive-summary': return {
       ...base, verdict: roundLongDecimals(base.verdict),
       metrics: base.metrics.map(m => ({ ...m, label: roundLongDecimals(m.label), value: roundLongDecimals(m.value), detail: cleanText(m.detail), delta: cleanText(m.delta) })),
@@ -214,6 +238,53 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
       ...base,
       conclusion: roundLongDecimals(base.conclusion),
       ...(base.pillars && { pillars: base.pillars.map(p => ({ heading: roundLongDecimals(p.heading), body: roundLongDecimals(p.body) })) }),
+    };
+    case 'scenario-options': return {
+      ...base,
+      scenarios: base.scenarios.map(s => ({
+        ...s,
+        name: roundLongDecimals(s.name),
+        headline: roundLongDecimals(s.headline),
+        metric: roundLongDecimals(s.metric),
+        benefits: s.benefits.map(roundLongDecimals),
+        considerations: s.considerations.map(roundLongDecimals),
+        ...(s.timing !== undefined && { timing: cleanText(s.timing) }),
+      })),
+      ...(base.criteria && { criteria: base.criteria.map(c => ({ label: roundLongDecimals(c.label), values: c.values.map(roundLongDecimals) })) }),
+    };
+    case 'case-study': return {
+      ...base,
+      client: roundLongDecimals(base.client),
+      facts: base.facts.map(cleanFact),
+      challenge: roundLongDecimals(base.challenge),
+      strategy: roundLongDecimals(base.strategy),
+      outcome: roundLongDecimals(base.outcome),
+      ...(base.records && {
+        records: base.records.map(r => ({
+          client: roundLongDecimals(r.client), location: roundLongDecimals(r.location),
+          service: roundLongDecimals(r.service), scale: roundLongDecimals(r.scale), highlight: roundLongDecimals(r.highlight),
+        })),
+      }),
+    };
+    case 'fee-structure': return {
+      ...base,
+      ...(base.basis !== undefined && { basis: cleanText(base.basis) }),
+      ...(base.totalLabel !== undefined && { totalLabel: cleanText(base.totalLabel) }),
+      ...(base.totalValue !== undefined && { totalValue: cleanText(base.totalValue) }),
+      rows: base.rows.map(r => ({
+        stage: roundLongDecimals(r.stage), deliverable: roundLongDecimals(r.deliverable),
+        fee: roundLongDecimals(r.fee), trigger: roundLongDecimals(r.trigger),
+      })),
+      commitments: base.commitments.map(cleanNote),
+    };
+    case 'workstream-roadmap': return {
+      ...base,
+      periods: base.periods.map(roundLongDecimals),
+      streams: base.streams.map(s => ({
+        name: roundLongDecimals(s.name),
+        tasks: s.tasks.map(t => ({ ...t, label: roundLongDecimals(t.label) })),
+      })),
+      ...(base.checkpoint && { checkpoint: cleanFact(base.checkpoint) }),
     };
     case 'cost-model': return base;
     case 'cost-waterfall': return { ...base, start: { ...base.start, label: roundLongDecimals(base.start.label) },

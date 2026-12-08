@@ -1,3 +1,8 @@
+import {
+  COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_ASPECT, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
+  colliersBrandColors, colliersDefaultMedia, colliersHorizonShade, colliersSignatureShade, colliersThemeTokens,
+  isColliersBidKind, isColliersShellVariant,
+} from '@/src/lib/presentation/colliers-brand';
 import { hasLocationCoordinates } from './location-projection';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, monographImageBoxes, monographImageSlots, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from './bid-pages';
 import { isPitchClientLogo } from './client-logo';
@@ -29,6 +34,7 @@ interface PitchTheme extends PitchPalette {
 }
 
 export const pitchThemes: Record<PitchThemeId, PitchTheme> = {
+  'colliers-official': colliersThemeTokens,
   'warm-atelier': {
     canvas: '#F7F5F0', surface: '#FFFFFF', soft: '#EFECE5', ink: '#151618',
     secondary: '#575550', accent: '#9A713C', line: '#DCD7CD',
@@ -102,7 +108,7 @@ export const pitchLocationGraphic = { x: 48, y: 105, w: 552, h: pitchStackingGra
 export const pitchHeroBrand = { canvas: '#FAF8F4', ink: '#151618', divider: '#75716A' } as const;
 export const pitchHeroShade = [[0, .22], [23, .24], [50, .76], [69, .92], [100, .94]] as const;
 export const pitchAtelierShade = [[0, .93], [34, .85], [62, .49], [86, .13], [100, .28]] as const;
-export const isFlagshipTheme = (id: PitchThemeId) => id === 'warm-atelier' || id === 'pine-editorial' || id === 'obsidian-bronze' || id === 'swiss-slate';
+export const isFlagshipTheme = (id: PitchThemeId) => id === 'colliers-official' || id === 'warm-atelier' || id === 'pine-editorial' || id === 'obsidian-bronze' || id === 'swiss-slate';
 export const usesSerifTitle = (id: PitchThemeId) => id === 'warm-atelier' || id === 'obsidian-bronze';
 
 export const pitchCanvas = { width: 960, height: 540, margin: 48 } as const;
@@ -117,7 +123,7 @@ export type PitchMark =
   | { kind: 'surface'; box: PitchBox; color: string; shape?: 'rectangle' | 'circle'; opacity?: number; stroke?: string }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; thickness?: number; dashed?: boolean }
   | { kind: 'polygon'; points: { x: number; y: number }[]; color: string }
-  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string; shadeDirection?: 'horizontal'; logo?: true | 'outlined' }
+  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string; shadeDirection?: 'horizontal'; shadeStops?: readonly (readonly [number, number])[]; logo?: true | 'outlined' }
   | { kind: 'table'; box: PitchBox; columns: PitchTableColumn[]; rows: string[][]; rowHeight: number; showHeader: boolean; highlightRows?: number[] }
   | { kind: 'chart'; box: PitchBox; chart: PitchChart; showLegend?: boolean };
 
@@ -214,17 +220,37 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   function fill(box: PitchBox, color: string, options?: SurfaceOptions) {
     marks.push({ kind: 'surface', box, color, ...(isFlagshipTheme(deck.themeId) && { shape: 'rectangle' as const }), ...options });
   }
-  function photo(media: PitchMedia, box: PitchBox, background = palette.canvas, shade?: string, shadeDirection?: 'horizontal') {
-    marks.push({ kind: 'image', media, box, background, shade, shadeDirection });
+  function photo(media: PitchMedia, box: PitchBox, background = palette.canvas, shade?: string, shadeDirection?: 'horizontal', shadeStops?: readonly (readonly [number, number])[]) {
+    marks.push({ kind: 'image', media, box, background, shade, shadeDirection, ...(shadeStops && { shadeStops }) });
   }
-  function coverBrand(x: number, y: number, color: string, divider: string, backdrop = false) {
-    const brandWidth = bilingual ? 154 : 68;
+  function officialBadge(x: number, y: number, h = 31) {
+    const w = Math.round(h * COLLIERS_LOGO_ASPECT);
+    marks.push({
+      kind: 'image', logo: true, box: { x, y, w, h },
+      media: { src: COLLIERS_LOGO_PATH, alt: COLLIERS_BRAND_EN, fit: 'contain', focalX: 0, focalY: 50 },
+    });
+    return w;
+  }
+  function coverBrand(x: number, y: number, color: string, divider: string, backdrop = false, forceOfficial = false) {
+    const useOfficial = forceOfficial || deck.themeId === 'colliers-official';
     const logo = deck.clientLogo && isPitchClientLogo(deck.clientLogo.src) ? deck.clientLogo : undefined;
+    if (useOfficial) {
+      const badgeW = officialBadge(x, y, 31);
+      if (!logo) return;
+      const split = x + badgeW + 12;
+      marks.push({ kind: 'line', x1: split, x2: split, y1: y + 5, y2: y + 26, color: divider, thickness: .75 });
+      marks.push({
+        kind: 'image', logo: backdrop ? 'outlined' : true, box: { x: split + 12, y: y + 2, w: 110, h: 27 },
+        media: { src: logo.src, alt: logo.alt ?? '客户标志', fit: 'contain', focalX: 0 },
+      });
+      return;
+    }
+    const brandWidth = bilingual ? 154 : 68;
     if (backdrop) {
       fill({ x: x - 10, y: y - 7, w: brandWidth + (logo ? 125 : 0) + 20, h: 41 },
         pitchHeroBrand.canvas, { shape: 'rectangle' });
     }
-    write(tr('高力国际', 'Colliers'), { x, y: y + 4, w: brandWidth, h: 23 }, 14, color, true);
+    write(tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN), { x, y: y + 4, w: brandWidth, h: 23 }, 14, color, true);
     if (!logo) return;
     const split = x + brandWidth + 4;
     marks.push({ kind: 'line', x1: split, x2: split, y1: y + 3, y2: y + 24, color: divider });
@@ -294,9 +320,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     if (value > 0) fill({ x, y, w: w * value / 100, h }, color, { shape: 'rectangle' });
   }
 
-  const fullBleed = slide.kind === 'cover' && slide.variant === 'full-bleed-hero';
+  const fullBleed = slide.kind === 'cover' && (slide.variant === 'full-bleed-hero' || slide.variant === 'colliers-horizon');
   const serifTitle = usesSerifTitle(deck.themeId);
-  if (!isBidKind(slide.kind) && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact') {
+  const customHeader = isBidKind(slide.kind) || isColliersBidKind(slide.kind)
+    || slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'chapter-divider'
+    || slide.kind === 'executive-summary' || slide.kind === 'dual-showcase' || slide.kind === 'credentials-team' || slide.kind === 'closing-contact';
+  if (!customHeader) {
     write(slide.title, { x: margin, y: 46, w: contentWidth, h: slide.subtitle ? 40 : 75 }, type.title, ink, true, 'left', serifTitle);
     if (isFlagshipTheme(deck.themeId)) rule(margin, 37, contentWidth, accent, 1.5);
     if (slide.subtitle) write(slide.subtitle, { x: margin, y: 92, w: contentWidth, h: 33 }, type.body, secondary);
@@ -304,6 +333,64 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 
   switch (slide.kind) {
     case 'cover': {
+      if (isColliersShellVariant(slide.variant)) {
+        const useMidnight = slide.variant === 'colliers-midnight';
+        const useHorizon = slide.variant === 'colliers-horizon';
+        const colliersAccent = colliersBrandColors.cobalt;
+        const colliersBright = colliersBrandColors.brightBlue;
+        const midnightBg = colliersBrandColors.midnight;
+        const lightBg = colliersBrandColors.canvas;
+        const darkText = colliersBrandColors.darkInk;
+        const darkSub = colliersBrandColors.darkMuted;
+        const darkRule = colliersBrandColors.darkLine;
+        const lightText = colliersBrandColors.ink;
+        const lightSub = colliersBrandColors.secondary;
+        const lightRule = colliersBrandColors.line;
+        if (useHorizon) {
+          const frame = { x: 0, y: 0, w: width, h: pitchCanvas.height };
+          fill(frame, midnightBg, { shape: 'rectangle' });
+          photo({ ...(slide.image ?? colliersDefaultMedia('cover-horizon')), fit: 'cover' }, frame, midnightBg, midnightBg, 'horizontal', colliersHorizonShade);
+          coverBrand(48, 38, darkText, darkRule, false, true);
+          fill({ x: 48, y: 214, w: 30, h: 2.5 }, colliersBright, { shape: 'rectangle' });
+          write(slide.title, { x: 48, y: 230, w: 510, h: international ? 116 : 96 }, international ? 28 : 34, darkText, true);
+          write(slide.recommendation, { x: 48, y: international ? 350 : 336, w: 460, h: 64 }, 14, darkSub);
+          rule(48, 444, 460, darkRule, .75);
+          const dateMeta = slide.subtitle ?? slide.meta?.[0]?.value ?? '';
+          write(tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`), { x: 48, y: 458, w: 260, h: 22 }, 14, darkText, true);
+          if (dateMeta) write(dateMeta, { x: 48, y: 482, w: 260, h: 22 }, 14, darkSub);
+          write(COLLIERS_TAGLINE, { x: 318, y: 482, w: 190, h: 22 }, 14, darkSub, false, 'right');
+          return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+        }
+        const split = useMidnight ? 528 : 420;
+        const bg = useMidnight ? midnightBg : lightBg;
+        const fg = useMidnight ? darkText : lightText;
+        const subColor = useMidnight ? darkSub : lightSub;
+        const lineColor = useMidnight ? darkRule : lightRule;
+        const barColor = useMidnight ? colliersBright : colliersAccent;
+        const copyW = split - 80;
+        fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, bg, { shape: 'rectangle' });
+        fill({ x: split, y: 0, w: width - split, h: pitchCanvas.height }, bg, { shape: 'rectangle' });
+        const fallback = colliersDefaultMedia(useMidnight ? 'cover-midnight' : 'cover-editorial');
+        photo(slide.image ?? fallback, { x: split, y: 0, w: width - split, h: pitchCanvas.height }, bg);
+        marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: colliersAccent, thickness: 1.5 });
+        const titleSize = international ? 25 : 27;
+        const titleLines = Math.min(3, Math.max(1, wrapPitchTextRuns(slide.title, copyW, text => estimatePitchTextWidth(text, titleSize)).length));
+        const titleTop = titleLines >= 3 ? 210 : titleLines === 2 ? 236 : 264;
+        const titleH = Math.ceil(titleLines * titleSize * 1.31 + titleSize * 0.28);
+        const recTop = titleTop + titleH + 14;
+        coverBrand(40, 38, fg, lineColor, false, true);
+        fill({ x: 40, y: titleTop - 16, w: 28, h: 2.5 }, barColor, { shape: 'rectangle' });
+        write(slide.title, { x: 40, y: titleTop, w: copyW, h: titleH }, titleSize, fg, true);
+        write(slide.recommendation, { x: 40, y: recTop, w: copyW, h: Math.max(44, 424 - recTop) }, 14, subColor);
+        rule(40, 434, copyW, lineColor, .75);
+        const meta = slide.meta ?? [];
+        const leftMeta = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
+        const dateLine = slide.subtitle ?? (meta[1] ? `${meta[1].label}  ${meta[1].value}` : '');
+        write(leftMeta, { x: 40, y: 448, w: copyW, h: 24 }, 14, fg, true);
+        if (dateLine) write(dateLine, { x: 40, y: 478, w: copyW - 180, h: 24 }, 14, subColor);
+        write(COLLIERS_TAGLINE, { x: split - 40 - 176, y: 478, w: 176, h: 24 }, 14, subColor, false, 'right');
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
       if (atelierCover) {
         const split = 413;
         const panel = { x: split, y: 0, w: width - split, h: pitchCanvas.height };
@@ -359,6 +446,52 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         if (slide.image) photo(slide.image, { x: 154, y: 246, w: 652, h: 193 });
       }
       break;
+    }
+    case 'agenda': {
+      const hasPhoto = slide.variant === 'colliers-agenda';
+      const split = hasPhoto ? 300 : 0;
+      const rightX = hasPhoto ? split + 52 : margin;
+      const rightW = width - rightX - 52;
+      const accentColor = deck.themeId === 'colliers-official' || hasPhoto ? colliersBrandColors.cobalt : accent;
+      const inkColor = deck.themeId === 'colliers-official' || hasPhoto ? colliersBrandColors.ink : ink;
+      const mutedColor = deck.themeId === 'colliers-official' || hasPhoto ? colliersBrandColors.secondary : secondary;
+      const borderColor = deck.themeId === 'colliers-official' || hasPhoto ? colliersBrandColors.line : line;
+      fill({ x: 0, y: 0, w: width, h: pitchCanvas.height }, hasPhoto ? colliersBrandColors.canvas : palette.canvas, { shape: 'rectangle' });
+      if (hasPhoto) {
+        const mediaBox = { x: 0, y: 0, w: split, h: pitchCanvas.height };
+        fill(mediaBox, colliersBrandColors.midnight, { shape: 'rectangle' });
+        photo(slide.image ?? colliersDefaultMedia('agenda'), mediaBox, colliersBrandColors.midnight, colliersBrandColors.midnight);
+        marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: accentColor, thickness: 1.5 });
+        officialBadge(36, 36, 31);
+        write(COLLIERS_TAGLINE, { x: 36, y: 484, w: split - 72, h: 22 }, 14, colliersBrandColors.darkInk);
+      } else {
+        officialBadge(margin, 32, 26);
+      }
+      const headerTop = hasPhoto ? 44 : 84;
+      write(slide.title, { x: rightX, y: headerTop, w: rightW * 0.46, h: 36 }, 25, inkColor, true);
+      if (slide.subtitle) write(slide.subtitle, { x: rightX + rightW * 0.48, y: headerTop + 9, w: rightW * 0.52, h: 24 }, 14, mutedColor, false, 'right');
+      rule(rightX, headerTop + 44, rightW, inkColor, 1.5);
+      const listTop = headerTop + 60;
+      const listBottom = 472;
+      const step = Math.min(72, (listBottom - listTop) / slide.items.length);
+      const activeIdx = slide.activeIndex ?? 0;
+      slide.items.forEach((item, i) => {
+        const y = listTop + i * step;
+        const activeRow = i === activeIdx;
+        if (i) rule(rightX, y - 6, rightW, borderColor, .75);
+        if (activeRow) fill({ x: rightX, y: y + 6, w: 2.5, h: 24 }, accentColor, { shape: 'rectangle' });
+        const numX = rightX + 14;
+        write(String(i + 1).padStart(2, '0'), { x: numX, y: y + 4, w: 42, h: 32 }, 22, activeRow ? accentColor : mutedColor, activeRow);
+        const titleW = item.summary ? Math.min(200, rightW * 0.36) : rightW - 64;
+        write(item.title, { x: numX + 48, y: y + 6, w: titleW, h: step - 14 }, 15, inkColor, true);
+        if (item.summary) {
+          write(item.summary, { x: numX + 48 + titleW + 16, y: y + 7, w: rightW - 62 - titleW - 16, h: step - 14 }, 14, mutedColor);
+        }
+      });
+      rule(rightX, 482, rightW, borderColor, .75);
+      write(tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问服务`, `${COLLIERS_BRAND_EN} Advisory`), { x: rightX, y: 492, w: rightW - 60, h: 22 }, 14, mutedColor);
+      write(String(pageIndex + 1).padStart(2, '0'), { x: rightX + rightW - 44, y: 492, w: 44, h: 22 }, 14, mutedColor, false, 'right');
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
     case 'executive-summary': {
       const side = 595.2;
@@ -617,6 +750,44 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'closing-contact': {
+      if (slide.variant === 'colliers-signature') {
+        const frame = { x: 0, y: 0, w: width, h: pitchCanvas.height };
+        fill(frame, colliersBrandColors.midnight, { shape: 'rectangle' });
+        photo(slide.image ?? colliersDefaultMedia('closing-signature'), frame, colliersBrandColors.midnight, colliersBrandColors.midnight, 'horizontal', colliersSignatureShade);
+        officialBadge(52, 146, 38);
+        write(COLLIERS_TAGLINE, { x: 52, y: 206, w: 560, h: 52 }, 38, colliersBrandColors.darkInk, false);
+        write(slide.title, { x: 52, y: 268, w: 500, h: 34 }, 18, colliersBrandColors.darkInk, true);
+        if (slide.message) write(slide.message, { x: 52, y: 306, w: 480, h: 46 }, 14, colliersBrandColors.darkMuted);
+        rule(52, 474, width - 104, colliersBrandColors.darkLine, .75);
+        write(COLLIERS_WEBSITE, { x: 52, y: 486, w: 240, h: 22 }, 14, colliersBrandColors.darkMuted);
+        write(tr(`${COLLIERS_BRAND_ZH} · 中国区`, `${COLLIERS_BRAND_EN} China`), { x: width - 292, y: 486, w: 240, h: 22 }, 14, colliersBrandColors.darkMuted, false, 'right');
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
+      if (slide.variant === 'colliers-advisory') {
+        const split = 576;
+        const leftW = split - 96;
+        fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, colliersBrandColors.canvas, { shape: 'rectangle' });
+        photo(slide.image ?? colliersDefaultMedia('closing-advisory'), { x: split, y: 0, w: width - split, h: pitchCanvas.height }, colliersBrandColors.canvas);
+        marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: colliersBrandColors.cobalt, thickness: 1.5 });
+        coverBrand(48, 38, colliersBrandColors.ink, colliersBrandColors.line, false, true);
+        write(COLLIERS_TAGLINE, { x: 48, y: 174, w: leftW, h: 42 }, 31, colliersBrandColors.ink, false);
+        write(slide.title, { x: 48, y: 222, w: leftW, h: 32 }, 16, colliersBrandColors.ink, true);
+        if (slide.message) write(slide.message, { x: 48, y: 254, w: leftW, h: 42 }, 14, colliersBrandColors.secondary);
+        const contacts = slide.contacts.slice(0, 4);
+        const cols = contacts.length > 1 ? 2 : 1;
+        const colW = (leftW - (cols - 1) * 24) / cols;
+        contacts.forEach((item, i) => {
+          const cx = 48 + (i % cols) * (colW + 24);
+          const cy = 316 + Math.floor(i / cols) * 76;
+          if (i < cols) rule(cx, cy, colW, i === 0 ? colliersBrandColors.cobalt : colliersBrandColors.line, i === 0 ? 1.5 : .75);
+          write(item.label, { x: cx, y: cy + 10, w: colW, h: 22 }, 14, colliersBrandColors.ink, true);
+          write(item.value, { x: cx, y: cy + 34, w: colW, h: 36 }, 14, colliersBrandColors.secondary);
+        });
+        rule(48, 476, leftW, colliersBrandColors.line, .75);
+        write(tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`), { x: 48, y: 488, w: leftW - 110, h: 22 }, 14, colliersBrandColors.secondary);
+        write(COLLIERS_WEBSITE, { x: split - 48 - 110, y: 488, w: 110, h: 22 }, 14, colliersBrandColors.secondary, false, 'right');
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
       const split = 432;
       fill({ x: 0, y: 0, w: width, h: 540 }, soft);
       if (slide.image) photo(slide.image, { x: split, y: 0, w: width - split, h: 540 }, soft);
@@ -921,6 +1092,34 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'chapter-divider': {
+      if (slide.variant === 'colliers-midnight' || slide.variant === 'colliers-light') {
+        const dark = slide.variant === 'colliers-midnight';
+        const split = dark ? 538 : 428;
+        const leftW = split - 84;
+        const bg = dark ? colliersBrandColors.midnight : colliersBrandColors.canvas;
+        const fg = dark ? colliersBrandColors.darkInk : colliersBrandColors.ink;
+        const subColor = dark ? colliersBrandColors.darkMuted : colliersBrandColors.secondary;
+        const numColor = dark ? colliersBrandColors.brightBlue : colliersBrandColors.cobalt;
+        const lineColor = dark ? colliersBrandColors.darkLine : colliersBrandColors.line;
+        const numeral = String(slide.chapter).padStart(2, '0');
+        fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, bg, { shape: 'rectangle' });
+        const fallback = colliersDefaultMedia(dark ? 'divider-midnight' : 'divider-light');
+        photo(slide.image ?? fallback, { x: split, y: 0, w: width - split, h: pitchCanvas.height }, bg);
+        marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: colliersBrandColors.cobalt, thickness: 1.5 });
+        const titleSize = 27;
+        const titleLines = Math.min(3, Math.max(1, wrapPitchTextRuns(slide.title, leftW, text => estimatePitchTextWidth(text, titleSize)).length));
+        const titleH = Math.ceil(titleLines * titleSize * 1.31 + titleSize * 0.28);
+        const verdictTop = 220 + titleH + 14;
+        officialBadge(42, 38, 28);
+        write(numeral, { x: 42, y: 120, w: 160, h: 78 }, 64, numColor, false);
+        fill({ x: 42, y: 204, w: 28, h: 2.5 }, numColor, { shape: 'rectangle' });
+        write(slide.title, { x: 42, y: 220, w: leftW, h: titleH }, titleSize, fg, true);
+        write(slide.verdict, { x: 42, y: verdictTop, w: leftW, h: Math.max(60, 456 - verdictTop) }, 14, subColor);
+        rule(42, 474, leftW, lineColor, .75);
+        write(COLLIERS_TAGLINE, { x: 42, y: 486, w: 190, h: 24 }, 14, subColor);
+        write(String(pageIndex + 1).padStart(2, '0'), { x: split - 42 - 48, y: 486, w: 48, h: 24 }, 14, subColor, false, 'right');
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
       const split = slide.variant === 'dark-split';
       const numeral = String(slide.chapter).padStart(2, '0');
       const x = split ? 382 : margin;
@@ -1033,6 +1232,244 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       }
       band(slide.conclusion);
       break;
+    }
+    case 'scenario-options': {
+      rule(margin, 32, contentWidth, accent, 1.5);
+      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 68 }, 23, ink, true, 'left', serifTitle);
+      const count = slide.scenarios.length;
+      if (slide.variant === 'decision-table') {
+        const labelW = 160;
+        const colW = (contentWidth - labelW) / count;
+        const headerY = 122;
+        write(tr('评估维度', 'Criteria'), { x: margin, y: headerY + 12, w: labelW - 12, h: 24 }, 14, secondary, true);
+        slide.scenarios.forEach((sc, i) => {
+          const x = margin + labelW + i * colW;
+          if (sc.recommended) {
+            fill({ x, y: headerY, w: colW - 8, h: 332 }, highlightSoft, { shape: 'rectangle' });
+            fill({ x, y: headerY, w: colW - 8, h: 2.5 }, accent, { shape: 'rectangle' });
+          } else {
+            rule(x, headerY, colW - 8, line, .75);
+          }
+          write(sc.name, { x: x + 10, y: headerY + 10, w: colW - 28, h: 22 }, 14, sc.recommended ? accent : ink, true);
+          write(sc.metric, { x: x + 10, y: headerY + 34, w: colW - 28, h: 22 }, 14, secondary);
+        });
+        const rows = slide.criteria?.length ? slide.criteria : [
+          { label: tr('核心定位', 'Positioning'), values: slide.scenarios.map(s => s.headline) },
+          { label: tr('核心收益', 'Key benefit'), values: slide.scenarios.map(s => s.benefits[0] ?? '—') },
+          { label: tr('关键考量', 'Consideration'), values: slide.scenarios.map(s => s.considerations[0] ?? '—') },
+          { label: tr('推进时间窗', 'Timing'), values: slide.scenarios.map(s => s.timing ?? '—') },
+        ];
+        const rowH = Math.min(64, 260 / rows.length);
+        rows.forEach((row, r) => {
+          const y = 188 + r * rowH;
+          rule(margin, y, contentWidth, line, .75);
+          write(row.label, { x: margin, y: y + 12, w: labelW - 12, h: rowH - 16 }, 14, ink, true);
+          slide.scenarios.forEach((sc, i) => {
+            const x = margin + labelW + i * colW;
+            write(row.values[i] ?? '—', { x: x + 10, y: y + 12, w: colW - 28, h: rowH - 16 }, 14, sc.recommended ? accent : ink, Boolean(sc.recommended));
+          });
+        });
+        rule(margin, 476, contentWidth, line, .75);
+        write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 战略情景比选`, `${COLLIERS_BRAND_EN} · Scenario Strategy`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
+        write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
+      const gap = 22;
+      const colW = (contentWidth - (count - 1) * gap) / count;
+      slide.scenarios.forEach((sc, i) => {
+        const x = margin + i * (colW + gap);
+        const topY = 104;
+        if (sc.recommended) {
+          fill({ x, y: topY, w: colW, h: 358 }, highlightSoft, { shape: 'rectangle' });
+          fill({ x, y: topY, w: colW, h: 2.5 }, accent, { shape: 'rectangle' });
+        } else {
+          rule(x, topY, colW, line, 1);
+        }
+        const padX = sc.recommended ? 14 : 2;
+        const innerW = colW - padX * 2;
+        write(sc.name, { x: x + padX, y: topY + 12, w: innerW - (sc.recommended ? 62 : 0), h: 24 }, 15, sc.recommended ? accent : ink, true);
+        if (sc.recommended) write(tr('首选', 'Preferred'), { x: x + colW - padX - 60, y: topY + 13, w: 60, h: 22 }, 14, accent, true, 'right');
+        write(sc.headline, { x: x + padX, y: topY + 38, w: innerW, h: 42 }, 14, secondary);
+        write(sc.metric, { x: x + padX, y: topY + 84, w: innerW, h: 24 }, 14, ink, true);
+        rule(x + padX, topY + 112, innerW, line, .75);
+        write(tr('核心收益', 'Benefits'), { x: x + padX, y: topY + 120, w: innerW, h: 22 }, 14, sc.recommended ? accent : ink, true);
+        sc.benefits.slice(0, 2).forEach((item, bi) => {
+          const by = topY + 146 + bi * 44;
+          fill({ x: x + padX, y: by + 7, w: 4, h: 4 }, sc.recommended ? accent : secondary, { shape: 'circle' });
+          write(item, { x: x + padX + 10, y: by, w: innerW - 10, h: 42 }, 14, ink);
+        });
+        write(tr('关键考量', 'Considerations'), { x: x + padX, y: topY + 240, w: innerW, h: 22 }, 14, secondary, true);
+        sc.considerations.slice(0, 2).forEach((item, ci) => {
+          const cy = topY + 266 + ci * 44;
+          fill({ x: x + padX, y: cy + 7, w: 4, h: 4 }, line, { shape: 'circle' });
+          write(item, { x: x + padX + 10, y: cy, w: innerW - 10, h: 42 }, 14, secondary);
+        });
+      });
+      rule(margin, 476, contentWidth, line, .75);
+      write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 战略情景比选`, `${COLLIERS_BRAND_EN} · Scenario Strategy`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
+      write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+    }
+    case 'case-study': {
+      if (slide.variant === 'track-record') {
+        rule(margin, 32, contentWidth, accent, 1.5);
+        write(slide.title, { x: margin, y: 40, w: contentWidth, h: 68 }, 23, ink, true, 'left', serifTitle);
+        const records = slide.records?.length ? slide.records : [{
+          client: slide.client,
+          location: slide.facts[0]?.value ?? '—',
+          service: slide.facts[1]?.value ?? '—',
+          scale: slide.facts[2]?.value ?? '—',
+          highlight: slide.outcome,
+        }];
+        const cols: PitchTableColumn[] = [
+          { label: tr('客户与项目', 'Client'), width: 204 },
+          { label: tr('商圈 / 规模', 'Location & scale'), width: 176 },
+          { label: tr('服务类型', 'Service'), width: 152 },
+          { label: tr('交付成果', 'Key outcome'), width: contentWidth - 532 },
+        ];
+        const rows = records.slice(0, 4).map(r => [r.client, `${r.location} · ${r.scale}`, r.service, r.highlight]);
+        table({ x: margin, y: 124, w: contentWidth, h: 332 }, cols, rows, Math.min(72, 320 / (rows.length + 1)), true, [0]);
+        rule(margin, 476, contentWidth, line, .75);
+        write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 精选成交业绩`, `${COLLIERS_BRAND_EN} · Selected Track Record`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
+        write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
+      const split = 384;
+      const photoH = 342;
+      fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, soft, { shape: 'rectangle' });
+      photo(slide.image ?? colliersDefaultMedia('case-landmark'), { x: 0, y: 0, w: split, h: photoH }, soft);
+      marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: accent, thickness: 1.5 });
+      const factList = slide.facts.slice(0, 4);
+      factList.forEach((item, i) => {
+        const fx = 28 + (i % 2) * 172;
+        const fy = photoH + 22 + Math.floor(i / 2) * 76;
+        rule(fx, fy, 152, line, .75);
+        write(item.label, { x: fx, y: fy + 8, w: 152, h: 20 }, 14, secondary);
+        write(item.value, { x: fx, y: fy + 30, w: 152, h: 38 }, 14, ink, true);
+      });
+      const rx = split + 40;
+      const rw = width - rx - 40;
+      write(slide.client, { x: rx, y: 34, w: rw, h: 24 }, 14, accent, true);
+      write(slide.title, { x: rx, y: 62, w: rw, h: 74 }, 22, ink, true, 'left', serifTitle);
+      rule(rx, 144, rw, line, .75);
+      const blocks = [
+        { num: '01', heading: tr('核心挑战', 'Challenge'), body: slide.challenge, focus: false },
+        { num: '02', heading: tr('高力策略', 'Strategy'), body: slide.strategy, focus: false },
+        { num: '03', heading: tr('交付成果', 'Outcome'), body: slide.outcome, focus: true },
+      ];
+      blocks.forEach((b, i) => {
+        const by = 160 + i * 102;
+        if (b.focus) {
+          fill({ x: rx, y: by - 6, w: rw, h: 98 }, highlightSoft, { shape: 'rectangle' });
+          fill({ x: rx, y: by - 6, w: 2.5, h: 98 }, accent, { shape: 'rectangle' });
+        }
+        const bx = b.focus ? rx + 14 : rx;
+        const bw = b.focus ? rw - 24 : rw;
+        write(b.num, { x: bx, y: by + 2, w: 30, h: 24 }, 15, b.focus ? accent : secondary, true);
+        write(b.heading, { x: bx + 34, y: by + 2, w: bw - 34, h: 24 }, 15, b.focus ? accent : ink, true);
+        write(b.body, { x: bx + 34, y: by + 28, w: bw - 34, h: 62 }, 14, b.focus ? ink : secondary, b.focus);
+      });
+      rule(rx, 482, rw, line, .75);
+      write(tr(`${COLLIERS_BRAND_ZH} · 标杆案例`, `${COLLIERS_BRAND_EN} · Case Study`), { x: rx, y: 492, w: rw - 54, h: 24 }, 14, secondary);
+      write(String(pageIndex + 1).padStart(2, '0'), { x: width - 40 - 44, y: 492, w: 44, h: 24 }, 14, secondary, false, 'right');
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+    }
+    case 'fee-structure': {
+      const side = 620;
+      const leftW = side - margin - 24;
+      const rightX = side + 26;
+      const rightW = width - rightX - 32;
+      fill({ x: side, y: 0, w: width - side, h: pitchCanvas.height }, soft, { shape: 'rectangle' });
+      rule(margin, 32, leftW, accent, 1.5);
+      write(slide.title, { x: margin, y: 40, w: leftW, h: 74 }, 22, ink, true, 'left', serifTitle);
+      if (slide.basis) write(slide.basis, { x: margin, y: 118, w: leftW, h: 24 }, 14, secondary);
+      const isTier = slide.variant === 'incentive-tiers';
+      const cols: PitchTableColumn[] = [
+        { label: isTier ? tr('节费档位', 'Savings tier') : tr('服务阶段', 'Stage'), width: 146 },
+        { label: isTier ? tr('触发条件', 'Basis') : tr('核心交付', 'Deliverable'), width: 176 },
+        { label: isTier ? tr('激励费率', 'Fee rate') : tr('费用安排', 'Fee'), width: 124 },
+        { label: tr('结算节点', 'Milestone'), width: leftW - 446 },
+      ];
+      const rows = slide.rows.map(r => [r.stage, r.deliverable, r.fee, r.trigger]);
+      const rowH = Math.min(54, 240 / (rows.length + 1));
+      const tblTop = slide.basis ? 150 : 128;
+      table({ x: margin, y: tblTop, w: leftW, h: (rows.length + 1) * rowH }, cols, rows, rowH, true);
+      if (slide.totalLabel || slide.totalValue) {
+        const sumY = Math.min(416, tblTop + (rows.length + 1) * rowH + 14);
+        fill({ x: margin, y: sumY, w: leftW, h: 48 }, highlightSoft, { shape: 'rectangle' });
+        fill({ x: margin, y: sumY, w: 2.5, h: 48 }, accent, { shape: 'rectangle' });
+        write(slide.totalLabel ?? tr('结算原则', 'Summary'), { x: margin + 14, y: sumY + 13, w: 150, h: 24 }, 14, accent, true);
+        write(slide.totalValue ?? '', { x: margin + 168, y: sumY + 13, w: leftW - 180, h: 24 }, 14, ink, true, 'right');
+      }
+      write(tr('利益绑定与服务边界', 'Alignment & scope'), { x: rightX, y: 40, w: rightW, h: 24 }, 14, ink, true);
+      rule(rightX, 68, rightW, accent, 1.5);
+      const items = slide.commitments.slice(0, 3);
+      const step = Math.min(126, 384 / items.length);
+      items.forEach((item, i) => {
+        const iy = 86 + i * step;
+        if (i) rule(rightX, iy - 12, rightW, line, .75);
+        write(String(i + 1).padStart(2, '0'), { x: rightX, y: iy, w: 28, h: 22 }, 14, accent, true);
+        write(item.heading, { x: rightX + 30, y: iy, w: rightW - 30, h: 24 }, 14, ink, true);
+        write(item.body, { x: rightX + 30, y: iy + 26, w: rightW - 30, h: step - 38 }, 14, secondary);
+      });
+      write(COLLIERS_TAGLINE, { x: rightX, y: 488, w: rightW - 44, h: 24 }, 14, secondary);
+      write(String(pageIndex + 1).padStart(2, '0'), { x: width - 32 - 44, y: 488, w: 44, h: 24 }, 14, secondary, false, 'right');
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+    }
+    case 'workstream-roadmap': {
+      rule(margin, 32, contentWidth, accent, 1.5);
+      write(slide.title, { x: margin, y: 40, w: contentWidth, h: 68 }, 23, ink, true, 'left', serifTitle);
+      const periods = slide.periods.slice(0, 6);
+      const streams = slide.streams.slice(0, 4);
+      const labelW = 158;
+      const gridX = margin + labelW;
+      const gridW = contentWidth - labelW;
+      const colW = gridW / periods.length;
+      const headerY = 122;
+      const bodyTop = 158;
+      const rowH = Math.min(86, 268 / streams.length);
+      write(tr('专业工作流', 'Workstream'), { x: margin, y: headerY + 4, w: labelW - 12, h: 24 }, 14, secondary, true);
+      periods.forEach((period, pi) => {
+        const px = gridX + pi * colW;
+        write(period, { x: px + 4, y: headerY + 4, w: colW - 8, h: 24 }, 14, ink, true, 'center');
+        marks.push({ kind: 'line', x1: px, y1: bodyTop, x2: px, y2: bodyTop + streams.length * rowH, color: line, thickness: .75, dashed: true });
+      });
+      rule(margin, bodyTop, contentWidth, ink, 1.25);
+      streams.forEach((stream, si) => {
+        const sy = bodyTop + si * rowH;
+        if (si) rule(margin, sy, contentWidth, line, .75);
+        write(stream.name, { x: margin, y: sy + Math.round((rowH - 24) / 2), w: labelW - 14, h: 28 }, 14, ink, true);
+        stream.tasks.forEach((task) => {
+          const start = Math.max(0, Math.min(periods.length - 1, task.start));
+          const span = Math.max(1, Math.min(periods.length - start, task.span));
+          const bx = gridX + start * colW + 4;
+          const bw = span * colW - 8;
+          const isFocus = Boolean(task.milestone);
+          if (slide.variant === 'phased-workstreams') {
+            fill({ x: bx, y: sy + 10, w: bw, h: rowH - 20 }, isFocus ? highlightSoft : soft, { shape: 'rectangle' });
+            if (isFocus) fill({ x: bx, y: sy + 10, w: 2.5, h: rowH - 20 }, accent, { shape: 'rectangle' });
+            write(task.label, { x: bx + 8, y: sy + 18, w: bw - 14, h: rowH - 30 }, 14, isFocus ? accent : ink, isFocus);
+          } else {
+            const barH = 38;
+            const barY = sy + Math.round((rowH - barH) / 2);
+            const barColor = isFocus ? accent : si === 0 ? darkSurface : soft;
+            const barInk = isFocus || si === 0 ? darkInk : ink;
+            fill({ x: bx, y: barY, w: bw, h: barH }, barColor, { shape: 'rectangle' });
+            write(task.label, { x: bx + 4, y: barY + 9, w: bw - 8, h: barH - 12 }, 13, barInk, isFocus || si === 0, 'center');
+          }
+        });
+      });
+      if (slide.checkpoint) {
+        const cpY = 434;
+        fill({ x: margin, y: cpY, w: contentWidth, h: 36 }, highlightSoft, { shape: 'rectangle' });
+        fill({ x: margin, y: cpY, w: 2.5, h: 36 }, accent, { shape: 'rectangle' });
+        write(slide.checkpoint.label, { x: margin + 14, y: cpY + 8, w: 160, h: 22 }, 14, accent, true);
+        write(slide.checkpoint.value, { x: margin + 180, y: cpY + 8, w: contentWidth - 194, h: 22 }, 14, ink, true, 'right');
+      }
+      rule(margin, 480, contentWidth, line, .75);
+      write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 跨条线协同路线图`, `${COLLIERS_BRAND_EN} · Integrated Workstreams`), { x: margin, y: 490, w: contentWidth - 60, h: 24 }, 14, secondary);
+      write(String(pageIndex + 1).padStart(2, '0'), { x: width - margin - 44, y: 490, w: 44, h: 24 }, 14, secondary, false, 'right');
+      return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
   }
 

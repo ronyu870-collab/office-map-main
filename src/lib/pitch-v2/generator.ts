@@ -1,3 +1,4 @@
+import { colliersDefaultMedia, createColliersBidSlide, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, modelPitchBrief, privatePitchPattern, publicPitchBrief } from './brief-material';
 import { createBidPage } from './bid-pages';
 import { pitchLocationFromCandidates } from './location-catalog';
@@ -193,9 +194,13 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         : market?.quarterLabel ? `Beijing office market through ${market.quarterLabel}.` : purpose;
       const intro = plan.language && plan.language !== 'zh' ? pitchCopy(plan.language, lead || purpose, localizedLead) : lead;
       const summaryLine = plan.clientSummary.split('\n')[0]?.trim() ?? '';
-      if (draft.variant === 'atelier-editorial') return {
-        id, title, kind, variant: 'atelier-editorial', subtitle: plan.quarterLabel,
-        image: scene('cover', row), recommendation: insight('summary') ?? short(intro || summaryLine, plan.language === 'bilingual' ? 88 : 80),
+      if (draft.variant === 'atelier-editorial' || isColliersShellVariant(draft.variant)) return {
+        id, title, kind, variant: draft.variant as SlideOf<'cover'>['variant'], subtitle: plan.quarterLabel,
+        image: draft.variant === 'colliers-editorial' ? colliersDefaultMedia('cover-editorial')
+          : draft.variant === 'colliers-midnight' ? colliersDefaultMedia('cover-midnight')
+            : draft.variant === 'colliers-horizon' ? colliersDefaultMedia('cover-horizon')
+              : scene('cover', row),
+        recommendation: insight('summary') ?? short(intro || summaryLine, plan.language === 'bilingual' ? 88 : 80),
         meta: [
           { label: '目标面积', value: measure(plan.assumptions.areaSqm, '㎡') },
           { label: '测算租期', value: measure(plan.assumptions.termMonths, '个月') },
@@ -207,9 +212,32 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         image: scene('cover', row),
         recommendation: intro ? `${intro}\n${short(summaryLine, 64)}` : short(summaryLine, 90) };
     }
+    case 'agenda': {
+      const items = plan.slides
+        .filter(item => item.kind !== 'cover' && item.kind !== 'agenda' && item.kind !== 'closing-contact')
+        .slice(0, 6)
+        .map(item => ({ title: short(item.title, 28), summary: short(item.purpose, 48) }));
+      return {
+        ...base, kind, variant: draft.variant as SlideOf<'agenda'>['variant'],
+        subtitle: plan.title, activeIndex: 0, image: colliersDefaultMedia('agenda'),
+        items: items.length >= 2 ? items : [
+          { title: '项目理解与诉求', summary: '对齐面积、预算与时间边界' },
+          { title: '核心分析与建议', summary: '围绕数据对比与推进节奏形成结论' },
+        ],
+      };
+    }
     case 'chapter-divider':
       return { ...base, kind, variant: draft.variant as SlideOf<'chapter-divider'>['variant'], chapter: index,
-        verdict: purpose, agenda: ['核对选址优先级', '比较候选楼宇', '明确首轮谈判事项'] };
+        verdict: purpose, agenda: ['核对选址优先级', '比较候选楼宇', '明确首轮谈判事项'],
+        ...(draft.variant === 'colliers-midnight' ? { image: colliersDefaultMedia('divider-midnight') }
+          : draft.variant === 'colliers-light' ? { image: colliersDefaultMedia('divider-light') } : {}) };
+    case 'scenario-options':
+    case 'case-study':
+    case 'fee-structure':
+    case 'workstream-roadmap': {
+      const created = createColliersBidSlide(kind, id, plan.language);
+      return { ...created, variant: draft.variant, title } as PitchSlide;
+    }
     case 'executive-summary': {
       const shortlist = buildings.slice(0, 4);
       const cost = shortlist.length >= 2 && plan.scenario !== 'quarterly-brief' ? costSlide(shortlist, plan, market) : undefined;
