@@ -92,8 +92,9 @@ export function MessageContent({ message, conversationId, streaming, confirmed, 
   const visualResults = results.filter(({ output }) => output.status === 'ok'
     && (!!output.table?.rows.length || !!output.matrix || !!output.chart));
   const visualIds = new Set(visualResults.map(item => item.id));
-  const hasUiOnlyDelivery = visualResults.some(({ output }) => output.status === 'ok' && output.modelAllowed === false);
-  const useResultTabs = visualResults.length >= 3 && !hasUiOnlyDelivery;
+  const hasDirectDelivery = visualResults.some(({ name, output }) =>
+    INTERNAL_ONLY_EXPORT_TOOLS.has(name) || (output.status === 'ok' && output.modelAllowed === false));
+  const useResultTabs = visualResults.length >= 3 && !hasDirectDelivery;
   const defaultResultId = (() => {
     const preferred = visualResults.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
     if (preferred) return preferred.id;
