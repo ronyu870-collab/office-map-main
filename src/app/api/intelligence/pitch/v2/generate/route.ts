@@ -5,7 +5,7 @@ import { planPitchOutline, type PitchGeneratedSources } from '@/src/lib/pitch-v2
 import { issuePitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export const POST = withPitchRequest(async context => {
   const input = generateRequestSchema.safeParse(await context.request.json().catch(() => null));
@@ -13,10 +13,11 @@ export const POST = withPitchRequest(async context => {
   const ports = context.ports();
   const data = input.data;
   const outlineOnly = 'plan' in data;
-  const plan = outlineOnly ? data.plan : await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports);
+  const write = pitchWriting(context);
+  const plan = outlineOnly ? data.plan : await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports, { write });
   let sources: PitchGeneratedSources | undefined;
   const deck = await generateDeckFromOutline(plan, ports, {
-    write: pitchWriting(context), captureSources: actual => { sources = actual; },
+    write, captureSources: actual => { sources = actual; },
   });
   const result = issuePitchSourceReceipt(deck, plan, sources, context.actor.actorId);
   return pitchJson(outlineOnly ? result : { plan, deck: result });

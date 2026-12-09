@@ -25,7 +25,9 @@ function editable<T>(schema: z.ZodType<T>) {
   return z.custom<T>(value => schema.safeParse(completedText(value)).success);
 }
 
-const draftContentSchema = planRequestSchema.pick({ pinnedBuildingIds: true, aiEvidence: true, language: true, tone: true, handoff: true, projectId: true, themeId: true }).extend({
+const draftContentSchema = planRequestSchema.pick({
+  pinnedBuildingIds: true, aiEvidence: true, language: true, tone: true, handoff: true, projectId: true, themeId: true, documentMode: true,
+}).extend({
   id: z.string().min(1).max(128),
   title: z.string().trim().min(1).max(240),
   scenario: pitchScenarioSchema,

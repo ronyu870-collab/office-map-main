@@ -87,15 +87,12 @@ describe('PPT Studio common slide craft', () => {
     }
   });
 
-  it('keeps all four authored subsections when AI selects only the first two facts', async () => {
-    const plan = await planPitchOutline({ prompt: craftFourSectionMarkdown, authoring: 'guided' }, ports);
+  it('keeps all four authored subsections without AI writing in faithful mode', async () => {
+    const plan = await planPitchOutline({ prompt: craftFourSectionMarkdown, authoring: 'guided', documentMode: 'faithful' }, ports);
     const page = plan.slides.find(slide => slide.kind === 'key-points')!;
     const write = vi.fn().mockResolvedValue({ pages: [{ pageId: page.id, factIds: ['f1', 'f2'] }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'pages' }));
-    const request = JSON.parse(write.mock.calls[0][0].brief);
-    expect(request.facts.map(({ id, text }: { id: string; text: string }) => [id, text]))
-      .toEqual(craftFourSections.map(([heading, body], index) => [`f${index + 1}`, `${heading} · ${body}`]));
+    expect(write).not.toHaveBeenCalled();
     expect(deck.slides.find(slide => slide.id === page.id)).toMatchObject({
       kind: 'key-points', variant: 'structured-grid',
       points: craftFourSections.map(([heading, body]) => ({ heading, body })),

@@ -151,10 +151,10 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   return { title: cover.title, slides: balancePitchRhythm([cover, ...(useSections ? [agenda, findings] : []), ...body, ...(pageCount > 1 ? [close] : [])]) };
 }
 
-type DocumentInput = Pick<PitchOutlinePlan, 'prompt' | 'intake' | 'language' | 'themeId' | 'pageCount'>;
+type DocumentInput = Pick<PitchOutlinePlan, 'prompt' | 'intake' | 'language' | 'themeId' | 'pageCount' | 'documentMode'>;
 
 export function buildDocumentPresentation(input: DocumentInput) {
-  const { prompt, intake, language = 'zh', themeId, pageCount } = input;
+  const { prompt, intake, language = 'zh', themeId, pageCount, documentMode } = input;
   const markdown = markdownSource(prompt, intake?.materials);
   const title = briefTitle(prompt, language) ?? pitchCopy(language, '演示文档', 'Presentation');
   const audience = intake?.answers.find(answer => answer.id === 'general-audience')?.value;
@@ -166,15 +166,14 @@ export function buildDocumentPresentation(input: DocumentInput) {
       const detail = pitchDocumentPair.exec(topic);
       return detail ? [`## ${detail[1].trim()}`, detail[3]] : [`## ${topic}`];
     }), ...intake?.materials.map(material => material.text) ?? [],
+    !topics.length && !intake?.materials.length && documentMode !== 'faithful' && `## ${title}\n${prompt}`,
   ].filter(Boolean).join('\n');
   const parsed = parseMarkdownDeck(source, language, pageCount, !markdown);
   const body = parsed.pages.map(page => createDocumentPage(page, language));
   const slides: PitchSlide[] = balancePitchRhythm(createDocumentShell(parsed, body, themeId, language));
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');
   const sectionTitles = new Map(parsed.pages.map(page => [page.id, page.sectionTitle ?? page.title]));
-  const authoredSubsectionPages = new Set(parsed.pages.filter(page => !page.divider && page.grouped !== 'adjacent'
-    && page.blocks.some(block => block.kind === 'heading')).map(page => page.id));
-  return { slides, sectionTitles, authoredSubsectionPages, translationSources: parsed.translationSources };
+  return { slides, sectionTitles, source, translationSources: parsed.translationSources };
 }
 
 export function buildDocumentOutline(input: DocumentInput) {

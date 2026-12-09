@@ -18,7 +18,7 @@ import { matchesPitchMarketPeriod, pitchMarketRequest, type PitchMarketSource } 
 
 import { documentLanguage, documentTheme, markdownSource } from './markdown-deck';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal }) => Promise<unknown>;
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource };
 export type PitchEngineOptions = { write?: PitchWritingPort; captureSources?: (sources: PitchGeneratedSources) => void };
 
@@ -455,7 +455,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
         `The original sections need ${outline.slides.length} slides. The requested count was ${count}.`) : undefined;
     return pitchOutlinePlanSchema.parse({
       ...outline, prompt: input.prompt, clientSummary: outline.title, scenario, authoring, pageCount: count,
-      intake: input.intake, language: input.language, tone: input.tone, themeId: guidedTheme,
+      intake: input.intake, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
       privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
       candidates: [], engineMode: 'structured',
       dataNotes: [

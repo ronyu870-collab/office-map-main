@@ -1,4 +1,5 @@
 import { normalizePitchChart } from './chart-safety';
+import { distinctDocumentTimelines } from './business-slides';
 import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from './types';
 import { pitchCopy } from './locale';
 import { isPlausiblePitchImage } from './image-source';
@@ -63,5 +64,6 @@ export function preparePitchExportDeck(deck: PitchDeck) {
     }
     return slide;
   });
-  return pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(deck.title), slides }));
+  const pages = safe.scenario === 'general-document' ? distinctDocumentTimelines(slides) : slides;
+  return pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(deck.title), slides: pages }));
 }

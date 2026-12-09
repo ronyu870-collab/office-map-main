@@ -1161,6 +1161,10 @@ export function PitchStudioV2Preview({
         {saveStatus && <span role="status">{saveStatus}</span>}
       </div>}
       <InterviewNotices notices={intakeNotices} />
+      {deck.scenario === 'general-document' && deck.generation?.fallback && <p role="status" className={styles.generationNotice}>
+        {pitchCopy(deck.language, deck.generation.enriched ? '部分内容已沿用原稿。' : '已按原稿排版，未能完成 AI 润色。',
+          deck.generation.enriched ? 'Some content follows the original draft.' : 'The original draft was formatted. AI editing was unavailable.')}
+      </p>}
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
           onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />

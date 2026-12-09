@@ -33,6 +33,13 @@ const contactName = new RegExp(
   `${fieldOpening}(?:${personalNameLabel}${nameDecoration}(?:${fieldOperator}${nameAfterOperator})?|候选人${nameDecoration}[:=]${nameAfterOperator})(\\p{Script=Han}{2,4}(?:·\\p{Script=Han}{1,8})?)${nameDecoration}(?=[,;:、。！？.!?"”|(\\n]|$)`,
   'gu',
 );
+const personalRole = '(?:候选人|应聘者|面试者|员工|入职人员)';
+const surname = '(?:欧阳|司马|上官|诸葛|司徒|慕容|[赵钱孙李周吴郑王冯陈卫蒋沈韩杨朱秦许何吕施张孔曹严华金魏陶姜谢邹苏潘葛范彭鲁韦马苗方俞任袁柳唐罗薛伍余顾孟黄萧姚邵汪毛成戴宋杜阮贺雷倪汤滕殷毕郝安常傅齐康元卜平夏洪崔龚程邢裴陆白牛曾田叶邓梁郭林钟徐谭胡卢丁肖黎廖邱赖石熊贾万莫蓝包关柯游龙温文闫阎易冷祝付梅穆甘应])';
+// Use a surname and a name boundary so ordinary role labels remain intact.
+const inlineContactName = new RegExp(
+  `${personalRole}[ \\t]*(?!关系|关怀|安全|安排|周报|文档|文化|工作)(${surname}\\p{Script=Han}{1,2}?)(?=(?:已|未)?(?:通过|参加|进入|完成|提交|确认|负责|出席|入职|离职|获选|被录用|获聘|将|于)|[\\s\\p{P}]|$)`,
+  'gu',
+);
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
 const currency = '(?:[$¥€£]|(?<![a-z])(?:CNY|RMB|USD|HKD|GBP|EUR|JPY|CAD|AUD|SGD|CHF)(?![a-z])|人民币|美元|美金|港币|港元|英镑|欧元|日元)';
 const businessUnit = '(?:[万亿]?(?:元|㎡|m[²2]|sqm|平(?:方米|米))|万|亿|CNY|RMB|USD|HKD|GBP|EUR|JPY|[%‰])';
@@ -255,8 +262,9 @@ export function cleanPitchText(input: string, relatedText = '') {
   const original = cleanControls(input);
   const originalMatch = matchingPitchText(original);
   const withoutContactColumns = stripMarkdownContactColumns(original);
-  const names = new Set([...originalMatch.normalized.matchAll(contactName),
-    ...cleanControls(relatedText).normalize('NFKC').matchAll(contactName)].map(match => match[1]));
+  const nameText = cleanControls(relatedText).normalize('NFKC');
+  const names = new Set([contactName, inlineContactName].flatMap(pattern =>
+    [...originalMatch.normalized.matchAll(pattern), ...nameText.matchAll(pattern)].map(match => match[1])));
   const links = matchingPitchText(withoutContactColumns);
   let withoutContactLinks = '';
   let cursor = 0;
@@ -277,6 +285,7 @@ export function cleanPitchText(input: string, relatedText = '') {
   let safe = matchingPitchText(redactIdentifiers(withoutContactFields)).replace(contactField);
   for (const name of names) {
     const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    safe = matchingPitchText(safe).replace(new RegExp(`(?<=${personalRole})[ \\t]*${literal}`, 'gu'));
     safe = matchingPitchText(safe).replace(new RegExp(literal, 'gu'), '相关人员');
   }
   const originals = new Set(withoutContactColumns.split('\n'));

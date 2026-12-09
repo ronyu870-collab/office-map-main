@@ -18,11 +18,14 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const id = text(128);
 const quarterLabel = text(40);
 const amount = z.number().nonnegative().nullish();
+export const pitchDocumentModeSchema = z.enum(['enrich', 'faithful']);
+export type PitchDocumentMode = z.infer<typeof pitchDocumentModeSchema>;
 const intakeFields = {
   scenario: pitchScenarioSchema.optional(),
   authoring: z.literal('guided').optional(),
   pageCount: z.number().int().min(1).max(MAX_PITCH_OUTLINE_BODY_PAGES).optional(),
   intake: pitchIntakeSchema.optional(),
+  documentMode: pitchDocumentModeSchema.optional(),
 };
 
 export const outlineBuildingCandidateSchema = z.object({

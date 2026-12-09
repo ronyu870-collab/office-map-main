@@ -190,3 +190,27 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
   expect(JSON.stringify(api.mock.calls)).not.toContain(buildingId);
   expect(api.mock.calls[1][1]).toMatchObject({ scenario: 'general-document', language: 'zh' });
 });
+
+it('remembers the document mode and submits the restored choice with the generation request', async () => {
+  const userId = 'document-mode-draft';
+  const first = render(<PitchWorkbench userId={userId} />);
+  const field = await screen.findByRole('textbox', { name: '演示需求' });
+  fireEvent.change(field, { target: { value: source } });
+  expect(screen.getByRole('button', { name: 'AI 充实润色' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
+  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
+  expect(await screen.findByText('已自动保存')).toBeVisible();
+  first.unmount();
+
+  render(<PitchWorkbench userId={userId} />);
+  expect(await screen.findByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: 'AI 充实润色' }));
+  expect(screen.getByRole('button', { name: 'AI 充实润色' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
+  fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+  expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
+  expect(api.mock.calls.find(([path]) => path === 'generate')?.[1]).toMatchObject({
+    plan: { scenario: 'general-document', documentMode: 'faithful' },
+  });
+  expect(screen.queryByText('已按原稿排版，未能完成 AI 润色。')).not.toBeInTheDocument();
+});

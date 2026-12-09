@@ -1,6 +1,6 @@
 import { colliersDefaultMedia, type ColliersAssetRole } from '@/src/lib/presentation/colliers-brand';
 import type { MarkdownPage, parseMarkdownDeck } from './markdown-deck';
-import { compactDocumentText, distinctPitchSections, markdownBlockText, pitchSectionKey, pitchSectionTitle, visiblePitchCopy } from './document-copy';
+import { compactDocumentText, distinctPitchSections, markdownBlockText, pitchSectionKey, pitchSectionTitle, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
 import { pitchVariants, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind } from './types';
@@ -90,6 +90,17 @@ export function balancePitchRhythm<T extends { kind: SlideKind; variant: string 
   const result: T[] = [];
   for (const slide of slides) result.push(varyPitchLayout(slide, result));
   return result;
+}
+
+export function distinctDocumentTimelines(slides: PitchSlide[]) {
+  const seen = new Set<string>();
+  return slides.filter(slide => {
+    if (slide.kind !== 'timeline' || !/^markdown-\d+$/.test(slide.id)) return true;
+    const key = pitchTimelineKey(slide.title, slide.milestones);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function varyPitchLayout<T extends { kind: SlideKind; variant: string }>(slide: T, earlier: T[]): T {

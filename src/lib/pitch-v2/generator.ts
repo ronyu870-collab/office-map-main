@@ -4,8 +4,9 @@ import { documentLanguage, documentText, markdownSource } from './markdown-deck'
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, extractBriefMaterial, modelPitchBrief } from './brief-material';
 import { createBidPage } from './bid-pages';
-import { balancePitchRhythm, businessShellMedia, createBusinessSlide, isBusinessSlideKind, orderDocumentNavigation } from './business-slides';
+import { balancePitchRhythm, businessShellMedia, createBusinessSlide, distinctDocumentTimelines, isBusinessSlideKind, orderDocumentNavigation } from './business-slides';
 import { createDocumentPage } from './document-page';
+import { enrichPitchDocument } from './document-enrich';
 import { pitchLocationFromCandidates } from './location-catalog';
 import { assertHandoffReplay } from './source-replay';
 import { englishPitchCopy, ensureEnglishPitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
@@ -15,7 +16,7 @@ import { pitchCopy, pitchTones } from './locale';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketHeadlineUse, pitchMarketSource, type PitchMarketUse, type RecordPitchMarketUse } from './market-request';
 import { isNonOfficePitchScenario, outlineEvidenceTopic } from './outline-types';
-import { preparePitchPageWriting, refineDocumentPages, translateDocumentPages, writePitchPage } from './page-writing';
+import { preparePitchPageWriting, translateDocumentPages, writePitchPage } from './page-writing';
 import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from './cost-model';
 import { matchPitchPhoto, pitchPhotos } from './media-catalog';
 import { createCommercialTemplate } from './commercial-templates';
@@ -638,12 +639,24 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     confirmed.prompt = prompt.text || 'Presentation';
     confirmed.language ??= documentLanguage(confirmed.prompt, markdownSource(confirmed.prompt, confirmed.intake?.materials));
     const privateBrief = Boolean(confirmed.privateBrief || cleaned.privateMaterial || prompt.privateMaterial);
+    if (privateBrief) confirmed.privateBrief = true;
     const document = buildDocumentPresentation(confirmed);
     const source = new Map(document.slides.map(slide => [slide.id, slide]));
+    const byTitle = new Map(document.slides.map(slide => [JSON.stringify([slide.kind, slide.title]), slide]));
+    const claimed = new Set<string>();
     const safe = (value: string) => documentText(value, confirmed.language);
     const fallback = pitchCopy(confirmed.language, '演示文档', 'Presentation');
-    const allowed = confirmed.slides.filter(draft => !draft.buildingId && !draft.aiEvidence && !draft.handoffEvidence
-      && (isBusinessSlideKind(draft.kind) || source.get(draft.id)?.kind === draft.kind));
+    const allowed = confirmed.slides.flatMap(draft => {
+      if (draft.buildingId || draft.aiEvidence || draft.handoffEvidence) return [];
+      const previous = source.get(draft.id);
+      // Older outlines can use a positional identifier from a different pagination.
+      const matching = draft.id.startsWith('markdown-') && previous?.title !== draft.title
+        ? byTitle.get(JSON.stringify([draft.kind, draft.title])) : undefined;
+      const id = matching?.id ?? draft.id;
+      if (claimed.has(id) || !isBusinessSlideKind(draft.kind) && source.get(id)?.kind !== draft.kind) return [];
+      claimed.add(id);
+      return [{ ...draft, id }];
+    });
     const slides = allowed.map(draft => {
       const original = source.get(draft.id);
       const requestedTitle = safe(draft.title) || original?.title || fallback;
@@ -667,13 +680,16 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       }
       return createDocumentPage({ ...base, blocks: purpose ? [{ kind: 'text', text: purpose }] : [] }, confirmed.language);
     });
-    const pages = orderDocumentNavigation(slides.length ? slides : document.slides, document.sectionTitles);
+    const pages = orderDocumentNavigation(distinctDocumentTimelines(slides.length ? slides : document.slides), document.sectionTitles);
     const write = privateBrief ? undefined : options.write;
     const written = document.translationSources.size
       ? await translateDocumentPages(pages, document.translationSources, write)
-      : await refineDocumentPages(pages, confirmed, document.authoredSubsectionPages, write);
+      : await enrichPitchDocument(pages, document, confirmed, write);
+    const translatedCover = document.translationSources.has('document-cover')
+      && written.generation.engineMode === 'ai' && written.slides.find(slide => slide.id === 'document-cover');
     const fitted = fitGeneratedPitchDeck(pitchDeckSchema.parse({
-      ...written, title: safe(confirmed.title) || fallback, themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
+      ...written, title: (translatedCover ? translatedCover.title : safe(confirmed.title)) || fallback,
+      themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined,
     }));
     return { ...fitted, slides: balancePitchRhythm(fitted.slides) };

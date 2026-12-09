@@ -918,7 +918,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const offset = stacked ? 46 : 12;
         rule(x, y, w);
         if (numbered) write(String(i + 1).padStart(2, '0'), { x, y: y + 9, w: 48, h: 35 }, 25, accent, true);
-        note(item, { x: x + inset, y: y + offset, w: w - inset, h: step - offset - (layout === 'grid-dense' ? 16 : 7) },
+        const copy = numbered ? { ...item, heading: pitchSectionTitle(item.heading) } : item;
+        note(copy, { x: x + inset, y: y + offset, w: w - inset, h: step - offset - (layout === 'grid-dense' ? 16 : 7) },
           false, true, slide.points.length > 4 ? 14 : 11);
       });
       break;

@@ -40,10 +40,10 @@ afterEach(() => {
 });
 
 it.each([
-  ['plan', planDuration], ['generate', generateDuration], ['refine', refineDuration],
-  ['export', exportDuration], ['download', downloadDuration], ['sync', syncDuration],
-])('allows 60 seconds for Pitch Studio V2 %s', (_route, duration) => {
-  expect(duration).toBe(60);
+  ['plan', planDuration, 120], ['generate', generateDuration, 120], ['refine', refineDuration, 60],
+  ['export', exportDuration, 60], ['download', downloadDuration, 60], ['sync', syncDuration, 60],
+])('uses the configured execution budget for Pitch Studio V2 %s', (_route, duration, expected) => {
+  expect(duration).toBe(expected);
 });
 
 describe('Pitch Studio V2 export security', () => {
