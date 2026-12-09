@@ -1,4 +1,4 @@
-import { cleanPitchText, isPitchContactResidue, type PitchIntake } from './intake';
+import { cleanPitchText, isPitchContactResidue } from './intake';
 import { createDocumentPage } from './document-page';
 import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { pitchModelInstruction } from './copy-guard';
@@ -13,17 +13,29 @@ const han = /\p{Script=Han}/gu;
 const tableRowsPerPage = 4;
 const emojiHeading = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\p{Variation_Selector}]|\s)+$/u;
 
-export function markdownSource(prompt: string, materials: Pick<PitchIntake['materials'][number], 'text'>[] = []) {
-  if (hasStructuredMarkdown(prompt)) return prompt;
-  return materials.find(({ text }) => hasStructuredMarkdown(text))?.text;
+type MarkdownMaterial = { text: string; name?: string };
+
+export function markdownSource(prompt: string, materials: readonly MarkdownMaterial[] = []) {
+  const fromPrompt = hasStructuredMarkdown(prompt);
+  const seen = new Set<string>();
+  const documents = [...(fromPrompt ? [{ text: prompt }] : []), ...materials].filter(({ text }) => {
+    const key = text.trim();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const primary = documents.findIndex(({ text }) => hasStructuredMarkdown(text));
+  if (primary >= 0) return { documents, primary, fromPrompt };
 }
 
-export function documentLanguage(prompt: string, source?: string): PitchLanguage | undefined {
-  const instructions = source === prompt ? '' : prompt;
+type MarkdownSource = NonNullable<ReturnType<typeof markdownSource>>;
+
+export function documentLanguage(prompt: string, source?: MarkdownSource): PitchLanguage | undefined {
+  const instructions = source?.fromPrompt ? '' : prompt;
   if (/双语|\bbilingual\b/i.test(instructions)) return 'bilingual';
   if (/英文|英语|\b(?:in English|English version)\b/i.test(instructions)) return 'en';
   if (/中文|汉语|\b(?:in Chinese|Chinese version)\b/i.test(instructions)) return 'zh';
-  const material = source ? readMarkdown(source).lines.join('\n') : prompt;
+  const material = source ? source.documents.flatMap(({ text }) => readMarkdown(text).lines).join('\n') : prompt;
   if (/[a-z]{2}/i.test(material) && !/\p{Script=Han}/u.test(material)) return 'en';
 }
 
@@ -383,7 +395,45 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
 }
 
 export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
-  const parsed = parseSourceMarkdownDeck(raw, language, pageCount, keepEmptySections);
+  return prepareMarkdownTranslation(parseSourceMarkdownDeck(raw, language, pageCount, keepEmptySections), language);
+}
+
+export function parseMarkdownDocuments(source: MarkdownSource, language: PitchLanguage, pageCount?: number) {
+  const { documents, primary } = source;
+  if (documents.length === 1) {
+    const text = documents[0].text;
+    return { text, parsed: parseMarkdownDeck(text, language, pageCount) };
+  }
+
+  // Parse each attachment on its own. An open fence, front matter or manual
+  // page break in one document must not affect the next document.
+  const parts = documents.map(({ text, name }) => {
+    const { lines, metadataTitle } = readMarkdown(text);
+    const hasTitle = lines.some(line => heading.exec(line)?.[1] === '#');
+    const suppliedTitle = !hasTitle && (metadataTitle || name?.replace(/\.[^.]+$/, ''));
+    const standalone = suppliedTitle && !hasStructuredMarkdown(text)
+      ? [`# ${suppliedTitle}`, ...lines].join('\n') : text;
+    const parsed = parseSourceMarkdownDeck(standalone, language);
+    const modelText = (hasTitle ? lines : [`# ${parsed.title}`, ...lines]).join('\n');
+    return { parsed, modelText };
+  });
+  const lead = parts[primary].parsed;
+  const pages = parts.flatMap(({ parsed }, index): MarkdownPage[] => {
+    if (index === primary) return parsed.pages;
+    const prefix = `markdown-source-${index + 1}`;
+    return [
+      { id: `${prefix}-opening`, title: parsed.title, sectionTitle: parsed.title, blocks: parsed.intro,
+        divider: parsed.intro.length ? undefined : true },
+      ...parsed.pages.map(page => ({ ...page, id: `${prefix}-${page.id}` })),
+    ];
+  });
+  return {
+    text: parts.map(({ modelText }) => modelText).join('\n\n'),
+    parsed: prepareMarkdownTranslation({ ...lead, pages }, language),
+  };
+}
+
+function prepareMarkdownTranslation(parsed: ReturnType<typeof parseSourceMarkdownDeck>, language: PitchLanguage) {
   const translationSources = new Map<string, MarkdownTranslationSource>();
   if (language !== 'en') return { ...parsed, translationSources };
 

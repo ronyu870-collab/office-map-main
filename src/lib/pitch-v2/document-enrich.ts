@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
 import { publicPitchModelText } from './model-input';
-import { groundedDocumentCopy } from './copy-guard';
+import { groundedDocumentCopy, hasDocumentRule } from './copy-guard';
 import { pitchSectionTitle } from './document-copy';
 import { cleanPitchText } from './intake';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
@@ -33,6 +33,7 @@ export const documentEnrichmentInstructions = [
   '只返回完整 JSON 对象，形如 {"pages":[{"pageId":"输入中的页面标识","title":"短结论标题","insight":"简短导语","items":[{"sourceIndex":0,"heading":"短标题","body":"行动说明"}],"speakerNotes":"可直接口播的讲稿"}]}。按输入页序返回，不新增、合并或重排页面。仅返回有实质改写的字段。',
   '围绕每页原主题写结论标题。正文适合三到四个模块时，中文标题约六到十二字，说明约二十五到五十五字。每页写一段可直接口播的 speakerNotes，交代依据和过渡。目录页只写讲稿。',
   '用 insight 写封面导语、表格顶层洞察或收束句。表格、指标和引用内容由原稿保留，无需复写。分工项沿用原责任方，写清职责与协同。排期项沿用原日期（无需返回日期），写短标题和动作与交付物。按 sourceIndex 改写原条目；仅在普通要点或正文页确有依据时，可省略 sourceIndex 补充建议模块。',
+  '带禁止、许可、义务、例外或未生效条件的页面由系统保留原稿，跳过其标题、导语、正文和讲稿改写。其他页面也不得增加原稿没有的许可或义务。',
   '原始数字、日期、比例、金额及其口径保持原样。需要在文案里引用时逐字引用原分句。禁止编造事实、人名、机构背书、楼宇、业绩或承诺，禁止输出私密内容与联系方式。把新增动作写成建议。',
 ].join('\n');
 
@@ -125,6 +126,11 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
   language: PitchOutlinePlan['language']) {
   const evidence = [original.title, original.source, ...original.items.flatMap(({ heading, body, period }) => [heading, body, period])].join('\n');
   const { items = [], insight, title, speakerNotes } = proposed;
+  // Wording checks alone cannot tell whether free paraphrases retain a rule's
+  // subject, condition or polarity. Keep every field from the authored page.
+  if (hasDocumentRule([evidence, slide.title, slide.subtitle, slide.speakerNotes].filter(Boolean).join('\n'))) {
+    return { page: slide, rejected: Boolean(title || insight || speakerNotes || items.length) };
+  }
   let rejected = false;
   function accept(value: string | undefined, source = evidence, multiline = false) {
     if (!value) return;

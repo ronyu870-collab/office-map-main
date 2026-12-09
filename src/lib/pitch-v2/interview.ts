@@ -222,7 +222,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const manualPages = Number(pageAnswer?.text?.match(/^\d{1,2}$/)?.[0]);
   const selectedPageCount = selectedOptions('page-count', pageAnswer?.optionIds, language)[0]?.id;
   const customPageCount = manualPages >= 1 && manualPages <= 30 ? manualPages : pitchIntent(pageAnswer?.text ?? '').pageCount;
-  const pageCount = base.pageCount ?? (document === safePrompt ? undefined : pitchIntent(safePrompt).pageCount) ?? customPageCount
+  const pageCount = base.pageCount ?? (document?.fromPrompt ? undefined : pitchIntent(safePrompt).pageCount) ?? customPageCount
     ?? (selectedPageCount ? Number(selectedPageCount) : scenario === 'general-document' ? undefined : intent.pageCount);
   const planInput: PlanPitchRequest = {
     ...base, scenario, language: resolvedLanguage ?? (office && project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,

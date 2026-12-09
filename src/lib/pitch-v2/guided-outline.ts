@@ -1,7 +1,7 @@
 import { pitchDocumentPair } from './document-copy';
 import { balancePitchRhythm, createDocumentShell } from './business-slides';
 import { createDocumentPage } from './document-page';
-import { documentText, markdownSource, parseMarkdownDeck } from './markdown-deck';
+import { documentText, markdownSource, parseMarkdownDeck, parseMarkdownDocuments } from './markdown-deck';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { MAX_PITCH_OUTLINE_PAGES, type OutlineSlideDraft, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { PitchSlide, PitchThemeId, SlideKind } from './types';
@@ -160,7 +160,8 @@ export function buildDocumentPresentation(input: DocumentInput) {
   const audience = intake?.answers.find(answer => answer.id === 'general-audience')?.value;
   const focus = intake?.answers.find(answer => answer.id === 'general-focus')?.value;
   const topics = focus?.split(/\s+·\s+|[\n、；;]|,(?=\s)/).map(value => value.trim()).filter(Boolean) ?? [];
-  const source = markdown ?? [
+  const merged = markdown && parseMarkdownDocuments(markdown, language, pageCount);
+  const source = merged?.text ?? [
     `# ${title}`, audience && documentText(audience, language),
     ...topics.flatMap(topic => {
       const detail = pitchDocumentPair.exec(topic);
@@ -168,7 +169,7 @@ export function buildDocumentPresentation(input: DocumentInput) {
     }), ...intake?.materials.map(material => material.text) ?? [],
     !topics.length && !intake?.materials.length && documentMode !== 'faithful' && `## ${title}\n${prompt}`,
   ].filter(Boolean).join('\n');
-  const parsed = parseMarkdownDeck(source, language, pageCount, !markdown);
+  const parsed = merged?.parsed ?? parseMarkdownDeck(source, language, pageCount, true);
   const body = parsed.pages.map(page => createDocumentPage(page, language));
   const slides: PitchSlide[] = balancePitchRhythm(createDocumentShell(parsed, body, themeId, language));
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');

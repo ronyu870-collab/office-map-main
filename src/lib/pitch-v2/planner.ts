@@ -446,11 +446,11 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     prompt: prompt.text || pitchCopy(input.language, '商务演示', 'Business presentation') };
   const intakeText = pitchIntakeText(input.intake);
   const document = scenario === 'general-document' ? markdownSource(input.prompt, input.intake?.materials) : undefined;
-  const count = input.pageCount ?? (document === input.prompt ? undefined : pitchIntent(input.prompt).pageCount)
+  const count = input.pageCount ?? (document?.fromPrompt ? undefined : pitchIntent(input.prompt).pageCount)
     ?? (scenario === 'general-document' ? undefined : pitchIntent(intakeText).pageCount);
   if (scenario === 'general-document') input.language ??= documentLanguage(input.prompt, document);
   const guidedTheme = input.themeId
-    ?? (scenario === 'general-document' && document !== input.prompt ? documentTheme(input.prompt) : undefined)
+    ?? (scenario === 'general-document' && !document?.fromPrompt ? documentTheme(input.prompt) : undefined)
     ?? 'colliers-official';
   if (internal) {
     const documentPlan = scenario === 'general-document' ? buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count }) : undefined;

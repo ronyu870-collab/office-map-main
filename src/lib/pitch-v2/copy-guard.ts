@@ -86,7 +86,17 @@ const documentEntity = /[\p{Script=Han}]{1,24}(?:大学|学院|研究院|协会|
 const documentMoney = /[¥￥$€£]|人民币|美元|港元|欧元|英镑|\b(?:RMB|CNY|USD|EUR|GBP|dollars?|yuan)\b/iu;
 const documentDate = /(?:周|星期)[一二三四五六日天]|(?:本|下|上)(?:周|月|季度)|(?:明|今|去)年|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|June|July|August|September|October|November|December|(?:in|by|until) May)\b/iu;
 
-/** Require the complete source clause when a proposed addition contains a measurable or attributed claim. */
+const chineseDocumentRule = /禁止|嚴禁|严禁|不得|不准|不可|不能|不可以|不允许|不允許|不予|不必|不需|不用|无须|無須|无需|無需|免于|免於|免除|免审|免審|免予|免经|免經|未经|未經|未获|未獲|尚未|暂未|暫未|未开通|未開通|未启用|未啟用|未开放|未開放|未生效|未通过|未通過|不适用|不適用|无效|無效|例外|除非|仅限|僅限|只限|只能|仅可|僅可|方可|才可|才能|仅在|僅在|只有|一律|必须|必須|务必|務必|应当|應當|须经|須經|须先|須先|需经|需經|需先|应先|應先|须由|須由|获准|獲准|准许|准許|允许|允許|可以|可直接|可以直接/u;
+const englishDocumentRule = /\b(?:no|not|never|without|cannot|must|shall|required|mandatory|optional|prohibit\w*|forbid\w*|disallow\w*|ban(?:s|ned)?|allow\w*|permit\w*|authori[sz]e\w*|waive\w*|exempt\w*|exception\w*|unless|only (?:if|when|after|before|with|for|by|once)|may only|(?:after|before|subject to|upon|pending) (?:prior )?(?:approval|authorization|consent|permission|sign-off)|eligible|ineligible|need(?:s)? to|need not|do(?:es)?n['’]t|can['’]t|mustn['’]t|isn['’]t|aren['’]t|won['’]t)\b/iu;
+
+const chineseRuleAction = /(?:有权|有權|无权|無權|可|须|須|需|应|應)(?:经|經|先|事先|直接)?(?:审批|審批|批准|报销|報銷|签字|簽字|授权|授權|访问|訪問|查阅|查閱|进入|進入|放行|核验|核驗|复核|複核)/u;
+
+export function hasDocumentRule(value: string) {
+  const text = value.normalize('NFKC');
+  return chineseDocumentRule.test(text) || chineseRuleAction.test(text) || englishDocumentRule.test(text);
+}
+
+/** Require the complete source clause for new measurable, attributed or normative copy. */
 export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage) {
   const clauses = (text: string) => text.normalize('NFKC').split(/[。!?;、\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
     .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -94,7 +104,7 @@ export function groundedDocumentCopy(value: string, evidence: string, language?:
   if (!safeModelCopy(value, { language, propertyEvidence: evidence })) return false;
   return clauses(value).every(clause => known.has(clause.toLowerCase())
     || !(protectedClause(clause) || documentCount.test(clause) || documentEntity.test(clause)
-      || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause)));
+      || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause) || hasDocumentRule(clause)));
 }
 
 export function advisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {

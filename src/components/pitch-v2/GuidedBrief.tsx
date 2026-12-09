@@ -64,7 +64,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   const language = draft.language ?? draft.interview?.language;
   const materials = draft.attachments?.flatMap(file => file.text ? [{ text: file.text }] : []);
   const source = markdownSource(draft.prompt, materials);
-  const direct = Boolean(source && pitchIntent([draft.prompt, source].join('\n'), undefined, draft.selectedScenario, true).scenario === 'general-document');
+  const direct = Boolean(source && pitchIntent([draft.prompt, ...materials?.map(({ text }) => text) ?? []].join('\n'), undefined, draft.selectedScenario, true).scenario === 'general-document');
   const inheritsProjectLanguage = Boolean((draft.projectId || draft.handoff?.caseProject) && !language);
 
   function themeCard(id: PitchThemeId) {
