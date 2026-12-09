@@ -4,9 +4,10 @@ import { STUDIO_THEME } from "../design/theme";
 import { layoutSlides } from "../layout/engine";
 import type { SlideContent } from "../contracts/content";
 import type { ProjectContext } from "../workspace/protocol";
-import { readProposalBrief } from "./proposal-brief";
+import { proposalRequestSchema, readProposalBrief } from "./proposal-brief";
 import { proposalRevisionRequestSchema } from "./proposal-edit-intent";
 import { planProposalRevision, type PreviewProposalQuarter, type ProposalRevisionServices } from "./proposal-revision-runtime";
+import { resolveProposalScope } from "./proposal-runtime";
 
 vi.mock("../data/store", async importOriginal => {
   const actual = await importOriginal<typeof import("../data/store")>();
@@ -34,6 +35,8 @@ let scene: Awaited<ReturnType<typeof layoutSlides>>[number];
 let firstPageOrigin: "data" | "asset";
 let separateSnapshot: boolean;
 let comparisons: boolean;
+let researchHandoff: boolean;
+let scopes: unknown[];
 let availableQuarters: { year: number; quarter: number }[];
 let revisionDeck: { id: string; content: SlideContent; manual?: true }[] | undefined;
 let themes: { id: string; current_version: number }[];
@@ -47,34 +50,39 @@ beforeEach(() => {
   firstPageOrigin = "data";
   separateSnapshot = false;
   comparisons = false;
+  researchHandoff = false;
+  scopes = [];
   revisionDeck = undefined;
   themes = [];
   projectContext = { business: "市场报告" };
   availableQuarters = [{ year: 2026, quarter: 1 }, { year: 2026, quarter: 2 }, { year: 2026, quarter: 3 }];
   quarterRpc.mockReset().mockImplementation((action, args) => {
-    if (action === "ai_query_authority") return { abortSignal: async () => ({ error: null, data: {
-      allowed: true, access_policy: "admin-only/1", actor_id: identity.actorId, effective_user_id: identity.effectiveUserId,
+    if (action === (researchHandoff ? "ai_query_authority" : "pitch_query_authority")) return { abortSignal: async () => ({ error: null, data: {
+      allowed: true, access_policy: researchHandoff ? "admin-only/1" : "pitch-admin-default/1", actor_id: identity.actorId, effective_user_id: identity.effectiveUserId,
       session_id: identity.sessionId, policy_version: "query/1", permission_revision: permissionRevision,
       capabilities: ["query:catalog", "query:quarter", "export:internal"], fields: ["netEffectiveRent"],
       all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
     } }) };
-    if (action === "ai_query_available_periods") return { abortSignal: async () => ({ error: null, data: {
+    if (action === (researchHandoff ? "ai_query_available_periods" : "pitch_query_available_periods")) return { abortSignal: async () => ({ error: null, data: {
       version: "authorized-periods/1", permission_revision: permissionRevision, read_at: "2026-11-27T01:00:00Z", inventory_time: "current_catalog",
       fields: args.p_fields, truncated: false, periods: availableQuarters,
     } }) };
     throw new Error("Unexpected metadata lookup");
   });
   vi.mocked(pitchRpc).mockReset().mockImplementation(async (_ctx, command) => {
-    if (command.action === "catalog") return { themes };
+    if (command.action === "catalog") return { themes, scopes };
     if (command.action === "workspace_document_bindings") {
       const period = { year: 2026, quarter: 2 };
       return (separateSnapshot ? [sourceId, separateAsset] : [sourceId]).map((assetId, index) => ({
         asset_id: assetId, asset_version: 1, generation_id: projectId, snapshot_index: index,
         binding: { domain: "quarter", permissionRevision, policyVersion: "query/1" },
         has_research: false, compares_quarters: comparisons, parameters: {
-          templateId: "project-comparison", buildingIds: [buildingId], submarkets: ["CBD"], inventory: "all_authorized",
-          period, start: period, end: period, fields: ["netEffectiveRent"], direction: "asc", chart: "table",
+          templateId: researchHandoff ? "quarter-market-summary" : "project-comparison", buildingIds: [buildingId], submarkets: ["CBD"], inventory: "all_authorized",
+          period, start: period, end: period, fields: researchHandoff ? [] : ["netEffectiveRent"], direction: "asc", chart: "table",
           from: "2026-01-01", to: "2026-12-31", leaseSource: "combined", measure: "count",
+          ...(researchHandoff && { analysisResult: { requestId: projectId, resultId: sourceId, plan: {
+            operation: "list", scope: { inventory: "all_authorized", buildingIds: [buildingId], submarkets: ["CBD"] }, fields: ["netEffectiveRent"], period,
+          } } }),
         },
       }));
     }
@@ -245,13 +253,27 @@ describe("proposal revision transaction previews", () => {
       changes: [{ slideId: firstPage }, { slideId: secondPage }],
     }));
     const result = await planProposalRevision(context, request("整套更新到最新正式季度"), { previewQuarter: review });
-    expect(quarterRpc).toHaveBeenCalledWith("ai_query_available_periods", expect.objectContaining({
+    expect(quarterRpc).toHaveBeenCalledWith("pitch_query_available_periods", expect.objectContaining({
       p_building_ids: [buildingId], p_submarkets: ["CBD"], p_inventory: "all_authorized", p_fields: ["netEffectiveRent"],
     }));
     expect(result).toMatchObject({ status: "ready", scope: "document",
       command: { action: "apply_data_refresh", period: { year: 2026, quarter: 3 }, fingerprint: latestFingerprint } });
     await expect(planProposalRevision(context, request("整套更新到2026Q4"), review)).resolves.toMatchObject({ status: "unavailable" });
     expect(review).toHaveBeenCalledOnce();
+  });
+
+  it("keeps research handoffs on their original AI query authority", async () => {
+    researchHandoff = true;
+    const review: PreviewProposalQuarter = async (_ctx, command) => ({
+      projectVersion: 4, period: command.period, fingerprint: latestFingerprint, changed: true, needsConclusionReview: false,
+      changes: [{ slideId: firstPage }, { slideId: secondPage }],
+    });
+    await expect(planProposalRevision(context, request("整套更新到最新正式季度"), review)).resolves.toMatchObject({
+      status: "ready", command: { period: { year: 2026, quarter: 3 } },
+    });
+    expect(quarterRpc.mock.calls.map(([name]) => name)).toEqual([
+      "ai_query_authority", "ai_query_available_periods", "ai_query_authority",
+    ]);
   });
 
   it("requires one atomic snapshot and an available historical baseline for quarter comparisons", async () => {
@@ -269,6 +291,21 @@ describe("proposal revision transaction previews", () => {
       status: "ready", command: { period: { year: 2026, quarter: 2 } },
     });
     expect(review).toHaveBeenCalledOnce();
+  });
+});
+
+it("uses a concrete proposal scope for a wildcard grant and honors the existing project's scope", async () => {
+  const grant = { organizationId: "colliers-china", region: null, city: null, businessLine: null,
+    canGenerate: true, canClientExport: true, canExternalAi: true };
+  scopes = [grant];
+  const input = proposalRequestSchema.parse({ question: "准备市场季度报告", audience: "client" });
+  await expect(resolveProposalScope(context, input)).resolves.toMatchObject({
+    scope: { organizationId: "colliers-china", region: "华北", city: "北京", businessLine: "研究" }, grant,
+  });
+  await expect(resolveProposalScope(context, { ...input, projectId })).rejects.toThrow("PITCH_DENIED");
+  scopes = [{ ...grant, organizationId: "test", canExternalAi: false }];
+  await expect(resolveProposalScope(context, { ...input, projectId })).resolves.toMatchObject({
+    scope: { organizationId: "test", region: "华北", city: "北京", businessLine: "office" }, grant: { canExternalAi: false },
   });
 });
 

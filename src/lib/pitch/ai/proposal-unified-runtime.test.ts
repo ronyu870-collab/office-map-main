@@ -266,6 +266,31 @@ describe("authorized proposal recipe sources", () => {
     await expect(directProposal(promotion(), director, signal)).resolves.toMatchObject({ status: "unavailable", code: "authorization-denied" });
   });
 
+  it("keeps the formal quarter page when the default Pitch grant cannot read the photo or map", async () => {
+    const { director, readers, signal } = fixture();
+    const context = contextWithDossier(id(42));
+    const dataVersion = "quarter/1";
+    const canSkipDeniedVisuals = vi.fn().mockResolvedValue(true);
+    readers.load.mockResolvedValue({
+      ...context,
+      buildings: context.buildings.map(building => ({ ...building, quarter: {
+        netEffectiveRent: { state: "valid", value: 246, unit: "CNY/m2/month", permission: "authorized", disclosure: "internal" },
+      } })),
+      bindings: [{ domain: "quarter", policyVersion: "pitch-admin-default/1", permissionRevision: "a".repeat(64),
+        dataVersion, dataAsOf: date }],
+      results: [{ ...context.results[0], id: "selected-buildings", binding: { domain: "quarter", dataVersion, disclosure: "internal" } }],
+    });
+    readers.photos.mockRejectedValue(new Error("QUERY_DENIED"));
+    readers.location.mockRejectedValue(new Error("QUERY_DENIED"));
+    const compose = createUnifiedProposalComposer({ signal } as PitchContext, { ...readers, canSkipDeniedVisuals }, director.compose);
+    const result = await directProposal(promotion(), { ...director, compose }, signal);
+    if (result.status !== "ready") throw new Error(result.code);
+    expect(result.snapshot.visuals).toEqual([]);
+    expect(result.pages.some(page => page.content.title === "该季度正式租赁市场指标" &&
+      JSON.stringify(page.content.blocks).includes("246"))).toBe(true);
+    expect(canSkipDeniedVisuals).toHaveBeenCalledOnce();
+  });
+
   it("pins an explicitly approved team version while keeping the other recipes free of library filler", async () => {
     const { director, signal } = fixture();
     const assetId = id(30);

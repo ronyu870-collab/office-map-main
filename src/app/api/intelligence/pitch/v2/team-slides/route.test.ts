@@ -101,6 +101,7 @@ it.each([
 });
 
 it('旧团队记录中的来源标记在清洗前拦截，普通收藏照常加载', async () => {
+  mocks.service.rpc.mockReturnValueOnce(chain(true));
   mocks.user.from.mockReturnValueOnce(chain([
     { id: randomUUID(), slide: { ...draft, sourceRecordId: randomUUID() }, created_by: owner },
     { id: randomUUID(), slide: { ...draft, sourceNote: 'Colliers market statistics' }, created_by: owner },
@@ -123,7 +124,7 @@ it('将团队容量冲突映射为明确的中文错误', async () => {
 it('列表走 RLS，删除走受控 RPC，匿名和代操作被拒绝', async () => {
   mocks.user.from.mockReturnValueOnce(chain([{ id, slide: draft, created_by: randomUUID() }]));
   mocks.service.from.mockReturnValue(chain({ role: 'editor' }));
-  mocks.service.rpc.mockReturnValue(chain(null, { code: '42501' }));
+  mocks.service.rpc.mockReturnValueOnce(chain(true)).mockReturnValue(chain(null, { code: '42501' }));
   expect(await (await GET(request('GET'))).json()).toMatchObject({ items: [{ id, canDelete: false }] });
   expect((await DELETE(request('DELETE', undefined, '?id=' + id))).status).toBe(403);
   expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_remove', { p_actor: owner, p_session: sessionId, p_id: id });
@@ -131,4 +132,11 @@ it('列表走 RLS，删除走受控 RPC，匿名和代操作被拒绝', async ()
   mocks.verify.mockResolvedValue({ actorId: owner, effectiveUserId: randomUUID() });
   expect((await POST(request('POST', { id, slide: draft }))).status).toBe(403);
   expect(mocks.user.from).toHaveBeenCalledTimes(1);
+});
+
+it('团队列表拒绝没有收藏权限的身份', async () => {
+  mocks.service.rpc.mockReturnValueOnce(chain(false));
+  expect((await GET(request('GET'))).status).toBe(403);
+  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_has_access', { p_actor: owner, p_session: sessionId });
+  expect(mocks.user.from).not.toHaveBeenCalled();
 });

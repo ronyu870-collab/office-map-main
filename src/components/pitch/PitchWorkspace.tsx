@@ -24,6 +24,10 @@ import {
 import { useAppSession } from "@/src/components/SessionProvider";
 import { WorkspaceShell } from "@/src/components/layout";
 import { AppHeader, Button, Dialog, IconButton } from "@/src/components/ui";
+import { useImpersonation } from "@/src/contexts/ImpersonationContext";
+import { pitchAccessIssue, pitchResponseError, type PitchAccessIssue } from "../pitch-v2/client";
+import { PitchAccessNotice } from "../pitch-v2/PitchAccessNotice";
+import { getImpersonationTargetUserId } from "@/src/services/impersonationHeaders";
 import { getSessionIdFromAccessToken } from "@/src/utils/authSession";
 import { supabase } from "@/src/services/supabaseClient";
 import type { AuthSessionResult } from "@/src/services/Auth";
@@ -40,6 +44,7 @@ import {
   type ProjectContext,
 } from "@/src/lib/pitch/workspace/protocol";
 import type { PitchScope } from "@/src/lib/pitch/contracts/content";
+import { pitchCreationScopes, scopeCovers } from "@/src/lib/pitch/contracts/scope";
 import {
   recipeSchema,
   type Generation,
@@ -54,7 +59,6 @@ import {
   type Draft,
   type Catalog,
   type Call,
-  type Grant,
 } from "./workspace/client";
 import { TemplatePicker, type Template } from "./workspace/TemplatePicker";
 import { TemplateParameters, BuildingPicker, defaultDynamicParameters } from "./workspace/Parameters";
@@ -150,12 +154,6 @@ const proposalStarts = [
   { title: "季度市场报告", question: "用最新正式季度制作北京写字楼市场报告。" },
   { title: "单楼项目推介", question: "为五矿广场制作项目推介。" },
 ];
-function scopeCovers(grant: Grant | PitchScope, scope: PitchScope) {
-  return grant.organizationId === scope.organizationId &&
-    (grant.region === null || grant.region === scope.region) &&
-    (grant.city === null || grant.city === scope.city) &&
-    (grant.businessLine === null || grant.businessLine === scope.businessLine);
-}
 const businessCatalog = z.object({
   recipes: z.array(recipeSchema),
   dynamic: z.array(
@@ -173,11 +171,8 @@ type AuxiliaryAction = typeof auxiliaryActions[number];
 
 export function PitchWorkspace() {
   const leave = React.useRef<(() => Promise<boolean>) | null>(null);
-  const { session, status } = useAppSession(),
-    router = useRouter();
-  React.useEffect(() => {
-    if (status === "unauthenticated") router.replace("/login");
-  }, [status, router]);
+  const { session, status } = useAppSession();
+  const { isImpersonating } = useImpersonation();
   return (
     <WorkspaceShell header={<AppHeader title="PPT Studio" homeHref="/" onHomeNavigate={event => {
       if (leave.current) {
@@ -185,8 +180,12 @@ export function PitchWorkspace() {
         trackGuardedNavigation(leave.current());
       }
     }} />}>
-      {status !== "authenticated" || !session ? (
+      {status === "loading" ? (
         <p className={styles.content}>正在读取登录状态…</p>
+      ) : isImpersonating || (session && session.user.id !== session.session.user.id) ? (
+        <PitchAccessNotice issue="impersonation" />
+      ) : !session ? (
+        <PitchAccessNotice issue="session" />
       ) : (
         <Studio
           key={JSON.stringify([
@@ -213,7 +212,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     [catalog, setCatalog] = React.useState<Catalog | null>(null),
     [business, setBusiness] = React.useState<z.infer<typeof businessCatalog>>(),
     [capabilities, setCapabilities] = React.useState<z.infer<typeof capabilitySchema>>(),
-    [auxiliaryErrors, setAuxiliaryErrors] = React.useState<AuxiliaryAction[]>([]),
+    [auxiliaryErrors, setAuxiliaryErrors] = React.useState<Partial<Record<AuxiliaryAction, PitchAccessIssue>>>({}),
     [auxiliaryPending, setAuxiliaryPending] = React.useState(false),
     [templateCategory, setTemplateCategory] = React.useState<"all" | "favorites">("all"),
     [handoff, setHandoff] = React.useState<(PitchHandoffNavigation & { destination?: HandoffDestination }) | null>(null),
@@ -348,15 +347,18 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       path: "workspace" | "business" | "library" | "ai" | "" = "workspace",
       signal?: AbortSignal,
     ) => {
-      if (session.user.id !== session.session.user.id)
-        throw new WorkspaceError("请先退出模拟身份。", 401);
+      if (session.user.id !== session.session.user.id || getImpersonationTargetUserId())
+        throw new WorkspaceError("请退出模拟身份后再打开 PPT Studio。", 403, "PITCH_IMPERSONATION");
       const lifetime = life.current.signal;
       const parent = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
       const readsResult = path === "workspace" && (input.action === "get" || input.action === "status");
       return withRequestTimeout(readsResult || !write ? 25_000 : 60_000, parent, async signal => {
-        const { data } = await supabase.auth.getSession();
+        const { data, error } = await supabase.auth.getSession();
         signal.throwIfAborted();
-        if (data.session?.user.id !== session.session.user.id)
+        if (error && (!error.status || error.status === 429 || error.status >= 500)) throw error;
+        if (!data.session)
+          throw new WorkspaceError("登录已失效，请重新登录。", 401);
+        if (data.session.user.id !== session.session.user.id)
           throw new WorkspaceError("账号已切换，请重新进入工作台。", 401);
         const query = new URLSearchParams(
           Object.entries(input)
@@ -379,12 +381,8 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
           },
         );
         if (!response.ok) {
-          const body = await response.json();
-          throw new WorkspaceError(
-            body.error ?? "操作未完成，请重试。",
-            response.status,
-            typeof body.code === "string" ? body.code : undefined,
-          );
+          const failure = await pitchResponseError(response, "操作未完成，请重试。");
+          throw new WorkspaceError(failure.message, failure.status, failure.code);
         }
         return (
           input.action === "download"
@@ -403,17 +401,17 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       controller.abort();
     };
   }, [cancelProjectOpen]);
-  const [catalogError, setCatalogError] = React.useState(false);
+  const [catalogError, setCatalogError] = React.useState<PitchAccessIssue>();
   React.useEffect(() => {
     const controller = new AbortController();
     void call<Catalog>({ action: "catalog" }, false, "", controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setCatalog(value);
-      setCatalogError(false);
+      setCatalogError(undefined);
       const params = new URLSearchParams(window.location.search);
       if (!params.has("project") && params.get("panel") === "admin" && value.scopes.some(scope => scope.canAdmin)) setPanel("admin");
-    }).catch(() => {
-      if (!controller.signal.aborted) setCatalogError(true);
+    }).catch(error => {
+      if (!controller.signal.aborted) setCatalogError(pitchAccessIssue(error));
     });
     return () => controller.abort();
   }, [call, catalogAttempt]);
@@ -434,10 +432,15 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
     };
     const results = await Promise.allSettled(names.map(name => requests[name]()));
     if (signal.aborted) return;
-    setAuxiliaryErrors(previous => [
-      ...previous.filter(name => !names.includes(name)),
-      ...names.filter((_, index) => results[index].status === "rejected"),
-    ]);
+    setAuxiliaryErrors(previous => {
+      const next = { ...previous };
+      results.forEach((result, index) => {
+        const name = names[index];
+        if (result.status === "rejected") next[name] = pitchAccessIssue(result.reason);
+        else delete next[name];
+      });
+      return next;
+    });
     setAuxiliaryPending(false);
   }, [call]);
   React.useEffect(() => {
@@ -1003,9 +1006,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
       });
     });
   }
-  const grants = catalog?.scopes.filter(
-    (s): s is Grant & PitchScope => s.canGenerate && !!s.region && !!s.city && !!s.businessLine,
-  ) ?? [];
+  const grants = pitchCreationScopes(catalog?.scopes.filter(scope => scope.canGenerate) ?? []);
   const canPlanClient = (scope: PitchScope) => !!catalog?.scopes.some(grant =>
     grant.canGenerate && grant.canClientExport && scopeCovers(grant, scope));
   const homeGrant = grants.length === 1 ? grants[0] : undefined;
@@ -1544,6 +1545,10 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
   const availableTabs = tabs.filter(tab => tab.id !== "admin" || canManage);
   const saveLabel = conflict ? "版本冲突" : saving ? "正在保存…" : saveFailed ? "保存失败"
     : dirty || objectSelection.dirty ? "待保存" : "已保存";
+  if (catalogError) return <PitchAccessNotice issue={catalogError} className={styles.notice}
+    retry={() => { setCatalogError(undefined); setCatalogAttempt(value => value + 1); }} />;
+  const auxiliaryIssue = (["impersonation", "session", "denied"] as const).find(issue => Object.values(auxiliaryErrors).includes(issue));
+  const retryableAuxiliary = auxiliaryActions.filter(name => auxiliaryErrors[name] === "unavailable");
   return (
     <div className={styles.studio} data-workbench={panel === "quick" && !!detail || undefined}
       style={{
@@ -1615,19 +1620,16 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
           <Button onClick={() => void run(conflictCopy)}>将编辑另存副本</Button>
         </div>
       )}
-      {catalogError && <div className={styles.notice}>
-        <p role="status">工作台配置暂时不可用。</p>
-        <Button variant="ghost" onClick={() => setCatalogAttempt(value => value + 1)}>重试工作台配置</Button>
-      </div>}
-      {auxiliaryErrors.length > 0 && <div className={styles.notice}>
-        <p role="status">部分模板、偏好或楼宇查询功能暂时不可用。</p>
+      {catalog && auxiliaryIssue && <PitchAccessNotice issue={auxiliaryIssue} className={styles.notice} />}
+      {catalog && !auxiliaryIssue && retryableAuxiliary.length > 0 && <div className={styles.notice}>
+        <p role="alert">部分工作台设置未能加载，请重试。</p>
         <Button variant="ghost" loading={auxiliaryPending} onClick={() => {
           setAuxiliaryPending(true);
-          void loadAuxiliary(auxiliaryErrors, life.current.signal);
-        }}>重试辅助设置</Button>
+          void loadAuxiliary(retryableAuxiliary, life.current.signal);
+        }}>重试</Button>
       </div>}
       {!catalog && panel !== "projects" && panel !== "quick" && panel !== "recovery" ? (
-        !catalogError && <p className={styles.content}>正在读取工作台…</p>
+        <p className={styles.content}>正在读取工作台…</p>
       ) : (
         <>
           {panel === "templates" && (

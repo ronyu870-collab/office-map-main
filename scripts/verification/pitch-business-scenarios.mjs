@@ -27,7 +27,7 @@ export async function verifyPitchBusiness({app,db,owner,other,admin,scope,call,l
  });
  let projectId,exportId;
  await check('business HTTP composes corporate, multiple team members, cases, research and actual formal data into editable PPTX',async()=>{
-  if(!(await db.query("select to_regprocedure('private.ai_query_authority(uuid,uuid,uuid)') fn")).rows[0].fn)await installPitchDataFixture({setup:db});
+  await installPitchDataFixture({setup:db});
   await db.query('update private.ai_query_control set enabled=true');await grantQuery({setup:db},admin.id,{capabilities:['query:catalog','query:brochure','query:quarter','export:internal'],fields:['height','floors','parking','totalArea','vacantArea','netEffectiveRent']});
   await db.query("notify pgrst,'reload schema'");
   const part=(templateId,assetIds)=>({mode:assetIds.length>1?'semi-dynamic':'static',templateId,assetIds,length:'detailed',allowFallback:false,variant:'standard'});

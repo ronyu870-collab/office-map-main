@@ -34,12 +34,12 @@ try {
   assert.equal(rows.length,26);assert.ok(rows.some(r=>r.relname==='pitch_v2_team_slides'));assert.ok(rows.every(r=>r.relrowsecurity));
   for(const r of rows)assert.equal((await db.setup.query("select has_table_privilege('authenticated',$1,'INSERT') allowed",[r.relname])).rows[0].allowed,false);
  });
- await check('only the server role can enter the current Pitch RPC through its invoker wrapper',async()=>{
+ await check('only the server role can enter the public Pitch RPC',async()=>{
   const signatures=['public.pitch_studio_access(uuid,uuid,jsonb)','private.pitch_studio_access(uuid,uuid,jsonb)',
    'private.pitch_studio_access_before_document_audit(uuid,uuid,jsonb)'];
   for (const role of ['service_role','authenticated','anon']) {
    const {rows}=await db.setup.query('select signature, has_function_privilege($1::name, signature, \'EXECUTE\') allowed from unnest($2::text[]) as f(signature)',[role,signatures]);
-   assert.deepEqual(rows.map(row=>row.allowed),role==='service_role'?[true,true,false]:[false,false,false]);
+   assert.deepEqual(rows.map(row=>row.allowed),role==='service_role'?[true,false,false]:[false,false,false]);
   }
   await db.setup.query('set role anon');
   try {await assert.rejects(db.setup.query('select public.pitch_studio_access($1,$2,$3)',[OWNER,sessionFor(OWNER),{action:'catalog'}]),e=>e.code==='42501');}

@@ -23,6 +23,7 @@ export type UnifiedProposalReaders = {
     buildingId: string; primary: Photo | null; alternatives: readonly Photo[]; cover?: { reference: Photo };
   }[]>;
   location(ctx: PitchContext, selection: LocationSelection, targetId?: string): Promise<VisualRead>;
+  canSkipDeniedVisuals?(ctx: PitchContext): Promise<boolean>;
   stacking?(ctx: PitchContext, buildingId: string): Promise<VisualRead>;
   historicalAppendix?(ctx: PitchContext, buildingId: string, theme: DesignTheme): ReturnType<typeof readStackingAppendix>;
 };
@@ -60,11 +61,12 @@ function allows(reference: VisualAssetReference, kind: VisualAssetReference["kin
     && reference.buildingIds.length > 0 && (!ids || reference.buildingIds.every(id => ids.includes(id)));
 }
 
-async function optionalVisual<T>(read: Promise<T>, missing: T, signal: AbortSignal): Promise<T> {
+async function optionalVisual<T>(read: Promise<T>, missing: T, signal: AbortSignal, canSkipDenied?: () => Promise<boolean>): Promise<T> {
   try {
     return await read;
   } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof Error && error.message === "QUERY_DENIED" && await canSkipDenied?.()) return missing;
     if (error instanceof Error && ["PITCH_PHOTO_CATALOG_UNAVAILABLE", "PITCH_VISUAL_SCOPE_TOO_LARGE",
       "PITCH_VISUAL_SOURCE_UNAVAILABLE"].includes(error.message)) return missing;
     throw error;
@@ -88,12 +90,14 @@ async function readVisuals(ctx: PitchContext, brief: ProposalBrief, authorized: 
   const focused = promotion || brief.scenario === "leasing-agency";
   const market = brief.scenario === "market-report";
   const comparison = !focused && !market;
+  let skipDenied: Promise<boolean> | undefined;
+  const allowMissing = () => skipDenied ??= readers.canSkipDeniedVisuals?.(ctx) ?? Promise.resolve(false);
   const [photos, targetMap, candidatesMap, marketMap, stacking] = await Promise.all([
-    ids.length && !market ? optionalVisual(readers.photos(ctx, { buildingIds: ids, use: promotion ? "profile" : "comparison" }), [], ctx.signal) : [],
-    focused && target ? optionalVisual(readers.location(ctx, { buildingIds: [target] }, target), null, ctx.signal) : null,
+    ids.length && !market ? optionalVisual(readers.photos(ctx, { buildingIds: ids, use: promotion ? "profile" : "comparison" }), [], ctx.signal, allowMissing) : [],
+    focused && target ? optionalVisual(readers.location(ctx, { buildingIds: [target] }, target), null, ctx.signal, allowMissing) : null,
     (comparison || brief.scenario === "leasing-agency") && ids.length > 1
-      ? optionalVisual(readers.location(ctx, { buildingIds: ids }), null, ctx.signal) : null,
-    market ? optionalVisual(readers.location(ctx, { city: brief.city, submarkets: brief.submarkets }), null, ctx.signal) : null,
+      ? optionalVisual(readers.location(ctx, { buildingIds: ids }), null, ctx.signal, allowMissing) : null,
+    market ? optionalVisual(readers.location(ctx, { city: brief.city, submarkets: brief.submarkets }), null, ctx.signal, allowMissing) : null,
     !market && target && readers.stacking ? optionalVisual(readers.stacking(ctx, target), null, ctx.signal) : null,
   ]);
   ctx.signal.throwIfAborted();

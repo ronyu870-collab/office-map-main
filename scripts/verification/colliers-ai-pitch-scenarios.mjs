@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadPitchMigrations } from '../../supabase/tests/pitch-studio/migrations.mjs';
+import { ensurePitchExecutionMigrations } from '../../supabase/tests/pitch-studio/business-data-fixture.mjs';
 
 const scope = { organizationId: 'synthetic-org', region: '华北', city: '北京', businessLine: 'office' };
 const theme = { themeId: 'colliers-default-v1', themeVersion: 2 };
@@ -13,6 +14,7 @@ export async function installPitchHandoffFixture(sql, owner, secondReader) {
     create table if not exists storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text,name text);
     alter table storage.objects enable row level security`);
   await loadPitchMigrations(sql);
+  await ensurePitchExecutionMigrations(sql);
   await sql.query('update private.pitch_control set enabled=true');
   await sql.query(`insert into private.pitch_grants(user_id,organization_id,region,city,business_line,can_generate,valid_until,granted_by)
     select uid,'synthetic-org','华北','北京','office',true,now()+interval '1 day',$1

@@ -114,7 +114,7 @@ function ctx(uid) {
                 );
                 return { data: result.rows[0].result, error: null };
               }
-              const keys = rpcOrder[name];
+              const keys = rpcOrder[name.replace(/^pitch_query_/, 'ai_query_')];
               assert.ok(keys);
               const query = `select public.${name}(${keys.map((_, i) => "$" + (i + 1)).join(",")}) result`;
               const result = await db.setup.query(

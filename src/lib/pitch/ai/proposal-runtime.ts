@@ -11,6 +11,7 @@ import { requestFromProposalBrief } from "../business/unified-context-protocol";
 import { aliases, readPitchCatalogMetadata } from "../business/unified-catalog";
 import { dynamicParametersSchema, type DynamicParameters } from "../business/protocol";
 import { scopeSchema } from "../contracts/content";
+import { pitchCreationScopes, scopeCovers } from "../contracts/scope";
 import { pitchRpc, type PitchContext } from "../data/store";
 import { studioRegistry } from "../data/renderWorkflow";
 import { PRESENTATION_THEME_CANDIDATES } from "../design/theme";
@@ -27,22 +28,26 @@ import type { ProposalPageReview } from "./proposal-page-protocol";
 import { sealProposalInterpretation } from "./proposal-interpretation-receipt";
 import { missingProposalTheme, requestedProposalTheme } from "./proposal-theme";
 
-const grantSchema = scopeSchema.extend({ canGenerate: z.boolean(), canClientExport: z.boolean(), canExternalAi: z.boolean() }).strip();
-const parseScope = (raw: z.infer<typeof grantSchema>) => scopeSchema.parse({
-  organizationId: raw.organizationId, region: raw.region, city: raw.city, businessLine: raw.businessLine,
-});
+const grantSchema = scopeSchema.extend({
+  region: scopeSchema.shape.region.nullable(), city: scopeSchema.shape.city.nullable(), businessLine: scopeSchema.shape.businessLine.nullable(),
+  canGenerate: z.boolean(), canClientExport: z.boolean(), canExternalAi: z.boolean(),
+}).strip();
 
 export async function resolveProposalScope(ctx: PitchContext, input: ProposalRequest, city?: string | null) {
   const project = input.projectId ? await getWorkspace(ctx, input.projectId) : null;
   const { scopes } = z.object({ scopes: z.array(grantSchema) }).parse(await pitchRpc(ctx, { action: "catalog" }));
   const grants = scopes.filter(grant => grant.canGenerate && (input.audience !== "client" || grant.canClientExport));
-  const candidates = project ? grants.filter(grant => grant.organizationId === project.project.organization_id
-    && grant.region === project.project.region && grant.city === project.project.city && grant.businessLine === project.project.business_line)
-    : grants.filter(grant => !city || grant.city.normalize("NFKC") === city.normalize("NFKC"));
+  const candidates = project ? [{
+    organizationId: project.project.organization_id, region: project.project.region,
+    city: project.project.city, businessLine: project.project.business_line,
+  }] : pitchCreationScopes(grants.filter(grant => !city || grant.city === null || grant.city.normalize("NFKC") === city.normalize("NFKC")), city ?? undefined);
   if (!candidates.length) throw new Error("PITCH_DENIED");
   if (candidates.length !== 1) throw new Error("PITCH_PROPOSAL_SCOPE_REQUIRED");
+  const scope = candidates[0];
+  const matching = grants.filter(grant => scopeCovers(grant, scope));
+  if (!matching.length) throw new Error("PITCH_DENIED");
   return {
-    scope: parseScope(candidates[0]), grant: candidates[0],
+    scope, grant: matching.find(grant => grant.canExternalAi) ?? matching[0],
     defaults: project ? { buildingIds: project.workspace.context.buildingIds, targetClient: project.workspace.context.client || undefined } : undefined,
   };
 }
@@ -52,11 +57,11 @@ export function createProposalDirectorPorts(ctx: PitchContext, overrides: Partia
     scope: (input, signal) => resolveProposalScope({ ...ctx, signal }, input, input.city),
     buildings: async ({ city, submarkets, matching }, signal) => {
       assertBeijingMarket(city);
-      const authority = await loadDataAuthority(ctx.client, ctx.identity, signal);
+      const authority = await loadDataAuthority(ctx.client, ctx.identity, signal, "pitch");
       const [catalogue] = await readQuerySnapshots(ctx.client, ctx.identity, authority,
         { operation: "list", scope: { inventory: matching ? "tracked" : "all_authorized", ...(submarkets.length ? { submarkets } : {}) }, fields: [], period: null }, signal);
       const metadata = matching ? await readPitchCatalogMetadata({ ...ctx, signal }, catalogue.rows) : null;
-      const fresh = await loadDataAuthority(ctx.client, ctx.identity, signal);
+      const fresh = await loadDataAuthority(ctx.client, ctx.identity, signal, "pitch");
       if (fresh.permissionRevision !== authority.permissionRevision || fresh.policyVersion !== authority.policyVersion) throw new Error("QUERY_DENIED");
       return catalogue.rows.flatMap(building => {
         const meta = metadata?.get(building.id);
@@ -68,7 +73,7 @@ export function createProposalDirectorPorts(ctx: PitchContext, overrides: Partia
     inventory: (input, signal) => readProposalMatchingInputs({ ...ctx, signal }, input),
     periods: async ({ city, submarkets, buildingIds, scenario }, signal) => {
       assertBeijingMarket(city);
-      const authority = await loadDataAuthority(ctx.client, ctx.identity, signal);
+      const authority = await loadDataAuthority(ctx.client, ctx.identity, signal, "pitch");
       if (!authority.grants.includes("query:quarter") || !authority.grants.includes("export:internal")) {
         if (scenario === "leasing-agency" || scenario === "building-promotion") return [];
         throw new Error("QUERY_DENIED");
@@ -81,9 +86,11 @@ export function createProposalDirectorPorts(ctx: PitchContext, overrides: Partia
       return available.periods.map(period => ({ period: quarterKey(period), status: "formal" }));
     },
     compose: createUnifiedProposalComposer(ctx, {
-      load: (actor, brief) => loadUnifiedPitchContext(actor, requestFromProposalBrief(brief)),
+      load: (actor, brief) => loadUnifiedPitchContext(actor, requestFromProposalBrief(brief), "pitch"),
       photos: (actor, selection) => getBuildingPhotoChoices(actor, selection, selection.buildingIds[0]),
       location: readPitchLocation,
+      canSkipDeniedVisuals: async actor =>
+        (await loadDataAuthority(actor.client, actor.identity, actor.signal, "pitch")).policyVersion === "pitch-admin-default/1",
       historicalAppendix: (actor, buildingId, theme) => readStackingAppendix(actor, buildingId, {}, 'internal', theme),
       options: async (actor, { projectId, brief }) => {
         const project = projectId ? (await getWorkspace(actor, projectId)).project : undefined;
@@ -135,7 +142,7 @@ function createStandardComposer(ctx: PitchContext): ProposalDirectorPorts["compo
       const replay = await composeArchivedAnalysis({ ...ctx, signal }, analysisResultId, brief);
       return { ...replay, gaps: [...replay.gaps, ...themeGaps], ...(theme ? { theme } : {}) };
     }
-    const trusted = await loadDataAuthority(ctx.client, ctx.identity, signal);
+    const trusted = await loadDataAuthority(ctx.client, ctx.identity, signal, "pitch");
     if (!trusted.grants.includes("export:internal")) throw new Error("QUERY_DENIED");
     const { allowedDynamic } = z.object({ allowedDynamic: z.array(z.string()) }).parse(
       await pitchRpc({ ...ctx, signal }, { action: "workspace_capabilities" }));

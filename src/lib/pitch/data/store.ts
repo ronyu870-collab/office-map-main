@@ -27,6 +27,7 @@ export async function pitchRpc(ctx: PitchContext, input: Record<string, unknown>
 async function callPitchRpc(ctx: PitchContext, input: Record<string, unknown>): Promise<unknown> {
   const { data, error } = await ctx.client.rpc('pitch_studio_access', { p_actor: ctx.identity.actorId, p_session: ctx.identity.sessionId, p_input: input }).abortSignal(ctx.signal);
   if (error) {
+    if (error.code === 'PT401') throw new Error('QUERY_UNAUTHENTICATED');
     if (error.code === '42501') throw new Error('PITCH_DENIED');
     if (error.code === '23505') throw new Error('PITCH_CONFLICT');
     if (error.message === 'PITCH_INVALID') throw new Error('PITCH_INVALID');

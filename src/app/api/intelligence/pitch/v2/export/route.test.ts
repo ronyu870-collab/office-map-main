@@ -61,7 +61,8 @@ describe('Pitch Studio V2 export security', () => {
   it('returns 403 when Pitch V2 is disabled', async () => {
     vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'false');
     expect((await post({ deck, format: 'pdf' })).status).toBe(403);
-    expect(mocks.verify).not.toHaveBeenCalled();
+    expect(mocks.verify).toHaveBeenCalledOnce();
+    expect(mocks.authority).not.toHaveBeenCalled();
   });
 
   it.each(['query:catalog', 'export:internal'])('returns 403 with only %s', async grant => {

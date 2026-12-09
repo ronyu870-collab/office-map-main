@@ -6,6 +6,7 @@ import type { QueryAuthority } from './admission';
 
 export type VerifiedQueryIdentity = Readonly<{ actorId: string; effectiveUserId: string; sessionId: string; expiresAt: number }>;
 export type DataAuthority = QueryAuthority & Readonly<{
+  source?: 'pitch';
   sessionId: string;
   allSubmarkets: boolean;
   submarkets: readonly string[];
@@ -42,21 +43,27 @@ const allowedSchema = z.strictObject({
   all_submarkets: z.boolean(), submarkets: z.array(z.string()), all_buildings: z.boolean(), building_ids: z.array(z.uuid()),
 });
 
+const pitchSchema = allowedSchema.extend({ access_policy: z.enum(['admin-only/1', 'pitch-admin-default/1']) });
+
 /** Fresh RPC on every execution boundary; never cached by account or JWT. */
-export async function loadDataAuthority(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal): Promise<DataAuthority> {
+export async function loadDataAuthority(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal,
+  source?: DataAuthority['source']): Promise<DataAuthority> {
   signal.throwIfAborted();
-  if (identity.expiresAt <= Date.now()) throw new Error('QUERY_DENIED');
-  const { data, error } = await client.rpc('ai_query_authority', {
+  if (identity.expiresAt <= Date.now()) throw new Error(source === 'pitch' ? 'QUERY_UNAUTHENTICATED' : 'QUERY_DENIED');
+  const args = {
     p_actor: identity.actorId, p_effective: identity.effectiveUserId, p_session: identity.sessionId,
-  }).abortSignal(signal);
+  };
+  const rpc = source === 'pitch' ? client.rpc('pitch_query_authority', args) : client.rpc('ai_query_authority', args);
+  const { data, error } = await rpc.abortSignal(signal);
   signal.throwIfAborted();
   if (error) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
-  if (data?.allowed === false) throw new Error('QUERY_DENIED');
-  const parsed = allowedSchema.safeParse(data);
+  if (data?.allowed === false) throw new Error(source === 'pitch' && data.reason === 'session' ? 'QUERY_UNAUTHENTICATED' : 'QUERY_DENIED');
+  const parsed = (source === 'pitch' ? pitchSchema : allowedSchema).safeParse(data);
   if (!parsed.success) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
   const authority = parsed.data;
   if (authority.actor_id !== identity.actorId || authority.effective_user_id !== identity.effectiveUserId || authority.session_id !== identity.sessionId) throw new Error('QUERY_DENIED');
   return {
+    ...(source && { source }),
     actorId: identity.actorId, effectiveUserId: identity.effectiveUserId, sessionId: identity.sessionId, sessionActive: true,
     policyVersion: authority.policy_version, permissionRevision: authority.permission_revision,
     grants: authority.capabilities, fields: authority.fields,

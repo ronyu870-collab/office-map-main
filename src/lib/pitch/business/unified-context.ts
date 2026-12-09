@@ -185,8 +185,8 @@ function marketComparisons(snapshots: FactSnapshot[], ids: ReadonlySet<string>, 
   ]);
 }
 
-async function capture(ctx: PitchContext, input: UnifiedPitchRequest): Promise<UnifiedPitchContext> {
-  const authority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal);
+async function capture(ctx: PitchContext, input: UnifiedPitchRequest, source: DataAuthority['source']): Promise<UnifiedPitchContext> {
+  const authority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal, source);
   if (!authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
 
   const gaps: PitchGap[] = [];
@@ -352,7 +352,7 @@ async function capture(ctx: PitchContext, input: UnifiedPitchRequest): Promise<U
     }
   }
   if (period && quarterly.length < 2) gaps.push({ section: 'history', reason: 'formal_history_not_available' });
-  const currentAuthority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal);
+  const currentAuthority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal, source);
   if (currentAuthority.permissionRevision !== authority.permissionRevision || currentAuthority.policyVersion !== authority.policyVersion
     || !currentAuthority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
   const researchEntries = research ? publishedResearch(research.snapshot, research.result) : [];
@@ -375,15 +375,15 @@ function periodsCanUseMetrics(fields: readonly NumericField[]) {
 const pending = new WeakMap<PitchContext, Map<string, Promise<UnifiedPitchContext>>>();
 
 /** Deduplicate concurrent reads for this verified request only. Every later read reauthorizes. */
-export function loadUnifiedPitchContext(ctx: PitchContext, raw: unknown): Promise<UnifiedPitchContext> {
+export function loadUnifiedPitchContext(ctx: PitchContext, raw: unknown, source?: DataAuthority['source']): Promise<UnifiedPitchContext> {
   const parsed = unifiedPitchRequestSchema.parse(raw);
   const input = { ...parsed, buildingIds: [...new Set(parsed.buildingIds.map(id => id.toLowerCase()))], submarkets: [...new Set(parsed.submarkets.map(normalizeMapSubmarket))].sort() };
-  const key = JSON.stringify(input);
+  const key = JSON.stringify([input, source]);
   const requests = pending.get(ctx) ?? new Map<string, Promise<UnifiedPitchContext>>();
   pending.set(ctx, requests);
   const current = requests.get(key);
   if (current) return current;
-  const result = capture(ctx, input).finally(() => requests.delete(key));
+  const result = capture(ctx, input, source).finally(() => requests.delete(key));
   requests.set(key, result);
   return result;
 }

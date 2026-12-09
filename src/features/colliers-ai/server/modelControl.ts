@@ -164,6 +164,7 @@ export function controlledSdkModel(input: {
   control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
   complexity?: ReturnType<typeof routeComplexity>;
   workload?: 'pitch-writing';
+  pitchPermissionRevision?: string;
   visionOnly?: boolean;
 }) {
   const { client, identity, control, requestId } = input;
@@ -176,7 +177,7 @@ export function controlledSdkModel(input: {
   let pending: { attempt: number; reserved: ModelCharge; sent: boolean } | undefined;
   let taskUsed: ModelCharge = { tokens: 0, estimatedUsd: 0 };
   const rpc = async (action: 'reserve' | 'settle', payload: object, signal: AbortSignal) => {
-    const { data, error } = await client.rpc('ai_model_budget', { p_actor: identity.actorId, p_session: identity.sessionId,
+    const { data, error } = await client.rpc(input.workload === 'pitch-writing' ? 'pitch_model_budget' : 'ai_model_budget', { p_actor: identity.actorId, p_session: identity.sessionId,
       p_request_id: requestId, p_action: action, p_input: payload }).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(4500)]));
     if (error || data?.allowed !== true) {
       signal.throwIfAborted();
@@ -203,7 +204,8 @@ export function controlledSdkModel(input: {
       || admission.route.registrationId !== sdk.route.registrationId || currentRoute.reasoningEffort !== route.reasoningEffort) throw new ColliersError('POLICY_DENIED');
     const reserved = admission.route.reservation;
     await rpc('reserve', { attempt: ++attempt, provider: admission.route.provider, modelId: admission.route.registrationId,
-      configurationVersion: live.version, reserveUsd: reserved.estimatedUsd }, signal);
+      configurationVersion: live.version, reserveUsd: reserved.estimatedUsd,
+      ...(workload === 'pitch-writing' && { permissionRevision: input.pitchPermissionRevision }) }, signal);
     // Record an acknowledged debit even if the request was cancelled while it was being reserved.
     pending = { attempt, reserved, sent: false };
     signal.throwIfAborted();

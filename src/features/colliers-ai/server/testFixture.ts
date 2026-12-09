@@ -73,7 +73,7 @@ export function fixture() {
     statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
     failTitleWrite?: boolean; missingCbdRent?: boolean;
     beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; missingMetricPeriod?: typeof q2; submarketProfileMarkets?: string[];
-    deniedFields?: string[]; authorizedBuildings?: string[];
+    deniedFields?: string[]; authorizedBuildings?: string[]; pitchExternalAi?: boolean;
     marketValues?: (id: string, period: typeof q2) => MarketValues;
     formalRentPeriods?: (ids: string[] | null) => (typeof q2)[];
     noFormalPeriods?: boolean; truncatedPeriods?: boolean; stackingDenied?: boolean; stackingMaxBuildings?: number;
@@ -104,7 +104,7 @@ export function fixture() {
       feedback.set(key, args);
       return response(true);
     }
-    if (name === 'ai_query_authority') {
+    if (name === 'ai_query_authority' || name === 'pitch_query_authority') {
       return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
         policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants.filter(grant =>
@@ -112,7 +112,7 @@ export function fixture() {
         fields: dataAuthority.fields.filter(field => !settings.deniedFields?.includes(field)), all_submarkets: true, submarkets: [],
         all_buildings: !settings.authorizedBuildings, building_ids: settings.authorizedBuildings ?? [] });
     }
-    if (name === 'ai_query_snapshot_read') {
+    if (name === 'ai_query_snapshot_read' || name === 'pitch_query_snapshot_read') {
       const fields = args.p_fields as string[];
       const periods = args.p_periods as { year: number; quarter: number }[];
       const submarkets = args.p_submarkets as string[] | null;
@@ -140,7 +140,7 @@ export function fixture() {
       return response({ ...syntheticQ3, permission_revision: settings.revision, fields, year: args.p_year, quarter: args.p_quarter,
         formal: { ...syntheticQ3.formal, valid_buildings: settings.coverageCounts?.[key] ?? syntheticQ3.formal.valid_buildings } });
     }
-    if (name === 'ai_query_available_periods') {
+    if (name === 'ai_query_available_periods' || name === 'pitch_query_available_periods') {
       const fields = args.p_fields as string[];
       const rentPeriods = fields.includes('netEffectiveRent') ? settings.formalRentPeriods?.(args.p_building_ids as string[] | null) : undefined;
       return response({ version: 'authorized-periods/1', permission_revision: settings.revision,
@@ -236,6 +236,9 @@ export function fixture() {
       documents: [{ id: documentId, buildingId, title: '合成楼书', version: revision, sha256: revision, mime: 'application/pdf',
         size: 512, date: null, updatedAt: date, online: true, indexed: false }] });
     if (name === 'ai_control_runtime') return response(control);
+    if (name === 'pitch_model_budget') return response({
+      allowed: args.p_action !== 'reserve' || settings.pitchExternalAi !== false,
+    });
     if (name === 'ai_model_budget') return response({ allowed: true });
     if (name === 'ai_query_result_read') {
       const state = auditStates.get(String(args.p_request_id));

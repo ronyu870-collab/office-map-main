@@ -4,7 +4,7 @@ import { quarterKey } from "@/src/lib/intelligence/query/contracts";
 import { planMetrics, planOutputFields, type QueryPlan } from "@/src/lib/intelligence/query/plan";
 import type { NumericField } from "@/src/lib/intelligence/query/registry";
 import { loadDataAuthority } from "@/src/lib/intelligence/query/serverAuthority";
-import { quarterPlans } from "../business/adapter";
+import { pitchQuarterAuthoritySource, quarterPlans } from "../business/adapter";
 import { dynamicParametersSchema } from "../business/protocol";
 import { comparisonQuarters } from "../business/quarter-comparison";
 import { pitchRpc, type PitchContext } from "../data/store";
@@ -42,7 +42,7 @@ export async function resolveQuarterRevision(
   const sameCapture = (capture: typeof original | undefined) =>
     capture?.generation_id === original.generation_id && capture.snapshot_index === original.snapshot_index;
   if (selected.some(({ capture }) => !sameCapture(capture)) || related.filter(({ capture }) => sameCapture(capture)).length !== selected.length) return null;
-  const authority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal);
+  const authority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal, pitchQuarterAuthoritySource(original.parameters));
   if (!authority.grants.includes("query:quarter") || !authority.grants.includes("export:internal")
     || authority.permissionRevision !== original.binding.permissionRevision
     || authority.policyVersion !== original.binding.policyVersion) throw new Error("QUERY_DENIED");
