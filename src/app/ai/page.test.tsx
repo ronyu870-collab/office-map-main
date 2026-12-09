@@ -48,7 +48,7 @@ function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
 }
 
 function mockApi(options: {
-  status?: () => Response | Promise<Response>; chat?: (init?: RequestInit) => Response | Promise<Response>; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: () => Response;
+  status?: () => Response | Promise<Response>; chat?: (init?: RequestInit) => Response | Promise<Response>; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: (init?: RequestInit) => Response | Promise<Response>;
   feedback?: (init?: RequestInit) => Response;
   rename?: (init?: RequestInit) => Response | Promise<Response>;
   document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[]; list?: () => Response | Promise<Response>;
@@ -64,7 +64,7 @@ function mockApi(options: {
     if (path === `${api}/chat` && options.chat) return options.chat(init);
     if (path === `${api}/feedback` && options.feedback) return options.feedback(init);
     if (path === `${api}/knowledge/document` && options.document) return options.document(init);
-    if (path === `${api}/export` && options.export) return options.export();
+    if (path === `${api}/export` && options.export) return options.export(init);
     throw new Error(`Unexpected request ${path}`);
   });
 }
@@ -135,6 +135,56 @@ const output: ToolOutputPayload = {
     formalBuildings: 2, catalogBuildings: 12, coverageRatio: 2 / 12, reference: { source: 'quarterly_submissions', buildings: 8, latestFieldComplete: 3 },
     conflictingBuildings: 1, historical: false, comparability: 'unverified' },
 };
+
+it('仅在本轮获权产物达到门槛并收到保存回执后提供 ZIP，并发送正确的版本与回答 ID', async () => {
+  let complete!: () => void;
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  const internal = Promise.withResolvers<Response>();
+  const zip = () => new Response(new Uint8Array([0x50, 0x4b]), { headers: { 'content-type': 'application/zip' } });
+  const download = vi.fn<(init?: RequestInit) => Response | Promise<Response>>()
+    .mockReturnValueOnce(internal.promise).mockImplementation(zip);
+  mockApi({ export: download, chat: init => stream(writer => {
+    writer.enqueue({ type: 'start', messageId: 'bundle-assistant' });
+    writer.enqueue({ type: 'tool-input-available', toolName: 'query_market_trend', toolCallId: 'trend', input: {} });
+    writer.enqueue({ type: 'tool-output-available', toolCallId: 'trend', output: { ...output, clientExportable: true } });
+    sendText(writer, '市场趋势已整理。');
+    complete = () => finishTurn(writer, chatBody(init).message.id);
+  }) });
+  render(<AiPage />);
+  await sendQuestion();
+  expect(await screen.findByText('市场趋势已整理。')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '打包本轮成果' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '客户版打包' })).not.toBeInTheDocument();
+  await act(async () => complete());
+  fireEvent.click(await screen.findByRole('button', { name: '打包本轮成果' }));
+  expect(screen.getByRole('button', { name: '正在打包…' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '客户版打包' })).toBeDisabled();
+  await waitFor(() => expect(download).toHaveBeenCalledOnce());
+  await act(async () => internal.resolve(zip()));
+  fireEvent.click(screen.getByRole('button', { name: '客户版打包' }));
+  await waitFor(() => expect(mocks.createUrl).toHaveBeenCalledTimes(2));
+  expect(click).toHaveBeenCalledTimes(2);
+  expect(download.mock.calls.map(([init]) => JSON.parse(String(init?.body)))).toEqual(['internal', 'client'].map(variant => ({
+    conversationId: conversation.id, messageId: 'bundle-assistant', format: 'zip', variant,
+  })));
+});
+
+it.each([true, false])('只有达到各版本的产物门槛才显示打包，内部版可用 %s', async allowed => {
+  mockApi({ existing: true, detail: () => Response.json({ conversation, evidence: [], confirmedMessageIds: ['bundle-question'], messages: [
+    { id: 'bundle-question', role: 'user', parts: [{ type: 'text', text: '查询两类数据' }] },
+    { id: 'threshold', role: 'assistant', parts: [
+      { type: 'text', text: '两类表格已整理。' },
+      { type: 'tool-query_market_metrics', toolCallId: 'market', state: 'output-available', input: {}, output: { ...output, chart: undefined } },
+      { type: 'tool-search_vacant_units', toolCallId: 'vacants', state: 'output-available', input: {},
+        output: { ...output, chart: undefined, clientExportable: false, exportableRows: allowed ? output.exportableRows : undefined } },
+    ] },
+  ] }) });
+  render(<AiPage />);
+  await openHistory();
+  await screen.findByText('两类表格已整理。');
+  expect(!!screen.queryByRole('button', { name: '打包本轮成果' })).toBe(allowed);
+  expect(screen.queryByRole('button', { name: '客户版打包' })).not.toBeInTheDocument();
+});
 
 it.each(['horizontal', 'vertical'] as const)('renders a %s comparison bar chart', async orientation => {
   const first = { ...point, label: '金融街', y: 12, yText: '12' };
@@ -1953,4 +2003,55 @@ it('shows restricted expiry aggregates without collapsing sibling tables and app
   expect(composer).toHaveValue(`${draft}\n\n${question}`);
   expect(screen.getByText('已保留原草稿，并在末尾追加追问。')).toBeVisible();
   expect(chatCalls()).toHaveLength(0);
+});
+
+it.each([true, false])('keeps vacant units visible and hands selected buildings to Pitch when authorized (%s)', async allowed => {
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+  const first = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+  const second = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002';
+  const textCell = (value: string) => ({ kind: 'text', value, sourceIds: [] });
+  mockApi({ existing: true, detail: () => Response.json({
+    conversation,
+    messages: [{ id: 'vacant-units', role: 'assistant', parts: [
+      {
+        type: 'tool-search_vacant_units', toolCallId: 'vacant', state: 'output-available', input: {},
+        output: { status: 'ok', evidence: [reference], modelAllowed: true, clientExportable: false,
+          exportableRows: allowed ? ['unit-1', 'unit-2', 'unit-3'] : undefined, buildings: [{ buildingId: first }, { buildingId: second }],
+          table: { id: 'search_vacant_units', columns: [
+            { key: 'building', label: '楼宇', unit: null }, { key: 'unit', label: '单元', unit: null },
+          ], rows: [
+            { entityId: 'unit-1', buildingId: first, cells: { building: textCell('合成甲楼'), unit: textCell('A01') } },
+            { entityId: 'unit-2', buildingId: first, cells: { building: textCell('合成甲楼'), unit: textCell('A02') } },
+            { entityId: 'unit-3', buildingId: second, cells: { building: textCell('合成乙楼'), unit: textCell('B01') } },
+          ] } },
+      },
+      ...['search_buildings', 'rank_buildings'].map(toolName => ({
+        type: 'dynamic-tool', toolName, toolCallId: toolName, state: 'output-available', input: {},
+        output: { status: 'ok', evidence: [], modelAllowed: true,
+          table: { id: toolName, columns: [{ key: 'name', label: '楼宇', unit: null }],
+            rows: [{ entityId: toolName, cells: { name: textCell('其他合成楼宇') } }] } },
+      })),
+    ] }],
+    evidence: [],
+  }) });
+  render(<AiPage />);
+  fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
+  fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
+  const table = await screen.findByRole('table', { name: '跨楼空置房源检索' });
+  expect(screen.queryByRole('tablist', { name: '本轮数据视图' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /所选.*加入提案/ })).not.toBeInTheDocument();
+  fireEvent.click(within(table).getByRole('checkbox', { name: '选择 合成甲楼（A01）' }));
+  expect(within(table).getByRole('checkbox', { name: '选择 合成甲楼（A02）' })).toBeChecked();
+  fireEvent.click(within(table).getByRole('checkbox', { name: '选择 合成乙楼（B01）' }));
+  expect(screen.getByRole('link', { name: '在地图查看所选 2 栋' })).toHaveAttribute('href', expect.stringContaining(`candidate=${first}&candidate=${second}`));
+  expect(screen.getByRole('link', { name: '对比所选 2 栋' })).toHaveAttribute('href', expect.stringContaining(`competitors=${second}`));
+  expect(screen.queryByRole('button', { name: '客户版 Excel' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '加入提案' })).not.toBeInTheDocument();
+  const handoff = screen.queryByRole<HTMLAnchorElement>('link', { name: '所选 2 栋加入提案' });
+  if (allowed) {
+    expect(handoff).toBeVisible();
+    const url = new URL(handoff!.href);
+    expect(url.pathname).toBe('/intelligence/pitch');
+    expect(readPitchHandoff(url.hash)?.source).toEqual({ kind: 'buildings', buildingIds: [first, second] });
+  } else expect(handoff).toBeNull();
 });

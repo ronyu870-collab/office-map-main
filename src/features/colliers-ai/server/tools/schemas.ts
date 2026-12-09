@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { leasePlanSchema, profileFieldNames, quarterSchema } from '@/src/lib/business-core';
 import { hybridSearchInputSchema, knowledgeFiltersSchema, passageReadInputSchema } from '@/src/lib/shared-intelligence/knowledge';
 import { quarterKey } from '@/src/lib/intelligence/query/contracts';
+import { Decimal } from '@/src/lib/intelligence/query/decimal';
 
 const names = z.array(z.string().trim().min(1).max(80)).min(1).max(20);
 const buildingIds = z.array(z.uuid()).min(1).max(20);
@@ -14,7 +15,8 @@ const scope = {
   grade: z.enum(['a', 'b', 'park']).optional().describe('a 为甲级（含超甲级），b 为乙级，park 为产业园'),
 };
 const followup = { inherit: z.boolean().optional().describe('同主题追问为 true，只覆盖本次传入的筛选项。同主题若要求移除某筛选项，用 reset。'),
-  reset: z.array(z.enum(['submarkets', 'districts', 'buildingIds', 'grade', 'period', 'metric', 'metrics', 'from', 'to', 'category', 'industries', 'minArea', 'maxArea', 'minRent', 'maxRent', 'minVacantArea', 'maxVacantArea', 'minVacancyPct', 'maxVacancyPct', 'minHeight', 'maxHeight', 'minFloors', 'minParking'])).max(20).optional() };
+  reset: z.array(z.enum(['submarkets', 'districts', 'buildingIds', 'grade', 'period', 'metric', 'metrics', 'from', 'to', 'category', 'industries', 'minArea', 'maxArea', 'minRent', 'maxRent', 'minVacantArea', 'maxVacantArea', 'minVacancyPct', 'maxVacancyPct', 'minHeight', 'maxHeight', 'minFloors', 'minParking',
+    'minUnitArea', 'maxUnitArea', 'minFloorVacantArea', 'officeOnly', 'includeUnverified'])).max(20).optional() };
 const market = { ...scope, ...followup, metric: metric.optional() };
 const leases = {
   ...followup, source: leasePlanSchema.shape.source.optional(), from: leasePlanSchema.shape.from.optional(), to: leasePlanSchema.shape.to.optional(),
@@ -49,6 +51,7 @@ function validComparisonWindow(input: z.infer<typeof comparisonBase>) {
 const comparisonError = '指定单季度或 2 至 8 个季度，跨季时最多附查 10 项楼宇档案。';
 export const comparisonOptions = comparisonBase.refine(validComparisonWindow, comparisonError);
 const area = z.number().min(0).max(1e9);
+const vacantUnitBound = area.refine(value => Decimal.parse(value) !== null, '数值精度超出空置单元检索范围。');
 const statisticalScope = { ...scope, ...followup, period: quarterSchema };
 
 const leaseEconomicsOption = z.strictObject({
@@ -109,6 +112,19 @@ export const toolSchemas = {
   query_transaction_summary: z.strictObject({ ...leases, groupBy: leasePlanSchema.shape.groupBy.optional(), sort: leasePlanSchema.shape.sort.optional() }),
   query_transaction_records: z.strictObject({ ...leases, sort: z.enum(['area', 'period']).optional() }),
   query_inventory: z.strictObject({ building_id: z.uuid() }),
+  search_vacant_units: z.strictObject({
+    ...scope, ...followup,
+    minUnitArea: vacantUnitBound.optional().describe('单个空置单元的登记面积下限，平方米'),
+    maxUnitArea: vacantUnitBound.optional().describe('单个空置单元的登记面积上限，平方米'),
+    minFloorVacantArea: vacantUnitBound.optional().describe('同楼座同层的登记空置单元面积合计下限，平方米；用于查潜在同层拼租'),
+    maxRent: vacantUnitBound.max(1e6).optional().describe('最新正式季度楼宇净有效租金上限，元/平方米/月'),
+    officeOnly: z.boolean().optional().describe('默认 true，排除大堂、商业和停车楼层'),
+    includeUnverified: z.boolean().optional().describe('默认 false；仅在明确要求时纳入未核验或来源审核未通过的记录'),
+    sort: z.enum(['unitArea', 'floorVacantArea', 'rent', 'sourceDate']).optional(),
+    direction: z.enum(['asc', 'desc']).optional(),
+    limit: limit.max(50).optional().describe('默认返回 30 个单元'),
+  }).refine(p => p.minUnitArea === undefined || p.maxUnitArea === undefined || p.minUnitArea <= p.maxUnitArea,
+    { path: ['maxUnitArea'], message: '单元面积上限不能低于下限。' }),
   query_floor_info: z.strictObject({ building_id: z.uuid() }),
   get_building_assets: z.strictObject({ building_id: z.uuid() }),
   calculate_lease_economics: z.strictObject({
@@ -123,7 +139,7 @@ export const toolSchemas = {
 
 export const mapComparisonTools = ['compare_buildings', 'compare_brochure_clauses'] as const;
 export const mapGroupTools = ['search_buildings', 'rank_buildings', ...mapComparisonTools, 'query_market_metrics', 'query_market_trend',
-  'query_building_distribution', 'query_rent_vacancy_relationship', 'query_lease_expiry_leads',
+  'query_building_distribution', 'query_rent_vacancy_relationship', 'query_lease_expiry_leads', 'search_vacant_units',
   'check_period_coverage', 'query_transaction_summary', 'query_transaction_records'] as const;
 export const mapSingleTools = ['get_building_profile', 'query_inventory', 'query_floor_info', 'get_building_assets'] as const;
 export const mapContextTools = ['query_submarket_profile', 'query_future_supply', 'search_research_reports',

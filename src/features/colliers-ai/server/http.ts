@@ -35,6 +35,7 @@ import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatr
 import { feedbackReasons, type FeedbackReason } from '../feedback';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { buildTurnBundle } from './turnBundle';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const REQUEST_BODY_TIMEOUT_MS = 15_000;
@@ -56,13 +57,20 @@ const chatSchema = z.object({
 }).refine(data => (data.message !== undefined) !== (data.messages !== undefined));
 const evidenceIdSchema = z.string().regex(/^ev1-[a-f0-9]{64}$/);
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const exportSchema = z.strictObject({
+const evidenceExportSchema = z.strictObject({
   conversationId: z.uuid(),
   evidence: z.object({ evidenceId: evidenceIdSchema, digest: digestSchema }).passthrough(),
   format: z.enum(['xlsx', 'png']).default('xlsx'),
   variant: z.enum(['internal', 'client']).default('internal'),
   chartIndex: z.number().int().min(0).max(5).default(0),
 });
+const turnBundleSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.string().min(1).max(128),
+  format: z.literal('zip'),
+  variant: z.enum(['internal', 'client']).default('internal'),
+});
+const exportSchema = z.union([evidenceExportSchema, turnBundleSchema]);
 const feedbackSchema = z.strictObject({
   conversationId: z.uuid(),
   messageId: z.string().min(1).max(128),
@@ -486,7 +494,9 @@ function exportFilename(toolName: string, variant: 'internal' | 'client' = 'inte
 
 export const exportEvidence = withAiRequest(async data => {
   const { request, client, actor, authority } = data;
-  const { conversationId, evidence, format, variant, chartIndex } = exportSchema.parse(await body(request));
+  const input = exportSchema.parse(await body(request));
+  if (input.format === 'zip') return exportTurnBundle(data, input);
+  const { conversationId, evidence, format, variant, chartIndex } = input;
   if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
   const { turns } = await account(data, actor).read(conversationId);
   const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence[0]?.evidenceId === evidence.evidenceId);
@@ -562,7 +572,33 @@ export const exportEvidence = withAiRequest(async data => {
   }
 });
 
-function isTrustedEvidencePayload(input: z.infer<typeof exportSchema>['evidence'], stored: Evidence) {
+async function exportTurnBundle(data: RequestContext, { conversationId, messageId, variant }: z.infer<typeof turnBundleSchema>) {
+  const { request, client, actor, authority } = data;
+  const requestId = randomUUID();
+  const metadata = { conversationId, messageId, format: 'zip', variant };
+  const audit = await auditRequest(data, requestId, '', 'export', undefined, metadata);
+  try {
+    if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
+    const store = account(data, actor);
+    const { turns } = await store.read(conversationId);
+    const index = turns.findIndex(({ assistant }) => assistant.id === messageId);
+    if (index < 0) throw new ColliersError('NOT_FOUND');
+    const businessContext = context(client, request, actor);
+    const { bytes, filename, artifactCount, evidenceIds } = await buildTurnBundle(businessContext, turns[index], turns.slice(0, index + 1), variant);
+    const current = await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
+    if (!current.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
+    await store.read(conversationId);
+    const response = new Response(new Uint8Array(bytes), { headers: { ...privateHeaders, 'X-Colliers-Request-Id': requestId,
+      'Content-Type': 'application/zip', 'Content-Disposition': artifactContentDisposition(filename) } });
+    await audit.append(requestId, 'succeeded', { ...metadata, artifactCount, evidenceIds });
+    return response;
+  } catch (error) {
+    await audit.append(requestId, 'failed', { ...metadata, failureCode: errorDetails(error).error.code }).catch(() => undefined);
+    throw error;
+  }
+}
+
+function isTrustedEvidencePayload(input: z.infer<typeof evidenceExportSchema>['evidence'], stored: Evidence) {
   const keys = Object.keys(input);
   if (keys.length === 2) return true;
   if (keys.length === 5 && keys.every(key => ['evidenceId', 'digest', 'sourceVersion', 'period', 'quality'].includes(key))) {

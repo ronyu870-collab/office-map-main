@@ -17,7 +17,8 @@ export const businessSourceNames: Partial<Record<ToolName, string>> = {
   query_building_distribution: '季度楼宇分布', query_rent_vacancy_relationship: '同季租金与空置率样本',
   query_lease_expiry_leads: '租约到期线索',
   check_period_coverage: '季度覆盖核查', query_transaction_summary: '租赁成交台账', query_transaction_records: '租赁成交台账',
-  query_inventory: '楼层销控', query_floor_info: '楼层资料', query_map_selection: '地图选区资料', get_building_assets: '项目资料目录',
+  query_inventory: '楼层销控', search_vacant_units: '楼层销控', query_floor_info: '楼层资料',
+  query_map_selection: '地图选区资料', get_building_assets: '项目资料目录',
   calculate_lease_economics: '租期成本试算',
 };
 
@@ -25,6 +26,7 @@ const families: Partial<Record<ToolName, string>> = {
   query_market_metrics: 'market', check_period_coverage: 'market', query_market_trend: 'market',
   query_transaction_summary: 'lease', query_transaction_records: 'lease',
   search_buildings: 'buildings', rank_buildings: 'buildings',
+  search_vacant_units: 'vacantUnits',
   query_building_distribution: 'distribution', query_rent_vacancy_relationship: 'relationship',
 };
 const sharedScope = ['submarkets', 'districts', 'buildingIds', 'grade', 'period'];
@@ -69,16 +71,17 @@ export function inheritBusinessState(tool: ToolName, input: ToolInput, prior?: B
  * reconstructed from trusted results for the UI and never copied to provider prompts. */
 export function conversationMemory(messages: UIMessage[], disclosure: DisclosureMode = 'open') {
   return messages.slice(-16).flatMap(message => {
-    // Strict mode approvals bind a passage to its original destination.
-    if (disclosure === 'strict' && message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
-      && isKnowledgeTool(getToolName(part)))) return [];
+    // A saved answer can quote restricted inventory or a passage approved for another destination.
+    if (message.role === 'assistant' && message.parts.some(part => isToolUIPart(part)
+      && (getToolName(part) === 'search_vacant_units' || disclosure === 'strict' && isKnowledgeTool(getToolName(part))))) return [];
     const parts = message.parts.filter(part => part.type === 'text');
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];
   });
 }
 
 const filterKeys = new Set([...sharedScope, ...sharedKeys.lease, 'building_id', 'building_ids', 'fields', 'metric', 'metrics',
-  'start', 'end', 'periods', 'mode', 'groupBy', 'sort', 'field', 'minArea', 'maxArea', 'minRent', 'maxRent', 'edition', 'reportType']);
+  'start', 'end', 'periods', 'mode', 'groupBy', 'sort', 'field', 'minArea', 'maxArea', 'minRent', 'maxRent', 'edition', 'reportType',
+  'minUnitArea', 'maxUnitArea', 'minFloorVacantArea', 'officeOnly', 'includeUnverified']);
 const buildingResultTools = new Set<ToolName>(['search_buildings', 'rank_buildings', 'compare_buildings', 'get_building_profile', 'resolve_entities']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const sourceLimit = 8;
