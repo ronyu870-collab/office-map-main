@@ -8,6 +8,7 @@ const quantity = new RegExp(
 );
 const certification = /LEED|WELL|BREEAM|BOMA BEST|绿建星级|[一二两三四五]星(?:级)?|绿色建筑.{0,6}(?:认证|星级|标识)|铂金级?|金级|银级|认证.{0,6}(?:通过|获批|有效|达标)|(?:获得|已获|获评|通过|持有).{0,12}(?:认证|证书|标识)/iu;
 const endorsement = /背书|认证|获奖|获评|荣获|荣誉称号|权威认可|官方认可|战略合作|官方合作|合作伙伴|联合主办|联合发布|(?:与|和|同)[^，。；\n]{1,32}合作|\b(?:endorsed|endorsements?|accredited|accreditation|awarded|award[ -]winning|in (?:association|collaboration|partnership) with|partner(?:ed|s|ing) with|official partner|strategic partnership|co[ -]?(?:hosted|sponsored) by|recognized by)\b/iu;
+const officialSupport = /(?:人社部|人力资源和社会保障[部厅局]|教育[部厅局]|国务院|发改委|工信部|商务部|政府|主管部门|监管机构|行业协会|权威机构)[^。；\n]{0,20}(?:指导|支持|认可|批准|推荐|监制|主办|授权)|(?:指导|支持|认可|批准|推荐|监制|主办|授权)[^。；\n]{0,20}(?:人社部|人力资源和社会保障[部厅局]|教育[部厅局]|国务院|发改委|工信部|商务部|政府|主管部门|监管机构|行业协会|权威机构)|\b(?:guided|backed|supported|authorized|recommended) by (?:the )?(?:ministry|government|regulator|authorities)\b/iu;
 const englishInstitution = /\b(?:(?:[A-Z][\p{L}\p{N}'’&-]*[ \t]+){1,6}(?:University|College|Institute|Academy|School|Association|Foundation|Council|Consortium|Corporation|Group|Inc|LLC|Ltd|GmbH)|(?:University|College|Institute|Academy|School|Association|Foundation|Council)[ \t]+of[ \t]+[A-Z][\p{L}'’-]*)\b/u;
 const unsupportedFact = /https?:|已经|均已|已获|已确认|已通过|已交付|已入市|已签约|确保签约|保证|保底|必成|达到|领先|最优|\b(?:guaranteed|certified|approved)\b/iu;
 const englishCardinal = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)';
@@ -19,7 +20,7 @@ const count = `${countWord}(?:${countJoiner}(?:(?:and(?:${countJoiner}a)?|point)
 const timeUnit = '(?:(?:(?:business|working|calendar)[\\s-]+)?(?:seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?)|work[\\s-]?(?:days?|weeks?|hours?)|fortnights?|decades?)';
 const effortUnit = '(?:(?:person|man|staff|employee)[\\s-]+(?:hours?|days?|weeks?|months?|years?)|shifts?|sprints?|FTEs?)';
 const scaleUnit = '(?:per[\\s-]?cent|percentage[\\s-]+points?|square[\\s-]+(?:feet|foot|met(?:ers?|res?))|kilomet(?:ers?|res?)|met(?:ers?|res?)|acres?|hectares?|floors?|storeys?|stories|dollars?|euros?|pounds?|times?)';
-const countUnit = '(?:people|persons?|employees?|users?|clients?|customers?|teams?|projects?|orders?|deals?|contracts?|tasks?|steps?|stages?|phases?|units?|sites?|buildings?|pages?|slides?|seats?|workshops?|deliverables?|items?|milestones?|reports?|sessions?|meetings?|requests?|tickets?|copies?|participants?|applications?|accounts?|records?|locations?|offices?|workstreams?)';
+const countUnit = '(?:people|persons?|employees?|staff(?:[\\s-]+members?)?|hires?|candidates?|applicants?|schools?|universit(?:y|ies)|users?|clients?|customers?|teams?|projects?|orders?|deals?|contracts?|tasks?|steps?|stages?|phases?|units?|sites?|buildings?|pages?|slides?|seats?|workshops?|deliverables?|items?|milestones?|reports?|sessions?|meetings?|requests?|tickets?|copies?|participants?|applications?|accounts?|records?|locations?|offices?|workstreams?)';
 const measuredUnit = `(?:${timeUnit}|${effortUnit}|${scaleUnit}|${englishScale})`;
 const unitModifier = `(?:(?:full|half|entire|additional|extra|consecutive|successive|operating|pilot|planned|dedicated|active|new|signed|regional)${countJoiner}){0,2}`;
 const englishQuantity = new RegExp(
@@ -73,8 +74,27 @@ function safeModelCopy(value: string, { language, propertyEvidence }: CopyBounda
 function protectedClause(text: string) {
   const normalized = text.normalize('NFKC');
   return quantity.test(normalized) || certification.test(normalized) || unsupportedFact.test(normalized)
-    || endorsement.test(normalized) || englishInstitution.test(normalized)
+    || endorsement.test(normalized) || officialSupport.test(normalized) || englishInstitution.test(normalized)
     || englishQuantity.test(normalized) || rank.test(normalized);
+}
+
+const documentCount = new RegExp(
+  `[${hanNumber}]+\\s*(?:所|家|名|位|人|员|席|岗|场|份|项|次|门|类|组|支|校|批|城|万|亿|届|周|季度|个月)|百分之|千分之|\\b(?:${count}|dozens?|a couple of)\\b`,
+  'iu',
+);
+const documentEntity = /[\p{Script=Han}]{1,24}(?:大学|学院|研究院|协会|基金会|委员会|集团|有限公司|商圈|商务区|金融区|写字楼|综合体|大楼|商厦|购物中心)|哈佛|牛津|剑桥|清华|北大|国贸|银泰(?:汇|城|中心)?|万象(?:城|汇)|太古里|来福士|金融街|中关村|望京|酒仙桥|丽泽|燕莎|建国门/u;
+const documentMoney = /[¥￥$€£]|人民币|美元|港元|欧元|英镑|\b(?:RMB|CNY|USD|EUR|GBP|dollars?|yuan)\b/iu;
+const documentDate = /(?:周|星期)[一二三四五六日天]|(?:本|下|上)(?:周|月|季度)|(?:明|今|去)年|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|June|July|August|September|October|November|December|(?:in|by|until) May)\b/iu;
+
+/** Require the complete source clause when a proposed addition contains a measurable or attributed claim. */
+export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage) {
+  const clauses = (text: string) => text.normalize('NFKC').split(/[。!?;、\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
+    .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const known = new Set(clauses(evidence).map(clause => clause.toLowerCase()));
+  if (!safeModelCopy(value, { language, propertyEvidence: evidence })) return false;
+  return clauses(value).every(clause => known.has(clause.toLowerCase())
+    || !(protectedClause(clause) || documentCount.test(clause) || documentEntity.test(clause)
+      || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause)));
 }
 
 export function advisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {

@@ -114,7 +114,9 @@ describe('PPT Studio source-grounded generation', () => {
     const write = vi.fn<PitchWritingPort>();
     const deck = await generateDeckFromOutline(plan, book, { write });
     expectNoOfficeReads(book);
-    expect(write).not.toHaveBeenCalled();
+    const writing = write.mock.calls.map(([input]) => input);
+    expect(writing.map(({ stage }) => stage)).toEqual(expect.arrayContaining(['pages', 'insights']));
+    expect(writing.map(({ brief }) => brief).join(' ')).not.toMatch(forbidden);
     expect(deck.slides).toHaveLength(4);
     expect(deck.scenario).toBe(scenario);
     expect(deck.handoffFingerprint).toBeUndefined();
@@ -162,8 +164,9 @@ describe('PPT Studio source-grounded generation', () => {
     const plan = { ...outline('executive-report', pageCount), prompt: '经营汇报',
       intake: { answers: [{ id: 'decision', value: '批准增配现场培训名额' }],
         materials: [{ name: '运营纪要', text: '营收：人民币 860 万元\n完成率：98.25%' }] } };
-    const write = vi.fn<PitchWritingPort>().mockResolvedValueOnce({ pages: [{ pageId: 'summary', factIds: ['f9999'], body: '未经证实的 765432 元' }] })
+    const pages = vi.fn<PitchWritingPort>().mockResolvedValueOnce({ pages: [{ pageId: 'summary', factIds: ['f9999'], body: '未经证实的 765432 元' }] })
       .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    const write = vi.fn<PitchWritingPort>(input => input.stage === 'pages' ? pages(input) : Promise.resolve({ insights: {} }));
     const baseline = await generateDeckFromOutline(plan, book);
     await expect(generateDeckFromOutline(plan, book, { write })).resolves.toEqual({
       ...baseline, generation: { engineMode: 'structured', fallback: true },
@@ -171,7 +174,7 @@ describe('PPT Studio source-grounded generation', () => {
     await expect(generateDeckFromOutline(plan, book, { write })).resolves.toEqual({
       ...baseline, generation: { engineMode: 'structured', fallback: true },
     });
-    expect(write.mock.calls.map(([request]) => request.stage)).toEqual(['pages', 'pages']);
+    expect(write.mock.calls.map(([request]) => request.stage)).toEqual(['pages', 'insights', 'pages', 'insights']);
     expectNoOfficeReads(book);
     expect(baseline.slides.map(slide => slide.id)).toEqual(plan.slides.map(slide => slide.id));
     expect(JSON.stringify(baseline)).toContain('98.25%');

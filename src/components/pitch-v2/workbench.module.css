@@ -131,6 +131,8 @@
 .modeSwitcher button { min-height: 38px; padding: 5px 15px; border: 0; border-radius: 5px; color: var(--muted); background: transparent; font: inherit; font-size: 14px; font-weight: 600; }
 .modeSwitcher button:hover:not(:disabled) { color: var(--brand); background: #f1f2eb; }
 .modeSwitcher button[aria-pressed='true'] { color: var(--brand); background: #fcfcf8; }
+.documentMode { margin-block-start: 10px; }
+.documentMode button { min-block-size: 44px; }
 .guidedWorkspace { padding-block: clamp(26px, 4.4vh, 54px) clamp(34px, 6vh, 70px); }
 .guidedBrief h1, .interview h1 { margin: 0; line-height: 1.15; font-size: clamp(37px, 3.8vw, 65px); text-wrap: balance; }
 .guidedChoices { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: clamp(30px, 5vw, 78px); margin-block: 32px 27px; }

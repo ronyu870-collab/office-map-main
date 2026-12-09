@@ -1,6 +1,6 @@
 import {
   compactDocumentText, markdownBlockText, pitchDatePrefix as datePrefix, pitchDocumentPair as detailPair,
-  pitchMetricHeading, pitchNoteCopy, pitchRosterHeading, pitchTimelineHeading, visiblePitchCopy,
+  pitchMetricHeading, pitchNoteCopy, pitchRosterHeading, pitchTimelineCopy, pitchTimelineHeading, visiblePitchCopy,
 } from './document-copy';
 import { matchingPitchText } from './intake';
 import { pitchCopy, type PitchLanguage } from './locale';
@@ -85,10 +85,12 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     if (date) {
       const [, when, detail] = date;
       const label = detailPair.exec(detail);
-      return { period: compactDocumentText(when, 34), ...documentNote({ name: label?.[1] ?? '', body: label?.[3] ?? detail }) };
+      return { period: compactDocumentText(when, 34), ...(label
+        ? { heading: label[1], body: label[3] } : pitchTimelineCopy(detail, when)) };
     }
     if (order || name && is(pitchTimelineHeading)) {
-      return { period: order ?? name, ...(order ? documentNote({ name, body }) : pitchNoteCopy(body)) };
+      const period = order ?? name;
+      return { period, ...(order && name ? documentNote({ name, body }) : pitchTimelineCopy(body, period)) };
     }
   });
   const streams = named.map(({ name, body }) => {

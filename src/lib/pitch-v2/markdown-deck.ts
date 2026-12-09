@@ -1,6 +1,6 @@
 import { cleanPitchText, isPitchContactResidue, type PitchIntake } from './intake';
 import { createDocumentPage } from './document-page';
-import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, visiblePitchCopy } from './document-copy';
+import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { pitchModelInstruction } from './copy-guard';
 import { MAX_PITCH_COMPARISON_COLUMNS, type PitchThemeId } from './types';
 import type { PitchLanguage } from './locale';
@@ -74,7 +74,7 @@ function cells(line: string) {
   return value.split(/(?<!\\)\|/).map(cell => cell.trim());
 }
 
-function parseBlocks(lines: string[], language?: PitchLanguage): MarkdownBlock[] {
+export function parseDocumentBlocks(lines: string[], language?: PitchLanguage): MarkdownBlock[] {
   const result: MarkdownBlock[] = [];
   const clean = (line: string) => documentText(line, language);
   for (let i = 0; i < lines.length; i++) {
@@ -241,8 +241,18 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   const title = (candidate && readableHeading(candidate)) || lines
     .map(line => heading.exec(line)?.[2]).filter(text => text !== undefined).map(readableHeading).find(Boolean) || fallback;
   const pages: MarkdownPage[] = [];
+  const timelines = new Set<string>();
   const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true, itemOffset?: number, grouped?: MarkdownPage['grouped']) => {
-    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped });
+    const page = { id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped };
+    if (!divider && listCapacity(title, blocks) === 5) {
+      const slide = createDocumentPage(page, sourceLanguage);
+      if (slide.kind === 'timeline') {
+        const key = pitchTimelineKey(title, slide.milestones);
+        if (timelines.has(key)) return;
+        timelines.add(key);
+      }
+    }
+    pages.push(page);
   };
   const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
     if (divider) return append(title, blocks, sectionTitle, true);
@@ -295,7 +305,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     explicit.forEach((section, index) => {
       const first = section.findIndex(line => line.trim());
       const head = heading.exec(section[first]);
-      const blocks = parseBlocks(section.slice(head ? first + 1 : first), sourceLanguage);
+      const blocks = parseDocumentBlocks(section.slice(head ? first + 1 : first), sourceLanguage);
       if (index === 0 && head?.[1] === '#' && blocks.length <= 1 && blocks.every(block => block.kind === 'text')) {
         intro = blocks;
       } else {
@@ -320,7 +330,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   });
   const shortPages = Boolean(pageCount && pageCount > sections.length + 2);
   const content = sections.flatMap(section => {
-    const blocks = parseBlocks(section.lines, sourceLanguage);
+    const blocks = parseDocumentBlocks(section.lines, sourceLanguage);
     if (section.introductory && (firstH1 >= 0 || metadataTitle) && blocks[0]?.kind === 'text') intro = [blocks.shift()!];
     return !blocks.length && (section.introductory || !keepEmptySections) ? [] : [{ ...section, blocks }];
   });
@@ -393,6 +403,10 @@ export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCoun
     if (!page.divider) translationSources.set(page.id, { title: page.title, body });
     return { ...page, title, sectionTitle, blocks: [{ kind: 'text' as const, text: 'To translate from Chinese source' }] };
   });
+  const introduction = parsed.intro.map(markdownBlockText).join('\n');
+  if (!translationSources.size && (containsHan(parsed.title) || containsHan(introduction))) {
+    translationSources.set('document-cover', { title: parsed.title, body: introduction || parsed.title });
+  }
   return {
     ...parsed, pages, translationSources,
     title: containsHan(parsed.title) ? 'Presentation' : parsed.title,

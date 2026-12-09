@@ -20,9 +20,10 @@ export const modelSchema = z.strictObject({
 export type RegisteredModel = z.infer<typeof modelSchema>;
 export const SLOW_CHAT_OUTPUT_TOKENS = 8192;
 export const SLOW_CHAT_TIMEOUT_MS = 35_000;
+export const DEEP_CHAT_TIMEOUT_MS = 80_000;
 export const requestLimitsSchema = z.strictObject({
   tokens: z.number().int().min(1000).max(60000), usd: z.number().min(.000001).max(5),
-  outputTokens: z.number().int().min(256).max(SLOW_CHAT_OUTPUT_TOKENS), timeoutMs: z.number().int().min(1000).max(SLOW_CHAT_TIMEOUT_MS),
+  outputTokens: z.number().int().min(256).max(SLOW_CHAT_OUTPUT_TOKENS), timeoutMs: z.number().int().min(1000).max(DEEP_CHAT_TIMEOUT_MS),
   attempts: z.number().int().min(1).max(10), tools: z.number().int().min(1).max(12),
 });
 export type RequestLimits = z.infer<typeof requestLimitsSchema>;
@@ -52,7 +53,11 @@ export function deploymentLimits(env: NodeJS.ProcessEnv = process.env): Omit<Req
   return { tokens: Math.floor(read('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)),
     usd: read('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5),
     outputTokens: Math.floor(read('AI_AGENT_MAX_OUTPUT_TOKENS', SLOW_CHAT_OUTPUT_TOKENS, 256, SLOW_CHAT_OUTPUT_TOKENS)),
-    timeoutMs: Math.floor(read('AI_AGENT_PROVIDER_TIMEOUT_MS', SLOW_CHAT_TIMEOUT_MS, 1000, SLOW_CHAT_TIMEOUT_MS)) };
+    timeoutMs: Math.floor(read('AI_AGENT_PROVIDER_TIMEOUT_MS', SLOW_CHAT_TIMEOUT_MS, 1000, DEEP_CHAT_TIMEOUT_MS)) };
+}
+
+export function deepDeploymentTimeout(env: NodeJS.ProcessEnv, limits: Pick<RequestLimits, 'timeoutMs'>) {
+  return env.AI_AGENT_PROVIDER_TIMEOUT_MS === undefined ? DEEP_CHAT_TIMEOUT_MS : limits.timeoutMs;
 }
 
 /** Validate against CURRENT registry and deployment boundaries, including rollback. */
@@ -67,7 +72,11 @@ export function validateControlConfig(raw: unknown, models: RegisteredModel[], e
     return model;
   };
   for (const [mode, policy] of Object.entries(value.modes)) {
-    for (const key of ['tokens', 'usd', 'outputTokens', 'timeoutMs'] as const) if (policy.limits[key] > hard[key]) throw new Error('CONTROL_DEPLOYMENT_LIMIT');
+    const timeoutMs = mode === 'deep' ? deepDeploymentTimeout(env, hard)
+      : Math.min(hard.timeoutMs, SLOW_CHAT_TIMEOUT_MS);
+    for (const key of ['tokens', 'usd', 'outputTokens', 'timeoutMs'] as const) {
+      if (policy.limits[key] > (key === 'timeoutMs' ? timeoutMs : hard[key])) throw new Error('CONTROL_DEPLOYMENT_LIMIT');
+    }
     const modeHard = mode === 'quick' ? { attempts: 4, tools: 4 } : mode === 'professional' ? { attempts: 8, tools: 10 } : { attempts: 10, tools: 12 };
     if (policy.limits.attempts > modeHard.attempts || policy.limits.tools > modeHard.tools) throw new Error('CONTROL_DEPLOYMENT_LIMIT');
     find(policy.model, true, policy.limits.outputTokens);

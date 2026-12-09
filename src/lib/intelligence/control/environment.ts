@@ -1,7 +1,7 @@
 import { REGISTERED_AGENT_TOOL_NAMES } from '../agent/toolRegistry';
 import { COLLIERS_AI_TOOL_NAMES } from '@/src/features/colliers-ai/tool-labels';
 import { deepSeekModelForMode } from '../agent/modelProvider';
-import { deploymentLimits, modelSchema, type RegisteredModel } from './config';
+import { deepDeploymentTimeout, deploymentLimits, modelSchema, type RegisteredModel } from './config';
 
 export const GOVERNABLE_TOOL_NAMES = new Set<string>([
   ...REGISTERED_AGENT_TOOL_NAMES,
@@ -31,5 +31,5 @@ export function environmentControl(env:NodeJS.ProcessEnv=process.env) {
     const model=env[`OPENAI_AGENT_MODEL_${mode}`]?.trim()||env.OPENAI_AGENT_MODEL?.trim();
     if(model&&/^(?:gpt-|o[134](?:-|$))[a-zA-Z0-9._-]*$/.test(model))add('openai',model,Number(env.OPENAI_AGENT_INPUT_USD_PER_MILLION),Number(env.OPENAI_AGENT_OUTPUT_USD_PER_MILLION));
   }
-  return {models,tools:[...GOVERNABLE_TOOL_NAMES].sort(),limits:hard,invalid:hard===null,providers:{deepseek:{credentials:!!env.DEEPSEEK_API_KEY?.trim(),enabled:!!env.DEEPSEEK_API_KEY?.trim()},openai:{credentials:!!env.OPENAI_API_KEY?.trim(),enabled:env.AI_OPENAI_ENABLED==='true'}},fallback:env.AI_MODEL_FALLBACK_ENABLED==='true'};
+  return {models,tools:[...GOVERNABLE_TOOL_NAMES].sort(),limits:hard&&{...hard,deepTimeoutMs:deepDeploymentTimeout(env,hard)},invalid:hard===null,providers:{deepseek:{credentials:!!env.DEEPSEEK_API_KEY?.trim(),enabled:!!env.DEEPSEEK_API_KEY?.trim()},openai:{credentials:!!env.OPENAI_API_KEY?.trim(),enabled:env.AI_OPENAI_ENABLED==='true'}},fallback:env.AI_MODEL_FALLBACK_ENABLED==='true'};
 }

@@ -18,11 +18,14 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const id = text(128);
 const quarterLabel = text(40);
 const amount = z.number().nonnegative().nullish();
+export const pitchDocumentModeSchema = z.enum(['enrich', 'faithful']);
+export type PitchDocumentMode = z.infer<typeof pitchDocumentModeSchema>;
 const intakeFields = {
   scenario: pitchScenarioSchema.optional(),
   authoring: z.literal('guided').optional(),
   pageCount: z.number().int().min(1).max(MAX_PITCH_OUTLINE_BODY_PAGES).optional(),
   intake: pitchIntakeSchema.optional(),
+  documentMode: pitchDocumentModeSchema.optional(),
 };
 
 export const outlineBuildingCandidateSchema = z.object({
@@ -93,6 +96,8 @@ export const pitchOutlinePlanSchema = z.object({
   handoff: pitchHandoffNavigationSchema.optional(),
   projectId: z.uuid().optional(),
   privateBrief: z.literal(true).optional(),
+  modelWithheld: z.literal(true).optional(),
+  generationFallback: z.literal(true).optional(),
   briefMaterial: briefMaterialSchema.optional(),
   title: text(160),
   prompt: text(MAX_PITCH_BRIEF_LENGTH),
@@ -125,6 +130,8 @@ export const planRequestSchema = z.strictObject({
   projectId: z.uuid().optional(),
   prompt: text(MAX_PITCH_BRIEF_LENGTH),
   privateBrief: z.literal(true).optional(),
+  modelWithheld: z.literal(true).optional(),
+  generationFallback: z.literal(true).optional(),
   briefMaterial: briefMaterialSchema.optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
   pinnedBuildingIds: z.array(id).max(MAX_PITCH_CANDIDATES).optional(),

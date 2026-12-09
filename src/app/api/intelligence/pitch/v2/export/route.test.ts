@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { POST, maxDuration as exportDuration } from './route';
+import { maxDuration as interviewDuration } from '../interview/route';
 import { maxDuration as planDuration } from '../plan/route';
 import { maxDuration as generateDuration } from '../generate/route';
 import { maxDuration as refineDuration } from '../refine/route';
@@ -40,10 +41,10 @@ afterEach(() => {
 });
 
 it.each([
-  ['plan', planDuration], ['generate', generateDuration], ['refine', refineDuration],
-  ['export', exportDuration], ['download', downloadDuration], ['sync', syncDuration],
-])('allows 60 seconds for Pitch Studio V2 %s', (_route, duration) => {
-  expect(duration).toBe(60);
+  ['interview', interviewDuration, 120], ['plan', planDuration, 120], ['generate', generateDuration, 120], ['refine', refineDuration, 120],
+  ['export', exportDuration, 60], ['download', downloadDuration, 60], ['sync', syncDuration, 60],
+])('uses the configured execution budget for Pitch Studio V2 %s', (_route, duration, expected) => {
+  expect(duration).toBe(expected);
 });
 
 describe('Pitch Studio V2 export security', () => {

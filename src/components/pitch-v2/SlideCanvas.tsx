@@ -67,7 +67,8 @@ function Notes({ items, onChange, className, numbered, label = '要点', bounds,
       {bounds && items.length > bounds[0] && <ItemAction label={`删除${label} ${index + 1}`} onClick={() => onChange(removeAt(items, index))} />}
       {numbered && <span className={styles.noteNumber}>{String(index + 1).padStart(2, '0')}</span>}
       <div>
-        <h3><InlineText hideEmpty label={`${label} ${index + 1} 标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
+        <h3><InlineText hideEmpty label={`${label} ${index + 1} 标题`} value={numbered ? pitchSectionTitle(item.heading) : item.heading}
+          onChange={heading => edit({ heading })} /></h3>
         <p><InlineText hideEmpty label={`${label} ${index + 1} 正文`} value={item.body} onChange={body => edit({ body })} /></p>
       </div>
     </section>;

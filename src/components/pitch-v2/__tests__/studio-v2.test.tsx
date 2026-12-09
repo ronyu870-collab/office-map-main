@@ -34,7 +34,7 @@ function openLayout() {
 }
 
 describe('方案工作台', () => {
-  it('规划超过 60 秒后停止等待并可再次生成', async () => {
+  it('规划超过 120 秒后停止等待并可再次生成', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}));
     vi.stubGlobal('fetch', fetchMock);
     render(<PitchWorkbench userId="timeout-test" />);
@@ -44,7 +44,7 @@ describe('方案工作台', () => {
     fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
     fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
     expect(screen.getByRole('button', { name: '正在查资料、拟大纲…' })).toBeDisabled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
     expect(screen.getByRole('button', { name: '生成大纲' })).toBeEnabled();

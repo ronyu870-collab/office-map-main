@@ -639,7 +639,7 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 
 export function PitchStudioV2Preview({
   initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
-  initialRefineHistory, onRefineHistoryChange,
+  initialRefineHistory, onRefineHistoryChange, useModelRefinement,
 }: {
   initialDeck: PitchDeck;
   onBack?: () => void;
@@ -655,6 +655,7 @@ export function PitchStudioV2Preview({
   downloadPlan?: PitchOutlinePlan | null;
   candidates?: OutlineBuildingCandidate[];
   onSyncBuildings?: (deck: PitchDeck, buildingIds: string[], signal: AbortSignal) => Promise<{ deck: PitchDeck; summary: string }>;
+  useModelRefinement?: boolean;
   onRefine?: (input: RefinePitchRequest, signal: AbortSignal) => Promise<RefinePitchResult>;
   loadBuildingPhotos?: (buildingIds: string[], signal: AbortSignal) => Promise<AuthorizedBuildingPhoto[]>;
 }) {
@@ -1010,7 +1011,9 @@ export function PitchStudioV2Preview({
       const history = turns.filter(turn => !turn.undone).slice(-MAX_REFINE_CONTEXT_TURNS)
         .map(({ instruction, summary, scope, slideId }) => sanitizeRefineTurn({ instruction, summary, scope, slideId }, privateNotes));
       const payload = { deck, activeSlideId: active.id, scope, instruction: text, scenario: deck.scenario, history, gapPath: requestGap?.path };
-      const result = onRefine ? await onRefine(payload, signal) : await refinePitchDeck(payload, { signal });
+      const result = onRefine ? await onRefine(payload, signal)
+        : useModelRefinement ? await pitchRequest<RefinePitchResult>('refine', payload, signal)
+          : await refinePitchDeck(payload, { signal });
       if (signal.aborted || refineRequest.current !== controller) return;
       const { instruction: safeInstruction, summary } = sanitizeRefineTurn({ instruction: text, summary: result.summary }, privateNotes);
       if (result.rejected) { setRefineFeedback({ text: summary, error: true }); return; }
@@ -1161,6 +1164,10 @@ export function PitchStudioV2Preview({
         {saveStatus && <span role="status">{saveStatus}</span>}
       </div>}
       <InterviewNotices notices={intakeNotices} />
+      {deck.generation?.fallback && <p role="status" className={styles.generationNotice}>
+        {pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
+          'Some content was prepared from the supplied material because AI editing did not complete.')}
+      </p>}
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
           onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />

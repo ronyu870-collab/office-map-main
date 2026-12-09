@@ -18,7 +18,7 @@ import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intak
 import { interviewQuestion, isInterviewQuestionId, usableInterviewAnswer } from '@/src/lib/pitch-v2/interview-questions';
 import { pitchInterviewResponseSchema, type PitchInterviewAnswer, type PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { BriefAttachments } from './BriefAttachments';
-import { defaultStudioTheme, GuidedBrief } from './GuidedBrief';
+import { defaultStudioTheme, DocumentModeChoice, GuidedBrief } from './GuidedBrief';
 import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
@@ -122,11 +122,14 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
   return {
     prompt,
     privateBrief: privateBrief ? true as const : undefined,
+    modelWithheld: privateBrief && !prompt && !materials.some(file => cleanPitchText(file.text ?? '').text)
+      ? true as const : undefined,
     briefMaterial: !internal && facts.length ? mergeBriefMaterials(facts) : undefined,
     ...(internal ? clearedOfficeSource : {
       pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
     }),
     language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId,
+    ...(scenario === 'general-document' && { documentMode: draft.documentMode ?? 'enrich' as const }),
     ...(guided && {
       themeId: draft.themeId ?? (scenario === 'general-document' ? undefined : defaultStudioTheme),
       intake: { answers: [], materials: materials.flatMap(({ name, text }) => text ? [{ name, text }] : []) },
@@ -280,6 +283,13 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const sourceChanged = 'prompt' in patch || 'attachments' in patch;
     if (sourceChanged && !current.languageLocked && !patch.languageLocked) patch = { ...patch, language: undefined };
     const prior = current.interview;
+    if (patch.documentMode) {
+      const documentMode = patch.documentMode;
+      edit({ documentMode, matchesPlan: false, plan: current.plan && { ...current.plan, documentMode },
+        interview: prior?.prepared ? { ...prior, prepared: { ...prior.prepared, documentMode } } : prior }, true);
+      setError('');
+      return;
+    }
     const next = { ...current, ...patch };
     const before = draftScenario(current);
     const after = briefScenario(next);
@@ -443,9 +453,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   async function generate(current: PitchDraftContent, plan: PitchOutlinePlan, signal: AbortSignal, guided = false) {
     if (current.deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
-    setStage(guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
     const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : plan;
+    if (scenario === 'general-document') confirmed.documentMode = current.documentMode ?? plan.documentMode ?? 'enrich';
+    setStage(scenario === 'general-document' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
+      : guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed }, signal));
     signal.throwIfAborted();
     edit({ plan: confirmed, deck: next, generatedFrom: confirmed, language: confirmed.language, tone: confirmed.tone,
@@ -492,7 +504,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         step: 'interview' }, true);
         return;
       }
-      prepared = result.planInput;
+      prepared = prior.notices.some(({ code }) => code === 'ai-fallback')
+        ? { ...result.planInput, generationFallback: true } : result.planInput;
       edit({ interview: { ...progress, prepared, ...(result.prepared && { questions: [] }) } }, true);
     }
     setStage('正在整理大纲…');
@@ -610,6 +623,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
             placeholder="例如，为律所比较北京 CBD 和望京的办公楼，约 2,000 ㎡。用四页讲清成本、通勤与谈判空间。"
             onChange={e => editBrief({ prompt: e.target.value })} />
           </BriefAttachments>
+          {briefScenario(draft) === 'general-document' && <DocumentModeChoice value={draft.documentMode}
+            disabled={busy || changing || reading} onChange={documentMode => editBrief({ documentMode })} />}
           <div className={styles.preferences}>
             <label>提案语言<select value={draft.language ?? 'zh'} disabled={busy || changing}
               onChange={event => editBrief({ language: event.target.value as PitchLanguage })}>
@@ -639,7 +654,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
             <OutlineEditor plan={plan} onChange={plan => edit({ plan, matchesPlan: false })} />
           </fieldset>
           <div className={styles.footer}>{error && <p role="alert">{error}</p>}
-            <button className={styles.primary} disabled={busy || changing}>{busy ? '正在核对资料、生成方案…' : canResumeDeck ? '返回成稿' : '生成方案'} <ArrowRight size={18}/></button></div>
+            <button className={styles.primary} disabled={busy || changing}>{stage ?? (canResumeDeck ? '返回成稿' : '生成方案')} <ArrowRight size={18}/></button></div>
         </form></>}
     </section>
     {step === 'brief' && <>

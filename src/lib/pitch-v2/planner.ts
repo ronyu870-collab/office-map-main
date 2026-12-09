@@ -1,4 +1,4 @@
-import { briefNameKey, extractBriefMaterial, hasBriefMaterial, mergeBriefMaterials, modelPitchBrief, privatePitchPattern, splitPitchBrief, type BriefMaterial } from './brief-material';
+import { briefNameKey, extractBriefMaterial, hasBriefMaterial, mergeBriefMaterials, privatePitchPattern, splitPitchBrief, type BriefMaterial } from './brief-material';
 import { inferPitchTone, pitchCopy, pitchTones, type PitchLanguage, type PitchTone } from './locale';
 import { outlineCopy } from './outline-copy';
 import { englishPitchCopy, localizedTerm } from './localized-copy';
@@ -10,15 +10,16 @@ import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
 } from './outline-types';
 import type { PitchThemeId, SlideKind } from './types';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy, pitchModelInstruction } from './copy-guard';
+import { advisoryCopy, officePitchContent } from './copy-guard';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
 import { buildDocumentOutline, buildGuidedOutline } from './guided-outline';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketRequest, type PitchMarketSource } from './market-request';
 
+import { publicPitchModelText } from './model-input';
 import { documentLanguage, documentTheme, markdownSource } from './markdown-deck';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal }) => Promise<unknown>;
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal; scenario?: PitchScenario }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource };
 export type PitchEngineOptions = { write?: PitchWritingPort; captureSources?: (sources: PitchGeneratedSources) => void };
 
@@ -436,8 +437,13 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const privateBrief = Boolean(input.privateBrief || !guided && input.briefMaterial || input.briefMaterial?.review?.includes('private-boundary')
     || cleaned.privateMaterial || privatePitchPattern.test(input.prompt));
   const visibility = privatePitchPattern.test(input.prompt) ? splitPitchBrief(input.prompt) : undefined;
+  const prompt = cleanPitchText(input.prompt, pitchIntakeText(input.intake));
+  const publicRequest = [prompt.text, pitchIntakeText(cleaned.intake), cleanPitchText(input.handoffSummary ?? '').text]
+    .map(value => publicPitchModelText(value, !internal)).filter(Boolean).join('\n');
+  const modelWithheld = input.modelWithheld || !publicRequest;
+  let generationFallback = input.generationFallback;
   input = { ...input, authoring, intake: cleaned.intake, handoffSummary: cleanPitchText(input.handoffSummary ?? '').text || undefined,
-    prompt: cleanPitchText(input.prompt).text || pitchCopy(input.language, '商务演示', 'Business presentation') };
+    prompt: prompt.text || pitchCopy(input.language, '商务演示', 'Business presentation') };
   const intakeText = pitchIntakeText(input.intake);
   const document = scenario === 'general-document' ? markdownSource(input.prompt, input.intake?.materials) : undefined;
   const count = input.pageCount ?? (document === input.prompt ? undefined : pitchIntent(input.prompt).pageCount)
@@ -453,11 +459,32 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     const pageNote = document && count && count !== outline.slides.length
       ? pitchCopy(input.language, `为保留原有章节，本稿共 ${outline.slides.length} 页，原定 ${count} 页。`,
         `The original sections need ${outline.slides.length} slides. The requested count was ${count}.`) : undefined;
+    let outlineSummary: string | undefined;
+    let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
+    if (options.write && !modelWithheld && scenario !== 'general-document') {
+      const result = await options.write({ stage: 'outline', scenario, language: input.language, tone: input.tone,
+        brief: JSON.stringify({ scenario, format: outline.title, clientRequest: publicRequest,
+          slides: outline.slides.map(({ kind, title, purpose }) => ({ kind, defaultTitle: title, role: purpose })) }),
+      }).catch(() => undefined) as { title?: unknown; summary?: unknown; titles?: unknown[] } | undefined;
+      const boundary = { language: input.language, propertyEvidence: publicRequest };
+      const copy = (value: unknown, max: number) => {
+        const text = advisoryCopy(value, max, boundary);
+        return text && !officePitchContent.test(text) ? text : undefined;
+      };
+      const title = copy(result?.title, 36);
+      const summary = copy(result?.summary, 90);
+      const titles = outline.slides.map((slide, i) => slide.kind === 'cover' ? title : copy(result?.titles?.[i], 36));
+      if (title) outline.title = title;
+      outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: titles[i] ?? slide.title }));
+      if (title || summary || titles.some(Boolean)) engineMode = 'ai';
+      else generationFallback = true;
+      if (summary) outlineSummary = summary;
+    }
     return pitchOutlinePlanSchema.parse({
-      ...outline, prompt: input.prompt, clientSummary: outline.title, scenario, authoring, pageCount: count,
-      intake: input.intake, language: input.language, tone: input.tone, themeId: guidedTheme,
+      ...outline, prompt: input.prompt, clientSummary: outlineSummary ?? outline.title, scenario, authoring, pageCount: count,
+      intake: input.intake, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
       privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
-      candidates: [], engineMode: 'structured',
+      candidates: [], engineMode, modelWithheld: modelWithheld ? true : undefined, generationFallback,
       dataNotes: [
         ...(pageNote ? [pageNote] : []),
         ...(documentPlan?.needsTranslation ? ['Sections from the Chinese source are marked for translation until English copy is available.'] : []),
@@ -530,7 +557,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const [marketReading, knowledgeHighlights] = await Promise.all([
     intent.single && !candidates.length ? undefined
       : ports.getMarketTrends(marketRequest?.submarkets ?? pitchMarketTargets(intent, candidates), ...(catalogPeriod ? [catalogPeriod] : [])),
-    privateBrief || !candidates.length ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), modelPitchBrief(input.prompt), candidates.map(row => row.id)),
+    modelWithheld || !candidates.length ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), publicPitchModelText(input.prompt, true), candidates.map(row => row.id)),
   ]);
   const marketSnapshot = matchesPitchMarketPeriod(marketReading, marketRequest?.period);
   const outline = guided ? buildGuidedOutline(scenario, guidedTheme, language, count, {
@@ -575,12 +602,12 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     'leasing-agency': '招商代理提案',
     'quarterly-brief': '季度市场简报',
   };
-  if (!guided && options.write && !privateBrief && !pitchModelInstruction.test(input.prompt)) {
-    const result = await options.write({ stage: 'outline', language, tone,
-      brief: JSON.stringify({ format: formatLabel[scenario], guidance: commercialAdvisory[scenario],
-        clientRequest: modelPitchBrief(input.prompt), focus: publicIntent.topics,
+  if (options.write && !modelWithheld) {
+    const result = await options.write({ stage: 'outline', scenario, language, tone,
+      brief: JSON.stringify({ scenario, format: formatLabel[scenario], guidance: commercialAdvisory[scenario],
+        clientRequest: publicRequest, focus: publicIntent.topics.map(topic => publicPitchModelText(topic, true)).filter(Boolean),
         slides: outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
-          ? { kind: slide.kind } : { kind: slide.kind, role: slide.purpose, defaultTitle: slide.title }) }),
+          ? { kind: slide.kind } : { kind: slide.kind, role: publicPitchModelText(slide.purpose, true), defaultTitle: publicPitchModelText(slide.title, true) }) }),
     }).catch(() => undefined);
     if (result && typeof result === 'object') {
       const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };
@@ -595,6 +622,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
       if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
     }
+    if (engineMode === 'structured') generationFallback = true;
   }
   if (outline.slides[0].kind === 'cover') outline.slides[0].title = title;
   outline.slides = outline.slides.map(slide => {
@@ -650,7 +678,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   };
   return pitchOutlinePlanSchema.parse({
     title, prompt: input.prompt, clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
-    privateBrief: privateBrief ? true : undefined, scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
+    privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback, scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
     authoring, intake: input.intake, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     assumptions: { areaSqm: guided ? material?.areaSqm ?? 1 : intent.areaForCost,

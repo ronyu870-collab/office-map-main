@@ -6,7 +6,7 @@ export function visiblePitchCopy(value?: string) {
   return text && !/^[-‐‑‒–—―－]+$/u.test(text) ? value : undefined;
 }
 
-const ordinal = /^(?:第[一二三四五六七八九十百零〇两\d０-９]+[章节部分](?:[\s、.．:：)）-]+|(?=\p{Script=Han}))|[（(][一二三四五六七八九十百零〇两\d０-９]+[)）]\s*|(?:[一二三四五六七八九十百零〇两]+|[\d０-９]+)[、.．:：)）](?![\d０-９])\s*|[0０][\d０-９]\s+|(?:Part|Chapter)\s+[\d０-９]+\s*[:：.．–—-]\s*)/iu;
+const ordinal = /^(?:第[一二三四五六七八九十百零〇两\d０-９]+[章节部分](?:[\s、.．:：)）-]+|(?=[\p{Script=Han}\d０-９]))|[（(][一二三四五六七八九十百零〇两\d０-９]+[)）]\s*|[一二三四五六七八九十百零〇两]+[、.．:：)）]\s*|[\d０-９]+(?:[、)）]|[.．:：](?![\d０-９]))\s*|[0０][\d０-９]\s+|(?:Part|Chapter)\s+[\d０-９]+\s*[:：.．–—-]\s*)/iu;
 
 export function pitchSectionTitle(title: string) {
   let stripped = title.trim();
@@ -39,6 +39,27 @@ export function pitchNoteCopy(text: string, fallback = '—') {
     return { heading: lead[1].trimEnd(), body: lead[2] };
   }
   return { heading: fallback, body: source || '—' };
+}
+
+export function pitchTimelineCopy(text: string, period: string) {
+  const note = pitchNoteCopy(text);
+  if (note.heading !== '—') return note;
+  const clause = text.split(/并(?=提交|发放|完成|开展|发布|安排|组织)|\s+and\s+/i, 1)[0].trim();
+  if (clause.length <= 16) return { heading: text === clause ? '—' : clause, body: text };
+  if (!/\p{Script=Han}/u.test(clause)) {
+    const heading = clause.split(/\s+/).slice(0, 4).join(' ');
+    return heading.length <= 36 ? { heading, body: text } : { heading: '—', body: text };
+  }
+  const verb = /^(?:完成|组织|开展|启动|发布|提交|确认|安排|交付|推进)/u.exec(clause)?.[0] ?? '';
+  const words = [...new Intl.Segmenter('zh', { granularity: 'word' }).segment(clause)]
+    .filter(word => word.isWordLike).slice(-3).map(word => word.segment).join('');
+  return { heading: words && words !== period && words.length <= 12 ? verb + words : '—', body: text };
+}
+
+export function pitchTimelineKey(section: string, milestones: readonly { period: string }[]) {
+  // Dates and stage positions identify a schedule even when the descriptions change.
+  const periods = milestones.map(({ period }) => period.normalize('NFKC').replace(/\s+/g, '').toLowerCase());
+  return JSON.stringify([pitchSectionKey(section), periods]);
 }
 
 export function usesVerticalPitchTimeline(milestones: readonly { heading: string; body: string }[]) {

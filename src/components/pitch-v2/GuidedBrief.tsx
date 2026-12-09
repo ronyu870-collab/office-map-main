@@ -5,6 +5,7 @@ import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import { pitchCopy, pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
+import type { PitchDocumentMode } from '@/src/lib/pitch-v2/outline-types';
 import type { PitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { pitchThemes } from '@/src/lib/pitch-v2/themes';
 import type { PitchThemeId } from '@/src/lib/pitch-v2/types';
@@ -33,6 +34,17 @@ const examples = [
   { label: '通用 · HR 校招方案', scenario: 'general-document',
     prompt: '# 校园招聘方案\n面向校招项目组\n\n## 招聘安排\n- 启动宣讲与岗位发布\n- 统一面试与录用流程\n\n## 面试分工\n- 招聘组：安排候选人沟通\n- 业务组：负责岗位面试' },
 ] as const;
+
+export function DocumentModeChoice({ value = 'enrich', disabled, onChange }: {
+  value?: PitchDocumentMode; disabled: boolean; onChange: (mode: PitchDocumentMode) => void;
+}) {
+  return <div className={styles.documentMode}>
+    <div className={styles.modeSwitcher} role="group" aria-label="文档处理方式">
+      <button type="button" aria-pressed={value === 'enrich'} disabled={disabled} onClick={() => onChange('enrich')}>AI 充实润色</button>
+      <button type="button" aria-pressed={value === 'faithful'} disabled={disabled} onClick={() => onChange('faithful')}>忠实原稿</button>
+    </div>
+  </div>;
+}
 
 export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error, onChange, onReading, onSubmit, onCancel, onReview }: {
   draft: PitchDraftContent;
@@ -100,6 +112,8 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             onChange={event => onChange({ prompt: event.target.value })} />
         </BriefAttachments>
       </div>
+      {(direct || draft.selectedScenario === 'general-document') && <DocumentModeChoice value={draft.documentMode}
+        disabled={disabled || reading} onChange={documentMode => onChange({ documentMode })} />}
       <div className={styles.guidedSubmit}>
         <div className={styles.guidedExamples} aria-label="快捷需求示例">
           {!sourceLabel && examples.map(example => <button key={example.scenario} type="button" disabled={disabled}
