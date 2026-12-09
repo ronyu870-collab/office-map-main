@@ -18,24 +18,41 @@ const contactLabel = '(?:客户(?:真实姓名|实名|全名|姓名|手机(?:号
 const identifierLabel = '(?:微信(?:号)?|(?<![a-z])(?:wx(?:id)?|wechat(?:[ -]+id)?)(?![a-z])|银行卡(?:号|号码)?|银行账号|(?:bank|credit|debit) card(?: number)?|bank account(?: number)?|身份证(?:号码|号)?|(?:national |personal )?id (?:number|no\\.?))';
 const sensitiveLabel = `(?:${contactLabel}|${identifierLabel})`;
 const contactHeader = new RegExp(`^${sensitiveLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
-const contactField = new RegExp(`${contactLabel}[ \\t]*(?:[:=]|是|为|改为|改成|填写为|设为|\\bis\\b)[ \\t]*[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
-const contactHeading = new RegExp(`^([#*•-]*[ \\t]*)${sensitiveLabel}[ \\t]*[:=]?[ \\t]*$`, 'gim');
+// Interpret Markdown decoration around contact labels without rewriting public Markdown.
+const fieldMark = '[*_~`|【】\\[\\]]';
+const fieldOpening = `(?:${fieldMark}{1,3}[ \\t]*)?`;
+const fieldDecoration = `(?:[ \\t]|${fieldMark})*`;
+const fieldOperator = '(?:[:=]|是|为|改为|改成|填写为|设为|\\bis\\b)';
+const fieldHeading = `${fieldDecoration}(?:[:=]${fieldDecoration})?`;
+const fieldSeparator = `${fieldDecoration}(?:${fieldOperator}${fieldDecoration})?(?:\\n${fieldDecoration})*`;
+const contactField = new RegExp(`${fieldOpening}${contactLabel}${fieldDecoration}${fieldOperator}${fieldDecoration}[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
+const contactHeading = new RegExp(`^([#•-]*[ \\t]*)${fieldDecoration}${sensitiveLabel}${fieldHeading}$`, 'gim');
 const contactName = /(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名))[ \t]*(?:[:=]|是|为|改为|改成|填写为|设为)?[ \t]*(\p{Script=Han}{2,4}(?:·\p{Script=Han}{1,8})?)(?=[ \t]*(?:[,，;；。！？.!?"”|(（\n]|$))/gu;
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
+const currency = '(?:[$¥€£]|(?<![a-z])(?:CNY|RMB|USD|HKD|GBP|EUR|JPY|CAD|AUD|SGD|CHF)(?![a-z])|人民币|美元|美金|港币|港元|英镑|欧元|日元)';
 const businessUnit = '(?:[万亿]?(?:元|㎡|m[²2]|sqm|平(?:方米|米))|万|亿|CNY|RMB|USD|HKD|GBP|EUR|JPY|[%‰])';
-const fieldOpening = '(?:[*_~\x60]{1,3}|[【\\[])?';
-const fieldSeparator = '(?:[*_~\x60]{1,3}|[】\\]])?[ \\t]*(?:(?:[:=]|是|为|改为|改成|\\bis\\b)[ \\t]*)?(?:\\n[ \\t]*){0,2}';
 const phoneSeparator = '[ \\t.-]*(?:\\n[ \\t]*)?';
-const phoneAreaSuffix = '(?:[ \\t]*(m2|sqm|平方米|平米)(?![a-z\\d]))?';
-const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:${fieldOpening}(${contactLabel})${fieldSeparator})?(?:\\+?86${phoneSeparator})?1${phoneSeparator}[3-9](?:${phoneSeparator}\\d){9}(?![\\p{N}]|[.,]\\d)${phoneAreaSuffix}`, 'giu');
-const internationalPhone = new RegExp(`(?<![\\p{N}.])(?:\\+[1-9]\\d{7,14}|\\+[1-9]\\d{0,2}(?:[ -]?\\(\\d{2,4}\\)|[ -]\\d{1,4})(?:[ .-]\\d{2,5}){1,4})(?![ .,-]?\\d|[ \\t]*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))${phoneAreaSuffix}`, 'giu');
+const labeledPhoneSeparator = `(?:[ \\t.\\n-]|${fieldMark})*`;
+const areaUnit = '(?:m2|sqm|平方米|平米)(?![a-z\\d])';
+const phoneArea = `(?:\\.\\d+)?[ \\t]*${areaUnit}`;
+const phoneSuffix = `(?:${phoneArea}|(?![\\p{N}]|[.,]\\d))`;
+const mobileDigits = (separator: string) => `(?:\\+?86${separator})?1${separator}[3-9](?:${separator}\\d){9}`;
+const phoneForms = [
+  `${fieldOpening}${contactLabel}${fieldSeparator}${mobileDigits(labeledPhoneSeparator)}${phoneSuffix}` + '[*_~`]{0,3}',
+  `${currency}[ \\t]*${mobileDigits(phoneSeparator)}${phoneArea}`,
+  `${mobileDigits(phoneSeparator)}${phoneSuffix}`,
+];
+const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:${phoneForms.join('|')})`, 'giu');
+const internationalPhone = new RegExp(`(?<![\\p{N}.])(?:\\+[1-9]\\d{7,14}|\\+[1-9]\\d{0,2}(?:[ -]?\\(\\d{2,4}\\)|[ -]\\d{1,4})(?:[ .-]\\d{2,5}){1,4})(?![ ,-]\\d)${phoneSuffix}`, 'giu');
 const labeledIdentifier = new RegExp(`${fieldOpening}${identifierLabel}${fieldSeparator}(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?|[a-z0-9][a-z0-9_.-]{2,})`, 'gi');
 const longIdentifier = new RegExp(`(?<![\\p{N}.,]|\\d[ -])\\d(?:[ \\t-]*\\d){12,18}(?:[ \\t-]*[xX])?(?![\\p{N}]|[.,]\\d|[ \\t-]+\\d|[ \\t]*${businessUnit})`, 'giu');
 const markdownLink = /!?\[((?:\\.|[^\[\]\\\n])*)\]\(((?:\\.|[^()\\\n]|\([^()\n]*\))*)\)/g;
-const currencyPrefix = /[$¥€£]\s*$|\b(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\s*$/i;
-const currencySuffix = /^[ \t]*(?:[万亿]?元|(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\b)/i;
-const businessNumbers = /(?<![\p{N}.,])(?<!\d{6}[ \t-])(?:19|20)\d{2}([ /-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?![\p{N}]|[.,]\d)|(?:[$¥€£]|\b(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\b)[ \t]*[+-]?\d{1,3}(?:[ \t]\d{3})+(?!\d|[ \t]+\d{3}(?!\d)|[ \t]*(?:m2|sqm|平方米|平米))/giu;
-const moneyPrefix = (offset: number, text: string) => currencyPrefix.test(text.slice(Math.max(0, offset - 24), offset));
+const amount = '[+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,3}(?:[ \\t]\\d{3})+|\\d+)(?:\\.\\d+)?';
+const numberEnd = '(?!\\d|[.,]\\d)';
+const businessDate = /(?<![\p{N}.,])(?<!\d{6}[ \t-])(?:19|20)\d{2}([ /-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?![\p{N}]|[.,]\d)/u;
+const businessNumbers = new RegExp(
+  `${businessDate.source}|${currency}[ \\t]*${amount}${numberEnd}(?![ \\t]*${areaUnit})|(?<![\\p{N}.,])${amount}${numberEnd}[ \\t]*(?:${currency}|[万亿]?元)`, 'giu',
+);
 
 function isBankCard(value: string) {
   const digits = [...value].map(Number).reverse();
@@ -43,18 +60,13 @@ function isBankCard(value: string) {
 }
 
 function redactNumbers(value: string) {
-  return value.replace(longIdentifier, (match, offset: number, input: string) => {
+  return value.replace(longIdentifier, match => {
     const digits = match.replace(/[^0-9x]/gi, '');
     if (/^\d{17}x$/i.test(digits)) return '';
-    if (moneyPrefix(offset, input)) return match;
     if (/^\d{15,19}$/.test(digits) || /^\d{13,14}$/.test(digits) && isBankCard(digits)) return '';
     return match;
   })
-    .replace(phoneNumber, (match, label: string | undefined, area: string | undefined, offset: number, input: string) => {
-      const monetary = !label && !area && !match.includes('\n')
-        && (moneyPrefix(offset, input) || currencySuffix.test(input.slice(offset + match.length, offset + match.length + 24)));
-      return monetary ? match : '';
-    })
+    .replace(phoneNumber, '')
     .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match);
 }
 

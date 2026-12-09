@@ -183,6 +183,8 @@ function setGapValue(slide: PitchSlide, gap: PitchGap, value: string, english: b
   const completed = completeGapText(gap, value);
   const replacement = completed && (english ? englishPitchCopy(completed) : completed);
   if (!replacement) return;
+  const checked = cleanPitchText(replacement);
+  if (checked.privateMaterial || checked.redactedContact) return;
   fields[leaf] = replacement;
   if (gap.completionHeading && typeof fields.heading === 'string') {
     fields.heading = english ? englishPitchCopy(gap.completionHeading, 'Evidence') : gap.completionHeading;
@@ -190,10 +192,9 @@ function setGapValue(slide: PitchSlide, gap: PitchGap, value: string, english: b
   return next;
 }
 
-export function fillRefineGap(deck: PitchDeck, active: PitchSlide, rawInstruction: string, scope: 'deck' | 'slide', gapPath?: string) {
-  const cleaned = cleanPitchText(rawInstruction);
-  const instruction = cleaned.text;
-  const safe = !cleaned.privateMaterial;
+export function fillRefineGap(deck: PitchDeck, active: PitchSlide, cleaned: ReturnType<typeof cleanPitchText>, scope: 'deck' | 'slide', gapPath?: string) {
+  const { text: instruction, privateMaterial } = cleaned;
+  const safe = !privateMaterial;
   const possibleLead = !gapPath && (leadInstruction.test(instruction) || englishLeadInstruction.test(instruction));
   if (possibleLead) {
     const canEdit = (slide: PitchSlide) => !isRefineSourcePage(slide) && (slide.kind === 'team-roster' || slide.kind === 'credentials-team');

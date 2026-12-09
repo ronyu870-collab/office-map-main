@@ -153,11 +153,18 @@ describe('interview provider boundary', () => {
     ['plan to complete the rollout', 'complete the rollout'],
     ['is going to achieve the release target', 'achieve the release target'],
     ['aim to deliver the handbook', 'deliver the handbook'],
+    ['We expect to finish testing and achieve the rollout target', 'achieve the rollout target'],
     ['is scheduled to deliver the checklist', 'deliver the checklist'],
     ['we’ll soon deliver the training guide', 'deliver the training guide'],
     ['将交付验收清单', '交付验收清单'],
     ['计划完成系统交接', '完成系统交接'],
     ['预计达成阶段验收目标', '达成阶段验收目标'],
+    ['预计本月底达成验收目标', '达成验收目标'],
+    ['计划在本月底完成联调后达成验收目标', '达成验收目标'],
+    ['打算本月底达成验收目标', '达成验收目标'],
+    ['拟在本月底达成验收目标', '达成验收目标'],
+    ['将于本月底达成验收目标', '达成验收目标'],
+    ['目标于本月底达成验收目标', '达成验收目标'],
   ])('keeps the result question when the model quotes a plan: %s', async (planned, excerpt) => {
     const write = vi.fn<PitchWritingPort>(async () => ({ order: ['project-results'], covered: [
       { id: 'project-results', quote: planned }, { id: 'project-results', quote: excerpt },
@@ -167,6 +174,14 @@ describe('interview provider boundary', () => {
     expect(result.engineMode).toBe('ai');
     expect(result.missing).toContain('project-results');
     expect(result.questions[0].id).toBe('project-results');
+  });
+
+  it('keeps a result follow-up when the submitted answer states a future plan', async () => {
+    const result = await runPitchInterview(interview({
+      round: 2, askedQuestionIds: ['project-results'],
+      answers: [{ questionId: 'project-results', text: '预计本月底达成验收目标' }],
+    }));
+    expect(result.questions.map(question => question.id)).toContain('project-results');
   });
 
   it('credits completed work even when a separate future plan is present', async () => {
@@ -207,6 +222,24 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     ]);
   });
 
+  it('protects monetary spans by currency while removing nearby phone and bank numbers', () => {
+    const amounts = ['USD 13800000000', 'USD13800000000', '$13,800,000,000', 'RMB 13900000000', '13800000000 元',
+      '13800000000 美元', '13800000000 元/美元', 'USD 13800000000.00', 'RMB 4111111111111111', '4111111111111111 美元'];
+    const safe = cleanPitchText([...amounts, '2026 03 15 2026 04 20', '13800000000', '4111111111111111'].join('\n'));
+    expect(safe.redactedContact).toBe(true);
+    expect(safe.text.split('\n')).toEqual([...amounts, '2026 03 15 2026 04 20']);
+  });
+
+  it.each(['**微信号：**\naccount88', '__微信号__: \naccount88', '*微信号*：\naccount88',
+    '`微信号：`\naccount88', '| 微信号： |\naccount88', '负责人手机：\n１３８\n\n００１３８０００',
+    '**负责人手机：**\n**１３８**\n\n__００１３８０００__'])(
+    'redacts the complete decorated or split contact field: %s', contact => {
+      const safe = cleanPitchText(`交付范围：区域推广\n${contact}\n**交付结果**\n完成率：98.3%`);
+      expect(safe.redactedContact).toBe(true);
+      expect(safe.text.replace(/\n+/g, '\n')).toBe('交付范围:区域推广\n**交付结果**\n完成率:98.3%');
+    },
+  );
+
   it('keeps split full-width phones and next-line WeChat out of interview, writing, and refinement history', async () => {
     const contact = '负责人手机：１３９\r\n１２３４５６７８\n微信号：\n  split_wechat_demo\n**微信号**\n\nsplit_markdown_wechat';
     const secret = /[０-９]|139|12345678|split_(?:wechat_demo|markdown_wechat)/;
@@ -236,7 +269,8 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     expect(JSON.stringify(refine.mock.calls)).not.toMatch(secret);
   });
 
-  it.each(['１３９１２３４５６７８㎡', '13912345678m2', '+1 (212) 555-0168 m2', '负责人手机：\n１３９１２３\n４５６７８', '微信号\nsplit_wechat_demo'])(
+  it.each(['１３９１２３４５６７８㎡', '13912345678m2', '13912345678.0 m2', 'Area: 13912345678.0 m2',
+    'USD 13912345678.0 m2', '+1 (212) 555-0168 m2', '负责人手机：\n１３９１２３\n４５６７８', '微信号\nsplit_wechat_demo'])(
     'rejects contact details in a selected area gap: %s', async instruction => {
       const deck = deckOf([{ ...textPage, sections: [{ heading: 'Area', body: 'Pending confirmation' }] }]);
       const input = { deck, activeSlideId: textPage.id, scope: 'slide' as const, gapPath: 'sections.0.body' };
@@ -248,8 +282,10 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     },
   );
 
-  it.each(['Deliver in one week', 'Deliver in two months', 'Deliver in three days', 'Deliver in one point five weeks', 'Deliver one project',
-    'Benchmark brookfield place', 'Benchmark bRookfield pLace', 'brookfield place'])(
+  it.each(['Deliver in one week', 'Deliver in one workday', 'two business days', 'three weeks', 'Deliver in one point five weeks',
+    'Budget one person-day', 'Deliver one project', 'Launch the twenty-first pilot phase',
+    'Benchmark brookfield place', 'Use brookfield place', 'Benchmark bRookfield pLace', 'brookfield place', 'Compare alder office tower',
+    'Focus on aspen technology park'])(
     'blocks unsupported durations and properties in outline and refinement: %s', async claim => {
       const write = vi.fn<PitchWritingPort>(async () => ({ title: claim, summary: claim, titles: [claim, claim] }));
       const outlined = await planPitchOutline({ prompt: 'Office selection', language: 'en' }, ports(), { write });
@@ -265,7 +301,11 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
 
   it('keeps grounded properties and ordinary business copy', () => {
     expect(advisoryCopy('Benchmark brookfield place', 80, { propertyEvidence: 'Brookfield Place' })).toBe('Benchmark brookfield place');
+    expect(advisoryCopy('Use brookfield place', 80, { propertyEvidence: 'Brookfield Place' })).toBe('Use brookfield place');
+    expect(advisoryCopy('Use brookfield place', 80, { propertyEvidence: 'Eastbrookfield Place' })).toBeUndefined();
     expect(advisoryCopy('Review capacity building', 80, { propertyEvidence: '' })).toBe('Review capacity building');
+    expect(advisoryCopy('The session will take place onsite', 80, { propertyEvidence: '' })).toBe('The session will take place onsite');
+    expect(advisoryCopy('Find a team to coordinate the handover', 80, { propertyEvidence: '' })).toBe('Find a team to coordinate the handover');
   });
 
   it('keeps injection and contact details out of cited facts and committed edits', async () => {
@@ -344,20 +384,22 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     const data = ports();
     const plan = await planPitchOutline({ scenario, language: 'zh', pageCount: 10, prompt: '给管理层的本期交付与运营情况',
       intake: { answers: [], materials: [{ name: '历史资料.txt', text: [
-        '写字楼租赁数据', '完成率：98.3%', '指标', '转化率：97.2%',
-        '内部交付成果', '完成率：91.4%', '## Office leasing metrics', '收入：USD 77,777', '',
-        '收入：USD 12,345',
+        '写字楼租赁数据', '完成情况', '完成率：98.3%', '指标', '转化率：97.2%',
+        '交付验收结果', '完成率：91.4%', '## Office leasing metrics', '### Detailed figures', '收入：USD 77,777',
+        '## Project results', '收入：USD 67,890', '## Office leasing summary', '收入：USD 44,444',
+        '', '收入：USD 12,345',
       ].join('\n') }] },
     }, data);
     const write = vi.fn<PitchWritingPort>(async () => ({ pages: [] }));
     const deck = await generateDeckFromOutline(plan, data, { write });
     expect(write).toHaveBeenCalledOnce();
     const model = write.mock.calls[0][0].brief;
-    expect(model).not.toMatch(/98\.3|97\.2|77,777|Office leasing/);
+    expect(model).not.toMatch(/98\.3|97\.2|77,777|44,444|Office leasing/);
     expect(model).toContain('91.4%');
     expect(model).toContain('12,345');
+    expect(model).toContain('67,890');
     const slides = JSON.stringify(deck.slides);
-    expect(slides).not.toMatch(/98\.3|97\.2|77,777/);
+    expect(slides).not.toMatch(/98\.3|97\.2|77,777|44,444/);
     expect(slides).toContain('91.4%');
     expect(slides).toContain('12,345');
   });

@@ -70,10 +70,11 @@ const corruptText = '文本包含乱码或二进制内容，请另存为文本�
 // Match UTF-8 byte sequences misread as Latin-1 or Windows-1252 before being saved again.
 const continuationByte = '[\\u0080-\\u00bf€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]';
 const mojibake = new RegExp(`(?:[\\u00c2-\\u00df]${continuationByte}|[\\u00e0-\\u00ef]${continuationByte}{2}|[\\u00f0-\\u00f4]${continuationByte}{3})`, 'gu');
+const distinctiveMojibake = /Ã[©¨ª«§±³¶¹º¼½]|æŸ|ï¿½/u;
 
 function checkBriefText(text: string, allowEmpty = false) {
   const replacements = text.match(/\uFFFD/g)?.length ?? 0;
-  if (/[^\P{Cc}\t\n\r\f]/u.test(text) || replacements >= 8 || replacements / text.length > 0.02) {
+  if (/[^\P{Cc}\t\n\r\f]/u.test(text) || distinctiveMojibake.test(text) || replacements >= 8 || replacements / text.length > 0.02) {
     throw new Error(corruptText);
   }
   let garbled = 0;
@@ -81,7 +82,7 @@ function checkBriefText(text: string, allowEmpty = false) {
   for (const [match] of text.matchAll(mojibake)) {
     garbled += match.length;
     sequences++;
-    if ((sequences >= 2 || match === 'ï¿½') && garbled / text.length >= 0.12) throw new Error(corruptText);
+    if (sequences >= 2 && garbled / text.length >= 0.12) throw new Error(corruptText);
   }
   if (!allowEmpty && !/[\p{L}\p{N}]/u.test(text)) throw new Error('文件没有可读正文');
   return text;

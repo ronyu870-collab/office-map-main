@@ -198,13 +198,14 @@ describe('PPT Studio extreme business cases', () => {
   it('rejects UTF-8 re-saved mojibake while preserving normal multilingual files', async () => {
     const windows1252 = new TextDecoder('windows-1252');
     const corrupted = windows1252.decode(new TextEncoder().encode('写字楼租金统计与项目验收资料'));
-    for (const text of [corrupted, 'Note: FranÃ§ais, rÃ©union, ï¿½', 'Ã¦Ã¥Ã¨ï¿½']) {
+    for (const text of [corrupted, 'Note: FranÃ§ais, rÃ©union, ï¿½', 'Ã¦Ã¥Ã¨ï¿½',
+      'CafÃ©', 'Quarterly delivery notes for the whole team: CafÃ©', 'Ã©', 'Ã¼', 'æŸ']) {
       const file = new File([text], 'notes.txt');
       await expect(readPitchBriefDocument(file)).rejects.toThrow(/文本包含乱码/);
       await expect(readPitchBriefFile(file)).rejects.toThrow(/文本包含乱码/);
     }
     for (const text of ['写字楼租金统计与项目验收资料', 'Quarterly delivery and acceptance', '项目交付 Handover, 北京 Beijing',
-      'Émilie François, Jürgen Müller, São Paulo', 'Élodie présente la réunion à Düsseldorf']) {
+      'Émilie François, Jürgen Müller, São Paulo', 'Élodie présente la réunion à Düsseldorf', 'Café']) {
       await expect(readPitchBriefDocument(new File([text], 'notes.txt'))).resolves.toMatchObject({ text });
     }
   });

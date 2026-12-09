@@ -143,9 +143,24 @@ function businessMeasure(line: string): ParsedFact | undefined {
 const metricNameColumn = /^(?:指标(?:名|名称)?|KPI|metric(?: name)?)$/i;
 const metricValueColumn = /^(?:实际值|指标值|完成值|本期值|本季值|actual(?: value)?|value)(?:\s*[（(][^()（）]+[)）])?$/i;
 const officeFactFields = new Set<PageField>(['asking', 'rent', 'vacancy', 'supply', 'market', 'availability', 'lease']);
-const attachmentHeading = /^(?:#{1,6}\s+|\*\*[^*]+\*\*\s*:?$|\[[^\]]+\]\s*:?$|【[^】]+】\s*:?$)/;
-const officeSectionTitle = /(?:概况|情况|表现|数据|统计|指标|明细|分析|参考|报告|简报|细则|汇总|进展|记录|盘点|趋势)$|\b(?:summary|overview|performance|data|statistics|metrics|details|analysis|report|figures|trends)$/i;
-const internalSectionTitle = /^(?:(?:项目|团队|部门|内部|运营|业务|交付|产品|研发|系统|流程|管理|工单|客户服务)+(?:成果|总结|数据|明细|进展|指标|成效|复盘|经验|概况|情况|报告|统计|记录|计划|分析)?|(?:internal|project|team|operations|delivery|product|engineering|business) (?:results?|outcomes?|review|performance|summary|overview|metrics|data|notes|progress|report))$/i;
+const markdownSection = /^(#{1,6})[ \t]+(.+?)\s*#*$/u;
+const wrappedSection = /^(?:\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]|【([^】]+)】)\s*[:：]?$/u;
+const sectionTopic = /(?:概况|情况|表现|数据|统计|指标|明细|分析|参考|报告|简报|细则|汇总|进展|记录|盘点|趋势|验收|结果|成果|总结|成效|复盘|经验|计划)$|\b(?:summary|overview|performance|data|statistics|metrics|details|analysis|report|figures|trends|results?|outcomes?|review|notes|progress)$/i;
+const internalSectionSubject = /^(?:(?:项目|团队|部门|内部|运营|业务|交付|验收|产品|研发|系统|流程|管理|工单|客户服务|培训)|(?:internal|project|team|operations|delivery|acceptance|product|engineering|business|training)\b)/i;
+
+function attachmentSection(raw: string, line: string) {
+  const markdown = markdownSection.exec(raw.trim());
+  const wrapped = wrappedSection.exec(markdown?.[2] ?? raw.trim());
+  const title = (wrapped?.slice(1).find(Boolean) ?? markdown?.[2] ?? line).replace(/[:：]\s*$/, '').trim();
+  const level = markdown?.[1].length;
+  const field = fieldFor(title);
+  const explicit = Boolean(markdown || wrapped);
+  if (!explicit && /[:：=|\t]/.test(title)) return { kind: 'detail' } as const;
+  if ((officePitchContent.test(title) || field && officeFactFields.has(field))
+    && (explicit || field || sectionTopic.test(title) || /[:：]$/.test(line))) return { kind: 'office', level } as const;
+  if (!field && (explicit || internalSectionSubject.test(title) && sectionTopic.test(title))) return { kind: 'topic', level } as const;
+  return { kind: 'detail' } as const;
+}
 
 function labeled(line: string, group: PageField[]): ParsedFact | undefined {
   const match = /^([^:：=]{1,54})\s*[:：=]\s*(.+)$/u.exec(line)
@@ -197,26 +212,25 @@ function textRecords(text: string, source: Source, trustedAttachment = false, ex
   const sourceId = source.id ?? source.kind;
   let columns: string[] = [];
   let section: { field: PageField; line: number } | undefined;
-  let officeSection = false;
+  let skippedOffice: { level?: number } | undefined;
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim().replace(identifier, '').trim();
-    if (!line) { columns = []; section = undefined; officeSection = false; continue; }
+    if (!line) { columns = []; section = undefined; skippedOffice = undefined; continue; }
     const heading = fieldFor(line.replace(/[:：]\s*$/, ''));
     if (excludeOfficeSections) {
-      const explicit = attachmentHeading.test(raw.trim());
-      const title = line.replace(/[:：]\s*$/, '').replace(/^(?:\*\*|\[|【)|(?:\*\*|\]|】)$/g, '').trim();
-      const office = officePitchContent.test(title) || Boolean(heading && officeFactFields.has(heading));
-      const headingOnly = !/[:：=|\t]/.test(title);
-      if (office && (explicit || headingOnly && (heading || officeSectionTitle.test(title) || /[:：]$/.test(line)))) {
-        officeSection = true;
+      const boundary = attachmentSection(raw, line);
+      if (boundary.kind === 'office') {
+        if (!skippedOffice || boundary.level !== undefined
+          && (skippedOffice.level === undefined || boundary.level < skippedOffice.level)) skippedOffice = { level: boundary.level };
         columns = [];
         section = undefined;
         continue;
       }
-      if (officeSection && headingOnly && (explicit || internalSectionTitle.test(title) || heading && heading !== 'metric')) {
-        officeSection = false;
+      if (skippedOffice) {
+        if (boundary.kind !== 'topic' || boundary.level !== undefined
+          && skippedOffice.level !== undefined && boundary.level > skippedOffice.level) continue;
+        skippedOffice = undefined;
       }
-      if (officeSection) continue;
     }
     if (/^(?:标题|主题|题目|subject)\s*[:：=]/i.test(line)
       || section?.field !== 'member' && /^title\s*[:：=]/i.test(line)) {

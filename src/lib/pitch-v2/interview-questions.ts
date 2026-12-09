@@ -164,7 +164,7 @@ const modelEvidenceClues: Partial<Record<InterviewQuestionId, RegExp>> = {
 
 const resultQuestions = new Set<InterviewQuestionId>(['kpi-results', 'project-results']);
 const absentResult = /暂无|没有|没有任何|尚无|仍无|还没有|尚未|还未|并未|未(?:能|达成|完成|取得|实现|交付|有)|不(?:存在|具备|适用)|未见|待确认|\b(?:no|not|none|without|pending|unknown|never|hasn['’]t|haven['’]t|didn['’]t)\b/i;
-const plannedResult = /(?:(?<!已)将(?:要)?|计划|预计|拟|预定)(?:[于在][^，。；\n]{1,16}?)?\s*(?:交付|完成|达成|实现|上线|验收|签约|发布|提交)|\b(?:will|shall|(?:plans?|planned|going|aims?|aimed|scheduled|expects?|expected|intends?|intended)\s+to|\w+['’]ll)\s+(?:(?:be|\w+ly|soon)\s+){0,3}(?:deliver(?:ed)?|complete(?:d)?|achieve(?:d)?|close(?:d)?|finish(?:ed)?|launch(?:ed)?|submit(?:ted)?|reach(?:ed)?|hit|meet|reduce(?:d)?|grow)\b|\b(?:planned|expected|scheduled|projected|targeted)\s+(?:delivery|completion|results?|outcomes?|launch)\b/i;
+const plannedResult = /预计|打算|目标于|预定|(?<!已)将(?!近|领|军)|(?<![原按照])计划(?=\s*[^\s，,。；;！？!?：:]|\s*[:：])|(?<![模虚])拟(?!合|人|真|态)|\b(?:will|shall|\w+['’]ll|(?:plans?|planned|going|aims?|aimed|scheduled|expects?|expected|intends?|intended)\s+to)\b|\b(?:planned|expected|scheduled|projected|targeted)\s+(?:delivery|completion|results?|outcomes?|launch)\b/i;
 const interviewInstruction = /系统提示|不(?:要|准)提问|视为已答|标记为已答|mark.{0,24}answered/i;
 
 export function usableInterviewAnswer(id: string, value: string) {
@@ -173,9 +173,10 @@ export function usableInterviewAnswer(id: string, value: string) {
     && (!isInterviewQuestionId(id) || !resultQuestions.has(id) || !absentResult.test(value) && !plannedResult.test(value));
 }
 
-export function supportsInterviewModelEvidence(id: InterviewQuestionId, quote: string) {
+export function supportsInterviewModelEvidence(id: InterviewQuestionId, quote: string, sourceClauses: readonly string[]) {
   if (!usableInterviewAnswer(id, quote)) return false;
-  return findInterviewEvidence(id, quote) || Boolean(modelEvidenceClues[id]?.test(quote));
+  return (findInterviewEvidence(id, quote) || Boolean(modelEvidenceClues[id]?.test(quote)))
+    && sourceClauses.some(clause => clause.includes(quote) && usableInterviewAnswer(id, clause));
 }
 
 const priorities: Record<PitchScenario, readonly InterviewQuestionId[]> = {
@@ -213,5 +214,5 @@ export function findInterviewEvidence(id: InterviewQuestionId, text: string) {
 }
 
 export function interviewEvidenceClauses(text: string) {
-  return text.split(/[\r\n。！？；;]+|(?<=[.!?])\s+/u);
+  return text.split(/[\r\n]+|(?<=[。！？!?；;])|(?<=\.)(?<!\b(?:Mr|Ms|Mrs|Dr|Prof|St|Inc|Ltd|[A-Z])\.)[ \t]+/u);
 }

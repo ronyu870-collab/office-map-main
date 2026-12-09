@@ -394,7 +394,7 @@ export async function refinePitchDeck(
   const rejectOfficeContent = () => reject(tr('当前是商务汇报，请使用本场景的内容继续改稿。',
     'This is a business report. Use material relevant to this report.'));
 
-  const fill = fillRefineGap(deck, active, rawInstruction, scope, gapPath);
+  const fill = fillRefineGap(deck, active, cleaned, scope, gapPath);
   if (fill.attempted) {
     if (officeRequest) return rejectOfficeContent();
     if (!fill.slide) return reject(tr(

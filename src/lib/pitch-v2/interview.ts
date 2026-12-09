@@ -276,14 +276,14 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
         stage: 'interview', language, tone: base.tone, signal,
         brief: JSON.stringify({ scenario, passages: snippets, questions: reviewIds.map(id => ({ id, prompt: interviewQuestion(id, language).prompt })) }),
       }), modelLimit, options.signal));
-      const provided = snippets.join('\n').normalize('NFKC');
-      const originalClauses = passages.flatMap(value => interviewEvidenceClauses(value.normalize('NFKC')));
+      const provided = snippets.map(snippet => snippet.normalize('NFKC'));
+      const originalClauses = modelFacts.flatMap(value => interviewEvidenceClauses(value.normalize('NFKC')));
       const covered = new Set(output.covered.flatMap(({ id, quote }) => {
         const sanitized = cleanPitchText(quote);
         const normalized = quote.normalize('NFKC');
         return isInterviewQuestionId(id) && reviewIds.includes(id) && !sanitized.privateMaterial && !sanitized.redactedContact
-          && !placeholder.test(normalized) && provided.includes(normalized) && supportsInterviewModelEvidence(id, normalized)
-          && originalClauses.some(clause => clause.includes(normalized) && usableInterviewAnswer(id, clause)) ? [id] : [];
+          && !placeholder.test(normalized) && provided.some(snippet => snippet.includes(normalized))
+          && supportsInterviewModelEvidence(id, normalized, originalClauses) ? [id] : [];
       }));
       const order = output.order.filter((id): id is InterviewQuestionId => isInterviewQuestionId(id) && reviewIds.includes(id));
       if (!covered.size && !order.length) throw new Error('PITCH_INTERVIEW_INVALID_EVIDENCE');
