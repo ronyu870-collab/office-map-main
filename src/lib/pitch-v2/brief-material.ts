@@ -32,6 +32,14 @@ const amount = /(?:\d+(?:[,，.]\d+)*|[零〇一二两三四五六七八九十�
 const digits = /\d|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+(?=\s*$)/;
 const labelValue = /(?:预算(?:上限)?|上限|最高可接受|封顶|budget|price cap|ceiling)\s*(?:[:=是为]|约|不超过|控制在)\s*(?:\p{Sc}|人民币|RMB|CNY|USD)?\s*\d/iu;
 export const officeBudgetContext = /商办|写字楼|办公(?:选址|租赁|用房)|办公室(?:选址|租赁)|租户|租金|租约|物业费|免租|承租|\b(?:tenant|leas(?:e|ing)|rent|occupancy cost|office (?:space|search|site selection|buildings?))\b/i;
+const officeLeaseSubject = /商办|写字楼|办公(?:楼|空间|用房|选址|租赁)|办公室|租户|物业费|免租|承租|\b(?:tenant|landlord|office (?:space|lease|rent|search)|occupancy cost)\b/i;
+const shortEventVenue = /(?:会务|会议|宴会|培训|活动|校招|路演|展会|宣讲).{0,16}(?:场地|会场|礼堂|会议室|场馆)|酒店.{0,8}(?:会议室|宴会厅)|\b(?:(?:event|conference|meeting|training|recruitment) (?:venue|room|space)|ballroom)\b/i;
+
+export function isEventVenueRental(text: string) {
+  const copy = text.normalize('NFKC');
+  return shortEventVenue.test(copy) && !officeLeaseSubject.test(copy);
+}
+
 const explicitOfficeBudget = /(?:租户|租赁|租金|承租|办公(?:选址|租赁|用房))[^\n。；;]{0,18}(?:预算|上限|封顶|最高可接受|不超过)|\b(?:tenant|lease|rent|occupancy)\s+(?:budget|cap|ceiling)\b|(?:预算|上限).{0,12}(?:元\s*[/每]\s*(?:平|㎡|m²|m2)|租金|租赁)/i;
 const generalBudget = /校招|社招|招聘|人力资源|人事|培训|行政|营销|市场推广|广告|研发|公益|活动|差旅|采购|\b(?:HR|recruit(?:ing|ment)|hiring|administration|administrative|marketing|training|advertising|travel|procurement|R&D)\b/i;
 
@@ -60,18 +68,18 @@ export function stripPitchOfficeBudgets(input: string, office = false) {
     if (heading) {
       const depth = heading[1].length;
       section = section.filter(item => item.depth < depth);
-      section.push({ depth, office: officeBudgetContext.test(label) || !generalBudget.test(label) && (section.at(-1)?.office ?? office) });
+      section.push({ depth, office: !isEventVenueRental(label) && (officeBudgetContext.test(label) || !generalBudget.test(label) && (section.at(-1)?.office ?? office)) });
       localOffice = false;
     } else if (/^\s*(?:---|\*\*\*)\s*$/.test(line)) {
       localOffice = false;
-    } else if (officeBudgetContext.test(line)) {
+    } else if (officeBudgetContext.test(line) && !isEventVenueRental(line)) {
       localOffice = true;
     } else if (/^[^:：]{1,45}[:：]\s*$/.test(label) && generalBudget.test(label)) {
       localOffice = false;
     }
     const context = localOffice || (section.at(-1)?.office ?? office);
-    const isOfficeBudget = (text: string) => explicitOfficeBudget.test(text)
-      || (context || officeBudgetContext.test(text)) && !generalBudget.test(text);
+    const isOfficeBudget = (text: string) => !isEventVenueRental(text) && (explicitOfficeBudget.test(text)
+      || (context || officeBudgetContext.test(text)) && !generalBudget.test(text));
     const cells = line.split(/[|\t]|\s*,\s*/);
     const tableRow = line.includes('|') || line.includes('\t') || cells.length > 1 && !/[:：]/.test(line);
     if (!tableRow) budgetTable = false;

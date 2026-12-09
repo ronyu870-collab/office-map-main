@@ -1,7 +1,7 @@
 import { ArrowRight, Check } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
-import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
+import { documentLanguage, documentTheme, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import { pitchCopy, pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
@@ -59,12 +59,13 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   onCancel: () => void;
   onReview: () => void;
 }) {
-  const selectedTheme = draft.themeId ?? defaultStudioTheme;
   const disabled = locked || Boolean(stage);
   const language = draft.language ?? draft.interview?.language;
   const materials = draft.attachments?.flatMap(file => file.text ? [{ text: file.text }] : []);
   const source = markdownSource(draft.prompt, materials);
   const direct = Boolean(source && pitchIntent([draft.prompt, ...materials?.map(({ text }) => text) ?? []].join('\n'), undefined, draft.selectedScenario, true).scenario === 'general-document');
+  const selectedTheme = draft.themeId ?? (direct ? documentTheme(source?.instructions ?? '') : undefined) ?? defaultStudioTheme;
+  const inferredLanguage = direct ? documentLanguage(draft.prompt, source) : undefined;
   const inheritsProjectLanguage = Boolean((draft.projectId || draft.handoff?.caseProject) && !language);
 
   function themeCard(id: PitchThemeId) {
@@ -125,7 +126,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             && <button type="button" className={styles.textAction} disabled={locked} onClick={onReview}>查看已答问题</button>}
           <label className={styles.guidedLanguage}>
             <span className={styles.srOnly}>提案语言</span>
-            <select value={direct && !draft.languageLocked ? '' : language ?? (inheritsProjectLanguage ? '' : 'zh')} disabled={disabled}
+            <select value={direct && !draft.languageLocked ? inferredLanguage ?? '' : language ?? (inheritsProjectLanguage ? '' : 'zh')} disabled={disabled}
               onChange={event => onChange({ language: event.target.value as PitchLanguage })}>
               {(direct && !draft.languageLocked || inheritsProjectLanguage) && <option value="" disabled>{direct ? '沿用文档语言' : '沿用项目语言'}</option>}
               {Object.entries(pitchLanguageLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}

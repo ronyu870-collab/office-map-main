@@ -12,7 +12,7 @@ import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
 import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import type { PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
-import { createPitchDraftStore, type PitchDraft, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
+import { createPitchDraftStore, type PitchDraft, type PitchDraftRecovery, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { mergeBriefMaterials, privatePitchPattern, splitPitchBrief } from '@/src/lib/pitch-v2/brief-material';
 import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import { interviewQuestion, isInterviewQuestionId, usableInterviewAnswer } from '@/src/lib/pitch-v2/interview-questions';
@@ -154,6 +154,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const [recovered, setRecovered] = useState(false);
   const saved = useRef<PitchDraftContent | null>(null);
   const pending = useRef<PitchDraftContent | null>(null);
+  const recovery = useRef<PitchDraftRecovery | undefined>(undefined);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const mounted = useRef(false);
   const importedHash = useRef('');
@@ -205,9 +206,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     if (!snapshot) return queue.current;
     const task = queue.current.catch(() => undefined).then(async () => {
       if (pending.current !== snapshot) return;
-      await store.saveDraft(namedDraft(snapshot));
+      const journal = recovery.current;
+      await store.saveDraft(namedDraft(snapshot), journal);
       const sessionOnly = store.hasSessionOnlyDrafts();
       if (pending.current === snapshot) {
+        if (journal && !sessionOnly) store.clearRecovery(journal);
+        recovery.current = undefined;
         pending.current = null;
         saved.current = snapshot;
         if (mounted.current) setSaveStatus(sessionOnly ? sessionOnlyStatus : '已自动保存');
@@ -266,9 +270,10 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const next = { ...draftRef.current, ...patch };
     draftRef.current = next;
     pending.current = next;
+    recovery.current = store.stageRecovery(namedDraft(next));
     setDraft(next);
     if (saveNow) void flush().catch(() => undefined);
-  }, [flush]);
+  }, [flush, store]);
   const editDeck = useCallback((deck: PitchDeck) => {
     if (draftRef.current.deck !== deck) edit({ deck });
   }, [edit]);

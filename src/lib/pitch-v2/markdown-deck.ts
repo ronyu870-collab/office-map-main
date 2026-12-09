@@ -1,37 +1,55 @@
 import { cleanPitchText, isPitchContactResidue } from './intake';
 import { createDocumentPage } from './document-page';
 import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
-import { pitchModelInstruction } from './copy-guard';
+import { hasDocumentRule, pitchModelInstruction } from './copy-guard';
 import { MAX_PITCH_COMPARISON_COLUMNS, type PitchThemeId } from './types';
 import type { PitchLanguage } from './locale';
-import { hasStructuredMarkdown, heading, pageBreak, readMarkdown, splitPages } from './markdown-structure';
+import { hasStructuredMarkdown, heading, markdownListMarker, pageBreak, readMarkdown, splitPages } from './markdown-structure';
 
 export { hasStructuredMarkdown } from './markdown-structure';
 
-const listMarker = /^\s*(?:[-+*]|\d{1,9}[.)])\s+/;
 const han = /\p{Script=Han}/gu;
 const tableRowsPerPage = 4;
 const emojiHeading = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\p{Variation_Selector}]|\s)+$/u;
 
 type MarkdownMaterial = { text: string; name?: string };
 
+function promptDocument(prompt: string) {
+  const lines = prompt.replace(/\r\n?/g, '\n').split('\n');
+  const directives: string[] = [];
+  while (lines.length) {
+    const line = lines[0].trim();
+    if (!line) { lines.shift(); continue; }
+    if (!/^(?:请|帮我|麻烦|输出|生成|翻译|转换|做成|转成|使用|采用|套用|控制|限制|please\b|(?:output|generate|translate|use|make|create|produce|limit)\b)/i.test(line)
+      || !(languageInstruction.test(line) || pageCountInstruction.test(line) || documentTheme(line))) break;
+    directives.push(line);
+    lines.shift();
+  }
+  const text = directives.length ? lines.join('\n').trimStart() : prompt;
+  return { text, instructions: directives.join('\n') };
+}
+
+const pageCountInstruction = /(?:\d{1,2}|[一二两三四五六七八九十])\s*(?:页|slides?\b|pages?\b)/i;
+const languageInstruction = /双语|英文|英语|中文|汉语|\b(?:bilingual|in English|English version|in Chinese|Chinese version)\b/i;
+
 export function markdownSource(prompt: string, materials: readonly MarkdownMaterial[] = []) {
-  const fromPrompt = hasStructuredMarkdown(prompt);
+  const { text, instructions } = promptDocument(prompt);
+  const fromPrompt = hasStructuredMarkdown(text);
   const seen = new Set<string>();
-  const documents = [...(fromPrompt ? [{ text: prompt }] : []), ...materials].filter(({ text }) => {
+  const documents = [...(fromPrompt ? [{ text }] : []), ...materials].filter(({ text }) => {
     const key = text.trim();
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;
   });
   const primary = documents.findIndex(({ text }) => hasStructuredMarkdown(text));
-  if (primary >= 0) return { documents, primary, fromPrompt };
+  if (primary >= 0) return { documents, primary, fromPrompt, instructions: fromPrompt ? instructions : prompt };
 }
 
 type MarkdownSource = NonNullable<ReturnType<typeof markdownSource>>;
 
 export function documentLanguage(prompt: string, source?: MarkdownSource): PitchLanguage | undefined {
-  const instructions = source?.fromPrompt ? '' : prompt;
+  const instructions = source?.instructions ?? prompt;
   if (/双语|\bbilingual\b/i.test(instructions)) return 'bilingual';
   if (/英文|英语|\b(?:in English|English version)\b/i.test(instructions)) return 'en';
   if (/中文|汉语|\b(?:in Chinese|Chinese version)\b/i.test(instructions)) return 'zh';
@@ -77,9 +95,10 @@ export type MarkdownPage = {
   divider?: true;
   grouped?: 'adjacent' | 'subsections';
   itemOffset?: number;
+  completeNotes?: MarkdownBlock[];
 };
 
-export type MarkdownTranslationSource = { title: string; body: string };
+export type MarkdownTranslationSource = { title: string; body: string; target?: 'en' | 'zh' };
 
 function cells(line: string) {
   const value = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
@@ -107,7 +126,7 @@ export function parseDocumentBlocks(lines: string[], language?: PitchLanguage): 
     }
     const title = heading.exec(line);
     const quote = /^\s*>+\s*/.exec(line);
-    const marker = listMarker.exec(line);
+    const marker = markdownListMarker.exec(line);
     const kind = title ? 'heading' : quote ? 'quote' : marker ? 'bullet' : 'text';
     const text = clean(title?.[2] ?? line.slice((quote ?? marker)?.[0].length ?? 0));
     if (text) result.push({ kind, text, order: marker?.[0].match(/\d+/)?.[0] });
@@ -394,8 +413,50 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   return { title, intro, pages, explicit: false };
 }
 
+function honorMarkdownPageBudget(parsed: ReturnType<typeof parseSourceMarkdownDeck>, pageCount?: number) {
+  if (!pageCount || parsed.explicit) return parsed;
+  const distinctSections = new Set(parsed.pages.map(page => page.sectionTitle ?? page.title));
+  const agendas = distinctSections.size < 2 ? 0 : Math.ceil(distinctSections.size / 6);
+  const budget = Math.max(1, pageCount - 2 - agendas);
+  if (parsed.pages.length <= budget) return parsed;
+  const groups: { section: string; source: string; pages: MarkdownPage[]; compact: boolean; count: number }[] = [];
+  for (const page of parsed.pages) {
+    const section = page.sectionTitle ?? page.title;
+    const source = /^markdown-source-\d+/.exec(page.id)?.[0] ?? 'primary';
+    const group = groups.at(-1);
+    const compact = page.id.endsWith('-opening') ? false : (Boolean(page.divider)
+      || page.blocks.length > 0 && page.blocks.every(block => block.kind === 'text' || block.kind === 'bullet')
+      && !pitchTimelineHeading.test(section) && !pitchRosterHeading.test(section) && !pitchMetricHeading.test(section)
+      && !hasDocumentRule(page.blocks.map(markdownBlockText).join(' ')));
+    if (group?.compact && compact && group.section === section && group.source === source) {
+      group.pages.push(page);
+      group.count++;
+    } else groups.push({ section, source, pages: [page], compact, count: 1 });
+  }
+  let pagesLeft = parsed.pages.length;
+  while (pagesLeft > budget) {
+    const group = groups.filter(group => group.compact && group.count > 1 && group.pages.some(page => !page.divider))
+      .reduce<(typeof groups)[number] | undefined>((largest, current) => !largest || current.count > largest.count ? current : largest, undefined);
+    if (!group) break;
+    group.count--;
+    pagesLeft--;
+  }
+  return { ...parsed, pages: groups.flatMap(group => {
+    if (group.count === group.pages.length) return group.pages;
+    const source = group.pages.filter(page => !page.divider);
+    const blocks = source.flatMap(page => page.blocks);
+    return Array.from({ length: group.count }, (_, index) => {
+      const details = blocks.slice(Math.floor(index * blocks.length / group.count), Math.floor((index + 1) * blocks.length / group.count));
+      const suffix = group.count > 1 ? `（${index + 1}/${group.count}）` : '';
+      return { ...group.pages[index], title: group.section + suffix, sectionTitle: group.section, divider: undefined,
+        blocks: details.slice(0, 3), completeNotes: details };
+    });
+  }) };
+}
+
 export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
-  return prepareMarkdownTranslation(parseSourceMarkdownDeck(raw, language, pageCount, keepEmptySections), language);
+  const parsed = parseSourceMarkdownDeck(raw, language, pageCount, keepEmptySections);
+  return prepareMarkdownTranslation(honorMarkdownPageBudget(parsed, pageCount), language);
 }
 
 export function parseMarkdownDocuments(source: MarkdownSource, language: PitchLanguage, pageCount?: number) {
@@ -429,19 +490,29 @@ export function parseMarkdownDocuments(source: MarkdownSource, language: PitchLa
   });
   return {
     text: parts.map(({ modelText }) => modelText).join('\n\n'),
-    parsed: prepareMarkdownTranslation({ ...lead, pages }, language),
+    parsed: prepareMarkdownTranslation(honorMarkdownPageBudget({ ...lead, pages, explicit: parts.some(part => part.parsed.explicit) }, pageCount), language),
   };
 }
 
 function prepareMarkdownTranslation(parsed: ReturnType<typeof parseSourceMarkdownDeck>, language: PitchLanguage) {
   const translationSources = new Map<string, MarkdownTranslationSource>();
+  const containsHan = (text: string) => /\p{Script=Han}/u.test(text);
+  if (language === 'bilingual') {
+    const add = (id: string, title: string, body: string) => {
+      if (!/\p{L}/u.test(title + body)) return;
+      const target = containsHan(body || title) ? 'en' : 'zh';
+      translationSources.set(id, { title, body: body || title, target });
+    };
+    add('document-cover', parsed.title, parsed.intro.map(markdownBlockText).join('\n'));
+    for (const page of parsed.pages) add(page.id, page.title, (page.completeNotes ?? page.blocks).map(markdownBlockText).join('\n'));
+    return { ...parsed, translationSources };
+  }
   if (language !== 'en') return { ...parsed, translationSources };
 
-  const containsHan = (text: string) => /\p{Script=Han}/u.test(text);
   const sectionLabels = new Map<string, string>();
   let sectionNumber = 0;
   const pages = parsed.pages.map(page => {
-    const body = page.blocks.map(markdownBlockText).join('\n');
+    const body = (page.completeNotes ?? page.blocks).map(markdownBlockText).join('\n');
     const section = page.sectionTitle ?? page.title;
     if (containsHan(section) && !sectionLabels.has(section)) sectionLabels.set(section, `Section ${sectionNumber + 1}`);
     const sectionTitle = sectionLabels.get(section) ?? section;
@@ -451,10 +522,10 @@ function prepareMarkdownTranslation(parsed: ReturnType<typeof parseSourceMarkdow
     }
     const title = page.divider ? sectionTitle : `Section ${++sectionNumber}`;
     if (!page.divider) translationSources.set(page.id, { title: page.title, body });
-    return { ...page, title, sectionTitle, blocks: [{ kind: 'text' as const, text: 'To translate from Chinese source' }] };
+    return { ...page, title, sectionTitle, completeNotes: undefined, blocks: [{ kind: 'text' as const, text: 'To translate from Chinese source' }] };
   });
   const introduction = parsed.intro.map(markdownBlockText).join('\n');
-  if (!translationSources.size && (containsHan(parsed.title) || containsHan(introduction))) {
+  if (containsHan(parsed.title) || containsHan(introduction)) {
     translationSources.set('document-cover', { title: parsed.title, body: introduction || parsed.title });
   }
   return {

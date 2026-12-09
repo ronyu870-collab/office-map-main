@@ -119,8 +119,7 @@ export function createDocumentShell(deck: ReturnType<typeof parseMarkdownDeck>, 
   const cover = createBusinessSlide('cover', 'document-cover', theme, language, deck.title) as Extract<PitchSlide, { kind: 'cover' }>;
   const introduction = deck.intro.map(markdownBlockText).filter(visiblePitchCopy).join('\n');
   const content = body.filter(slide => slide.kind !== 'chapter-divider');
-  const sections = distinctPitchSections(deck.pages.map(page => page.sectionTitle ?? page.title));
-  const topics = sections.length >= 2 ? sections : distinctPitchSections(content.map(slide => slide.title));
+  const topics = distinctPitchSections(deck.pages.map(page => page.sectionTitle ?? page.title));
   const slides: PitchSlide[] = [{ ...cover, subtitle: introduction ? compactDocumentText(introduction, 130) : undefined,
     speakerNotes: introduction || undefined }];
   if (content.length >= 4 && topics.length >= 2) {
@@ -158,21 +157,20 @@ export function createDocumentShell(deck: ReturnType<typeof parseMarkdownDeck>, 
 export function orderDocumentNavigation(slides: PitchSlide[], sectionTitles: ReadonlyMap<string, string>): PitchSlide[] {
   const chapters = slides.filter(slide => slide.kind === 'chapter-divider');
   const chapterSections = new Set(chapters.map(slide => pitchSectionKey(sectionTitles.get(slide.id) ?? slide.title)));
-  const groupSections = distinctPitchSections([...sectionTitles.values()]).length >= 2;
-  const seen = new Set<string>();
+  const groupSections = sectionTitles.size > 0;
+  const sections = new Map<string, number>();
   const positions = new Map<string, number>();
   const items: { title: string }[] = [];
   for (const slide of slides) {
     if (slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'closing-contact') continue;
     const section = sectionTitles.get(slide.id) ?? slide.title;
     const key = pitchSectionKey(groupSections ? section : slide.title);
-    if (slide.kind === 'chapter-divider') {
-      positions.set(slide.id, items.length + 1);
-      items.push({ title: slide.title });
-    } else if (!chapterSections.has(key) && !seen.has(key)) {
-      items.push({ title: pitchSectionTitle(groupSections ? section : slide.title) });
+    const chapter = slide.kind === 'chapter-divider';
+    if (!sections.has(key) && (chapter || !chapterSections.has(key))) {
+      items.push({ title: chapter ? slide.title : pitchSectionTitle(groupSections ? section : slide.title) });
+      sections.set(key, items.length);
     }
-    seen.add(key);
+    if (chapter) positions.set(slide.id, sections.get(key)!);
   }
 
   const agendaPages = slides.filter(slide => slide.kind === 'agenda');

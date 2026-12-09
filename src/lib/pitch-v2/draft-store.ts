@@ -47,7 +47,12 @@ const draftContentSchema = planRequestSchema.pick({
     text: z.string().max(MAX_PITCH_BRIEF_LENGTH).optional(),
   })).max(6).optional(),
 });
+const editStampSchema = z.object({ editor: z.string(), change: z.number().int().positive() });
+type EditStamp = z.infer<typeof editStampSchema>;
+export type PitchDraftRecovery = { raw: string; stamp: EditStamp };
+
 const draftSchema = draftContentSchema.extend({
+  editStamp: editStampSchema.optional(),
   updatedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
   slideCount: z.number().int().nonnegative(),
 }).refine(value => {
@@ -102,9 +107,12 @@ function openDraftDatabase(factory: IDBFactory) {
 export function createPitchDraftStore(userId: string) {
   if (!userId.trim()) throw new Error('草稿需要当前账号');
   const localKey = `${databaseName}:${encodeURIComponent(userId)}`;
+  const recoveryKey = localKey + ':pending';
   let lastRead = emptyAccount();
   let sessionOnly = false;
   let recovered = false;
+  let editor: string | undefined;
+  let change = 0;
 
   function latest(stored: AccountDrafts) {
     // Continue from the in-memory revision if a previous write failed.
@@ -177,23 +185,65 @@ export function createPitchDraftStore(userId: string) {
     }
   }
 
-  function insert(current: AccountDrafts, content: PitchDraftContent, activate: boolean) {
+  function insert(current: AccountDrafts, content: PitchDraftContent, activate: boolean, editStamp?: EditStamp) {
     const updatedAt = Math.max(Date.now(), current.revision + 1);
-    const draft = draftSchema.parse({ ...content, updatedAt, slideCount: content.deck?.slides.length ?? content.plan?.slides.length ?? 0 });
+    const draft = draftSchema.parse({ ...content, updatedAt, editStamp, slideCount: content.deck?.slides.length ?? content.plan?.slides.length ?? 0 });
     const drafts = [draft, ...current.drafts.filter(item => item.id !== draft.id)].slice(0, MAX_PITCH_DRAFTS);
     const active = activate ? draft.id : drafts.some(item => item.id === current.active) ? current.active : null;
     return { result: draft, next: { revision: updatedAt, active, drafts } };
   }
 
+  // Session storage survives a reload in this tab whilst keeping other tabs
+  // on IndexedDB. A committed snapshot or a newer account revision wins.
+  function pendingRecovery() {
+    try {
+      const raw = window.sessionStorage.getItem(recoveryKey);
+      if (!raw) return;
+      const parsed = z.object({ base: z.number().int(), draft: draftSchema }).safeParse(JSON.parse(raw));
+      if (parsed.success) return { ...parsed.data, raw };
+    } catch { /* A disabled or damaged journal does not block the draft store. */ }
+  }
+  function clearRecovery({ raw }: Pick<PitchDraftRecovery, 'raw'>) {
+    try {
+      if (window.sessionStorage.getItem(recoveryKey) === raw) window.sessionStorage.removeItem(recoveryKey);
+    } catch { /* IndexedDB already holds the durable draft. */ }
+  }
+  function stageRecovery(content: PitchDraftContent): PitchDraftRecovery | undefined {
+    try {
+      const stamp = { editor: editor ??= crypto.randomUUID(), change: ++change };
+      const { result } = insert(lastRead, content, true, stamp);
+      const raw = JSON.stringify({ base: lastRead.revision, draft: result });
+      window.sessionStorage.setItem(recoveryKey, raw);
+      return { raw, stamp };
+    } catch { /* The normal IndexedDB save still runs when storage is full or disabled. */ }
+  }
+
   return {
     hasSessionOnlyDrafts: () => sessionOnly,
+    stageRecovery,
+    clearRecovery,
     restoreDrafts: async () => {
-      const stored = await transact(current => ({ result: { drafts: current.drafts, activeId: current.active } }), true);
+      const pending = pendingRecovery();
+      const stored = await transact(current => {
+        const saved = current.drafts.find(draft => draft.id === pending?.draft.id);
+        const stamp = pending?.draft.editStamp;
+        // An earlier edit can finish committing after a later edit was staged.
+        const older = saved?.editStamp && stamp?.editor === saved.editStamp.editor
+          ? saved.editStamp.change < stamp.change
+          : Boolean(pending && saved && saved.updatedAt < pending.draft.updatedAt);
+        const shouldRecover = pending && (saved ? older : current.revision <= pending.base);
+        const next = shouldRecover
+          ? insert(current, pending.draft, current.revision <= pending.base || current.active === pending.draft.id, stamp).next
+          : undefined;
+        const account = next ?? current;
+        return { result: { drafts: account.drafts, activeId: account.active }, next };
+      }, true);
+      if (pending && !sessionOnly) clearRecovery(pending);
       return { ...stored, recovered };
     },
     listDrafts: () => transact(current => ({ result: current.drafts })),
     loadDraft: (id: string) => transact(current => ({ result: current.drafts.find(item => item.id === id) })),
-    saveDraft: (content: PitchDraftContent) => transact(current => insert(current, content, true), true),
+    saveDraft: (content: PitchDraftContent, recovery?: PitchDraftRecovery) => transact(current => insert(current, content, true, recovery?.stamp), true),
     duplicateDraft: (id: string) => transact(current => {
       const original = current.drafts.find(item => item.id === id);
       if (!original) return { result: undefined };

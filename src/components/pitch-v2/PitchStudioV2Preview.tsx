@@ -17,7 +17,7 @@ import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/c
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { copyPitchPages, movePitchPage, removePitchPages } from '@/src/lib/pitch-v2/page-order';
-import { presentationFromDeck } from '@/src/lib/pitch-v2/presentation';
+import { presentationFromDeck, presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
 import { isFlagshipTheme, pitchThemes } from '@/src/lib/pitch-v2/themes';
 import {
   MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchThemeIds, pitchVariants,
@@ -736,6 +736,9 @@ export function PitchStudioV2Preview({
     return () => images.forEach(image => { image.onload = image.onerror = null; });
   }, [imageSources]);
   const auditIssues = useMemo(() => auditPitchDeck(deck, failedImages), [deck, failedImages]);
+  const [showFormatPreview, setShowFormatPreview] = useState(false);
+  const formatPreview = useMemo(() => showFormatPreview ? presentationPageFromSlide(deck, activeIndex) : undefined,
+    [showFormatPreview, activeIndex, deck]);
   const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
   const splitDeck = useMemo(() => splitPitchDeckPage(deck, active.id), [active.id, deck]);
   const activeGap = refineScope === 'slide' && gapTarget?.slideId === active.id
@@ -1165,8 +1168,10 @@ export function PitchStudioV2Preview({
       </div>}
       <InterviewNotices notices={intakeNotices} />
       {deck.generation?.fallback && <p role="status" className={styles.generationNotice}>
-        {pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
-          'Some content was prepared from the supplied material because AI editing did not complete.')}
+        {deck.language === 'bilingual' && deck.scenario === 'general-document'
+          ? '部分译文暂不可用，相关页面已保留原文。'
+          : pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
+            'Some content was prepared from the supplied material because AI editing did not complete.')}
       </p>}
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
@@ -1258,6 +1263,15 @@ export function PitchStudioV2Preview({
             onCopy={copyPages} onRemove={removePages} onOpen={id => { setActiveId(id); setShowOverview(false); overviewButton.current?.focus(); }} /> : <>
           <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
             <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
+            <div className={styles.mobileFormatPreview}>
+              <button type="button" className={styles.button} aria-expanded={showFormatPreview}
+                onClick={() => setShowFormatPreview(value => !value)}>
+                {showFormatPreview ? '收起横版预览' : '横版预览'}
+              </button>
+              {formatPreview && <div role="region" aria-label="横版预览">
+                <SlideFrame page={formatPreview} />
+              </div>}
+            </div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
             <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
               buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}

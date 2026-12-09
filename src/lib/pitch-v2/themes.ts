@@ -149,7 +149,9 @@ export function pitchGenericMatrix(slide: Extract<PitchSlide, { kind: 'compariso
     ? slide.columns.map(({ key, label }) => [label, ...slide.options.map(option => cell(option.values[key]))])
     : slide.options.map(option => [option.name, ...slide.columns.map(({ key }) => cell(option.values[key]))]);
   const rowHeight = Math.min(72, 344 / (rows.length + 1));
-  return { columns, rows, rowHeight, top: 127 + (344 - rowHeight * (rows.length + 1)) / 2 };
+  const wide = labels.length > PITCH_COMPARISON_HORIZONTAL_LIMIT;
+  const top = 127 + (wide ? 0 : (344 - rowHeight * (rows.length + 1)) / 2);
+  return { columns, rows, rowHeight, top, wide };
 }
 
 export interface PitchPage {

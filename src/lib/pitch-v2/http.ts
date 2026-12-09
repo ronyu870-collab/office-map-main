@@ -287,6 +287,8 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
       ? '你是商务演示编辑。按 slots 中的要求，基于 clientRequest 写出听众可执行的决策建议。只输出 {"insights":{"槽位键":"一句话建议"}}，沿用已有主题，省略未经证实的事实、数字与地产内容。'
       : stage === 'outline' && isNonOfficePitchScenario(scenario)
       ? '你是商务演示编辑。仅输出 JSON 对象，键为 title、summary、titles。按页序提供贴合当前主题的短结论标题，并用一句话概括整稿建议。只使用输入资料，不添加数字、人物或未经确认的结果。'
+      : stage === 'document-translation' && language === 'zh'
+      ? writingInstructions['document-translation'].replaceAll('English', 'Chinese')
       : writingInstructions[stage]) + (stage === 'outline' || stage === 'insights' ? ' ' + pitchWritingStyle(language, tone) : ''),
   });
 }

@@ -1,5 +1,6 @@
 export const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$/;
 export const pageBreak = /^ {0,3}(?:---|\*\*\*)[ \t]*$/;
+export const markdownListMarker = /^\s*(?:[-+*]|\d{1,9}[.)])\s+/;
 const frontmatterField = /^([\w-][\w -]*):(?:[ \t]+(.*)|[ \t]*)$/;
 
 export function readMarkdown(text: string) {
@@ -39,7 +40,20 @@ export function readMarkdown(text: string) {
     comment = start >= 0;
     return comment ? withoutInlineComments.slice(0, start) : withoutInlineComments;
   });
-  return { lines: visible, metadataTitle };
+  // Keep triple-dash page breaks in ATX-authored slide decks. In a
+  // Setext document an adjacent underline belongs to the preceding heading.
+  const setext = !visible.some(line => heading.test(line)) || visible.some(line => /^ {0,3}=+ *$/.test(line));
+  const normalized: string[] = [];
+  for (const line of visible) {
+    const previous = normalized.at(-1);
+    const underline = /^ {0,3}(=+|-{2,})[ \t]*$/.exec(line);
+    if (underline && (setext || underline[1][0] === '=') && previous?.trim()
+      && !/^\s{4}|^\t|^\s*[#>|]/.test(previous) && !markdownListMarker.test(previous)
+      && !pageBreak.test(previous)) {
+      normalized[normalized.length - 1] = (underline[1][0] === '=' ? '# ' : '## ') + previous.trim();
+    } else normalized.push(line);
+  }
+  return { lines: normalized, metadataTitle };
 }
 
 export function splitPages(lines: string[]) {
@@ -51,18 +65,25 @@ export function splitPages(lines: string[]) {
   return pages.filter(page => page.some(line => line.trim()));
 }
 
+function listOnly(lines: string[]) {
+  const items = lines.filter(line => markdownListMarker.test(line)).length;
+  return items >= 2 && lines.every(line => !line.trim() || markdownListMarker.test(line) || /^\s{2,}\S/.test(line));
+}
+
 export function hasStructuredMarkdown(text: string) {
   // Ordinary one-line briefs are by far the common case.
-  if (!/[#*\n\r-]/.test(text)) return false;
+  if (!/[#*+\n\r-]/.test(text)) return false;
   const { lines } = readMarkdown(text);
-  return lines.some(line => heading.test(line)) || splitPages(lines).length >= 2;
+  return lines.some(line => heading.test(line)) || splitPages(lines).length >= 2 || listOnly(lines);
 }
 
 export function markdownOpening(text: string) {
   if (!/[#*\n\r-]/.test(text)) return;
   const { lines, metadataTitle } = readMarkdown(text);
   const first = lines.findIndex(line => heading.test(line));
-  if (first < 0 && splitPages(lines).length < 2) return;
+  const firstItem = first < 0 ? lines.findIndex(line => markdownListMarker.test(line)) : -1;
+  const listStart = firstItem >= 0 && listOnly(lines.slice(firstItem)) ? firstItem : -1;
+  if (first < 0 && listStart < 0 && splitPages(lines).length < 2) return;
   const head = first < 0 ? undefined : heading.exec(lines[first]);
   const paragraph = (lines: string[]) => {
     const start = lines.findIndex(line => line.trim());
@@ -75,8 +96,8 @@ export function markdownOpening(text: string) {
     return prose.join(' ');
   };
   return {
-    core: [first < 0 ? '' : paragraph(lines.slice(0, first)), head?.[1] === '#' ? head[2] : metadataTitle ?? head?.[2]]
+    core: [paragraph(lines.slice(0, first >= 0 ? first : Math.max(0, listStart))), head?.[1] === '#' ? head[2] : metadataTitle ?? head?.[2]]
       .filter(Boolean).join('\n'),
-    opening: paragraph(lines.slice(first + 1)),
+    opening: paragraph(lines.slice(first >= 0 ? first + 1 : Math.max(0, listStart))),
   };
 }

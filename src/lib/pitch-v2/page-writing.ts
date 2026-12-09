@@ -5,12 +5,12 @@ import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
 import { cleanPitchText } from './intake';
 import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
-import { officePitchContent, safeRefinedText } from './copy-guard';
+import { hasDocumentRule, officePitchContent, safeRefinedText } from './copy-guard';
 import { officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
 import { publicPitchModelText } from './model-input';
 import type { MarkdownTranslationSource } from './markdown-deck';
 import type { RecordPitchMarketUse } from './market-request';
-import type { OutlineSlideDraft } from './outline-types';
+import { MAX_PITCH_OUTLINE_PAGES, type OutlineSlideDraft } from './outline-types';
 import {
   authoredOutlinePurpose, collectPitchPageFacts, collectPublicPitchPageFacts, isPitchMetricValue, pageFieldLabel, preferredPageFields, type EvidenceInput, type PageFact, type PageField,
 } from './page-writing-evidence';
@@ -742,38 +742,45 @@ export function writePitchPage(
 }
 
 export async function translateDocumentPages(slides: PitchSlide[], sources: ReadonlyMap<string, MarkdownTranslationSource>, write?: PitchEngineOptions['write']) {
-  if (!write) return { slides, generation: { engineMode: 'structured' as const } };
-  const translatable = (slide: PitchSlide) => slide.kind === 'cover' || slide.kind === 'freeform' || slide.kind === 'key-points';
-  const batches: (MarkdownTranslationSource & { pageId: string })[][] = [];
-  let batch: (typeof batches)[number] = [];
+  const bilingual = [...sources.values()].some(source => source.target);
+  if (!write) return { slides, generation: { engineMode: 'structured' as const, ...(bilingual && { fallback: true as const }) } };
+  const translatable = (slide: PitchSlide) => bilingual || slide.kind === 'cover' || slide.kind === 'freeform' || slide.kind === 'key-points';
+  type TranslationInput = MarkdownTranslationSource & { pageId: string };
+  const batches: { target: 'en' | 'zh'; pages: TranslationInput[] }[] = [];
+  let batch: TranslationInput[] = [];
+  let target: 'en' | 'zh' = 'en';
   let size = 0;
   for (const slide of slides) {
     const source = sources.get(slide.id);
     if (!source || !translatable(slide)) continue;
+    if (bilingual && hasDocumentRule(source.title + '\n' + source.body)) continue;
     const office = officeBudgetContext.test(source.title.normalize('NFKC'));
     if (stripPitchOfficeBudgets(`${source.title}\n${source.body}`, office).removed && !stripPitchOfficeBudgets(source.body, office).removed) continue;
     const title = publicPitchModelText(source.title, office, source.body);
     const body = publicPitchModelText(source.body, office, source.title);
     if (!title || !body) continue;
-    const page = { pageId: slide.id, title, body };
+    const page = { pageId: slide.id, title, body, target: source.target };
     const length = JSON.stringify(page).length;
-    if (size + length > 12_000 || batch.length === 30) {
-      batches.push(batch);
+    if (length > 12_000) continue;
+    const nextTarget = source.target ?? 'en';
+    if (batch.length && (nextTarget !== target || size + length > 12_000 || batch.length === 30)) {
+      batches.push({ target, pages: batch });
       batch = [];
       size = 0;
     }
-    if (length > 12_000) continue;
+    target = nextTarget;
     batch.push(page);
     size += length;
   }
-  if (batch.length) batches.push(batch);
+  if (batch.length) batches.push({ target, pages: batch });
   const fallback = { slides, generation: { engineMode: 'structured' as const, fallback: true as const } };
   if (!batches.length) return fallback;
   try {
-    const results = await Promise.all(batches.map(async pages => {
+    const results = await Promise.all(batches.map(async ({ target, pages }) => {
       try {
         const output = pitchDocumentTranslationSchema.parse(await write({
-          stage: 'document-translation', scenario: 'general-document', language: 'en', brief: JSON.stringify({ pages }),
+          stage: 'document-translation', scenario: 'general-document', language: target,
+          brief: JSON.stringify({ pages: pages.map(({ pageId, title, body }) => ({ pageId, title, body })) }),
         }));
         const requested = new Set(pages.map(({ pageId }) => pageId));
         if (new Set(output.pages.map(({ pageId }) => pageId)).size !== output.pages.length
@@ -781,28 +788,45 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
         return output.pages;
       } catch { return []; }
     }));
-    const requested = new Map(batches.flat().map(page => [page.pageId, page]));
+    const requested = new Map(batches.flatMap(({ pages }) => pages.map(page => [page.pageId, page] as const)));
     const translations = new Map(results.flat().map(page => [page.pageId, page]));
-    const english = (value: string, source: string, max: number) => {
-      if (!/[a-z]/i.test(value)) return;
-      const boundary = { language: 'en', propertyEvidence: source } as const;
+    const translatedCopy = (value: string, source: string, max: number, locale: 'en' | 'zh') => {
+      if (!(locale === 'zh' ? /\p{Script=Han}/u : /[a-z]/i).test(value)) return;
+      if (bilingual && hasDocumentRule(value)) return;
+      const boundary = { language: locale, propertyEvidence: source } as const;
       return value.trim() === source.trim()
         ? safeRefinedText(value, '', max, source, boundary)
         : safeRefinedText(value, source, max, undefined, boundary);
     };
     let translated = 0;
-    const result = slides.map(slide => {
+    let addedPages = 0;
+    const result = slides.flatMap((slide): PitchSlide[] => {
       const source = requested.get(slide.id);
       const copy = translations.get(slide.id);
-      if (!source || !copy || !translatable(slide)) return slide;
-      const title = english(copy.title, source.title, 100);
-      const body = english(copy.body, source.body, 240);
-      if (!title || !body) return slide;
+      if (!source || !copy || !translatable(slide)) return [slide];
+      const target = source.target ?? 'en';
+      const title = translatedCopy(copy.title, source.title, 100, target);
+      const body = translatedCopy(copy.body, source.body, 240, target);
+      if (!title || !body) return [slide];
+      if (bilingual) {
+        if (slide.kind === 'cover') {
+          translated++;
+          const merge = (original?: string) => [original, body].filter(Boolean).join('\n');
+          return [{ ...slide, title: slide.title + ' / ' + title,
+            ...(source.title !== source.body && { subtitle: merge(slide.subtitle), speakerNotes: merge(slide.speakerNotes) }) }];
+        }
+        if (slides.length + addedPages >= MAX_PITCH_OUTLINE_PAGES) return [slide];
+        addedPages++;
+        translated++;
+        return [slide, { id: `${slide.id}-${target}`, title, speakerNotes: body, kind: 'freeform',
+          variant: 'two-column-story', sections: [{ heading: dash, body }] }];
+      }
       translated++;
-      if (slide.kind === 'cover') return { ...slide, title, ...(source.title !== source.body && { subtitle: body, speakerNotes: body }) };
+      if (slide.kind === 'cover') return [{ ...slide, title, ...(source.title !== source.body && { subtitle: body, speakerNotes: body }) }];
       const notes = [{ heading: dash, body }];
       const base = { title, speakerNotes: body };
-      return slide.kind === 'freeform' ? { ...slide, ...base, sections: notes } : { ...slide, ...base, points: notes };
+      return [slide.kind === 'freeform' ? { ...slide, ...base, sections: notes }
+        : slide.kind === 'key-points' ? { ...slide, ...base, points: notes } : slide];
     });
     if (!translated) return fallback;
     return { slides: result, generation: { engineMode: 'ai' as const,

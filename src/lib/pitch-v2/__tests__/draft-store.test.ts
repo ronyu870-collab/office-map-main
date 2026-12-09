@@ -5,7 +5,7 @@ import { createSampleSiteSelectionDeck } from '../sample-deck';
 
 const content = { id: 'brief', title: '北京办公室选址', scenario: 'site-selection', step: 'brief', prompt: '对比正大中心与望京浦项中心' } satisfies PitchDraftContent;
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('提案草稿', () => {
@@ -67,6 +67,48 @@ describe('提案草稿', () => {
     expect(await createPitchDraftStore('fallback').loadDraft('damaged')).toBeUndefined();
     vi.stubGlobal('indexedDB', new IDBFactory());
     expect(await createPitchDraftStore('fallback').getActiveDraftId()).toBe('draft-21');
+  });
+
+  it('恢复尚未完成保存的最新编辑，并在持久保存后清理恢复记录', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const store = createPitchDraftStore('pending-edits');
+    await store.saveDraft(content);
+    const oldJournal = store.stageRecovery({ ...content, title: '较早编辑' })!;
+    const latestJournal = store.stageRecovery({ ...content, title: '最新编辑' })!;
+    expect(latestJournal).not.toBe(oldJournal);
+    store.clearRecovery(oldJournal);
+
+    const otherAccount = await createPitchDraftStore('other-account').restoreDrafts();
+    expect(otherAccount.drafts).toHaveLength(0);
+    const storeAfterReload = createPitchDraftStore('pending-edits');
+    expect((await storeAfterReload.restoreDrafts()).drafts).toMatchObject([{ title: '最新编辑' }]);
+    expect(sessionStorage.length).toBe(0);
+    expect((await createPitchDraftStore('pending-edits').restoreDrafts()).drafts).toMatchObject([{ title: '最新编辑' }]);
+  });
+
+  it('按编辑先后恢复草稿，即使较早的编辑较晚才提交', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100);
+    const store = createPitchDraftStore('out-of-order');
+    await store.saveDraft(content);
+    const first = { ...content, title: '先编辑，后提交' };
+    const firstRecovery = store.stageRecovery(first);
+    store.stageRecovery({ ...content, title: '刷新前的最后一次编辑' });
+    now.mockReturnValue(500);
+    await store.saveDraft(first, firstRecovery);
+
+    expect((await createPitchDraftStore('out-of-order').restoreDrafts()).drafts)
+      .toMatchObject([{ title: '刷新前的最后一次编辑' }]);
+  });
+
+  it('不通过恢复记录复活在其他标签页删除的草稿', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const store = createPitchDraftStore('delete-wins');
+    await store.saveDraft(content);
+    store.stageRecovery({ ...content, title: '已删除草稿的编辑' });
+    await createPitchDraftStore('delete-wins').deleteDraft(content.id);
+    expect((await createPitchDraftStore('delete-wins').restoreDrafts()).drafts).toHaveLength(0);
+    expect(sessionStorage.length).toBe(0);
   });
 
   it('双存储故障时保留内存草稿，IndexedDB 恢复后写回全部草稿', async () => {

@@ -685,7 +685,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const written = document.translationSources.size
       ? await translateDocumentPages(pages, document.translationSources, write)
       : await enrichPitchDocument(pages, document, confirmed, write);
-    const translatedCover = document.translationSources.has('document-cover')
+    const translatedCover = confirmed.language === 'en' && document.translationSources.has('document-cover')
       && written.generation.engineMode === 'ai' && written.slides.find(slide => slide.id === 'document-cover');
     const fitted = fitGeneratedPitchDeck(pitchDeckSchema.parse({
       ...written, generation: { ...written.generation, ...(confirmed.generationFallback && { fallback: true }) }, title: (translatedCover ? translatedCover.title : safe(confirmed.title)) || fallback,
