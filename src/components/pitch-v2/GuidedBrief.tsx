@@ -1,13 +1,15 @@
 import { ArrowRight, Check } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
+import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
+import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
-import { pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
+import { pitchCopy, pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import type { PitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { pitchThemes } from '@/src/lib/pitch-v2/themes';
 import type { PitchThemeId } from '@/src/lib/pitch-v2/types';
 import { BriefAttachments } from './BriefAttachments';
-import { themeNames } from './labels';
+import { scenarioNames, themeNames } from './labels';
 import { InterviewNotices, type StudioRequestStage } from './GuidedInterview';
 import styles from './workbench.module.css';
 
@@ -21,12 +23,15 @@ const scenes = {
   'quarterly-brief': '季度市场简报',
   'executive-report': '内部商务汇报',
   'project-review': '项目复盘与商业方案',
+  'general-document': scenarioNames['general-document'],
 } satisfies Record<PitchScenario, string>;
 const examples = [
   { label: '商办 · 律所选址', scenario: 'site-selection',
     prompt: '为北京外企律所制作选址方案，优先 CBD 和望京，约 1,500 ㎡。给管理层比较全租期成本、员工通勤与谈判空间。' },
   { label: '内部 · 部门季报', scenario: 'executive-report',
     prompt: '做一份部门季度汇报，给区域管理层看。讲清本季成果、交付风险和下季度需要拍板的资源申请。' },
+  { label: '通用 · HR 校招方案', scenario: 'general-document',
+    prompt: '# 校园招聘方案\n面向校招项目组\n\n## 招聘安排\n- 启动宣讲与岗位发布\n- 统一面试与录用流程\n\n## 面试分工\n- 招聘组：安排候选人沟通\n- 业务组：负责岗位面试' },
 ] as const;
 
 export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error, onChange, onReading, onSubmit, onCancel, onReview }: {
@@ -45,6 +50,9 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   const selectedTheme = draft.themeId ?? defaultStudioTheme;
   const disabled = locked || Boolean(stage);
   const language = draft.language ?? draft.interview?.language;
+  const materials = draft.attachments?.flatMap(file => file.text ? [{ text: file.text }] : []);
+  const source = markdownSource(draft.prompt, materials);
+  const direct = Boolean(source && pitchIntent([draft.prompt, source].join('\n'), undefined, draft.selectedScenario, true).scenario === 'general-document');
   const inheritsProjectLanguage = Boolean((draft.projectId || draft.handoff?.caseProject) && !language);
 
   function themeCard(id: PitchThemeId) {
@@ -68,7 +76,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
           {(Object.entries(scenes) as [PitchScenario, string][]).map(([id, label]) =>
             <button key={id} type="button" disabled={disabled} aria-pressed={draft.selectedScenario === id} className={styles.sceneChoice}
               onClick={() => onChange({ selectedScenario: draft.selectedScenario === id ? undefined : id })}>
-              <span>{label}</span>{draft.selectedScenario === id && <Check size={16} aria-hidden="true" />}
+              <span>{id === 'general-document' ? pitchCopy(language, label, 'General topic / Document to PPT') : label}</span>{draft.selectedScenario === id && <Check size={16} aria-hidden="true" />}
             </button>)}
         </div>
       </fieldset>
@@ -103,14 +111,14 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             && <button type="button" className={styles.textAction} disabled={locked} onClick={onReview}>查看已答问题</button>}
           <label className={styles.guidedLanguage}>
             <span className={styles.srOnly}>提案语言</span>
-            <select value={language ?? (inheritsProjectLanguage ? '' : 'zh')} disabled={disabled}
+            <select value={direct && !draft.languageLocked ? '' : language ?? (inheritsProjectLanguage ? '' : 'zh')} disabled={disabled}
               onChange={event => onChange({ language: event.target.value as PitchLanguage })}>
-              {inheritsProjectLanguage && <option value="" disabled>沿用项目语言</option>}
+              {(direct && !draft.languageLocked || inheritsProjectLanguage) && <option value="" disabled>{direct ? '沿用文档语言' : '沿用项目语言'}</option>}
               {Object.entries(pitchLanguageLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
           <button className={styles.primary} disabled={disabled || reading || (!draft.prompt.trim() && !draft.attachments?.length)}>
-            {stage ?? (reading ? '正在读取资料…' : draft.plan || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
+            {stage ?? (reading ? '正在读取资料…' : direct ? '一键生成 PPT' : draft.plan || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
             <ArrowRight size={18} aria-hidden="true" />
           </button>
         </div>

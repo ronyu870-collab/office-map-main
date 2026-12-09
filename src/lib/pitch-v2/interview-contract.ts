@@ -20,6 +20,7 @@ const notice = z.object({ code: id, message: z.string().min(1).max(1000) });
 
 export const pitchInterviewResponseSchema = z.object({
   status: z.enum(['questions', 'ready']),
+  prepared: z.literal(true).optional(),
   round: pitchInterviewRoundSchema,
   questions: z.array(question).max(MAX_PITCH_INTERVIEW_QUESTIONS),
   notices: z.array(notice),

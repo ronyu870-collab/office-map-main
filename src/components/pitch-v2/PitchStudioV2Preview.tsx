@@ -1251,7 +1251,7 @@ export function PitchStudioV2Preview({
           <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
             <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
-            <SlideCanvas slide={active} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
+            <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
               buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}
               onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} />
             {splitDeck !== deck && <div className={styles.splitAction}>

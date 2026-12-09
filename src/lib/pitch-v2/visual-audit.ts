@@ -654,6 +654,7 @@ type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box
 const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'src', 'alt', 'fit']);
 const oneLine = (text: string) => plainPitchText(text).replace(/\s+/g, ' ').trim();
 const wordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
+const unbrokenUrl = /^https?:\/\/\S{24,}$/i;
 
 function fitLines(text: string, mark: TextFit) {
   const width = mark.box.w - (mark.bold ? .5 : .1);
@@ -661,8 +662,10 @@ function fitLines(text: string, mark: TextFit) {
   return text.replace(/\r\n?/g, '\n').split('\n').flatMap(line => wrapPitchParagraph(line, width, measure));
 }
 
-function fitCapacity(mark: TextFit) {
-  return Math.max(1, 1 + Math.floor((mark.box.h - mark.size * 1.21) / (mark.size * 1.31)));
+function fitsGeneratedText(text: string, mark: TextFit, singleLine: boolean) {
+  if (singleLine) return estimatePitchTextWidth(text, mark.size) <= mark.box.w - 1;
+  const lines = Math.max(1, 1 + Math.floor((mark.box.h - mark.size * 1.21) / (mark.size * 1.31)));
+  return fitLines(text, mark).length <= lines;
 }
 
 function generatedTextMarks(deck: PitchDeck, slide: PitchSlide, index: number) {
@@ -702,6 +705,18 @@ function visibleFigures(value: string) {
 }
 
 function fittingCopy(value: string, text: string, fits: (text: string) => boolean): string | undefined {
+  if (unbrokenUrl.test(text)) {
+    const points = Array.from(text);
+    let start = 1;
+    let end = points.length - 1;
+    while (start < end) {
+      const middle = Math.ceil((start + end) / 2);
+      if (fits(points.slice(0, middle).join('') + '…')) start = middle;
+      else end = middle - 1;
+    }
+    const excerpt = points.slice(0, start).join('') + '…';
+    if (fits(excerpt)) return excerpt;
+  }
   const figures = visibleFigures(text);
   const keepsFigures = (candidate: string) => {
     const shown = visibleFigures(candidate).map(figure => figure.text);
@@ -779,8 +794,10 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
     if (comparisonFallback.has(slide.id) && slide.kind === 'comparison') slide = { ...slide, variant: 'matrix-table' };
     const excerpts = new Set<string>();
     for (let pass = 0; pass < 3; pass++) {
-      const marks = generatedTextMarks(deck, slide, index).filter(mark =>
-        fitLines(plainPitchText(mark.text), mark).length > fitCapacity(mark));
+      const marks = generatedTextMarks(deck, slide, index).filter(mark => {
+        const text = plainPitchText(mark.text);
+        return !fitsGeneratedText(text, mark, unbrokenUrl.test(text));
+      });
       if (!marks.length) break;
       let changed = false;
       function visit(value: unknown, key?: string): unknown {
@@ -792,7 +809,7 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
             .filter(({ rendered }) => rendered === text || text.length >= 14 && rendered.includes(text));
           if (!matches.length) return value;
           const next = fittingCopy(value, text, candidate => matches.every(({ mark, rendered }) =>
-            fitLines(rendered.replace(text, () => candidate), mark).length <= fitCapacity(mark)));
+            fitsGeneratedText(rendered.replace(text, () => candidate), mark, unbrokenUrl.test(rendered))));
           if (!next || next === value) return value;
           changed = true;
           if (![...excerpts].some(original => oneLine(original).startsWith(text.replace(/…$/, '')))) excerpts.add(value);

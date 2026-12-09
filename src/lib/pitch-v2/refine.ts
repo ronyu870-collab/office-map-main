@@ -573,7 +573,10 @@ export async function refinePitchDeck(
   const availableSlots = (slide: PitchSlide) => collectEditableSlots(slide, nonOffice).filter(slot => !pending.get(slide.id)?.has(slot.path));
   const edits = new Map<string, ReturnType<typeof applySlotUpdates>>();
   const isFollowUp = followUp.test(instruction);
-  const writtenEvidence = (text: string) => /(?:补充材料|补充信息|事实依据|参考资料|evidence|source material)\s*[:：]\s*([\s\S]+)/i.exec(text)?.[1];
+  const writtenEvidence = (text: string) => {
+    const marker = evidenceStart.exec(text);
+    return marker ? text.slice(marker.index + marker[0].length).trim() : undefined;
+  };
   const evidence = scope === 'slide' && (explicitRewrite || isFollowUp)
     ? writtenEvidence(instruction) ?? (isFollowUp ? localInstructions.map(writtenEvidence).findLast(Boolean) : undefined)
     : undefined;
