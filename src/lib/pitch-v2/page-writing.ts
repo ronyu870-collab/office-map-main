@@ -1,3 +1,4 @@
+import { pitchNoteCopy, visiblePitchCopy } from './document-copy';
 import { z } from 'zod';
 import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
 import { pitchTeamLeadRole } from './business-slides';
@@ -334,7 +335,8 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
       && (fact.field === 'spec' || fact.field === 'budget') && provided.length <= 42) return provided;
     return (allocatable.has(fact.field) ? evidenceSubject(fact.value) : undefined) ?? label(fact.field);
   };
-  const compatible = (fact: PageFact, max = 132) => fact.value.length <= max
+  const longCopy = ['timeline', 'team-roster', 'key-points'].includes(draft.kind);
+  const compatible = (fact: PageFact, max = longCopy ? 280 : 132) => fact.value.length <= max
     && (language !== 'en' || Boolean(englishPitchCopy(fact.value)));
   const optionRecords = new Set(writing.facts.filter(fact => fact.field === 'option').map(fact => fact.record));
   const considersOptions = draft.kind === 'scenario-options' || draft.kind === 'decision-matrix' || Boolean(draft.customTopic);
@@ -359,7 +361,9 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
   };
   const asNote = (fact: PageFact): Note => {
     const title = heading(fact);
-    return { heading: title === fact.value ? label(fact.field) : title, body: take(fact)! };
+    const body = take(fact)!;
+    if (longCopy && (!fact.label || title === fact.value)) return pitchNoteCopy(body, title === fact.value ? label(fact.field) : title);
+    return { heading: title === fact.value ? label(fact.field) : title, body };
   };
   const asFact = (fact: PageFact): Fact => ({ label: heading(fact), value: take(fact)! });
   const notes = (list: PageFact[], count: number) => {
@@ -540,11 +544,14 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
           const roleTag = value(row, 'role', 45);
           const lead = pitchTeamLeadRole.test(roleTag);
           return { name: value(row, 'member', 42), title: value(row, 'job', 52), roleTag, lead: lead || undefined,
-            experience: value(row, 'experience', 90), credentials: credentials.length ? credentials : [dash] };
+            experience: value(row, 'experience', 260), credentials: credentials.length ? credentials : [dash] };
         });
-        const named = distinct(members.filter(member => member.name !== dash), member => member.name);
+        const named = distinct(members.filter(member => visiblePitchCopy(member.name)), member => member.name);
+        const roles = members.filter(member => !visiblePitchCopy(member.name) && !member.lead
+          && visiblePitchCopy(member.roleTag) && visiblePitchCopy(member.experience))
+          .map(member => ({ ...member, name: member.roleTag, roleTag: dash }));
         const leads = [...named.filter(member => member.lead), ...members.filter(member => member.name === dash && member.lead)];
-        const people = [...leads, ...named.filter(member => !member.lead)].slice(0, 4);
+        const people = [...leads, ...named.filter(member => !member.lead), ...roles].slice(0, 4);
         if (people.length < 3) return;
         return { ...base, kind, variant: draft.variant as SlideOf<'team-roster'>['variant'], members: people,
           governanceNote: take(first(facts, 'governance')), supportNote: take(first(facts, 'support')),
@@ -771,7 +778,8 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
   }
 }
 
-export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutlinePlan, write?: PitchEngineOptions['write']) {
+export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutlinePlan,
+  authoredSubsectionPages: ReadonlySet<string>, write?: PitchEngineOptions['write']) {
   const generation: NonNullable<import('./types').PitchDeck['generation']> = { engineMode: 'structured' };
   if (!write) return { slides, generation };
   const entries = new Map<string, { page: PitchSlide; facts: { id: string; text: string }[]; notes: Note[] }>();
@@ -798,6 +806,7 @@ export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutli
     }));
     const selections = new Map(output.pages.map(({ pageId, factIds }) => [pageId, factIds]));
     const refined = slides.map(page => {
+      if (authoredSubsectionPages.has(page.id)) return page;
       const entry = entries.get(page.id);
       const selected = new Set(selections.get(page.id));
       if (!entry || !selected.size || [...selected].some(id => !entry.facts.some(fact => fact.id === id))) return page;

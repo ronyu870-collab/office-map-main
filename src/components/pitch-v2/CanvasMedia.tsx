@@ -131,7 +131,7 @@ export function CoverBrand({ brand, logo, onChange, official = false }: {
 
   const mark = <>
     {official
-      ? <Image className={styles.colliersBadge} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={118} height={68} unoptimized />
+      ? <Image className={styles.colliersBadge} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={296} height={169} unoptimized />
       : <strong>{brand}</strong>}
     {approved && <>
       <span className={styles.brandDivider} aria-hidden="true" />

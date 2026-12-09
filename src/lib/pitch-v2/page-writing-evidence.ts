@@ -1,6 +1,6 @@
 import { privatePitchPattern, publicPitchBrief } from './brief-material';
 import { officePitchContent, pitchModelInstruction } from './copy-guard';
-import { cleanPitchText } from './intake';
+import { cleanPitchText, isPitchContactResidue, matchingPitchText } from './intake';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { localizedTerm } from './localized-copy';
 import { pitchMarketHeadlineUse, type PitchMarketUse } from './market-request';
@@ -104,7 +104,7 @@ const measure = `(?:约\\s*|~\\s*|approx\\.\\s*)?[+−-]?\\s*(?:(?:人民币|港
 const literalMeasure = new RegExp(`^${measure}$`, 'iu');
 export function isPitchMetricValue(text: string) {
   const forms = text.split(' / ');
-  return forms.length <= 2 && forms.every(form => literalMeasure.test(form));
+  return forms.length <= 2 && forms.every(form => literalMeasure.test(form.normalize('NFKC')));
 }
 const metricName = /^(?:(?:本(?:期|季|年度?|月)|季度|半年度|年度|月度|全年|累计|同期|实际|总计|Q[1-4]\s*)\s*)?(?:营业收入|净营收|营收|总收入|收入|净利润|利润|成本节约|节约成本|成本|销售额|签约(?:额|量|率|数|件数)|成交(?:额|量|率)|续约(?:率|数|量)|结案(?:量|数|率)|(?:工单|交付|获客|客户|完成|培训|项目)(?:量|数|率|时效|周期)|毛利(?:率)?|转化率|达成率|合格率|覆盖率|满意度|净推荐值|NPS|净吸纳量|去化率|去化面积|空置率|净有效租金|ARR|MRR|EBITDA|(?:net |total |actual )?(?:revenue|profit|sales|costs?|margin|renewals?|orders?|signings?|deliveries|growth|conversion rate|completion rate)|同比增长|同比下降|环比增长|环比下降|year-on-year growth|year-on-year decline)$/iu;
 const leadingMeasure = new RegExp(`^(.{1,39}?)(?:\\s*(?:[：:=]|为|达到|达|上升至|下降至|\\bis\\b|\\breached\\b)\\s*|\\s*)(${measure})$`, 'iu');
@@ -115,7 +115,7 @@ function cleanValue(value: string) {
 }
 
 function fieldFor(label: string, group: PageField[] = []) {
-  const clean = label.replace(/\s*[（(][^()（）]+[)）]\s*$/u, '').trim();
+  const clean = label.normalize('NFKC').replace(/\s*\([^()]+\)\s*$/u, '').trim();
   for (const field of ['rent', 'vacancy', 'supply'] as const) if (fields[field][2].test(clean)) return field;
   if (group.includes('option') && fields.benefit[2].test(clean)) return 'benefit';
   if (group.includes('option') && fields.consideration[2].test(clean)) return 'consideration';
@@ -132,8 +132,12 @@ function measureForLabel(label: string, value: string) {
 type ParsedFact = { field: PageField; label?: string; value: string };
 
 function businessMeasure(line: string): ParsedFact | undefined {
-  const match = leadingMeasure.exec(line);
-  if (match && metricName.test(match[1].trim())) return { field: 'metric', label: match[1].trim(), value: match[2].trim() };
+  const copy = matchingPitchText(line);
+  const match = leadingMeasure.exec(copy.normalized);
+  if (match && metricName.test(match[1].trim())) {
+    return { field: 'metric', label: copy.source(0, match[1].length).trim(),
+      value: copy.source(match[0].length - match[2].length, match[0].length).trim() };
+  }
   const completed = /^(Closed|Completed|Delivered|Renewed)\s+(\d[\d,.]*)\s+(renewals?|deals?|projects?|workshops?|orders?|contracts?)$/i.exec(line);
   if (completed) return { field: 'metric', label: `${completed[1]} ${completed[3]}`, value: completed[2] };
   const chinese = /^(?:本季度|本季|本月)?(?:已)?(完成|交付|续签|签署|举办)\s*(\d[\d,.]*\s*(?:场|项|笔|份|单|个))\s*(培训|活动|项目|合同|续约|订单|签约)$/u.exec(line);
@@ -170,6 +174,7 @@ function labeled(line: string, group: PageField[]): ParsedFact | undefined {
   const field = fieldFor(label, group) ?? (metricName.test(label) ? 'metric' : undefined);
   if (!field) return;
   const value = cleanValue(match[2]);
+  if (isPitchContactResidue(value)) return;
   if (field === 'metric' && genericMetricLabels.test(label)) return businessMeasure(value) ?? { field, value };
   return { field, label, value: moneyField.has(field) ? measureForLabel(label, value) : value };
 }
@@ -215,7 +220,7 @@ function textRecords(text: string, source: Source, trustedAttachment = false, ex
   let skippedOffice: { level?: number; hasBody: boolean } | undefined;
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim().replace(identifier, '').trim();
-    if (!line) {
+    if (!line || isPitchContactResidue(line)) {
       columns = [];
       section = undefined;
       if (skippedOffice?.level === undefined || skippedOffice.hasBody) skippedOffice = undefined;
@@ -272,7 +277,9 @@ function textRecords(text: string, source: Source, trustedAttachment = false, ex
     }
     columns = [];
     const paragraph = cells?.length === 2 && raw.includes('\t') ? cells.join(': ') : line;
-    const clauses = paragraph.split(/[；;。！？]\s*|(?<=[.!?])(?<!\b(?:Mr|Ms|Mrs|Dr|Prof|St|Inc|Ltd|[A-Z])\.)\s+(?=\p{Lu})|[，,、]\s*(?=[^,，、:：=]{1,25}\s*[:：=]|(?:同|环)比(?:增长|下降))/u).map(cleanValue).filter(Boolean);
+    const parts = paragraph.split(/[；;。！？]\s*|(?<=[.!?])(?<!\b(?:Mr|Ms|Mrs|Dr|Prof|St|Inc|Ltd|[A-Z])\.)\s+(?=\p{Lu})|[，,、]\s*(?=[^,，、:：=]{1,25}\s*[:：=]|(?:同|环)比(?:增长|下降))/u).map(cleanValue).filter(part => part && !isPitchContactResidue(part));
+    const hasFields = parts.slice(1).some(part => labeled(part, []) || businessMeasure(part));
+    const clauses = hasFields ? parts : [paragraph].filter(part => part && !isPitchContactResidue(part));
     const explicit = clauses.flatMap(clause => labeled(clause, [])?.field ?? []);
     if (clauses.length > 1 && explicit.some(field => ['blocker', 'lesson', 'need'].includes(field))) section = undefined;
     const group = [...explicit, ...(section ? [section.field] : [])];

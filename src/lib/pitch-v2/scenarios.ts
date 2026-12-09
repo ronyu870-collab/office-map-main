@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { markdownOpening } from './markdown-deck';
+import { markdownOpening } from './markdown-structure';
 
 export const pitchScenarioSchema = z.enum([
   'site-selection', 'leasing-agency', 'single-building', 'quarterly-brief', 'executive-report', 'project-review', 'general-document',

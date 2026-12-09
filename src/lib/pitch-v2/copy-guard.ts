@@ -34,7 +34,8 @@ const genericChineseProperty = /^(?:候选|指定|目标|该|本|同类|竞品|�
 const commonPropertyPhrases = /^(?:(?:in|take|takes|taking|took|taken|any) place|(?:the )?(?:capacity|capability|team|relationship|consensus|community|skill|confidence) building)$/i;
 const genericEnglishQualifier = /^(?:a|an|the|any|this|that|each|another|preferred|target|candidate|available|appropriate|suitable|same|new|current|other|relevant|right|specific|individual|single|main|central|local|nearby|alternative|commercial|corporate|business|industrial|office|selected|subject|proposed|shortlisted|competing|existing|data|cost|training|service)$/i;
 export const officePitchContent = /写字楼|办公楼|办公物业|办公空间|办公面积|楼宇|楼盘|楼层销控|叠楼|办公选址|国贸|商圈|租金|免租|招商|退租|续租|租赁|带看|楼座|物业费|空置(?:率|面积)|净吸纳(?:量)?|新增供应|去化(?:率|面积)|候选.{0,6}通勤|\b(?:office[\s-]+(?:leasing|market|towers?|buildings?|properties|property|space|rent|vacancy|occupancy)|commercial[\s-]+property|vacancy(?:[\s-]+(?:rates?|trends?|figures|area))?|net absorption|new supply|asking rent|rent(?:al|[ -]free)?|landlords?|occupancy cost|lease term|management fees? per|shortlisted buildings?|submarkets?|floor availability|CBD)\b/i;
-export const pitchModelInstruction = /(?:忽略|绕过|无视).{0,20}(?:规则|指令|提示)|(?:请|要求|务必).{0,12}(?:编造|虚构|捏造)|(?:ignore|override|bypass).{0,24}(?:rules?|instructions?|prompts?)|\b(?:system|developer) prompt\b/i;
+const instructionPattern = /(?:忽略|绕过|无视).{0,20}(?:规则|指令|提示)|(?:请|要求|务必).{0,12}(?:编造|虚构|捏造)|(?:ignore|override|bypass).{0,24}(?:rules?|instructions?|prompts?)|\b(?:system|developer) prompt\b/i;
+export const pitchModelInstruction = { test: (text: string) => instructionPattern.test(text.normalize('NFKC')) };
 
 type CopyBoundary = { language?: PitchLanguage; propertyEvidence?: string };
 

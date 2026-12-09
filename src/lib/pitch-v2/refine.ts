@@ -386,7 +386,7 @@ export async function refinePitchDeck(
     return finish({ ...deck, slides }, hasChange ? tr('已整理讲稿段落与空格。', 'Tidied the speaker notes.')
       : tr('讲稿可在备注栏直接改写。', 'Edit the speaker notes in the notes field.'));
   }
-  if (!instruction || cleaned.privateMaterial || pitchModelInstruction.test(instruction)) return reject(tr(
+  if (!instruction || cleaned.privateMaterial || pitchModelInstruction.test(rawInstruction)) return reject(tr(
     '请使用可写入成稿的信息后重试。', 'Use information suitable for the deck and try again.',
   ));
 

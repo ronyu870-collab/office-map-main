@@ -1,4 +1,6 @@
-import { createDocumentPage, createDocumentShell, varyDocumentLayout } from './business-slides';
+import { pitchDocumentPair } from './document-copy';
+import { balancePitchRhythm, createDocumentShell } from './business-slides';
+import { createDocumentPage } from './document-page';
 import { documentText, markdownSource, parseMarkdownDeck } from './markdown-deck';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { MAX_PITCH_OUTLINE_PAGES, type OutlineSlideDraft, type PitchOutlinePlan, type PitchScenario } from './outline-types';
@@ -143,10 +145,10 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   });
   if (long) {
     const divider = Math.ceil(body.length / 2);
-    return { title: cover.title, slides: [cover, agenda, findings, ...body.slice(0, divider),
-      make(['actions', 'chapter-divider', '行动与后续确认', 'Actions and follow-up']), ...body.slice(divider), close] };
+    return { title: cover.title, slides: balancePitchRhythm([cover, agenda, findings, ...body.slice(0, divider),
+      make(['actions', 'chapter-divider', '行动与后续确认', 'Actions and follow-up']), ...body.slice(divider), close]) };
   }
-  return { title: cover.title, slides: [cover, ...(useSections ? [agenda, findings] : []), ...body, ...(pageCount > 1 ? [close] : [])] };
+  return { title: cover.title, slides: balancePitchRhythm([cover, ...(useSections ? [agenda, findings] : []), ...body, ...(pageCount > 1 ? [close] : [])]) };
 }
 
 type DocumentInput = Pick<PitchOutlinePlan, 'prompt' | 'intake' | 'language' | 'themeId' | 'pageCount'>;
@@ -161,18 +163,18 @@ export function buildDocumentPresentation(input: DocumentInput) {
   const source = markdown ?? [
     `# ${title}`, audience && documentText(audience, language),
     ...topics.flatMap(topic => {
-      const detail = /^([^:：]{1,60})[:：]\s*(.+)$/.exec(topic);
-      return detail ? [`## ${detail[1].trim()}`, detail[2]] : [`## ${topic}`];
+      const detail = pitchDocumentPair.exec(topic);
+      return detail ? [`## ${detail[1].trim()}`, detail[3]] : [`## ${topic}`];
     }), ...intake?.materials.map(material => material.text) ?? [],
   ].filter(Boolean).join('\n');
   const parsed = parseMarkdownDeck(source, language, pageCount, !markdown);
-  const body: PitchSlide[] = [];
-  for (const page of parsed.pages) {
-    body.push(varyDocumentLayout(createDocumentPage(page, language), page.divider ? [] : body));
-  }
-  const slides = createDocumentShell(parsed, body, themeId, language);
+  const body = parsed.pages.map(page => createDocumentPage(page, language));
+  const slides: PitchSlide[] = balancePitchRhythm(createDocumentShell(parsed, body, themeId, language));
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');
-  return { slides, translationSources: parsed.translationSources };
+  const sectionTitles = new Map(parsed.pages.map(page => [page.id, page.sectionTitle ?? page.title]));
+  const authoredSubsectionPages = new Set(parsed.pages.filter(page => !page.divider && page.grouped !== 'adjacent'
+    && page.blocks.some(block => block.kind === 'heading')).map(page => page.id));
+  return { slides, sectionTitles, authoredSubsectionPages, translationSources: parsed.translationSources };
 }
 
 export function buildDocumentOutline(input: DocumentInput) {

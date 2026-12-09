@@ -263,7 +263,7 @@ describe('PPT Studio general Markdown department stress', () => {
       prompt: '按附件制作 PPT', intake: { answers: [], materials: [{ name: '培训.md', text }] },
     } : { prompt: text };
     const { deck } = await generate(brief);
-    expect(deck.slides.map(page => page.title)).toEqual(['校招培训', '案例讨论', '房租报销', '谢谢']);
+    expect(deck.slides.map(page => page.title)).toEqual(['校招培训', '案例讨论 · 房租报销', '谢谢']);
     expect(deck.slides[1].speakerNotes).toContain('租金由谁审批');
   });
 
@@ -297,10 +297,10 @@ describe('PPT Studio general Markdown department stress', () => {
       '## 签到', '在入口登记到场时间。',
       '## 仅供内部', 'HIDDEN-E', '# 复核', '由运营组核对签到记录。', '## 归档', '在共享目录归档记录。',
     ].join('\n') });
-    expect(deck.slides.filter(page => page.id.startsWith('markdown-')).map(page => page.title))
+    expect(deck.slides.filter(page => page.id.startsWith('markdown-')).flatMap(page => page.title.split(' · ')))
       .toEqual([...policies, '签到', '复核', '归档']);
-    for (const title of policies) expect(deck.slides.find(page => page.title === title)?.speakerNotes).toContain(`按${title}核查资料`);
-    expect(deck.slides.find(page => page.title === '签到')?.speakerNotes).toContain('在入口登记到场时间');
+    for (const title of policies) expect(deck.slides.find(page => page.title.split(' · ').includes(title))?.speakerNotes).toContain(`按${title}核查资料`);
+    expect(deck.slides.find(page => page.title.split(' · ').includes('签到'))?.speakerNotes).toContain('在入口登记到场时间');
     expect(deck.slides.find(page => page.title === '复核')?.speakerNotes).toContain('由运营组核对签到记录');
     expect(ready.planInput.privateBrief).toBe(true);
     expect(JSON.stringify([ready.planInput, outline, deck])).not.toMatch(/HIDDEN-|内部机密数据|仅供内部|伪标题/);
@@ -362,15 +362,15 @@ describe('PPT Studio general Markdown department stress', () => {
     const { deck, ready, outline } = await generate({ prompt: '按高力模板生成 PPT', intake: { answers: [], materials: [{ name: '校招.md', text: hr }] } });
     expect(ready.notices.map(notice => notice.code)).toContain('document-structure');
     expect(deck.title).toBe('2026 校园招聘全案');
-    expect(deck.slides.slice(0, 3).map(page => page.variant)).toEqual(['colliers-editorial', 'colliers-agenda', 'colliers-midnight']);
+    expect(deck.slides.slice(0, 3).map(page => page.variant)).toEqual(['colliers-editorial', 'colliers-agenda', 'structured-grid']);
     expect(deck.slides[1]).toMatchObject({ items: ['招聘准备', '招聘编制', '校招排期', '面试官分工', '面试原则'].map(title => ({ title })) });
     const tables = deck.slides.flatMap((slide, index) => slide.kind === 'comparison' ? [{ slide, index }] : []);
-    expect(tables.map(({ slide }) => slide.title)).toEqual(['招聘编制(1/2)', '招聘编制(2/2)']);
+    expect(tables.map(({ slide }) => slide.title)).toEqual(['招聘编制（1/2）', '招聘编制（2/2）']);
     const timeline = deck.slides.find(page => page.kind === 'timeline');
     expect(timeline?.milestones.map(({ period }) => period)).toEqual(['2026-03-12', '2026-04-08', '2026-05-20']);
     const roster = deck.slides.find(page => page.kind === 'team-roster');
     expect(roster?.members.map(({ name }) => name)).toEqual(['人才团队', '部门主管', '运营团队']);
-    expect(roster?.speakerNotes).toBe('人才团队:资格初筛\n\n部门主管:岗位评估\n\n运营团队:组织群面');
+    expect(roster?.speakerNotes).toBe('人才团队：资格初筛\n\n部门主管：岗位评估\n\n运营团队：组织群面');
     expect(deck.slides.find(page => page.variant === 'dark-quote-split')?.speakerNotes).toContain('给每位候选人同等机会');
     const exports = await verifyExports('01-hr', outline, deck, ['北京办公楼报到', '校园宣讲', '资格初筛', '给每位候选人同等机会'], true);
     for (const [{ index }, rows] of [[tables[0], hrRows.slice(0, 4)], [tables[1], hrRows.slice(4)]] as const) {

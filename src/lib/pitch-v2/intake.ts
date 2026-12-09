@@ -15,7 +15,7 @@ export const pitchIntakeSchema = z.strictObject({
 export type PitchIntake = z.infer<typeof pitchIntakeSchema>;
 
 const personalNameLabel = '(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名)|(?:员工|候选人|应聘者|面试者|入职人员)姓名|员工实名)';
-const contactLabel = `(?:${personalNameLabel}|客户(?:手机(?:号)?|电话|邮箱|电邮)|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机号(?:码)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:candidate|employee|applicant)[ \\t]+name|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)`;
+const contactLabel = `(?:${personalNameLabel}|客户(?:手机(?:号)?|电话|邮箱|电邮)|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机(?:号码?)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:candidate|employee|applicant)[ \\t]+name|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)`;
 const identifierLabel = '(?:(?:个人|企业)?微信(?:账号|帐号|账户|号码|号|ID)?|(?<![a-z])(?:(?:(?:personal|corporate|enterprise)[ -]+)?wechat(?:[ -]+(?:account(?:[ -]+(?:id|number))?|number|handle|id))?|wx(?:id)?)(?![a-z])|银行卡(?:号|号码)?|银行账号|(?:bank|credit|debit) card(?: number)?|bank account(?: number)?|身份证(?:号码|号)?|(?:national |personal )?id (?:number|no\\.?))';
 const sensitiveLabel = `(?:${contactLabel}|${identifierLabel})`;
 const contactRole = '(?:(?:员工|个人|候选人|讲师|面试官)[ \\t]*|(?:employee|candidate|instructor|interviewer|(?:information|policy|data) owner) +)?';
@@ -25,13 +25,12 @@ const fieldMark = '[*_~`|【】\\[\\]]';
 const fieldOpening = `(?:${fieldMark}{1,3}[ \\t]*)?`;
 const fieldDecoration = `(?:[ \\t]|${fieldMark})*`;
 const fieldOperator = '(?:[:=]|是|为|改为|改成|填写为|设为|\\bis\\b)';
-const fieldHeading = `${fieldDecoration}(?:[:=]${fieldDecoration})?`;
 const fieldSeparator = `${fieldDecoration}(?:${fieldOperator}${fieldDecoration})?(?:\\n${fieldDecoration})*`;
-const contactField = new RegExp(`${fieldOpening}(?:${contactRole}${contactLabel}${fieldDecoration}${fieldOperator}|候选人${fieldDecoration}[:=])${fieldDecoration}[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
-const contactHeading = new RegExp(`^([#•-]*[ \\t]*)${fieldDecoration}${sensitiveLabel}${fieldHeading}$`, 'gim');
+const contactField = new RegExp(`${fieldOpening}(?:${contactRole}${contactLabel}${fieldDecoration}${fieldOperator}|候选人${fieldDecoration}[:=])${fieldDecoration}[^\\r\\n\\t,;，；。！？!?|·]*`, 'gi');
 const nameDecoration = `(?:[ \\t]|[*_~\`【】\\[\\]])*`;
+const nameAfterOperator = `${nameDecoration}(?:\\n${nameDecoration}){0,2}`;
 const contactName = new RegExp(
-  `${fieldOpening}(?:${personalNameLabel}${nameDecoration}(?:${fieldOperator})?|候选人${nameDecoration}[:=])${nameDecoration}(\\p{Script=Han}{2,4}(?:·\\p{Script=Han}{1,8})?)${nameDecoration}(?=[,，;；。！？.!?"”|(（\\n]|$)`,
+  `${fieldOpening}(?:${personalNameLabel}${nameDecoration}(?:${fieldOperator}${nameAfterOperator})?|候选人${nameDecoration}[:=]${nameAfterOperator})(\\p{Script=Han}{2,4}(?:·\\p{Script=Han}{1,8})?)${nameDecoration}(?=[,;:、。！？.!?"”|(\\n]|$)`,
   'gu',
 );
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
@@ -51,6 +50,7 @@ const phoneForms = [
 const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:${phoneForms.join('|')})`, 'giu');
 const internationalPhone = new RegExp(`(?<![\\p{N}.])(?:\\+[1-9]\\d{7,14}|\\+[1-9]\\d{0,2}(?:[ -]?\\(\\d{2,4}\\)|[ -]\\d{1,4})(?:[ .-]\\d{2,5}){1,4})(?![ ,-]\\d)${phoneSuffix}`, 'giu');
 const labeledIdentifier = new RegExp(`${fieldOpening}${identifierLabel}${fieldSeparator}(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?(?![a-z0-9_.-])|[a-z0-9][a-z0-9_.-]{2,})`, 'gi');
+const shortHandle = new RegExp(`${fieldOpening}${identifierLabel}${fieldDecoration}[:=]${fieldDecoration}[a-z0-9]{1,2}(?![a-z0-9_.-])`, 'gi');
 const longIdentifier = new RegExp(`(?<![\\p{N}.,]|\\d[ -])\\d(?:[ \\t-]*\\d){12,18}(?:[ \\t-]*[xX])?(?![\\p{N}]|[.,]\\d|[ \\t-]+\\d|[ \\t]*${businessUnit})`, 'giu');
 const markdownLink = /!?\[((?:\\.|[^\[\]\\\n])*)\]\(((?:\\.|[^()\\\n]|\([^()\n]*\))*)\)/g;
 const amount = '[+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,3}(?:[ \\t]\\d{3})+|\\d+)(?:\\.\\d+)?';
@@ -65,51 +65,123 @@ function isBankCard(value: string) {
   return digits.reduce((sum, digit, index) => sum + (index % 2 ? digit * 2 - (digit >= 5 ? 9 : 0) : digit), 0) % 10 === 0;
 }
 
+// A compatibility fold can expand a glyph (e.g. ㎡). Keep each resulting UTF-16
+// offset tied to its original glyph so edits never rewrite surrounding copy.
+const pitchGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+export function matchingPitchText(text: string) {
+  const normalized = text.normalize('NFKC');
+  let boundaries: { starts: number[]; ends: number[] } | undefined;
+  function offsets() {
+    if (boundaries) return boundaries;
+    const starts: number[] = [];
+    const ends: number[] = [];
+    for (const { segment, index } of pitchGraphemes.segment(text)) {
+      for (let offset = 0, length = segment.normalize('NFKC').length; offset < length; offset++) {
+        starts.push(index);
+        ends.push(index + segment.length);
+      }
+    }
+    return boundaries = { starts, ends };
+  }
+  const from = (index: number) => normalized === text ? index : offsets().starts[index] ?? text.length;
+  const through = (index: number) => normalized === text ? index : offsets().ends[index - 1] ?? 0;
+  const source = (start: number, end: number) => end <= start ? ''
+    : start === 0 && end === normalized.length ? text : text.slice(from(start), through(end));
+
+  function replace(pattern: RegExp, replacement = '', remove: (match: string) => boolean = () => true) {
+    let safe = '';
+    let cursor = 0;
+    for (const match of normalized.matchAll(pattern)) {
+      if (!remove(match[0])) continue;
+      const start = from(match.index);
+      if (start < cursor) continue;
+      safe += text.slice(cursor, start) + replacement;
+      cursor = through(match.index + match[0].length);
+    }
+    return safe + text.slice(cursor);
+  }
+  return { normalized, source, replace };
+}
+
 function redactNumbers(value: string) {
-  return value.replace(longIdentifier, match => {
+  const withoutIds = matchingPitchText(value).replace(longIdentifier, '', match => {
     const digits = match.replace(/[^0-9x]/gi, '');
-    if (/^\d{17}x$/i.test(digits)) return '';
-    if (/^\d{15,19}$/.test(digits) || /^\d{13,14}$/.test(digits) && isBankCard(digits)) return '';
-    return match;
-  })
-    .replace(phoneNumber, '')
-    .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match);
+    return /^\d{17}x$/i.test(digits) || /^\d{15,19}$/.test(digits)
+      || /^\d{13,14}$/.test(digits) && isBankCard(digits);
+  });
+  const withoutPhones = matchingPitchText(withoutIds).replace(phoneNumber);
+  return matchingPitchText(withoutPhones).replace(internationalPhone, '', match => match.replace(/\D/g, '').length >= 8);
 }
 
 function redactIdentifiers(value: string) {
-  const text = value.replace(labeledIdentifier, '').replace(labeledPhone, '').replace(emailAddress, '');
+  const withoutLabels = matchingPitchText(matchingPitchText(value).replace(labeledIdentifier)).replace(shortHandle);
+  const withoutPhones = matchingPitchText(withoutLabels).replace(labeledPhone);
+  const text = matchingPitchText(matchingPitchText(withoutPhones).replace(emailAddress));
   let current = 0;
   let safe = '';
-  for (const match of text.matchAll(businessNumbers)) {
-    safe += redactNumbers(text.slice(current, match.index)) + match[0];
+  for (const match of text.normalized.matchAll(businessNumbers)) {
+    safe += redactNumbers(text.source(current, match.index)) + text.source(match.index, match.index + match[0].length);
     current = match.index + match[0].length;
   }
-  return safe + redactNumbers(text.slice(current));
+  return safe + redactNumbers(text.source(current, text.normalized.length));
 }
 
-function normalizePitchText(text: string) {
-  return text.normalize('NFKC').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f\p{Cf}\ufffd]/gu, '');
+function cleanControls(text: string) {
+  return text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f\p{Cf}\ufffd]/gu, '');
+}
+
+const residueLabel = new RegExp(`^(?:(?:${contactRole}${sensitiveLabel}|相关人员|联系资料|联系方式|手机|电话|姓名|联络方式)(?=$|[\\s:：,，、;；。.!?！？|｜()（）\\[\\]【】])|(?:HR|人事|人力资源(?:部|团队)?)(?=$|[\\s:：,，、;；。.!?！？|｜()（）]))`, 'i');
+const residueEdge = /^[\s#>*_~`+.,，、;；:：!?！？。|｜·/()（）\[\]【】—–-]+/u;
+const fieldTail = new RegExp(`(?:^|[\\s,，、;；:：|｜])(?:请\\s*)?(?:${contactRole}${sensitiveLabel}|手机|电话|姓名)[\\s#>*_~\`.,，、;；:：!?！？。|｜·/()（）\\[\\]【】—–-]*$`, 'i');
+
+export function isPitchContactResidue(value: string, changed = false) {
+  let text = value.normalize('NFKC').replace(/^\s*(?:\d+[.)、]|[一二三四五六七八九十]+、)\s*/, '');
+  if (!changed && /^(?:HR|人事|人力资源(?:部|团队)?|姓名)$/i.test(text.replace(residueEdge, '').trim())) return false;
+  if (!residueLabel.test(text.replace(residueEdge, ''))) return false;
+  while (text) {
+    const next = text.replace(residueEdge, '').replace(residueLabel, '');
+    if (next === text) return false;
+    text = next;
+  }
+  return true;
+}
+
+function cleanContactResidues(text: string, originals: ReadonlySet<string>) {
+  return text.split('\n').flatMap(line => {
+    if (isPitchContactResidue(line, !originals.has(line))) return [];
+    // Only trim orphan separators on lines changed by redaction. Keep Markdown
+    // column boundaries and punctuation that still belongs to authored copy.
+    if (originals.has(line)) return [line];
+    const punctuation = line.replace(/[,，、;；:：]+[ \t]*(?=[。！？.!?])|([,，、;；:：])(?:[ \t]*[,，、;；:：])+/gu, '$1');
+    if (/(?:^\s*[|｜>]|\t)/.test(line)) return [punctuation];
+    const clean = punctuation.replace(fieldTail, '').replace(/[\s,，、;；:：|｜·]+$/, '').trimEnd();
+    if (isPitchContactResidue(clean, true)) return [];
+    return clean.replace(/^\s*(?:[-+*]|\d+[.)])?\s*[\p{P}\p{S}\s]*$/u, '') ? [clean] : [];
+  }).join('\n');
 }
 
 export function isPitchContactHeader(value: string) {
-  const label = normalizePitchText(value)
+  const label = cleanControls(value).normalize('NFKC')
     .replace(/\[((?:\\.|[^[\]\\\n])*)\](?:\((?:\\.|[^()\\\n]|\([^()\\\n]*\))*\)|\[(?:\\.|[^[\]\\\n])*\])?/g, '$1')
     .replace(/<\/?(?:a|b|code|del|em|i|s|span|strong|u)(?:\s+[^<>]*)?>/gi, '')
     .replace(/[*_`~]+/g, '').replace(/\s+/g, ' ').trim();
   return contactHeader.test(label);
 }
 
-function markdownCells(raw: string) {
+const markdownDelimiters = ['|', '｜', 'mixed'] as const;
+
+function markdownCells(raw: string, delimiter: typeof markdownDelimiters[number]) {
   const line = raw.trim();
   const cells: string[] = [];
   let start = 0;
-  for (const match of line.matchAll(/\\.|(\|)/g)) {
-    if (!match[1]) continue;
+  for (const match of line.matchAll(/\\.|([|｜])/g)) {
+    if (!match[1] || delimiter !== 'mixed' && match[1] !== delimiter) continue;
     cells.push(line.slice(start, match.index).trim());
     start = match.index + 1;
   }
   if (cells.length === 0) return;
-  if (line.startsWith('|')) cells.shift();
+  if (delimiter === 'mixed' ? /^[|｜]/.test(line) : line.startsWith(delimiter)) cells.shift();
   if (start < line.length) cells.push(line.slice(start).trim());
   return cells;
 }
@@ -122,7 +194,7 @@ const markdownBlockStart = /^(?:#{1,6}(?:\s|$)|>|[`~]{3,}|(?:[-+*]|\d{1,9}[.)])\
 const markdownListMarker = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/;
 
 function stripMarkdownContactColumns(input: string) {
-  if (!input.includes('|')) return input;
+  if (!/[|｜]/.test(input)) return input;
   const lines = input.split('\n').map(raw => {
     const quote = /^(?:[ \t]{0,3}>[ \t]?)+/.exec(raw)?.[0] ?? '';
     return { raw, quote, depth: quote.replace(/[ \t]/g, ''), text: raw.slice(quote.length) };
@@ -135,16 +207,29 @@ function stripMarkdownContactColumns(input: string) {
       const row = lines[i];
       return row?.depth === line.depth && (!list || row.text.length - row.text.trimStart().length >= list.length) ? row.text : undefined;
     };
-    const heading = markdownCells(line.text.slice(list.length));
-    const next = markdownCells(nested(index + 1) ?? '');
-    const kept = heading?.flatMap((cell, i) => isPitchContactHeader(cell) ? [] : [i]);
-    if (!heading || !next || !kept || kept.length === heading.length) {
+    const header = line.text.slice(list.length);
+    const following = nested(index + 1) ?? '';
+    const candidates = markdownDelimiters.flatMap(delimiter => {
+      const heading = markdownCells(header, delimiter);
+      const next = markdownCells(following, delimiter);
+      return heading && next ? [{ delimiter, heading, next }] : [];
+    });
+    const table = candidates.find(({ heading, next }) => markdownDivider(next, heading.length))
+      ?? candidates.find(({ heading }) => heading.some(isPitchContactHeader));
+    if (!table) {
       safe.push(line.raw);
       continue;
     }
+    const { heading, next, delimiter } = table;
+    const kept = heading.flatMap((cell, i) => isPitchContactHeader(cell) ? [] : [i]);
+    if (kept.length === heading.length) {
+      safe.push(line.raw);
+      continue;
+    }
+    const rowCells = (row: string) => markdownCells(row, delimiter) ?? markdownCells(row, 'mixed');
     const retain = (cells: string[]) => kept.map(i => cells[i] ?? '');
     const write = (cells: string[], indent = ' '.repeat(list.length)) => {
-      if (kept.length) safe.push(`${line.quote}${indent}| ${retain(cells).join(' | ')} |`);
+      if (kept.length) safe.push(`${line.quote}${indent}| ${retain(cells).map(cell => cell.replace(/(?<!\\)\|/g, '\\|')).join(' | ')} |`);
     };
     const hasDivider = markdownDivider(next, heading.length);
     write(heading, list);
@@ -155,9 +240,9 @@ function stripMarkdownContactColumns(input: string) {
     while (index + 1 < lines.length) {
       const row = nested(index + 1)?.trim();
       if (!row || markdownBlockStart.test(row)) break;
-      const cells = markdownCells(row);
+      const cells = rowCells(row);
       if (!cells && !hasDivider) break;
-      if (cells && markdownDivider(markdownCells(nested(index + 2) ?? ''), cells.length)) break;
+      if (cells && markdownDivider(rowCells(nested(index + 2) ?? ''), cells.length)) break;
       const values = cells ?? [row];
       if (retain(values).some(Boolean)) write(values);
       index++;
@@ -167,24 +252,39 @@ function stripMarkdownContactColumns(input: string) {
 }
 
 export function cleanPitchText(input: string, relatedText = '') {
-  const normalized = normalizePitchText(input);
-  const withoutContactColumns = stripMarkdownContactColumns(normalized);
-  const names = new Set([...normalized.matchAll(contactName), ...normalizePitchText(relatedText).matchAll(contactName)].map(match => match[1]));
-  const withoutContactLinks = withoutContactColumns.replace(markdownLink, (link, label: string, target: string) => {
+  const original = cleanControls(input);
+  const originalMatch = matchingPitchText(original);
+  const withoutContactColumns = stripMarkdownContactColumns(original);
+  const names = new Set([...originalMatch.normalized.matchAll(contactName),
+    ...cleanControls(relatedText).normalize('NFKC').matchAll(contactName)].map(match => match[1]));
+  const links = matchingPitchText(withoutContactColumns);
+  let withoutContactLinks = '';
+  let cursor = 0;
+  for (const match of links.normalized.matchAll(markdownLink)) {
+    const [link, label, target] = match;
     let decoded = target;
-    try { decoded = decodeURIComponent(target); } catch { /* Keep the raw target available for scanning. */ }
-    return redactIdentifiers(decoded) !== decoded || /^\s*(?:mailto|tel|weixin|wechat):/i.test(decoded)
-      ? (redactIdentifiers(label) === label ? label : '') : link;
-  });
-  // An inline email field must not turn into a standalone private-section heading after redaction.
-  const withoutContactFields = withoutContactLinks.replace(contactName, '')
-    .replace(contactField, field => field.search(emailAddress) < 0 ? field : '');
-  let safe = redactIdentifiers(withoutContactFields).replace(contactHeading, '$1内部备注').replace(contactField, '');
-  for (const name of names) safe = safe.replaceAll(name, '相关人员');
+    try { decoded = decodeURIComponent(target); } catch { /* Scan the raw target. */ }
+    if (redactIdentifiers(decoded) === decoded && !/^\s*(?:mailto|tel|weixin|wechat):/i.test(decoded)) continue;
+    const labelStart = match.index + (link.startsWith('!') ? 2 : 1);
+    withoutContactLinks += links.source(cursor, match.index)
+      + (redactIdentifiers(label) === label ? links.source(labelStart, labelStart + label.length) : '');
+    cursor = match.index + link.length;
+  }
+  withoutContactLinks += links.source(cursor, links.normalized.length);
+  // Remove inline email fields before scanning standalone numbers.
+  const withoutNames = matchingPitchText(withoutContactLinks).replace(contactName);
+  const withoutContactFields = matchingPitchText(withoutNames).replace(contactField, '', field => field.search(emailAddress) >= 0);
+  let safe = matchingPitchText(redactIdentifiers(withoutContactFields)).replace(contactField);
+  for (const name of names) {
+    const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    safe = matchingPitchText(safe).replace(new RegExp(literal, 'gu'), '相关人员');
+  }
+  const originals = new Set(withoutContactColumns.split('\n'));
+  safe = cleanContactResidues(safe, originals);
   return {
     text: splitPitchBrief(safe).text,
-    privateMaterial: privatePitchPattern.test(withoutContactColumns) || privatePitchPattern.test(safe),
-    redactedContact: safe !== normalized,
+    privateMaterial: privatePitchPattern.test(originalMatch.normalized) || privatePitchPattern.test(safe.normalize('NFKC')),
+    redactedContact: safe !== original,
   };
 }
 
@@ -209,8 +309,9 @@ export function cleanPitchIntake(intake?: PitchIntake) {
   for (const material of intake.materials) {
     const label = clean(material.name);
     const usable = clean(material.text).text;
+    const key = usable.normalize('NFKC');
     if (label.privateMaterial) continue;
-    if (usable && !materials.has(usable)) materials.set(usable, { ...material, name: label.text || '—', text: usable });
+    if (usable && !materials.has(key)) materials.set(key, { ...material, name: label.text || '—', text: usable });
   }
   return {
     intake: { answers: [...answers.values()], materials: [...materials.values()] },

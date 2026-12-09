@@ -1930,7 +1930,7 @@ describe('截图识别导入需求', () => {
     expect(result).toMatchObject({ status: 'recognized', material: { markets: ['金融街'], areaSqm: 800, termMonths: 36, monthlyBudget: 200000,
       quotes: [{ name: '合成大厦', dailyRent: 8, managementFee: 20, rentFreeMonths: 2 }] },
       warnings: [expect.stringContaining('截图识别内容请先核对')] });
-    expect(result.prompt).toContain('入住时间：次年二月'.normalize('NFKC'));
+    expect(result.prompt).toContain('入住时间：次年二月');
     expect(result.prompt).toContain('[电话已遮挡]');
     expect(result.prompt).toContain('[邮箱已遮挡]');
     expect(JSON.stringify(result)).not.toMatch(/138|0013|12345678|person@fixture|合成隐私主体|fixture_wx|内部底价/);

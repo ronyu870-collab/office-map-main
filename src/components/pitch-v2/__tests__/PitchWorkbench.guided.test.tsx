@@ -434,7 +434,7 @@ it('只拖入 Word 汇报资料也能跨模式编排，并保留经过脱敏的�
   await screen.findByRole('button', { name: '生成方案' });
   expect(calls()).toEqual(['interview', 'plan']);
   expect(api.mock.calls[0][1]).toMatchObject({ prompt: '', skip: true,
-    intake: { materials: [{ name: '部门季报.docx', text: '内部季度汇报,本季交付两个项目' }] },
+    intake: { materials: [{ name: '部门季报.docx', text: '内部季度汇报，本季交付两个项目' }] },
   });
   expect(JSON.stringify(api.mock.calls[0][1])).not.toContain('private@example.test');
   fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: '手工调整的季报大纲' } });

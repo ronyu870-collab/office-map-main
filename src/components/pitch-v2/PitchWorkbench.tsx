@@ -532,7 +532,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         const source = briefSource(current, false);
         const cleaned = source.prompt || '北京办公选址';
         const savedPlan = current.plan;
-        const samePrompt = savedPlan && (cleaned === savedPlan.prompt || cleanPitchText(cleaned).text === savedPlan.prompt);
+        const samePrompt = savedPlan && (cleaned === savedPlan.prompt || cleanPitchText(cleaned).text.normalize('NFKC') === savedPlan.prompt.normalize('NFKC'));
         if (!samePrompt || current.language !== savedPlan.language || current.tone !== savedPlan.tone) {
           setStage('正在查资料、拟大纲…');
           const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', {

@@ -89,8 +89,8 @@ it('shows every cell on the two HR table pages and adds a generic row', async ()
   fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
   const directory = within(await screen.findByRole('navigation', { name: '切换页面' }));
   for (const [i, body] of [rows.slice(0, 4), rows.slice(4)].entries()) {
-    fireEvent.click(directory.getByRole('button', { name: new RegExp(`岗位汇总\\(${i + 1}/2\\)`) }));
-    const canvas = screen.getByRole('article', { name: `岗位汇总(${i + 1}/2)` });
+    fireEvent.click(directory.getByRole('button', { name: new RegExp(`岗位汇总（${i + 1}/2）`) }));
+    const canvas = screen.getByRole('article', { name: `岗位汇总（${i + 1}/2）` });
     const table = within(canvas).getByRole('table');
     expect(within(table).getAllByRole('columnheader')).toHaveLength(8);
     expect(within(table).getAllByRole('row')).toHaveLength(body.length + 1);
@@ -98,7 +98,7 @@ it('shows every cell on the two HR table pages and adds a generic row', async ()
     expect(canvas.textContent).not.toMatch(/楼宇|候选楼/);
     expect(within(canvas).queryAllByLabelText(/楼宇|候选楼/)).toEqual([]);
   }
-  const canvas = within(screen.getByRole('article', { name: '岗位汇总(2/2)' }));
+  const canvas = within(screen.getByRole('article', { name: '岗位汇总（2/2）' }));
   fireEvent.click(canvas.getByRole('button', { name: '新增一行' }));
   expect(canvas.getByDisplayValue('新增项目')).toBeVisible();
   expect(canvas.getAllByRole('row')).toHaveLength(5);

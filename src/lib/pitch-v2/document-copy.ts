@@ -1,0 +1,77 @@
+import { plainPitchText } from './emphasis';
+import type { MarkdownBlock } from './markdown-deck';
+
+export function visiblePitchCopy(value?: string) {
+  const text = plainPitchText(value ?? '').trim();
+  return text && !/^[-‐‑‒–—―－]+$/u.test(text) ? value : undefined;
+}
+
+const ordinal = /^(?:第[一二三四五六七八九十百零〇两\d０-９]+[章节部分](?:[\s、.．:：)）-]+|(?=\p{Script=Han}))|[（(][一二三四五六七八九十百零〇两\d０-９]+[)）]\s*|(?:[一二三四五六七八九十百零〇两]+|[\d０-９]+)[、.．:：)）](?![\d０-９])\s*|[0０][\d０-９]\s+|(?:Part|Chapter)\s+[\d０-９]+\s*[:：.．–—-]\s*)/iu;
+
+export function pitchSectionTitle(title: string) {
+  let stripped = title.trim();
+  while (ordinal.test(stripped)) stripped = stripped.replace(ordinal, '').trim();
+  return stripped || title;
+}
+
+export function distinctPitchSections(titles: readonly string[]) {
+  const sections = new Map<string, string>();
+  for (const raw of titles) {
+    const title = pitchSectionTitle(raw);
+    const key = pitchSectionKey(title);
+    if (key && !sections.has(key)) sections.set(key, title);
+  }
+  return [...sections.values()];
+}
+
+export const pitchSectionKey = (title: string) => pitchSectionTitle(title).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+export const pitchTimelineHeading = /排期|时间|流程|步骤|阶段|里程碑|timeline|schedule|process|steps|phases|milestones/i;
+export const pitchRosterHeading = /讲师|团队|负责人|分工|职责|面试官|导师|speaker|instructor|team|interviewer|responsibilit|facilitator/i;
+export const pitchMetricHeading = /编制|指标|数据|比例|预算|目标值|headcount|metrics|targets|figures|budget|KPI/i;
+export const pitchDocumentPair = /^([^:：|｜。！？；;\n]{1,60}?)\s*([:：|｜])\s*(\S[\s\S]*)$/u;
+export const pitchDatePrefix = /^((?:\d{4}[-/.])?\d{1,2}[-/.]\d{1,2}(?:\s*[-–至]\s*\d{1,2}[-/.]\d{1,2})?|(?:\d{4}年)?\d{1,2}月(?:\d{1,2}日)?|(?:Q|第)\s*[1-4一二三四](?:季度|阶段)?|(?:Week|Phase|Step|Stage)\s+\d+|第[\d一二三四五六七八九十]+(?:步|周|天|阶段))\s*(?:[:：–—-]\s*|\s+)(\S[\s\S]*)$/i;
+
+export function pitchNoteCopy(text: string, fallback = '—') {
+  const source = text.trim();
+  const lead = /^([^，,。！？；;：:\n]{2,54})[，,。！？；;：:]+\s*(\S[\s\S]*)$/u.exec(source);
+  if (lead && (lead[1].match(/\p{Script=Han}/gu)?.length ?? 0) <= 23) {
+    return { heading: lead[1].trimEnd(), body: lead[2] };
+  }
+  return { heading: fallback, body: source || '—' };
+}
+
+export function usesVerticalPitchTimeline(milestones: readonly { heading: string; body: string }[]) {
+  return milestones.length >= 5 || milestones.length >= 3 && milestones.some(({ body }) => body.length > 76);
+}
+
+export function pitchPointLayout(count: number, variant: string) {
+  if (count === 4) return variant === 'numbered-cards' ? 'grid-stack' : 'grid';
+  if (count <= 3) return count > 1 && variant === 'anchor-split' ? 'anchor' : 'columns';
+  return variant === 'numbered-cards' ? 'grid-dense' : 'grid';
+}
+
+export function pitchRosterColumns(duties: readonly string[]) {
+  return duties.length > 2 && duties.some(duty => duty.length > 145) ? 2 : duties.length;
+}
+
+export function compactDocumentText(text: string, limit: number) {
+  const weight = (character: string) => /[^\u0000-\u00ff]/.test(character) ? 2 : 1;
+  let width = 0;
+  let end = 0;
+  for (const character of text) {
+    width += weight(character);
+    if (width > limit) {
+      const prefix = text.slice(0, end).trimEnd();
+      const boundary = prefix.lastIndexOf(' ');
+      return (boundary > prefix.length * .75 ? prefix.slice(0, boundary) : prefix) + '…';
+    }
+    end += character.length;
+  }
+  return text;
+}
+
+export function markdownBlockText(block: MarkdownBlock) {
+  return block.kind === 'table' ? [block.headers, ...block.rows].map(row => row.join(' | ')).join('\n')
+    : block.order ? `${block.order}. ${block.text}` : block.text;
+}

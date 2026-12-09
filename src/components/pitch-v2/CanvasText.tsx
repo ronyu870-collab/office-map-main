@@ -1,3 +1,4 @@
+import { visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import { useEffect, useRef, useState } from 'react';
 import {
   editPlainPitchText, emphasizePitchSelection, pitchTextRuns, plainPitchText,
@@ -24,13 +25,17 @@ function selectedTop(mirror: HTMLElement, start: number, end: number) {
   }
 }
 
-export function InlineText({ label, value = '', placeholder, onChange, inputRef }: {
+export function InlineText({ label, value: source = '', placeholder, onChange, inputRef, hideEmpty }: {
   label: string;
   value?: string;
   placeholder?: string;
   onChange: (value: string) => void;
+  hideEmpty?: boolean;
   inputRef?: (element: HTMLTextAreaElement | null) => void;
 }) {
+  const value = hideEmpty ? visiblePitchCopy(source) ?? '' : source;
+  const empty = hideEmpty && !value;
+  const hint = placeholder ?? (empty ? label : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLSpanElement>(null);
   const simplified = useRef<{ start: number; before: PitchTextRun[]; after: string }[]>([]);
@@ -111,7 +116,7 @@ export function InlineText({ label, value = '', placeholder, onChange, inputRef 
     });
   }
 
-  return <span className={styles.inlineText} data-emphasized={styled || undefined}
+  return <span className={styles.inlineText} data-emphasized={styled || undefined} data-empty-copy={empty || undefined}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSelection(undefined); }}
     onKeyDown={event => {
       if (event.key !== 'Escape' || !active) return;
@@ -121,9 +126,9 @@ export function InlineText({ label, value = '', placeholder, onChange, inputRef 
       setSelection(undefined);
     }}>
     <span ref={mirror} className={styles.textMeasure} aria-hidden="true">{runs.length ? runs.map((run, index) =>
-      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{run.text}</strong> : run.text) : placeholder}{'\u200b'}</span>
+      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{run.text}</strong> : run.text) : hint}{'\u200b'}</span>
     <textarea ref={element => { input.current = element; inputRef?.(element); }} rows={1} aria-label={label}
-      data-pitch-undo spellCheck={false} placeholder={placeholder} value={plain}
+      data-pitch-undo spellCheck={false} placeholder={hint} value={plain}
       onSelect={event => readSelection(event.currentTarget)}
       onChange={event => {
         setSelection(undefined);

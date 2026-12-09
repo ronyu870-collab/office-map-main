@@ -1,5 +1,6 @@
+import { estimatePitchTextWidth, fitCompletePitchText, wrapPitchTextRuns } from './text-layout';
 import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
-import { pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
+import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -154,6 +155,9 @@ export async function preparePitchExportImage(
 function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
   const { box, columns, rows, rowHeight, showHeader, highlightRows } = mark;
   const header = columns.map(({ label }) => label);
+  const noBorder: PptxGenJS.BorderProps = { type: 'none' };
+  const ruled = (color: string): [PptxGenJS.BorderProps, PptxGenJS.BorderProps, PptxGenJS.BorderProps, PptxGenJS.BorderProps] =>
+    [noBorder, noBorder, { type: 'solid', color: hex(color), pt: .75 }, noBorder];
   const grid = (showHeader ? [header, ...rows] : rows).map((row, i) => {
     const isHeader = showHeader && !i;
     const highlighted = highlightRows?.includes(i - Number(showHeader));
@@ -164,13 +168,13 @@ function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'tabl
         bold: isHeader || (highlighted && !j),
         color: hex(highlighted && !j ? palette.accent : palette.ink),
         fill: { color: hex(palette.canvas) },
+        ...(isHeader && { border: ruled(palette.secondary) }),
       },
     }));
   });
-  const border: PptxGenJS.BorderProps = { type: 'none' };
   slide.addTable(grid, {
     ...toInches(box), colW: columns.map(column => inches(column.width)), rowH: inches(rowHeight),
-    border: [border, border, { type: 'solid', color: hex(palette.line), pt: .75 }, border],
+    border: ruled(palette.line),
     color: hex(palette.ink), fontFace: zh,
     autoPage: false, fontSize: showHeader ? pitchTypography.table : pitchTypography.caption,
     margin: showHeader ? [2, 8, 2, 8] : [1, 4, 1, 4], valign: 'middle',
@@ -269,17 +273,26 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
       ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
     for (const mark of marks) {
       switch (mark.kind) {
-        case 'text':
-          slide.addText(textRuns(mark.text, mark.serif, mark.emphasisColor ?? page.palette.accent), {
-            ...toInches(mark.box), fontFace: fontFor(mark.text, mark.serif), fontSize: mark.size, color: hex(mark.color),
-            margin: 0, align: mark.align, bold: mark.bold, valign: 'top', fit: 'shrink', lineSpacingMultiple: 1.13,
+        case 'text': {
+          const available = mark.box.w - (mark.bold ? .5 : .1);
+          const size = mark.complete
+            ? fitCompletePitchText(mark.text, available, mark.box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize).size
+            : mark.size;
+          const text = mark.balanced
+            ? wrapPitchTextRuns(mark.text, available, line => estimatePitchTextWidth(line, size), true).map(encodePitchRuns).join('\n')
+            : mark.text;
+          slide.addText(textRuns(text, mark.serif, mark.emphasisColor ?? page.palette.accent), {
+            ...toInches(mark.box), fontFace: fontFor(text, mark.serif), fontSize: size, color: hex(mark.color),
+            margin: 0, align: mark.align, bold: mark.bold, valign: 'top',
+            ...(mark.complete ? {} : { fit: 'shrink' as const }), lineSpacingMultiple: 1.13,
           });
           break;
+        }
         case 'surface': {
           const shape = mark.shape === 'circle' ? pptx.ShapeType.ellipse
             : mark.shape === 'rectangle' ? pptx.ShapeType.rect : pptx.ShapeType.roundRect;
           slide.addShape(shape, {
-            ...toInches(mark.box), rectRadius: .09,
+            ...toInches(mark.box), ...(shape === pptx.ShapeType.roundRect && { rectRadius: .09 }),
             line: mark.stroke ? { color: hex(mark.stroke), width: .75 } : { transparency: 100 },
             fill: { color: hex(mark.color), transparency: mark.opacity === undefined ? undefined : Math.round(100 * (1 - mark.opacity)) },
           });
