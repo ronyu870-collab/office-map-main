@@ -87,7 +87,7 @@ function imageBriefResult(modelText: string): BriefImageResult {
     .join('\n').trim();
   const unreadable = /^UNREADABLE[.!]?$/i.test(text);
   const material = extractBriefMaterial(text);
-  const hasNotes = /^(?:[-*•]\s*)?(?:目标片区|需求面积|租期|月预算|单价预算|备选楼宇|入住(?:时间)?|硬件要求|交付标准|装修补贴|年递增)\s*:\s*(?!\s|暂无|不详|未知|未(?:提供|注明)|待(?:定|核对|确认)|无(?:[。.]|$))\S/m.test(text);
+  const hasNotes = /^(?:[-*•]\s*)?(?:目标片区|需求面积|租期|月预算|单价预算|备选楼宇|入住(?:时间)?|硬件要求|交付标准|装修补贴|年递增)\s*[:：]\s*(?!\s|暂无|不详|未知|未(?:提供|注明)|待(?:定|核对|确认)|无(?:[。.]|$))\S/m.test(text);
   if (!hasBriefMaterial({ ...material, review: undefined }) && !hasNotes) {
     return { status: unreadable ? 'unreadable' : 'no_brief', prompt: '', material: { markets: [], quotes: [] }, warnings: [],
       message: unreadable ? '截图看不清，未识别到需求。请换用清晰、已遮挡敏感信息的截图。'

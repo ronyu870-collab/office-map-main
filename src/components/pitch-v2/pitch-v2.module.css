@@ -2224,7 +2224,7 @@ span.itemRow { display: block; }
 .inlineText[data-empty-copy]:not(:focus-within):not(:hover) textarea::placeholder { opacity: 0; }
 .canvas [data-empty-annotation] { background: transparent; border: 0; padding: 0; }
 
-.pointsComposition, .kpiComposition, [data-timeline-body="true"] {
+.pointsComposition, .kpiComposition, .canvas [data-timeline-body="true"] {
   flex: 1;
   min-inline-size: 0;
 }
