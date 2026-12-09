@@ -4,6 +4,7 @@ import { PDFDocument } from 'pdf-lib';
 import { SaxesParser } from 'saxes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
+import { advisoryCopy } from '../copy-guard';
 import { renderDownload } from '../download';
 import { generateDeckFromOutline } from '../generator';
 import { pitchRefineWriting, pitchWriting } from '../http';
@@ -146,6 +147,36 @@ describe('interview provider boundary', () => {
       expect(second.questions.length).toBeLessThanOrEqual(3);
     }
   });
+
+  it.each([
+    ['will deliver the handover checklist', 'deliver the handover checklist'],
+    ['plan to complete the rollout', 'complete the rollout'],
+    ['is going to achieve the release target', 'achieve the release target'],
+    ['aim to deliver the handbook', 'deliver the handbook'],
+    ['is scheduled to deliver the checklist', 'deliver the checklist'],
+    ['we’ll soon deliver the training guide', 'deliver the training guide'],
+    ['将交付验收清单', '交付验收清单'],
+    ['计划完成系统交接', '完成系统交接'],
+    ['预计达成阶段验收目标', '达成阶段验收目标'],
+  ])('keeps the result question when the model quotes a plan: %s', async (planned, excerpt) => {
+    const write = vi.fn<PitchWritingPort>(async () => ({ order: ['project-results'], covered: [
+      { id: 'project-results', quote: planned }, { id: 'project-results', quote: excerpt },
+    ] }));
+    const result = await runPitchInterview(interview({ prompt: `Delivery review。${planned}` }), { write });
+    expect(write).toHaveBeenCalledOnce();
+    expect(result.engineMode).toBe('ai');
+    expect(result.missing).toContain('project-results');
+    expect(result.questions[0].id).toBe('project-results');
+  });
+
+  it('credits completed work even when a separate future plan is present', async () => {
+    const actual = 'Delivered the handover checklist early';
+    const result = await runPitchInterview(interview({ prompt: `${actual}. We will deliver the training guide.` }), {
+      write: async () => ({ covered: [{ id: 'project-results', quote: actual }] }),
+    });
+    expect(result.engineMode).toBe('ai');
+    expect(result.missing).not.toContain('project-results');
+  });
 });
 
 describe('personal information and grounded copy', () => {
@@ -166,6 +197,75 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     const turn = sanitizeRefineTurn({ instruction: mixed, summary: `Keep the summary, ${id15}, wx ${chat}` });
     expectRedacted(JSON.stringify(turn));
     expect(turn.summary).toContain('Keep the summary');
+  });
+
+  it('preserves business dates and currency groups alongside account identifiers', () => {
+    const safe = cleanPitchText(`日期：2026 03 15 2026 04 20\n收入：USD 12 345 678 ${card}\n储备：$12,345,678\n核对总额：13800123456 元\n${id18}\n${id15}`);
+    expect(safe.redactedContact).toBe(true);
+    expect(safe.text.split('\n').map(line => line.trimEnd())).toEqual([
+      '日期:2026 03 15 2026 04 20', '收入:USD 12 345 678', '储备:$12,345,678', '核对总额:13800123456 元',
+    ]);
+  });
+
+  it('keeps split full-width phones and next-line WeChat out of interview, writing, and refinement history', async () => {
+    const contact = '负责人手机：１３９\r\n１２３４５６７８\n微信号：\n  split_wechat_demo\n**微信号**\n\nsplit_markdown_wechat';
+    const secret = /[０-９]|139|12345678|split_(?:wechat_demo|markdown_wechat)/;
+    const text = `Revenue: USD 8,450\n${contact}\nCompleted 32 projects`;
+    const write = vi.fn<PitchWritingPort>(async () => ({ order: ['project-results'] }));
+    const intake = { answers: [], materials: [{ name: 'Delivery minutes', text }] };
+    const result = await runPitchInterview(interview({ intake }), { write });
+    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0][0].brief).toContain('Completed 32 projects');
+    expect(write.mock.calls[0][0].brief).not.toMatch(secret);
+    expect(JSON.stringify(result.planInput)).not.toMatch(secret);
+
+    const data = ports();
+    const plan = await planPitchOutline(result.planInput, data);
+    write.mockClear().mockResolvedValue({ pages: [] });
+    const generated = await generateDeckFromOutline({ ...plan, intake }, data, { write });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ stage: 'pages', brief: expect.stringContaining('8,450') }));
+    expect(JSON.stringify([write.mock.calls, generated])).not.toMatch(secret);
+
+    const turn = { instruction: 'Arrange the results\n' + contact, summary: 'Reordered evidence\n' + contact };
+    const history = sanitizeRefineTurn(turn);
+    expect(history).toEqual({ instruction: 'Arrange the results', summary: 'Reordered evidence' });
+    const refine = vi.fn(async () => ({ title: 'Handover results' }));
+    const deck = deckOf([textPage]);
+    await refinePitchDeck({ deck, activeSlideId: textPage.id, scope: 'slide', instruction: 'Rewrite the title', history: [turn, history] }, { write: refine });
+    expect(refine).toHaveBeenCalledOnce();
+    expect(JSON.stringify(refine.mock.calls)).not.toMatch(secret);
+  });
+
+  it.each(['１３９１２３４５６７８㎡', '13912345678m2', '+1 (212) 555-0168 m2', '负责人手机：\n１３９１２３\n４５６７８', '微信号\nsplit_wechat_demo'])(
+    'rejects contact details in a selected area gap: %s', async instruction => {
+      const deck = deckOf([{ ...textPage, sections: [{ heading: 'Area', body: 'Pending confirmation' }] }]);
+      const input = { deck, activeSlideId: textPage.id, scope: 'slide' as const, gapPath: 'sections.0.body' };
+      const write = vi.fn();
+      expect(await refinePitchDeck({ ...input, instruction }, { write })).toMatchObject({ deck, rejected: true, affectedSlideIds: [] });
+      expect(write).not.toHaveBeenCalled();
+      expect((await refinePitchDeck({ ...input, instruction: '1250 m2' })).deck.slides[0])
+        .toMatchObject({ sections: [{ body: '1250 m2' }] });
+    },
+  );
+
+  it.each(['Deliver in one week', 'Deliver in two months', 'Deliver in three days', 'Deliver in one point five weeks', 'Deliver one project',
+    'Benchmark brookfield place', 'Benchmark bRookfield pLace', 'brookfield place'])(
+    'blocks unsupported durations and properties in outline and refinement: %s', async claim => {
+      const write = vi.fn<PitchWritingPort>(async () => ({ title: claim, summary: claim, titles: [claim, claim] }));
+      const outlined = await planPitchOutline({ prompt: 'Office selection', language: 'en' }, ports(), { write });
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ stage: 'outline' }));
+      expect(JSON.stringify([outlined.title, outlined.clientSummary, outlined.slides])).not.toContain(claim);
+      const deck = deckOf([textPage]);
+      const refine = vi.fn(async () => ({ 'sections.0.body': claim }));
+      expect(await refinePitchDeck({ deck, activeSlideId: textPage.id, scope: 'slide', instruction: 'Rewrite the copy' }, { write: refine }))
+        .toMatchObject({ deck, rejected: true, changes: [] });
+      expect(refine).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps grounded properties and ordinary business copy', () => {
+    expect(advisoryCopy('Benchmark brookfield place', 80, { propertyEvidence: 'Brookfield Place' })).toBe('Benchmark brookfield place');
+    expect(advisoryCopy('Review capacity building', 80, { propertyEvidence: '' })).toBe('Review capacity building');
   });
 
   it('keeps injection and contact details out of cited facts and committed edits', async () => {
@@ -238,6 +338,28 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     const edited = await refinePitchDeck({ deck, activeSlideId: first.id, scope: 'slide', instruction: 'Rewrite the copy' },
       { write: async () => ({ title: '中文泄漏' }) });
     expect(edited).toMatchObject({ deck, rejected: true });
+  });
+
+  it.each(['executive-report', 'project-review'] as const)('excludes old leasing sections at both boundaries in %s', async scenario => {
+    const data = ports();
+    const plan = await planPitchOutline({ scenario, language: 'zh', pageCount: 10, prompt: '给管理层的本期交付与运营情况',
+      intake: { answers: [], materials: [{ name: '历史资料.txt', text: [
+        '写字楼租赁数据', '完成率：98.3%', '指标', '转化率：97.2%',
+        '内部交付成果', '完成率：91.4%', '## Office leasing metrics', '收入：USD 77,777', '',
+        '收入：USD 12,345',
+      ].join('\n') }] },
+    }, data);
+    const write = vi.fn<PitchWritingPort>(async () => ({ pages: [] }));
+    const deck = await generateDeckFromOutline(plan, data, { write });
+    expect(write).toHaveBeenCalledOnce();
+    const model = write.mock.calls[0][0].brief;
+    expect(model).not.toMatch(/98\.3|97\.2|77,777|Office leasing/);
+    expect(model).toContain('91.4%');
+    expect(model).toContain('12,345');
+    const slides = JSON.stringify(deck.slides);
+    expect(slides).not.toMatch(/98\.3|97\.2|77,777/);
+    expect(slides).toContain('91.4%');
+    expect(slides).toContain('12,345');
   });
 
   it('does not send forged page copy or contacts as model evidence', async () => {

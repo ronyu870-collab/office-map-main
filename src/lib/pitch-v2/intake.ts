@@ -23,13 +23,18 @@ const contactHeading = new RegExp(`^([#*•-]*[ \\t]*)${sensitiveLabel}[ \\t]*[:
 const contactName = /(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名))[ \t]*(?:[:=]|是|为|改为|改成|填写为|设为)?[ \t]*(\p{Script=Han}{2,4}(?:·\p{Script=Han}{1,8})?)(?=[ \t]*(?:[,，;；。！？.!?"”|(（\n]|$))/gu;
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
 const businessUnit = '(?:[万亿]?(?:元|㎡|m[²2]|sqm|平(?:方米|米))|万|亿|CNY|RMB|USD|HKD|GBP|EUR|JPY|[%‰])';
-const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:\\+?86[ .-]*)?1[ .-]*[3-9](?:[ .-]*\\d){9}(?![\\p{N}]|[.,]\\d|[ \\t]*${businessUnit})`, 'giu');
-const internationalPhone = /(?<![\p{N}.])(?:\+[1-9]\d{7,14}|\+[1-9]\d{0,2}(?:[ -]?\(\d{2,4}\)|[ -]\d{1,4})(?:[ .-]\d{2,5}){1,4})(?![ .,-]?\d|\s*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))/giu;
-const labeledIdentifier = new RegExp(`${identifierLabel}[ \\t]*(?:(?:[:=]|是|为|改为|改成|\\bis\\b)[ \\t]*)?(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?|[a-z0-9][a-z0-9_-]{2,})`, 'gi');
+const fieldOpening = '(?:[*_~\x60]{1,3}|[【\\[])?';
+const fieldSeparator = '(?:[*_~\x60]{1,3}|[】\\]])?[ \\t]*(?:(?:[:=]|是|为|改为|改成|\\bis\\b)[ \\t]*)?(?:\\n[ \\t]*){0,2}';
+const phoneSeparator = '[ \\t.-]*(?:\\n[ \\t]*)?';
+const phoneAreaSuffix = '(?:[ \\t]*(m2|sqm|平方米|平米)(?![a-z\\d]))?';
+const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:${fieldOpening}(${contactLabel})${fieldSeparator})?(?:\\+?86${phoneSeparator})?1${phoneSeparator}[3-9](?:${phoneSeparator}\\d){9}(?![\\p{N}]|[.,]\\d)${phoneAreaSuffix}`, 'giu');
+const internationalPhone = new RegExp(`(?<![\\p{N}.])(?:\\+[1-9]\\d{7,14}|\\+[1-9]\\d{0,2}(?:[ -]?\\(\\d{2,4}\\)|[ -]\\d{1,4})(?:[ .-]\\d{2,5}){1,4})(?![ .,-]?\\d|[ \\t]*(?:元|万|亿元|CNY|RMB|USD|HKD|GBP|EUR|JPY|%))${phoneAreaSuffix}`, 'giu');
+const labeledIdentifier = new RegExp(`${fieldOpening}${identifierLabel}${fieldSeparator}(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?|[a-z0-9][a-z0-9_.-]{2,})`, 'gi');
 const longIdentifier = new RegExp(`(?<![\\p{N}.,]|\\d[ -])\\d(?:[ \\t-]*\\d){12,18}(?:[ \\t-]*[xX])?(?![\\p{N}]|[.,]\\d|[ \\t-]+\\d|[ \\t]*${businessUnit})`, 'giu');
 const markdownLink = /!?\[((?:\\.|[^\[\]\\\n])*)\]\(((?:\\.|[^()\\\n]|\([^()\n]*\))*)\)/g;
 const currencyPrefix = /[$¥€£]\s*$|\b(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\s*$/i;
-const pairedDates = /^(?:19|20)\d{2}-\d{2}-\d{2}[ \t-]+(?:19|20)\d{2}-\d{2}-\d{2}$/;
+const currencySuffix = /^[ \t]*(?:[万亿]?元|(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\b)/i;
+const businessNumbers = /(?<![\p{N}.,])(?<!\d{6}[ \t-])(?:19|20)\d{2}([ /-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?![\p{N}]|[.,]\d)|(?:[$¥€£]|\b(?:CNY|RMB|USD|HKD|GBP|EUR|JPY)\b)[ \t]*[+-]?\d{1,3}(?:[ \t]\d{3})+(?!\d|[ \t]+\d{3}(?!\d)|[ \t]*(?:m2|sqm|平方米|平米))/giu;
 const moneyPrefix = (offset: number, text: string) => currencyPrefix.test(text.slice(Math.max(0, offset - 24), offset));
 
 function isBankCard(value: string) {
@@ -37,17 +42,31 @@ function isBankCard(value: string) {
   return digits.reduce((sum, digit, index) => sum + (index % 2 ? digit * 2 - (digit >= 5 ? 9 : 0) : digit), 0) % 10 === 0;
 }
 
-function redactIdentifiers(value: string) {
-  return value.replace(labeledIdentifier, '').replace(emailAddress, '')
-    .replace(longIdentifier, (match, offset: number, input: string) => {
-      const digits = match.replace(/[^0-9x]/gi, '');
-      if (/^\d{17}x$/i.test(digits)) return '';
-      if (moneyPrefix(offset, input) || pairedDates.test(match)) return match;
-      if (/^\d{15,19}$/.test(digits) || /^\d{13,14}$/.test(digits) && isBankCard(digits)) return '';
-      return match;
+function redactNumbers(value: string) {
+  return value.replace(longIdentifier, (match, offset: number, input: string) => {
+    const digits = match.replace(/[^0-9x]/gi, '');
+    if (/^\d{17}x$/i.test(digits)) return '';
+    if (moneyPrefix(offset, input)) return match;
+    if (/^\d{15,19}$/.test(digits) || /^\d{13,14}$/.test(digits) && isBankCard(digits)) return '';
+    return match;
+  })
+    .replace(phoneNumber, (match, label: string | undefined, area: string | undefined, offset: number, input: string) => {
+      const monetary = !label && !area && !match.includes('\n')
+        && (moneyPrefix(offset, input) || currencySuffix.test(input.slice(offset + match.length, offset + match.length + 24)));
+      return monetary ? match : '';
     })
-    .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match)
-    .replace(phoneNumber, (match, offset: number, input: string) => moneyPrefix(offset, input) ? match : '');
+    .replace(internationalPhone, match => match.replace(/\D/g, '').length >= 8 ? '' : match);
+}
+
+function redactIdentifiers(value: string) {
+  const text = value.replace(labeledIdentifier, '').replace(emailAddress, '');
+  let current = 0;
+  let safe = '';
+  for (const match of text.matchAll(businessNumbers)) {
+    safe += redactNumbers(text.slice(current, match.index)) + match[0];
+    current = match.index + match[0].length;
+  }
+  return safe + redactNumbers(text.slice(current));
 }
 
 function normalizePitchText(text: string) {
@@ -139,7 +158,7 @@ export function cleanPitchText(input: string, relatedText = '') {
     return redactIdentifiers(decoded) !== decoded || /^\s*(?:mailto|tel|weixin|wechat):/i.test(decoded)
       ? (redactIdentifiers(label) === label ? label : '') : link;
   });
-  let safe = redactIdentifiers(withoutContactLinks.replace(contactHeading, '$1内部备注').replace(contactName, '').replace(contactField, ''));
+  let safe = redactIdentifiers(withoutContactLinks.replace(contactName, '')).replace(contactHeading, '$1内部备注').replace(contactField, '');
   for (const name of names) safe = safe.replaceAll(name, '相关人员');
   return {
     text: splitPitchBrief(safe).text,

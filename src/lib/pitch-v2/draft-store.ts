@@ -65,9 +65,13 @@ const emptyAccount = (): AccountDrafts => ({ revision: 0, active: null, drafts: 
 function readAccount(raw: unknown) {
   const header = accountSchema.safeParse(raw);
   if (!header.success) return { account: emptyAccount(), damaged: raw !== undefined };
+  let discardedHistory = false;
   const drafts = header.data.drafts.flatMap(item => {
     const draft = draftSchema.safeParse(item);
-    return draft.success ? [draft.data] : [];
+    if (!draft.success) return [];
+    discardedHistory ||= draft.data.refineHistory === undefined && Boolean(item && typeof item === 'object'
+      && 'refineHistory' in item && item.refineHistory !== undefined);
+    return [draft.data];
   }).sort((a, b) => b.updatedAt - a.updatedAt);
   const ids = new Set<string>();
   const unique = drafts.filter(draft => {
@@ -78,7 +82,7 @@ function readAccount(raw: unknown) {
   const active = unique.find(item => item.id === header.data.active)?.id ?? null;
   return {
     account: { revision: header.data.revision, drafts: unique, active },
-    damaged: unique.length !== header.data.drafts.length || active !== (header.data.active ?? null),
+    damaged: discardedHistory || unique.length !== header.data.drafts.length || active !== (header.data.active ?? null),
   };
 }
 

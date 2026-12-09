@@ -42,7 +42,7 @@ const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当�
 const emptyInterview: PitchInterviewProgress = { round: 1, questions: [], notices: [], askedQuestionIds: [], answers: [] };
 const clearedOfficeSource = { pinnedBuildingIds: undefined, aiEvidence: undefined, handoff: undefined, projectId: undefined };
 
-function hasOfficeSource(draft: PitchDraftContent) {
+function hasOfficeSource(draft: Pick<PitchDraftContent, keyof typeof clearedOfficeSource>) {
   return Boolean(draft.pinnedBuildingIds?.length || draft.aiEvidence || draft.handoff || draft.projectId);
 }
 
@@ -57,19 +57,35 @@ function draftScenario(draft: PitchDraftContent) {
   return draft.selectedScenario ?? draft.plan?.scenario ?? draft.interview?.scenario ?? briefScenario(draft);
 }
 
+function hasOutlineHandoff(plan?: PitchOutlinePlan) {
+  return Boolean(plan && (hasOfficeSource(plan) || plan.handoffFingerprint));
+}
+
+function internalOutline(plan: PitchOutlinePlan, scenario: 'executive-report' | 'project-review'): PitchOutlinePlan {
+  const clean = { ...plan, scenario };
+  delete clean.projectId;
+  delete clean.handoff;
+  delete clean.handoffFingerprint;
+  return clean;
+}
+
 function clearStaleInternalSource(draft: PitchDraftContent): PitchDraftContent {
-  const scenario = draftScenario(draft);
-  if (!isNonOfficePitchScenario(scenario) || !hasOfficeSource(draft)) return draft;
+  const scenario = draft.selectedScenario ?? (isNonOfficePitchScenario(draft.scenario) ? draft.scenario : draftScenario(draft));
+  if (!isNonOfficePitchScenario(scenario) || !(hasOfficeSource(draft) || hasOutlineHandoff(draft.plan)
+    || hasOutlineHandoff(draft.generatedFrom) || draft.interview?.prepared && hasOfficeSource(draft.interview.prepared))) return draft;
   const stalePlan = draft.plan?.scenario && draft.plan.scenario !== scenario;
   const staleDeck = draft.deck && !isBusinessPitchDeck({
     title: draft.deck.title, scenario: draft.deck.scenario ?? draft.generatedFrom?.scenario,
   });
   if (stalePlan || staleDeck) {
-    return { ...draft, ...clearedOfficeSource, step: 'brief', interview: undefined, plan: undefined,
+    return { ...draft, ...clearedOfficeSource, selectedScenario: scenario, step: 'brief', interview: undefined, plan: undefined,
       deck: undefined, generatedFrom: undefined, refineHistory: undefined, matchesPlan: false };
   }
   // Older drafts can carry an interview (including its prepared request) across scenarios.
-  return { ...draft, ...clearedOfficeSource, interview: undefined, language: draft.language ?? draft.interview?.language ?? draft.handoff?.language,
+  return { ...draft, ...clearedOfficeSource, selectedScenario: scenario, interview: undefined,
+    plan: draft.plan && internalOutline(draft.plan, scenario),
+    generatedFrom: draft.generatedFrom && internalOutline(draft.generatedFrom, scenario),
+    language: draft.language ?? draft.interview?.language ?? draft.handoff?.language,
     step: draft.step === 'interview' ? 'brief' : draft.step };
 }
 
@@ -420,9 +436,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   async function generate(current: PitchDraftContent, plan: PitchOutlinePlan, signal: AbortSignal, guided = false) {
     if (current.deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
     setStage(guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
-    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan }, signal));
+    const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
+    const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : plan;
+    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed }, signal));
     signal.throwIfAborted();
-    edit({ plan, deck: next, generatedFrom: plan, language: plan.language, tone: plan.tone,
+    edit({ plan: confirmed, deck: next, generatedFrom: confirmed, language: confirmed.language, tone: confirmed.tone,
       matchesPlan: true, step: 'deck', refineHistory: undefined }, true);
     setEdition(value => value + 1);
   }

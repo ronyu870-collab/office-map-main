@@ -195,6 +195,32 @@ describe('PPT Studio extreme business cases', () => {
       .resolves.toMatchObject({ text: '北京' });
   });
 
+  it('rejects UTF-8 re-saved mojibake while preserving normal multilingual files', async () => {
+    const windows1252 = new TextDecoder('windows-1252');
+    const corrupted = windows1252.decode(new TextEncoder().encode('写字楼租金统计与项目验收资料'));
+    for (const text of [corrupted, 'Note: FranÃ§ais, rÃ©union, ï¿½', 'Ã¦Ã¥Ã¨ï¿½']) {
+      const file = new File([text], 'notes.txt');
+      await expect(readPitchBriefDocument(file)).rejects.toThrow(/文本包含乱码/);
+      await expect(readPitchBriefFile(file)).rejects.toThrow(/文本包含乱码/);
+    }
+    for (const text of ['写字楼租金统计与项目验收资料', 'Quarterly delivery and acceptance', '项目交付 Handover, 北京 Beijing',
+      'Émilie François, Jürgen Müller, São Paulo', 'Élodie présente la réunion à Düsseldorf']) {
+      await expect(readPitchBriefDocument(new File([text], 'notes.txt'))).resolves.toMatchObject({ text });
+    }
+  });
+
+  it.each([['zh', '演示页面'], ['en', 'Slide']] as const)('exports blank-after-cleaning %s titles as %s', async (language, title) => {
+    const deck = pitchDeckSchema.parse({ title: '\u0000 \u0002', language, themeId: 'colliers-official', slides: [
+      freeform('blank-title', '\u0000 \t \u0002', 'Confirm acceptance'),
+      freeform('controls-title', control, 'Review criteria'),
+    ] });
+    const { pageText, archive } = await verifyExport(`blank-title-${language}`, deck);
+    for (const [index, text] of pageText.entries()) {
+      expect(text.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')).toContain(title);
+      expect(await archive.file(`ppt/slides/slide${index + 1}.xml`)!.async('string')).toContain(`<a:t>${title}</a:t>`);
+    }
+  });
+
   it('exports a one-page decision and a 20-page bilingual deck with every hostile rendering case', async () => {
     const short = await draft({ scenario: 'executive-report', pageCount: 1, prompt: '一页给管理层审批交付验收。' });
     const shortExport = await verifyExport('decision-01', short.deck);

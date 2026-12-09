@@ -453,8 +453,8 @@ export async function refinePitchDeck(
   });
   const explicitRewrite = rewrite.test(instruction);
   const usedIds = new Set(deck.slides.map(slide => slide.id));
-  const boundary = { language: deck.language, propertyEvidence: nonOffice ? undefined
-    : [instruction, ...deck.slides.flatMap(slide => collectEditableSlots(slide, nonOffice).filter(slot => safeText(slot.text)).map(slot => slot.text))].join('\n') };
+  const boundary = { language: deck.language, propertyEvidence: [instruction, ...deck.slides.flatMap(slide =>
+    collectEditableSlots(slide, nonOffice).filter(slot => safeText(slot.text)).map(slot => slot.text))].join('\n') };
 
   const addTopicMatch = !explicitRewrite && (scope === 'deck'
     ? /(?:加|新增|补|插入)(?:一页|1页)(?:专门)?(?:讲|写|分析|补充|看)?[「“《]?([^」”》；;。！？\n]{2,40})/.exec(instruction)

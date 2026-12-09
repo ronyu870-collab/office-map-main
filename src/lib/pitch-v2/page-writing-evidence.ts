@@ -142,6 +142,10 @@ function businessMeasure(line: string): ParsedFact | undefined {
 
 const metricNameColumn = /^(?:指标(?:名|名称)?|KPI|metric(?: name)?)$/i;
 const metricValueColumn = /^(?:实际值|指标值|完成值|本期值|本季值|actual(?: value)?|value)(?:\s*[（(][^()（）]+[)）])?$/i;
+const officeFactFields = new Set<PageField>(['asking', 'rent', 'vacancy', 'supply', 'market', 'availability', 'lease']);
+const attachmentHeading = /^(?:#{1,6}\s+|\*\*[^*]+\*\*\s*:?$|\[[^\]]+\]\s*:?$|【[^】]+】\s*:?$)/;
+const officeSectionTitle = /(?:概况|情况|表现|数据|统计|指标|明细|分析|参考|报告|简报|细则|汇总|进展|记录|盘点|趋势)$|\b(?:summary|overview|performance|data|statistics|metrics|details|analysis|report|figures|trends)$/i;
+const internalSectionTitle = /^(?:(?:项目|团队|部门|内部|运营|业务|交付|产品|研发|系统|流程|管理|工单|客户服务)+(?:成果|总结|数据|明细|进展|指标|成效|复盘|经验|概况|情况|报告|统计|记录|计划|分析)?|(?:internal|project|team|operations|delivery|product|engineering|business) (?:results?|outcomes?|review|performance|summary|overview|metrics|data|notes|progress|report))$/i;
 
 function labeled(line: string, group: PageField[]): ParsedFact | undefined {
   const match = /^([^:：=]{1,54})\s*[:：=]\s*(.+)$/u.exec(line)
@@ -186,23 +190,40 @@ function tableCells(raw: string) {
   });
 }
 
-function textRecords(text: string, source: Source, trustedAttachment = false) {
+function textRecords(text: string, source: Source, trustedAttachment = false, excludeOfficeSections = false) {
   if (pitchModelInstruction.test(text)) return [];
   const facts: Omit<PageFact, 'id'>[] = [];
   const lines = cleanPitchText(text).text.split(/\r?\n/);
   const sourceId = source.id ?? source.kind;
   let columns: string[] = [];
   let section: { field: PageField; line: number } | undefined;
+  let officeSection = false;
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim().replace(identifier, '').trim();
-    if (!line) { columns = []; section = undefined; continue; }
+    if (!line) { columns = []; section = undefined; officeSection = false; continue; }
+    const heading = fieldFor(line.replace(/[:：]\s*$/, ''));
+    if (excludeOfficeSections) {
+      const explicit = attachmentHeading.test(raw.trim());
+      const title = line.replace(/[:：]\s*$/, '').replace(/^(?:\*\*|\[|【)|(?:\*\*|\]|】)$/g, '').trim();
+      const office = officePitchContent.test(title) || Boolean(heading && officeFactFields.has(heading));
+      const headingOnly = !/[:：=|\t]/.test(title);
+      if (office && (explicit || headingOnly && (heading || officeSectionTitle.test(title) || /[:：]$/.test(line)))) {
+        officeSection = true;
+        columns = [];
+        section = undefined;
+        continue;
+      }
+      if (officeSection && headingOnly && (explicit || internalSectionTitle.test(title) || heading && heading !== 'metric')) {
+        officeSection = false;
+      }
+      if (officeSection) continue;
+    }
     if (/^(?:标题|主题|题目|subject)\s*[:：=]/i.test(line)
       || section?.field !== 'member' && /^title\s*[:：=]/i.test(line)) {
       columns = [];
       section = undefined;
       continue;
     }
-    const heading = fieldFor(line.replace(/[:：]\s*$/, ''));
     if (heading) { section = { field: heading, line: index }; continue; }
     const cells = tableCells(raw);
     if (cells && cells.length >= 2 && (cells.filter(cell => fieldFor(cell)).length >= 2 && fieldFor(cells[0])
@@ -375,7 +396,6 @@ export function cleanPitchKnowledgeHighlights(highlights: readonly PitchKnowledg
   });
 }
 
-const officeFactFields = new Set<PageField>(['asking', 'rent', 'vacancy', 'supply', 'market', 'availability', 'lease']);
 const officeAnswers = /^(?:search-area|space-size|lease-term|move-date|property|property-strengths|available-space|leasing-goal|leasing-barrier|market-scope|market-metrics)$/;
 const officeUnit = /(?:元|RMB|CNY|USD)\s*\/\s*(?:㎡|m²|m2|sqm)|(?:㎡|m²|m2|sqm)\s*\/\s*(?:月|天|mo\b|day\b)/i;
 
@@ -405,7 +425,7 @@ export function collectPitchPageFacts(input: EvidenceInput, includeOffice: boole
       if (privatePitchPattern.test(name)) return [];
       const sameName = (plan.intake?.materials ?? []).filter(material => material.name === name).length > 1;
       const suffix = sameName ? ` (${index + 1})` : '';
-      return textRecords(text, { kind: 'material', id: `attachment:${index + 1}`, name: `${name}${suffix}` }, true);
+      return textRecords(text, { kind: 'material', id: `attachment:${index + 1}`, name: `${name}${suffix}` }, true, !includeOffice);
     }),
     ...(includeOffice ? [...formalFacts(input), ...importedCriteria(plan)] : []),
   ];

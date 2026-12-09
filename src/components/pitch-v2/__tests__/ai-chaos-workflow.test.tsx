@@ -2,9 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPitchDraftStore, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
+import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
 import { interviewQuestion } from '@/src/lib/pitch-v2/interview-questions';
+import { generateRequestSchema } from '@/src/lib/pitch-v2/outline-types';
+import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 import { refinePitchDeck, type PitchRefineWritingPort, type RefinePitchRequest, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { MAX_REFINE_CONTEXT_TURNS, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
+import type { PitchDataPort } from '@/src/lib/pitch-v2/server-data';
 import type { PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 import { PitchWorkbench } from '../PitchWorkbench';
@@ -89,6 +93,39 @@ it('drops a legacy internal draft’s inherited office sources before resuming i
   expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'executive-report', projectId: undefined, pinnedBuildingIds: undefined });
 });
 
+it.each(['executive-report', 'project-review'] as const)('never reads handoff when a restored %s outline alone carries a project ID', async scenario => {
+  const store = createPitchDraftStore(account);
+  const ports = {
+    searchBuildings: vi.fn(async () => []), getMarketTrends: vi.fn(async () => undefined),
+    searchBrochureHighlights: vi.fn(async () => []), readAiReference: vi.fn(), readTopic: vi.fn(), readHandoff: vi.fn(),
+  } satisfies PitchDataPort;
+  const prompt = '营收：950 万元\n完成率：92.4%';
+  const plan = await planPitchOutline({ prompt, scenario, pageCount: 4 }, ports);
+  await store.saveDraft({ id: 'outline-only', title: '经营情况', scenario, prompt, step: 'outline',
+    plan: { ...plan, scenario: undefined, projectId: id } });
+  api.mockImplementationOnce(async (endpoint, payload) => {
+    expect(endpoint).toBe('generate');
+    const request = generateRequestSchema.parse(JSON.parse(JSON.stringify(payload)));
+    if (!('plan' in request)) throw new Error('Expected the restored outline');
+    return generateDeckFromOutline(request.plan, ports);
+  });
+
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '生成方案' }));
+  await waitFor(async () => {
+    const saved = await store.loadDraft('outline-only');
+    expect(saved?.step).toBe('deck');
+  });
+  expect(api).toHaveBeenCalledOnce();
+  expect(ports.readHandoff).not.toHaveBeenCalled();
+  expect(api.mock.calls[0][1]).toMatchObject({ plan: { scenario } });
+  expect(api.mock.calls[0][1]).not.toHaveProperty('plan.projectId');
+  const saved = await store.loadDraft('outline-only');
+  expect(saved?.deck?.scenario).toBe(scenario);
+  expect(saved?.plan?.projectId).toBeUndefined();
+  expect(saved?.generatedFrom?.projectId).toBeUndefined();
+});
+
 it.each(['broken JSON', 'malformed record'] as const)('recovers %s, keeps valid drafts and dismisses the status', async kind => {
   const store = createPitchDraftStore(account);
   const valid = await store.saveDraft({ id: 'valid', title: '有效草稿', prompt: '仍要保留这份汇报', scenario: 'project-review',
@@ -113,6 +150,22 @@ it.each(['broken JSON', 'malformed record'] as const)('recovers %s, keeps valid 
   render(<PitchWorkbench userId={account} />);
   await screen.findByRole('textbox', { name: '演示需求' });
   expect(screen.queryByText('已重置无法读取的本地草稿记录')).toBeNull();
+});
+
+it('reports discarded refinement history while retaining the active draft', async () => {
+  const valid = await createPitchDraftStore(account).saveDraft({ id: 'history', title: '交付纪要', prompt: '保留交付纪要',
+    scenario: 'project-review', step: 'brief', mode: 'guided', attachments: [attachment] });
+  localStorage.setItem(draftKey, JSON.stringify({ revision: valid.updatedAt, active: valid.id,
+    drafts: [{ ...valid, refineHistory: [{ instruction: 'Rewrite', affectedPages: -1 }] }] }));
+
+  render(<PitchWorkbench userId={account} />);
+  expect(await screen.findByText('已重置无法读取的本地草稿记录')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(valid.prompt);
+  expect(screen.getByRole('button', { name: `移除资料 ${attachment.name}` })).toBeVisible();
+  const restored = await createPitchDraftStore(account).restoreDrafts();
+  expect(restored).toMatchObject({ activeId: valid.id, recovered: false });
+  expect(restored.drafts[0].refineHistory).toBeUndefined();
+  expect(localStorage.getItem(draftKey)).not.toContain('refineHistory');
 });
 
 function file(name: string, content: string, read?: () => Promise<ArrayBuffer>) {

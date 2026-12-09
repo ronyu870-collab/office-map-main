@@ -35,7 +35,13 @@ function prepareChart(chart: PitchChart) {
 
 export function preparePitchExportDeck(deck: PitchDeck) {
   const safe = cleanTextFields(deck) as PitchDeck;
-  const slides = safe.slides.map(slide => {
+  const defaultTitle = pitchCopy(safe.language, '演示页面', 'Slide');
+  const title = (value: string) => {
+    const cleaned = cleanPitchXmlText(value).trim();
+    return /[^\s\p{Cf}]/u.test(cleaned) ? cleaned : defaultTitle;
+  };
+  const slides = safe.slides.map((page, index) => {
+    const slide = { ...page, title: title(deck.slides[index].title) };
     if (slide.kind === 'spotlight' && slide.image && /^data:/i.test(slide.image.src) && !isPlausiblePitchImage(slide.image.src)) {
       return { ...slide, variant: 'data-only' as const, image: undefined };
     }
@@ -56,5 +62,5 @@ export function preparePitchExportDeck(deck: PitchDeck) {
     }
     return slide;
   });
-  return pitchDeckSchema.parse({ ...safe, slides });
+  return pitchDeckSchema.parse({ ...safe, title: title(deck.title), slides });
 }
