@@ -8,7 +8,7 @@ import styles from './workbench.module.css';
 export type StudioRequestStage = '正在查资料、拟大纲…' | '正在阅读资料…' | '正在整理大纲…' | '正在核对资料、生成方案…' | '正在生成整套 PPT…';
 export type InterviewAction = 'continue' | 'direct' | 'outline';
 
-const singleChoice = new Set(['audience', 'page-count', 'reporting-period', 'space-size', 'lease-term', 'move-date', 'property',
+const singleChoice = new Set(['audience', 'general-audience', 'page-count', 'reporting-period', 'space-size', 'lease-term', 'move-date', 'property',
   'market-scope', 'source-conflict', 'no-match', 'market-no-match']);
 const exclusiveOption: Record<string, string | undefined> = {
   decision: 'update', blockers: 'none', budget: 'open', 'available-space': 'pending', 'no-match-scope': 'fixed', 'market-no-match-scope': 'fixed',
@@ -43,7 +43,8 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
   const questions = reviewing ? firstRound : progress.questions;
   useEffect(() => { heading.current?.focus(); }, [round]);
   const disabled = locked || Boolean(stage);
-  const isFinal = round === 2 || Boolean(prepared);
+  const general = progress.scenario === 'general-document';
+  const isFinal = general || round === 2 || Boolean(prepared);
   return <div className={styles.interview}>
     <div className={styles.interviewNav}>
       <button type="button" className={styles.interviewBack} disabled={locked} onClick={onBack}>
@@ -54,7 +55,7 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
     </div>
     <div className={styles.interviewHeading}>
       <h1 ref={heading} tabIndex={-1}>再确认几个细节</h1>
-      <p>第 {round} 轮 · 最多 2 轮</p>
+      {!general && <p>第 {round} 轮 · 最多 2 轮</p>}
     </div>
     <InterviewNotices notices={notices} />
     <form onSubmit={event => {

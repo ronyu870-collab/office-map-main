@@ -189,9 +189,11 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
   };
   const valAxis = axis(chart.type === 'combo' ? chart.series.slice(0, 1) : chart.series, chart.type === 'line' ? 'line' : 'bar', stacked);
   const data = chart.series.map(({ name, values }) => ({ name, values, labels: chart.categories }));
+  const paletteColors = mark.showLegend === false && stacked ? stackedLegendColors(page) : chartColors;
   const options: PptxGenJS.IChartOpts = {
     ...toInches(box),
-    chartColors: (mark.showLegend === false && stacked ? stackedLegendColors(page) : [...chartColors]).map(hex),
+    // PptxGenJS treats extra colors on a one-series bar chart as per-category overrides.
+    chartColors: (chart.type === 'donut' ? paletteColors : paletteColors.slice(0, data.length)).map(hex),
     showLegend: mark.showLegend ?? true, legendPos: 'b', legendFontFace: fontFor(chart.series.map(({ name }) => name).join('')),
     legendColor: hex(palette.secondary), legendFontSize: pitchTypography.caption,
     catAxisLabelColor: hex(palette.secondary), catAxisLabelFontSize: pitchTypography.caption,

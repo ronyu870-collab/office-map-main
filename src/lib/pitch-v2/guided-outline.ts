@@ -1,6 +1,8 @@
+import { createDocumentPage, createDocumentShell, varyDocumentLayout } from './business-slides';
+import { documentText, markdownSource, parseMarkdownDeck } from './markdown-deck';
 import { pitchCopy, type PitchLanguage } from './locale';
-import type { OutlineSlideDraft, PitchScenario } from './outline-types';
-import type { PitchThemeId, SlideKind } from './types';
+import { MAX_PITCH_OUTLINE_PAGES, type OutlineSlideDraft, type PitchOutlinePlan, type PitchScenario } from './outline-types';
+import type { PitchSlide, PitchThemeId, SlideKind } from './types';
 import { isNonOfficePitchScenario } from './scenarios';
 import { officePitchContent, pitchModelInstruction } from './copy-guard';
 
@@ -52,6 +54,7 @@ const profiles: Record<PitchScenario, { title: readonly [string, string]; roles:
   'single-building': { title: ['项目推介', 'Building proposal'], roles: [executive, highlight, value, market, options, roadmap, fees, team, caseStudy, ...officeDetail] },
   'quarterly-brief': { title: ['写字楼季度市场简报', 'Quarterly office market brief'], roles: [executive, market, options, roadmap, ...officeDetail, highlight, value] },
   'executive-report': { title: ['商务汇报', 'Business update'], roles: [executive, reportDetail[0], options, reportDetail[1], roadmap, team, ...reportDetail.slice(2)] },
+  'general-document': { title: ['自由主题 / 文档转 PPT', 'General topic / Document to PPT'], roles: [] },
   'project-review': { title: ['项目复盘与推进方案', 'Project review and action plan'], roles: [executive, caseStudy, roadmap, reportDetail[5], options, team, ...reportDetail.filter(role => role[0] !== 'lessons')] },
 };
 
@@ -144,4 +147,40 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
       make(['actions', 'chapter-divider', '行动与后续确认', 'Actions and follow-up']), ...body.slice(divider), close] };
   }
   return { title: cover.title, slides: [cover, ...(useSections ? [agenda, findings] : []), ...body, ...(pageCount > 1 ? [close] : [])] };
+}
+
+type DocumentInput = Pick<PitchOutlinePlan, 'prompt' | 'intake' | 'language' | 'themeId' | 'pageCount'>;
+
+export function buildDocumentPresentation(input: DocumentInput) {
+  const { prompt, intake, language = 'zh', themeId, pageCount } = input;
+  const markdown = markdownSource(prompt, intake?.materials);
+  const title = briefTitle(prompt, language) ?? pitchCopy(language, '演示文档', 'Presentation');
+  const audience = intake?.answers.find(answer => answer.id === 'general-audience')?.value;
+  const focus = intake?.answers.find(answer => answer.id === 'general-focus')?.value;
+  const topics = focus?.split(/\s+·\s+|[\n、；;]|,(?=\s)/).map(value => value.trim()).filter(Boolean) ?? [];
+  const source = markdown ?? [
+    `# ${title}`, audience && documentText(audience, language),
+    ...topics.flatMap(topic => {
+      const detail = /^([^:：]{1,60})[:：]\s*(.+)$/.exec(topic);
+      return detail ? [`## ${detail[1].trim()}`, detail[2]] : [`## ${topic}`];
+    }), ...intake?.materials.map(material => material.text) ?? [],
+  ].filter(Boolean).join('\n');
+  const parsed = parseMarkdownDeck(source, language, pageCount, !markdown);
+  const body: PitchSlide[] = [];
+  for (const page of parsed.pages) {
+    body.push(varyDocumentLayout(createDocumentPage(page, language), page.divider ? [] : body));
+  }
+  const slides = createDocumentShell(parsed, body, themeId, language);
+  if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');
+  return { slides, translationSources: parsed.translationSources };
+}
+
+export function buildDocumentOutline(input: DocumentInput) {
+  const { slides, translationSources } = buildDocumentPresentation(input);
+  return {
+    needsTranslation: translationSources.size > 0,
+    outline: { title: slides[0].title, slides: slides.map(({ id, kind, variant, title, subtitle, speakerNotes }): OutlineSlideDraft => ({
+      id, kind, variant, title, purpose: (subtitle || speakerNotes || title).slice(0, 300).trimEnd(),
+    })) },
+  };
 }

@@ -8,6 +8,7 @@ import { findInterviewEvidence, interviewEvidenceClauses, interviewQuestion, isI
 import { pitchCopy, type PitchLanguage } from './locale';
 import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
+import { documentLanguage, markdownSource } from './markdown-deck';
 import { isNonOfficePitchScenario } from './scenarios';
 import { pitchModelInstruction } from './copy-guard';
 import type { PitchDataPort } from './server-data';
@@ -34,10 +35,11 @@ const modelInterviewSchema = z.strictObject({
 export type PitchInterviewRequest = z.infer<typeof pitchInterviewRequestSchema>;
 type InterviewQuestion = ReturnType<typeof interviewQuestion>;
 type NoticeCode = 'private-material' | 'material-limited' | 'empty-material' | 'duplicate-material'
-  | 'no-match' | 'candidate-unavailable' | 'data-unavailable' | 'source-conflict' | 'unit-review' | 'ai-fallback';
+  | 'document-structure' | 'no-match' | 'candidate-unavailable' | 'data-unavailable' | 'source-conflict' | 'unit-review' | 'ai-fallback';
 export type PitchInterviewNotice = { code: NoticeCode; message: string };
 export type PitchInterviewResult = {
   status: 'questions' | 'ready';
+  prepared?: true;
   round: 1 | 2;
   questions: InterviewQuestion[];
   missing: InterviewQuestionId[];
@@ -163,6 +165,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const scenario = pitchIntent([safePrompt, safeSummary, pitchIntakeText(initialIntake.intake)].filter(Boolean).join('\n'),
     undefined, base.scenario, !hasOfficeSource).scenario;
   const office = !isNonOfficePitchScenario(scenario);
+  const document = scenario === 'general-document' ? markdownSource(safePrompt, initialIntake.intake?.materials) : undefined;
   const project = Boolean(base.projectId || handoff?.caseProject);
   const ports = options.ports;
   const dataDeadline = Date.now() + dataLimit;
@@ -177,7 +180,8 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
       referralUnavailable = true;
     }
   }
-  const resolvedLanguage = requestedLanguage ?? referral?.language;
+  const resolvedLanguage = (scenario === 'general-document' ? base.language ?? documentLanguage(safePrompt, document) : requestedLanguage)
+    ?? referral?.language;
   const language = resolvedLanguage ?? 'zh';
   const notice = (code: NoticeCode, copy: Copy) => notices.push({ code, message: pitchCopy(language, ...copy) });
   const { intake, privateMaterial, redactedContact, removedMaterial } = language === initialLanguage
@@ -216,8 +220,8 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const manualPages = Number(pageAnswer?.text?.match(/^\d{1,2}$/)?.[0]);
   const selectedPageCount = selectedOptions('page-count', pageAnswer?.optionIds, language)[0]?.id;
   const customPageCount = manualPages >= 1 && manualPages <= 30 ? manualPages : pitchIntent(pageAnswer?.text ?? '').pageCount;
-  const pageCount = base.pageCount ?? pitchIntent(safePrompt).pageCount ?? customPageCount
-    ?? (selectedPageCount ? Number(selectedPageCount) : intent.pageCount);
+  const pageCount = base.pageCount ?? (document === safePrompt ? undefined : pitchIntent(safePrompt).pageCount) ?? customPageCount
+    ?? (selectedPageCount ? Number(selectedPageCount) : scenario === 'general-document' ? undefined : intent.pageCount);
   const planInput: PlanPitchRequest = {
     ...base, scenario, language: resolvedLanguage ?? (office && project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
     prompt: safePrompt || pitchCopy(language, '根据已提供资料制作演示稿。', 'Prepare a presentation from the supplied brief.'),
@@ -225,6 +229,11 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
     briefMaterial: office && hasBriefMaterial(officeMaterial) ? officeMaterial : undefined,
     ...(!office && { handoff: undefined, aiEvidence: undefined, pinnedBuildingIds: undefined, projectId: undefined, handoffSummary: undefined }),
   };
+
+  if (document) {
+    notice('document-structure', ['已识别文档结构，将保留原有章节直接套用高力模板生成', 'Document structure detected. The Colliers template will preserve your sections.']);
+    return { status: 'ready', prepared: true, round, questions: [], missing: [], notices, planInput, engineMode: 'structured' };
+  }
 
   let evidence: InterviewEvidence = { rows: [], sourceText: '', unavailable: office && referralUnavailable };
   if (office && ports && !referralUnavailable) {
@@ -265,7 +274,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   let missing = eligible.filter(id => !answered.has(id));
   let engineMode: PitchInterviewResult['engineMode'] = 'structured';
 
-  if (!skip && missing.length > 1 && options.write && !hasPrivate && !sourceBrief.privateMaterial && !base.privateBrief) {
+  if (scenario !== 'general-document' && !skip && missing.length > 1 && options.write && !hasPrivate && !sourceBrief.privateMaterial && !base.privateBrief) {
     const write = options.write;
     const modelFacts = passages.filter(Boolean);
     const perSource = Math.floor(modelTextLimit / Math.max(modelFacts.length, 1));
@@ -305,7 +314,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   ]);
   const queue = [...missing.filter(id => unresolvedAnswers.has(id)),
     ...missing.filter(id => !unresolvedAnswers.has(id) && !previouslyAsked.has(id) && !answered.has(`focus:${id}`))];
-  const ids = skip ? [] : firstRound(queue);
+  const ids = skip || scenario === 'general-document' && round === 2 ? [] : firstRound(queue);
   return {
     status: ids.length ? 'questions' : 'ready', round,
     questions: ids.map(id => interviewQuestion(id, language)), missing, notices, planInput, engineMode,

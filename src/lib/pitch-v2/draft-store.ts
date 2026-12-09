@@ -32,6 +32,7 @@ const draftContentSchema = planRequestSchema.pick({ pinnedBuildingIds: true, aiE
   step: z.enum(['brief', 'interview', 'outline', 'deck']),
   mode: z.enum(['guided', 'outline']).optional(),
   selectedScenario: pitchScenarioSchema.optional(),
+  languageLocked: z.literal(true).optional(),
   interview: pitchInterviewProgressSchema.optional(),
   prompt: z.string().max(MAX_PITCH_BRIEF_LENGTH),
   plan: editable(pitchOutlinePlanSchema).optional(),
