@@ -97,18 +97,21 @@ function legacyChartMarks({ chart, box }: Extract<PitchMark, { kind: 'chart' }>,
   return marks;
 }
 
+export function presentationPageFromSlide(deck: PitchDeck, index: number) {
+  const slide = deck.slides[index];
+  const page = layoutPitchPage(deck, slide, index);
+  return { id: slide.id, title: plainPitchText(slide.title), palette: page.palette, marks: page.marks.flatMap<Mark>(item => {
+    if (item.kind !== 'chart') return [item];
+    return isAdvancedChart(item.chart) ? layoutChartGraphic(item.chart, item.box, page, item.showLegend) : legacyChartMarks(item, page);
+  }) };
+}
+
 /** Only the marks presented on the page cross the customer boundary. */
 export function presentationFromDeck(deck: PitchDeck): PresentationDeck {
   return {
     format: 'pitch-v2-presentation/1',
     title: plainPitchText(deck.title),
     ...(deck.language && { language: deck.language }),
-    slides: deck.slides.map((slide, index) => {
-      const page = layoutPitchPage(deck, slide, index);
-      return { id: slide.id, title: plainPitchText(slide.title), palette: page.palette, marks: page.marks.flatMap<Mark>(item => {
-        if (item.kind !== 'chart') return [item];
-        return isAdvancedChart(item.chart) ? layoutChartGraphic(item.chart, item.box, page, item.showLegend) : legacyChartMarks(item, page);
-      }) };
-    }),
+    slides: deck.slides.map((_, index) => presentationPageFromSlide(deck, index)),
   };
 }

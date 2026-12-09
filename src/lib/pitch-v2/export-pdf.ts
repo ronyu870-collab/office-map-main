@@ -151,11 +151,16 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
         const { width, numeric } = columns[j];
         const bold = header || Boolean(highlighted && !j);
         const usableWidth = width - 2 * inset - (bold ? .5 : .1);
-        const lines = plainPitchText(cell).split('\n').flatMap(value => wrapPitchParagraph(value, usableWidth, line => measure(line, size)));
-        const textHeight = size * 1.21 + (lines.length - 1) * size * 1.31;
+        const value = plainPitchText(cell);
+        const normalized = value.normalize('NFKC').trim();
+        const amount = !header && /^[+−-]?\s*(?:[¥$€£]|人民币|RMB|CNY|USD)?\s*[+−-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|‰|元|万元|人民币|CNY|RMB|USD))?$/iu.test(normalized);
+        // Numeric tokens are indivisible, including their sign and precision.
+        const fittedSize = amount && value ? Math.min(size, usableWidth / measure(value, 1)) : size;
+        const lines = amount ? [value] : value.split('\n').flatMap(line => wrapPitchParagraph(line, usableWidth, word => measure(word, size)));
+        const textHeight = fittedSize * (1.21 + (lines.length - 1) * 1.31);
         const padding = Math.max((rowHeight - textHeight) / 2, 1);
         write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 },
-          highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', bold);
+          highlighted && !j ? palette.accent : palette.ink, fittedSize, numeric || amount ? 'right' : 'left', bold);
         x += width;
       });
       line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, header ? palette.secondary : palette.line, .75);

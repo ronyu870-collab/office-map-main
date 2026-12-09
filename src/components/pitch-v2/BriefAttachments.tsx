@@ -4,6 +4,7 @@ import { Paperclip, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { briefFileAccept, readPitchBriefDocument, readPitchBriefFile } from '@/src/lib/pitch-v2/brief-files';
 import { hasBriefMaterial } from '@/src/lib/pitch-v2/brief-material';
+import { hasStructuredMarkdown } from '@/src/lib/pitch-v2/markdown-structure';
 import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import styles from './workbench.module.css';
@@ -45,7 +46,7 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
       const label = cleanPitchText(file.name);
       const name = label.text.slice(0, 160) || '资料';
       try {
-        if (!guided) {
+        if (!guided && !/\.md$/i.test(file.name)) {
           const material = await readPitchBriefFile(file, signal);
           signal.throwIfAborted();
           if (attachments.concat(parsed).some(item => item.name === name && JSON.stringify(item.material) === JSON.stringify(material))) {
@@ -60,6 +61,7 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
           : await readPitchBriefDocument(file, signal);
         signal.throwIfAborted();
         const { text, material, redactedContact } = document;
+        if (!guided && !hasStructuredMarkdown(text) && !hasBriefMaterial(material)) throw new Error('未识别到选址条件');
         if (!/[\p{L}\p{N}]/u.test(text) && !hasBriefMaterial(material)) throw new Error('未识别到正文，请粘贴关键段落');
         const half = Math.floor(MAX_PITCH_BRIEF_LENGTH / 2) - 1;
         const excerpt = text.length > MAX_PITCH_BRIEF_LENGTH ? text.slice(0, half) + '\n' + text.slice(-half) : text;

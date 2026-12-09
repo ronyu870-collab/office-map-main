@@ -65,13 +65,15 @@ type DocumentSlideBase = { id: string; title: string; speakerNotes?: string };
 export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage): PitchSlide {
   const { id, title, blocks } = page;
   const shortTitle = title.replace(/https?:\/\/\S{50,}/gi, value => compactDocumentText(value, 46));
-  const base: DocumentSlideBase = { id, title: shortTitle,
-    speakerNotes: [...(title === shortTitle ? [] : [title]), ...blocks.map(markdownBlockText)].join('\n\n') || undefined };
+  const base: DocumentSlideBase & { subtitle?: string } = { id, title: shortTitle,
+    subtitle: page.completeNotes ? pitchCopy(language, '完整条目见演讲备注', 'See speaker notes for all items') : undefined,
+    speakerNotes: [...(title === shortTitle ? [] : [title]), ...(page.completeNotes ?? blocks).map(markdownBlockText)].join('\n\n') || undefined };
   const firstHeading = page.grouped ? blocks.findIndex(block => block.kind === 'heading') : -1;
   const introduction = firstHeading > 0 ? blocks.slice(0, firstHeading).map(markdownBlockText).filter(visiblePitchCopy).join(' · ') : '';
   const items = documentItems(firstHeading > 0 ? blocks.slice(firstHeading) : blocks);
   const notes = items.map(item => documentNote(item));
   const named = items.filter(item => item.name && item.body);
+  if (page.completeNotes) return { ...base, kind: 'key-points', variant: 'anchor-split', points: notes };
   const is = (pattern: RegExp) => pattern.test(title);
   const table = blocks.find(block => block.kind === 'table');
   if (table) return documentTable(page, table, base, language);

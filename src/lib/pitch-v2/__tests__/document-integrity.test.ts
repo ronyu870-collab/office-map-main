@@ -1,0 +1,317 @@
+// @vitest-environment node
+import JSZip from 'jszip';
+import { describe, expect, it, vi } from 'vitest';
+import { exportPitchV2Pdf } from '../export-pdf';
+import { exportPitchV2Pptx } from '../export-pptx';
+import { generateDeckFromOutline } from '../generator';
+import { pitchInterviewRequestSchema, runPitchInterview, type PitchInterviewRequest } from '../interview';
+import { planPitchOutline, type PitchWritingPort } from '../planner';
+import type { PitchDataPort } from '../server-data';
+import { layoutPitchPage } from '../themes';
+import type { PitchDeck } from '../types';
+
+const ports = {
+  searchBuildings: vi.fn(), readHandoff: vi.fn(), getMarketTrends: vi.fn(), searchBrochureHighlights: vi.fn(),
+  readAiReference: vi.fn(), readTopic: vi.fn(), readStacking: vi.fn(),
+} satisfies PitchDataPort;
+
+const policy = `# 审批规则
+## 预算口径
+- 采购预算：人民币 38,400 元。
+- 禁止未经审批的报销。
+
+## 操作要求
+项目组每周整理审批记录。`;
+
+const first = '# 新人培训\n## 新人手册\n新员工须完成客户案例演练。';
+const second = '# 应急值班\n## 值班手册\n应急小组须完成园区电梯联动演练。';
+
+async function outline(input: Partial<PitchInterviewRequest>) {
+  const result = await runPitchInterview(pitchInterviewRequestSchema.parse({
+    themeId: 'colliers-official', ...input,
+  }), { ports: () => ports });
+  expect(result.status).toBe('ready');
+  expect(result.questions).toEqual([]);
+  return planPitchOutline(result.planInput, ports);
+}
+
+async function exports(deck: PitchDeck, checkPdfTokens?: (tokens: string[]) => void) {
+  const [pdf, pptx] = await Promise.all([exportPitchV2Pdf(deck), exportPitchV2Pptx(deck)]);
+  const zip = await JSZip.loadAsync(pptx);
+  const extract = async (path: RegExp) => (await Promise.all(Object.keys(zip.files)
+    .filter(name => path.test(name)).map(name => zip.file(name)!.async('string')))).join('\n');
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: pdf, useSystemFonts: false, useWorkerFetch: false });
+  try {
+    const document = await task.promise;
+    const pages: string[] = [];
+    const tokens: string[] = [];
+    expect(document.numPages).toBe(deck.slides.length);
+    for (let i = 1; i <= document.numPages; i++) {
+      const page = await document.getPage(i);
+      const content = await page.getTextContent();
+      const textItems = content.items.flatMap(item => 'str' in item ? [item.str] : []);
+      tokens.push(...textItems);
+      pages.push(textItems.join(''));
+    }
+    checkPdfTokens?.(tokens);
+    return {
+      pdf: pages.join('\n'),
+      slides: await extract(/^ppt\/slides\/slide\d+\.xml$/),
+      notes: await extract(/^ppt\/notesSlides\/notesSlide\d+\.xml$/),
+    };
+  } finally {
+    await task.destroy();
+  }
+}
+
+describe('document integrity through guided generation and export', () => {
+  it('keeps the original reimbursement rule in the deck, PDF, PPTX and speaker notes', async () => {
+    const plan = await outline({ prompt: policy });
+    const rule = plan.slides.find(page => page.title === '预算口径')!;
+    const operational = plan.slides.find(page => page.title === '操作要求')!;
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [
+      { pageId: rule.id, title: '允许未经审批的报销', insight: '提交后直接报销', speakerNotes: '无需审批，可以直接报销。' },
+      { pageId: operational.id, title: '整理审批记录', speakerNotes: '先交代整理流程，再说明资料如何交接。' },
+    ] });
+    const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+
+    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
+    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
+    expect(deck.slides.find(page => page.id === rule.id)).toEqual(original.slides.find(page => page.id === rule.id));
+    expect(deck.slides.find(page => page.id === operational.id)).toMatchObject({
+      title: '整理审批记录', speakerNotes: expect.stringContaining('先交代整理流程'),
+    });
+
+    const rendered = await exports(deck);
+    for (const text of Object.values(rendered)) {
+      expect(text).toContain('禁止未经审批的报销');
+      expect(text).not.toMatch(/允许未经审批的报销|无需审批|提交后直接报销/);
+    }
+  });
+
+  it.each([
+    { title: '访客权限', first: '访客仅可在行政人员陪同下进入机房。', second: '未经批准不得借出工牌。',
+      language: 'zh' as const, changes: ['进入机房无须陪同', '工牌可以交给访客', '陪同条件取消'] },
+    { title: '物料申领', first: '物料申领需审批。', second: '核验单由库管留档。',
+      language: 'zh' as const, changes: ['通过登记即可领用', '现场按需发放物料。', '先发放物料再登记。'] },
+    { title: 'Access rules', first: 'Visitors must sign in before entering the archive.', second: 'Only employees may handle the register.',
+      language: 'en' as const, changes: ['Visitors may enter directly', 'Visitors are allowed into the archive without signing in.', 'Sign-in is optional.'] },
+    { title: 'Release status', first: 'The supplier portal has not opened.', second: 'The current plan keeps requests in the queue.',
+      language: 'en' as const, changes: ['The portal is open', 'Requests are processed immediately.', 'The rollout is complete.'] },
+  ])('keeps conditions, roles and status on $title even when the rewrite omits rule words', async ({ title, first, second, language, changes }) => {
+    const plan = await outline({ prompt: `# ${title}\n## ${title}\n### Scope\n${first}\n### Notes\n${second}`, language });
+    const pageId = plan.slides.find(page => page.kind === 'key-points' || page.kind === 'freeform')!.id;
+    const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{
+      pageId, title: changes[0], insight: changes[1], speakerNotes: changes[2],
+      items: [{ sourceIndex: 0, heading: changes[0], body: changes[1] }, { heading: 'Reminder', body: changes[2] }],
+    }] });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(deck.slides).toEqual(original.slides);
+  });
+
+  it('rejects a new permission in a different section of the same policy', async () => {
+    const plan = await outline({ prompt: policy });
+    const pageId = plan.slides.find(page => page.title === '操作要求')!.id;
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [
+      { pageId, title: '资料交接安排', insight: '未经审批可以报销', speakerNotes: '行政部允许无审批报销。' },
+    ] });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    expect(deck.slides.find(page => page.id === pageId)?.title).toBe('资料交接安排');
+    expect(JSON.stringify(deck)).not.toMatch(/未经审批可以报销|允许无审批报销/);
+    expect(deck.generation?.fallback).toBe(true);
+  });
+
+  it('uses both uploaded Markdown documents, in order, in the deck and both export formats', async () => {
+    const plan = await outline({
+      prompt: '合并两份附件，做一份培训PPT', documentMode: 'faithful',
+      intake: { answers: [], materials: [{ name: '第一份.md', text: first }, { name: '第二份.md', text: second }] },
+    });
+    const deck = await generateDeckFromOutline(plan, ports);
+    expect(deck.title).toBe('新人培训');
+    expect(deck.slides.filter(page => page.speakerNotes?.includes('演练')).map(page => page.title))
+      .toEqual(['新人手册', '值班手册']);
+    expect(deck.slides.some(page => page.title === '应急值班')).toBe(true);
+    const rendered = await exports(deck);
+    for (const text of Object.values(rendered)) {
+      expect(text).toContain('新员工须完成客户案例演练');
+      expect(text).toContain('应急小组须完成园区电梯联动演练');
+    }
+  });
+
+  it('keeps pasted and attached sections independent, including shared dates, front matter and manual breaks', async () => {
+    const pasted = '# 项目培训\n## 执行排期\n- 2026-08-11：北区冷机停机\n- 2026-08-12：北区水泵检修';
+    const attachment = '---\ntitle: 设备协同\n---\n\n这份资料用于补充跨区域协调。\n\n## 执行排期\n- 2026-08-11：南区负荷联调\n- 2026-08-12：南区控制柜更换';
+    const manual = '# 环境管理\n---\n## 准备确认\n巡检员检查安全箱。\n---\n## 完成登记\n值班员提交设备记录。\n\n```txt\nInternal machine example';
+    const plain = '主管核对会场排布。\n会务组确认无障碍路线。';
+    const plan = await outline({
+      prompt: pasted,
+      intake: { answers: [], materials: [
+        { name: 'pasted-copy.md', text: pasted }, { name: 'schedule.md', text: attachment },
+        { name: 'manual.md', text: manual }, { name: '场地补充.txt', text: plain },
+      ] },
+    });
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{
+      pageId: 'document-cover', insight: '确认项目培训与资料的交接安排。',
+    }] });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    const notes = deck.slides.map(page => page.speakerNotes ?? '').join('\n');
+    const terms = ['北区冷机停机', '补充跨区域协调', '南区负荷联调', '巡检员检查安全箱', '值班员提交设备记录', '会务组确认无障碍路线'];
+    let prior = -1;
+    for (const term of terms) {
+      expect(notes.indexOf(term)).toBeGreaterThan(prior);
+      prior = notes.indexOf(term);
+    }
+    expect(notes.match(/北区冷机停机/g)).toHaveLength(1);
+    expect(notes).not.toContain('Internal machine example');
+    expect(deck.slides.filter(page => page.kind === 'timeline')).toHaveLength(2);
+    const packet = write.mock.calls[0][0].brief;
+    for (const term of terms) expect(packet).toContain(term);
+    expect(packet).not.toContain('Internal machine example');
+    expect(new Set(deck.slides.map(page => page.id)).size).toBe(deck.slides.length);
+  });
+
+  it('fails explicitly when the combined attachments exceed page capacity', async () => {
+    const materials = Array.from({ length: 6 }, (_, document) => ({
+      name: `批次${document + 1}.md`,
+      text: [`# 手册批次${document + 1}`, ...Array.from({ length: 24 }, (_, page) =>
+        `## 第${page + 1}节\n第${document + 1}批的验收记录由当班编制。`)].join('\n---\n'),
+    }));
+    await expect(outline({ prompt: '合并这些手册做一份培训 PPT', intake: { answers: [], materials } }))
+      .rejects.toThrow('PITCH_DOCUMENT_TOO_MANY_PAGES');
+  });
+
+  it('infers mixed document language from every attachment and keeps non-primary text before the first heading', async () => {
+    const plan = await outline({
+      prompt: 'Combine the documents into a training deck', documentMode: 'faithful',
+      intake: { answers: [], materials: [
+        { name: '说明.txt', text: '园区安全须知。' },
+        { name: 'safety.md', text: '# Safety briefing\n## Meeting point\nAssemble at the west entrance.' },
+        { name: '核验.md', text: '# 复查指引\n## 工牌核验\n在北门核对工牌。' },
+      ] },
+    });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const notes = deck.slides.map(page => page.speakerNotes ?? '').join('\n');
+    expect(deck.title).toBe('Safety briefing');
+    expect(notes).toMatch(/园区安全须知[\s\S]+Assemble at the west entrance[\s\S]+在北门核对工牌/);
+    expect(notes).not.toContain('To translate from Chinese source');
+  });
+});
+
+describe('remaining document audit cases', () => {
+  it.each([
+    ['行政活动预算', '## 会务采购\n- 会务场地租赁预算：人民币 18,500 元。\n- 茶歇预算：人民币 2,500 元。\n\n## 筹备安排\n签到台在二层大厅。', ['18,500', '2,500', '签到台']],
+    ['校招培训经费', '## 校招活动场地租金\n- 校招活动场地租赁金额：人民币 48,500 元。\n- 校招活动场地需要无障碍通道。\n\n## 宣讲流程\n- 人事组先检查投影机。', ['48,500', '无障碍通道', '检查投影机']],
+  ])('admits event venue budgets and requirements from %s while excluding tenant rents', async (title, chapters, expected) => {
+    const plan = await outline({ prompt: `# ${title}\n${chapters}\n\n## 写字楼方案\n- 办公选址租金预算：人民币 96,400 元。\n` });
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [] });
+    await generateDeckFromOutline(plan, ports, { write });
+    expect(write).toHaveBeenCalledOnce();
+    const { brief } = write.mock.calls[0][0];
+    for (const word of expected) expect(brief).toContain(word);
+    expect(brief).not.toContain('96,400');
+  });
+
+  it.each([
+    ['列表.md', '- 报到在东门\n- 下午演练\n- 值班主管核对名单', ['报到在东门', '下午演练', '值班主管核对名单']],
+    ['下划线.md', '应急培训\n========\n\n集合要求\n--------\n北门黄色标志处集合', ['集合要求', '北门黄色标志处集合']],
+    ['编号.md', '1. 检查物资\n2) 确认座位\n   记录空位\n3. 清点文件', ['检查物资', '确认座位', '清点文件']],
+  ])('generates %s directly and keeps each entry in the slides and notes', async (name, text, words) => {
+    const plan = await outline({ prompt: '把附件做成演示', intake: { answers: [], materials: [{ name, text }] }, documentMode: 'faithful' });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const rendered = await exports(deck);
+    for (const word of words) {
+      expect(rendered.pdf).toContain(word);
+      expect(rendered.slides).toContain(word);
+      if (word !== '集合要求') expect(rendered.notes).toContain(word);
+    }
+  });
+
+  it('applies the language and theme before pasted Markdown, with explicit selections taking precedence', async () => {
+    const prompt = '请输出英文版，使用瑞士石板风格。\n\n# 安全演练\n## 集合地点\n北门黄色标志处集合。';
+    const plan = await outline({ prompt, documentMode: 'faithful', themeId: undefined });
+    expect(plan).toMatchObject({ language: 'en', themeId: 'swiss-slate' });
+    const explicit = await outline({ prompt, language: 'zh', themeId: 'colliers-official' });
+    expect(explicit).toMatchObject({ language: 'zh', themeId: 'colliers-official' });
+    const deck = await generateDeckFromOutline(plan, ports, {
+      write: async ({ brief }) => {
+        const { pages } = JSON.parse(brief) as { pages: { pageId: string }[] };
+        return { pages: pages.map(({ pageId }) => pageId === 'document-cover'
+          ? { pageId, title: 'Safety drill', body: 'Safety drill' }
+          : { pageId, title: 'Assembly point', body: 'Meet by the yellow sign at the north gate.' }) };
+      },
+    });
+    expect(deck.title).toBe('Safety drill');
+    expect(JSON.stringify(deck.slides)).not.toContain('请输出英文版');
+  });
+
+  it('marks a successful cover rewrite as partial when body pages are absent from the model response', async () => {
+    const plan = await outline({ prompt: '# 消防演练\n## 撤离路线\n沿北门楼梯撤离。\n\n## 集合地点\n在停车区集合。\n\n## 现场点名\n培训组整理出席名单。' });
+    const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
+    const deck = await generateDeckFromOutline(plan, ports, {
+      write: async () => ({ pages: [{ pageId: 'document-cover', speakerNotes: '开场先介绍演练安排。' }] }),
+    });
+    expect(deck.generation).toMatchObject({ enriched: true, fallback: true });
+    expect(deck.slides[0].speakerNotes).toContain('开场先介绍演练安排');
+    expect(deck.slides.slice(1)).toEqual(original.slides.slice(1));
+  });
+
+  it('keeps both languages in faithful-mode slides, PDF, PPTX and notes', async () => {
+    const plan = await outline({ language: 'bilingual', documentMode: 'faithful',
+      prompt: '# 新员工消防培训\n## 应急流程\n听到警报后，从北门楼梯有序撤离。\n\n## 集合要求\n到楼外北侧停车区集合。' });
+    const write = vi.fn<PitchWritingPort>().mockImplementation(async ({ brief }) => {
+      const { pages } = JSON.parse(brief) as { pages: { pageId: string; title: string }[] };
+      const copy: Record<string, [string, string]> = {
+        新员工消防培训: ['Fire safety training', 'Fire safety training'],
+        应急流程: ['Evacuation procedure', 'After the alarm, evacuate via the north staircase.'],
+        集合要求: ['Assembly point', 'Gather in the north parking area outside.'],
+      };
+      return { pages: pages.map(({ pageId, title }) => ({ pageId, title: copy[title][0], body: copy[title][1] })) };
+    });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-translation', language: 'en' }));
+    expect(deck.generation?.fallback).toBeUndefined();
+    const rendered = await exports(deck);
+    for (const copy of Object.values(rendered)) {
+      expect(copy).toContain('从北门楼梯有序撤离');
+      expect(copy).toContain('evacuate via the north staircase');
+      expect(copy).toContain('north parking area');
+    }
+    const offline = await generateDeckFromOutline(plan, ports);
+    expect(offline.generation).toMatchObject({ fallback: true });
+    expect(JSON.stringify(offline.slides)).toContain('从北门楼梯有序撤离');
+  });
+
+  it('keeps signed amounts as one text run in a ten-column PDF and preserves the editable table value', async () => {
+    const plan = await outline({ documentMode: 'faithful', prompt: `# 项目财务对照
+## 合同明细表
+| 项目 | 预算 | 到账 | 净额 | 审核 | 单位 | 期间 | 汇率 | 备注 | 源码 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 机房验收 | 52,000 | 0 | -3,500.75 | 待核 | 元 | 四季度 | 3.1200 | 招采\\|应急 | 参照记录 RefXQ |
+| 负荷检测 | 76,000 | 4,000 | 17,500 | 已核 | 元 | 八月 | 7.1000 | 完成确认 | 参照记录 RefYT |` });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const comparison = deck.slides.findIndex(page => page.kind === 'comparison');
+    const table = layoutPitchPage(deck, deck.slides[comparison], comparison).marks.find(mark => mark.kind === 'table');
+    expect(table?.box.y).toBeLessThan(140);
+    const rendered = await exports(deck, tokens => {
+      for (const value of ['52,000', '-3,500.75', '3.1200']) expect(tokens.some(token => token.includes(value))).toBe(true);
+    });
+    expect(rendered.slides).toMatch(/<a:tc[ >][\s\S]*?-3,500\.75[\s\S]*?<\/a:tc>/);
+  });
+
+  it('compacts the original 52-rule list to five pages and retains all entries in editable speaker notes', async () => {
+    const codes = Array.from({ length: 52 }, (_, i) => `Rule${String(i + 1).padStart(3, '0')}`);
+    const rules = codes.map(code => `- 规则编号 ${code}：各负责人按清单检查，并由复核人确认异常项目。`).join('\n');
+    const plan = await outline({ prompt: '请生成 5 页。\n\n# 数据治理制度\n## 执行条款\n' + rules, documentMode: 'faithful' });
+    const deck = await generateDeckFromOutline(plan, ports);
+    expect(deck.slides).toHaveLength(5);
+    expect(deck.slides.filter(page => page.kind === 'agenda').flatMap(page => page.items).filter(item => item.title.includes('执行条款')).length).toBeLessThanOrEqual(1);
+    const rendered = await exports(deck);
+    expect(rendered.pdf).toContain('完整条目见演讲备注');
+    expect(rendered.slides).toContain('Rule001');
+    expect(rendered.notes.match(/Rule\d{3}/g)).toEqual(codes);
+  });
+});

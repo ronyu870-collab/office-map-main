@@ -522,7 +522,7 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
   }
 
   const recommendation = <span className={styles.recommended}>首选推荐</span>;
-  return <div className={`${styles.comparison} ${styles.itemGroup}`} data-generic={Boolean(matrix) || undefined}>
+  return <div className={`${styles.comparison} ${styles.itemGroup}`} data-generic={Boolean(matrix) || undefined} data-wide={matrix?.wide || undefined}>
     {(matrix || !options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
       <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={generic ? tr('对照表', 'Comparison table') : tr('楼宇对比表', 'Building comparison')}>
         <table className={`${styles.table} ${styles.comparisonTable}`} style={matrixStyle}>

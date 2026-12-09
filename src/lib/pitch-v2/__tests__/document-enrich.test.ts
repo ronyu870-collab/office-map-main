@@ -126,12 +126,15 @@ describe('Markdown authoring and export layout', () => {
     const plan = await planFor(prompt);
     const source = plan.slides.find(page => page.kind === 'key-points')!;
     const authored = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
-    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{
-      pageId: source.id, title, speakerNotes, items: [{ sourceIndex: 0,
-        heading: prompt === training ? 'Prepare the demonstration' : '确认交付依据',
-        body: prompt === training ? 'Read the product brief and mark the workflow to demonstrate.' : '先确认适用范围与交付口径，再把材料交给下一环节的负责人。',
-      }],
-    }] });
+    const write = vi.fn<PitchWritingPort>().mockImplementation(async ({ brief }) => {
+      const { pages } = JSON.parse(brief) as { pages: { pageId: string }[] };
+      return { pages: pages.map(({ pageId }) => pageId !== source.id ? { pageId } : {
+        pageId, title, speakerNotes, items: [{ sourceIndex: 0,
+          heading: prompt === training ? 'Prepare the demonstration' : '确认交付依据',
+          body: prompt === training ? 'Read the product brief and mark the workflow to demonstrate.' : '先确认适用范围与交付口径，再把材料交给下一环节的负责人。',
+        }],
+      }) };
+    });
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
     expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true });
@@ -232,7 +235,7 @@ describe('admitted DeepSeek writing', () => {
     expect(prompt).toContain('保密规则与面试纪律');
     expect(prompt).toContain('候选人体验与员工福利');
     expect(prompt).not.toMatch(/李明远|王小华|陈晓|13900139000|201 万元|145 万元/);
-    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true });
+    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
   });
 
   it('redacts adjacent role and name mentions while keeping role and department labels', () => {
