@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { COLLIERS_LOGO_ASPECT } from '@/src/lib/presentation/colliers-brand';
 import { buildDocumentPresentation } from '@/src/lib/pitch-v2/guided-outline';
 import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
-import { craftHr, craftKpis, craftOperations, craftPolicy, craftPrivateTable, craftRoles, craftTimeline } from '@/src/lib/pitch-v2/__tests__/craft-foundation-fixtures';
+import { craftFourSectionMarkdown, craftFourSections, craftHr, craftKpis, craftOperations, craftPolicy, craftPrivateTable, craftRoles, craftTimeline } from '@/src/lib/pitch-v2/__tests__/craft-foundation-fixtures';
 import { SlideCanvas } from '../SlideCanvas';
 
 afterEach(cleanup);
@@ -99,4 +99,18 @@ it('shows the complete copy of five HR nodes, three role cards and four operatin
     expect(screen.getByLabelText(`指标 ${i + 1} 说明`)).toHaveValue(detail);
   });
   expect(screen.getByLabelText('页面结论')).toHaveValue('');
+});
+
+it('renders the four-section page with two open rows and a readable type hierarchy', () => {
+  const { container } = canvas(presentation(craftFourSectionMarkdown)[1]);
+  const grid = container.querySelector('[data-points-layout="grid"]');
+  expect(grid?.querySelectorAll('section')).toHaveLength(4);
+  expect(['01', '02', '03', '04'].map(number => screen.getByText(number, { selector: 'section > span' }).textContent)).toEqual(['01', '02', '03', '04']);
+  for (const [index, [title, body]] of craftFourSections.entries()) {
+    expect(screen.getByLabelText(`要点 ${index + 1} 标题`)).toHaveValue(title);
+    expect(screen.getByLabelText(`要点 ${index + 1} 正文`)).toHaveValue(body);
+  }
+  expect(css).toMatch(/\.pointsComposition\[data-points-layout\^="grid"\][^{]*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)[^}]*grid-auto-rows: 1fr/u);
+  expect(css).toMatch(/\.timeline\[data-vertical="true"\][^{]*\{[^}]*min-block-size: 36\.55cqw/u);
+  expect(css).toMatch(/\.kpiComposition > \.itemGroup[^}]*align-content: center/u);
 });

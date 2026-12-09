@@ -1,4 +1,4 @@
-import { hasOnlyPitchRoleDuties, pitchDocumentColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
+import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import Image from 'next/image';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
@@ -19,7 +19,7 @@ import type { CommercialSlide } from '@/src/lib/pitch-v2/commercial-templates';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
 import { pitchMediaCatalog, pitchMediaCategories, pitchPhotos, type PitchMediaCategory } from '@/src/lib/pitch-v2/media-catalog';
 import {
-  pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchHeroBrand, pitchHeroShade, pitchThemes,
+  pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchGenericMatrix, pitchHeroBrand, pitchHeroShade, pitchThemes,
   isFlagshipTheme, layoutPitchPage, pitchTypography, resolveSpotlightVariant, showcasePropertyOrder, summaryStackedChart, usesSerifTitle,
 } from '@/src/lib/pitch-v2/themes';
 import { floorStatuses, MAX_PITCH_COMPARISON_COLUMNS, MAX_RENEWAL_AMOUNT, PITCH_COMPARISON_HORIZONTAL_LIMIT, pitchChartSchema, renewalCostFields, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from '@/src/lib/pitch-v2/types';
@@ -51,7 +51,7 @@ const maxChartValue = Number.MAX_SAFE_INTEGER;
 const removeAt = <T,>(items: T[], index: number) => items.filter((_, i) => i !== index);
 const newNote = () => ({ heading: '待确认事项', body: '补充依据与跟进安排' });
 
-function Notes({ items, onChange, className, numbered, label = '要点', bounds, columns }: {
+function Notes({ items, onChange, className, numbered, label = '要点', bounds, columns, layout }: {
   items: Note[];
   onChange: (items: Note[]) => void;
   className?: string;
@@ -59,8 +59,9 @@ function Notes({ items, onChange, className, numbered, label = '要点', bounds,
   label?: string;
   bounds?: readonly [min: number, max: number];
   columns?: number;
+  layout?: string;
 }) {
-  return <div className={`${className ?? ''} ${bounds ? styles.itemGroup : ''}`} style={columns ? { '--document-cols': columns } as CSSProperties : undefined}>{items.map((item, index) => {
+  return <div className={`${className ?? ''} ${bounds ? styles.itemGroup : ''}`} data-points-layout={layout} style={columns ? { '--point-columns': columns } as CSSProperties : undefined}>{items.map((item, index) => {
     const edit = (patch: Partial<Note>) => onChange(items.map((note, i) => i === index ? { ...note, ...patch } : note));
     return <section className={`${styles.note} ${bounds ? styles.itemRow : ''}`} key={index}>
       {bounds && items.length > bounds[0] && <ItemAction label={`删除${label} ${index + 1}`} onClick={() => onChange(removeAt(items, index))} />}
@@ -449,7 +450,12 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
   const focusColumn = useRef<string | null>(null);
   const { columns, options } = slide;
   const generic = nonOffice || Boolean(slide.rowHeading);
+  const transposed = slide.variant === 'matrix-transposed';
   const rowHeading = slide.rowHeading ?? (generic ? tr('项目', 'Item') : tr('楼宇', 'Building'));
+
+  const matrix = transposed || generic && (slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT)
+    ? pitchGenericMatrix(slide, rowHeading) : undefined;
+  const matrixStyle = matrix ? { '--matrix-row': `${matrix.rowHeight / 9.6}cqw` } as CSSProperties : undefined;
 
   function addColumn() {
     if (columns.length >= MAX_PITCH_COMPARISON_COLUMNS) return;
@@ -506,7 +512,7 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
   function cell(index: number, { key, label }: (typeof columns)[number]) {
     const option = options[index];
     return <InlineText label={`${plainPitchText(option.name)} · ${plainPitchText(label).replace(/\n/g, ' ')}`}
-      value={Object.hasOwn(option.values, key) ? String(option.values[key]) : ''} placeholder="—"
+      value={Object.hasOwn(option.values, key) ? String(option.values[key]) : ''} placeholder={generic ? undefined : "—"} hideEmpty={generic}
       onChange={value => {
         const values = { ...option.values, [key]: value };
         if (!value.trim()) delete values[key];
@@ -515,10 +521,21 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
   }
 
   const recommendation = <span className={styles.recommended}>首选推荐</span>;
-  return <div className={`${styles.comparison} ${styles.itemGroup}`}>
-    {(!options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
+  return <div className={`${styles.comparison} ${styles.itemGroup}`} data-generic={Boolean(matrix) || undefined}>
+    {(matrix || !options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
       <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={generic ? tr('对照表', 'Comparison table') : tr('楼宇对比表', 'Building comparison')}>
-        <table className={`${styles.table} ${styles.comparisonTable}`}>
+        <table className={`${styles.table} ${styles.comparisonTable}`} style={matrixStyle}>
+          {matrix && <colgroup>{matrix.columns.map(({ width }, i) =>
+            <col key={i} style={{ width: `${width / 8.64}%` }} />)}</colgroup>}
+          {transposed ? <>
+            <thead><tr><th scope="col"><InlineText label={tr('首列标题', 'First column heading')} value={rowHeading}
+              onChange={rowHeading => onChange({ ...slide, rowHeading })} /></th>
+              {options.map((option, i) => <th scope="col" key={i}>{rowName(i)}{option.recommended && recommendation}</th>)}</tr></thead>
+            <tbody>{columns.map(column => <tr key={column.key}>
+              <th scope="row">{columnLabel(column)}</th>{options.map((_, i) =>
+                <td key={i} data-numeric={column.numeric}>{cell(i, column)}</td>)}
+            </tr>)}</tbody>
+          </> : <>
           <thead><tr><th scope="col">{generic
             ? <InlineText label={tr('首列标题', 'First column heading')} value={rowHeading}
               onChange={rowHeading => onChange({ ...slide, rowHeading })} />
@@ -530,6 +547,7 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
               <td key={column.key} data-numeric={column.numeric}>{cell(index, column)}</td>,
             )}
           </tr>)}</tbody>
+          </>}
         </table>
       </div>
     ) : <div className={styles.comparisonCards} data-count={options.length} data-layout={slide.variant}>
@@ -611,8 +629,9 @@ function CostModel({ slide, colors }: { slide: SlideOf<'cost-model'>; colors: re
   </>;
 }
 
-function Timeline({ slide, onChange }: { slide: SlideOf<'timeline'>; onChange: Update<SlideOf<'timeline'>> }) {
-  return <div className={styles.itemGroup}><ol className={styles.timeline} data-layout={slide.variant} data-vertical={usesVerticalPitchTimeline(slide.milestones) || undefined}
+function Timeline({ slide, onChange, nonOffice }: { slide: SlideOf<'timeline'>; onChange: Update<SlideOf<'timeline'>>; nonOffice: boolean }) {
+  const vertical = nonOffice || usesVerticalPitchTimeline(slide.milestones);
+  return <div className={styles.itemGroup} data-timeline-body={vertical || undefined}><ol className={styles.timeline} data-layout={slide.variant} data-vertical={vertical || undefined}
     style={{ '--milestones': slide.milestones.length } as CSSProperties}>
     {slide.milestones.map((item, index) => {
       const edit = (patch: Partial<typeof item>) => onChange({
@@ -636,7 +655,8 @@ function Freeform({ slide, onChange, buildingPhotos }: {
 }) {
   const images = slide.images ?? [];
   const gallery = slide.variant === 'gallery-strip';
-  const quote = slide.variant === 'dark-quote-split';
+  const quote = slide.variant === 'dark-quote-split' || slide.variant === 'dark-quote-wide';
+  const story = !images.length && slide.variant === 'two-column-story';
   const [lead, ...rest] = slide.sections;
   const photos = <div className={styles.freeformPhotos}>
     <div className={styles.photoGrid} style={{ '--items': Math.max(1, images.length) } as CSSProperties}>
@@ -662,8 +682,17 @@ function Freeform({ slide, onChange, buildingPhotos }: {
         {photos}
         <Notes items={rest} bounds={[0, 3]} onChange={items => onChange({ ...slide, sections: [lead, ...items] })} className={styles.freeformNotes} />
       </div>
+    </> : story ? <>
+      <section className={styles.storyLead} data-aside={Boolean(rest.length)}>
+        <h3><InlineText hideEmpty label="主旨标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></h3>
+        <p><InlineText hideEmpty label="主旨正文" value={lead.body} onChange={body => onChange({ ...slide, sections: [{ ...lead, body }, ...rest] })} /></p>
+      </section>
+      <div className={styles.storyAside}>
+        <Notes items={rest} bounds={[0, 3]} onChange={items => onChange({ ...slide, sections: [lead, ...items] })} className={styles.freeformNotes} />
+        {photos}
+      </div>
     </> : <Notes items={slide.sections} bounds={[1, 4]} onChange={sections => onChange({ ...slide, sections })} className={styles.freeformNotes} />}
-    {!gallery && !quote && photos}
+    {!gallery && !quote && !story && photos}
   </div>;
 }
 
@@ -692,8 +721,8 @@ function Metrics({ items, onChange, layout, limit = 4 }: {
   </dl>{items.length < limit && <ItemAction add label="添加指标" onClick={() => onChange([...items, { label: '待核验指标', value: '—' }])} />}</div>;
 }
 
-function Conclusion({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  return <p className={`${styles.darkPanel} ${styles.conclusion}`} data-empty-annotation={!visiblePitchCopy(value) || undefined}>
+function Conclusion({ value, onChange, open }: { value: string; onChange: (value: string) => void; open?: boolean }) {
+  return <p className={`${open ? styles.kpiConclusion : styles.darkPanel} ${styles.conclusion}`} data-empty-annotation={!visiblePitchCopy(value) || undefined}>
     <InlineText hideEmpty label="页面结论" value={value} onChange={onChange} />
   </p>;
 }
@@ -789,16 +818,16 @@ function SummaryChart({ slide, onChange, colors }: {
   </div>;
 }
 
-function ExecutiveSummary({ slide, onChange, buildingPhotos, colors, heading }: {
+function ExecutiveSummary({ slide, onChange, buildingPhotos, colors, heading, nonOffice }: {
   slide: SlideOf<'executive-summary'>; onChange: Update<SlideOf<'executive-summary'>>; heading: ReactNode;
-  buildingPhotos?: AuthorizedBuildingPhoto[]; colors: readonly string[];
+  buildingPhotos?: AuthorizedBuildingPhoto[]; colors: readonly string[]; nonOffice: boolean;
 }) {
   const tr = useCanvasCopy();
   const { image } = slide;
   const target = slide.target ?? slide.metrics.at(2);
   const editMetric = (index: number, patch: Partial<typeof slide.metrics[number]>) =>
     onChange({ ...slide, metrics: slide.metrics.map((metric, i) => i === index ? { ...metric, ...patch } : metric) });
-  return <div className={styles.executiveSummary}>
+  return <div className={styles.executiveSummary} data-text-summary={nonOffice && !image && !slide.bars?.length || undefined}>
     <div className={styles.executiveMain}>
       {heading}
       <dl className={styles.executiveNumbers}>{slide.metrics.slice(0, 2).map((item, index) => <div key={index}>
@@ -1904,8 +1933,8 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
   </div>;
 }
 
-function TeamRosterView({ slide, onChange, heading, document }: {
-  document?: boolean;
+function TeamRosterView({ slide, onChange, heading, nonOffice }: {
+  nonOffice: boolean;
   slide: SlideOf<'team-roster'>; onChange: Update<SlideOf<'team-roster'>>; heading: ReactNode;
 }) {
   const tr = useCanvasCopy();
@@ -1914,16 +1943,30 @@ function TeamRosterView({ slide, onChange, heading, document }: {
   const updateMember = (i: number, patch: Partial<SlideOf<'team-roster'>['members'][number]>) => onChange({
     ...slide, members: slide.members.map((m, idx) => idx === i ? { ...m, ...patch } : m),
   });
-  if (document && hasOnlyPitchRoleDuties(members)) return <div className={styles.colliersBidPage}>
+  if (nonOffice) return <div className={styles.colliersBidPage}>
     {heading}
-    <div className={styles.colliersTeamGrid} data-document="true" style={{ '--document-cols': pitchDocumentColumns(members.map(member => member.experience)) } as CSSProperties}>
-      {members.map((member, i) => <section key={i} className={styles.colliersTeamCol}>
+    <div className={styles.dutyRoster} data-layout={slide.variant}
+      style={{ '--roster-columns': pitchRosterColumns(members.map(member => member.experience)) } as CSSProperties}>
+      {members.map((member, i) => <section key={i} className={styles.dutyColumn} data-lead={member.lead || undefined}>
+        {(visiblePitchCopy(member.title) || visiblePitchCopy(member.roleTag)) && <div className={styles.dutyRole}>
+          <InlineText hideEmpty label={`成员 ${i + 1} 职级`} value={member.title} onChange={title => updateMember(i, { title })} />
+          <InlineText hideEmpty label={`成员 ${i + 1} 职责`} value={member.roleTag} onChange={roleTag => updateMember(i, { roleTag })} />
+        </div>}
         <h3><InlineText hideEmpty label={`成员 ${i + 1} 姓名`} value={member.name} onChange={name => updateMember(i, { name })} /></h3>
-        <p className={styles.colliersMemberExp}>
-          <InlineText hideEmpty label={`成员 ${i + 1} 分工`} value={member.experience} onChange={experience => updateMember(i, { experience })} />
-        </p>
+        <p><InlineText hideEmpty label={`成员 ${i + 1} 分工`} value={member.experience} onChange={experience => updateMember(i, { experience })} /></p>
+        {member.credentials.filter(visiblePitchCopy).length > 0 && <ul className={styles.colliersMemberCreds}>
+          {member.credentials.map((credential, j) => visiblePitchCopy(credential) && <li key={j}>
+            <InlineText label={`成员 ${i + 1} 业绩 ${j + 1}`} value={credential} onChange={value => updateMember(i, {
+              credentials: member.credentials.map((item, index) => index === j ? value : item),
+            })} />
+          </li>)}
+        </ul>}
       </section>)}
     </div>
+    {visiblePitchCopy(slide.governanceNote) && <InlineText label="治理说明" value={slide.governanceNote}
+      onChange={governanceNote => onChange({ ...slide, governanceNote })} />}
+    {visiblePitchCopy(slide.supportNote) && <InlineText label="协作说明" value={slide.supportNote}
+      onChange={supportNote => onChange({ ...slide, supportNote })} />}
   </div>;
   if (slide.variant === 'governance-split') {
     const leadIdx = Math.max(0, members.findIndex(m => m.lead));
@@ -2106,6 +2149,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
 }) {
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[themeId];
+  const nonOffice = isNonOfficePitchScenario(scenario);
   const photoRatios = useMemo(() => {
     const { marks } = layoutPitchPage({ title: deckTitle, themeId, language, scenario, slides: [slide] }, slide, pageNumber - 1);
     return new Map(marks.flatMap(mark => mark.kind === 'image' ? [[mark.media, mark.box.w / mark.box.h] as const] : []));
@@ -2333,7 +2377,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       break;
     case 'mep-esg': body = <MepEsg slide={slide} onChange={onChange} />; break;
     case 'monograph-spread': body = <MonographSpread slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
-    case 'executive-summary': body = <ExecutiveSummary slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} colors={theme.chart} heading={heading} />; break;
+    case 'executive-summary': body = <ExecutiveSummary slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} colors={theme.chart} heading={heading} nonOffice={nonOffice} />; break;
     case 'dual-showcase': body = <DualShowcase slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'cost-waterfall':
     case 'positioning-matrix':
@@ -2345,12 +2389,13 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         clientLogo={clientLogo} onLogoChange={onLogoChange}
         colors={{ language, palette, chartColors: theme.chart, highlightSoft: theme.highlightSoft }} />;
       break;
-    case 'key-points':
-      body = <Notes items={slide.points} bounds={[1, 6]}
-        columns={scenario === 'general-document' ? pitchDocumentColumns(slide.points.map(item => item.body)) : undefined} onChange={points => onChange({ ...slide, points })}
-        className={slide.variant === 'numbered-brief' ? styles.numberedPoints : styles.pointsGrid}
-        numbered={slide.variant === 'numbered-brief' || slide.variant === 'numbered-cards'} />;
+    case 'key-points': {
+      const layout = pitchPointLayout(slide.points.length, slide.variant);
+      body = <Notes items={slide.points} bounds={[1, 6]} layout={layout} columns={slide.points.length}
+        onChange={points => onChange({ ...slide, points })} className={styles.pointsComposition}
+        numbered={slide.points.length >= 4 || slide.variant === 'numbered-brief'} />;
       break;
+    }
     case 'chart-insight':
       body = <>
         {slide.variant === 'kpi-band-chart' && <Metrics layout="band" limit={3} items={slide.metrics ?? slide.chart.series.slice(0, 3).map(({ name, values }) => ({
@@ -2365,9 +2410,9 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       </>;
       break;
     case 'spotlight': body = <Spotlight slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
-    case 'comparison': body = <Comparison slide={slide} onChange={onChange} nonOffice={isNonOfficePitchScenario(scenario)} />; break;
+    case 'comparison': body = <Comparison slide={slide} onChange={onChange} nonOffice={nonOffice} />; break;
     case 'cost-model': body = <CostModel slide={slide} colors={theme.chart} />; break;
-    case 'timeline': body = <Timeline slide={slide} onChange={onChange} />; break;
+    case 'timeline': body = <Timeline slide={slide} onChange={onChange} nonOffice={nonOffice} />; break;
     case 'freeform': body = <Freeform slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'chapter-divider':
       if (slide.variant === 'colliers-midnight' || slide.variant === 'colliers-light') {
@@ -2418,10 +2463,10 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       </div>;
       break;
     case 'kpi-showcase':
-      body = <>
+      body = <div className={styles.kpiComposition}>
         <Metrics items={slide.metrics} layout={slide.variant} onChange={metrics => onChange({ ...slide, metrics })} />
-        <Conclusion value={slide.conclusion} onChange={conclusion => onChange({ ...slide, conclusion })} />
-      </>;
+        <Conclusion open value={slide.conclusion} onChange={conclusion => onChange({ ...slide, conclusion })} />
+      </div>;
       break;
     case 'property-gallery': body = <PropertyGallery slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'decision-matrix': body = <DecisionMatrix slide={slide} onChange={onChange} colors={theme.chart} />; break;
@@ -2431,7 +2476,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'workstream-roadmap': body = <WorkstreamRoadmapView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'market-overview': body = <MarketOverviewView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'project-highlights': body = <ProjectHighlightsView slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
-    case 'team-roster': body = <TeamRosterView document={scenario === 'general-document'} slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'team-roster': body = <TeamRosterView nonOffice={nonOffice} slide={slide} onChange={onChange} heading={heading} />; break;
     case 'value-proposition': body = <ValuePropositionView slide={slide} onChange={onChange} heading={heading} />; break;
   }
   const source = [

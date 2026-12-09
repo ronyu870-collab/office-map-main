@@ -1,95 +1,17 @@
 import { cleanPitchText, isPitchContactResidue, type PitchIntake } from './intake';
-import { pitchDatePrefix, pitchDocumentPair, pitchTimelineHeading, visiblePitchCopy } from './document-copy';
+import { createDocumentPage } from './document-page';
+import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, visiblePitchCopy } from './document-copy';
 import { pitchModelInstruction } from './copy-guard';
 import { MAX_PITCH_COMPARISON_COLUMNS, type PitchThemeId } from './types';
 import type { PitchLanguage } from './locale';
+import { hasStructuredMarkdown, heading, pageBreak, readMarkdown, splitPages } from './markdown-structure';
 
-const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$/;
-const pageBreak = /^ {0,3}(?:---|\*\*\*)[ \t]*$/;
+export { hasStructuredMarkdown } from './markdown-structure';
+
 const listMarker = /^\s*(?:[-+*]|\d{1,9}[.)])\s+/;
 const han = /\p{Script=Han}/gu;
-const frontmatterField = /^([\w-][\w -]*):(?:[ \t]+(.*)|[ \t]*)$/;
 const tableRowsPerPage = 4;
 const emojiHeading = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\p{Variation_Selector}]|\s)+$/u;
-
-function readMarkdown(text: string) {
-  let lines = text.replace(/\r\n?/g, '\n').split('\n');
-  let metadataTitle: string | undefined;
-  if (lines[0]?.trimEnd() === '---') {
-    const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === '---');
-    const metadata = lines.slice(1, end);
-    const fields = metadata.map(line => frontmatterField.exec(line)).filter(field => field !== null);
-    if (end > 1 && fields.length && metadata.every(line => frontmatterField.test(line)
-      || /^(?:[ \t]|#(?:[ \t]|$)|-\s|$)/.test(line))) {
-      const title = fields.find(field => field[1] === 'title')?.[2]?.trim();
-      metadataTitle = title?.match(/^(["'])(.*)\1(?:\s+#.*)?$/)?.[2] ?? title?.replace(/\s+#.*$/, '');
-      lines = lines.slice(end + 1);
-    }
-  }
-  let fence = '';
-  let comment = false;
-  const visible = lines.map(line => {
-    if (comment) {
-      const end = line.indexOf('-->');
-      if (end < 0) return '';
-      line = line.slice(end + 3);
-      comment = false;
-    }
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = '';
-      return '';
-    }
-    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = marker[1];
-      return '';
-    }
-    const withoutInlineComments = line.replace(/<!--.*?-->/g, '');
-    const start = withoutInlineComments.indexOf('<!--');
-    comment = start >= 0;
-    return comment ? withoutInlineComments.slice(0, start) : withoutInlineComments;
-  });
-  return { lines: visible, metadataTitle };
-}
-
-function splitPages(lines: string[]) {
-  const pages: string[][] = [[]];
-  for (const line of lines) {
-    if (pageBreak.test(line)) pages.push([]);
-    else pages.at(-1)!.push(line);
-  }
-  return pages.filter(page => page.some(line => line.trim()));
-}
-
-export function hasStructuredMarkdown(text: string) {
-  // Ordinary one-line briefs are by far the common case.
-  if (!/[#*\n\r-]/.test(text)) return false;
-  const { lines } = readMarkdown(text);
-  return lines.some(line => heading.test(line)) || splitPages(lines).length >= 2;
-}
-
-export function markdownOpening(text: string) {
-  if (!/[#*\n\r-]/.test(text)) return;
-  const { lines, metadataTitle } = readMarkdown(text);
-  const first = lines.findIndex(line => heading.test(line));
-  if (first < 0 && splitPages(lines).length < 2) return;
-  const head = first < 0 ? undefined : heading.exec(lines[first]);
-  const paragraph = (lines: string[]) => {
-    const start = lines.findIndex(line => line.trim());
-    if (start < 0) return '';
-    const prose: string[] = [];
-    for (const line of lines.slice(start)) {
-      if (!line.trim() || heading.test(line) || pageBreak.test(line)) break;
-      prose.push(line.trim());
-    }
-    return prose.join(' ');
-  };
-  return {
-    core: [first < 0 ? '' : paragraph(lines.slice(0, first)), head?.[1] === '#' ? head[2] : metadataTitle ?? head?.[2]]
-      .filter(Boolean).join('\n'),
-    opening: paragraph(lines.slice(first + 1)),
-  };
-}
 
 export function markdownSource(prompt: string, materials: Pick<PitchIntake['materials'][number], 'text'>[] = []) {
   if (hasStructuredMarkdown(prompt)) return prompt;
@@ -131,22 +53,6 @@ export function documentText(raw: string, language?: PitchLanguage) {
   return language === 'en' ? display.replace(han, '').replace(/[，。；：、！？]+/g, ' ').trim() : display;
 }
 
-export function compactDocumentText(text: string, limit: number) {
-  const weight = (character: string) => /[^\u0000-\u00ff]/.test(character) ? 2 : 1;
-  let width = 0;
-  let end = 0;
-  for (const character of text) {
-    width += weight(character);
-    if (width > limit) {
-      const prefix = text.slice(0, end).trimEnd();
-      const boundary = prefix.lastIndexOf(' ');
-      return (boundary > prefix.length * .75 ? prefix.slice(0, boundary) : prefix) + '…';
-    }
-    end += character.length;
-  }
-  return text;
-}
-
 export type MarkdownBlock =
   | { kind: 'text' | 'bullet' | 'quote' | 'heading'; text: string; order?: string }
   | { kind: 'table'; headers: string[]; rows: string[][] };
@@ -157,6 +63,7 @@ export type MarkdownPage = {
   blocks: MarkdownBlock[];
   sectionTitle?: string;
   divider?: true;
+  grouped?: 'adjacent' | 'subsections';
   itemOffset?: number;
 };
 
@@ -196,19 +103,13 @@ function parseBlocks(lines: string[], language?: PitchLanguage): MarkdownBlock[]
   return result;
 }
 
-export function markdownBlockText(block: MarkdownBlock) {
-  return block.kind === 'table' ? [block.headers, ...block.rows].map(row => row.join(' | ')).join('\n')
-    : block.order ? `${block.order}. ${block.text}` : block.text;
+function copyDensity(text: string) {
+  const chinese = text.match(han)?.length ?? 0;
+  return chinese + (text.length - chinese) * 110 / 240;
 }
 
-function dense(blocks: MarkdownBlock[]) {
-  const prose = blocks.filter(block => block.kind !== 'table');
-  const text = prose.map(markdownBlockText).join(' ');
-  const chinese = text.match(han)?.length ?? 0;
-  return chinese > 320 || text.length - chinese > 650
-    || prose.filter(block => block.kind === 'bullet' && compactDocumentText(block.text, 75) !== block.text).length > 6
-    || blocks.some(block => block.kind === 'table') && (chinese > 100 || text.length > 210);
-}
+const proseDensity = (blocks: MarkdownBlock[]) => blocks.reduce((total, block) =>
+  total + (block.kind === 'table' || block.kind === 'heading' ? 0 : copyDensity(block.text)), 0);
 
 function subsections(blocks: MarkdownBlock[]) {
   const groups: { title?: string; blocks: MarkdownBlock[] }[] = [{ blocks: [] }];
@@ -217,6 +118,24 @@ function subsections(blocks: MarkdownBlock[]) {
     else groups.at(-1)!.blocks.push(block);
   }
   return groups.filter(group => group.title || group.blocks.length);
+}
+
+function needsDivider(blocks: MarkdownBlock[], groups: ReturnType<typeof subsections>) {
+  const text = proseDensity(blocks);
+  const named = groups.filter(group => group.title);
+  const largeTable = blocks.some(block => block.kind === 'table' && (block.rows.length > tableRowsPerPage || block.headers.length > 5));
+  return named.length > 4 || text > 450 || largeTable && text > 110
+    || named.length >= 2 && text > 320 && named.filter(group => proseDensity(group.blocks) > 110).length >= 2
+    || blocks.filter(block => block.kind === 'bullet' && copyDensity(block.text) > 38).length > 6;
+}
+
+function shortStandalone(title: string, blocks: MarkdownBlock[]) {
+  if (!blocks.length || blocks.length > 2 || proseDensity(blocks) > 115
+    || pitchTimelineHeading.test(title) || pitchRosterHeading.test(title) || pitchMetricHeading.test(title)
+    || /金句|引用|对照|矩阵|备选|执行摘要|quote|comparison|matrix|options|executive summary/i.test(title)) return false;
+  return blocks.every(block => (block.kind === 'text' || block.kind === 'bullet') && !pitchDatePrefix.test(block.text))
+    && blocks.flatMap(block => markdownBlockText(block).split(/(?<=[。！？!?])\s*|(?<=\.)\s+(?=[A-Z])/u).filter(Boolean)).length <= 2
+    && ['freeform', 'key-points'].includes(createDocumentPage({ id: 'section', title, blocks }).kind);
 }
 
 function prosePieces(text: string) {
@@ -252,12 +171,41 @@ function balanced(blocks: MarkdownBlock[], short: boolean) {
         return parts;
       }, []).flatMap(prosePieces).map(text => ({ ...block, text }));
     for (const piece of pieces) {
-      if (current.length >= (short ? 3 : 5) || current.length && dense([...current, piece])) flush();
+      if (current.length >= (short ? 3 : 5) || current.length && proseDensity([...current, piece]) > 275) flush();
       current.push(piece);
     }
   }
   flush();
   return groups;
+}
+
+function balanceSubsections(groups: ReturnType<typeof subsections>) {
+  const chunks: { title?: string; blocks: MarkdownBlock[]; grouped?: 'subsections' }[] = [];
+  let shortGroups: typeof groups = [];
+  const flush = () => {
+    if (shortGroups.length === 1) chunks.push(shortGroups[0]);
+    else if (shortGroups.length > 1) chunks.push({
+      grouped: 'subsections',
+      blocks: shortGroups.flatMap(group => [{ kind: 'heading', text: group.title! }, ...group.blocks]),
+    });
+    shortGroups = [];
+  };
+  for (const group of groups) {
+    if (group.title && group.blocks.length && group.blocks.every(block => block.kind !== 'table' && block.kind !== 'quote')
+      && proseDensity(group.blocks) <= 90) {
+      if (shortGroups.length === 4 || proseDensity([...shortGroups.flatMap(item => item.blocks), ...group.blocks]) > 420) {
+        const carry = shortGroups.length >= 3 ? shortGroups.pop() : undefined;
+        flush();
+        if (carry) shortGroups.push(carry);
+      }
+      shortGroups.push(group);
+    } else {
+      flush();
+      chunks.push(...balanced(group.blocks, false).map(blocks => ({ title: group.title, blocks })));
+    }
+  }
+  flush();
+  return chunks;
 }
 
 function listCapacity(title: string, blocks: MarkdownBlock[]) {
@@ -280,6 +228,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   const source = cleanPitchText(raw).text;
   const { lines, metadataTitle } = readMarkdown(source);
   const explicit = splitPages(lines);
+  const manualPages = lines.some(line => pageBreak.test(line));
   const fallback = language === 'en' ? 'Presentation' : '演示文档';
   const sourceLanguage = language === 'en' ? undefined : language;
   const firstH1 = lines.findIndex(line => heading.exec(line)?.[1] === '#');
@@ -292,8 +241,8 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   const title = (candidate && readableHeading(candidate)) || lines
     .map(line => heading.exec(line)?.[2]).filter(text => text !== undefined).map(readableHeading).find(Boolean) || fallback;
   const pages: MarkdownPage[] = [];
-  const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true, itemOffset?: number) => {
-    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset });
+  const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true, itemOffset?: number, grouped?: MarkdownPage['grouped']) => {
+    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped });
   };
   const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
     if (divider) return append(title, blocks, sectionTitle, true);
@@ -301,7 +250,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     if (!tables.length) {
       const capacity = listCapacity(title, blocks);
       const chunks = capacity && blocks.length > capacity ? paginateItems(blocks, capacity)
-        : blocks.length > 6 ? balanced(blocks, false) : [blocks];
+        : !capacity && blocks.length > 6 && !blocks.some(block => block.kind === 'heading') ? balanced(blocks, false) : [blocks];
       let itemOffset = 0;
       chunks.forEach((chunk, index) => {
         const suffix = language === 'en' ? ` (${index + 1}/${chunks.length})` : `（${index + 1}/${chunks.length}）`;
@@ -309,6 +258,20 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
         itemOffset += chunk.length;
       });
       return;
+    }
+    const prose = blocks.filter(block => block.kind !== 'table');
+    const hasHeadings = prose.some(block => block.kind === 'heading');
+    // Keep authored subsections visible beside the matrix without forcing a chapter break.
+    const separateProse = !manualPages && prose.length && (hasHeadings || proseDensity(prose) > 110);
+    if (separateProse) {
+      if (hasHeadings) {
+        for (const chunk of balanceSubsections(subsections(prose))) {
+          if (chunk.grouped) append(title, chunk.blocks, sectionTitle, undefined, undefined, chunk.grouped);
+          else push(chunk.title ?? title, chunk.blocks, sectionTitle);
+        }
+      } else {
+        for (const chunk of balanced(prose, false)) push(title, chunk, sectionTitle);
+      }
     }
     const chunks: MarkdownBlock[] = [];
     const dataColumns = MAX_PITCH_COMPARISON_COLUMNS - 1;
@@ -322,13 +285,13 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     }
     chunks.forEach((chunk, index) => {
       const suffix = language === 'en' ? ` (${index + 1}/${chunks.length})` : `（${index + 1}/${chunks.length}）`;
-      append(chunks.length > 1 ? compactDocumentText(title, 125 - suffix.length * 2) + suffix : title,
-        index === 0 ? [...blocks.filter(block => block.kind !== 'table'), chunk] : [chunk], sectionTitle);
+      append(chunks.length > 1 ? title + suffix : title,
+        index === 0 && !separateProse ? [...prose, chunk] : [chunk], sectionTitle);
     });
   };
   let intro: MarkdownBlock[] = [];
   const displayTitle = (value: string) => readableHeading(value) || fallback;
-  if (explicit.length >= 2) {
+  if (manualPages) {
     explicit.forEach((section, index) => {
       const first = section.findIndex(line => line.trim());
       const head = heading.exec(section[first]);
@@ -347,27 +310,59 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     const head = heading.exec(line);
     return head && head[1] !== '#' ? [head[1].length] : [];
   }));
-  const sections: { title: string; lines: string[]; introductory: boolean }[] = [{ title, lines: [], introductory: true }];
+  const sections: { title: string; lines: string[]; depth: number; introductory: boolean }[] = [{ title, lines: [], depth: 1, introductory: true }];
   lines.forEach((line, index) => {
     if (index === firstH1) return;
     const head = heading.exec(line);
     if (head && (head[1].length === sectionDepth || head[1] === '#')) {
-      sections.push({ title: displayTitle(head[2]), lines: [], introductory: false });
+      sections.push({ title: displayTitle(head[2]), lines: [], depth: head[1].length, introductory: false });
     } else sections.at(-1)!.lines.push(line);
   });
   const shortPages = Boolean(pageCount && pageCount > sections.length + 2);
-  for (const section of sections) {
+  const content = sections.flatMap(section => {
     const blocks = parseBlocks(section.lines, sourceLanguage);
     if (section.introductory && (firstH1 >= 0 || metadataTitle) && blocks[0]?.kind === 'text') intro = [blocks.shift()!];
-    if (!blocks.length && (section.introductory || !keepEmptySections)) continue;
-    if (listCapacity(section.title, blocks)) {
-      push(section.title, blocks);
+    return !blocks.length && (section.introductory || !keepEmptySections) ? [] : [{ ...section, blocks }];
+  });
+  const canGroup = (item?: (typeof content)[number]) => Boolean(item && !keepEmptySections && item.depth === 2
+    && !(language === 'en' && /\p{Script=Han}/u.test([item.title, ...item.blocks.map(markdownBlockText)].join(' ')))
+    && shortStandalone(item.title, item.blocks));
+  for (let index = 0; index < content.length; index++) {
+    const section = content[index];
+    const { blocks } = section;
+    const adjacent: typeof content = [];
+    for (const item of content.slice(index, index + 3)) {
+      if (!canGroup(item)
+        || proseDensity([...adjacent.flatMap(({ blocks }) => blocks), ...item.blocks]) > 240) break;
+      adjacent.push(item);
+    }
+    if (adjacent.length === 3 && canGroup(content[index + 3]) && !canGroup(content[index + 4])) adjacent.pop();
+    if (adjacent.length >= 2) {
+      const labels = adjacent.map(({ title }) => pitchSectionTitle(title));
+      const title = labels.join(' · ');
+      append(title, adjacent.flatMap((item, i) => [{ kind: 'heading', text: labels[i] }, ...item.blocks]), title, undefined, undefined, 'adjacent');
+      index += adjacent.length - 1;
       continue;
     }
     const sub = subsections(blocks);
-    const split = dense(blocks) || blocks.filter(block => block.kind === 'heading').length > 3;
+    const split = needsDivider(blocks, sub);
+    if (listCapacity(section.title, blocks)) {
+      if (split) push(section.title, blocks, section.title, true);
+      push(section.title, blocks);
+      continue;
+    }
+    const grouped = sub.filter(item => item.title && item.blocks.length);
+    const fitsGrid = grouped.length >= 2 && grouped.length <= 4 && proseDensity(blocks) <= 420
+      && grouped.every(item => proseDensity(item.blocks) <= 110) && !blocks.some(block => block.kind === 'table' || block.kind === 'quote');
     if (split) push(section.title, blocks, section.title, true);
-    if (split || shortPages && blocks.length > 3 && blocks.every(block => block.kind !== 'table')) {
+    if (split) {
+      for (const chunk of balanceSubsections(sub)) {
+        if (chunk.grouped) append(section.title, chunk.blocks, section.title, undefined, undefined, chunk.grouped);
+        else push(chunk.title ?? section.title, chunk.blocks, section.title);
+      }
+    } else if (fitsGrid) {
+      append(section.title, blocks, section.title, undefined, undefined, 'subsections');
+    } else if (shortPages && sub.length === 1 && blocks.length > 6 && blocks.every(block => block.kind !== 'table')) {
       for (const group of sub) {
         const chunks = balanced(group.blocks, shortPages);
         for (const chunk of chunks.length ? chunks : [[]]) push(group.title ?? section.title, chunk, section.title);

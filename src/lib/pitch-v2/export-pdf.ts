@@ -140,7 +140,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
   function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
     const { box, columns, rows, rowHeight, showHeader, highlightRows } = mark;
     const grid = showHeader ? [columns.map(({ label }) => label), ...rows] : rows;
-    const size = showHeader && rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
+    const size = showHeader ? pitchTypography.table : pitchTypography.caption;
     const inset = showHeader ? 8 : 4;
     grid.forEach((row, i) => {
       const top = box.y + i * rowHeight;
@@ -158,7 +158,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
           highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', bold);
         x += width;
       });
-      line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, palette.line, .75);
+      line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, header ? palette.secondary : palette.line, .75);
     });
   }
 

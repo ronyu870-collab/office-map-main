@@ -149,7 +149,7 @@ describe('general Markdown decks', () => {
     for (const read of Object.values(ports)) expect(read).not.toHaveBeenCalled();
     expect(deck.title).toBe('校园招聘方案');
     expect(deck.slides.map(slide => slide.variant), JSON.stringify(plan.intake)).toEqual([
-      'colliers-editorial', 'colliers-agenda', 'matrix-table', 'horizontal-milestones', 'hero-four-up', 'advisory-grid',
+      'colliers-editorial', 'colliers-agenda', 'matrix-table', 'milestone-track', 'hero-four-up', 'advisory-grid',
       'dark-quote-split', 'two-column-story', 'colliers-signature',
     ]);
     expect(deck.slides[0].subtitle).toBe('面向校招项目组的执行安排');
@@ -164,7 +164,7 @@ describe('general Markdown decks', () => {
 
   it('splits a long section with a brand divider and varies repeated layouts', async () => {
     const input = '# 新员工手册\n## 课程安排\n' + ['准备', '入职', '实操', '复盘'].map(topic =>
-      `### ${topic}\n${'了解课程内容并记录遇到的问题。'.repeat(6)}`).join('\n') + '\n## 后续\n课后请提交反馈';
+      `### ${topic}\n${'了解课程内容并记录遇到的问题。'.repeat(9)}`).join('\n') + '\n## 后续\n课后请提交反馈';
     const deck = await deckFrom(input);
     expect(deck.slides.find(slide => slide.kind === 'chapter-divider')).toMatchObject({ title: '课程安排', variant: 'colliers-midnight' });
     const headings = deck.slides.map(slide => slide.title);
@@ -179,7 +179,7 @@ describe('general Markdown decks', () => {
     const deck = await deckFrom(input);
     expect(deck.slides.map(slide => slide.title)).toEqual(['培训资料', '第一模块', '第二模块', '谢谢']);
     expect(hasStructuredMarkdown('说明\n```md\n# sample\n---\n```')).toBe(false);
-    expect(parseMarkdownDeck('## 标题甲\n甲内容\n## 标题乙\n乙内容', 'zh').pages.map(page => page.title)).toEqual(['标题甲', '标题乙']);
+    expect(parseMarkdownDeck('## 标题甲\n甲内容\n## 标题乙\n乙内容', 'zh').pages.map(page => page.title)).toEqual(['标题甲 · 标题乙']);
     expect(parseMarkdownDeck('# 培训\n### 开始\n甲\n### 结束\n乙', 'zh').pages.map(page => page.title)).toEqual(['开始', '结束']);
     expect(resolvePitchScenario(input, 'executive-report')).toBe('executive-report');
     expect(resolvePitchScenario('# 写字楼选址\n## 候选楼宇')).toBe('site-selection');
@@ -190,11 +190,11 @@ describe('general Markdown decks', () => {
     const body = '## 网申安排\n先检查岗位说明\n## 面试安排\n再预约场地';
     const parsed = parseMarkdownDeck(`${metadata}\n${body}`, 'zh');
     expect(parsed).toMatchObject({ title: '校招执行手册', explicit: false });
-    expect(parsed.pages.map(page => page.title)).toEqual(['网申安排', '面试安排']);
+    expect(parsed.pages.map(page => page.title)).toEqual(['网申安排 · 面试安排']);
     expect(parseMarkdownDeck(`${metadata}\n# 正式校招安排\n${body}`, 'zh').title).toBe('正式校招安排');
     expect(parseMarkdownDeck(`${metadata}\n${body.replace('## 面试', '---\n## 面试')}`, 'zh').explicit).toBe(true);
     const deck = await deckFrom(`${metadata}\n${body}`);
-    expect(deck.slides.map(slide => slide.title)).toEqual(['校招执行手册', '网申安排', '面试安排', '谢谢']);
+    expect(deck.slides.map(slide => slide.title)).toEqual(['校招执行手册', '网申安排 · 面试安排', '谢谢']);
     expect(JSON.stringify(deck)).not.toMatch(/author|编辑组|tags/);
   });
 
@@ -205,7 +205,7 @@ describe('general Markdown decks', () => {
     expect(hasStructuredMarkdown(code)).toBe(false);
     const document = parseMarkdownDeck(`# 新员工培训\n## 准备\n阅读手册\n${code}\n## 签到\n核对名单`, 'zh');
     expect(document.explicit).toBe(false);
-    expect(document.pages.map(page => page.title)).toEqual(['准备', '签到']);
+    expect(document.pages.map(page => page.title)).toEqual(['准备 · 签到']);
     expect(JSON.stringify(document)).not.toContain('围栏之后');
   });
 

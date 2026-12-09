@@ -9,13 +9,16 @@ import { pitchModelInstruction } from '../copy-guard';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
+import { buildGuidedOutline } from '../guided-outline';
 import { cleanPitchText } from '../intake';
 import { planPitchOutline } from '../planner';
+import { createSampleSiteSelectionDeck } from '../sample-deck';
 import type { PitchDataPort } from '../server-data';
 import { estimatePitchTextWidth, wrapPitchTitle } from '../text-layout';
 import { layoutPitchPage, pitchCanvas } from '../themes';
 import type { PitchDeck, PitchSlide } from '../types';
-import { craftHr, craftKpis, craftOperations, craftPolicy, craftPrivateTable, craftRoles, craftTimeline } from './craft-foundation-fixtures';
+import { auditPitchDeck } from '../visual-audit';
+import { craftFourSectionMarkdown, craftFourSections, craftHr, craftKpis, craftOperations, craftPolicy, craftPrivateTable, craftRoles, craftTimeline } from './craft-foundation-fixtures';
 
 const noContact = /张小明|13800138000|联系人|微信账号|联系手机|\bxx\b/u;
 const ports = {
@@ -59,6 +62,163 @@ async function exports(deck: PitchDeck, name: string, expectedPages = deck.slide
 }
 
 describe('PPT Studio common slide craft', () => {
+  it('composes four short subsections into one readable 2×2 grid in the deck and both exports', async () => {
+    const intro = '适用范围：区域工厂。';
+    const deck = await generate(craftFourSectionMarkdown.replace('### 盘点现有设备', intro + '\n### 盘点现有设备'));
+    expect(deck.slides.map(slide => slide.kind)).toEqual(['cover', 'key-points', 'closing-contact']);
+    const slide = deck.slides[1];
+    if (slide.kind !== 'key-points') throw new Error('Expected points');
+    expect(slide.variant).toBe('structured-grid');
+    expect(slide.subtitle).toBe(intro);
+    expect(slide.points.map(({ heading, body }) => [heading, body])).toEqual(craftFourSections);
+    const marks = layoutPitchPage(deck, slide, 1).marks.filter(mark => mark.kind === 'text');
+    const numbers = marks.filter(mark => /^0[1-4]$/.test(mark.text) && mark.size >= 20);
+    expect(new Set(numbers.map(mark => mark.box.x)).size).toBe(2);
+    expect(new Set(numbers.map(mark => mark.box.y)).size).toBe(2);
+    expect(numbers[3].box.y - numbers[0].box.y).toBeGreaterThan(140);
+    expect(marks.filter(mark => craftFourSections.some(([, body]) => mark.text === body)).every(mark => mark.size >= 14)).toBe(true);
+    const [, output] = await exports(deck, 'craft-section-grid');
+    for (const text of [output.pdf, output.pptx]) {
+      for (const [title, body] of craftFourSections) {
+        expect(text).toContain(squash(title));
+        expect(text).toContain(squash(body));
+      }
+      expect(text).not.toMatch(/…|—/u);
+    }
+  });
+
+  it('keeps all four authored subsections when AI selects only the first two facts', async () => {
+    const plan = await planPitchOutline({ prompt: craftFourSectionMarkdown, authoring: 'guided' }, ports);
+    const page = plan.slides.find(slide => slide.kind === 'key-points')!;
+    const write = vi.fn().mockResolvedValue({ pages: [{ pageId: page.id, factIds: ['f1', 'f2'] }] });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'pages' }));
+    const request = JSON.parse(write.mock.calls[0][0].brief);
+    expect(request.facts.map(({ id, text }: { id: string; text: string }) => [id, text]))
+      .toEqual(craftFourSections.map(([heading, body], index) => [`f${index + 1}`, `${heading} · ${body}`]));
+    expect(deck.slides.find(slide => slide.id === page.id)).toMatchObject({
+      kind: 'key-points', variant: 'structured-grid',
+      points: craftFourSections.map(([heading, body]) => ({ heading, body })),
+    });
+  });
+
+  it('keeps paragraphs around a small table on visible pages without adding a divider', async () => {
+    const deck = await generate([
+      '# 设施盘点', '## 设备核验', '### 盘点步骤', '先核对资产编号。',
+      '| 项目 | 数量 |', '| --- | --- |', '| 仪器 | 2 |',
+      '### 复核步骤', '再登记核验结果。',
+    ].join('\n'));
+    expect(deck.slides.map(page => page.kind)).toEqual(['cover', 'key-points', 'comparison', 'closing-contact']);
+    const [, points, table] = await exports(deck, 'craft-mixed-small-table');
+    for (const text of [points.pdf, points.pptx]) {
+      expect(text).toContain('先核对资产编号');
+      expect(text).toContain('再登记核验结果');
+    }
+    for (const text of [table.pdf, table.pptx]) expect(text).toContain('仪器2');
+  });
+
+  it('groups sparse adjacent chapters, but preserves manual breaks and keeps distinct metrics independent', async () => {
+    const copy = ['适用范围\n面向审批团队。', '签批规则\n负责人确认回执。', '例外处理\n记录例外事由。'];
+    const metric = '## 核心指标\n- 审批时长：2 天\n- 归档批次：4 次';
+    const join = (separator: string) => ['# 审批办法', ...copy.map(value => '## ' + value), metric].join(separator);
+    const compact = await generate(join('\n\n'));
+    expect(compact.slides.map(slide => slide.kind)).toEqual(['cover', 'key-points', 'kpi-showcase', 'closing-contact']);
+    expect(compact.slides[1]).toMatchObject({ points: copy.map(value => ({ heading: value.split('\n')[0] })) });
+    const fourth = '## 存档方式\n在共享目录保留原件。';
+    const balanced = await generate(join('\n\n').replace(metric, `${fourth}\n\n${metric}`));
+    expect(balanced.slides.filter(slide => slide.kind === 'key-points').map(slide => slide.points.length)).toEqual([2, 2]);
+    const explicit = await generate(join('\n\n---\n\n'));
+    expect(explicit.slides.filter(slide => slide.kind === 'freeform').map(slide => slide.title)).toEqual(copy.map(value => value.split('\n')[0]));
+  });
+
+  it('keeps every specialist section and its neighbor independent in the deck and agenda', async () => {
+    const sections = [
+      ['租赁表现', 'kpi-showcase', '- 签约率：80%\n- 新签：20 项'],
+      ['角色', 'team-roster', '- 运营组｜校验单据\n- 法务组｜确认条款'],
+      ['清单', 'comparison', '| 项目 | 内容 |\n| --- | --- |\n| 原件 | 已归档 |'],
+      ['节点', 'timeline', '- 03-12：收齐原件\n- 03-20：发起审批'],
+      ['交付方案', 'scenario-options', '- 方案甲：按区域交付\n- 方案乙：按批次交付'],
+      ['工作准则', 'freeform', '> 所有记录按版本追溯。'],
+    ];
+    const neighbors = ['核对台账', '记录结果', '安排复核', '登记反馈', '落实分工', '保留附件'];
+    const deck = await generate(['# 行政审批办法', ...sections.flatMap(([title, , body], index) =>
+      [`## ${title}\n${body}`, `## ${neighbors[index]}\n资料须及时留存。`])].join('\n\n'));
+    const agenda = deck.slides.filter(slide => slide.kind === 'agenda').flatMap(slide => slide.items.map(item => item.title));
+    expect(agenda).toEqual(sections.flatMap(([title], index) => [title, neighbors[index]]));
+    for (const [title, kind] of sections) expect(deck.slides.find(slide => slide.title === title)?.kind).toBe(kind);
+    expect(deck.slides.find(slide => slide.title === '工作准则')?.variant).toBe('dark-quote-split');
+  });
+
+  it('preserves three wide comparison matrices, exports full project names and detects clipped headers', async () => {
+    const names = ['甲', '乙', '丙', '丁'].map(label => `${label}园区国际商务中心综合配套及办公更新项目`);
+    expect(names.every(name => name.length === 20)).toBe(true);
+    const columns = ['材料', '进度', '合同', '审查', '财务', '签批', '档案', '验收', '评级'];
+    const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
+    const table = [row(['项目', ...columns]), row(Array(10).fill('---')),
+      ...names.map((name, index) => row([name, ...columns.map((_, col) => String(index + col + 1))]))].join('\n');
+    const deck = await generate(['# 行政项目档案', ...['首次核对', '再次核对', '最终核对']
+      .map(title => `## ${title}\n${table}`)].join('\n\n'));
+    const matrices = deck.slides.filter(slide => slide.kind === 'comparison');
+    expect(matrices.map(slide => slide.variant)).toEqual(Array(3).fill('matrix-table'));
+    const tablesOnly = { ...deck, slides: matrices };
+    for (const slide of matrices) {
+      expect(slide.columns.map(column => column.label)).toEqual(columns);
+      expect(slide.options.map(option => option.name)).toEqual(names);
+    }
+    expect(auditPitchDeck(tablesOnly).filter(issue => issue.kind === 'text-overflow')).toEqual([]);
+    const output = await exports(tablesOnly, 'craft-wide-matrices');
+    for (const { pdf, pptx } of output) for (const name of names) {
+      expect(pdf).toContain(name);
+      expect(pptx).toContain(name);
+    }
+
+    const transposed: PitchSlide = { ...matrices[0], variant: 'matrix-transposed' };
+    const narrow = { ...tablesOnly, slides: [transposed] };
+    expect(auditPitchDeck(narrow)).toContainEqual(expect.objectContaining({ slideId: transposed.id, kind: 'text-overflow' }));
+    const [clipped] = await exports(narrow, 'craft-clipped-headers');
+    expect(clipped.pdf).toContain('…');
+    for (const name of names) expect(clipped.pdf).not.toContain(name);
+
+    // Ten full-width glyphs exceed the usable header width after the PDF's bold inset.
+    const tightHeader = '行政综合项目审核事项';
+    const boundary: PitchSlide = { ...transposed, rowHeading: tightHeader,
+      options: transposed.options.map((option, index) => ({ ...option, name: String(index + 1) })) };
+    const nearLimit = { ...tablesOnly, slides: [boundary] };
+    expect(auditPitchDeck(nearLimit)).toContainEqual(expect.objectContaining({ slideId: boundary.id, kind: 'text-overflow' }));
+    const [headerClipped] = await exports(nearLimit, 'craft-header-inset');
+    expect(headerClipped.pdf).not.toContain(tightHeader);
+  }, 30_000);
+
+  it('varies repeated rosters, timelines and freeform pages across both authoring paths', async () => {
+    const fixtures = [
+      ['team-roster', '- 运营组｜校验单据。\n- 法务组｜确认条款。'],
+      ['timeline', '- 03-12：收齐原件\n- 03-20：发起审批\n- 04-08：完成归档'],
+      ['freeform', '> 所有记录按版本追溯。'],
+    ] as const;
+    const title = { 'team-roster': '职责分工', timeline: '节点排期', freeform: '工作准则' };
+    for (const [kind, source] of fixtures) {
+      const prompt = ['# 审批办法', ...['甲组', '乙组', '丙组'].map(label => `## ${label}${title[kind]}\n${source}`)].join('\n\n');
+      const slides = (await generate(prompt)).slides.filter(slide => slide.kind === kind);
+      expect(slides).toHaveLength(3);
+      expect(new Set(slides.map(slide => slide.variant)).size).toBeGreaterThan(1);
+    }
+    for (const scenario of ['site-selection', 'executive-report'] as const) {
+      const { slides } = buildGuidedOutline(scenario, 'colliers-official', 'zh', 19);
+      const variants = slides.map(({ kind, variant }) => `${kind}:${variant}`);
+      expect(variants.every((variant, i) => i < 2 || variant !== variants[i - 1] || variant !== variants[i - 2])).toBe(true);
+    }
+  });
+
+  it('writes editable map markers without round-rectangle adjustments in PowerPoint', async () => {
+    const sample = createSampleSiteSelectionDeck();
+    const map = sample.slides.find(slide => slide.kind === 'location-schematic')!;
+    const [output] = await exports({ ...sample, slides: [map] }, 'craft-native-location');
+    expect(output.xml).toContain('prst="ellipse"');
+    expect(output.xml).not.toMatch(/<a:prstGeom prst="ellipse">\s*<a:avLst>\s*<a:gd/u);
+    expect(output.pptx).toContain('国贸');
+    expect(output.pptx).toContain('近站步行目标');
+  });
+
   it.each(['｜', '|'])('removes an entire %s table contact column and the newline-labeled candidate from native exports', async delimiter => {
     const prompt = craftPrivateTable.replaceAll('｜', delimiter);
     const safe = cleanPitchText(prompt);
@@ -170,8 +330,8 @@ describe('PPT Studio common slide craft', () => {
       milestones: content.map(([period, heading, body]) => ({ period, heading, body })) }] };
     const output = await exports(edited, 'craft-readable-timeline', timelines.length + 1);
     expect(output[2].pdf).toContain(`${title}（续）`);
-    for (const slide of timelines) {
-      const page = output[deck.slides.indexOf(slide)];
+    for (const [index, slide] of timelines.entries()) {
+      const page = output[index + 1];
       for (const { body } of slide.milestones) {
         expect(page.pdf).toContain(squash(body));
         expect(page.pptx).toContain(squash(body));
@@ -200,8 +360,8 @@ describe('PPT Studio common slide craft', () => {
     const agenda = deck.slides.find(slide => slide.kind === 'agenda');
     const divider = deck.slides.find(slide => slide.kind === 'chapter-divider');
     const table = deck.slides.find(slide => slide.kind === 'comparison');
-    expect(agenda?.items.map(({ title }) => title)).toEqual(['适用范围', '审批标准', '流转要求', '跨部门归档与审批培养机制', '正式条款']);
-    expect(divider).toMatchObject({ title: '跨部门归档与审批培养机制', chapter: 4 });
+    expect(agenda?.items.map(({ title }) => title)).toEqual(['适用范围 · 审批标准 · 流转要求', '跨部门归档与审批培养机制', '正式条款']);
+    expect(divider).toMatchObject({ title: '跨部门归档与审批培养机制', chapter: 2 });
     expect(table?.options).toHaveLength(1);
     const output = await exports(deck, 'craft-policy');
     const dividerPage = output[deck.slides.indexOf(divider!)];

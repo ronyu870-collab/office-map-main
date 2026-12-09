@@ -2,11 +2,12 @@ import { monographImageSlots } from './bid-pages';
 import { layoutProjectedLocation } from './location-projection';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { pitchCopy } from './locale';
-import { estimatePitchTextWidth, fitCompletePitchText, wrapPitchParagraph } from './text-layout';
+import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph } from './text-layout';
 import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
 import { isPlausiblePitchImage, pitchSlideImages } from './image-source';
+import { isNonOfficePitchScenario } from './scenarios';
 
 export interface VisualAuditIssue {
   id: string;
@@ -38,13 +39,15 @@ function estimateWrappedLines(text: string, width: number, fontSize: number): nu
   return total;
 }
 
+function unbrokenOverflow(text: string, w: number, size: number) {
+  return (plainPitchText(text).match(/[\p{Script=Latin}\d\p{P}\p{S}]{24,}/gu) ?? [])
+    .reduce((extra, token) => Math.max(extra, Math.ceil(estimatePitchTextWidth(token, size) / w) - 1), 0);
+}
+
 function textOverflow(text: string, w: number, h: number, size: number) {
   if (w <= 0 || h <= 0) return Number(Boolean(text.trim()));
   const lines = Math.max(1, 1 + Math.floor((h - size * 1.21) / (size * 1.31)));
-  const plain = plainPitchText(text);
-  const fixedWidth = (plain.match(/[\p{Script=Latin}\d\p{P}\p{S}]{24,}/gu) ?? [])
-    .reduce((extra, token) => Math.max(extra, Math.ceil(estimatePitchTextWidth(token, size) / w) - 1), 0);
-  return Math.max(0, fixedWidth, estimateWrappedLines(plain, w, size) - lines);
+  return Math.max(0, unbrokenOverflow(text, w, size), estimateWrappedLines(plainPitchText(text), w, size) - lines);
 }
 
 function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?: Map<string, number>) {
@@ -65,18 +68,12 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?:
       const resized = mark.complete && !unbrokenUrl.test(mark.text)
         ? fitCompletePitchText(mark.text, mark.box.w - (mark.bold ? .5 : .1), mark.box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize)
         : undefined;
-      const overflow = resized?.fits && resized.size >= minSize ? 0
+      const overflow = resized?.fits && resized.size >= minSize ? unbrokenOverflow(mark.text, mark.box.w, resized.size)
         : Math.max(resized && !resized.fits ? 1 : 0, textOverflow(mark.text, mark.box.w, mark.box.h, resized ? minSize : mark.size));
       add(`text:${markIndex}:${mark.box.x}:${mark.box.y}`, overflow);
     } else if (mark.kind === 'table') {
-      // Match the spacing and font used by the PDF table painter.
-      const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
-      const inset = mark.showHeader ? 8 : 4;
-      const size = mark.showHeader && mark.rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
-      for (const [rowIndex, row] of rows.entries()) {
-        row.forEach((cell, col) => {
-          add(`table:${markIndex}:${rowIndex}:${col}`, textOverflow(cell, mark.columns[col].width - 2 * inset, mark.rowHeight - 2, size));
-        });
+      for (const { mark: cell, row, col } of tableTextMarks(mark)) {
+        add(`table:${markIndex}:${row}:${col}`, tableTextOverflow(cell));
       }
     }
   }
@@ -430,7 +427,8 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
     }
 
     // 2. Crowded comparison cards
-    if (slide.kind === 'comparison' && slide.variant !== 'matrix-table' && (slide.options.length >= 4 || slide.columns.length >= 5)) {
+    if (slide.kind === 'comparison' && slide.variant !== 'matrix-table' && slide.variant !== 'matrix-transposed'
+      && !slide.rowHeading && !isNonOfficePitchScenario(deck.scenario) && (slide.options.length >= 4 || slide.columns.length >= 5)) {
       issues.push({
         id: `${slide.id}:crowded-comparison`,
         slideId: slide.id,
@@ -701,8 +699,17 @@ function fitLines(text: string, mark: TextFit) {
 
 function fitsGeneratedText(text: string, mark: TextFit, singleLine: boolean) {
   if (singleLine) return estimatePitchTextWidth(text, mark.size) <= mark.box.w - 1;
-  const lines = Math.max(1, 1 + Math.floor((mark.box.h - mark.size * 1.21) / (mark.size * 1.31)));
+  const lines = Math.max(1, 1 + Math.floor((mark.box.h - mark.size * 1.21) / (mark.size * pitchTextLeading)));
   return fitLines(text, mark).length <= lines;
+}
+
+function tableTextOverflow(mark: TextFit) {
+  const text = plainPitchText(mark.text);
+  if (!text.trim()) return 0;
+  const capacity = Math.max(0, 1 + Math.floor((mark.box.h - mark.size * 1.21 + 1e-6) / (mark.size * pitchTextLeading)));
+  const width = mark.box.w - (mark.bold ? .5 : .1);
+  const lines = fitLines(text, mark);
+  return Math.max(0, lines.length - capacity, Number(lines.some(line => estimatePitchTextWidth(line, mark.size) > width)));
 }
 
 function generatedTextMarks(deck: PitchDeck, slide: PitchSlide, index: number) {
@@ -712,12 +719,21 @@ function generatedTextMarks(deck: PitchDeck, slide: PitchSlide, index: number) {
   return marks.flatMap<TextFit>(mark => {
     if (mark.kind === 'text') return [mark];
     if (mark.kind !== 'table') return [];
-    const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
-    const inset = mark.showHeader ? 8 : 4;
-    const size = mark.showHeader && mark.rowHeight >= 36 ? pitchTypography.table : pitchTypography.caption;
-    return rows.flatMap(row => row.map((text, col) => ({ text, size, bold: true,
-      box: { ...mark.box, w: mark.columns[col].width - 2 * inset, h: mark.rowHeight - 2 } })));
+    return tableTextMarks(mark).map(({ mark: cell }) => cell);
   });
+}
+
+function tableTextMarks(mark: Extract<PitchMark, { kind: 'table' }>) {
+  // Use the PDF table's font, horizontal insets and minimum vertical padding.
+  const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
+  const inset = mark.showHeader ? 8 : 4;
+  const size = mark.showHeader ? pitchTypography.table : pitchTypography.caption;
+  return rows.flatMap((cells, row) => cells.map((text, col) => {
+    const bold = (mark.showHeader && row === 0) || (col === 0
+      && Boolean(mark.highlightRows?.includes(row - Number(mark.showHeader))));
+    const box = { ...mark.box, w: mark.columns[col].width - 2 * inset, h: mark.rowHeight - 2 + .1 };
+    return { row, col, mark: { text, size, bold, box } };
+  }));
 }
 
 function prefixCuts(text: string) {

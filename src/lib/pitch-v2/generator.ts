@@ -4,7 +4,8 @@ import { documentLanguage, documentText, markdownSource } from './markdown-deck'
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, extractBriefMaterial, modelPitchBrief } from './brief-material';
 import { createBidPage } from './bid-pages';
-import { businessShellMedia, createBusinessSlide, createDocumentPage, isBusinessSlideKind, orderDocumentNavigation } from './business-slides';
+import { balancePitchRhythm, businessShellMedia, createBusinessSlide, isBusinessSlideKind, orderDocumentNavigation } from './business-slides';
+import { createDocumentPage } from './document-page';
 import { pitchLocationFromCandidates } from './location-catalog';
 import { assertHandoffReplay } from './source-replay';
 import { englishPitchCopy, ensureEnglishPitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
@@ -670,11 +671,12 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const write = privateBrief ? undefined : options.write;
     const written = document.translationSources.size
       ? await translateDocumentPages(pages, document.translationSources, write)
-      : await refineDocumentPages(pages, confirmed, write);
-    return fitGeneratedPitchDeck(pitchDeckSchema.parse({
+      : await refineDocumentPages(pages, confirmed, document.authoredSubsectionPages, write);
+    const fitted = fitGeneratedPitchDeck(pitchDeckSchema.parse({
       ...written, title: safe(confirmed.title) || fallback, themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined,
     }));
+    return { ...fitted, slides: balancePitchRhythm(fitted.slides) };
   }
   let privateFields = cleaned.privateMaterial;
   let redactedContact = cleaned.redactedContact;

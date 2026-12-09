@@ -778,7 +778,8 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
   }
 }
 
-export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutlinePlan, write?: PitchEngineOptions['write']) {
+export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutlinePlan,
+  authoredSubsectionPages: ReadonlySet<string>, write?: PitchEngineOptions['write']) {
   const generation: NonNullable<import('./types').PitchDeck['generation']> = { engineMode: 'structured' };
   if (!write) return { slides, generation };
   const entries = new Map<string, { page: PitchSlide; facts: { id: string; text: string }[]; notes: Note[] }>();
@@ -805,6 +806,7 @@ export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutli
     }));
     const selections = new Map(output.pages.map(({ pageId, factIds }) => [pageId, factIds]));
     const refined = slides.map(page => {
+      if (authoredSubsectionPages.has(page.id)) return page;
       const entry = entries.get(page.id);
       const selected = new Set(selections.get(page.id));
       if (!entry || !selected.size || [...selected].some(id => !entry.facts.some(fact => fact.id === id))) return page;
