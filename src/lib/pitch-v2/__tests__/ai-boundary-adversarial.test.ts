@@ -210,7 +210,7 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     const { text } = cleanPitchText(mixed);
     expectRedacted(text);
     expect(text).not.toMatch(/another_demo|third_demo|Table contact|ExampleHandle|%40/);
-    for (const fact of ['2026-12-09 - 2027-12-09', '1,250 m2', 'USD 123456789012345', '86.5%', '95,000', 'Ready']) expect(text).toContain(fact);
+    for (const fact of ['2026-12-09 - 2027-12-09', '1,250 ㎡', 'USD 123456789012345', '86.5%', '95,000', 'Ready']) expect(text).toContain(fact);
     const turn = sanitizeRefineTurn({ instruction: mixed, summary: `Keep the summary, ${id15}, wx ${chat}` });
     expectRedacted(JSON.stringify(turn));
     expect(turn.summary).toContain('Keep the summary');
@@ -220,7 +220,7 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     const safe = cleanPitchText(`日期：2026 03 15 2026 04 20\n收入：USD 12 345 678 ${card}\n储备：$12,345,678\n核对总额：13800123456 元\n${id18}\n${id15}`);
     expect(safe.redactedContact).toBe(true);
     expect(safe.text.split('\n').map(line => line.trimEnd())).toEqual([
-      '日期:2026 03 15 2026 04 20', '收入:USD 12 345 678', '储备:$12,345,678', '核对总额:13800123456 元',
+      '日期：2026 03 15 2026 04 20', '收入：USD 12 345 678', '储备：$12,345,678', '核对总额：13800123456 元',
     ]);
   });
 
@@ -238,7 +238,7 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     'redacts the complete decorated or split contact field: %s', contact => {
       const safe = cleanPitchText(`交付范围：区域推广\n${contact}\n**交付结果**\n完成率：98.3%`);
       expect(safe.redactedContact).toBe(true);
-      expect(safe.text.replace(/\n+/g, '\n')).toBe('交付范围:区域推广\n**交付结果**\n完成率:98.3%');
+      expect(safe.text.replace(/\n+/g, '\n')).toBe('交付范围：区域推广\n**交付结果**\n完成率：98.3%');
     },
   );
 

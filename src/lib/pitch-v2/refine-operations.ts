@@ -135,7 +135,7 @@ function updateLead(slide: PitchSlide, instruction: string, deck: PitchDeck): Pi
 }
 
 const gapAction = /^(?:(?:请\s*)?(?:把|将)?\s*(?:补充|补全|回填|填写|核实|更新|设置|修正)|(?:please )?(?:fill|add|complete|confirm|provide|set|update)\b)\s*/i;
-const gapDelimiter = /\s*(?:改为|改成|更新为|补充为|补为|填为|填写为|填写成|填成|设置为|确定为|实际为|为|是|[:=]|\b(?:is|to)\b)\s*/i;
+const gapDelimiter = /\s*(?:改为|改成|更新为|补充为|补为|填为|填写为|填写成|填成|设置为|确定为|实际为|为|是|[:：=＝]|\b(?:is|to)\b)\s*/i;
 const placeholderInCopy = /\s*[「“【(（\[]?(?:待补充|待核实|待核对|待验证|\b(?:TBD|TBC|To add|To confirm|To verify|Verify fee|Pending confirmation|Market data pending|Shortlist pending)\b)[」”】)）\]]?/i;
 
 function gapLabelVariants(label: string) {
@@ -225,6 +225,7 @@ export function fillRefineGap(deck: PitchDeck, active: PitchSlide, cleaned: Retu
   if (!gap) return { attempted: possibleLead };
   const slide = deck.slides.find(page => page.id === gap.slideId);
   const latest = value?.replace(/[\s;；·]+$/u, '');
+  if (latest && cleaned.redactedContact && gapLabelVariants(gap.label).includes(latest.toLowerCase())) return { attempted: true };
   const english = deck.language === 'en';
   const replacement = latest && (english ? englishPitchCopy(latest) : latest);
   return { attempted: true, slide: safe && slide && replacement && !isRefineSourcePage(slide)

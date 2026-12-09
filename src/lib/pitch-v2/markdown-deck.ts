@@ -1,4 +1,5 @@
-import { cleanPitchText, type PitchIntake } from './intake';
+import { cleanPitchText, isPitchContactResidue, type PitchIntake } from './intake';
+import { pitchDatePrefix, pitchDocumentPair, pitchTimelineHeading, visiblePitchCopy } from './document-copy';
 import { pitchModelInstruction } from './copy-guard';
 import { MAX_PITCH_COMPARISON_COLUMNS, type PitchThemeId } from './types';
 import type { PitchLanguage } from './locale';
@@ -121,7 +122,7 @@ export function documentTheme(instructions: string): PitchThemeId | undefined {
 
 export function documentText(raw: string, language?: PitchLanguage) {
   const text = cleanPitchText(raw).text;
-  if (pitchModelInstruction.test(text)) return '';
+  if (!visiblePitchCopy(text) || isPitchContactResidue(text) || pitchModelInstruction.test(text)) return '';
   const display = text.replace(/!?\[([^\]]*)\]\([^\n)]*\)/g, '$1')
     .replace(/<(?:https?:\/\/[^>]+|\/?[a-z][^>]*?)>/gi, '')
     .replace(/(\*\*|__|~~|`)(.*?)\1/g, '$2')
@@ -156,6 +157,7 @@ export type MarkdownPage = {
   blocks: MarkdownBlock[];
   sectionTitle?: string;
   divider?: true;
+  itemOffset?: number;
 };
 
 export type MarkdownTranslationSource = { title: string; body: string };
@@ -178,7 +180,8 @@ function parseBlocks(lines: string[], language?: PitchLanguage): MarkdownBlock[]
       i++;
       while (lines[i + 1]?.includes('|') && !heading.test(lines[i + 1])) {
         const values = cells(lines[++i]);
-        rows.push(headers.map((_, index) => clean(values[index] ?? '')));
+        const row = headers.map((_, index) => clean(values[index] ?? ''));
+        if (row.some(Boolean) && !isPitchContactResidue(row.join(' | '))) rows.push(row);
       }
       if (rows.length) result.push({ kind: 'table', headers: headers.map(clean), rows });
       continue;
@@ -243,9 +246,9 @@ function balanced(blocks: MarkdownBlock[], short: boolean) {
     const pieces: MarkdownBlock[] = block.text.split(/(?<=[。！？!?])\s*|(?<=\.)\s+(?=[A-Z])/u)
       .reduce<string[]>((parts, sentence) => {
         const last = parts.at(-1) ?? '';
-        const joined = [last, sentence.trim()].filter(Boolean).join(' ');
+        const joined = last + (/[.!?]$/.test(last) ? ' ' : '') + sentence;
         if (last && compactDocumentText(joined, 220) === joined) parts[parts.length - 1] = joined;
-        else parts.push(sentence.trim());
+        else if (sentence.trim()) parts.push(sentence.trim());
         return parts;
       }, []).flatMap(prosePieces).map(text => ({ ...block, text }));
     for (const piece of pieces) {
@@ -255,6 +258,22 @@ function balanced(blocks: MarkdownBlock[], short: boolean) {
   }
   flush();
   return groups;
+}
+
+function listCapacity(title: string, blocks: MarkdownBlock[]) {
+  if (!blocks.length || blocks.some(block => block.kind === 'table' || block.kind === 'heading' || block.kind === 'quote')) return;
+  const pairs = blocks.map(block => block.kind === 'table' ? null : pitchDocumentPair.exec(block.text));
+  const dated = blocks.filter(block => block.kind !== 'table' && pitchDatePrefix.test(block.text)).length;
+  if (dated >= 2 || pitchTimelineHeading.test(title) && (dated || pairs.some(Boolean) || blocks.some(block => block.kind === 'bullet'))) return 5;
+  if (pairs.every(Boolean)) return 4;
+}
+
+function paginateItems(blocks: MarkdownBlock[], capacity: number) {
+  const pages: MarkdownBlock[][] = [];
+  const count = Math.ceil(blocks.length / capacity);
+  const size = Math.ceil(blocks.length / count);
+  for (let start = 0; start < blocks.length; start += size) pages.push(blocks.slice(start, start + size));
+  return pages;
 }
 
 function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
@@ -273,14 +292,22 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   const title = (candidate && readableHeading(candidate)) || lines
     .map(line => heading.exec(line)?.[2]).filter(text => text !== undefined).map(readableHeading).find(Boolean) || fallback;
   const pages: MarkdownPage[] = [];
-  const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true) => {
-    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider });
+  const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true, itemOffset?: number) => {
+    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset });
   };
   const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
     if (divider) return append(title, blocks, sectionTitle, true);
     const tables = blocks.filter(block => block.kind === 'table');
     if (!tables.length) {
-      if (blocks.length || keepEmptySections) append(title, blocks, sectionTitle);
+      const capacity = listCapacity(title, blocks);
+      const chunks = capacity && blocks.length > capacity ? paginateItems(blocks, capacity)
+        : blocks.length > 6 ? balanced(blocks, false) : [blocks];
+      let itemOffset = 0;
+      chunks.forEach((chunk, index) => {
+        const suffix = language === 'en' ? ` (${index + 1}/${chunks.length})` : `（${index + 1}/${chunks.length}）`;
+        if (chunk.length || keepEmptySections) append(chunks.length === 1 ? title : title + suffix, chunk, sectionTitle, undefined, itemOffset);
+        itemOffset += chunk.length;
+      });
       return;
     }
     const chunks: MarkdownBlock[] = [];
@@ -333,6 +360,10 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     const blocks = parseBlocks(section.lines, sourceLanguage);
     if (section.introductory && (firstH1 >= 0 || metadataTitle) && blocks[0]?.kind === 'text') intro = [blocks.shift()!];
     if (!blocks.length && (section.introductory || !keepEmptySections)) continue;
+    if (listCapacity(section.title, blocks)) {
+      push(section.title, blocks);
+      continue;
+    }
     const sub = subsections(blocks);
     const split = dense(blocks) || blocks.filter(block => block.kind === 'heading').length > 3;
     if (split) push(section.title, blocks, section.title, true);

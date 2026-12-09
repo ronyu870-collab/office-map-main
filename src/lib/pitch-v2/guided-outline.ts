@@ -1,3 +1,4 @@
+import { pitchDocumentPair } from './document-copy';
 import { createDocumentPage, createDocumentShell, varyDocumentLayout } from './business-slides';
 import { documentText, markdownSource, parseMarkdownDeck } from './markdown-deck';
 import { pitchCopy, type PitchLanguage } from './locale';
@@ -161,8 +162,8 @@ export function buildDocumentPresentation(input: DocumentInput) {
   const source = markdown ?? [
     `# ${title}`, audience && documentText(audience, language),
     ...topics.flatMap(topic => {
-      const detail = /^([^:：]{1,60})[:：]\s*(.+)$/.exec(topic);
-      return detail ? [`## ${detail[1].trim()}`, detail[2]] : [`## ${topic}`];
+      const detail = pitchDocumentPair.exec(topic);
+      return detail ? [`## ${detail[1].trim()}`, detail[3]] : [`## ${topic}`];
     }), ...intake?.materials.map(material => material.text) ?? [],
   ].filter(Boolean).join('\n');
   const parsed = parseMarkdownDeck(source, language, pageCount, !markdown);
@@ -172,7 +173,8 @@ export function buildDocumentPresentation(input: DocumentInput) {
   }
   const slides = createDocumentShell(parsed, body, themeId, language);
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');
-  return { slides, translationSources: parsed.translationSources };
+  const sectionTitles = new Map(parsed.pages.map(page => [page.id, page.sectionTitle ?? page.title]));
+  return { slides, sectionTitles, translationSources: parsed.translationSources };
 }
 
 export function buildDocumentOutline(input: DocumentInput) {

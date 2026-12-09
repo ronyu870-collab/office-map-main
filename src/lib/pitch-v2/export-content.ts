@@ -2,6 +2,7 @@ import { normalizePitchChart } from './chart-safety';
 import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from './types';
 import { pitchCopy } from './locale';
 import { isPlausiblePitchImage } from './image-source';
+import { paginatePitchTimelines } from './visual-audit';
 
 export function cleanPitchXmlText(text: string) {
   // Strip invalid XML 1.0 code points, including lone surrogates, without changing astral characters.
@@ -62,5 +63,5 @@ export function preparePitchExportDeck(deck: PitchDeck) {
     }
     return slide;
   });
-  return pitchDeckSchema.parse({ ...safe, title: title(deck.title), slides });
+  return pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(deck.title), slides }));
 }

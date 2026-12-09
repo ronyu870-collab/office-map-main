@@ -72,7 +72,7 @@ it('读取 Word 与会议纪要文本，合并重复附件并提示空表', asyn
   const response = await POST(new Request(url, { method: 'POST', headers: auth, body: form }));
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ status: 'ready', planInput: { intake: { materials: [
-    { name: '审阅记录.docx', text: '拍板事项:批准运营资源。' }, { name: '纪要.txt', text: '核心成果:已交付两批资源' },
+    { name: '审阅记录.docx', text: '拍板事项：批准运营资源。' }, { name: '纪要.txt', text: '核心成果：已交付两批资源' },
   ] } }, notices: [expect.objectContaining({ code: 'duplicate-material' }), expect.objectContaining({ code: 'empty-material' })] });
 });
 
@@ -88,7 +88,7 @@ it('拒绝超限与畸形请求，保留可读的长附件首尾', async () => {
   expect(response.status).toBe(200);
   const body = await response.json();
   expect(body.notices).toContainEqual(expect.objectContaining({ code: 'material-limited' }));
-  expect(body.planInput.intake.materials[0].text).toMatch(/^开头:项目成果。[^]*末尾:改进计划。$/);
+  expect(body.planInput.intake.materials[0].text).toMatch(/^开头：项目成果。[^]*末尾：改进计划。$/);
   expect(body.planInput.intake.materials[0].text.length).toBeLessThanOrEqual(16000);
 });
 

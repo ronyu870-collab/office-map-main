@@ -1,5 +1,6 @@
+import { estimatePitchTextWidth, fitCompletePitchText, wrapPitchTextRuns } from './text-layout';
 import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
-import { pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
+import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -269,12 +270,21 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
       ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
     for (const mark of marks) {
       switch (mark.kind) {
-        case 'text':
-          slide.addText(textRuns(mark.text, mark.serif, mark.emphasisColor ?? page.palette.accent), {
-            ...toInches(mark.box), fontFace: fontFor(mark.text, mark.serif), fontSize: mark.size, color: hex(mark.color),
-            margin: 0, align: mark.align, bold: mark.bold, valign: 'top', fit: 'shrink', lineSpacingMultiple: 1.13,
+        case 'text': {
+          const available = mark.box.w - (mark.bold ? .5 : .1);
+          const size = mark.complete
+            ? fitCompletePitchText(mark.text, available, mark.box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize).size
+            : mark.size;
+          const text = mark.balanced
+            ? wrapPitchTextRuns(mark.text, available, line => estimatePitchTextWidth(line, size), true).map(encodePitchRuns).join('\n')
+            : mark.text;
+          slide.addText(textRuns(text, mark.serif, mark.emphasisColor ?? page.palette.accent), {
+            ...toInches(mark.box), fontFace: fontFor(text, mark.serif), fontSize: size, color: hex(mark.color),
+            margin: 0, align: mark.align, bold: mark.bold, valign: 'top',
+            ...(mark.complete ? {} : { fit: 'shrink' as const }), lineSpacingMultiple: 1.13,
           });
           break;
+        }
         case 'surface': {
           const shape = mark.shape === 'circle' ? pptx.ShapeType.ellipse
             : mark.shape === 'rectangle' ? pptx.ShapeType.rect : pptx.ShapeType.roundRect;

@@ -26,14 +26,18 @@ type Quote = z.infer<typeof quoteSchema>;
 
 export const privatePitchPattern = /(?:私密|底线|不外传|不对外|不对客|仅(?:供)?内部|内部机密|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线|规则|制度|培训|规范)|经理备注|内部备注|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
 
-export const pitchBudgetText = /(?:预算|上限|不超过|最高可接受|budget|price cap|ceiling)[^。；;\n]{0,24}[0-9一二三四五六七八九十]/i;
+const budgetPattern = /(?:预算|上限|不超过|最高可接受|budget|price cap|ceiling)[^。；;\n]{0,24}[0-9一二三四五六七八九十]/i;
+export const pitchBudgetText = { test: (input: string) => budgetPattern.test(input.normalize('NFKC')) };
 
 export function modelPitchBrief(input: string) {
-  return publicPitchBrief(input).split(/\n|[。；;，]|,(?!\d)/).filter(part => !pitchBudgetText.test(part)).join('，');
+  const separator = /([\n。；;]|(?<![0-9０-９])[,，]|[,，](?![0-9０-９]))/u;
+  return publicPitchBrief(input).split(separator)
+    .filter((_, index, parts) => !pitchBudgetText.test(parts[index - index % 2]))
+    .join('').trim();
 }
 
 export function splitPitchBrief(input: string) {
-  const lines = input.normalize('NFKC').split(/\r?\n/);
+  const lines = input.split(/\r\n?|\n/);
   let privateSection = false;
   let privateDepth: number | undefined;
   let sectionDepth: number | undefined;
@@ -41,18 +45,19 @@ export function splitPitchBrief(input: string) {
   let comment = false;
   const publicLines: string[] = [];
   for (const line of lines) {
-    const trimmed = line.trim();
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const matchLine = line.normalize('NFKC');
+    const trimmed = matchLine.trim();
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(matchLine);
     const hiddenHeading = Boolean(fence || marker || comment);
     if (fence) {
       if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = '';
     } else if (!comment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
       fence = marker[1];
     } else {
-      const commentText: string = comment ? '<!--' + line : line;
+      const commentText: string = comment ? '<!--' + matchLine : matchLine;
       comment = commentText.replace(/<!--.*?-->/g, '').includes('<!--');
     }
-    const depth = hiddenHeading ? undefined : /^ {0,3}(#{1,6})[ \t]+/.exec(line)?.[1].length;
+    const depth = hiddenHeading ? undefined : /^ {0,3}(#{1,6})[ \t]+/.exec(matchLine)?.[1].length;
     if (depth !== undefined) {
       sectionDepth = depth;
       if (privateDepth !== undefined && depth <= privateDepth) {
@@ -74,9 +79,12 @@ export function splitPitchBrief(input: string) {
       privateDepth = undefined;
     }
     if (privateSection) continue;
-    const parts = (!hiddenHeading && publicBoundary ? publicBoundary[1] ?? '' : line).split(/[;；。！？]/);
-    const firstPrivate = parts.findIndex(part => privatePitchPattern.test(part));
-    publicLines.push(...(firstPrivate < 0 ? [line] : parts.slice(0, firstPrivate)));
+    const start = !hiddenHeading && publicBoundary ? line.search(/[:：]/) + 1 : 0;
+    const privateClause = [...line.slice(start).matchAll(/[^;；。！？!?]+[;；。！？!?]*/g)]
+      .find(part => privatePitchPattern.test(part[0].normalize('NFKC')));
+    const prefix = privateClause ? line.slice(0, start + privateClause.index).trimEnd() : line;
+    if (prefix.trim()) publicLines.push(prefix);
+    else if (!privateClause) publicLines.push(line);
   }
   return { text: publicLines.join('\n').trim(), review: privateSection };
 }
@@ -168,7 +176,7 @@ function extractQuoteTerms(name: string, terms: string, review: NonNullable<Brie
 
 export function extractBriefMaterial(text: string): BriefMaterial {
   const segment = splitPitchBrief(text.slice(0, 160_000));
-  const clean = segment.text;
+  const clean = segment.text.normalize('NFKC');
   const review: NonNullable<BriefMaterial['review']> = segment.review ? ['private-boundary'] : [];
   const area = new RegExp(`(?:面积|办公|需求|约)[^\\d\\n]{0,12}${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(clean)
     ?? new RegExp(`${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(clean);
@@ -181,14 +189,14 @@ export function extractBriefMaterial(text: string): BriefMaterial {
   const period = /月/.test(periodText ?? '') ? 'month' : /年/.test(periodText ?? '') ? 'year'
     : /总|全期|合同期|租期内/.test(periodText ?? '') ? 'term' : 'unknown';
   const quotes: Quote[] = [];
-  for (const line of clean.split(/\r?\n/)) {
+  for (const line of segment.text.split(/\r?\n/)) {
     const explicit = /(?:候选楼宇|候选楼|备选楼|候选|楼宇名称|楼名|项目名称)\s*[:：=]\s*([^\n]+)/.exec(line)?.[1];
     if (explicit) {
       const boundary = quoteTermsBoundary.exec(explicit);
       const names = (boundary ? explicit.slice(0, boundary.index) : explicit).split(/[、,，/]+/).map(cleanName)
         .filter(name => /^[\p{L}\p{N}()（）·\-\s]{2,50}$/u.test(name));
       if (boundary && names.length === 1) {
-        quotes.push(extractQuoteTerms(names[0], explicit.slice(boundary.index + boundary[0].length), review));
+        quotes.push(extractQuoteTerms(names[0], explicit.slice(boundary.index + boundary[0].length).normalize('NFKC'), review));
         continue;
       }
       for (const name of names) quotes.push({ name });
@@ -196,7 +204,7 @@ export function extractBriefMaterial(text: string): BriefMaterial {
     const building = /([\p{L}\p{N}·]{2,32}?(?:大厦|中心|广场|大楼|写字楼|SOHO)(?:\s*[A-Z0-9一二三四]+座)?)/iu.exec(line);
     if (!building) continue;
     const name = cleanName(building[1]);
-    const terms = line.slice((building.index ?? 0) + building[0].length);
+    const terms = line.slice((building.index ?? 0) + building[0].length).normalize('NFKC');
     if (!explicit && !/报价|租金|免租|物业|元|候选|备选/.test(line)) continue;
     quotes.push(extractQuoteTerms(name, terms, review));
   }
@@ -224,13 +232,13 @@ export function extractBriefRows(rows: readonly (readonly unknown[])[]) {
   const plain: string[] = [];
   const review: NonNullable<BriefMaterial['review']> = [];
   for (const row of rows.slice(0, 2000)) {
-    const cells = row.slice(0, 40).map(cell => String(cell ?? '').normalize('NFKC').trim().slice(0, 600));
-    if (cells.some(value => buildingColumn.test(value))) { columns = cells; continue; }
+    const cells = row.slice(0, 40).map(cell => String(cell ?? '').trim().slice(0, 600));
+    if (cells.some(value => buildingColumn.test(value.normalize('NFKC')))) { columns = cells; continue; }
     if (!columns.length) {
       const [label, value] = cells;
       if (label && value) {
         const header = /^(.*预算)(?:\s*[(（]([^()（）]+)[)）])$/.exec(label);
-        if (header && /^\d+(?:,\d{3})*(?:\.\d+)?$/.test(value)) {
+        if (header && /^\d+(?:,\d{3})*(?:\.\d+)?$/.test(value.normalize('NFKC'))) {
           const unit = header[2];
           const hasMoney = /元|万|人民币/.test(unit);
           plain.push(`${header[1]}: ${value}${hasMoney ? unit : '元/' + unit}`);
@@ -240,22 +248,22 @@ export function extractBriefRows(rows: readonly (readonly unknown[])[]) {
       continue;
     }
     const valueAt = (pattern: RegExp) => {
-      const index = columns.findIndex(column => pattern.test(column) && !privatePitchPattern.test(column));
+      const index = columns.findIndex(column => pattern.test(column.normalize('NFKC')) && !privatePitchPattern.test(column.normalize('NFKC')));
       return { label: columns[index], value: cells[index] };
     };
-    const name = cells[columns.findIndex(column => buildingColumn.test(column))];
+    const name = cells[columns.findIndex(column => buildingColumn.test(column.normalize('NFKC')))];
     if (!name || privatePitchPattern.test(name)) continue;
     // Private columns are ignored even when they contain ordinary numbers.
     const rent = valueAt(/报价|租金|rent/i);
-    const rentValue = readNumber(rent.value?.match(/^([\d,.]+)/)?.[1]);
+    const rentValue = readNumber(rent.value?.normalize('NFKC').match(/^([\d,.]+)/)?.[1]);
     const rateUnit = `${rent.label ?? ''} ${rent.value ?? ''}`;
     const free = valueAt(/免租|rent.free/i);
     const fee = valueAt(/物业|management fee/i);
     const quote = quoteSchema.safeParse({
       name: cleanName(name),
       ...(rentValue !== undefined && /月|month|天|日|day/i.test(rateUnit) && { dailyRent: rentValue / (/月|month/i.test(rateUnit) ? DAYS_PER_RENT_MONTH : 1) }),
-      rentFreeMonths: importMonthly(free.value, free.label, 'free', review),
-      managementFee: importMonthly(fee.value, fee.label, 'fee', review),
+      rentFreeMonths: importMonthly(free.value?.normalize('NFKC'), free.label?.normalize('NFKC'), 'free', review),
+      managementFee: importMonthly(fee.value?.normalize('NFKC'), fee.label?.normalize('NFKC'), 'fee', review),
     });
     const market = valueAt(/商圈|区域|submarket/i).value;
     if (market) plain.push(market);

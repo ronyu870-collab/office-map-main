@@ -1,3 +1,4 @@
+import { hasOnlyPitchRoleDuties, pitchDocumentColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import Image from 'next/image';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
@@ -50,22 +51,23 @@ const maxChartValue = Number.MAX_SAFE_INTEGER;
 const removeAt = <T,>(items: T[], index: number) => items.filter((_, i) => i !== index);
 const newNote = () => ({ heading: '待确认事项', body: '补充依据与跟进安排' });
 
-function Notes({ items, onChange, className, numbered, label = '要点', bounds }: {
+function Notes({ items, onChange, className, numbered, label = '要点', bounds, columns }: {
   items: Note[];
   onChange: (items: Note[]) => void;
   className?: string;
   numbered?: boolean;
   label?: string;
   bounds?: readonly [min: number, max: number];
+  columns?: number;
 }) {
-  return <div className={`${className ?? ''} ${bounds ? styles.itemGroup : ''}`}>{items.map((item, index) => {
+  return <div className={`${className ?? ''} ${bounds ? styles.itemGroup : ''}`} style={columns ? { '--document-cols': columns } as CSSProperties : undefined}>{items.map((item, index) => {
     const edit = (patch: Partial<Note>) => onChange(items.map((note, i) => i === index ? { ...note, ...patch } : note));
     return <section className={`${styles.note} ${bounds ? styles.itemRow : ''}`} key={index}>
       {bounds && items.length > bounds[0] && <ItemAction label={`删除${label} ${index + 1}`} onClick={() => onChange(removeAt(items, index))} />}
       {numbered && <span className={styles.noteNumber}>{String(index + 1).padStart(2, '0')}</span>}
       <div>
-        <h3><InlineText label={`${label} ${index + 1} 标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
-        <p><InlineText label={`${label} ${index + 1} 正文`} value={item.body} onChange={body => edit({ body })} /></p>
+        <h3><InlineText hideEmpty label={`${label} ${index + 1} 标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
+        <p><InlineText hideEmpty label={`${label} ${index + 1} 正文`} value={item.body} onChange={body => edit({ body })} /></p>
       </div>
     </section>;
   })}{bounds && items.length < bounds[1] && <ItemAction add label={`添加${label}`} onClick={() => onChange([...items, newNote()])} />}</div>;
@@ -610,16 +612,16 @@ function CostModel({ slide, colors }: { slide: SlideOf<'cost-model'>; colors: re
 }
 
 function Timeline({ slide, onChange }: { slide: SlideOf<'timeline'>; onChange: Update<SlideOf<'timeline'>> }) {
-  return <div className={styles.itemGroup}><ol className={styles.timeline} data-layout={slide.variant}
+  return <div className={styles.itemGroup}><ol className={styles.timeline} data-layout={slide.variant} data-vertical={usesVerticalPitchTimeline(slide.milestones) || undefined}
     style={{ '--milestones': slide.milestones.length } as CSSProperties}>
     {slide.milestones.map((item, index) => {
       const edit = (patch: Partial<typeof item>) => onChange({
         ...slide, milestones: slide.milestones.map((milestone, i) => i === index ? { ...milestone, ...patch } : milestone),
       });
-      return <li key={index} className={styles.itemRow}>
+      return <li key={index} className={styles.itemRow} data-no-title={!visiblePitchCopy(item.heading) || undefined}>
         <div className={styles.period}><InlineText label={`第 ${index + 1} 项时间`} value={item.period} onChange={period => edit({ period })} /></div>
-        <h3><InlineText label={`第 ${index + 1} 项标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
-        <p><InlineText label={`第 ${index + 1} 项正文`} value={item.body} onChange={body => edit({ body })} /></p>
+        <h3><InlineText hideEmpty label={`第 ${index + 1} 项标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
+        <p><InlineText hideEmpty label={`第 ${index + 1} 项正文`} value={item.body} onChange={body => edit({ body })} /></p>
         {slide.milestones.length > 1 && <ItemAction label={`删除里程碑 ${index + 1}`} onClick={() =>
           onChange({ ...slide, milestones: removeAt(slide.milestones, index) })} />}
       </li>;
@@ -654,7 +656,7 @@ function Freeform({ slide, onChange, buildingPhotos }: {
       <blockquote className={`${styles.darkPanel} ${styles.quote}`}>
         <span aria-hidden="true">“</span>
         <p><InlineText label="金句正文" value={lead.body} onChange={body => onChange({ ...slide, sections: [{ ...lead, body }, ...rest] })} /></p>
-        <div><InlineText label="金句标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></div>
+        <div><InlineText hideEmpty label="金句标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></div>
       </blockquote>
       <div className={styles.quoteAside}>
         {photos}
@@ -691,8 +693,8 @@ function Metrics({ items, onChange, layout, limit = 4 }: {
 }
 
 function Conclusion({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  return <p className={`${styles.darkPanel} ${styles.conclusion}`}>
-    <InlineText label="页面结论" value={value} onChange={onChange} />
+  return <p className={`${styles.darkPanel} ${styles.conclusion}`} data-empty-annotation={!visiblePitchCopy(value) || undefined}>
+    <InlineText hideEmpty label="页面结论" value={value} onChange={onChange} />
   </p>;
 }
 
@@ -954,7 +956,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
         </div>
         <div className={styles.colliersSignatureInner}>
           <div className={styles.colliersSignatureHero}>
-            <Image className={styles.colliersBadgeLg} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={148} height={85} unoptimized />
+            <Image className={styles.colliersBadgeLg} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={296} height={169} unoptimized />
             <p className={styles.colliersSloganLg}>{COLLIERS_TAGLINE.slice(0, -1)}<span>.</span></p>
             <h2><InlineText label="封底标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
             <p className={styles.colliersSignatureMsg}>
@@ -1912,6 +1914,17 @@ function TeamRosterView({ slide, onChange, heading, document }: {
   const updateMember = (i: number, patch: Partial<SlideOf<'team-roster'>['members'][number]>) => onChange({
     ...slide, members: slide.members.map((m, idx) => idx === i ? { ...m, ...patch } : m),
   });
+  if (document && hasOnlyPitchRoleDuties(members)) return <div className={styles.colliersBidPage}>
+    {heading}
+    <div className={styles.colliersTeamGrid} data-document="true" style={{ '--document-cols': pitchDocumentColumns(members.map(member => member.experience)) } as CSSProperties}>
+      {members.map((member, i) => <section key={i} className={styles.colliersTeamCol}>
+        <h3><InlineText hideEmpty label={`成员 ${i + 1} 姓名`} value={member.name} onChange={name => updateMember(i, { name })} /></h3>
+        <p className={styles.colliersMemberExp}>
+          <InlineText hideEmpty label={`成员 ${i + 1} 分工`} value={member.experience} onChange={experience => updateMember(i, { experience })} />
+        </p>
+      </section>)}
+    </div>
+  </div>;
   if (slide.variant === 'governance-split') {
     const leadIdx = Math.max(0, members.findIndex(m => m.lead));
     const lead = members[leadIdx];
@@ -1982,16 +1995,16 @@ function TeamRosterView({ slide, onChange, heading, document }: {
           <span className={styles.colliersMonogram} data-lead={Boolean(m.lead)}>{monogram(m.name)}</span>
           <div>
             <strong><InlineText label={`成员 ${i + 1} 姓名`} value={m.name} onChange={name => updateMember(i, { name })} /></strong>
-            {(!document || m.title !== "—") && <p><InlineText label={`成员 ${i + 1} 职级`} value={m.title} onChange={title => updateMember(i, { title })} /></p>}
+            <p><InlineText hideEmpty label={`成员 ${i + 1} 职级`} value={m.title} onChange={title => updateMember(i, { title })} /></p>
           </div>
         </div>
-        {(!document || m.roleTag !== '—') && <div className={styles.colliersMemberRole}>
-          <InlineText label={`成员 ${i + 1} 职责`} value={m.roleTag} onChange={roleTag => updateMember(i, { roleTag })} />
-        </div>}
+        <div className={styles.colliersMemberRole} data-empty-annotation={!visiblePitchCopy(m.roleTag) || undefined}>
+          <InlineText hideEmpty label={`成员 ${i + 1} 职责`} value={m.roleTag} onChange={roleTag => updateMember(i, { roleTag })} />
+        </div>
         <p className={styles.colliersMemberExp}>
-          <InlineText label={`成员 ${i + 1} ${document ? '分工' : '资历'}`} value={m.experience} onChange={experience => updateMember(i, { experience })} />
+          <InlineText hideEmpty label={`成员 ${i + 1} 资历`} value={m.experience} onChange={experience => updateMember(i, { experience })} />
         </p>
-        {(!document || m.credentials.some(value => value !== '—')) && <ul className={styles.colliersMemberCreds}>
+        {m.credentials.some(visiblePitchCopy) && <ul className={styles.colliersMemberCreds}>
           {m.credentials.slice(0, 2).map((cred, ci) => <li key={ci}>
             <InlineText label={`成员 ${i + 1} 业绩 ${ci + 1}`} value={cred} onChange={val => updateMember(i, {
               credentials: m.credentials.map((c, idx) => idx === ci ? val : c),
@@ -2094,9 +2107,9 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[themeId];
   const photoRatios = useMemo(() => {
-    const { marks } = layoutPitchPage({ title: deckTitle, themeId, language, slides: [slide] }, slide, pageNumber - 1);
+    const { marks } = layoutPitchPage({ title: deckTitle, themeId, language, scenario, slides: [slide] }, slide, pageNumber - 1);
     return new Map(marks.flatMap(mark => mark.kind === 'image' ? [[mark.media, mark.box.w / mark.box.h] as const] : []));
-  }, [deckTitle, language, pageNumber, slide, themeId]);
+  }, [deckTitle, language, pageNumber, scenario, slide, themeId]);
   const isDarkHeroCover = slide.kind === 'cover' && (slide.variant === 'full-bleed-hero' || slide.variant === 'colliers-horizon');
   const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
   const colliersShell = (slide.kind === 'cover' && isColliersShellVariant(slide.variant))
@@ -2129,10 +2142,10 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     '--hero-shade': `linear-gradient(${pitchHeroShade.map(([stop, opacity]) => `${theme.darkSurface}${Math.round(opacity * 255).toString(16).padStart(2, '0')} ${stop}%`).join(', ')})`,
   } as CSSProperties;
   const heading = <header className={styles.slideHeading}>
-    <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+    <h2><InlineText label="页面标题" value={slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
     {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase'
       && !(slide.kind === 'stacking-plan' && slide.stackingReference) ? <div className={styles.subtitle}>
-      <InlineText label="页面副标题" value={slide.subtitle}
+      <InlineText hideEmpty label="页面副标题" value={slide.subtitle}
         onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
     </div> : null}
   </header>;
@@ -2163,13 +2176,13 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
                 <span className={styles.colliersAnchorBarDark} aria-hidden="true" />
                 <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
                 <p className={styles.colliersCoverSubDark}>
-                  <InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
+                  <InlineText hideEmpty label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
                 </p>
               </div>
               <div className={styles.colliersDarkFoot}>
                 <div className={styles.colliersMetaStack}>
                   <strong>{footPrimary}</strong>
-                  <span><InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                  <span><InlineText hideEmpty label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
                     onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>
                 </div>
                 <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
@@ -2189,15 +2202,15 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
               <span className={useMidnight ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
               <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
               <p className={useMidnight ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
-                {document ? <InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充导语', 'Add introduction')}
+                {document ? <InlineText hideEmpty label="页面副标题" value={slide.subtitle} placeholder={tr('补充导语', 'Add introduction')}
                   onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
-                  : <InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />}
+                  : <InlineText hideEmpty label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />}
               </p>
             </div>
             <div className={useMidnight ? styles.colliersDarkFoot : styles.colliersLightFoot}>
               <div className={styles.colliersMetaStack}>
                 <strong>{footPrimary}</strong>
-                {!document && <span><InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                {!document && <span><InlineText hideEmpty label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
                   onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>}
               </div>
               <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
@@ -2218,7 +2231,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
             {brand}
             <div className={styles.atelierHeading}>
               <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-              <p><InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} /></p>
+              <p><InlineText hideEmpty label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} /></p>
               <dl className={styles.atelierMeta}>
                 {meta.map((item, i) => {
                   const edit = (field: 'label' | 'value', value: string) => onChange({
@@ -2230,7 +2243,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
                   </div>;
                 })}
               </dl>
-              {slide.subtitle && <InlineText label="页面副标题" value={slide.subtitle}
+              {slide.subtitle && <InlineText hideEmpty label="页面副标题" value={slide.subtitle}
                 onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />}
             </div>
           </div>
@@ -2249,7 +2262,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         <div className={styles.coverCopy}>
           {heading}
           <p className={styles.recommendation}>
-            <InlineText label="方案建议" value={slide.recommendation}
+            <InlineText hideEmpty label="方案建议" value={slide.recommendation}
               onChange={recommendation => onChange({ ...slide, recommendation })} />
           </p>
         </div>
@@ -2272,15 +2285,15 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
             preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
             onSelect={image => onChange({ ...slide, image })} />
           <div className={styles.colliersAgendaOverlayTop}>
-            <Image className={styles.colliersBadge} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={118} height={68} unoptimized />
+            <Image className={styles.colliersBadge} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={296} height={169} unoptimized />
           </div>
           <div className={styles.colliersAgendaOverlayBottom}>{COLLIERS_TAGLINE}</div>
         </div>}
         <div className={styles.colliersAgendaRight}>
-          {!hasPhoto && <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={104} height={60} unoptimized />}
+          {!hasPhoto && <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={296} height={169} unoptimized />}
           <header className={styles.colliersAgendaHeader}>
             <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-            <p><InlineText label="目录副标题" value={slide.subtitle} placeholder={tr('补充方案主题', 'Add proposal title')}
+            <p><InlineText hideEmpty label="目录副标题" value={slide.subtitle} placeholder={tr('补充方案主题', 'Add proposal title')}
               onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></p>
           </header>
           <ol className={`${styles.colliersAgendaList} ${styles.itemGroup}`}>
@@ -2288,16 +2301,16 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
               const edit = (patch: Partial<typeof item>) => onChange({
                 ...slide, items: slide.items.map((row, index) => index === i ? { ...row, ...patch } : row),
               });
-              return <li key={i} className={`${styles.colliersAgendaRow} ${styles.itemRow}`} data-active={i === activeIdx}>
+              return <li key={i} className={`${styles.colliersAgendaRow} ${styles.itemRow}`} data-active={i === activeIdx} data-summary={Boolean(visiblePitchCopy(item.summary))}>
                 <button type="button" className={styles.colliersAgendaNum} aria-label={`高亮第 ${i + 1} 项`}
                   onClick={() => onChange({ ...slide, activeIndex: i })}>
-                  {String(i + 1).padStart(2, '0')}
+                  {String((slide.startAt ?? 1) + i).padStart(2, '0')}
                 </button>
                 <strong className={styles.colliersAgendaTitle}>
-                  <InlineText label={`目录第 ${i + 1} 项标题`} value={item.title} onChange={title => edit({ title })} />
+                  <InlineText label={`目录第 ${i + 1} 项标题`} value={pitchSectionTitle(item.title)} onChange={title => edit({ title })} />
                 </strong>
                 <span className={styles.colliersAgendaSummary}>
-                  <InlineText label={`目录第 ${i + 1} 项摘要`} value={item.summary} placeholder={tr('补充一句话摘要', 'Add brief summary')}
+                  <InlineText hideEmpty label={`目录第 ${i + 1} 项摘要`} value={item.summary} placeholder={tr('补充一句话摘要', 'Add brief summary')}
                     onChange={summary => edit({ summary: summary || undefined })} />
                 </span>
                 {slide.items.length > 2 && <ItemAction label={`删除目录项 ${i + 1}`}
@@ -2333,7 +2346,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         colors={{ language, palette, chartColors: theme.chart, highlightSoft: theme.highlightSoft }} />;
       break;
     case 'key-points':
-      body = <Notes items={slide.points} bounds={[1, 6]} onChange={points => onChange({ ...slide, points })}
+      body = <Notes items={slide.points} bounds={[1, 6]}
+        columns={scenario === 'general-document' ? pitchDocumentColumns(slide.points.map(item => item.body)) : undefined} onChange={points => onChange({ ...slide, points })}
         className={slide.variant === 'numbered-brief' ? styles.numberedPoints : styles.pointsGrid}
         numbered={slide.variant === 'numbered-brief' || slide.variant === 'numbered-cards'} />;
       break;
@@ -2361,16 +2375,16 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         const media = slide.image ?? colliersDefaultMedia(dark ? 'divider-midnight' : 'divider-light');
         body = <div className={dark ? styles.colliersDividerMidnight : styles.colliersDividerLight}>
           <div className={styles.colliersDividerLeft}>
-            <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={104} height={60} unoptimized />
+            <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={296} height={169} unoptimized />
             <div className={styles.colliersDividerMain}>
               <div className={dark ? styles.colliersDividerNumDark : styles.colliersDividerNumLight}>
                 <InlineNumber label="章号" min={1} max={99} integer pad value={slide.chapter}
                   onChange={chapter => onChange({ ...slide, chapter })} />
               </div>
               <span className={dark ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
-              <h2><InlineText label="章节标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+              <h2><InlineText label="章节标题" value={pitchSectionTitle(slide.title)} onChange={title => onChange({ ...slide, title })} /></h2>
               <p className={dark ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
-                <InlineText label="章节导语" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} />
+                <InlineText hideEmpty label="章节导语" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} />
               </p>
             </div>
             <div className={dark ? styles.colliersDarkFoot : styles.colliersLightFoot}>
@@ -2393,9 +2407,9 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         </div>
         <div className={styles.chapterCopy}>
           {heading}
-          <p className={styles.chapterVerdict}><InlineText label="章节主判断" value={slide.verdict}
+          <p className={styles.chapterVerdict}><InlineText hideEmpty label="章节主判断" value={slide.verdict}
             onChange={verdict => onChange({ ...slide, verdict })} /></p>
-          <ul>{slide.agenda.map((value, index) => <li key={index}>
+          <ul>{slide.agenda.map((value, index) => visiblePitchCopy(value) && <li key={index}>
             <InlineText label={`章节要点 ${index + 1}`} value={value} onChange={next => onChange({
               ...slide, agenda: slide.agenda.map((item, i) => i === index ? next : item),
             })} />
@@ -2425,7 +2439,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined,
   ].filter(Boolean).map(value => plainPitchText(value ?? '')).join(' ');
 
-  return <CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.title)}>
+  return <CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-document={scenario === 'general-document' || undefined} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title)}>
     {!colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
     {body}
     {!atelierCover && !colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>

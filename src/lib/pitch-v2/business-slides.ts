@@ -1,5 +1,10 @@
+import { matchingPitchText } from './intake';
 import { colliersDefaultMedia, type ColliersAssetRole } from '@/src/lib/presentation/colliers-brand';
 import { compactDocumentText, markdownBlockText, type MarkdownBlock, type MarkdownPage, type parseMarkdownDeck } from './markdown-deck';
+import {
+  distinctPitchSections, pitchDatePrefix as datePrefix, pitchDocumentPair as detailPair, pitchNoteCopy,
+  pitchRosterHeading, pitchSectionKey, pitchSectionTitle, pitchTimelineHeading, visiblePitchCopy,
+} from './document-copy';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
 import type { PitchDeck, PitchSlide, PitchThemeId, SlideKind } from './types';
@@ -82,12 +87,22 @@ const documentVariants = {
   'project-highlights': ['hero-pillars', 'spec-cards'],
 } as const;
 
-const detailPair = /^([^:：]{1,60})\s*[:：]\s*(.+)$/;
-const datePrefix = /^((?:\d{4}[-/.])?\d{1,2}[-/.]\d{1,2}(?:\s*[-–至]\s*\d{1,2}[-/.]\d{1,2})?|(?:\d{4}年)?\d{1,2}月(?:\d{1,2}日)?|(?:Q|第)\s*[1-4一二三四](?:季度|阶段)?|(?:Week|Phase|Step|Stage)\s+\d+|第[\d一二三四五六七八九十]+(?:步|周|天|阶段))\s*(?:[:：–—-]\s*|\s+)(.+)$/i;
-const metricValue = /^([$€¥£]?\s*[+-]?\d[\d,]*(?:\.\d+)?\s*(?:%|‰|万元|亿元|元|人|个|名|席|场|份|条|项|FTEs?\b|hires?\b|positions?\b|people\b|employees?\b|roles?\b|USD\b|CNY\b)?)(?:\s+|[，,。；;（(—-]|$)(.*)$/i;
+const currency = '(?:[￥¥$€£]|人民币|美元|美金|港元|港币|欧元|英镑|日元|(?:CNY|RMB|USD|HKD|EUR|GBP|JPY|AUD|CAD|SGD|CHF)\\b)';
+const metricNumber = '[+−-]?(?:[0-9０-９]{1,3}(?:[,， ][0-9０-９]{3})+|[0-9０-９]+)(?:[.．][0-9０-９]+)?';
+const metricUnit = '(?:[万亿](?:元|美元|人民币)?|元|[%％‰]|人|个|名|席|场|份|条|项|m2|平方米|FTEs?\\b|hires?\\b|positions?\\b|people\\b|employees?\\b|roles?\\b|million\\b|billion\\b)';
+const metricValue = new RegExp(`^((?:${currency}\\s*)?${metricNumber}(?:\\s*${metricUnit})?(?:\\s*${currency})?)(?=$|[\\s，,。；;（(—])([\\s\\S]*)$`, 'iu');
+
+function metricDetail(text: string) {
+  const value = text.trim().replace(/^[，,。；;—]\s*/u, '');
+  const copy = matchingPitchText(value);
+  const parentheses = /\((?:[^()]|\([^()]*\))*\)/gu;
+  if (copy.normalized.replace(parentheses, '').trim()) return value;
+  return [...copy.normalized.matchAll(parentheses)].map(match => copy.source(match.index + 1, match.index + match[0].length - 1).trim())
+    .filter(Boolean).join(' · ') || undefined;
+}
 
 function documentItems(blocks: MarkdownBlock[]) {
-  const items: { name: string; body: string; order?: string }[] = [];
+  const items: { name: string; body: string; order?: string; pipe?: boolean }[] = [];
   let active: (typeof items)[number] | undefined;
   for (const block of blocks) {
     if (block.kind === 'table' || block.kind === 'quote') continue;
@@ -98,18 +113,14 @@ function documentItems(blocks: MarkdownBlock[]) {
     } else if (active) {
       active.body = [active.body, block.text].filter(Boolean).join('\n');
     } else {
-      items.push({ name: pair?.[1].trim() ?? '', body: pair?.[2] ?? block.text, order: block.order });
+      items.push({ name: pair?.[1].trim() ?? '', body: pair?.[3] ?? block.text, order: block.order, pipe: /[|｜]/.test(pair?.[2] ?? '') });
     }
   }
   return items;
 }
 
-function documentNote(item: ReturnType<typeof documentItems>[number], limit = 185) {
-  if (item.name) return { heading: compactDocumentText(item.name, 68), body: compactDocumentText(item.body || '—', limit) };
-  const lead = /^([\s\S]*?)[。！？；;]([\s\S]+)$/.exec(item.body);
-  return lead && compactDocumentText(lead[1], 68) === lead[1]
-    ? { heading: lead[1], body: compactDocumentText(lead[2].trim(), limit) }
-    : { heading: compactDocumentText(item.body, 68), body: item.body.length > 68 ? compactDocumentText(item.body, limit) : '—' };
+function documentNote(item: ReturnType<typeof documentItems>[number]) {
+  return item.name ? { heading: item.name, body: item.body || '—' } : pitchNoteCopy(item.body);
 }
 
 function chapterHeading(title: string, page: MarkdownPage) {
@@ -151,70 +162,85 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     ...base, kind: 'freeform', variant: 'dark-quote-split',
     sections: [{ heading: '—', body: compactDocumentText(quote.text, 200) }, ...notes.slice(0, 3)],
   };
-  const milestones = items.flatMap(({ name, body, order }) => {
+  const milestones = items.map(({ name, body, order }) => {
     const date = datePrefix.exec(name ? `${name}: ${body}` : body);
-    const when = date?.[1] ?? (name && datePrefix.test(`${name}: x`) ? name : '');
-    if (when) {
-      const label = detailPair.exec(date?.[2] ?? body);
-      return [{ period: compactDocumentText(when, 34), ...documentNote({ name: label?.[1] ?? '', body: label?.[2] ?? date?.[2] ?? body }, 125) }];
+    if (date) {
+      const [, when, detail] = date;
+      const label = detailPair.exec(detail);
+      return { period: compactDocumentText(when, 34), ...documentNote({ name: label?.[1] ?? '', body: label?.[3] ?? detail }) };
     }
-    if (order || name && is(/排期|时间|流程|步骤|阶段|timeline|schedule|process|steps|phases/i))
-      return [{ period: order ?? compactDocumentText(name, 34), heading: compactDocumentText(order ? name || body.split(/[，,。]/)[0] : '', 52) || '—',
-        body: compactDocumentText(body, 125) || '—' }];
-    return [];
+    if (order || name && is(pitchTimelineHeading)) {
+      return { period: order ?? name, ...(order ? documentNote({ name, body }) : pitchNoteCopy(body)) };
+    }
   });
-  const streams = named.map(item => ({ name: item.name, tasks: item.body.split('\n').flatMap(line => {
-    const date = datePrefix.exec(line);
-    return date ? [{ period: date[1], label: date[2] }] : [];
-  }) })).filter(stream => stream.tasks.length);
+  const streams = named.map(({ name, body }) => {
+    const lines = body.split('\n');
+    const tasks = lines.flatMap(line => {
+      const date = datePrefix.exec(line);
+      return date ? [{ period: date[1], label: date[2] }] : [];
+    });
+    return { name, tasks, complete: tasks.length === lines.length };
+  });
   const periods = [...new Set(streams.flatMap(stream => stream.tasks.map(task => task.period)))];
-  if (streams.length >= 2 && periods.length >= 3 && periods.length <= 6) return {
+  if (streams.length >= 2 && streams.length === items.length && streams.length <= 4
+    && streams.every(({ complete, tasks }) => complete && tasks.length <= 3) && periods.length >= 3 && periods.length <= 6) return {
     ...base, kind: 'workstream-roadmap', variant: 'swimlane-gantt', periods,
-    streams: streams.slice(0, 4).map(({ name, tasks }) => ({
-      name: compactDocumentText(name, 42), tasks: tasks.slice(0, 3).map(({ period, label }) => ({
+    streams: streams.map(({ name, tasks }) => ({
+      name: compactDocumentText(name, 42), tasks: tasks.map(({ period, label }) => ({
         label: compactDocumentText(label, 58), start: periods.indexOf(period), span: 1,
       })),
     })),
   };
-  if (milestones.length >= 2 && (is(/排期|时间|流程|步骤|阶段|里程碑|timeline|schedule|process|steps|phases|milestones/i)
-    || milestones.every(item => /\D/.test(item.period)))) return {
-    ...base, kind: 'timeline', variant: milestones.length <= 4 ? 'horizontal-milestones' : 'milestone-track',
-    milestones: milestones.slice(0, 6),
-  };
-  const metrics = named.flatMap(({ name, body }) => {
-    if (/^\d{1,4}[./-]\d/.test(body)) return [];
-    const parsed = metricValue.exec(body);
-    return parsed ? [{ label: compactDocumentText(name, 52), value: parsed[1].trim(), detail: compactDocumentText(parsed[2].trim(), 130) || undefined }] : [];
+  const recognized = milestones.filter(item => item !== undefined);
+  if ((is(pitchTimelineHeading) && (recognized.length || blocks.some(block => block.kind === 'bullet')))
+    || (recognized.length >= 2 && recognized.every(item => /\D/.test(item.period)))) {
+    const allMilestones = milestones.map((milestone, index) => {
+      if (milestone) return milestone;
+      const stage = (page.itemOffset ?? 0) + index + 1;
+      return { period: pitchCopy(language, `阶段 ${stage}`, `Stage ${stage}`), ...documentNote(items[index]) };
+    });
+    return { ...base, kind: 'timeline', variant: allMilestones.length <= 4 ? 'horizontal-milestones' : 'milestone-track',
+      milestones: allMilestones };
+  }
+  const roster = () => ({
+    ...base, kind: 'team-roster' as const, variant: 'advisory-grid' as const,
+    sourceNote: pitchCopy(language, '职责分工', 'Roles and responsibilities'),
+    speakerNotes: named.map(({ name, body }) => `${name}：${body}`).join('\n\n'),
+    members: named.slice(0, 4).map(({ name, body }) => ({ name, title: '—', roleTag: '—', experience: body, credentials: ['—'] })),
   });
-  if (metrics.length >= 2 || metrics.length && is(/编制|指标|数据|比例|headcount|metrics|targets|figures|KPI/i)) {
+  const metricHeading = is(/编制|指标|数据|比例|headcount|metrics|targets|figures|KPI/i);
+  if (named.length && is(pitchRosterHeading)
+    && (is(/分工|职责|responsibilit/i) || !metricHeading && named.some(item => item.pipe))) return roster();
+  const metrics = named.flatMap(({ name, body }) => {
+    const copy = matchingPitchText(body);
+    if (/^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/]\d{1,2})(?=$|[\s:(])/u.test(copy.normalized)) return [];
+    const parsed = metricValue.exec(copy.normalized);
+    if (!parsed) return [];
+    const beforeDetail = parsed[1].length;
+    return [{ label: name, value: copy.source(0, beforeDetail).trim(), detail: metricDetail(copy.source(beforeDetail, parsed[0].length)) }];
+  });
+  if (metrics.length >= 2 || metrics.length && metricHeading) {
     return { ...base, kind: 'kpi-showcase', variant: metrics.length >= 3 ? 'hero-four-up' : 'featured-metric', metrics: metrics.slice(0, 4), conclusion: '—' };
   }
-  if (named.length >= 2 && is(/讲师|团队|负责人|分工|面试官|导师|speaker|instructor|team|interviewer|responsibilit|facilitator/i)) return {
-    ...base, kind: 'team-roster', variant: 'advisory-grid',
-    sourceNote: pitchCopy(language, '职责分工', 'Roles and responsibilities'),
-    members: named.slice(0, 4).map(({ name, body }) => ({
-      name: compactDocumentText(name, 33), title: '—', roleTag: '—',
-      experience: compactDocumentText(body, 140), credentials: ['—'],
-    })),
-  };
+  if (named.length && (is(pitchRosterHeading) || named.every(item => item.pipe))) return roster();
   if (named.length >= 2 && is(/方案|对比|优劣|备选|option|alternative|comparison|trade.off/i)
     && (named.every(item => /^(?:方案|option|alternative)/i.test(item.name)) || !is(/校招方案|招聘方案|training plan/i))) return {
     ...base, kind: 'scenario-options', variant: 'three-columns',
     scenarios: named.slice(0, 3).map(({ name, body }) => ({
       name: compactDocumentText(name, 56), headline: compactDocumentText(body.split('\n')[0], 110), metric: '—',
-      benefits: body.split('\n').filter(line => /^(?:优势|优点|benefits?|pros?)[：:]/i.test(line)).map(line => compactDocumentText(line.replace(detailPair, '$2'), 110)).slice(0, 3),
-      considerations: body.split('\n').filter(line => /^(?:限制|劣势|缺点|取舍|cons?|risks?|considerations?)[：:]/i.test(line)).map(line => compactDocumentText(line.replace(detailPair, '$2'), 110)).slice(0, 3),
+      benefits: body.split('\n').filter(line => /^(?:优势|优点|benefits?|pros?)[：:]/i.test(line)).map(line => compactDocumentText(line.replace(detailPair, '$3'), 110)).slice(0, 3),
+      considerations: body.split('\n').filter(line => /^(?:限制|劣势|缺点|取舍|cons?|risks?|considerations?)[：:]/i.test(line)).map(line => compactDocumentText(line.replace(detailPair, '$3'), 110)).slice(0, 3),
     })).map(item => ({ ...item, benefits: item.benefits.length ? item.benefits : ['—'], considerations: item.considerations.length ? item.considerations : ['—'] })),
   };
   if (named.length >= 3 && named.length <= 4 && is(/亮点|支柱|原则|pillars|principles|highlights/i)) return {
     ...base, kind: 'project-highlights', variant: 'hero-pillars', projectName: base.title, positioning: '—',
     specs: named.map(item => ({ label: compactDocumentText(item.name, 36), value: '—' })),
-    highlights: named.map(item => documentNote(item, 125)),
+    highlights: named.map(item => documentNote(item)),
     sourceNote: pitchCopy(language, '核心要点', 'Key points'),
   };
   if (notes.length <= 2) return {
     ...base, kind: 'freeform', variant: 'two-column-story',
-    sections: notes.length ? notes.map((note, index) => ({ heading: items[index]?.name ? note.heading : '—', body: compactDocumentText(items[index].body || '—', 240) }))
+    sections: notes.length ? notes.map((note, index) => ({ heading: items[index]?.name ? note.heading : '—', body: items[index].body || '—' }))
       : [{ heading: base.title, body: '—' }],
   };
   return { ...base, kind: 'key-points', variant: notes.length <= 4 ? 'numbered-cards' : 'structured-grid', points: notes.slice(0, 6) };
@@ -224,6 +250,7 @@ export function varyDocumentLayout(slide: PitchSlide, earlier: PitchSlide[]): Pi
   const prev = earlier.slice(-2);
   if (prev.length !== 2 || !prev.every(item => item.kind === slide.kind && item.variant === slide.variant)) return slide;
   const variants = documentVariants[slide.kind as keyof typeof documentVariants];
+  if (slide.kind === 'team-roster') return slide;
   if (slide.kind === 'freeform') {
     return slide.variant === 'two-column-story'
       ? { ...slide, kind: 'key-points', variant: 'anchor-split', points: slide.sections }
@@ -235,31 +262,86 @@ export function varyDocumentLayout(slide: PitchSlide, earlier: PitchSlide[]): Pi
 
 export function createDocumentShell(deck: ReturnType<typeof parseMarkdownDeck>, body: PitchSlide[], theme: PitchThemeId, language: PitchLanguage): PitchSlide[] {
   const cover = createBusinessSlide('cover', 'document-cover', theme, language, compactDocumentText(deck.title, 105)) as Extract<PitchSlide, { kind: 'cover' }>;
-  const introduction = deck.intro.map(markdownBlockText).join('\n');
+  const introduction = deck.intro.map(markdownBlockText).filter(visiblePitchCopy).join('\n');
   const content = body.filter(slide => slide.kind !== 'chapter-divider');
-  const sections = [...new Set(deck.pages.map(page => page.sectionTitle ?? page.title))];
-  const topics = sections.length >= 2 ? sections : [...new Set(content.map(slide => slide.title))];
+  const sections = distinctPitchSections(deck.pages.map(page => page.sectionTitle ?? page.title));
+  const topics = sections.length >= 2 ? sections : distinctPitchSections(content.map(slide => slide.title));
   const slides: PitchSlide[] = [{ ...cover, subtitle: introduction ? compactDocumentText(introduction, 130) : undefined,
     speakerNotes: introduction || undefined }];
-  if (content.length >= 4 && topics.length >= 2) slides.push({
-    id: 'document-agenda', kind: 'agenda', title: pitchCopy(language, '目录', 'Agenda'),
-    variant: theme === 'colliers-official' ? 'colliers-agenda' : 'clean-index',
-    image: businessShellMedia('agenda', language), items: topics.slice(0, 6).map(title => ({ title: compactDocumentText(title, 72) })),
-  });
-  let chapter = 0;
+  if (content.length >= 4 && topics.length >= 2) {
+    // Keep agenda numbering continuous even when the list needs a second page.
+    const agendaPages = Math.ceil(topics.length / 6);
+    for (let i = 0; i < agendaPages; i++) {
+      const start = Math.floor(i * topics.length / agendaPages);
+      const end = Math.floor((i + 1) * topics.length / agendaPages);
+      slides.push({
+      id: start ? `document-agenda-${start + 1}` : 'document-agenda', kind: 'agenda',
+      title: pitchCopy(language, '目录', 'Agenda'), startAt: start + 1,
+      variant: theme === 'colliers-official' ? 'colliers-agenda' : 'clean-index',
+      image: businessShellMedia('agenda', language), items: topics.slice(start, end).map(title => ({ title: compactDocumentText(title, 72) })),
+      });
+    }
+  }
+  const positions = new Map(topics.map((title, index) => [pitchSectionKey(title), index + 1]));
   deck.pages.forEach((page, index) => {
     if (!page.divider) { slides.push(body[index]); return; }
-    const title = compactDocumentText(page.title, 120);
+    const title = compactDocumentText(pitchSectionTitle(page.title), 120);
     const next = deck.pages.slice(index + 1);
     const end = next.findIndex(item => item.divider);
     const agenda = [...new Set(next.slice(0, end < 0 ? undefined : end).map(item => item.title))]
-      .filter(item => item !== page.title).slice(0, 3).map(item => compactDocumentText(item, 63));
+      .filter(item => pitchSectionKey(item) !== pitchSectionKey(page.title)).slice(0, 3).map(item => compactDocumentText(item, 63));
     const headings = agenda.length ? agenda : chapterHeading(page.title, page).map(item => compactDocumentText(item, 63));
     slides.push({
       id: page.id, kind: 'chapter-divider', variant: theme === 'colliers-official' ? 'colliers-midnight' : 'dark-split',
-      title, chapter: ++chapter, verdict: '—', agenda: headings.length ? headings : [title], image: businessShellMedia('chapter-divider', language),
+      title, chapter: positions.get(pitchSectionKey(page.sectionTitle ?? page.title)) ?? 1, verdict: '—', agenda: headings.length ? headings : [title], image: businessShellMedia('chapter-divider', language),
     });
   });
   slides.push(createBusinessSlide('closing-contact', 'document-close', theme, language, pitchCopy(language, '谢谢', 'Thank you')));
   return slides;
+}
+
+export function orderDocumentNavigation(slides: PitchSlide[], sectionTitles: ReadonlyMap<string, string>): PitchSlide[] {
+  const chapters = slides.filter(slide => slide.kind === 'chapter-divider');
+  const chapterSections = new Set(chapters.map(slide => pitchSectionKey(sectionTitles.get(slide.id) ?? slide.title)));
+  const groupSections = distinctPitchSections([...sectionTitles.values()]).length >= 2;
+  const seen = new Set<string>();
+  const positions = new Map<string, number>();
+  const items: { title: string }[] = [];
+  for (const slide of slides) {
+    if (slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'closing-contact') continue;
+    const section = sectionTitles.get(slide.id) ?? slide.title;
+    const key = pitchSectionKey(groupSections ? section : slide.title);
+    if (slide.kind === 'chapter-divider') {
+      positions.set(slide.id, items.length + 1);
+      items.push({ title: slide.title });
+    } else if (!chapterSections.has(key) && !seen.has(key)) {
+      items.push({ title: compactDocumentText(pitchSectionTitle(groupSections ? section : slide.title), 72) });
+    }
+    seen.add(key);
+  }
+
+  const agendaPages = slides.filter(slide => slide.kind === 'agenda');
+  const count = items.length >= 2 ? Math.ceil(items.length / 6) : 0;
+  const ids = new Set(slides.map(slide => slide.id));
+  let agendaIndex = 0;
+  return slides.flatMap((slide): PitchSlide[] => {
+    if (slide.kind === 'chapter-divider') return [{ ...slide, chapter: positions.get(slide.id) ?? slide.chapter }];
+    if (slide.kind !== 'agenda') return [slide];
+    const index = agendaIndex++;
+    if (index >= count) return [];
+    const end = index === agendaPages.length - 1 ? count : index + 1;
+    return Array.from({ length: end - index }, (_, offset) => {
+      const start = Math.floor((index + offset) * items.length / count);
+      const finish = Math.floor((index + offset + 1) * items.length / count);
+      let id = slide.id;
+      if (offset) {
+        id = `${id}-${start + 1}`;
+        while (ids.has(id)) id += '-2';
+        ids.add(id);
+      }
+      const pageItems = items.slice(start, finish);
+      return { ...slide, id, items: pageItems, startAt: start + 1,
+        activeIndex: slide.activeIndex !== undefined && slide.activeIndex < pageItems.length ? slide.activeIndex : undefined };
+    });
+  });
 }

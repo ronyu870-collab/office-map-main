@@ -12,9 +12,10 @@ import { preparePitchImageMark } from './export-pptx';
 import { preparePitchExportDeck } from './export-content';
 import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
-import { wrapPitchParagraph } from './text-layout';
+import { fitCompletePitchText, pitchTextLeading, wrapPitchParagraph, wrapPitchTitle } from './text-layout';
 import type { PitchDeck } from './types';
 import { pitchCopy } from './locale';
+import { paginatePitchTimelines } from './visual-audit';
 
 const { width, height } = pitchCanvas;
 const color = (hex: string) => rgb(
@@ -74,17 +75,19 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
 
   function text(mark: TextMark) {
     const { box, bold, align } = mark;
-    const size = mark.size;
-    const leading = size * 1.31;
-    const baseline = size * 1.02;
-    const maxLines = 1 + Math.floor((box.h - baseline - size * .19) / leading);
-    if (maxLines < 1) return;
     const available = box.w - (bold ? .5 : .1);
+    const complete = mark.complete && fitCompletePitchText(mark.text, available, box.h, mark.size, measure, mark.balanced, mark.minSize);
+    const size = complete ? complete.size : mark.size;
+    const leading = size * pitchTextLeading;
+    const baseline = size * 1.02;
+    const maxLines = 1 + Math.floor((box.h - baseline - size * .19 + 1e-6) / leading);
+    if (maxLines < 1) return;
     const lineWidth = (line: string) => measure(line, size);
     const runs = pitchTextRuns(mark.text.replace(/\r\n?/g, '\n'));
     const plain = runs.map(run => run.text).join('');
-    const lines = plain.split('\n').flatMap(line => wrapPitchParagraph(line, available, lineWidth));
-    const clipped = lines.length > maxLines;
+    const wrap = mark.balanced ? wrapPitchTitle : wrapPitchParagraph;
+    const lines = complete ? complete.lines : plain.split('\n').flatMap(line => wrap(line, available, lineWidth));
+    const clipped = !complete && lines.length > maxLines;
     if (clipped) {
       lines.length = maxLines;
       const last = Array.from(lines[maxLines - 1]);
@@ -237,7 +240,8 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
   const font = await document.embedFont(await readFile(path.join(process.cwd(), 'private/chart-fonts/NotoSansSC-PdfRegular.ttf')), {
     subset: true, customName: `${prefix}+NotoSansSC-Regular`,
   });
-  for (const [index, slide] of model.slides.entries()) {
+  const paged = paginatePitchTimelines(model, undefined, (text, size) => font.widthOfTextAtSize(text, size));
+  for (const [index, slide] of paged.slides.entries()) {
     const layout = layoutPitchPage(model, slide, index);
     const page = document.addPage([width, height]);
     const draw = pdfPainter(page, font, layout.palette.accent);

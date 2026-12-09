@@ -139,7 +139,7 @@ describe('PPT Studio guided interview', () => {
     expect(write.mock.calls[0][0].brief).not.toMatch(/example\.test|alice|frank|bob|7946 0958/);
     expect(JSON.stringify(out.planInput)).not.toMatch(/example\.test|alice|frank|bob|136 0012 3456|7946 0958/);
     expect(out.planInput.prompt).toContain('13800123456 元');
-    expect(out.planInput.intake?.answers).toEqual([{ id: 'next-actions', value: '安排复核;' }]);
+    expect(out.planInput.intake?.answers).toEqual([{ id: 'next-actions', value: '安排复核' }]);
     expect(out.notices).toContainEqual(expect.objectContaining({ code: 'private-material' }));
   });
 
@@ -188,7 +188,7 @@ describe('PPT Studio guided interview', () => {
     const sanitized = cleanPitchText(input);
     expect(sanitized).toMatchObject({ redactedContact: true, privateMaterial: false });
     expect(sanitized.text).toContain('| 交付 \\| 培训 | 27 场 |');
-    expect(sanitized.text).toContain('后续:确认培训总结。');
+    expect(sanitized.text).toContain('后续：确认培训总结。');
     expect(sanitized.text).not.toMatch(/对接人[甲乙丙]|Contact|联系人/);
   });
 

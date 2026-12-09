@@ -365,12 +365,12 @@ describe('PPT Studio general Markdown department stress', () => {
     expect(deck.slides.slice(0, 3).map(page => page.variant)).toEqual(['colliers-editorial', 'colliers-agenda', 'colliers-midnight']);
     expect(deck.slides[1]).toMatchObject({ items: ['招聘准备', '招聘编制', '校招排期', '面试官分工', '面试原则'].map(title => ({ title })) });
     const tables = deck.slides.flatMap((slide, index) => slide.kind === 'comparison' ? [{ slide, index }] : []);
-    expect(tables.map(({ slide }) => slide.title)).toEqual(['招聘编制(1/2)', '招聘编制(2/2)']);
+    expect(tables.map(({ slide }) => slide.title)).toEqual(['招聘编制（1/2）', '招聘编制（2/2）']);
     const timeline = deck.slides.find(page => page.kind === 'timeline');
     expect(timeline?.milestones.map(({ period }) => period)).toEqual(['2026-03-12', '2026-04-08', '2026-05-20']);
     const roster = deck.slides.find(page => page.kind === 'team-roster');
     expect(roster?.members.map(({ name }) => name)).toEqual(['人才团队', '部门主管', '运营团队']);
-    expect(roster?.speakerNotes).toBe('人才团队:资格初筛\n\n部门主管:岗位评估\n\n运营团队:组织群面');
+    expect(roster?.speakerNotes).toBe('人才团队：资格初筛\n\n部门主管：岗位评估\n\n运营团队：组织群面');
     expect(deck.slides.find(page => page.variant === 'dark-quote-split')?.speakerNotes).toContain('给每位候选人同等机会');
     const exports = await verifyExports('01-hr', outline, deck, ['北京办公楼报到', '校园宣讲', '资格初筛', '给每位候选人同等机会'], true);
     for (const [{ index }, rows] of [[tables[0], hrRows.slice(0, 4)], [tables[1], hrRows.slice(4)]] as const) {

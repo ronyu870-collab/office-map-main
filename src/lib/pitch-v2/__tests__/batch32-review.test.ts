@@ -67,7 +67,7 @@ describe('附件口径与敏感段落', () => {
     const input = `候选：云台中心\n${heading}\n秘密中心 报价 5.5 元/㎡/天\n# 其他候选\n候选：次密楼宇\n预算 77 万元/月`;
     const review = splitPitchBrief(input);
     expect(review.review).toBe(true);
-    expect(review.text).toBe('候选:云台中心');
+    expect(review.text).toBe('候选：云台中心');
     expect(modelPitchBrief(input)).not.toMatch(/秘密|次密|77/);
     expect(extractBriefMaterial(input)).toMatchObject({ quotes: [{ name: '云台中心' }], review: ['private-boundary'] });
     const reopened = extractBriefMaterial(input + '\n对外报价：华东中心 报价 6 元/㎡/天');

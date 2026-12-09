@@ -2,7 +2,7 @@ import { monographImageSlots } from './bid-pages';
 import { layoutProjectedLocation } from './location-projection';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { pitchCopy } from './locale';
-import { estimatePitchTextWidth, wrapPitchParagraph } from './text-layout';
+import { estimatePitchTextWidth, fitCompletePitchText, wrapPitchParagraph } from './text-layout';
 import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
@@ -61,7 +61,13 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?:
   }
   for (const [markIndex, mark] of marks.entries()) {
     if (mark.kind === 'text') {
-      add(`text:${markIndex}:${mark.box.x}:${mark.box.y}`, textOverflow(mark.text, mark.box.w, mark.box.h, mark.size));
+      const minSize = mark.minSize ?? Math.min(mark.size, 12);
+      const resized = mark.complete && !unbrokenUrl.test(mark.text)
+        ? fitCompletePitchText(mark.text, mark.box.w - (mark.bold ? .5 : .1), mark.box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize)
+        : undefined;
+      const overflow = resized?.fits && resized.size >= minSize ? 0
+        : Math.max(resized && !resized.fits ? 1 : 0, textOverflow(mark.text, mark.box.w, mark.box.h, resized ? minSize : mark.size));
+      add(`text:${markIndex}:${mark.box.x}:${mark.box.y}`, overflow);
     } else if (mark.kind === 'table') {
       // Match the spacing and font used by the PDF table painter.
       const rows = mark.showHeader ? [mark.columns.map(column => column.label), ...mark.rows] : mark.rows;
@@ -579,6 +585,37 @@ function uniqueContinuationId(id: string, used: Set<string>) {
   return next;
 }
 
+export function paginatePitchTimelines(deck: PitchDeck, eligible?: ReadonlySet<string>, measure = estimatePitchTextWidth): PitchDeck {
+  const ids = new Set(deck.slides.map(({ id }) => id));
+  let changed = false;
+  function splitTimeline(slide: PitchSlide, index: number): PitchSlide[] {
+    if (slide.kind !== 'timeline') return [slide];
+    const overflow = layoutPitchPage(deck, slide, index).marks.some(mark => mark.kind === 'text' && mark.minSize !== undefined
+      && !fitCompletePitchText(mark.text, mark.box.w - .1, mark.box.h, mark.size, measure, mark.balanced, mark.minSize).fits);
+    if (!overflow) return [slide];
+
+    let pair = proposedSplit(slide);
+    if (!pair) {
+      const [milestone] = slide.milestones;
+      const runs = pitchTextRuns(milestone.body);
+      const text = runs.map(run => run.text).join('');
+      const glyphs = Array.from(text);
+      if (glyphs.length < 2) return [slide];
+      const middle = glyphs.slice(0, Math.ceil(glyphs.length / 2)).join('').length;
+      const bodies = [slicePitchRuns(runs, 0, middle), slicePitchRuns(runs, middle)];
+      pair = [{ ...slide, milestones: [{ ...milestone, body: encodePitchRuns(bodies[0]) }] },
+        { ...slide, milestones: [{ ...milestone, body: encodePitchRuns(bodies[1]) }] }];
+    }
+    const next = continuationPage(pair[1], deck);
+    const id = uniqueContinuationId(next.id, ids);
+    ids.add(id);
+    changed = true;
+    return [...splitTimeline(pair[0], index), ...splitTimeline({ ...next, id }, index + 1)];
+  }
+  const slides = deck.slides.flatMap((slide, index) => eligible && !eligible.has(slide.id) ? [slide] : splitTimeline(slide, index));
+  return changed ? { ...deck, slides } : deck;
+}
+
 export function splitPitchDeckPage(deck: PitchDeck, slideId: string, allowFittingPage = false): PitchDeck {
   const index = deck.slides.findIndex(slide => slide.id === slideId);
   if (index < 0) return deck;
@@ -650,7 +687,7 @@ export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string, options?
   };
 }
 
-type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold'>;
+type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold' | 'complete'>;
 const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'src', 'alt', 'fit']);
 const oneLine = (text: string) => plainPitchText(text).replace(/\s+/g, ' ').trim();
 const wordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
@@ -781,6 +818,12 @@ function fittingCopy(value: string, text: string, fits: (text: string) => boolea
 
 /** Compact new drafts with the shared canvas metrics, keeping complete excerpts in notes. */
 export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<string>): PitchDeck {
+  const paged = paginatePitchTimelines(deck, eligible);
+  if (eligible && paged !== deck) {
+    const originalIds = new Set(deck.slides.map(({ id }) => id));
+    eligible = new Set([...eligible, ...paged.slides.flatMap(({ id }) => originalIds.has(id) ? [] : [id])]);
+  }
+  deck = paged;
   const issues = auditPitchDeck(deck);
   const photoFallback = new Set(issues.filter(issue => issue.kind === 'missing-photo' && issue.autoFixable).map(issue => issue.slideId));
   const comparisonFallback = new Set(issues.filter(issue => issue.kind === 'crowded-comparison').map(issue => issue.slideId));
@@ -796,7 +839,7 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
     for (let pass = 0; pass < 3; pass++) {
       const marks = generatedTextMarks(deck, slide, index).filter(mark => {
         const text = plainPitchText(mark.text);
-        return !fitsGeneratedText(text, mark, unbrokenUrl.test(text));
+        return (!mark.complete || unbrokenUrl.test(text)) && !fitsGeneratedText(text, mark, unbrokenUrl.test(text));
       });
       if (!marks.length) break;
       let changed = false;

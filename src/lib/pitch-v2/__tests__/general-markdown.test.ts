@@ -223,7 +223,7 @@ describe('general Markdown decks', () => {
     const source = '# 校招流程\n---\n## 岗位汇总\n' + table;
     const deck = await deckFrom(source);
     const tables = deck.slides.filter(slide => slide.kind === 'comparison');
-    expect(tables.map(slide => slide.title)).toEqual(['岗位汇总(1/2)', '岗位汇总(2/2)']);
+    expect(tables.map(slide => slide.title)).toEqual(['岗位汇总（1/2）', '岗位汇总（2/2）']);
     expect(tables.map(slide => deck.slides.indexOf(slide))).toEqual([1, 2]);
     const expected = [rows.slice(0, 4), rows.slice(4)];
     tables.forEach((slide, index) => {

@@ -140,16 +140,19 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
   }
 }
 
-const privateTableHeader = (cell: string) => isPitchContactHeader(cell)
-  || /^(?:保密底价|底价|内部价|内部备注|reservation price|confidential price)$/i.test(cell);
+const normalizedSheetHeader = (cell: string) => cell.normalize('NFKC').replace(/\s+/g, ' ');
+const privatePriceHeader = /^(?:保密(?:底)?价|底价|内部价(?:格)?|reservation price|confidential price|internal price)$/i;
+const privateTableHeader = (cell: string) => isPitchContactHeader(cell) || privatePriceHeader.test(cell) || cell === '内部备注';
 
 function publicSheetRows(rows: unknown[][]) {
-  const cells = rows.map(row => Array.from(row, cell => String(cell ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim()));
-  const privateSection = cells.findIndex(row => row.filter(Boolean).length === 1 && row.some(cell => privateTableHeader(cell) || privatePitchPattern.test(cell)));
-  const heading = cells.find(row => row.some(Boolean)) ?? [];
+  const cells = rows.map(row => Array.from(row, cell => String(cell ?? '').trim()));
+  const headings = cells.map(row => row.map(normalizedSheetHeader));
+  const privateSection = headings.findIndex(row => row.filter(Boolean).length === 1
+    && row.some(cell => !privatePriceHeader.test(cell) && (privateTableHeader(cell) || privatePitchPattern.test(cell))));
+  const heading = headings.find(row => row.some(Boolean)) ?? [];
   const privateColumns = new Set([
     ...heading.flatMap((cell, index) => privateTableHeader(cell) || privatePitchPattern.test(cell) ? [index] : []),
-    ...cells.flatMap(row => row.flatMap((cell, index) => privateTableHeader(cell) ? [index] : [])),
+    ...headings.flatMap(row => row.flatMap((cell, index) => privateTableHeader(cell) ? [index] : [])),
   ]);
   let removed = privateColumns.size > 0 || privateSection >= 0;
   let redactedContact = false;
@@ -159,7 +162,7 @@ function publicSheetRows(rows: unknown[][]) {
       const sanitized = cleanPitchText(cell);
       removed ||= sanitized.privateMaterial;
       redactedContact ||= sanitized.redactedContact;
-      return sanitized.text.slice(0, 150);
+      return sanitized.text.replace(/[\t\r\n]+/g, ' ').slice(0, 150);
     }));
   return { rows: safe, removed, redactedContact };
 }

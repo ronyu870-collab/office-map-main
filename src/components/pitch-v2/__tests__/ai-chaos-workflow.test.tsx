@@ -74,7 +74,7 @@ it.each([
   await screen.findByText('第 1 轮 · 最多 2 轮');
   expect(api).toHaveBeenCalledOnce();
   expect(api.mock.calls[0][1]).toMatchObject({
-    scenario: to, prompt: prompt.normalize('NFKC'), round: 1, askedQuestionIds: [], answers: [],
+    scenario: to, prompt, round: 1, askedQuestionIds: [], answers: [],
     pinnedBuildingIds: undefined, handoff: undefined, projectId: undefined, aiEvidence: undefined,
     intake: { materials: [{ name: attachment.name, text: details }] },
   });
@@ -196,7 +196,7 @@ it('rejects garbled attachments, retries only failed reads, and keeps exactly on
   click('开始引导');
   await screen.findByText('第 1 轮 · 最多 2 轮');
   expect(api.mock.calls[0][1]).toMatchObject({ intake: { materials: [
-    { name: legal.name, text: details.normalize('NFKC') }, { name: temporarilyUnavailable.name, text: '交付条件须经业主确认' },
+    { name: legal.name, text: details }, { name: temporarilyUnavailable.name, text: '交付条件须经业主确认' },
   ] } });
 });
 

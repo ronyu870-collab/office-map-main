@@ -164,6 +164,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     variant: z.enum(pitchVariants.agenda),
     items: z.array(z.object({ title: text, summary: text.optional() })).min(2).max(6),
     activeIndex: z.number().int().min(0).max(5).optional(),
+    startAt: z.number().int().min(1).max(99).optional(),
     image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
@@ -479,7 +480,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       experience: text,
       credentials: z.array(text).min(1).max(2),
       lead: z.boolean().optional(),
-    })).min(2).max(4),
+    })).min(1).max(4),
     supportNote: text.optional(),
   }),
   baseSlide.extend({

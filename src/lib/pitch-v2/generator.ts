@@ -1,9 +1,10 @@
+import { distinctPitchSections, pitchSectionKey, pitchSectionTitle, visiblePitchCopy } from './document-copy';
 import { buildDocumentPresentation } from './guided-outline';
 import { documentLanguage, documentText, markdownSource } from './markdown-deck';
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, extractBriefMaterial, modelPitchBrief } from './brief-material';
 import { createBidPage } from './bid-pages';
-import { businessShellMedia, createBusinessSlide, createDocumentPage, isBusinessSlideKind } from './business-slides';
+import { businessShellMedia, createBusinessSlide, createDocumentPage, isBusinessSlideKind, orderDocumentNavigation } from './business-slides';
 import { pitchLocationFromCandidates } from './location-catalog';
 import { assertHandoffReplay } from './source-replay';
 import { englishPitchCopy, ensureEnglishPitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
@@ -239,10 +240,10 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
         recommendation: intro ? `${intro}\n${short(summaryLine, 64)}` : short(summaryLine, 90) };
     }
     case 'agenda': {
-      const items = plan.slides
-        .filter(item => item.kind !== 'cover' && item.kind !== 'agenda' && item.kind !== 'closing-contact')
-        .slice(0, 6)
-        .map(item => ({ title: short(item.title, 28), summary: short(item.purpose, 48) }));
+      const items = outlineAgenda(plan).slice(0, 6).map(title => ({
+        title: short(title, 28),
+        summary: visiblePitchCopy(plan.slides.find(item => pitchSectionKey(item.title) === pitchSectionKey(title))?.purpose),
+      }));
       return {
         ...base, kind, variant: draft.variant as SlideOf<'agenda'>['variant'],
         subtitle: plan.title, activeIndex: 0, image: colliersDefaultMedia('agenda'),
@@ -253,7 +254,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
       };
     }
     case 'chapter-divider':
-      return { ...base, kind, variant: draft.variant as SlideOf<'chapter-divider'>['variant'], chapter: index,
+      return { ...base, kind, variant: draft.variant as SlideOf<'chapter-divider'>['variant'], title: pitchSectionTitle(base.title), chapter: outlineChapter(plan, base.title, index),
         verdict: purpose, agenda: ['核对选址优先级', '比较候选楼宇', '明确首轮谈判事项'],
         ...(draft.variant === 'colliers-midnight' ? { image: colliersDefaultMedia('divider-midnight') }
           : draft.variant === 'colliers-light' ? { image: colliersDefaultMedia('divider-light') } : {}) };
@@ -515,6 +516,17 @@ function pendingPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan): SlideOf<
   }] };
 }
 
+function outlineAgenda(plan: PitchOutlinePlan) {
+  const chapters = plan.slides.filter(item => item.kind === 'chapter-divider');
+  const body = plan.slides.filter(item => !shellKinds.has(item.kind));
+  return distinctPitchSections((chapters.length >= 2 ? chapters : [...chapters, ...body]).map(item => item.title));
+}
+
+function outlineChapter(plan: PitchOutlinePlan, title: string, fallback: number) {
+  const index = outlineAgenda(plan).findIndex(value => pitchSectionKey(value) === pitchSectionKey(title));
+  return index >= 0 ? index + 1 : fallback;
+}
+
 function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: number, sourced: boolean,
   recommendation?: string, internal = false): PitchSlide | undefined {
   const { id, title, kind, purpose, variant } = draft;
@@ -527,7 +539,6 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
       : { message: '欢迎与顾问团队联系', ...(!isColliersShellVariant(variant) && { image: pitchPhotos.closing }) }),
   };
   if (!sourced) return;
-  const body = plan.slides.filter(item => !shellKinds.has(item.kind));
   switch (kind) {
     case 'cover': return {
       id, title, kind, variant: variant as SlideOf<'cover'>['variant'],
@@ -537,8 +548,7 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
       ...(plan.quarterLabel && !internal && { subtitle: plan.quarterLabel }),
     };
     case 'agenda': {
-      const chapters = plan.slides.filter(item => item.kind === 'chapter-divider');
-      const items = (chapters.length >= 2 ? chapters : body).slice(0, 6).map(item => ({ title: item.title }));
+      const items = outlineAgenda(plan).slice(0, 6).map(title => ({ title }));
       if (items.length < 2) items.push(...(items.length ? [{ title: pitchCopy(plan.language, '后续事项', 'Follow-up') }]
         : [{ title: pitchCopy(plan.language, '主要结论', 'Findings') }, { title: pitchCopy(plan.language, '后续事项', 'Follow-up') }]));
       return { id, title, kind, variant: variant as SlideOf<'agenda'>['variant'], items, subtitle: manual,
@@ -548,9 +558,10 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
       const next = plan.slides.slice(plan.slides.indexOf(draft) + 1);
       const end = next.findIndex(item => shellKinds.has(item.kind));
       const section = next.slice(0, end >= 0 ? end : undefined).slice(0, 3);
-      const agenda = section.map(item => item.title);
-      return { id, title, kind, variant: variant as SlideOf<'chapter-divider'>['variant'], chapter,
-        verdict: manual ?? section[0]?.title ?? purpose, agenda: agenda.length ? agenda : [purpose], ...(internal && { image: businessShellMedia(kind, plan.language) }) };
+      const agenda = distinctPitchSections(section.map(item => item.title)).filter(item => pitchSectionKey(item) !== pitchSectionKey(title));
+      return { id, title: pitchSectionTitle(title), kind, variant: variant as SlideOf<'chapter-divider'>['variant'],
+        chapter: outlineChapter(plan, title, chapter),
+        verdict: visiblePitchCopy(manual) ?? '—', agenda: agenda.length ? agenda : ['—'], ...(internal && { image: businessShellMedia(kind, plan.language) }) };
     }
   }
 }
@@ -634,10 +645,12 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       && (isBusinessSlideKind(draft.kind) || source.get(draft.id)?.kind === draft.kind));
     const slides = allowed.map(draft => {
       const original = source.get(draft.id);
-      const title = safe(draft.title) || original?.title || fallback;
+      const requestedTitle = safe(draft.title) || original?.title || fallback;
+      const title = draft.kind === 'chapter-divider' ? pitchSectionTitle(requestedTitle) : requestedTitle;
       const purpose = safe(draft.purpose);
       const base = { id: draft.id, title };
-      const overrides = draft.manualPurpose && purpose ? { subtitle: purpose } : {};
+      const overrides = draft.manualPurpose && purpose
+        ? draft.kind === 'chapter-divider' ? { verdict: purpose } : { subtitle: purpose } : {};
       if (original && original.kind === draft.kind) {
         return { ...original, ...base, ...overrides, variant: draft.variant } as PitchSlide;
       }
@@ -653,7 +666,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       }
       return createDocumentPage({ ...base, blocks: purpose ? [{ kind: 'text', text: purpose }] : [] }, confirmed.language);
     });
-    const pages = slides.length ? slides : document.slides;
+    const pages = orderDocumentNavigation(slides.length ? slides : document.slides, document.sectionTitles);
     const write = privateBrief ? undefined : options.write;
     const written = document.translationSources.size
       ? await translateDocumentPages(pages, document.translationSources, write)
