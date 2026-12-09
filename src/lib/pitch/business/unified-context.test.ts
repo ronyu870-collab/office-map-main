@@ -64,18 +64,19 @@ function fixture(options: Options = {}) {
     return { allowed: true, version: 'business-research/1', permission_revision: v, export: true, records };
   };
   const rpc = vi.fn((method: string, args: Args) => {
+    const queryMethod = method.replace(/^pitch_query_/, 'ai_query_');
     let data: unknown;
-    if (method === 'ai_query_authority') {
+    if (queryMethod === 'ai_query_authority') {
       authorityReads++;
       data = { allowed: true, access_policy: 'admin-only/1', actor_id: id(1000), effective_user_id: id(1000), session_id: id(1001),
         policy_version: 'policy/1', permission_revision: options.revokeOnDelivery && authorityReads > 1 ? 'b'.repeat(64) : v,
         capabilities: ['query:catalog', 'query:brochure', 'query:quarter', ...(!options.noExport ? ['export:internal'] : [])],
         fields: options.restrictedFactual ? ['totalArea', 'vacantArea'] : allFields,
         all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [] };
-    } else if (method === 'ai_query_available_periods') {
+    } else if (queryMethod === 'ai_query_available_periods') {
       data = { version: 'authorized-periods/1', permission_revision: v, read_at: source, inventory_time: 'current_catalog',
         fields: args.p_fields, truncated: false, periods: [q2] };
-    } else if (method === 'ai_query_snapshot_read') {
+    } else if (queryMethod === 'ai_query_snapshot_read') {
       const fields = args.p_fields ?? [], periods = args.p_periods ?? [];
       const rows = catalogRows.filter(row => (!args.p_building_ids || args.p_building_ids.includes(row.id)) && (!args.p_submarkets || args.p_submarkets.includes(row.submarket)))
         .map(row => ({ id: row.id, name: row.name, submarket: row.submarket, grade: row.grade, is_active: true, tracking_scope: 'tracked', version: v,

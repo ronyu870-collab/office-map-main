@@ -2,8 +2,23 @@
 import {readFile} from 'node:fs/promises';
 import {addSnapshotFixture} from '../ai-query-authority/snapshot-fixture.mjs';
 import {installAi5QuarterlyFixture} from '../ai-query-authority/ai5-fixture.mjs';
+
+const load=file=>readFile(new URL('../../migrations/'+file,import.meta.url),'utf8');
+
+export async function ensurePitchExecutionMigrations(sql) {
+ const { rows: [state] } = await sql.query(`select
+   to_regprocedure('private.ai_query_authority(uuid,uuid,uuid)') is not null as ai,
+   to_regprocedure('private.pitch_query_authority(uuid,uuid,uuid)') is not null as pitch,
+   to_regprocedure('private.ai_model_budget(uuid,uuid,uuid,text,jsonb)') is not null as ai_budget,
+   to_regprocedure('public.pitch_model_budget(uuid,uuid,uuid,text,jsonb)') is not null as pitch_budget`);
+ if (!state.ai) return false;
+ if (!state.pitch) await sql.query(await load('20261209082014_studio_data_execution.sql'));
+ if (state.ai_budget && !state.pitch_budget) await sql.query(await load('20261209082643_studio_model_budget.sql'));
+ return true;
+}
+
 export async function installPitchDataFixture(db) {
- const load=file=>readFile(new URL('../../migrations/'+file,import.meta.url),'utf8');
+ if (await ensurePitchExecutionMigrations(db.setup)) return;
  for(const file of ['20261113003933_ai_query_audit_foundation.sql','20261113023341_ai_query_authority.sql','20261113063257_ai_query_internal_export_grant.sql'])await db.setup.query(await load(file));
  // Keep the exact current admin-only authority; other audit-console functions are outside this fixture.
  const admin=await load('20261113123123_ai_admin_only_access.sql');
@@ -17,4 +32,5 @@ export async function installPitchDataFixture(db) {
  if(!wrapper)throw new Error('Missing reviewed period wrapper');
  await db.setup.query(wrapper);
  await db.setup.query('revoke all on function private.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]),public.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]) from public,anon,authenticated;grant execute on function private.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]),public.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]) to service_role');
+ await ensurePitchExecutionMigrations(db.setup);
 }

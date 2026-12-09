@@ -12,7 +12,11 @@ const removeReceipt = saveReceipt.pick({ id: true });
 // Both service-only RPCs commit the mutation and its private.pitch_events
 // entry together. Return success only after the transaction confirms the ID.
 
-export const GET = withPitchTeamSession(async ({ client, userClient, request, userId }) => {
+export const GET = withPitchTeamSession(async ({ client, userClient, request, userId, sessionId }) => {
+  const access = await client.rpc('pitch_v2_team_has_access', { p_actor: userId, p_session: sessionId })
+    .abortSignal(request.signal);
+  if (access.error) return failed();
+  if (access.data !== true) return noAccess();
   const [visible, role] = await Promise.all([
     userClient.from(table).select('id,slide,created_by').order('created_at', { ascending: false }).order('id').limit(60).abortSignal(request.signal),
     client.from('user_roles').select('role').eq('user_id', userId).abortSignal(request.signal).maybeSingle(),

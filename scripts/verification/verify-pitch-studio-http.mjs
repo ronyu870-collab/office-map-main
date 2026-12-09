@@ -7,6 +7,7 @@ import {verifyPitchWorkspace} from './pitch-workspace-scenarios.mjs';
 import {verifyPitchBusiness} from './pitch-business-scenarios.mjs';
 import {verifyPitchDocumentDelivery} from './pitch-document-delivery-scenarios.mjs';
 import { loadPitchMigrations } from '../../supabase/tests/pitch-studio/migrations.mjs';
+import { ensurePitchExecutionMigrations } from '../../supabase/tests/pitch-studio/business-data-fixture.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { readFile, mkdir, open } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -47,6 +48,7 @@ try {
    grant select on public.user_roles to service_role;
  `);
  await loadPitchMigrations(db);
+ await ensurePitchExecutionMigrations(db);
  await db.query("notify pgrst,'reload schema'");
  const owner=await person('editor'),other=await person('editor'),viewer=await person('viewer'),admin=await person('admin');
  const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:settings.API_URL,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:settings.ANON_KEY,SUPABASE_SECRET_KEY:settings.SERVICE_ROLE_KEY,PITCH_STUDIO_ENABLED:'true',DEEPSEEK_API_KEY:'',OPENAI_API_KEY:'',NEXT_PUBLIC_AMAP_KEY:'syntheticfixture'};
@@ -58,8 +60,11 @@ try {
  await check('real Auth denies anonymous, malformed, forged and simulated identities',async()=>{
    assert.equal((await call(null,{action:'catalog'})).status,401);
    assert.equal((await call({token:'invalid'},{action:'catalog'})).status,401);
-   assert.equal((await call(owner,{action:'catalog'},false,{'x-colliers-impersonate-user':owner.id})).status,401);
-   assert.equal((await call(admin,{action:'catalog'},false,{'x-colliers-impersonate-user':owner.id})).status,401);
+   for (const actor of [owner,admin]) {
+     const simulated=await call(actor,{action:'catalog'},false,{'x-colliers-impersonate-user':owner.id});
+     assert.equal(simulated.status,403);
+     assert.equal(simulated.body.code,'PITCH_IMPERSONATION');
+   }
  });
  await check('default closed pilot and ungranted role ignore forged user_metadata admin',async()=>{
    assert.equal((await call(owner,{action:'catalog'})).status,403);await db.query('update private.pitch_control set enabled=true');

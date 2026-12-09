@@ -7,6 +7,7 @@ import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai
 import { loadDataAuthority, verifyQueryIdentity } from '@/src/lib/business-core';
 import { parseModelJson } from '@/src/lib/intelligence/modelJson.mjs';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
+import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { cleanPitchText } from './intake';
 import { pitchWritingStyle } from './locale';
@@ -17,16 +18,16 @@ import { isNonOfficePitchScenario } from './scenarios';
 import { checkPitchAuthority, createPitchDataPort } from './server-data';
 
 const auth = { persistSession: false, autoRefreshToken: false };
-const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization' };
+const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization, X-Colliers-Impersonate-User' };
 
 export function pitchJson(body: unknown, status = 200) {
   return Response.json(body, { status, headers: privateHeaders });
 }
 
 async function verifiedPitchSession(request: Request) {
+  if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new Error('PITCH_IMPERSONATION');
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token || token.length > 16377) throw new Error('QUERY_UNAUTHENTICATED');
-  if (process.env.PITCH_STUDIO_V2_ENABLED !== 'true') throw new Error('QUERY_DENIED');
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const secret = process.env.SUPABASE_SECRET_KEY;
   if (!url || !secret) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
@@ -35,6 +36,8 @@ async function verifiedPitchSession(request: Request) {
   });
   const client = createClient(url, secret, { auth, global: { fetch: noStoreFetch } });
   const actor = await verifyQueryIdentity(request, client);
+  if (actor.actorId !== actor.effectiveUserId) throw new Error('PITCH_IMPERSONATION');
+  if (process.env.PITCH_STUDIO_V2_ENABLED !== 'true') throw new Error('QUERY_DENIED');
   const getUserClient = () => {
     const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
     if (!key) throw new Error('QUERY_READ_UNAVAILABLE');
@@ -45,7 +48,7 @@ async function verifiedPitchSession(request: Request) {
 
 async function authenticate(request: Request) {
   const { client, actor, getUserClient } = await verifiedPitchSession(request);
-  const authority = await loadDataAuthority(client, actor, request.signal);
+  const authority = await loadDataAuthority(client, actor, request.signal, 'pitch');
   if (!authority.grants.includes('query:catalog') || !authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
 
   const context = { request, client, actor, authority };
@@ -69,7 +72,8 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
-      if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有查看选址资料的权限。' }, 403);
+      if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再打开 PPT Studio。', code }, 403);
+      if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用 PPT Studio 的权限。' }, 403);
       if (code === 'PITCH_HANDOFF_CHANGED' || code === 'PITCH_SOURCE_CHANGED') return pitchJson({ error: '引用资料已发生变化，请返回来源重新审阅。' }, 409);
       if (code === 'PITCH_HANDOFF_TOO_LARGE') return pitchJson({ error: '交接资料超过 120 页。请在来源处拆分后再生成。' }, 422);
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
@@ -86,12 +90,13 @@ export function withPitchTeamSession(handler: (context: {
   return async (request: Request) => {
     try {
       const { client, actor, getUserClient } = await verifiedPitchSession(request);
-      if (actor.actorId !== actor.effectiveUserId) return pitchJson({ error: '请切回本人账号' }, 403);
       return await handler({ request, client, userClient: getUserClient(), userId: actor.actorId, sessionId: actor.sessionId });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      return pitchJson({ error: code === 'QUERY_UNAUTHENTICATED' ? '请登录' : '团队收藏暂不可用' },
-        code === 'QUERY_UNAUTHENTICATED' ? 401 : code === 'QUERY_DENIED' ? 403 : 503);
+      if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再使用团队收藏。', code }, 403);
+      if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '登录已失效，请重新登录。' }, 401);
+      if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用团队收藏的权限。' }, 403);
+      return pitchJson({ error: '团队收藏暂时无法打开，请重试。' }, 503);
     }
   };
 }
@@ -162,6 +167,7 @@ async function writePitchJson(context: PitchRequestContext, input: {
     const model = controlledSdkModel({
       client, identity: actor, control, requestId, signal, classification: 'internal',
       workload: 'pitch-writing',
+      pitchPermissionRevision: authority.permissionRevision,
       ...(slow && { complexity: { mode: 'slow', reasoningEffort: 'low' } }),
       checkAuthority: current => checkPitchAuthority(context, current),
     });

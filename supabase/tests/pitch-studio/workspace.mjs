@@ -68,7 +68,7 @@ function ctx(uid, connection = db.setup) {
             try {
               if (name === "pitch_studio_access")
                 return { data: await db.rpc(uid, args.p_input, connection), error: null };
-              const keys = rpcOrder[name];
+              const keys = rpcOrder[name.replace(/^pitch_query_/, 'ai_query_')];
               assert.ok(keys);
               const query = `select public.${name}(${keys.map((_, i) => "$" + (i + 1)).join(",")}) result`;
               const result = await connection.query(

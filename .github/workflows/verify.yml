@@ -293,6 +293,7 @@ jobs:
           node supabase/tests/pitch-studio/business.mjs
           node supabase/tests/pitch-studio/workspace.mjs
           node supabase/tests/pitch-studio/ai.mjs
+          node supabase/tests/pitch-studio/admin-default.mjs
         env:
           PITCH_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
 

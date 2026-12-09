@@ -87,13 +87,14 @@ export function normalizeSnapshot(input:unknown,plan:QueryPlan,authority:DataAut
 async function readSnapshots(client:SupabaseClient,identity:VerifiedQueryIdentity,authority:DataAuthority,plan:QueryPlan,
   signal:AbortSignal,read:ReturnType<typeof describePlanRead>):Promise<FactSnapshot[]> {
   authorizePlan(plan,authority);
-  if(identity.actorId!==authority.actorId||identity.effectiveUserId!==authority.effectiveUserId||identity.sessionId!==authority.sessionId||identity.expiresAt<=Date.now())throw new Error('QUERY_DENIED');
-  const {data,error}=await client.rpc('ai_query_snapshot_read',{
+  if(identity.actorId!==authority.actorId||identity.effectiveUserId!==authority.effectiveUserId||identity.sessionId!==authority.sessionId)throw new Error('QUERY_DENIED');
+  if(identity.expiresAt<=Date.now())throw new Error(authority.source==='pitch'?'QUERY_UNAUTHENTICATED':'QUERY_DENIED');
+  const {data,error}=await client.rpc(authority.source==='pitch'?'pitch_query_snapshot_read':'ai_query_snapshot_read',{
     p_actor:identity.actorId,p_effective:identity.effectiveUserId,p_session:identity.sessionId,p_permission_revision:authority.permissionRevision,
     p_fields:read.fields,p_periods:read.periods,p_inventory:plan.scope.inventory,p_submarkets:plan.scope.submarkets??null,p_building_ids:plan.scope.buildingIds??null,
   }).abortSignal(signal);
   signal.throwIfAborted();
-  if(error)throw new Error(error.code==='42501'?'QUERY_DENIED':error.code==='54000'?'QUERY_SCOPE_REQUIRES_BACKGROUND_JOB':'QUERY_READ_UNAVAILABLE');
+  if(error)throw new Error(error.code==='PT401'?'QUERY_UNAUTHENTICATED':error.code==='42501'?'QUERY_DENIED':error.code==='54000'?'QUERY_SCOPE_REQUIRES_BACKGROUND_JOB':'QUERY_READ_UNAVAILABLE');
   return normalizeSnapshot(data,plan,authority,read);
 }
 

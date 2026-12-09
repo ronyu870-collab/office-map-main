@@ -13,8 +13,7 @@ import { buildResultChart } from '@/src/lib/intelligence/query/charts';
 import { loadLeaseSnapshot, buildLeaseResult, authorizeLeasePlan } from '@/src/lib/intelligence/lease/research';
 import { leasePlanSchema } from '@/src/lib/intelligence/lease/protocol';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
-import type { PitchContext } from '../data/store';
-import { digest } from '../data/store';
+import { digest, pitchRpc, type PitchContext } from '../data/store';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';
 import { comparisonResultKey } from '../comparison';
 import { FIELD_MAP } from '@/src/lib/comparisonFields';
@@ -30,11 +29,12 @@ export type PitchDataSnapshot = { adapter: 'pitch-data/1'; binding: DataBinding;
 const rejected=(detail:string):never=>{throw new DocumentError('PITCH_DATA_UNAVAILABLE',detail);};
 const hash=(v:unknown)=>digest(new TextEncoder().encode(JSON.stringify(v)));
 export async function searchPitchBuildings(ctx:PitchContext,q:string,offset:number) {
-  const authority=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal);
+  await pitchRpc(ctx,{action:'catalog'});
+  const authority=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal,'pitch');
   const plan=parseQueryPlan({operation:'list',scope:{inventory:'all_authorized'},fields:[],period:null});
   const snapshots=await readQuerySnapshots(ctx.client,ctx.identity,authority,plan,ctx.signal);
   const rows=executeQueryPlan(plan,snapshots).table.rows.filter(r=>r.cells.name?.kind==='text'&&r.cells.name.value.normalize('NFKC').toLowerCase().includes(q.normalize('NFKC').toLowerCase()));
-  const fresh=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal);if(fresh.permissionRevision!==authority.permissionRevision)throw new Error('QUERY_DENIED');
+  const fresh=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal,'pitch');if(fresh.permissionRevision!==authority.permissionRevision)throw new Error('QUERY_DENIED');
   return {items:rows.slice(offset,offset+30).map(r=>({id:r.entityId,name:r.cells.name.kind==='text'?r.cells.name.value:''})),next:rows.length>offset+30?offset+30:null};
 }
 /** A reviewed adapter owns every query/metric. Business templates receive only SlideContent and an immutable receipt. */
@@ -47,6 +47,10 @@ function comparedGroups(p: DynamicParameters) {
   return [...groups].map(([key, buildingIds]) => ({ buildingIds,
     period: { year: Number(key.slice(0, 4)), quarter: Number(key.at(-1)) } }));
 }
+export function pitchQuarterAuthoritySource(p: DynamicParameters): 'pitch' | undefined {
+  return p.researchScope || p.researchView || p.analysisResult || p.aiEvidence ? undefined : 'pitch';
+}
+
 export function quarterPlans(p: DynamicParameters): QueryPlan[] {
   if (p.researchScope) return rejected('季度研究的城市样本须由服务端读取。');
   if (p.analysisResult) return [analysisPlanAtPeriod(p.analysisResult.plan, p.period)];
@@ -237,7 +241,8 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
     binding={domain:'lease',permissionRevision:snapshot.permission_revision,policyVersion:'lease-research/1'};
     const fresh=await loadLeaseSnapshot(ctx.client,ctx.identity,ctx.signal);if(!fresh.export||fresh.permission_revision!==binding.permissionRevision)throw new Error('QUERY_DENIED');
   }else {
-    const authority=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal);if(!authority.grants.includes('export:internal'))throw new Error('QUERY_DENIED');
+    const source=pitchQuarterAuthoritySource(p);
+    const authority=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal,source);if(!authority.grants.includes('export:internal'))throw new Error('QUERY_DENIED');
     if (p.analysisResult) {
       const plan = verifiedAnalysisPlan ?? (await readAnalysisPlan(ctx, p.analysisResult.requestId, p.analysisResult.resultId)).plan;
       if (compareOutline || JSON.stringify(plan) !== JSON.stringify(p.analysisResult.plan)) throw new Error('PITCH_HANDOFF_CHANGED');
@@ -279,7 +284,7 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
       results.push(resultViewSchema.parse(result));
     }
     binding={domain:'quarter',permissionRevision:authority.permissionRevision,policyVersion:authority.policyVersion};
-    const fresh=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal);if(fresh.permissionRevision!==binding.permissionRevision||!fresh.grants.includes('export:internal'))throw new Error('QUERY_DENIED');
+    const fresh=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal,source);if(fresh.permissionRevision!==binding.permissionRevision||!fresh.grants.includes('export:internal'))throw new Error('QUERY_DENIED');
   }
   if (p.researchView) {
     const { quarterlyViewSlides } = await import('./quarterly-view');

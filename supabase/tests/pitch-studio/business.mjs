@@ -19,7 +19,7 @@ const rpcOrder={ai_lease_research_snapshot:['p_actor','p_effective','p_session']
   ai_query_audit_append: ['p_request_id','p_event_id','p_kind','p_payload_digest','p_cipher'],
   ai_query_result_read: ['p_actor','p_effective','p_session','p_request_id','p_action'],
   ai_query_result_sources_allowed: ['p_actor','p_effective','p_session','p_request_id','p_permission_revision','p_sources']};
-function ctx(uid){return {identity:{actorId:uid,effectiveUserId:uid,sessionId:sessionFor(uid),expiresAt:Date.now()+600000},signal:new AbortController().signal,client:{rpc(name,args){return {async abortSignal(){try{if(name==='pitch_studio_access')return {data:await db.rpc(uid,args.p_input),error:null};if(name.endsWith('_operational'))return {data:null,error:{code:'PGRST202',message:name+' is unavailable in the audit fixture'}};const keys=rpcOrder[name];assert.ok(keys);const query=`select public.${name}(${keys.map((_,i)=>'$'+(i+1)).join(',')}) result`;const result=await db.setup.query(query,keys.map(k=>['p_periods','p_sources'].includes(k)?JSON.stringify(args[k]):args[k]));return {data:result.rows[0].result,error:null};}catch(e){return {data:null,error:{code:e.code,message:e.message}};}}};},storage:{from(){return {async upload(path,bytes){if(files.has(path))return {error:{message:'exists'}};files.set(path,new Uint8Array(bytes));return {error:null};},async download(path){const bytes=files.get(path);return bytes?{data:new Blob([bytes]),error:null}:{data:null,error:{message:'missing'}};}};}}}};}
+function ctx(uid){return {identity:{actorId:uid,effectiveUserId:uid,sessionId:sessionFor(uid),expiresAt:Date.now()+600000},signal:new AbortController().signal,client:{rpc(name,args){return {async abortSignal(){try{if(name==='pitch_studio_access')return {data:await db.rpc(uid,args.p_input),error:null};if(name.endsWith('_operational'))return {data:null,error:{code:'PGRST202',message:name+' is unavailable in the audit fixture'}};const keys=rpcOrder[name.replace(/^pitch_query_/, 'ai_query_')];assert.ok(keys);const query=`select public.${name}(${keys.map((_,i)=>'$'+(i+1)).join(',')}) result`;const result=await db.setup.query(query,keys.map(k=>['p_periods','p_sources'].includes(k)?JSON.stringify(args[k]):args[k]));return {data:result.rows[0].result,error:null};}catch(e){return {data:null,error:{code:e.code,message:e.message}};}}};},storage:{from(){return {async upload(path,bytes){if(files.has(path))return {error:{message:'exists'}};files.set(path,new Uint8Array(bytes));return {error:null};},async download(path){const bytes=files.get(path);return bytes?{data:new Blob([bytes]),error:null}:{data:null,error:{message:'missing'}};}};}}}};}
 const owner=ctx(OWNER),ordinary=ctx(OTHER),admin=ctx(ADMIN);let category;const ids={};
 async function asset(kind,index=0,who=owner,language='zh') {
  const fixture=businessFixture(kind,index,language),bytes=new TextEncoder().encode(fixture.content.title+'\n隔离合成资料，不代表真实业务事实。');
@@ -541,7 +541,7 @@ try {
  await check('matching chapter queries share one official snapshot without mixing research and plain text', async () => {
    let snapshotsRead = 0;
    const ctx = { ...admin, client: { ...admin.client, rpc(name, args) {
-     if (name === 'ai_query_snapshot_read') snapshotsRead++;
+     if (name.endsWith('_query_snapshot_read')) snapshotsRead++;
      return admin.client.rpc(name, args);
    } } };
    const section = { mode: 'dynamic', parameters: dynamicFixture };

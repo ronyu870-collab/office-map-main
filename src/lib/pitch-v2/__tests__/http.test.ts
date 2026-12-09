@@ -52,7 +52,7 @@ it('纠正一次不完整 JSON，接受单个有围栏的对象，每次发送�
   expect(bodies[0]).toMatchObject({ max_tokens: 4096, reasoning_effort: 'low', thinking: { type: 'enabled' } });
   expect(bodies[1].messages[0].content).toContain('输出格式需要纠正');
   expect(bodies[1].messages.slice(1)).toEqual(bodies[0].messages.slice(1));
-  const budget = db.calls.filter(call => call.name === 'ai_model_budget');
+  const budget = db.calls.filter(call => call.name === 'pitch_model_budget');
   expect(budget.map(call => call.args.p_action)).toEqual(['reserve', 'settle', 'reserve', 'settle']);
   expect(new Set(budget.map(call => call.args.p_request_id)).size).toBe(1);
 });
@@ -84,6 +84,15 @@ it('超时、提供方故障或未配置时直接降级', async () => {
   vi.stubEnv('DEEPSEEK_API_KEY', '');
   await expect(pitchWriting(context)({ stage: 'outline', brief: '{}' })).resolves.toBeUndefined();
   expect(fetchProvider).toHaveBeenCalledOnce();
+});
+
+it('可写稿的账号被明确禁止外发时，不向模型提供方发送正文', async () => {
+  const { db, context, fetchProvider } = setup();
+  db.settings.pitchExternalAi = false;
+  await expect(pitchWriting(context)({ stage: 'outline', brief: '{}' })).resolves.toBeUndefined();
+  expect(db.calls.some(call => call.name === 'pitch_query_authority')).toBe(true);
+  expect(db.calls.filter(call => call.name === 'pitch_model_budget').map(call => call.args.p_action)).toEqual(['reserve']);
+  expect(fetchProvider).not.toHaveBeenCalled();
 });
 
 it('保留慢脑整稿和语言语气，并在构造模型请求时再次剔除讲稿槽位', async () => {
@@ -151,5 +160,5 @@ it('访谈操作取消时中止已发出的提供方请求', async () => {
   controller.abort(new DOMException('Interview elapsed', 'TimeoutError'));
   await expect(result).resolves.toBeUndefined();
   expect(cancelled).toHaveBeenCalledOnce();
-  expect(db.calls.filter(call => call.name === 'ai_model_budget').map(call => call.args.p_action)).toEqual(['reserve', 'settle']);
+  expect(db.calls.filter(call => call.name === 'pitch_model_budget').map(call => call.args.p_action)).toEqual(['reserve', 'settle']);
 });

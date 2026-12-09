@@ -107,7 +107,7 @@ const numeric = (fact?: NumericFact) => fact?.state === "valid" ? fact.value.toN
 export async function readProposalMatchingInputs(ctx: PitchContext,
   { buildings, scope, period, submarkets, language, projectId }: ProposalMatchingReadInput): Promise<ProposalMatchingRead> {
   if (!buildings.length) return { candidates: [], observedOn: shanghaiToday(), proofs: [] };
-  const authority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal);
+  const authority = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal, "pitch");
   if (!authority.grants.includes("query:quarter") || !authority.grants.includes("export:internal")) throw new Error("QUERY_DENIED");
   const fields = (["vacantArea", "netEffectiveRent"] as const).filter(field => authority.fields.includes(field));
   const quarter: Quarter = { year: Number(period.slice(0, 4)), quarter: Number(period.at(-1)) };
@@ -121,7 +121,7 @@ export async function readProposalMatchingInputs(ctx: PitchContext,
         ...(submarkets.length ? { submarkets } : {}) }, fields, period: quarter }, ctx.signal))[0])) : [],
   ]);
   const { permissionRevision, observedOn } = inventories[0].result;
-  const fresh = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal);
+  const fresh = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal, "pitch");
   if (fresh.permissionRevision !== authority.permissionRevision || fresh.policyVersion !== authority.policyVersion) throw new Error("QUERY_DENIED");
   const proofs: ProposalInventoryProof[] = [];
   const byBuilding = new Map<string, ProposalMatchingUnit[]>();

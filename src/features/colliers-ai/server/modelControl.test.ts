@@ -41,21 +41,23 @@ function modelResponse(deltas?: { delta: Record<string, unknown>; finish_reason:
   return new Response(data + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-it('reserves before the official compatible SDK sends its fetch and settles reported usage', async () => {
+it.each([undefined, 'pitch-writing'] as const)('reserves before the SDK fetch and settles reported usage for %s', async workload => {
   const db = fixture();
   const actor = identity();
   const control = await readModelControl(db.client, actor, signal);
   const fetchProvider = vi.fn(async (_url, init) => {
-    const reservation = db.calls.find(call => call.name === 'ai_model_budget' && call.args.p_action === 'reserve');
+    const reservation = db.calls.find(call => call.name === (workload ? 'pitch_model_budget' : 'ai_model_budget') && call.args.p_action === 'reserve');
     expect(reservation?.args).toMatchObject({ p_actor: actor.actorId, p_request_id: requestId,
       p_input: { attempt: 1, provider: 'deepseek', reserveUsd: expect.any(Number) } });
+    if (workload) expect(reservation?.args.p_input).toMatchObject({ permissionRevision: 'pitch-permission' });
     expect(JSON.parse(init.body).thinking).toEqual({ type: 'disabled' });
     return modelResponse();
   });
   vi.stubGlobal('fetch', fetchProvider);
   const checkAuthority = vi.fn().mockResolvedValue(undefined);
-  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal, checkAuthority });
-  expect(runtime.timeout).toBe(18_000);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal, checkAuthority,
+    workload, pitchPermissionRevision: workload && 'pitch-permission' });
+  expect(runtime.timeout).toBe(workload ? 35_000 : 18_000);
   const result = streamText({ model: runtime.model, prompt: '合成查询', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
   expect(await result.text).toBe('结果');
   await runtime.settle({ inputTokens: 20, outputTokens: 2 });

@@ -3,10 +3,14 @@ import type { AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
 import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
 import { cellTextWithUnit } from '@/src/lib/intelligence/query/presentation';
+import { readAvailablePeriodGroups } from '@/src/lib/intelligence/query/availablePeriods';
+import { executeQueryPlan } from '@/src/lib/intelligence/query/executePlan';
+import { buildTrendResult } from '@/src/lib/intelligence/query/result';
+import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryLatestFormalPeriods, queryMarket, queryProject, queryTransactions,
+  canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryProject, queryTransactions,
   type BusinessQueryContext, type DataAuthority, type NumericField, type Quarter, type QueryPlan, type QueryResult, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
 import { configuredKnowledgeEmbeddingProvider, searchHybridKnowledge } from '@/src/lib/shared-intelligence/knowledge';
@@ -71,12 +75,12 @@ const pitchMarketScope = (names: readonly string[] = []) =>
   [...new Set(names.map(marketName).filter(name => name !== '待核实'))];
 
 export async function checkPitchAuthority({ client, actor, authority }: Omit<PitchDataContext, 'userClient'>, signal: AbortSignal) {
-  const current = await loadDataAuthority(client, actor, signal);
+  const current = await loadDataAuthority(client, actor, signal, 'pitch');
   if (!current.grants.includes('query:catalog') || !current.grants.includes('export:internal') || current.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
 }
 
 export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
-  const { userClient, request: { signal }, authority } = context;
+  const { client, actor, userClient, request: { signal }, authority } = context;
   const fields = (['netEffectiveRent', 'totalArea', 'vacantArea'] as const).filter(field =>
     authority.grants.includes('query:quarter') && authority.fields.includes(field));
   const allowedIds = authority.allBuildings ? undefined : new Set(authority.buildingIds);
@@ -102,9 +106,10 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
 
   const getCatalog = () => catalog ??= readCatalog();
   const findPeriods = async (ids: string[], groups: NumericField[][]) => {
-    const { availability } = await queryLatestFormalPeriods(context, scopeFor(ids), groups);
-    return availability.periods;
+    const { periods } = await readAvailablePeriodGroups(client, actor, authority, scopeFor(ids), groups, signal);
+    return periods;
   };
+  const readSnapshots = (plan: QueryPlan) => readQuerySnapshots(client, actor, authority, plan, signal);
 
   async function readQuotes(buildingIds: string[], period: Quarter) {
     signal.throwIfAborted();
@@ -154,10 +159,11 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       (await Promise.all(fields.map(field => findPeriods(ids, [[field]])))).flat())) : [];
     signal.throwIfAborted();
     const latest = fields.length ? readQuarter(query.period) ?? latestFormalQuarter(periods.flat()) : undefined;
-    const quarterly = latest ? await Promise.all(batches.map(ids => queryMarket(context, {
-      operation: 'list', scope: scopeFor(ids), fields, period: latest,
-    }))) : [];
-    const cellsByBuilding = new Map(quarterly.flatMap(({ result }) => result.table.rows.map(row => [row.entityId, row.cells] as const)));
+    const quarterly = latest ? await Promise.all(batches.map(async ids => {
+      const plan: QueryPlan = { operation: 'list', scope: scopeFor(ids), fields, period: latest };
+      return executeQueryPlan(plan, await readSnapshots(plan));
+    })) : [];
+    const cellsByBuilding = new Map(quarterly.flatMap(result => result.table.rows.map(row => [row.entityId, row.cells] as const)));
 
     const matches = rows.flatMap<PitchBuilding>(row => {
       const cells = cellsByBuilding.get(row.id);
@@ -204,7 +210,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       ? targets.map(name => ({ name, ids: available.filter(row => name === '北京' || marketName(row.submarket) === name).map(row => row.id) }))
       : [{ name: '北京', ids: available.map(row => row.id) }];
     const readings = await Promise.all(groups.flatMap(({ name, ids }) =>
-      !ids.length || ids.length > 500 ? [] : [
+      !ids.length ? [] : [
         ...(canRent ? [readTrend(name, ids, 'rent', period)] : []),
         ...(canVacancy ? [readTrend(name, ids, 'vacancy', period)] : []),
       ]));
@@ -225,13 +231,23 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   }
 
   async function readTrend(name: string, ids: string[], metric: Metric, period?: string) {
-    const end = readQuarter(period) ?? latestFormalQuarter(await findPeriods(ids, [['totalArea', metric === 'rent' ? 'netEffectiveRent' : 'vacantArea']]));
+    const batches = idsInBatches(ids);
+    const end = readQuarter(period) ?? latestFormalQuarter((await Promise.all(batches.map(batch =>
+      findPeriods(batch, [['totalArea', metric === 'rent' ? 'netEffectiveRent' : 'vacantArea']])))).flat());
     signal.throwIfAborted();
     const categories: string[] = [], values: number[] = [];
     if (!end) return { name, metric, categories, values };
     const start: Quarter = end.quarter === 4
       ? { year: end.year, quarter: 1 } : { year: end.year - 1, quarter: (end.quarter + 1) as Quarter['quarter'] };
-    const { result } = await queryMarket(context, { operation: 'trend', metric, start, end, mode: 'per_period', scope: scopeFor(ids) });
+    const snapshots = await Promise.all(batches.map(batch => readSnapshots({
+      operation: 'trend', metric, start, end, mode: 'per_period', scope: scopeFor(batch),
+    })));
+    // Combine the building facts before weighting. Averaging batch-level rates would skew the trend.
+    const versions = digest(Buffer.from(JSON.stringify(snapshots.map(batch => batch[0].dataVersion))));
+    const result = buildTrendResult(snapshots[0].map((snapshot, index) => {
+      const rows = snapshots.flatMap(batch => batch[index].rows);
+      return { ...snapshot, rows, expectedCount: rows.length, dataVersion: versions };
+    }), metric, 'per_period');
     for (const { cells } of result.table.rows) {
       const period = cellText(cells.period);
       const value = cellNumber(cells.value);

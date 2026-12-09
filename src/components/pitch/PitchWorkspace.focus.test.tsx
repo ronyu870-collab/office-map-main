@@ -176,6 +176,7 @@ let detail: ReturnType<typeof initial>,
   dropProposalCreateResponse = false,
   clientWildcard = false,
   clientWildcardOnly = false,
+  defaultAdminScope = false,
   proposalRetry = false,
   revokedPage = false,
   bindingResponse: (() => unknown) | undefined,
@@ -211,6 +212,7 @@ beforeEach(() => {
   dropProposalCreateResponse = false;
   clientWildcard = false;
   clientWildcardOnly = false;
+  defaultAdminScope = false;
   proposalRetry = false;
   revokedPage = false;
   bindingResponse = undefined;
@@ -235,7 +237,10 @@ beforeEach(() => {
           recipes: expandedCatalog ? BUSINESS_RECIPES.map(r => ({...r, revision: 1, categoryId: sourceId, enabled: true})) : [],
           dynamic: ["competition-map", "stacking-plan", "lease-representatives", "lease-industry-distribution", "building-profile", "project-comparison"]
             .map(id => ({ id, name: id, status: "available", reason: "" })),
-        } : clientWildcard ? { ...catalog, scopes: [
+        } : defaultAdminScope ? { ...catalog, scopes: [{
+          organizationId: "colliers-china", region: null, city: null, businessLine: null,
+          canGenerate: true, canClientExport: true, canMaintain: true, canAdmin: true, canExternalAi: true,
+        }] } : clientWildcard ? { ...catalog, scopes: [
           ...(clientWildcardOnly ? [] : catalog.scopes),
           { ...catalog.scopes[0], city: null, businessLine: null, canClientExport: true },
         ] } : catalog;
@@ -1607,6 +1612,21 @@ it("opens client planning for the selected creation scope covered by a separate 
   expect(writes.some(action => action.action === "proposal_plan")).toBe(false);
 });
 
+it("creates a project for the default administrator and opens its client proposal", async () => {
+  defaultAdminScope = true;
+  state.role = "admin";
+  const user = userEvent.setup();
+  render(<PitchWorkspace />);
+  await user.type(await screen.findByLabelText("你想制作什么？"), "楼宇推介");
+  await user.click(screen.getByRole("checkbox", { name: "对客使用" }));
+  await user.click(screen.getByRole("button", { name: "进入提案助手" }));
+  await user.click(screen.getByRole("button", { name: "创建" }));
+  expect(await screen.findByRole("dialog", { name: "核对对客提案" })).toBeVisible();
+  expect(writes.find(action => action.action === "create")).toMatchObject({
+    title: "楼宇推介", scope: { organizationId: "colliers-china", region: "华北", city: "北京", businessLine: "研究" },
+  });
+});
+
 it("offers existing projects client planning and export with a regional wildcard grant", async () => {
   clientWildcard = true;
   clientWildcardOnly = true;
@@ -1913,10 +1933,27 @@ it("loads a linked project during a preferences failure and offers a local retry
   });
   render(<PitchWorkspace />);
   await screen.findByLabelText("页面标题");
-  const retry = await screen.findByRole("button", { name: "重试辅助设置" });
+  const retry = await screen.findByRole("button", { name: /^重试$/ });
   await userEvent.click(retry);
   await waitFor(() => expect(retry).not.toBeInTheDocument());
   expect(preferenceReads).toBe(2);
   expect(writes.filter(entry => entry.action === "get")).toHaveLength(1);
   expect(screen.getByLabelText("页面标题")).toBeVisible();
+});
+
+it.each([
+  ["catalog", 403, "当前账号没有使用 PPT Studio 的权限"],
+  ["catalog", 401, "登录已失效"],
+  ["preferences", 403, "当前账号没有使用 PPT Studio 的权限"],
+] as const)("旧版 %s 拒绝时保留访问状态和返回入口", async (action, status, message) => {
+  const fetcher = vi.mocked(fetch);
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((url, init) =>
+    new URL(String(url), window.location.origin).searchParams.get("action") === action
+      ? Promise.resolve(new Response(null, { status }))
+      : base(url, init));
+  render(<PitchWorkspace />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.getByRole("link", { name: "返回首页" })).toHaveAttribute("href", "/");
+  expect(screen.queryByText(/工作台设置未能加载|功能暂时不可用/)).not.toBeInTheDocument();
 });
