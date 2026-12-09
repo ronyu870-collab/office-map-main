@@ -26,7 +26,7 @@ function editable<T>(schema: z.ZodType<T>) {
 }
 
 const draftContentSchema = planRequestSchema.pick({
-  pinnedBuildingIds: true, aiEvidence: true, language: true, tone: true, handoff: true, projectId: true, themeId: true, documentMode: true, commercialSources: true,
+  pinnedBuildingIds: true, aiEvidence: true, language: true, tone: true, handoff: true, projectId: true, themeId: true, documentMode: true, commercialSources: true, pageCount: true,
 }).extend({
   id: z.string().min(1).max(128),
   title: z.string().trim().min(1).max(240),
@@ -38,6 +38,8 @@ const draftContentSchema = planRequestSchema.pick({
   interview: pitchInterviewProgressSchema.optional(),
   prompt: z.string().max(MAX_PITCH_BRIEF_LENGTH),
   emphasis: z.string().max(240).optional(),
+  audience: z.string().max(160).optional(),
+  useSourcePageCount: z.literal(true).optional(),
   plan: editable(pitchOutlinePlanSchema).optional(),
   deck: editable(pitchDeckSchema).optional(),
   activeSlideId: z.string().trim().min(1).optional().catch(undefined),

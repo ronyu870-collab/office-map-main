@@ -7,6 +7,7 @@ import { documentIntakeSummary, markdownSource } from '../markdown-deck';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
+import { refinePitchDeck } from '../refine';
 import { pitchInterviewRequestSchema, runPitchInterview, type PitchInterviewRequest } from '../interview';
 import { planPitchOutline, type PitchWritingPort } from '../planner';
 import type { PitchDataPort } from '../server-data';
@@ -375,5 +376,51 @@ describe('materials confirmation and preserved drafts', () => {
     const bytes = await pdf.save();
     await expect(readPitchBriefDocument(new File([new Uint8Array(bytes)], 'mixed.pdf')))
       .rejects.toThrow('PDF 第 2 页是扫描图像');
+  });
+});
+
+
+describe('detailed documents', () => {
+  const authored = [
+    '# 文件交接指南',
+    '供现场带教和主管确认交接。',
+    '## 准备登记', '带教人提醒新员工出发前确认报到地点、到场时间和工位编号。', '行政准备到场指引，逐项复核办公设备清单及权限申请状态。', '资料入库前把工位编号录入共享表格，并在报到日前通知现场行政。', '如果现场会议室预订失败，行政把替代地点发给带教人与新人，随后确认到场指引已经更新。',
+    '## 核验权限', '员工在个人账号开通后首次登录，检查内部工单和任务看板。', '未完成个人账号审批前，不得借用同事账号。', '发现账号异常时先记录工单编号、受影响任务和需要复核的权限范围。',
+    '## 跟岗记录', '带教人示范一次如何确认需求，记录事项范围和验收证据。', '新员工复述任务安排，并确认遇到阻塞时的求助渠道。', '对于提前交付的练习，由带教人现场核对事项范围，将需要下一班同事处理的疑问逐条记录。',
+    '## 交付检查', '主管查看新员工的小交付成果，提出可以立刻执行的改动。', '带教人记录更改内容并安排复核，反馈能否独立处理接下来的任务。', '交付物由主管核对存档路径，说明任务边界和后续维护需要谁接手。',
+    '## 集中培训', '行政确认投屏和无障碍通道。会务预算 18,500 元。', '培训负责人安排小组练习，并确认可用工位及会议安排。', '培训议程发出后请带教人复核自己的协作时段，按需安排伙伴陪同参与场地和设备演练。',
+    '## 异常处理', '缺席时由责任人约定补做时间，并同步更新首月交付记录。', '培训进度记录只用于安排后续支持，不得作为员工之间的公开排名。', '如果既定补做时间与业务窗口冲突，请当事人与主管重新安排，并注明可替代的观察任务。',
+  ].join('\n\n');
+
+  it('uses evidence for a detailed target and restores a legacy shell even when the writer times out', async () => {
+    const plan = await outline({ prompt: authored, pageCount: 18, commercialSources: false,
+      intake: { answers: [{ id: 'general-audience', value: '带教人和主管' }], materials: [] } });
+    const detailed = await generateDeckFromOutline(plan, ports);
+    expect(plan.slides).toHaveLength(18);
+    expect(detailed.slides).toHaveLength(18);
+    const [cover] = detailed.slides;
+    const middle = detailed.slides.find(slide => slide.kind === 'freeform')!;
+    const shell: PitchDeck = { ...detailed, slides: [cover,
+      { ...middle, speakerNotes: undefined, sections: [{ heading: '核心要点', body: '—' }] }, detailed.slides.at(-1)!] };
+    const documentWrite = vi.fn<PitchWritingPort>().mockRejectedValue(new DOMException('Timeout', 'TimeoutError'));
+    const result = await refinePitchDeck({ deck: shell, activeSlideId: middle.id, instruction: '内容太少了', scope: 'deck',
+      documentSource: { prompt: authored, pageCount: 18, intake: plan.intake } }, { documentWrite });
+    expect(result.rejected).toBeUndefined();
+    expect(result.deck.slides).toHaveLength(18);
+    expect(result.deck.generation).toMatchObject({ fallback: true, targetPageCount: 18 });
+    expect(documentWrite).toHaveBeenCalledWith(expect.objectContaining({ brief: expect.stringContaining('带教人和主管') }));
+    const notes = result.deck.slides.map(slide => slide.speakerNotes ?? '');
+    expect(notes.join(' ')).toContain('不得借用同事账号');
+    expect(notes.join(' ')).toContain('补做时间');
+    expect(shell.slides).toHaveLength(3);
+  });
+
+  it('keeps a shorter deck recoverable when the original is only a title', async () => {
+    const plan = await outline({ prompt: first, documentMode: 'faithful' });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const result = await refinePitchDeck({ deck, activeSlideId: deck.slides[0].id, scope: 'deck', instruction: '再详细些',
+      documentSource: { prompt: '# 一个标题', pageCount: 18 } });
+    expect(result).toMatchObject({ deck, rejected: true });
+    expect(result.summary).toMatch(/当前.*目标 18 页.*返回需求/);
   });
 });

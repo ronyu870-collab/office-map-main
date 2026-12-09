@@ -295,12 +295,12 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
 }
 
 export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWritingPort {
-  return ({ instruction, scope, slots, language, tone, scenario, audience, history, signal }) => {
+  return ({ instruction, scope, slots, language, tone, scenario, audience, sourceAudience, history, signal }) => {
     const nonOffice = isNonOfficePitchScenario(scenario);
     const publicInstruction = publicPitchModelText(instruction, !nonOffice, [instruction, ...slots.map(slot => slot.text)].join('\n'));
     if (!publicInstruction) return Promise.resolve(undefined);
     const role = scenario === 'general-document'
-      ? '你是演示文稿编辑。沿用用户的主题、章节与事实，按听众与用途精简表述。禁止引入原文没有的数字、日期、实体或商办数据。'
+      ? '你是演示文稿编辑。沿用用户的主题、章节与事实，按听众与用途调整详略。扩写时使用已有论据补充动作或检查点。禁止引入原文没有的数字、日期、实体或商办数据。'
       : nonOffice
       ? '你是商务汇报编辑，聚焦交付、经营结果、取舍和下一步。禁止引入选址、楼宇、租金、租赁或招商内容。'
       : '你是商业地产提案编辑，围绕当前场景和已有取舍改写。';
@@ -315,7 +315,8 @@ export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWri
     const writableSlots = slots.filter(slot => !/(?:^|\.)speakerNotes$/i.test(slot.path));
     const writablePaths = new Set(writableSlots.map(slot => slot.path));
     return writePitchJson(context, {
-      brief: JSON.stringify({ scope, scenario, audience, instruction: publicInstruction.slice(0, 600),
+      brief: JSON.stringify({ scope, scenario, audience, sourceAudience: sourceAudience && publicPitchModelText(sourceAudience, !nonOffice),
+        instruction: publicInstruction.slice(0, 600),
         history: history?.slice(-6).map(({ instruction, summary, scope }) => sanitizeRefineTurn({ instruction, summary, scope })),
         slots: writableSlots }),
       plan: { operation: 'pitch_refine', scope },

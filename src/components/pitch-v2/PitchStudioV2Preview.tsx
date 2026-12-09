@@ -503,6 +503,21 @@ function countAffectedPages(before: PitchDeck, after: PitchDeck) {
   return count + pages.size;
 }
 
+function pageChanges(before: PitchDeck, after: PitchDeck) {
+  const positions = new Map(before.slides.map((page, index) => [page.id, { index, page }]));
+  const current = new Set(after.slides.map(page => page.id));
+  if (before.slides.length === after.slides.length && after.slides.every((page, index) => before.slides[index].id === page.id)) return [];
+  const edits = after.slides.flatMap((page, index) => {
+    const old = positions.get(page.id);
+    const caption = `第 ${index + 1} 页「${page.title}」`;
+    if (!old) return [{ id: page.id, text: `新增${caption}` }];
+    if (JSON.stringify(old.page) !== JSON.stringify(page)) return [{ id: page.id, text: `调整${caption}` }];
+    return old.index !== index ? [{ id: page.id, text: `原第 ${old.index + 1} 页移至第 ${index + 1} 页「${page.title}」` }] : [];
+  });
+  return edits.concat(before.slides.flatMap((page, index) => current.has(page.id) ? []
+    : [{ id: page.id, text: `移除原第 ${index + 1} 页「${page.title}」` }]));
+}
+
 const quickRefinePrompts = [
   ['精简文字', '精简文字'],
   ['收紧语气', '语气更克制'],
@@ -638,7 +653,7 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, navigation, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
+  initialDeck, navigation, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
   initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
@@ -654,6 +669,8 @@ export function PitchStudioV2Preview({
   teamAccount?: string;
   teamProjectSource?: true;
   downloadPlan?: PitchOutlinePlan | null;
+  targetPageCount?: number;
+  onOpenBrief?: () => void;
   candidates?: OutlineBuildingCandidate[];
   onSyncBuildings?: (deck: PitchDeck, buildingIds: string[], signal: AbortSignal) => Promise<{ deck: PitchDeck; summary: string }>;
   useModelRefinement?: boolean;
@@ -687,7 +704,8 @@ export function PitchStudioV2Preview({
   const [busy, setBusy] = useState<ExportFormat | 'sync' | 'refine' | null>(null);
   const [message, setMessage] = useState('');
   const [notice, setNotice] = useState('');
-  const [refineScope, setRefineScope] = useState<'slide' | 'deck'>('slide');
+  const [refineScope, setRefineScope] = useState<'slide' | 'deck'>(() =>
+    initialDeck.slides.length <= 3 && (targetPageCount ?? downloadPlan?.pageCount ?? 0) > initialDeck.slides.length ? 'deck' : 'slide');
   const [refineInput, setRefineInput] = useState('');
   const refineField = useRef<HTMLInputElement>(null);
   const refineRequest = useRef<AbortController | null>(null);
@@ -715,6 +733,7 @@ export function PitchStudioV2Preview({
   const active = deck.slides[activeIndex];
   useEffect(() => { onActiveSlideChange?.(active.id); }, [active.id, onActiveSlideChange]);
   const pendingRefine = refinePreview?.sourceSlideId === active.id ? refinePreview : null;
+  const structuralPreview = pendingRefine && pageChanges(deck, pendingRefine.deck);
   const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
   if (active.id !== activePage.id || activeIndex !== activePage.index) {
     setActivePage({ id: active.id, index: activeIndex });
@@ -1046,7 +1065,9 @@ export function PitchStudioV2Preview({
         setHistory(current => ({ ...current, turns: [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] }));
       }
     } catch (err) {
-      if (!signal.aborted && refineRequest.current === controller) setRefineFeedback({ text: (err instanceof Error && cleanRefineHistoryText(err.message, privateNotes, text)) || '改稿未能完成，请重试。', error: true });
+      if (!signal.aborted && refineRequest.current === controller) setRefineFeedback({ text: err instanceof Error && err.name === 'TimeoutError'
+        ? `改稿超时。当前 ${deck.slides.length} 页已保留${targetPageCount ? `，目标 ${targetPageCount} 页` : ''}。可重试或返回原稿。`
+        : (err instanceof Error && cleanRefineHistoryText(err.message, privateNotes, text)) || '改稿未能完成，请重试。', error: true });
     } finally {
       if (refineRequest.current === controller) {
         refineRequest.current = null;
@@ -1321,6 +1342,10 @@ export function PitchStudioV2Preview({
                 {staleRefine ? <strong role="status">稿件已更新，请重新生成预览</strong> : <>
                   <strong>影响 {pendingRefine.turn.affectedPages} 页</strong>
                   <p role="status">{pendingRefine.turn.summary}</p>
+                  {Boolean(structuralPreview?.length) && <details>
+                    <summary>查看页码与标题 · {deck.slides.length} → {pendingRefine.deck.slides.length} 页</summary>
+                    <ul>{structuralPreview?.map(change => <li key={change.id}>{change.text}</li>)}</ul>
+                  </details>}
                 </>}
               </div>
               <div className={styles.refinePreviewActions}>
@@ -1348,7 +1373,15 @@ export function PitchStudioV2Preview({
               </button>}
             </form>
             {busy === 'refine' && <p className={styles.refineFeedback} role="status">正在改稿…</p>}
-            {refineFeedback && <p className={styles.refineFeedback} role={refineFeedback.error ? 'alert' : 'status'}>{refineFeedback.text}</p>}
+            {refineFeedback && <div className={styles.refineFeedback}>
+              <p role={refineFeedback.error ? 'alert' : 'status'}>{refineFeedback.text}</p>
+              {refineFeedback.error && /当前\s*\d+\s*页|超时/.test(refineFeedback.text) && <>
+                {onOpenBrief && <button type="button" className={styles.textButton} onClick={onOpenBrief}>返回原稿与资料</button>}
+                <button type="button" className={styles.textButton} onClick={() => { setRefineFeedback(undefined); setRefineInput(''); }}>
+                  保留当前 {deck.slides.length} 页
+                </button>
+              </>}
+            </div>}
             {!refineFeedback && !busy && !pendingRefine && latestTurn && !latestTurn.refinedDeck && !latestTurn.affectedPages &&
               <p className={styles.refineFeedback} role="status">{latestTurn.summary}</p>}
             <div className={styles.refineChips} aria-label="常用改稿指令">

@@ -1,6 +1,6 @@
 import { cleanPitchText, isPitchContactResidue } from './intake';
 import { createDocumentPage } from './document-page';
-import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
+import { compactDocumentText, distinctPitchSections, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { hasDocumentRule, pitchModelInstruction } from './copy-guard';
 import { MAX_PITCH_COMPARISON_COLUMNS, type PitchThemeId } from './types';
 import type { PitchLanguage } from './locale';
@@ -389,7 +389,10 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
           else push(chunk.title ?? title, chunk.blocks, sectionTitle);
         }
       } else {
-        for (const chunk of balanced(prose, false)) push(title, chunk, sectionTitle);
+        for (const chunk of balanced(prose, false)) {
+          const label = pageCount && pageCount >= 12 ? detailTitle(chunk[0], title) : title;
+          push(label, chunk, sectionTitle);
+        }
       }
     }
     const chunks: MarkdownBlock[] = [];
@@ -443,7 +446,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     if (section.introductory && (firstH1 >= 0 || metadataTitle) && blocks[0]?.kind === 'text') intro = [blocks.shift()!];
     return !blocks.length && (section.introductory || !keepEmptySections) ? [] : [{ ...section, blocks }];
   });
-  const canGroup = (item?: (typeof content)[number]) => Boolean(item && !keepEmptySections && item.depth === 2
+  const canGroup = (item?: (typeof content)[number]) => Boolean(item && !keepEmptySections && item.depth === 2 && !(pageCount && pageCount >= 12)
     && !(language === 'en' && /\p{Script=Han}/u.test([item.title, ...item.blocks.map(markdownBlockText)].join(' ')))
     && shortStandalone(item.title, item.blocks));
   for (let index = 0; index < content.length; index++) {
@@ -491,12 +494,70 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   return { title, intro, pages, explicit: false };
 }
 
+function detailTitle(block: MarkdownBlock, fallback: string) {
+  if (block.kind === 'table') return fallback;
+  const label = /^([^　]{2,14})　/.exec(block.text)?.[1];
+  const pair = pitchDocumentPair.exec(block.text);
+  const readable = pair && /^[0-9]/.test(pair[1]) ? pair[3] : pair?.[1] ?? block.text;
+  const sentence = readable.split(/[。！？；，、;!?]/, 1)[0].trim();
+  return label || compactDocumentText(sentence, 50) || fallback;
+}
+
+function distributeDocumentPages(parsed: ReturnType<typeof parseSourceMarkdownDeck>, count: number, agendas: number) {
+  const pages = [...parsed.pages];
+  const capacity = count - agendas - 2;
+  const length = (blocks: MarkdownBlock[]) => copyDensity(blocks.map(markdownBlockText).join(' '));
+  while (pages.length < capacity) {
+    const candidates = pages.flatMap((page, index) => {
+      if (page.divider || page.completeNotes || page.blocks.some(block => block.kind === 'table' || block.kind === 'heading')) return [];
+      const content = page.blocks.length > 1 ? page.blocks : page.blocks.flatMap(block => {
+        if (block.kind !== 'text' || hasDocumentRule(block.text)) return [block];
+        return (block.text.match(/[^。！？]+[。！？]*|[。！？]+/g) ?? [block.text])
+          .map(text => ({ ...block, text: text.trim() })).filter(item => item.text);
+      });
+      const boundaries = content.slice(1).flatMap((_, i) => {
+        const before = content.slice(0, i + 1), after = content.slice(i + 1);
+        const a = length(before), b = length(after);
+        return a >= 23 && b >= 23 ? [{ before, after, score: Math.min(a, b) + Math.max(a, b) / 4 }] : [];
+      });
+      const best = boundaries.sort((a, b) => b.score - a.score)[0];
+      return best ? [{ page, index, ...best }] : [];
+    });
+    const best = candidates.sort((a, b) => b.score - a.score)[0];
+    if (!best) break;
+    const { page, index, before, after } = best;
+    const continuation = `${page.id}-detail`;
+    let id = continuation;
+    for (let n = 2; pages.some(item => item.id === id); n++) id = `${continuation}-${n}`;
+    const sectionTitle = page.sectionTitle ?? page.title;
+    const title = before.every(block => block.kind === 'bullet' && pitchDocumentPair.test(block.text))
+      && pitchRosterHeading.test(sectionTitle) && before.length > 1
+      ? before.map(block => detailTitle(block, page.title)).join(' · ')
+      : detailTitle(before[0], page.title);
+    const afterTitle = after.every(block => block.kind === 'bullet' && pitchDocumentPair.test(block.text))
+      && pitchRosterHeading.test(sectionTitle) && after.length > 1
+      ? after.map(block => detailTitle(block, sectionTitle)).join(' · ')
+      : detailTitle(after[0], sectionTitle);
+    pages.splice(index, 1,
+      { ...page, title, blocks: before, sectionTitle },
+      { ...page, id, title: afterTitle === title ? sectionTitle : afterTitle, blocks: after, sectionTitle });
+  }
+  return { ...parsed, pages };
+}
+
 function honorMarkdownPageBudget(parsed: ReturnType<typeof parseSourceMarkdownDeck>, pageCount?: number) {
   if (!pageCount || parsed.explicit) return parsed;
-  const distinctSections = new Set(parsed.pages.map(page => page.sectionTitle ?? page.title));
-  const agendas = distinctSections.size < 2 ? 0 : Math.ceil(distinctSections.size / 6);
+  const topics = distinctPitchSections(parsed.pages.map(page => page.sectionTitle ?? page.title));
+  const longFormat = pageCount >= 12;
+  const hasAgenda = topics.length >= 2 && (longFormat || parsed.pages.filter(page => !page.divider).length >= 4);
+  const agendas = hasAgenda ? Math.ceil(topics.length / 6) : 0;
   const budget = Math.max(1, pageCount - 2 - agendas);
-  if (parsed.pages.length <= budget) return parsed;
+  if (parsed.pages.length <= budget) {
+    // A detailed outline has room to separate available evidence, without adding filler.
+    const expanded = longFormat ? distributeDocumentPages(parsed, pageCount, agendas) : parsed;
+    return longFormat && hasAgenda && expanded.pages.filter(page => !page.divider).length < 4
+      ? distributeDocumentPages(expanded, pageCount, 0) : expanded;
+  }
   const groups: { section: string; source: string; pages: MarkdownPage[]; compact: boolean; count: number }[] = [];
   for (const page of parsed.pages) {
     const section = page.sectionTitle ?? page.title;

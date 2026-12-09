@@ -427,7 +427,9 @@
 }
 .refineLatest .textButton { min-block-size: 36px; padding-inline: 8px; color: var(--brand); }
 .refineFeedback { margin: 8px 0 0; }
-.refineFeedback[role="alert"] { color: var(--danger); }
+.refineFeedback [role="alert"] { color: var(--danger); }
+.refineFeedback p { margin: 0; }
+.refineFeedback button { margin-inline-end: 12px; }
 .refinePreview {
   display: flex;
   align-items: flex-start;
@@ -441,6 +443,10 @@
 }
 .refinePreview strong { display: block; font-size: 14px; color: var(--brand); }
 .refinePreview p { margin: 2px 0 0; }
+.refinePreview details { margin-block-start: 7px; }
+.refinePreview summary { width: fit-content; cursor: pointer; color: var(--brand); }
+.refinePreview ul { margin: 6px 0 0; padding-inline-start: 20px; max-height: 230px; overflow: auto; list-style: disc; }
+.refinePreview li { overflow-wrap: anywhere; padding-block: 2px; }
 .refinePreviewActions { display: flex; gap: 8px; flex: none; }
 
 .editor {

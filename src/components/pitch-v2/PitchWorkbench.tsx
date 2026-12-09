@@ -151,13 +151,16 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
     ...(internal ? clearedOfficeSource : {
       pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
     }),
-    language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId,
+    language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId, pageCount: draft.pageCount,
     ...(scenario === 'general-document' && { documentMode: draft.documentMode ?? 'enrich' as const }),
     ...(guided && {
       commercialSources: !internal && Boolean(draft.commercialSources || hasOfficeSource(draft)),
       themeId: draft.themeId ?? (scenario === 'general-document' ? undefined : defaultStudioTheme),
       intake: {
-        answers: draft.emphasis?.trim() ? [{ id: 'general-focus', value: draft.emphasis.trim() }] : [],
+        answers: [
+          ...(draft.audience?.trim() ? [{ id: scenario === 'general-document' ? 'general-audience' : 'audience', value: draft.audience.trim() }] : []),
+          ...(draft.emphasis?.trim() ? [{ id: 'general-focus', value: draft.emphasis.trim() }] : []),
+        ],
         materials: materials.flatMap(({ name, text }) => text ? [{ name, text }] : []),
       },
     }),
@@ -317,7 +320,23 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     if (saveNow) void flush().catch(() => undefined);
   }, [flush, store]);
   const editDeck = useCallback((deck: PitchDeck) => {
-    if (draftRef.current.deck !== deck) edit({ deck });
+    const current = draftRef.current;
+    if (current.deck === deck) return;
+    const oldPlan = current.plan;
+    const structureChanged = deck.slides.length !== current.deck?.slides.length
+      || deck.slides.some((slide, index) => slide.id !== current.deck?.slides[index]?.id);
+    if (!structureChanged || !oldPlan || deck.scenario !== 'general-document') {
+      edit({ deck });
+      return;
+    }
+    const originals = new Map(oldPlan.slides.map(slide => [slide.id, slide]));
+    const slides = deck.slides.map(({ id, kind, title, variant, subtitle, speakerNotes }) => ({
+      ...originals.get(id), id, kind, variant, title,
+      purpose: (subtitle || speakerNotes || originals.get(id)?.purpose || title).slice(0, 300).trim(),
+    }));
+    const pageCount = deck.generation?.targetPageCount ?? (current.deck?.generation?.targetPageCount === undefined
+      ? current.pageCount : current.generatedFrom?.pageCount ?? current.pageCount);
+    edit({ deck, pageCount, plan: { ...oldPlan, title: deck.title, pageCount, slides } }, true);
   }, [edit]);
   const editActiveSlide = useCallback((activeSlideId: string) => {
     if (draftRef.current.activeSlideId !== activeSlideId) edit({ activeSlideId });
@@ -373,6 +392,17 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         isInterviewQuestionId(question.id) ? interviewQuestion(question.id, language) : question);
       interview = { ...prior, language, prepared: undefined, notices: [], questions: translate(prior.questions),
         firstRoundQuestions: prior.firstRoundQuestions && translate(prior.firstRoundQuestions) };
+    } else if (prior && ('pageCount' in patch || 'audience' in patch)) {
+      const prepared = prior.prepared;
+      const audience = (id: string) => /^(?:general-)?audience$/.test(id);
+      interview = { ...prior, prepared: prepared && {
+        ...prepared, pageCount: 'pageCount' in patch ? patch.pageCount : prepared.pageCount,
+        intake: 'audience' in patch ? {
+          materials: prepared.intake?.materials ?? [],
+          answers: [...prepared.intake?.answers.filter(answer => !audience(answer.id)) ?? [],
+            ...briefSource(next, true).intake?.answers.filter(answer => audience(answer.id)) ?? []].slice(-16),
+        } : prepared.intake,
+      } };
     } else if (prior && patch.attachments && (after !== 'general-document' || !markdownSource(next.prompt,
       patch.attachments.flatMap(file => file.text ? [{ name: file.name, text: file.text }] : [])))) {
       interview = { ...prior, prepared: undefined, notices: [] };
@@ -519,7 +549,23 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }, [edit]);
 
   const handleRefine = useCallback(async (input: RefinePitchRequest, signal: AbortSignal) => {
-    const result = await pitchRequest<RefinePitchResult>('refine', input, signal);
+    const current = draftRef.current;
+    const origin = current.generatedFrom ?? current.plan;
+    const scenario = input.deck.scenario ?? origin?.scenario ?? briefScenario(current, true);
+    const fromDraft = briefSource(current, true);
+    const includeOriginal = scenario === 'general-document' && !input.gapPath
+      && (input.scope === 'deck' || /整套|全稿|整体|全套|整稿/.test(input.instruction));
+    const currentAnswers = fromDraft.intake?.answers ?? [];
+    const sourceAnswers = new Map([...origin?.intake?.answers ?? [], ...currentAnswers].map(answer => [answer.id, answer]));
+    const documentSource = includeOriginal ? {
+      prompt: fromDraft.prompt || origin?.prompt || input.deck.title,
+      intake: { answers: [...sourceAnswers.values()].slice(-16),
+        materials: fromDraft.intake?.materials.length ? fromDraft.intake.materials : origin?.intake?.materials ?? [] },
+      pageCount: input.deck.generation?.targetPageCount ?? current.pageCount ?? origin?.pageCount ?? current.interview?.prepared?.pageCount,
+      documentMode: current.documentMode ?? origin?.documentMode,
+      modelWithheld: origin?.modelWithheld,
+    } : undefined;
+    const result = await pitchRequest<RefinePitchResult>('refine', { ...input, scenario, documentSource }, signal);
     signal.throwIfAborted();
     return { ...result, deck: pitchDeckSchema.parse(result.deck) };
   }, []);
@@ -558,7 +604,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed }, signal));
     signal.throwIfAborted();
     edit({ plan: confirmed, deck: next, generatedFrom: confirmed, language: confirmed.language, tone: confirmed.tone,
-      matchesPlan: true, briefChanged: undefined, step: 'deck', activeSlideId: undefined, refineHistory: undefined }, true);
+      pageCount: current.pageCount ?? confirmed.pageCount, matchesPlan: true, briefChanged: undefined, step: 'deck', activeSlideId: undefined, refineHistory: undefined }, true);
     setEdition(value => value + 1);
   }
 
@@ -610,7 +656,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', prepared, signal));
     signal.throwIfAborted();
     if (action === 'outline') {
-      edit({ plan, language: plan.language, tone: plan.tone, step: 'outline', briefChanged: undefined, matchesPlan: false }, true);
+      edit({ plan, language: plan.language, tone: plan.tone, pageCount: current.pageCount ?? plan.pageCount,
+        step: 'outline', briefChanged: undefined, matchesPlan: false }, true);
       return;
     }
     await generate(current, plan, signal, true);
@@ -713,6 +760,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     navigation={workspaceNavigation}
     workspaceVisible={step === 'deck'}
     intakeNotices={interview?.notices}
+    onOpenBrief={() => openStep('brief')}
+    targetPageCount={deck.generation?.targetPageCount ?? draft.pageCount ?? generatedFrom?.pageCount}
     downloadPlan={generatedFrom ?? null} /></div>}
   {home ? <PitchStudioHome heading={homeHeading} drafts={visibleDrafts} busy={changing} error={error}
     saveNotice={saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined}

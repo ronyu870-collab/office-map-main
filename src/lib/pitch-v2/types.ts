@@ -518,7 +518,10 @@ export const pitchDeckSchema = z.object({
   sourceRecordId: z.uuid().optional(),
   privateBrief: z.literal(true).optional(),
   modelWithheld: z.literal(true).optional(),
-  generation: z.object({ engineMode: z.enum(['ai', 'structured']), enriched: z.boolean().optional(), fallback: z.literal(true).optional() }).optional(),
+  generation: z.object({
+    engineMode: z.enum(['ai', 'structured']), enriched: z.boolean().optional(), fallback: z.literal(true).optional(),
+    targetPageCount: z.number().int().min(1).max(120).optional(),
+  }).optional(),
   handoffFingerprint: visualSha256.optional(),
 }).superRefine(({ slides }, ctx) => {
   if (new Set(slides.map(({ id }) => id)).size !== slides.length) {

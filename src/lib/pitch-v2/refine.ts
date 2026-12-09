@@ -6,12 +6,16 @@ import { plainPitchText } from './emphasis';
 import { z } from 'zod';
 import { advisoryCopy, officePitchContent, pitchModelInstruction, safeRefinedText } from './copy-guard';
 import { cleanPitchText, isPitchContactHeader } from './intake';
-import { pitchTopicGuidance } from './planner';
+import { planRequestSchema } from './outline-types';
+import { buildDocumentPresentation } from './guided-outline';
+import { enrichPitchDocument } from './document-enrich';
+import { translateDocumentPages } from './page-writing';
+import { pitchTopicGuidance, type PitchWritingPort } from './planner';
 import { createCommercialTemplate, isCommercialKind } from './commercial-templates';
 import { ensureEnglishPitchContent, localizePitchContent, localizedTerm } from './localized-copy';
 import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
-import { autoFixPitchDeck, hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
+import { autoFixPitchDeck, fitGeneratedPitchDeck, hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
 import { isNonOfficePitchScenario, pitchScenarioSchema, resolvePitchScenario, type PitchScenario } from './scenarios';
 import { collectPitchGaps, isRefineSourcePage } from './refine-gaps';
 import { MAX_REFINE_CONTEXT_TURNS, sanitizeRefineTurn } from './refine-history';
@@ -30,6 +34,7 @@ export type PitchRefineAudience = 'cfo' | 'management' | 'owner';
 
 export const refineRequestSchema = z.object({
   deck: pitchDeckSchema,
+  documentSource: planRequestSchema.pick({ prompt: true, intake: true, pageCount: true, documentMode: true, modelWithheld: true }).optional(),
   activeSlideId: z.string().trim().min(1).max(120),
   scope: z.enum(['slide', 'deck']).default('slide'),
   instruction: z.string().trim().min(2).max(600),
@@ -49,6 +54,7 @@ export type PitchRefineWritingPort = (input: {
   scenario?: PitchScenario;
   audience?: PitchRefineAudience;
   history?: readonly PitchRefineTurn[];
+  sourceAudience?: string;
   signal?: AbortSignal;
 }) => Promise<unknown>;
 
@@ -315,14 +321,29 @@ function askRefineWriter(provider: PitchRefineWritingPort, input: Parameters<Pit
   });
 }
 
+function addDetailFromNotes(slide: PitchSlide, language?: PitchLanguage): PitchSlide {
+  if (slide.kind !== 'freeform' && slide.kind !== 'key-points' || !slide.speakerNotes) return slide;
+  const current = slide.kind === 'freeform' ? slide.sections : slide.points;
+  if (current.length >= 4) return slide;
+  const normalized = (value: string) => value.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '');
+  const visible = normalized([slide.subtitle, ...current.map(item => item.heading + item.body)].join(' '));
+  const lines = cleanPitchText(slide.speakerNotes).text.match(/[^。！？\n]+[。！？]?/g) ?? [];
+  const detail = lines.map(line => line.trim()).find(line => line.length >= 24 && line.length <= 105
+    && !pitchModelInstruction.test(line) && !isRefineContactLabel(line) && !visible.includes(normalized(line)));
+  if (!detail) return slide;
+  const item = { heading: pitchCopy(language, '原稿细节', 'Source detail'), body: detail };
+  return slide.kind === 'freeform' ? { ...slide, sections: [...current, { ...item, heading: '—' }] }
+    : { ...slide, points: [...current, item] };
+}
+
 export async function refinePitchDeck(
   input: RefinePitchRequest,
-  options: { write?: PitchRefineWritingPort; signal?: AbortSignal } = {},
+  options: { write?: PitchRefineWritingPort; documentWrite?: PitchWritingPort; signal?: AbortSignal } = {},
 ): Promise<RefinePitchResult> {
   const { signal } = options;
   signal?.throwIfAborted();
   const { deck, activeSlideId, instruction: rawInstruction, scope: requestedScope, scenario: requestedScenario,
-    history: submittedHistory = [], gapPath } = refineRequestSchema.parse(input);
+    history: submittedHistory = [], gapPath, documentSource } = refineRequestSchema.parse(input);
   const cleaned = cleanPitchText(rawInstruction);
   const instruction = cleaned.text;
   const explicitSlide = /(?:这|这一|当前|本)页|\b(?:this|current) slide\b/i.test(instruction);
@@ -334,6 +355,10 @@ export async function refinePitchDeck(
   if (!active) return { deck, summary: tr('指定页面不存在。', 'The specified slide does not exist.'),
     changes: [], affectedSlideIds: [], mode: 'structured', rejected: true };
   const inferred = resolvePitchScenario(deck.title);
+  const expansion = /内容太少|信息太少|内容(?:有点)?少|太简(?:略|单)|再详细|更详细|详细(?:点|一些|些)|扩写|充实|展开(?:讲|写|说明)|\b(?:expand|elaborate|more detail|too (?:brief|short|thin))\b/i.test(instruction);
+  const preserveCount = /(?:保持|保留|不改|不变更)(?:原有|当前)?(?:的)?(?:总)?页数|页数(?:保持)?不变|\b(?:keep|preserve) (?:the )?(?:current |same )?(?:page|slide) count/i.test(instruction);
+  const documentDeck = Boolean(documentSource && (deck.scenario === 'general-document' || requestedScenario === 'general-document'));
+  const recoveryTarget = documentSource?.pageCount ?? Math.max(deck.slides.length, 8);
   const scenario = deck.scenario ?? (isBusinessPitchDeck(deck)
     ? (isNonOfficePitchScenario(inferred) ? inferred : 'executive-report') : requestedScenario ?? inferred);
   const nonOffice = isNonOfficePitchScenario(scenario);
@@ -352,9 +377,12 @@ export async function refinePitchDeck(
       '这次调整会导致排版异常，已保留原稿。可缩短内容后重试。',
       'This edit would cause layout issues. Shorten the copy and try again.',
     ));
-    const previous = new Map(deck.slides.map(slide => [slide.id, slide]));
-    const changed = proposed.slides.filter(slide => previous.get(slide.id) !== slide
-      && JSON.stringify(previous.get(slide.id)) !== JSON.stringify(slide));
+    const previous = new Map(deck.slides.map((slide, index) => [slide.id, { slide, index }]));
+    const changed = proposed.slides.filter((slide, index) => {
+      const prior = previous.get(slide.id);
+      return !prior || prior.index !== index
+        || prior.slide !== slide && JSON.stringify(prior.slide) !== JSON.stringify(slide);
+    });
     const currentIds = new Set(proposed.slides.map(slide => slide.id));
     const affected = [...changed, ...deck.slides.filter(slide => !currentIds.has(slide.id))];
     return { deck: affected.length || modelFallback ? result.data : deck, summary, mode, focusSlideId, appliedScope,
@@ -362,18 +390,56 @@ export async function refinePitchDeck(
   };
 
   const pageCount = readRefinePageCount(instruction);
+  if (!gapPath && preserveCount && pageCount !== undefined && pageCount !== deck.slides.length)
+    return reject(tr(`当前 ${deck.slides.length} 页。请确认是保留页数，还是改为 ${pageCount} 页。`,
+      `The deck currently has ${deck.slides.length} slides. Choose whether to keep that count or change to ${pageCount}.`));
   const hasLayout = refineLayoutIntent.test(instruction);
   const hasNotes = /讲稿|备注|speaker notes/i.test(instruction || rawInstruction);
   const editsToPages = /删光|清空.{0,8}(?:页|整套|全稿)|(?:删除|删掉|删|移除|去掉)\s*(?:全部|所有|整套|封面|尾页|封底|末页|最后|第|这|当前)|\b(?:delete|remove|drop|strip)\s+(?:all|every|(?:the )?(?:cover|closing|last|first|current)|this (?:slide|page)|slide\s*\d)/i;
   const evidenceStart = /(?:补充材料|补充信息|事实依据|参考资料|evidence|source material)\s*[:：]/i;
   const command = instruction.split(evidenceStart, 1)[0];
+  const reorder = /^(?:请|把)?(?:将|把)?\s*第\s*(\d+)\s*页\s*(?:移到|移动到|放到)\s*第\s*(\d+)\s*页\s*(之前|之后|前面|后面|前|后)[。.]?$/.exec(command);
+  const remove = /^(?:请)?(?:删除|删掉|删|移除|去掉)\s*第\s*(\d+)\s*页[。.]?$/.exec(command);
+  const merge = /^(?:请)?(?:合并|把)\s*第\s*(\d+)\s*页\s*(?:和|与|及)\s*第\s*(\d+)\s*页(?:合并)?[。.]?$/.exec(command);
+  if (!gapPath && merge) {
+    if (scope !== 'deck') return reject(tr('请切换到「改整套」合并页面。', 'Switch to Edit deck to merge slides.'));
+    const [left, right] = merge.slice(1).map(Number).sort((a, b) => a - b);
+    const first = deck.slides[left - 1], next = deck.slides[right - 1];
+    const body = (slide?: PitchSlide) => slide?.kind === 'freeform' ? slide.sections : slide?.kind === 'key-points' ? slide.points : undefined;
+    const a = body(first), b = body(next);
+    if (right !== left + 1 || !a || !b || a.length + b.length > 4 || isRefineSourcePage(first) || isRefineSourcePage(next)) {
+      return reject(tr('请选择可以放进同一页的相邻正文页。表格、时间轴与原件仍单列。', 'Choose adjacent text slides that fit together. Tables, timelines and source pages stay separate.'));
+    }
+    const notes = [first.speakerNotes, next.title, next.speakerNotes].filter(Boolean).join('\n\n');
+    const page = { ...first, kind: 'key-points' as const, variant: 'anchor-split' as const, points: [...a, ...b], speakerNotes: notes };
+    const slides = deck.slides.flatMap(slide => slide.id === first.id ? [page] : slide.id === next.id ? [] : [slide]);
+    return finish({ ...deck, slides }, tr(`拟将第 ${left}、${right} 页合并，保留两页讲稿。`,
+      `Proposed merging slides ${left} and ${right}, keeping the notes from both.`), page.id, 'structured', 'deck');
+  }
+  if (!gapPath && (reorder || remove)) {
+    if (scope !== 'deck') return reject(tr('请切换到「改整套」处理页面顺序或删除。', 'Switch to Edit deck to move or remove a slide.'));
+    const from = Number((reorder ?? remove)![1]) - 1;
+    const to = reorder ? Number(reorder[2]) - 1 : -1;
+    const page = deck.slides[from], anchor = deck.slides[to];
+    const fixed = (slide: PitchSlide) => ['cover', 'closing-contact'].includes(slide.kind) || isRefineSourcePage(slide);
+    if (!page || reorder && !anchor || fixed(page) || reorder && (from === to
+      || anchor.kind === 'cover' && /前/.test(reorder[3]) || anchor.kind === 'closing-contact' && /后/.test(reorder[3]))) {
+      return reject(tr('请指定有效的正文页。封面、封底和引用原件需要保留。', 'Select a valid body slide. Cover, closing and source slides are retained.'));
+    }
+    const slides = deck.slides.filter(slide => slide.id !== page.id);
+    if (anchor && reorder) slides.splice(slides.findIndex(slide => slide.id === anchor.id) + Number(/后/.test(reorder[3])), 0, page);
+    return finish({ ...deck, slides }, anchor
+      ? tr(`已预览第 ${from + 1} 页的新位置。`, `Previewed the new position of slide ${from + 1}.`)
+      : tr(`拟移除「${page.title}」。`, `Proposed removal of “${page.title}”.`),
+    anchor ? page.id : slides[Math.min(from, slides.length - 1)].id, 'structured', 'deck');
+  }
   const insert = /(?:加|新增|插入)(?:一页|1页)|\b(?:add|insert)\b.{0,16}\b(?:slide|page)\b/i;
   const split = /拆成两页|拆分页|拆分|分两页|\bsplit\b.{0,16}\b(?:slide|page)\b/i;
   const structural = command.split(/[。；;\n]|\b(?:and then|and also)\b|(?:并且|然后|同时)/i)
     .filter(part => readRefinePageCount(part) !== undefined || refineLayoutIntent.test(part) || insert.test(part) || split.test(part));
   const hasInsert = insert.test(command), hasSplit = split.test(command);
   if (editsToPages.test(command) || !gapPath && (structural.length > 1
-    || pageCount !== undefined && (hasLayout || hasNotes || rewrite.test(command)
+    || pageCount !== undefined && (hasLayout || hasNotes || !expansion && rewrite.test(command)
       || hasInsert || hasSplit)
     || hasInsert && hasSplit || (hasInsert || hasSplit) && (hasLayout || rewrite.test(command))
     || hasNotes && (structural.length || rewrite.test(command) && /正文|标题|body|title/i.test(command)))) {
@@ -410,13 +476,81 @@ export async function refinePitchDeck(
       tr('已补全指定内容。', 'Updated the specified fields.'), filled.id, 'structured', 'slide');
   }
 
-  if (pageCount !== undefined) {
+  if (!gapPath && expansion && (scope === 'slide' && pageCount === undefined || preserveCount)) {
+    let updated = deck;
+    for (const slide of scope === 'slide' ? [active] : deck.slides) {
+      const detailed = addDetailFromNotes(slide, deck.language);
+      if (detailed === slide) continue;
+      const proposed = { ...updated, slides: updated.slides.map(page => page.id === detailed.id ? detailed : page) };
+      if (!hasPitchVisualRegression(updated, proposed)) updated = proposed;
+    }
+    if (updated !== deck) return finish(updated, tr('已从原讲稿补回可放入正文的细节，页数保持不变。',
+      'Brought detail from the original notes into the body. The slide count stays the same.'));
+  }
+
+  const requestedTotal = preserveCount ? deck.slides.length : pageCount ?? recoveryTarget;
+  const recover = !gapPath && scope === 'deck' && documentDeck && documentSource
+    && !preserveCount && (pageCount !== undefined && pageCount !== deck.slides.length || expansion && deck.slides.length < requestedTotal);
+  if (recover && requestedTotal >= 1 && requestedTotal <= 30) {
+    const before = deck.slides.length;
+    try {
+      const sourcePlan = { ...documentSource, pageCount: requestedTotal, language: deck.language ?? 'zh',
+        themeId: deck.themeId, tone: deck.tone };
+      const original = buildDocumentPresentation(sourcePlan);
+      if (original.slides.length !== requestedTotal) return reject(tr(
+        `当前 ${before} 页，目标 ${requestedTotal} 页。原稿可整理为 ${original.slides.length} 页。可返回需求补充章节、例子或执行细节，或按 ${original.slides.length} 页重试。`,
+        `Current: ${before} slides. Target: ${requestedTotal}. The source supports ${original.slides.length}. Add sections, examples or implementation details, or retry with ${original.slides.length}.`,
+      ));
+      const write = options.documentWrite && ((input: Parameters<PitchWritingPort>[0]) => options.documentWrite!({ ...input, signal }));
+      const result = original.translationSources.size
+        ? await translateDocumentPages(original.slides, original.translationSources, write)
+        : await enrichPitchDocument(original.slides, original, sourcePlan, write);
+      const previous = new Map(deck.slides.filter(slide => slide.kind === 'cover' || slide.kind === 'closing-contact').map(slide => [slide.id, slide]));
+      const slides = result.slides.map(slide => {
+        const old = previous.get(slide.id);
+        return old?.speakerNotes ? { ...slide, speakerNotes: old.speakerNotes } : slide;
+      });
+      const expanded = fitGeneratedPitchDeck({ ...deck, scenario: 'general-document', slides,
+        generation: { ...result.generation, targetPageCount: requestedTotal } });
+      if (expanded.slides.length !== requestedTotal) return reject(tr(
+        `当前 ${before} 页，目标 ${requestedTotal} 页。按可读版式需要 ${expanded.slides.length} 页，可按此页数重试。`,
+        `Current: ${before} slides. Target: ${requestedTotal}. The readable layout needs ${expanded.slides.length}. Retry with that count.`,
+      ));
+      return finish(expanded, result.generation.fallback
+        ? tr(`原稿已恢复为 ${requestedTotal} 页，AI 充实暂未完成。当前 ${before} 页。`,
+          `Source restored into ${requestedTotal} slides. AI expansion was unavailable. Currently ${before}.`)
+        : tr(`已按原始章节拟定 ${requestedTotal} 页，当前 ${before} 页。`,
+          `Proposed ${requestedTotal} slides from original sections. Currently ${before}.`),
+      expanded.slides.find(slide => slide.id === active.id)?.id ?? expanded.slides.find(slide => !['cover', 'agenda'].includes(slide.kind))?.id,
+      result.generation.engineMode, 'deck');
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof Error) || error.message !== 'PITCH_DOCUMENT_CONTENT_REQUIRED') throw error;
+      return reject(tr(
+        `当前 ${deck.slides.length} 页，目标 ${requestedTotal} 页。只有标题或缺少可用正文，请返回需求补充资料，或保留当前页数。`,
+        `Current: ${deck.slides.length} slides. Target: ${requestedTotal}. Add source content in the brief or keep the current count.`,
+      ));
+    }
+  }
+
+  if (!gapPath && expansion && scope === 'deck' && !preserveCount && !documentDeck && deck.slides.length <= 3 && pageCount === undefined) {
+    return reject(tr(
+      `当前 ${deck.slides.length} 页，建议目标 ${requestedTotal} 页。可返回需求补充原文、例子或执行步骤，也可保留当前提案。`,
+      `Current: ${deck.slides.length} slides. Suggested target: ${requestedTotal}. Add source text, examples or steps, or keep the current draft.`,
+    ));
+  }
+
+  if (pageCount !== undefined && !(expansion && pageCount === deck.slides.length)) {
     if (scope === 'slide' && !explicitDeck) return reject(tr(
       '请切换到「改整套」，或明确新的总页数。', 'Switch to Edit deck, or specify that the page count is for the whole deck.',
     ));
     const resized = resizeRefinePages(deck, pageCount, active.id);
-    if (!resized.deck) return reject(resized.error);
-    return finish(resized.deck, resized.deck === deck ? tr(`当前已是 ${pageCount} 页。`, `The deck already has ${pageCount} slides.`)
+    if (!resized.deck) return reject(tr(
+      `当前 ${deck.slides.length} 页，目标 ${pageCount} 页。`, `Current: ${deck.slides.length} slides. Target: ${pageCount}. `,
+    ) + resized.error);
+    const proposal = resized.deck === deck ? deck : { ...resized.deck,
+      generation: { engineMode: 'structured' as const, ...resized.deck.generation, targetPageCount: pageCount } };
+    return finish(proposal, resized.deck === deck ? tr(`当前已是 ${pageCount} 页。`, `The deck already has ${pageCount} slides.`)
       : tr(`已将整套调整为 ${pageCount} 页。`, `Adjusted the deck to ${pageCount} slides.`), resized.focusSlideId, 'structured', 'deck');
   }
 
@@ -440,7 +574,9 @@ export async function refinePitchDeck(
     return preference ? [{ instruction: preference, summary: '', ...(turn.scope === 'deck' && { scope: 'deck' as const }) }] : [];
   });
   const previousInstructions = [...history].reverse().map(turn => turn.instruction);
-  const audience = refineAudience(instruction) ?? previousInstructions.map(refineAudience).find(Boolean);
+  const sourceAudience = documentSource?.intake?.answers.find(({ id }) => /^(?:general-)?audience$/.test(id))?.value;
+  const audience = refineAudience(instruction) ?? previousInstructions.map(refineAudience).find(Boolean)
+    ?? (sourceAudience ? refineAudience(sourceAudience) : undefined);
   const toneInstruction = [instruction, ...previousInstructions].find(text => /语气|口吻|风格|tone|style/i.test(text) && inferPitchTone(text));
   const tone = audience === 'cfo' ? 'corporate-finance' : audience === 'owner' && !nonOffice ? 'owner-capital'
     : (toneInstruction ? inferPitchTone(toneInstruction) : undefined) ?? deck.tone;
@@ -454,7 +590,7 @@ export async function refinePitchDeck(
     if (!slots.length) return {};
     let result: unknown;
     try {
-      result = await askRefineWriter(provider, { ...request, slots, scenario, audience, history, signal: writerSignal });
+      result = await askRefineWriter(provider, { ...request, slots, scenario, audience, sourceAudience, history, signal: writerSignal });
     } catch (error) {
       if (!deadline?.aborted || signal?.aborted) throw error;
     }
@@ -467,7 +603,7 @@ export async function refinePitchDeck(
       || deck.language === 'en' && /\p{Script=Han}/u.test(value))) return null;
     return Object.fromEntries(entries);
   });
-  const explicitRewrite = rewrite.test(instruction);
+  const explicitRewrite = rewrite.test(instruction) || expansion;
   const usedIds = new Set(deck.slides.map(slide => slide.id));
   const boundary = { language: deck.language, propertyEvidence: [instruction, ...deck.slides.flatMap(slide =>
     collectEditableSlots(slide, nonOffice).filter(slot => safeText(slot.text)).map(slot => slot.text))].join('\n') };
@@ -634,5 +770,9 @@ export async function refinePitchDeck(
       : tr(`已调整 ${changes} 页文案。`, `Updated copy on ${changes} slides.`), active.id, aiUpdated ? 'ai' : 'structured');
 
   if (modelFallback) return failedBatch();
+  if (expansion) return reject(tr(
+    `当前 ${deck.slides.length} 页，目标 ${preserveCount || scope === 'slide' ? deck.slides.length : requestedTotal} 页。可补充适用于本次扩写的原文或例子后重试。`,
+    `Current: ${deck.slides.length} slides. Target: ${preserveCount || scope === 'slide' ? deck.slides.length : requestedTotal}. Add source passages or examples and retry.`,
+  ));
   return reject(tr('本次没有可采用的修改。可调整要求后重试。', 'No edits could be applied. Revise the request and try again.'));
 }

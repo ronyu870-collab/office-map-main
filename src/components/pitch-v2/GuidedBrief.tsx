@@ -72,6 +72,13 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   const hasInput = Boolean(draft.prompt.trim() || materials?.length);
   const selectedTheme = draft.themeId ?? (direct ? documentTheme(source?.instructions ?? '') : undefined) ?? defaultStudioTheme;
   const inferredLanguage = direct ? documentLanguage(draft.prompt, source) : undefined;
+  const inheritedPages = draft.useSourcePageCount ? undefined
+    : draft.interview?.prepared?.pageCount ?? draft.generatedFrom?.pageCount;
+  const effectivePages = draft.pageCount ?? inheritedPages ?? pitchIntent(source?.instructions ?? draft.prompt).pageCount;
+  const pageChoices = [...new Set([4, 8, 12, 18, ...(effectivePages ? [effectivePages] : [])])].sort((a, b) => a - b);
+  const audience = draft.audience ?? draft.interview?.prepared?.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value
+    ?? draft.generatedFrom?.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value ?? '';
+  const countLabel = effectivePages === 18 ? '18 页详案' : effectivePages ? `${effectivePages} 页` : undefined;
   const inheritsProjectLanguage = Boolean((draft.projectId || draft.handoff?.caseProject) && !language);
 
   function themeCard(id: PitchThemeId) {
@@ -127,6 +134,23 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
           placeholder="例如：入职第一周的安排和责任人"
           onChange={event => onChange({ emphasis: event.target.value })} />
       </label>}
+      {hasInput && <fieldset className={styles.generationSettings}>
+        <legend>生成设置</legend>
+        <label><span>篇幅</span>
+          <select aria-label="篇幅" value={effectivePages ?? ''} disabled={disabled} onChange={event => onChange({
+            pageCount: Number(event.target.value) || undefined,
+            useSourcePageCount: event.target.value ? undefined : true,
+          })}>
+            <option value="">按资料自动分页</option>
+            {pageChoices.map(count => <option key={count} value={count}>{count === 18 ? '18 页详案' : `${count} 页`}</option>)}
+          </select>
+        </label>
+        <label><span>听众 <small>选填</small></span>
+          <input type="text" aria-label="听众" value={audience} disabled={disabled} maxLength={160}
+            placeholder="例如：带教人和直属主管" onChange={event => onChange({ audience: event.target.value })} />
+        </label>
+        <p>{themeNames[selectedTheme]} · {pitchLanguageLabels[(draft.languageLocked ? language : inferredLanguage ?? language) ?? 'zh']}</p>
+      </fieldset>}
       {(direct || draft.selectedScenario === 'general-document') && <DocumentModeChoice value={draft.documentMode}
         disabled={disabled || reading} onChange={documentMode => onChange({ documentMode })} />}
     <div className={styles.guidedChoices}>
@@ -172,7 +196,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             </select>
           </label>
           <button className={styles.primary} disabled={disabled || reading || (!hasInput && !draft.attachments?.length)}>
-            {stage ?? (reading ? '正在读取资料…' : direct ? '一键生成 PPT' : (!draft.briefChanged && draft.plan) || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
+            {stage ?? (reading ? '正在读取资料…' : direct ? countLabel ? `生成 ${countLabel}` : '一键生成 PPT' : (!draft.briefChanged && draft.plan) || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
             <ArrowRight size={18} aria-hidden="true" />
           </button>
         </div>

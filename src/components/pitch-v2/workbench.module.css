@@ -167,8 +167,13 @@
 .materialReview ol { list-style: decimal; margin-block: 4px 8px; padding-inline-start: 24px; }
 .materialReview li { overflow-wrap: anywhere; padding-block: 2px; }
 .guidedForm > .emphasis { display: grid; gap: 5px; margin-block: 13px 8px; font-size: 14px; }
-.emphasis small { margin-inline-start: 4px; color: var(--muted); font-weight: 400; }
+.emphasis small, .generationSettings small { margin-inline-start: 4px; color: var(--muted); font-weight: 400; }
 .emphasis input { inline-size: min(100%, 520px); min-block-size: 42px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fcfcf8; color: var(--ink); font: inherit; }
+.generationSettings { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; min-inline-size: 0; margin: 16px 0 8px; padding: 12px 0 0; border: 0; border-block-start: 1px solid var(--line); }
+.generationSettings legend { padding: 0 10px 0 0; color: var(--ink); font-size: 15px; font-weight: 600; }
+.generationSettings label { display: grid; gap: 5px; min-inline-size: 0; font-size: 14px; }
+.generationSettings select, .generationSettings input { min-inline-size: 0; min-block-size: 42px; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fcfcf8; color: var(--ink); font: inherit; }
+.generationSettings p { align-self: center; margin: 12px 0 0; color: var(--muted); font-size: 14px; }
 .guidedForm > .commercialChoice { display: flex; align-items: center; gap: 8px; min-block-size: 40px; font: inherit; }
 .commercialChoice input { accent-color: var(--brand); }
 .guidedForm > label { margin-block-end: 8px; }
