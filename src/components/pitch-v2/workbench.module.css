@@ -139,6 +139,7 @@
 .guidedChoices legend span { margin-inline-start: 4px; color: var(--muted); font-size: 14px; font-weight: 400; }
 .sceneGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
 .sceneChoice { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 43px; padding: 5px 9px; border: 0; border-top: 1px solid var(--line); text-align: start; background: transparent; color: var(--ink); font: inherit; }
+.sceneChoice:last-child { grid-column: 1 / -1; }
 .sceneChoice svg { flex: none; }
 .sceneChoice:hover:not(:disabled), .sceneChoice[aria-pressed='true'] { background: #e6ede4; color: var(--brand); }
 .sceneChoice[aria-pressed='true'] { font-weight: 600; }

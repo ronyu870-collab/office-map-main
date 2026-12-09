@@ -8,6 +8,7 @@ import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuil
 import { isPitchClientLogo } from './client-logo';
 import { encodePitchRuns, plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
+import { isNonOfficePitchScenario } from './scenarios';
 import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
 import { normalizePitchChart } from './chart-safety';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
@@ -201,6 +202,7 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
 /** Builds one layout in points for both native export formats. */
 export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: number): PitchPage {
   const { language } = deck;
+  const document = deck.scenario === 'general-document';
   const bilingual = language === 'bilingual';
   const international = bilingual || language === 'en';
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
@@ -213,6 +215,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const marks: PitchMark[] = [];
 
   function write(text: string, box: PitchBox, size: number = type.body, color = ink, bold = false, align: Alignment = 'left', serif = false) {
+    if (document && text === '—') return;
     const emphasisColor = [darkInk, darkMuted, darkAccent].includes(color) && ![ink, secondary, accent].includes(color) ? darkAccent : accent;
     marks.push({ kind: 'text', text, box, size, color, bold, align, ...(serif && { serif }), emphasisColor });
   }
@@ -282,7 +285,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   function note(item: Note, { x, y, w, h }: PitchBox, dark = false) {
     const gap = bilingual && h >= 70 ? 36 : h < 70 ? 21 : 29;
     write(item.heading, { x, y, w, h: gap }, type.section, dark ? darkInk : ink, true);
-    write(item.body, { x, y: y + gap, w, h: h - gap }, gap === 21 ? type.table : type.body, dark ? darkMuted : secondary);
+    const offset = document && item.heading === '—' ? 0 : gap;
+    write(item.body, { x, y: y + offset, w, h: h - offset }, gap === 21 ? type.table : type.body, dark ? darkMuted : secondary);
   }
   function notes(items: Note[], box: PitchBox, showRules = true, dark = false) {
     const step = box.h / items.length;
@@ -398,12 +402,13 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         coverBrand(40, 38, fg, lineColor, false, true);
         fill({ x: 40, y: titleTop - 16, w: 28, h: 2.5 }, barColor, { shape: 'rectangle' });
         write(slide.title, { x: 40, y: titleTop, w: copyW, h: titleH }, titleSize, fg, true);
-        write(slide.recommendation, { x: 40, y: recTop, w: copyW, h: Math.max(44, 424 - recTop) }, 14, subColor);
+        const subheading = document ? slide.subtitle ?? (slide.recommendation === '—' ? '' : slide.recommendation) : slide.recommendation;
+        if (subheading) write(subheading, { x: 40, y: recTop, w: copyW, h: Math.max(44, 424 - recTop) }, 14, subColor);
         rule(40, 434, copyW, lineColor, .75);
         const meta = slide.meta ?? [];
         const leftMeta = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN);
         const secondMeta = meta[1] ? `${meta[1].label}  ${meta[1].value}` : '';
-        const dateLine = slide.subtitle ?? '';
+        const dateLine = document ? '' : slide.subtitle ?? '';
         if (secondMeta) {
           const halfW = Math.floor((copyW - 12) / 2);
           write(leftMeta, { x: 40, y: 448, w: halfW, h: 24 }, 14, fg, true);
@@ -848,7 +853,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           fill({ x: margin, y: contentTop, w: anchorWidth, h: 307 }, darkSurface);
           const headingWidth = anchorWidth - 48;
           const headingSize = estimatePitchTextWidth(plainPitchText(lead.heading), 33) > headingWidth * 1.85 ? 26 : 33;
-          write(lead.heading, { x: margin + 24, y: 179, w: headingWidth, h: 106 }, headingSize, darkAccent, true);
+          if (lead.heading !== '—') write(lead.heading, { x: margin + 24, y: 179, w: headingWidth, h: 106 }, headingSize, darkAccent, true);
           write(lead.body, { x: margin + 24, y: 291, w: anchorWidth - 48, h: 130 }, 17, darkInk);
         }
         const columns = Math.min(anchored ? 2 : 3, items.length);
@@ -946,11 +951,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'comparison': {
       const label = (value: string | number | undefined) => typeof value === 'number' ? decimal(value, 2) : value ?? '—';
       const count = slide.columns.length;
+      const generic = Boolean(slide.rowHeading) || isNonOfficePitchScenario(deck.scenario);
       if (!slide.options.length) {
         write(tr('暂无可比数据', 'No comparable data'), { x: margin, y: contentTop, w: contentWidth, h: 32 }, type.body, secondary);
         break;
       }
-      if (count > PITCH_COMPARISON_HORIZONTAL_LIMIT) {
+      if (!generic && count > PITCH_COMPARISON_HORIZONTAL_LIMIT) {
         const labelWidth = 215;
         const columns = [{ label: tr('对比项目', 'Criteria'), width: labelWidth }, ...slide.options.map(option => ({
           label: option.recommended ? `${option.name} · ${tr('首选', 'Preferred')}` : option.name,
@@ -965,15 +971,17 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       if (slide.variant === 'matrix-table') {
         const weights = slide.columns.map(({ numeric, label }) => numeric ? (label.length > 8 ? 1.4 : 1)
           : label === '商圈' ? 1.2 : label.length <= 2 ? .95 : 1.45);
-        const nameWidth = 156;
+        const wide = generic && count > PITCH_COMPARISON_HORIZONTAL_LIMIT;
+        const nameWidth = wide ? 126 : 156;
         const remaining = contentWidth - nameWidth;
         const totalWeight = weights.reduce((a, b) => a + b, 0);
-        const columns = [{ label: tr('楼宇', 'Building'), width: nameWidth }, ...slide.columns.map((column, i) => ({
+        const columns = [{ label: slide.rowHeading ?? (generic ? tr('项目', 'Item') : tr('楼宇', 'Building')), width: nameWidth }, ...slide.columns.map((column, i) => ({
           ...column, width: remaining * weights[i] / totalWeight,
         }))];
         const highlights = slide.options.flatMap(({ recommended }, index) => recommended ? [index] : []);
         const rows = optionRows.map(([name, ...values], i) => [highlights.includes(i) ? `${name}\n${tr('首选推荐', 'Preferred')}` : name, ...values]);
-        table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * 55 }, columns, rows, 55, true, highlights);
+        const rowHeight = wide ? 64 : 55;
+        table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * rowHeight }, columns, rows, rowHeight, true, highlights);
       } else if (slide.variant === 'score-cards') {
         const gap = 14;
         const w = (contentWidth - (slide.options.length - 1) * gap) / slide.options.length;
@@ -1116,7 +1124,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         fill({ x: margin, y: contentTop, w: quoteWidth, h: 307 }, darkSurface);
         write('“', { x: margin + 24, y: 152, w: 67, h: 62 }, 48, darkAccent, true);
         write(lead.body, { x: margin + 24, y: 220, w: quoteWidth - 48, h: 140 }, 24, darkInk, true);
-        write(lead.heading, { x: margin + 24, y: 370, w: quoteWidth - 48, h: 52 }, type.body, darkAccent, true);
+        if (lead.heading !== '—') write(lead.heading, { x: margin + 24, y: 370, w: quoteWidth - 48, h: 52 }, type.body, darkAccent, true);
         const x = margin + quoteWidth + 16;
         const w = width - margin - x;
         const photoHeight = rest.length ? (rest.length === 3 ? 110 : 155) : 307;
@@ -1134,6 +1142,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           ? { x: photoX, y: contentTop, w: photoWidth, h: photoHeight }
           : { x: photoX + (index - 1) * (smallWidth + 12), y: contentTop + photoHeight + 12, w: smallWidth, h: 105 }));
         notes(slide.sections, { x: story ? margin : 525, y: 145, w: story ? 472 : 387, h: 298 });
+      } else if (document && slide.variant === 'two-column-story' && slide.sections.length === 1 && slide.sections[0].heading === '—') {
+        write(slide.sections[0].body, { x: margin, y: 168, w: Math.min(contentWidth, 690), h: 210 }, 21, ink);
       } else if (slide.variant === 'two-column-story') {
         const step = contentWidth / Math.min(2, slide.sections.length);
         slide.sections.forEach((item, i) => note(item, {
@@ -1218,7 +1228,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           metric(item, { x: x + 18, y: y + 44, w: w - 36, h: 170 }, 41, true);
         }
       });
-      band(slide.conclusion, 396, !featured);
+      if (!document || slide.conclusion !== '—') band(slide.conclusion, 396, !featured);
       break;
     }
     case 'property-gallery': {
@@ -1830,7 +1840,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         members.forEach((m, i) => {
           const cx = margin + i * (colW + gap);
           const isLead = Boolean(m.lead);
-          fill({ x: cx, y: 112, w: colW, h: 300 }, isLead ? highlightSoft : '#F9FBFE', { shape: 'rectangle' });
+          if (!document) fill({ x: cx, y: 112, w: colW, h: 300 }, isLead ? highlightSoft : '#F9FBFE', { shape: 'rectangle' });
           fill({ x: cx, y: 112, w: colW, h: isLead ? 2.5 : 1 }, isLead ? accent : line, { shape: 'rectangle' });
           const pad = 12;
           const innerW = colW - pad * 2;
@@ -1838,6 +1848,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(monogram(m.name), { x: cx + pad, y: 134, w: 36, h: 22 }, 15, darkInk, true, 'center');
           write(m.name, { x: cx + pad + 44, y: 124, w: innerW - 44, h: 22 }, 15.5, ink, true);
           write(m.title, { x: cx + pad + 44, y: 147, w: innerW - 44, h: 36 }, 13, secondary);
+          if (document && m.roleTag === '—') {
+            write(m.experience, { x: cx + pad, y: 185, w: innerW, h: 160 }, 16, ink);
+            return;
+          }
           rolePill(m.roleTag, cx + pad, 188, innerW, isLead ? '#FFFFFF' : highlightSoft, bilingual);
           const roleOffset = bilingual ? 15 : 0;
           write(m.experience, { x: cx + pad, y: 220 + roleOffset, w: innerW, h: 40 }, 13.5, ink, true);

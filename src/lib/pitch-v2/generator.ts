@@ -1,7 +1,9 @@
+import { buildDocumentSlides } from './guided-outline';
+import { documentLanguage, documentText, markdownSource } from './markdown-deck';
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, extractBriefMaterial, modelPitchBrief } from './brief-material';
 import { createBidPage } from './bid-pages';
-import { businessShellMedia } from './business-slides';
+import { businessShellMedia, createBusinessSlide, createDocumentPage, isBusinessSlideKind } from './business-slides';
 import { pitchLocationFromCandidates } from './location-catalog';
 import { assertHandoffReplay } from './source-replay';
 import { englishPitchCopy, ensureEnglishPitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
@@ -11,7 +13,7 @@ import { pitchCopy, pitchTones } from './locale';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketHeadlineUse, pitchMarketSource, type PitchMarketUse, type RecordPitchMarketUse } from './market-request';
 import { isNonOfficePitchScenario, outlineEvidenceTopic } from './outline-types';
-import { preparePitchPageWriting, writePitchPage } from './page-writing';
+import { preparePitchPageWriting, refineDocumentPages, writePitchPage } from './page-writing';
 import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from './cost-model';
 import { matchPitchPhoto, pitchPhotos } from './media-catalog';
 import { createCommercialTemplate } from './commercial-templates';
@@ -618,6 +620,44 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const scenario = resolvePitchScenario(`${confirmed.prompt}\n${pitchIntakeText(cleaned.intake)}`, confirmed.scenario, false, guided && !sourceBound);
   const internal = isNonOfficePitchScenario(scenario);
   if (internal) confirmed.scenario = scenario;
+  if (scenario === 'general-document') {
+    const prompt = cleanPitchText(confirmed.prompt);
+    confirmed.intake = cleaned.intake;
+    confirmed.prompt = prompt.text || 'Presentation';
+    confirmed.language ??= documentLanguage(confirmed.prompt, markdownSource(confirmed.prompt, confirmed.intake?.materials));
+    const privateBrief = Boolean(confirmed.privateBrief || cleaned.privateMaterial || prompt.privateMaterial);
+    const source = new Map(buildDocumentSlides(confirmed).map(slide => [slide.id, slide]));
+    const safe = (value: string) => documentText(value, confirmed.language);
+    const fallback = pitchCopy(confirmed.language, '演示文档', 'Presentation');
+    const allowed = confirmed.slides.filter(draft => !draft.buildingId && !draft.aiEvidence && !draft.handoffEvidence
+      && (isBusinessSlideKind(draft.kind) || source.get(draft.id)?.kind === draft.kind));
+    const slides = allowed.map(draft => {
+      const original = source.get(draft.id);
+      const title = safe(draft.title) || original?.title || fallback;
+      const purpose = safe(draft.purpose);
+      const base = { id: draft.id, title };
+      const overrides = draft.manualPurpose && purpose ? { subtitle: purpose } : {};
+      if (original && original.kind === draft.kind) {
+        return { ...original, ...base, ...overrides, variant: draft.variant } as PitchSlide;
+      }
+      if (original && draft.kind === 'key-points' && original.kind === 'freeform')
+        return { ...base, ...overrides, kind: 'key-points', variant: draft.variant,
+          points: original.sections, speakerNotes: original.speakerNotes } as PitchSlide;
+      if (original && draft.kind === 'freeform' && original.kind === 'key-points')
+        return { ...base, ...overrides, kind: 'freeform', variant: draft.variant,
+          sections: original.points.slice(0, 4), speakerNotes: original.speakerNotes } as PitchSlide;
+      if (isBusinessSlideKind(draft.kind)) {
+        return { ...createBusinessSlide(draft.kind, draft.id, confirmed.themeId, confirmed.language, title),
+          ...overrides, variant: draft.variant, speakerNotes: original?.speakerNotes } as PitchSlide;
+      }
+      return createDocumentPage({ ...base, blocks: purpose ? [{ kind: 'text', text: purpose }] : [] }, confirmed.language);
+    });
+    const written = await refineDocumentPages(slides.length ? slides : [...source.values()], confirmed, privateBrief ? undefined : options.write);
+    return fitGeneratedPitchDeck(pitchDeckSchema.parse({
+      ...written, title: safe(confirmed.title) || fallback, themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
+      scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined,
+    }));
+  }
   let privateFields = cleaned.privateMaterial;
   let redactedContact = cleaned.redactedContact;
   const safeText = (text: string) => {

@@ -107,8 +107,8 @@ export const pitchOutlinePlanSchema = z.object({
   knowledgeHighlights: z.array(pitchKnowledgeHighlightSchema).max(24).optional(),
   dataNotes: z.array(text(400)).max(20),
   engineMode: z.enum(['ai', 'structured']),
-}).superRefine(({ slides, candidates }, ctx) => {
-  if (slides.filter(page => !page.handoffEvidence && !page.aiEvidence).length > MAX_PITCH_OUTLINE_BODY_PAGES)
+}).superRefine(({ slides, candidates, scenario }, ctx) => {
+  if (scenario !== 'general-document' && slides.filter(page => !page.handoffEvidence && !page.aiEvidence).length > MAX_PITCH_OUTLINE_BODY_PAGES)
     ctx.addIssue({ code: 'custom', path: ['slides'], message: '正文最多 30 页，来源页单独计数。' });
   for (const [key, values] of [['slides', slides], ['candidates', candidates]] as const) {
     if (new Set(values.map(({ id }) => id)).size !== values.length) {

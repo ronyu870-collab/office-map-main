@@ -71,6 +71,7 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
       if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
       if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有查看选址资料的权限。' }, 403);
       if (code === 'PITCH_HANDOFF_CHANGED' || code === 'PITCH_SOURCE_CHANGED') return pitchJson({ error: '引用资料已发生变化，请返回来源重新审阅。' }, 409);
+      if (code === 'PITCH_DOCUMENT_TOO_MANY_PAGES') return pitchJson({ error: '文档拆页后超过 120 页，请拆分文档后再生成。' }, 422);
       if (code === 'PITCH_HANDOFF_TOO_LARGE') return pitchJson({ error: '交接资料超过 120 页。请在来源处拆分后再生成。' }, 422);
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
       if (code === 'PITCH_ASSUMPTIONS_OUT_OF_RANGE') return pitchJson({ error: '测算金额超出可计算范围，请检查面积和费用假设。' }, 400);
@@ -217,7 +218,9 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
 export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWritingPort {
   return ({ instruction, scope, slots, language, tone, scenario, audience, history, signal }) => {
     const nonOffice = isNonOfficePitchScenario(scenario);
-    const role = nonOffice
+    const role = scenario === 'general-document'
+      ? '你是演示文稿编辑。沿用用户的主题、章节与事实，按听众与用途精简表述。禁止引入原文没有的数字、日期、实体或商办数据。'
+      : nonOffice
       ? '你是商务汇报编辑，聚焦交付、经营结果、取舍和下一步。禁止引入选址、楼宇、租金、租赁或招商内容。'
       : '你是商业地产提案编辑，围绕当前场景和已有取舍改写。';
     const voice = audience === 'cfo' ? '面向 CFO，先交代重大支出、财务影响、风险和审批条件。'

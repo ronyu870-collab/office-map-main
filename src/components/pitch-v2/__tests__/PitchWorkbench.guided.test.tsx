@@ -46,7 +46,7 @@ it('默认引导直出，无需选场景，资料齐备时自动完成大纲和�
   renderStudio();
   expect(await screen.findByRole('button', { name: 'AI 引导直出', pressed: true })).toBeVisible();
   const scenes = within(screen.getByRole('group', { name: '场景 可选' }));
-  expect(scenes.getAllByRole('button', { pressed: false })).toHaveLength(6);
+  expect(scenes.getAllByRole('button', { pressed: false })).toHaveLength(7);
   expect(screen.getByRole('button', { name: '高力官方', pressed: true })).toBeVisible();
   expect(screen.getByText('更多风格').closest('details')).not.toHaveAttribute('open');
   setBrief();

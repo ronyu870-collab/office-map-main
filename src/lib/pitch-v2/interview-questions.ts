@@ -8,6 +8,14 @@ function question(prompt: Copy, options: Record<string, Copy>, evidence?: RegExp
 }
 
 export const interviewQuestions = {
+  'general-audience': question(['这份 PPT 主要给谁看？', 'Who is the main audience?'], {
+    employees: ['员工', 'Employees'], newcomers: ['新员工', 'New hires'],
+    partners: ['合作伙伴', 'Partners'], public: ['公开分享', 'Public audience'],
+  }, /(?:听众|受众|面向|audience)\s*[:：]?\s*[\p{L}]{2,}/iu),
+  'general-focus': question(['最想讲清哪几块内容？', 'Which topics should the deck cover?'], {
+    overview: ['主题与背景', 'Topic and background'], takeaways: ['核心要点', 'Key takeaways'],
+    examples: ['案例与示例', 'Examples'], actions: ['安排与下一步', 'Schedule and next steps'],
+  }, /(?:核心内容|重点讲|主要内容|key topics|focus on)\s*[:：]?\s*[\p{L}]{2,}/iu),
   audience: question(['这份 PPT 主要给谁看？', 'Who is the main audience?'], {
     executives: ['管理层', 'Executive leadership'], finance: ['财务与审批人', 'Finance and approvers'],
     client: ['客户决策团队', 'Client decision-makers'], operations: ['项目执行团队', 'Delivery team'],
@@ -192,6 +200,7 @@ const priorities: Record<PitchScenario, readonly InterviewQuestionId[]> = {
   'single-building': ['audience', 'decision', 'property', 'property-strengths', 'available-space', 'page-count'],
   'quarterly-brief': ['audience', 'decision', 'market-scope', 'reporting-period', 'market-metrics', 'page-count'],
   'executive-report': ['audience', 'kpi-results', 'page-count', 'decision', 'reporting-period', 'blockers'],
+  'general-document': ['general-audience', 'general-focus', 'page-count'],
   'project-review': ['audience', 'decision', 'project-scope', 'project-results', 'lessons', 'next-actions', 'page-count'],
 };
 

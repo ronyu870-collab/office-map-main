@@ -6,7 +6,7 @@ import { cleanPitchText } from './intake';
 import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
 import { officePitchContent, pitchModelInstruction } from './copy-guard';
 import type { RecordPitchMarketUse } from './market-request';
-import type { OutlineSlideDraft } from './outline-types';
+import type { OutlineSlideDraft, PitchOutlinePlan } from './outline-types';
 import {
   authoredOutlinePurpose, collectPitchPageFacts, isPitchMetricValue, pageFieldLabel, preferredPageFields, type EvidenceInput, type PageFact, type PageField,
 } from './page-writing-evidence';
@@ -707,4 +707,52 @@ export function writePitchPage(
     }
   }
   return page;
+}
+
+export async function refineDocumentPages(slides: PitchSlide[], plan: PitchOutlinePlan, write?: PitchEngineOptions['write']) {
+  const generation: NonNullable<import('./types').PitchDeck['generation']> = { engineMode: 'structured' };
+  if (!write) return { slides, generation };
+  const entries = new Map<string, { page: PitchSlide; facts: { id: string; text: string }[]; notes: Note[] }>();
+  let size = 0;
+  let sequence = 0;
+  for (const page of slides) {
+    const notes = page.kind === 'key-points' ? page.points : page.kind === 'freeform' && page.variant === 'two-column-story' ? page.sections : [];
+    if (notes.length < 4) continue;
+    const facts = notes.map(note => ({ id: `f${++sequence}`, text: [note.heading, note.body].filter(value => value !== dash).join(' · ') }));
+    if (facts.some(fact => pitchModelInstruction.test(fact.text) || cleanPitchText(fact.text).redactedContact)) continue;
+    size += JSON.stringify(facts).length + page.title.length;
+    if (size > 12_000 || entries.size === 30) break;
+    entries.set(page.id, { page, facts, notes });
+  }
+  if (!entries.size) return { slides, generation };
+  try {
+    const output = pitchPageSelectionSchema.parse(await write({
+      stage: 'pages', language: plan.language, tone: plan.tone,
+      brief: JSON.stringify({
+        pages: [...entries.values()].map(({ page }) => ({ pageId: page.id, kind: page.kind, title: page.title })),
+        facts: [...entries].flatMap(([pageId, entry]) => entry.facts.map(fact => ({ ...fact, pageId }))),
+        task: 'Select the strongest points belonging to each page. Keep their original order.',
+      }),
+    }));
+    const selections = new Map(output.pages.map(({ pageId, factIds }) => [pageId, factIds]));
+    const refined = slides.map(page => {
+      const entry = entries.get(page.id);
+      const selected = new Set(selections.get(page.id));
+      if (!entry || !selected.size || [...selected].some(id => !entry.facts.some(fact => fact.id === id))) return page;
+      const notes = entry.notes.filter((note, index) => {
+        // Keep quantified facts verbatim. The source remains available in speaker notes.
+        return selected.has(entry.facts[index].id) || /[\p{N}%‰]/u.test(note.heading + note.body);
+      });
+      if (notes.length < 2 || notes.length >= entry.notes.length) return page;
+      generation.engineMode = 'ai';
+      if (page.kind === 'key-points') return { ...page, points: notes };
+      if (page.kind === 'freeform') return { ...page, sections: notes };
+      return page;
+    });
+    if (generation.engineMode === 'structured' && output.pages.some(page => page.factIds.length
+      && !entries.get(page.pageId)?.facts.some(fact => page.factIds.includes(fact.id)))) generation.fallback = true;
+    return { slides: refined, generation };
+  } catch {
+    return { slides, generation: { ...generation, fallback: true as const } };
+  }
 }

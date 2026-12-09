@@ -15,9 +15,9 @@ export const pitchIntakeSchema = z.strictObject({
 export type PitchIntake = z.infer<typeof pitchIntakeSchema>;
 
 const contactLabel = '(?:客户(?:真实姓名|实名|全名|姓名|手机(?:号)?|电话|邮箱|电邮)|(?:客户)?联系人(?:姓名)?|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机号(?:码)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)';
-const identifierLabel = '(?:微信(?:号)?|(?<![a-z])(?:wx(?:id)?|wechat(?:[ -]+id)?)(?![a-z])|银行卡(?:号|号码)?|银行账号|(?:bank|credit|debit) card(?: number)?|bank account(?: number)?|身份证(?:号码|号)?|(?:national |personal )?id (?:number|no\\.?))';
+const identifierLabel = '(?:(?:个人|企业)?微信(?:账号|帐号|账户|号码|号|ID)?|(?<![a-z])(?:(?:(?:personal|corporate|enterprise)[ -]+)?wechat(?:[ -]+(?:account(?:[ -]+(?:id|number))?|number|handle|id))?|wx(?:id)?)(?![a-z])|银行卡(?:号|号码)?|银行账号|(?:bank|credit|debit) card(?: number)?|bank account(?: number)?|身份证(?:号码|号)?|(?:national |personal )?id (?:number|no\\.?))';
 const sensitiveLabel = `(?:${contactLabel}|${identifierLabel})`;
-const contactHeader = new RegExp(`^${sensitiveLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
+const contactHeader = new RegExp(`^(?:(?:员工|个人|候选人|讲师|面试官|employee |candidate |instructor |interviewer )\\s*)?${sensitiveLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
 // Interpret Markdown decoration around contact labels without rewriting public Markdown.
 const fieldMark = '[*_~`|【】\\[\\]]';
 const fieldOpening = `(?:${fieldMark}{1,3}[ \\t]*)?`;
@@ -44,7 +44,7 @@ const phoneForms = [
 ];
 const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:${phoneForms.join('|')})`, 'giu');
 const internationalPhone = new RegExp(`(?<![\\p{N}.])(?:\\+[1-9]\\d{7,14}|\\+[1-9]\\d{0,2}(?:[ -]?\\(\\d{2,4}\\)|[ -]\\d{1,4})(?:[ .-]\\d{2,5}){1,4})(?![ ,-]\\d)${phoneSuffix}`, 'giu');
-const labeledIdentifier = new RegExp(`${fieldOpening}${identifierLabel}${fieldSeparator}(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?|[a-z0-9][a-z0-9_.-]{2,})`, 'gi');
+const labeledIdentifier = new RegExp(`${fieldOpening}${identifierLabel}${fieldSeparator}(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?(?![a-z0-9_.-])|[a-z0-9][a-z0-9_.-]{2,})`, 'gi');
 const longIdentifier = new RegExp(`(?<![\\p{N}.,]|\\d[ -])\\d(?:[ \\t-]*\\d){12,18}(?:[ \\t-]*[xX])?(?![\\p{N}]|[.,]\\d|[ \\t-]+\\d|[ \\t]*${businessUnit})`, 'giu');
 const markdownLink = /!?\[((?:\\.|[^\[\]\\\n])*)\]\(((?:\\.|[^()\\\n]|\([^()\n]*\))*)\)/g;
 const amount = '[+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,3}(?:[ \\t]\\d{3})+|\\d+)(?:\\.\\d+)?';
@@ -170,7 +170,10 @@ export function cleanPitchText(input: string, relatedText = '') {
     return redactIdentifiers(decoded) !== decoded || /^\s*(?:mailto|tel|weixin|wechat):/i.test(decoded)
       ? (redactIdentifiers(label) === label ? label : '') : link;
   });
-  let safe = redactIdentifiers(withoutContactLinks.replace(contactName, '')).replace(contactHeading, '$1内部备注').replace(contactField, '');
+  // An inline email field must not turn into a standalone private-section heading after redaction.
+  const withoutContactFields = withoutContactLinks.replace(contactName, '')
+    .replace(contactField, field => field.search(emailAddress) < 0 ? field : '');
+  let safe = redactIdentifiers(withoutContactFields).replace(contactHeading, '$1内部备注').replace(contactField, '');
   for (const name of names) safe = safe.replaceAll(name, '相关人员');
   return {
     text: splitPitchBrief(safe).text,

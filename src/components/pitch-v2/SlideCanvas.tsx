@@ -5,6 +5,7 @@ import {
 } from '@/src/lib/presentation/colliers-brand';
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
+import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { ImagePlus, Plus, Upload, X } from 'lucide-react';
 import { createContext, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
@@ -441,16 +442,18 @@ function ScoreBar({ value, color }: { value: number; color?: string }) {
   return <span className={styles.scoreBar} aria-hidden="true"><span style={{ width: percent(value), background: color }} /></span>;
 }
 
-function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChange: Update<SlideOf<'comparison'>> }) {
+function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison'>; onChange: Update<SlideOf<'comparison'>>; nonOffice: boolean }) {
   const tr = useCanvasCopy();
   const focusColumn = useRef<string | null>(null);
   const { columns, options } = slide;
+  const generic = nonOffice || Boolean(slide.rowHeading);
+  const rowHeading = slide.rowHeading ?? (generic ? tr('项目', 'Item') : tr('楼宇', 'Building'));
 
   function addColumn() {
     if (columns.length >= MAX_PITCH_COMPARISON_COLUMNS) return;
     const key = crypto.randomUUID();
     focusColumn.current = key;
-    onChange({ ...slide, columns: [...columns, { key, label: '新项目' }] });
+    onChange({ ...slide, columns: [...columns, { key, label: generic ? tr('新增列', 'New column') : '新项目' }] });
   }
 
   function editOption(index: number, patch: Partial<(typeof options)[number]>) {
@@ -472,7 +475,7 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
 
   function columnLabel(column: (typeof columns)[number]) {
     return <span className={styles.columnHeaderCell}>
-      <InlineText label={`对比项目：${column.label}`} value={column.label}
+      <InlineText label={generic ? `${tr('列标题', 'Column heading')} · ${column.label}` : `对比项目：${column.label}`} value={column.label}
         inputRef={element => {
           if (element && focusColumn.current === column.key) {
             focusColumn.current = null;
@@ -490,10 +493,10 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
     </span>;
   }
 
-  function building(index: number) {
+  function rowName(index: number) {
     return <span className={styles.itemRow}>
-      <InlineText label={`楼宇名称 ${index + 1}`} value={options[index].name} onChange={name => editOption(index, { name })} />
-      {options.length > 2 && <ItemAction label={`删除对比方案 ${index + 1}`} onClick={() =>
+      <InlineText label={`${generic ? rowHeading : tr('楼宇名称', 'Building name')} ${index + 1}`} value={options[index].name} onChange={name => editOption(index, { name })} />
+      {options.length > (generic ? 1 : 2) && <ItemAction label={`${generic ? tr('删除行', 'Remove row') : '删除对比方案'} ${index + 1}`} onClick={() =>
         onChange({ ...slide, options: removeAt(options, index) })} />}
     </span>;
   }
@@ -512,13 +515,16 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
   const recommendation = <span className={styles.recommended}>首选推荐</span>;
   return <div className={`${styles.comparison} ${styles.itemGroup}`}>
     {(!options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
-      <div className={styles.tableScroll} tabIndex={0} role="region" aria-label="楼宇对比表">
+      <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={generic ? tr('对照表', 'Comparison table') : tr('楼宇对比表', 'Building comparison')}>
         <table className={`${styles.table} ${styles.comparisonTable}`}>
-          <thead><tr><th scope="col">{tr('楼宇', 'Building')}</th>{columns.map(column =>
+          <thead><tr><th scope="col">{generic
+            ? <InlineText label={tr('首列标题', 'First column heading')} value={rowHeading}
+              onChange={rowHeading => onChange({ ...slide, rowHeading })} />
+            : rowHeading}</th>{columns.map(column =>
             <th key={column.key} scope="col" data-numeric={column.numeric}>{columnLabel(column)}</th>,
           )}</tr></thead>
           <tbody>{options.map(({ recommended }, index) => <tr key={index} data-recommended={recommended}>
-            <th scope="row">{building(index)}{recommended && recommendation}</th>{columns.map(column =>
+            <th scope="row">{rowName(index)}{recommended && recommendation}</th>{columns.map(column =>
               <td key={column.key} data-numeric={column.numeric}>{cell(index, column)}</td>,
             )}
           </tr>)}</tbody>
@@ -526,7 +532,7 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
       </div>
     ) : <div className={styles.comparisonCards} data-count={options.length} data-layout={slide.variant}>
       {options.map(({ score, recommended }, index) => <section key={index} data-recommended={recommended}>
-        <h3>{building(index)}</h3>
+        <h3>{rowName(index)}</h3>
         {recommended && recommendation}
         {slide.variant === 'score-cards' && score !== undefined && <div className={styles.scoreLine}>
           <ScoreBar value={score} /><strong>{numberText(score)}</strong>
@@ -539,10 +545,10 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
     {!options.length && <p>{tr('暂无可比数据', 'No comparable data')}</p>}
     <button type="button" className={styles.textButton} onClick={addColumn} disabled={columns.length >= MAX_PITCH_COMPARISON_COLUMNS}
       title={columns.length >= MAX_PITCH_COMPARISON_COLUMNS ? '每页最多对比十项' : undefined}>
-      <Plus size={16} aria-hidden="true" />加一列
+      <Plus size={16} aria-hidden="true" />{tr('加一列', 'Add column')}
     </button>
-    {options.length < 4 && <ItemAction add label="添加对比方案" onClick={() =>
-      onChange({ ...slide, options: [...options, { name: '待核验楼宇', values: {} }] })} />}
+    {options.length < 4 && <ItemAction add label={generic ? tr('新增一行', 'Add row') : '添加对比方案'} onClick={() =>
+      onChange({ ...slide, options: [...options, { name: generic ? tr('新增项目', 'New item') : '待核验楼宇', values: {} }] })} />}
   </div>;
 }
 
@@ -1896,7 +1902,8 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
   </div>;
 }
 
-function TeamRosterView({ slide, onChange, heading }: {
+function TeamRosterView({ slide, onChange, heading, document }: {
+  document?: boolean;
   slide: SlideOf<'team-roster'>; onChange: Update<SlideOf<'team-roster'>>; heading: ReactNode;
 }) {
   const tr = useCanvasCopy();
@@ -1975,22 +1982,22 @@ function TeamRosterView({ slide, onChange, heading }: {
           <span className={styles.colliersMonogram} data-lead={Boolean(m.lead)}>{monogram(m.name)}</span>
           <div>
             <strong><InlineText label={`成员 ${i + 1} 姓名`} value={m.name} onChange={name => updateMember(i, { name })} /></strong>
-            <p><InlineText label={`成员 ${i + 1} 职级`} value={m.title} onChange={title => updateMember(i, { title })} /></p>
+            {(!document || m.title !== "—") && <p><InlineText label={`成员 ${i + 1} 职级`} value={m.title} onChange={title => updateMember(i, { title })} /></p>}
           </div>
         </div>
-        <div className={styles.colliersMemberRole}>
+        {(!document || m.roleTag !== '—') && <div className={styles.colliersMemberRole}>
           <InlineText label={`成员 ${i + 1} 职责`} value={m.roleTag} onChange={roleTag => updateMember(i, { roleTag })} />
-        </div>
+        </div>}
         <p className={styles.colliersMemberExp}>
-          <InlineText label={`成员 ${i + 1} 资历`} value={m.experience} onChange={experience => updateMember(i, { experience })} />
+          <InlineText label={`成员 ${i + 1} ${document ? '分工' : '资历'}`} value={m.experience} onChange={experience => updateMember(i, { experience })} />
         </p>
-        <ul className={styles.colliersMemberCreds}>
+        {(!document || m.credentials.some(value => value !== '—')) && <ul className={styles.colliersMemberCreds}>
           {m.credentials.slice(0, 2).map((cred, ci) => <li key={ci}>
             <InlineText label={`成员 ${i + 1} 业绩 ${ci + 1}`} value={cred} onChange={val => updateMember(i, {
               credentials: m.credentials.map((c, idx) => idx === ci ? val : c),
             })} />
           </li>)}
-        </ul>
+        </ul>}
       </section>)}
     </div>
     {slide.supportNote && <div className={styles.colliersSupportStrip}>
@@ -2072,11 +2079,12 @@ function ValuePropositionView({ slide, onChange, heading }: {
   </div>;
 }
 
-export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange }: {
+export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange, scenario }: {
   slide: PitchSlide;
   language?: PitchLanguage;
   themeId: PitchThemeId;
   deckTitle: string;
+  scenario?: PitchDeck['scenario'];
   clientLogo?: PitchDeck['clientLogo'];
   onLogoChange?: (logo?: PitchDeck['clientLogo']) => void;
   pageNumber: number;
@@ -2142,7 +2150,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         const fallback = colliersDefaultMedia(useHorizon ? 'cover-horizon' : useMidnight ? 'cover-midnight' : 'cover-editorial');
         const media = image ?? fallback;
         const meta = slide.meta ?? [];
-        const footPrimary = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
+        const document = scenario === 'general-document';
+        const footPrimary = meta[0] ? `${meta[0].label}  ${meta[0].value}` : document ? tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN) : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
         if (useHorizon) {
           body = <div className={styles.colliersHorizon}>
             <div className={styles.colliersFullBackdrop}>
@@ -2180,14 +2189,16 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
               <span className={useMidnight ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
               <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
               <p className={useMidnight ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
-                <InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
+                {document ? <InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充导语', 'Add introduction')}
+                  onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
+                  : <InlineText label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />}
               </p>
             </div>
             <div className={useMidnight ? styles.colliersDarkFoot : styles.colliersLightFoot}>
               <div className={styles.colliersMetaStack}>
                 <strong>{footPrimary}</strong>
-                <span><InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
-                  onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>
+                {!document && <span><InlineText label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                  onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>}
               </div>
               <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
             </div>
@@ -2340,7 +2351,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       </>;
       break;
     case 'spotlight': body = <Spotlight slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
-    case 'comparison': body = <Comparison slide={slide} onChange={onChange} />; break;
+    case 'comparison': body = <Comparison slide={slide} onChange={onChange} nonOffice={isNonOfficePitchScenario(scenario)} />; break;
     case 'cost-model': body = <CostModel slide={slide} colors={theme.chart} />; break;
     case 'timeline': body = <Timeline slide={slide} onChange={onChange} />; break;
     case 'freeform': body = <Freeform slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
@@ -2406,7 +2417,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     case 'workstream-roadmap': body = <WorkstreamRoadmapView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'market-overview': body = <MarketOverviewView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'project-highlights': body = <ProjectHighlightsView slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
-    case 'team-roster': body = <TeamRosterView slide={slide} onChange={onChange} heading={heading} />; break;
+    case 'team-roster': body = <TeamRosterView document={scenario === 'general-document'} slide={slide} onChange={onChange} heading={heading} />; break;
     case 'value-proposition': body = <ValuePropositionView slide={slide} onChange={onChange} heading={heading} />; break;
   }
   const source = [

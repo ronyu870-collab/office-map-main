@@ -21,7 +21,8 @@ import { BriefAttachments } from './BriefAttachments';
 import { defaultStudioTheme, GuidedBrief } from './GuidedBrief';
 import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
-import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
+import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
+import { isNonOfficePitchScenario, type NonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { createPitchPreset, pitchPresets, type PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchStudioV2Preview } from './PitchStudioV2Preview';
 import { scenarioNames } from './labels';
@@ -61,7 +62,7 @@ function hasOutlineHandoff(plan?: PitchOutlinePlan) {
   return Boolean(plan && (hasOfficeSource(plan) || plan.handoffFingerprint));
 }
 
-function internalOutline(plan: PitchOutlinePlan, scenario: 'executive-report' | 'project-review'): PitchOutlinePlan {
+function internalOutline(plan: PitchOutlinePlan, scenario: NonOfficePitchScenario): PitchOutlinePlan {
   const clean = { ...plan, scenario };
   delete clean.projectId;
   delete clean.handoff;
@@ -113,7 +114,8 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
   const prompt = (safe?.text ?? (privatePrompt ? splitPitchBrief(draft.prompt).text : draft.prompt.trim())).slice(0, MAX_PITCH_BRIEF_LENGTH);
   const materials = draft.attachments ?? [];
   const facts = materials.map(file => file.material);
-  const internal = isNonOfficePitchScenario(draftScenario(draft));
+  const scenario = draftScenario(draft);
+  const internal = isNonOfficePitchScenario(scenario);
   const privateBrief = privatePrompt || safe?.privateMaterial || safe?.redactedContact
     || facts.some(material => material.review?.includes('private-boundary'));
   if (privateBrief) facts.push({ markets: [], quotes: [], review: ['private-boundary'] });
@@ -126,7 +128,7 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
     }),
     language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId,
     ...(guided && {
-      themeId: draft.themeId ?? defaultStudioTheme,
+      themeId: draft.themeId ?? (scenario === 'general-document' ? undefined : defaultStudioTheme),
       intake: { answers: [], materials: materials.flatMap(({ name, text }) => text ? [{ name, text }] : []) },
     }),
   };
@@ -273,16 +275,19 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   function editBrief(patch: Partial<PitchDraftContent>) {
     const current = draftRef.current;
     if (current.id !== draft.id || current.mode !== draft.mode || switching.current) return;
+    if (patch.language) patch = { ...patch, languageLocked: true };
     if (Object.entries(patch).every(([key, value]) => current[key as keyof PitchDraftContent] === value)) return;
+    const sourceChanged = 'prompt' in patch || 'attachments' in patch;
+    if (sourceChanged && !current.languageLocked && !patch.languageLocked) patch = { ...patch, language: undefined };
     const prior = current.interview;
     const next = { ...current, ...patch };
     const before = draftScenario(current);
     const after = briefScenario(next);
     const promptChangedScenario = 'prompt' in patch && !next.selectedScenario && next.prompt.trim()
       && (after !== 'site-selection' || briefScenario({ ...next, ...clearedOfficeSource }, true) === 'site-selection');
-    if (before !== after && ('selectedScenario' in patch || promptChangedScenario)) {
+    const documentAttachmentChanged = 'attachments' in patch && (before === 'general-document' || after === 'general-document');
+    if (before !== after && ('selectedScenario' in patch || promptChangedScenario || documentAttachmentChanged)) {
       edit({ ...patch, ...clearedOfficeSource, step: 'brief', interview: undefined, plan: undefined,
-        language: patch.language ?? current.language ?? prior?.language ?? current.handoff?.language,
         deck: undefined, generatedFrom: undefined, refineHistory: undefined, matchesPlan: false },
       Boolean(hasOfficeSource(current) || current.interview || current.plan || current.deck));
       setError('');
@@ -305,7 +310,10 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       interview = { ...prior, language, prepared: undefined, notices: [], questions: translate(prior.questions),
         firstRoundQuestions: prior.firstRoundQuestions && translate(prior.firstRoundQuestions) };
     } else if (prior && patch.attachments) {
-      interview = { ...prior, prepared: undefined, notices: [] };
+      const materials = patch.attachments.flatMap(file => file.text ? [{ text: file.text }] : []);
+      if (after !== 'general-document' || !markdownSource(next.prompt, materials)) {
+        interview = { ...prior, language: next.language, prepared: undefined, notices: [] };
+      }
     }
     edit({ ...patch, interview, plan: undefined, matchesPlan: false });
     setError('');
@@ -485,7 +493,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         return;
       }
       prepared = result.planInput;
-      edit({ interview: { ...progress, prepared } }, true);
+      edit({ interview: { ...progress, prepared, ...(result.prepared && { questions: [] }) } }, true);
     }
     setStage('正在整理大纲…');
     const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', prepared, signal));

@@ -2,6 +2,7 @@ import type { PitchScenario } from '@/src/lib/pitch-v2/outline-types';
 import type { PitchThemeId, SlideKind } from '@/src/lib/pitch-v2/types';
 
 export const scenarioNames: Record<PitchScenario, string> = {
+  'general-document': '自由主题 / 文档转 PPT',
   'executive-report': '内部商务汇报',
   'project-review': '项目复盘与商业方案',
   'site-selection': '租户选址方案',

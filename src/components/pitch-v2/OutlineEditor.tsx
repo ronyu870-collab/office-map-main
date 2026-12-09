@@ -6,6 +6,7 @@ import {
   isNonOfficePitchScenario, MAX_PITCH_CANDIDATES, MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES,
   type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan,
 } from '@/src/lib/pitch-v2/outline-types';
+import { isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_LEASE_TERM_MONTHS, pitchVariants, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { scenarioNames, slideNames, themeNames } from './labels';
@@ -55,10 +56,11 @@ function BuildingPicker({ plan, onChange }: Props) {
 export function OutlineEditor({ plan, onChange }: Props) {
   const scenario = plan.scenario ?? pitchIntent(plan.prompt).scenario;
   const internal = isNonOfficePitchScenario(scenario);
+  const document = scenario === 'general-document';
   const [kind, setKind] = useState<SlideKind>('freeform');
   const [after, setAfter] = useState('');
   const canAdd = plan.slides.length < MAX_PITCH_OUTLINE_PAGES
-    && plan.slides.filter(slide => !slide.handoffEvidence && !slide.aiEvidence).length < MAX_PITCH_OUTLINE_BODY_PAGES;
+    && (document || plan.slides.filter(slide => !slide.handoffEvidence && !slide.aiEvidence).length < MAX_PITCH_OUTLINE_BODY_PAGES);
   const inserted = useRef<string | null>(null);
   const inputRefs = useRef(new Map<string, HTMLInputElement>());
   useEffect(() => {
@@ -120,7 +122,7 @@ export function OutlineEditor({ plan, onChange }: Props) {
             onClick={() => onChange({ ...plan, slides: plan.slides.filter(s => s.id !== slide.id) })}><Trash2 size={16}/></button>
         </div></li>)}</ol>
       <div className={styles.add}><select aria-label="新增页类型" value={kind} onChange={e => setKind(e.target.value as SlideKind)}>
-        {Object.entries(slideNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+        {Object.entries(slideNames).filter(([key]) => !document || isBusinessSlideKind(key as SlideKind)).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
           <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>
         <button type="button" onClick={add} disabled={!canAdd}>＋ 加一页</button></div>
