@@ -55,6 +55,14 @@ describe('附件口径与敏感段落', () => {
     expect(unknown.review).toEqual(['rent-free-unit', 'fee-unit']);
   });
 
+  it.each(['8元/平方米/天', `${8 * DAYS_PER_RENT_MONTH}元/平方米/月`])('将显式楼名同行的 %s、物业费及免租期归入同一楼宇', rent => {
+    const text = `楼宇名称：华贸 1 号楼；租金 ${rent}；物业费 20元/平方米/月；免租期 2个月`;
+    const material = extractBriefMaterial(text);
+    expect(material.quotes).toEqual([{ name: '华贸 1 号楼', dailyRent: 8, managementFee: 20, rentFreeMonths: 2 }]);
+    expect(material.termMonths).toBeUndefined();
+    expect(extractBriefMaterial(text + '\n需求租赁期：3年').termMonths).toBe(36);
+  });
+
   it.each(['内部备注：', '内部信息：', '底价：', '内部备注：（仅领导看）'])('隔离普通转发里的整个 %s 段落', heading => {
     const input = `候选：云台中心\n${heading}\n秘密中心 报价 5.5 元/㎡/天\n# 其他候选\n候选：次密楼宇\n预算 77 万元/月`;
     const review = splitPitchBrief(input);

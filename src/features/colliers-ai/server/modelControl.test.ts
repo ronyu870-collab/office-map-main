@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { RegisteredModel } from '@/src/lib/intelligence/control/config';
 import { routeComplexity } from './complexityRouter.mjs';
 import { errorDetails } from './errors';
-import { controlledSdkModel, estimateRequestTokens, readModelControl } from './modelControl';
+import { briefImageModelAvailable, controlledSdkModel, estimateRequestTokens, readModelControl } from './modelControl';
 import { fixture, identity, sessionId } from './testFixture';
 
 vi.mock('server-only', () => ({}));
@@ -18,6 +18,7 @@ beforeEach(() => {
   vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-flash');
   vi.stubEnv('DEEPSEEK_CHAT_MODEL_PROFESSIONAL', undefined);
   vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', undefined);
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', undefined);
   vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'deepseek');
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
   vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', undefined);
@@ -106,7 +107,7 @@ it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admit
 
 function publishModels(db: ReturnType<typeof fixture>, proOverride: Partial<RegisteredModel> = {}) {
   const flash: RegisteredModel = { id: 'approved-flash', provider: 'deepseek', model: 'deepseek-flash', name: 'Flash',
-    enabled: true, verification: 'verified', verifiedAt: '2026-12-07T00:00:00Z', tools: true, structured: true, streaming: true,
+    enabled: true, verification: 'verified', verifiedAt: '2026-12-07T00:00:00Z', vision: true, tools: true, structured: true, streaming: true,
     reasoning: true, continuation: true, contextLimit: null, outputLimit: 8192, inputRate: .3, cachedInputRate: null,
     outputRate: 1.2, currency: 'USD', priceSource: 'fixture', priceDate: null };
   const pro = { ...flash, id: 'approved-pro', model: 'deepseek-v4-pro', name: 'Pro', ...proOverride };
@@ -318,4 +319,156 @@ it('blocks the paid SDK fetch when the actual request exceeds the cumulative bud
   expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('BUDGET_EXCEEDED');
   expect(fetchProvider).not.toHaveBeenCalled();
   expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
+});
+
+it('charges a fixed budget for each image part while estimating text normally', () => {
+  const makeBody = (url: string, text: string) => JSON.stringify({ messages: [{ role: 'user', content: [
+    { type: 'text', text },
+    { type: 'image_url', image_url: { url } },
+    { type: 'image_url', image_url: { url } },
+  ] }] });
+  const image = 'data:image/png;base64,' + 'A'.repeat(4 * 1024 * 1024);
+  expect(estimateRequestTokens(makeBody(image, '待核对'))).toBe(estimateRequestTokens(makeBody('', '待核对')) + 4000);
+  expect(estimateRequestTokens(makeBody('', image))).toBeGreaterThan(1_000_000);
+});
+
+it('pins vision to a live Flash registration with reasoning off and one attempt', async () => {
+  const db = fixture(), actor = identity();
+  publishModels(db);
+  const control = await readModelControl(db.client, actor, signal);
+  const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined, complexity: { mode: 'deep', reasoningEffort: 'high' } as const, visionOnly: true };
+  const runtime = controlledSdkModel({ ...args, control });
+  expect(runtime).toMatchObject({ destination: { role: 'vision.document', provider: 'deepseek', modelId: 'deepseek-flash',
+    capabilities: { supportsVision: true } },
+    maxOutputTokens: 1200, maxSteps: 1, providerOptions: undefined });
+
+  const send = () => streamText({ model: runtime.model, prompt: '截图', maxOutputTokens: runtime.maxOutputTokens,
+    providerOptions: runtime.providerOptions, maxRetries: 0 });
+  const provider = vi.fn<typeof fetch>(async () => modelResponse());
+  vi.stubGlobal('fetch', provider);
+  expect(await send().text).toBe('结果');
+  await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+  const parts = await Array.fromAsync(send().fullStream);
+  const failure = parts.find(part => part.type === 'error');
+  expect(failure?.type === 'error' && errorDetails(failure.error).error.code).toBe('BUDGET_EXCEEDED');
+  expect(JSON.parse(String(provider.mock.calls[0][1]?.body))).toMatchObject({ model: 'deepseek-flash', thinking: { type: 'disabled' } });
+  expect(provider).toHaveBeenCalledOnce();
+
+  const v4 = { ...control.models![0], id: 'approved-v4-flash', model: 'deepseek-v4-flash' };
+  expect(controlledSdkModel({ ...args, control: { ...control, models: [...control.models!, v4], disabledModels: ['approved-flash'] } })
+    .destination.modelId).toBe('deepseek-v4-flash');
+});
+
+it('denies unconfigured, Pro-only, disabled and paused vision routes', async () => {
+  const db = fixture(), actor = identity();
+  const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined, visionOnly: true };
+  const legacy = await readModelControl(db.client, actor, signal);
+  expect(() => controlledSdkModel({ ...args, control: legacy })).toThrow(expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }));
+  publishModels(db);
+  const control = await readModelControl(db.client, actor, signal);
+  const [flash, pro] = control.models!;
+  expect(() => controlledSdkModel({ ...args, control: { ...control, models: [pro] } }))
+    .toThrow(expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }));
+  for (const change of [{ paused: true }, { disabledProviders: ['deepseek'] as const },
+    { disabledModels: [flash.id] }, { disabledModels: [flash.model] }, { models: [{ ...flash, enabled: false }, pro] }]) {
+    expect(() => controlledSdkModel({ ...args, control: { ...control, ...change,
+      disabledProviders: change.disabledProviders ? [...change.disabledProviders] : [] } }))
+      .toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('releases a Flash reservation acknowledged just as the request is cancelled', async () => {
+  const db = fixture(), actor = identity();
+  publishModels(db);
+  const cancel = new AbortController();
+  const control = await readModelControl(db.client, actor, cancel.signal);
+  const rpc = vi.mocked(db.client.rpc);
+  const original = rpc.getMockImplementation()!;
+  rpc.mockImplementation((name, args, options) => {
+    const response = original(name, args, options);
+    if (name === 'ai_model_budget' && args?.p_action === 'reserve') cancel.abort();
+    return response;
+  });
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, control,
+    signal: cancel.signal, classification: 'internal', checkAuthority: async () => undefined, visionOnly: true });
+  await Array.fromAsync(streamText({ model: runtime.model, prompt: '截图', maxRetries: 0 }).fullStream);
+  await runtime.settle();
+  expect(db.calls.find(call => call.args.p_action === 'settle')?.args.p_input)
+    .toEqual({ attempt: 1, usageStatus: 'not_sent', estimateUsd: 0 });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('shares the published vision capability and registration gates between status and execution', async () => {
+  const db = fixture(), actor = identity();
+  publishModels(db);
+  const control = await readModelControl(db.client, actor, signal);
+  const [flash, pro] = control.models!;
+  const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined, visionOnly: true };
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'true');
+  for (const changes of [{ vision: undefined }, { vision: false }, { structured: false }, { verifiedAt: null },
+    { verification: 'unverified' } as const]) {
+    const blocked = { ...control, models: [{ ...flash, ...changes }, pro] };
+    expect(briefImageModelAvailable(blocked, actor.actorId)).toBe(false);
+    expect(() => controlledSdkModel({ ...args, control: blocked })).toThrow(expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }));
+  }
+  const noTools = { ...control, models: [{ ...flash, tools: false }, pro] };
+  expect(briefImageModelAvailable(noTools, actor.actorId)).toBe(true);
+  expect(controlledSdkModel({ ...args, control: noTools }).destination.capabilities).toMatchObject({ supportsVision: true, supportsTools: false });
+
+  const openai = { ...flash, id: 'vision-other', provider: 'openai' as const, model: 'gpt-5-fixture' };
+  const both = { ...noTools, models: [openai, ...noTools.models] };
+  vi.stubEnv('OPENAI_API_KEY', 'fixture');
+  vi.stubEnv('AI_OPENAI_ENABLED', 'true');
+  vi.stubEnv('AI_OPENAI_ACTOR_IDS', actor.actorId);
+  expect(controlledSdkModel({ ...args, control: both }).destination.modelId).toBe(flash.model);
+  expect(controlledSdkModel({ ...args, control: { ...both, disabledModels: [flash.id] } }).destination.modelId).toBe(openai.model);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('permits environment Flash vision only when explicitly attested', async () => {
+  const db = fixture(), actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined, visionOnly: true, control };
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-v4-flash');
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'false');
+  expect(briefImageModelAvailable(control, actor.actorId)).toBe(false);
+  expect(() => controlledSdkModel(args)).toThrow(expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }));
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'true');
+  expect(briefImageModelAvailable(control, actor.actorId)).toBe(true);
+  expect(controlledSdkModel(args)).toMatchObject({ destination: { role: 'vision.document', modelId: 'deepseek-v4-flash',
+    capabilities: { supportsVision: true } }, maxSteps: 1, maxOutputTokens: 1200 });
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-v4-pro');
+  expect(briefImageModelAvailable(control, actor.actorId)).toBe(false);
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-v4-flash');
+  vi.stubEnv('DEEPSEEK_API_KEY', undefined);
+  expect(briefImageModelAvailable(control, actor.actorId)).toBe(false);
+});
+
+it('uses the same minimum image and output budget in status and execution', async () => {
+  const db = fixture(), actor = identity();
+  publishModels(db);
+  const control = await readModelControl(db.client, actor, signal);
+  const config = control.config!;
+  const professional = config.modes.professional;
+  const withTokenLimit = (tokens: number) => ({ ...control, config: { ...config, modes: {
+    ...config.modes, professional: { ...professional, limits: { ...professional.limits, tokens } },
+  } } });
+  const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined, visionOnly: true };
+  for (const limit of [2000, 3711]) {
+    const limited = withTokenLimit(limit);
+    expect(briefImageModelAvailable(limited, actor.actorId)).toBe(false);
+    expect(() => controlledSdkModel({ ...args, control: limited })).toThrow(expect.objectContaining({ code: 'BUDGET_EXCEEDED' }));
+  }
+  expect(briefImageModelAvailable(withTokenLimit(3712), actor.actorId)).toBe(true);
+  expect(controlledSdkModel({ ...args, control: withTokenLimit(3712) }).maxOutputTokens).toBe(1200);
+  vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '800');
+  expect(briefImageModelAvailable(withTokenLimit(3312), actor.actorId)).toBe(true);
+  expect(controlledSdkModel({ ...args, control: withTokenLimit(3312) }).maxOutputTokens).toBe(800);
+  expect(fetch).not.toHaveBeenCalled();
 });

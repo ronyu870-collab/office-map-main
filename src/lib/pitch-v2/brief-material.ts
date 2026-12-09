@@ -124,13 +124,29 @@ function importMonthly(value: string | undefined, label: string | undefined, kin
   return kind === 'fee' ? amount * DAYS_PER_RENT_MONTH : amount / DAYS_PER_RENT_MONTH;
 }
 
+const rentRate = `${number}\\s*元\\s*(?:[/每]\\s*)?(?:平米|平方米|m2|平)\\s*[/每]?\\s*(天|日|月)`;
+const labeledRent = new RegExp(`(?:报价|日租(?:金)?|月租(?:金)?|租金|租赁单价)\\s*[:=：约]?\\s*${rentRate}`, 'i');
+const leadingRent = new RegExp(`^[\\s:=：约]*${rentRate}`, 'i');
+const managementFee = new RegExp(`物业(?:费)?\\s*[:=：约]?\\s*(${number}(?:\\s*元)?(?:\\s*[/每]\\s*(?:m2|平方米|平米|平))?(?:\\s*[/每]\\s*(?:天|日|月))?)`, 'i');
+const quoteTermsBoundary = /[;；]\s*(?=报价|日租|月租|租金|租赁单价|物业|免租|递增|装补)/;
+
+function extractQuoteTerms(name: string, terms: string, review: NonNullable<BriefMaterial['review']>): Quote {
+  const rent = labeledRent.exec(terms) ?? leadingRent.exec(terms);
+  const free = /免租(?:期)?\s*[:=：约]?\s*((?:[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)(?:\s*(?:个?月|天|日))?)/.exec(terms);
+  const fee = managementFee.exec(terms);
+  const rentValue = readNumber(rent?.[1]);
+  return { name, ...(rentValue !== undefined && { dailyRent: rentValue / (rent?.[2] === '月' ? DAYS_PER_RENT_MONTH : 1) }),
+    rentFreeMonths: importMonthly(free?.[1], undefined, 'free', review),
+    managementFee: importMonthly(fee?.[1], undefined, 'fee', review) };
+}
+
 export function extractBriefMaterial(text: string): BriefMaterial {
   const segment = splitPitchBrief(text.slice(0, 160_000));
   const clean = segment.text;
   const review: NonNullable<BriefMaterial['review']> = segment.review ? ['private-boundary'] : [];
   const area = new RegExp(`(?:面积|办公|需求|约)[^\\d\\n]{0,12}${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(clean)
     ?? new RegExp(`${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(clean);
-  const term = /(?:租(?:赁)?期|lease term)\s*[:=：为]?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(个?月|年|months?|years?)/i.exec(clean);
+  const term = /(?:(?<!免)租(?:赁)?期|\blease term)\s*[:=：为]?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(个?月|年|months?|years?)/i.exec(clean);
   const termDigit = '零一二三四五六七八九'.indexOf(term?.[1] === '两' ? '二' : term?.[1] ?? ' ');
   const months = term ? (termDigit > 0 ? termDigit : term[1] === '十' ? 10 : Number(term[1])) * (/年|year/i.test(term[2]) ? 12 : 1) : undefined;
   const budget = new RegExp(`(?:((?:每月|月度|月|每年|年度|年|全年|全期|合同期|租期内|总))?预算(?:上限)?|预算(每月|每年|全期))\\s*[:=：为约不超过]*\\s*${number}\\s*(万)?\\s*(?:元|人民币)?\\s*(?:[/每]\\s*)?(?:(平米|平方米|m2|平)\\s*[/每]?\\s*)?(月度|年度|月|天|日|年|全期|合同期)?`, 'i').exec(clean);
@@ -142,24 +158,21 @@ export function extractBriefMaterial(text: string): BriefMaterial {
   for (const line of clean.split(/\r?\n/)) {
     const explicit = /(?:候选楼宇|候选楼|备选楼|候选|楼宇名称|楼名|项目名称)\s*[:：=]\s*([^\n]+)/.exec(line)?.[1];
     if (explicit) {
-      for (const name of explicit.split(/[、,，/]+/).map(cleanName)) {
-        if (/^[\p{L}\p{N}()（）·\-\s]{2,50}$/u.test(name)) quotes.push({ name });
+      const boundary = quoteTermsBoundary.exec(explicit);
+      const names = (boundary ? explicit.slice(0, boundary.index) : explicit).split(/[、,，/]+/).map(cleanName)
+        .filter(name => /^[\p{L}\p{N}()（）·\-\s]{2,50}$/u.test(name));
+      if (boundary && names.length === 1) {
+        quotes.push(extractQuoteTerms(names[0], explicit.slice(boundary.index + boundary[0].length), review));
+        continue;
       }
+      for (const name of names) quotes.push({ name });
     }
     const building = /([\p{L}\p{N}·]{2,32}?(?:大厦|中心|广场|大楼|写字楼|SOHO)(?:\s*[A-Z0-9一二三四]+座)?)/iu.exec(line);
     if (!building) continue;
     const name = cleanName(building[1]);
     const terms = line.slice((building.index ?? 0) + building[0].length);
     if (!explicit && !/报价|租金|免租|物业|元|候选|备选/.test(line)) continue;
-    const rentRate = `${number}\\s*元\\s*(?:[/每]\\s*)?(?:平米|平方米|m2|平)\\s*[/每]?\\s*(天|日|月)`;
-    const rent = new RegExp(`(?:报价|租金|租赁单价)\\s*[:=：约]?\\s*${rentRate}`, 'i').exec(terms)
-      ?? new RegExp(`^[\\s:=：约]*${rentRate}`, 'i').exec(terms);
-    const free = /免租(?:期)?\s*[:=：约]?\s*((?:[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)(?:\s*(?:个?月|天|日))?)/.exec(terms);
-    const fee = new RegExp(`物业(?:费)?\\s*[:=：约]?\\s*(${number}(?:\\s*元)?(?:\\s*[/每]\\s*(?:m2|平方米|平米|平))?(?:\\s*[/每]\\s*(?:天|日|月))?)`, 'i').exec(terms);
-    const rentValue = readNumber(rent?.[1]);
-    quotes.push({ name, ...(rentValue !== undefined && { dailyRent: rentValue / (rent?.[2] === '月' ? DAYS_PER_RENT_MONTH : 1) }),
-      rentFreeMonths: importMonthly(free?.[1], undefined, 'free', review),
-      managementFee: importMonthly(fee?.[1], undefined, 'fee', review) });
+    quotes.push(extractQuoteTerms(name, terms, review));
   }
   const areaSqm = readNumber(area?.[1]);
   const parsedBudget = amount === undefined ? undefined : amount * (budget?.[4] ? 10_000 : 1);

@@ -6,11 +6,13 @@ import { runAbortable, withRequestTimeout } from '@/src/lib/requestTimeout';
 import { getSessionFast } from '@/src/services/Auth';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import type { FeedbackRating } from '../feedback';
+import type { BriefImageResult } from '../server/briefImage';
 import type { ColliersAiStatus, ConversationSummary, EvidenceReference, RestoredConversation } from './types';
 
 const API = '/api/v2/ai';
 const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 45_000;
+const BRIEF_IMAGE_TIMEOUT_MS = 45_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 45_000;
 const STREAM_IDLE_TIMEOUT_MS = 30_000;
 const STREAM_TOTAL_TIMEOUT_MS = 140_000;
@@ -71,6 +73,14 @@ export async function fetchMapSelection(selection: BuildingSelection, signal: Ab
 
 export async function fetchAiStatus(signal: AbortSignal): Promise<ColliersAiStatus> {
   return request('/status', { signal }, response => response.json());
+}
+
+export async function parseBriefImage(file: File, clientRequestId: string, signal: AbortSignal): Promise<BriefImageResult> {
+  const body = new FormData();
+  body.set('confirmedRedacted', 'true');
+  body.set('requestId', clientRequestId);
+  body.set('file', file, 'screenshot');
+  return request('/brief-image', { method: 'POST', body, signal }, response => response.json(), BRIEF_IMAGE_TIMEOUT_MS);
 }
 
 export async function fetchConversations(signal: AbortSignal): Promise<ConversationSummary[]> {

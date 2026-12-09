@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
 import { controlConfigSchema, modelSchema, type RequestLimits } from '@/src/lib/intelligence/control/config';
 import { estimateModelCharge, resolveModelRoute, type DataClassification, type ModelCharge, type ModelUsage } from '@/src/lib/shared-intelligence/models';
-import { DEEPSEEK_PRO_MODEL, DEEPSEEK_PRO_PEAK_RATES, DEFAULT_AGENT_MODEL } from '@/src/lib/shared-intelligence/models/environment';
+import { DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL, DEEPSEEK_PRO_PEAK_RATES, DEFAULT_AGENT_MODEL, environmentModels } from '@/src/lib/shared-intelligence/models/environment';
 import { modelTarget, targetModelId } from '@/src/lib/shared-intelligence/models/registry';
 import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
 import type { routeComplexity } from './complexityRouter.mjs';
@@ -25,6 +25,43 @@ export async function readModelControl(client: SupabaseClient, identity: Verifie
   return parsed.data;
 }
 type Control = Awaited<ReturnType<typeof readModelControl>>;
+const BRIEF_IMAGE_OUTPUT_TOKENS = 1200;
+const IMAGE_TOKEN_ESTIMATE = 2000;
+const MIN_IMAGE_REQUEST_INPUT_TOKENS = IMAGE_TOKEN_ESTIMATE + 512;
+
+function requestBudgetLimits(policy: RequestLimits, maxSteps: number) {
+  return { maxRequestTokens: policy.tokens, maxRequestUsd: policy.usd,
+    maxTaskTokens: policy.tokens * Math.min(maxSteps, 4), maxTaskUsd: policy.usd, maxOutputTokens: policy.outputTokens };
+}
+
+function visionRouteInput(control: Control, actorId: string, dataClassification: DataClassification) {
+  if (control.paused) throw new ColliersError('POLICY_DENIED');
+  const { professional, quick } = control.config?.modes ?? {};
+  if (control.version && !professional) throw new ColliersError('SERVICE_UNAVAILABLE');
+  const policy = professional?.limits;
+  const limits = { ...(policy && requestBudgetLimits(policy, 1)),
+    maxOutputTokens: Math.min(policy?.outputTokens ?? Infinity, BRIEF_IMAGE_OUTPUT_TOKENS) };
+  const budget = { inputTokens: MIN_IMAGE_REQUEST_INPUT_TOKENS, limits };
+  const models = control.version ? (control.models ?? []).filter(model => model.verification === 'verified' && model.verifiedAt)
+    : environmentModels();
+  const visionModels = models.filter(model => model.vision === true && model.model !== DEEPSEEK_PRO_MODEL);
+  const preference = (model: (typeof visionModels)[number]) => Number(model.provider === 'deepseek'
+    && DEEPSEEK_FLASH_MODELS.includes(model.model)) * 2 + Number(model.id === quick?.model);
+  let failure: 'SERVICE_UNAVAILABLE' | 'POLICY_DENIED' | 'BUDGET_EXCEEDED' = 'SERVICE_UNAVAILABLE';
+  for (const model of visionModels.sort((a, b) => preference(b) - preference(a))) {
+    if (!model.enabled) {
+      if (failure === 'SERVICE_UNAVAILABLE') failure = 'POLICY_DENIED';
+      continue;
+    }
+    const route = { role: 'vision.document' as const, actor: { id: actorId }, dataClassification, reasoningEffort: undefined,
+      overrideConfig: { liveControl: control, primary: { provider: model.provider, modelId: model.model },
+        registeredModels: control.version ? [model] : undefined } };
+    const result = resolveModelRoute({ ...route, budget });
+    if (result.ok) return { route, policy, budget };
+    if (result.code === 'BUDGET_EXCEEDED' || result.code === 'POLICY_DENIED' && failure === 'SERVICE_UNAVAILABLE') failure = result.code;
+  }
+  throw new ColliersError(failure);
+}
 
 function routeInput(control: Control, actorId: string, dataClassification: DataClassification,
   complexity?: ReturnType<typeof routeComplexity>) {
@@ -47,12 +84,12 @@ function routeInput(control: Control, actorId: string, dataClassification: DataC
       overrideConfig: { liveControl: control, primary, registeredModels: priced && [priced] } };
     if (primary && resolveModelRoute(route).ok) {
       // Apply tighter deep settings while retaining the existing chat caps.
-      const limits: RequestLimits | undefined = professional && deep && registered
+      const policy: RequestLimits | undefined = professional && deep && registered
         ? { tokens: Math.min(professional.limits.tokens, deep.limits.tokens), usd: Math.min(professional.limits.usd, deep.limits.usd),
           outputTokens: Math.min(professional.limits.outputTokens, deep.limits.outputTokens), timeoutMs: Math.min(professional.limits.timeoutMs, deep.limits.timeoutMs),
           attempts: Math.min(professional.limits.attempts, deep.limits.attempts), tools: Math.min(professional.limits.tools, deep.limits.tools) }
         : professional?.limits;
-      return { route, limits };
+      return { route, policy };
     }
   }
   const professionalModel = control.models?.find(model => model.id === professional?.model);
@@ -65,23 +102,60 @@ function routeInput(control: Control, actorId: string, dataClassification: DataC
     : environmentPro ? { provider: 'deepseek' as const, modelId: DEFAULT_AGENT_MODEL } : undefined;
   const reasoningEffort = complexity?.mode === 'deep' ? 'low' : complexity?.mode === 'slow' ? complexity.reasoningEffort : undefined;
   return { route: { ...base, reasoningEffort,
-    overrideConfig: { liveControl: control, primary, registeredModels: chosen && [chosen] } }, limits: professional?.limits } as const;
+    overrideConfig: { liveControl: control, primary, registeredModels: chosen && [chosen] } }, policy: professional?.limits } as const;
 }
 
 export function modelRoleSummary(control: Control, actorId: string) {
-  const resolved = resolveModelRoute(routeInput(control, actorId, 'internal').route);
-  return resolved.ok ? { role: resolved.route.role, available: true, provider: resolved.route.provider }
-    : { role: 'chat.agent', available: false, reason: resolved.code };
+  try {
+    const resolved = resolveModelRoute(routeInput(control, actorId, 'internal').route);
+    return resolved.ok ? { role: resolved.route.role, available: true, provider: resolved.route.provider }
+      : { role: 'chat.agent', available: false, reason: resolved.code };
+  } catch (error) {
+    if (!(error instanceof ColliersError)) throw error;
+    return { role: 'chat.agent', available: false, reason: error.code };
+  }
+}
+
+export function briefImageModelAvailable(control: Control, actorId: string) {
+  try {
+    visionRouteInput(control, actorId, 'internal');
+    return true;
+  } catch (error) {
+    if (error instanceof ColliersError) return false;
+    throw error;
+  }
 }
 
 export function estimateRequestTokens(body: string) {
+  let imageCount = 0;
+  if (body.includes(';base64,')) {
+    try {
+      const parsed = JSON.parse(body);
+      if (Array.isArray(parsed?.messages)) {
+        for (const message of parsed.messages) {
+          if (!Array.isArray(message?.content)) continue;
+          for (const part of message.content) {
+            const url = part?.image_url?.url;
+            if (part?.type === 'image_url' && typeof url === 'string'
+              && /^data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/i.test(url)) {
+              imageCount++;
+              part.image_url.url = '';
+            }
+          }
+        }
+      }
+      if (imageCount) body = JSON.stringify(parsed);
+    } catch {
+      imageCount = 0;
+    }
+  }
   let nonCjkBytes = Buffer.byteLength(body, 'utf8');
   let cjkCharacters = 0;
   for (const [run] of body.matchAll(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]+/gu)) {
     nonCjkBytes -= Buffer.byteLength(run, 'utf8');
     cjkCharacters += Array.from(run).length;
   }
-  return cjkCharacters + Math.ceil(nonCjkBytes / 3) + 256;
+  return cjkCharacters + Math.ceil(nonCjkBytes / 3) + 256 + imageCount * IMAGE_TOKEN_ESTIMATE;
 }
 
 export function controlledSdkModel(input: {
@@ -90,32 +164,39 @@ export function controlledSdkModel(input: {
   control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
   complexity?: ReturnType<typeof routeComplexity>;
   workload?: 'pitch-writing';
+  visionOnly?: boolean;
 }) {
   const { client, identity, control, requestId } = input;
-  const { route, limits: policy } = routeInput(control, identity.actorId, input.classification, input.complexity);
-  const limits = policy && { maxRequestTokens: policy.tokens, maxRequestUsd: policy.usd,
-    maxTaskTokens: policy.tokens * Math.max(1, Math.min(policy.attempts, 4)),
-    maxTaskUsd: policy.usd, maxOutputTokens: policy.outputTokens };
+  const prepared = input.visionOnly ? visionRouteInput(control, identity.actorId, input.classification)
+    : routeInput(control, identity.actorId, input.classification, input.complexity);
+  const { route, policy } = prepared;
+  const maxSteps = input.visionOnly ? 1 : Math.min(policy?.attempts ?? 10, 10);
+  const budget = 'budget' in prepared ? prepared.budget : { inputTokens: 0, limits: policy && requestBudgetLimits(policy, maxSteps) };
   let attempt = 0;
   let pending: { attempt: number; reserved: ModelCharge; sent: boolean } | undefined;
   let taskUsed: ModelCharge = { tokens: 0, estimatedUsd: 0 };
   const rpc = async (action: 'reserve' | 'settle', payload: object, signal: AbortSignal) => {
     const { data, error } = await client.rpc('ai_model_budget', { p_actor: identity.actorId, p_session: identity.sessionId,
       p_request_id: requestId, p_action: action, p_input: payload }).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(4500)]));
-    signal.throwIfAborted();
-    if (error || data?.allowed !== true) throw new ColliersError('BUDGET_EXCEEDED');
+    if (error || data?.allowed !== true) {
+      signal.throwIfAborted();
+      throw new ColliersError('BUDGET_EXCEEDED');
+    }
   };
   const { workload } = input;
-  const sdk = resolveSdkModel({ ...route, workload, budget: { inputTokens: 0, limits } }, async (url, init) => {
+  const sdk = resolveSdkModel({ ...route, workload, budget }, async (url, init) => {
     const signal = AbortSignal.any([input.signal, ...(init?.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
-    if (pending || attempt >= Math.min(policy?.attempts ?? 10, 10) || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
+    if (pending || attempt >= maxSteps || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
     if (!sdk.ok) throw new ColliersError('POLICY_DENIED');
-    const currentRoute = routeInput(live, identity.actorId, input.classification, input.complexity).route;
+    const currentRoute = input.visionOnly ? visionRouteInput(live, identity.actorId, input.classification).route
+      : routeInput(live, identity.actorId, input.classification, input.complexity).route;
+    const estimatedTokens = estimateRequestTokens(init.body);
     const admission = resolveModelRoute({ ...currentRoute, workload,
-      budget: { inputTokens: estimateRequestTokens(init.body), outputTokens: sdk.route.maxOutputTokens, limits, taskUsed } });
+      budget: { inputTokens: input.visionOnly ? Math.max(estimatedTokens, MIN_IMAGE_REQUEST_INPUT_TOKENS) : estimatedTokens,
+        outputTokens: sdk.route.maxOutputTokens, limits: budget.limits, taskUsed } });
     if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'
       ? 'BUDGET_EXCEEDED' : 'POLICY_DENIED');
     if (admission.route.provider !== sdk.route.provider || admission.route.modelId !== sdk.route.modelId
@@ -123,7 +204,9 @@ export function controlledSdkModel(input: {
     const reserved = admission.route.reservation;
     await rpc('reserve', { attempt: ++attempt, provider: admission.route.provider, modelId: admission.route.registrationId,
       configurationVersion: live.version, reserveUsd: reserved.estimatedUsd }, signal);
+    // Record an acknowledged debit even if the request was cancelled while it was being reserved.
     pending = { attempt, reserved, sent: false };
+    signal.throwIfAborted();
     await input.checkKnowledgeDisclosure?.(signal, admission.route);
     signal.throwIfAborted();
     pending.sent = true;
@@ -133,7 +216,7 @@ export function controlledSdkModel(input: {
   return {
     model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens, providerOptions: sdk.providerOptions,
     timeout: Math.min(sdk.route.timeoutMs, policy?.timeoutMs ?? Infinity),
-    maxSteps: Math.min(policy?.attempts ?? 10, 10),
+    maxSteps,
     maxTools: policy?.tools ?? 24,
     async settle(usage?: ModelUsage) {
       if (!pending) return;

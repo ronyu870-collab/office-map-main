@@ -11,6 +11,7 @@ export const modelSchema = z.strictObject({
   id, provider: providerSchema, model: id, name: z.string().trim().min(1).max(120), enabled: z.boolean(),
   verification: z.enum(['unverified', 'verified', 'environment_legacy']), verifiedAt: z.iso.datetime({ offset: true }).nullable(),
   tools: z.boolean(), structured: z.boolean(), streaming: z.boolean(), reasoning: z.boolean().nullable(), continuation: z.boolean(),
+  vision: z.boolean().optional(),
   contextLimit: z.number().int().positive().nullable(), outputLimit: z.number().int().positive().nullable(),
   inputRate: z.number().finite().min(0).max(1000), cachedInputRate: z.number().finite().min(0).max(1000).nullable(),
   outputRate: z.number().finite().min(0).max(1000), currency: z.literal('USD'),

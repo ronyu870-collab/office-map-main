@@ -30,7 +30,7 @@ const api = '/api/v2/ai';
 const conversation = { id: 'd1f4d1e0-a662-4fc5-9555-0f08354dffaf', createdAt: '2026-12-02T02:04:05.000Z' };
 const emptyHistoryLabel = '10:04 新对话';
 const reference = { evidenceId: `ev1-${'a'.repeat(64)}`, digest: 'b'.repeat(64) };
-const status = { enabled: true, rollout: 'actor', model: { role: 'chat.agent', available: true, provider: 'deepseek' } };
+const status = { enabled: true, rollout: 'actor', model: { role: 'chat.agent', available: true, provider: 'deepseek' }, briefImageAvailable: true };
 const fetchMock = vi.fn<typeof fetch>();
 const login = (user = 'fixture-user', sessionId = 'fixture-login') => ({ status: 'authenticated', session: {
   user: { id: user }, session: { user: { id: user }, access_token: 'fixture-token' }, role: 'admin', sessionId,
@@ -50,6 +50,7 @@ function apiError(code: string, statusCode: number, retryNewAttempt?: boolean) {
 function mockApi(options: {
   status?: () => Response | Promise<Response>; chat?: (init?: RequestInit) => Response | Promise<Response>; detail?: (init?: RequestInit) => Response | Promise<Response>; export?: (init?: RequestInit) => Response | Promise<Response>;
   feedback?: (init?: RequestInit) => Response;
+  briefImage?: (init?: RequestInit) => Response | Promise<Response>;
   rename?: (init?: RequestInit) => Response | Promise<Response>;
   document?: (init?: RequestInit) => Response | Promise<Response>; existing?: boolean; conversations?: ConversationSummary[]; list?: () => Response | Promise<Response>;
 } = {}) {
@@ -65,6 +66,7 @@ function mockApi(options: {
     if (path === `${api}/feedback` && options.feedback) return options.feedback(init);
     if (path === `${api}/knowledge/document` && options.document) return options.document(init);
     if (path === `${api}/export` && options.export) return options.export(init);
+    if (path === `${api}/brief-image` && options.briefImage) return options.briefImage(init);
     throw new Error(`Unexpected request ${path}`);
   });
 }
@@ -2054,4 +2056,205 @@ it.each([true, false])('keeps vacant units visible and hands selected buildings 
     expect(url.pathname).toBe('/intelligence/pitch');
     expect(readPitchHandoff(url.hash)?.source).toEqual({ kind: 'buildings', buildingIds: [first, second] });
   } else expect(handoff).toBeNull();
+});
+
+describe('截图导入需求', () => {
+  const review = '待先核对：截图识别内容请先核对，尤其是面积、预算期间及报价单位。';
+  const prompt = review + '\n金融街，需求面积 800 平方米。';
+  const recognized = () => Response.json({ status: 'recognized', prompt, material: { markets: ['金融街'], areaSqm: 800, quotes: [] }, warnings: [review] });
+  const image = () => new File(['fixture'], '租赁需求截图.png', { type: 'image/png' });
+  const composer = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: '输入问题' });
+  const confirmation = () => screen.getByRole('region', { name: '截图识别确认' });
+  const confirm = () => within(confirmation()).getByRole('button', { name: '确认识别并填入草稿' });
+  const selectImage = (file: File) => fireEvent.change(screen.getByLabelText('导入需求文件'), { target: { files: [file] } });
+  const pasteImage = (target: HTMLTextAreaElement, file = image()) => fireEvent.paste(target, { clipboardData: { files: [file] } });
+
+  it.each(['粘贴', '选图'] as const)('%s后等待确认，保留修改过的草稿并追加识别内容', async method => {
+    let finish!: (response: Response) => void;
+    const recognize = vi.fn<(init?: RequestInit) => Promise<Response>>(() => new Promise(resolve => { finish = resolve; }));
+    mockApi({ briefImage: recognize });
+    render(<AiPage />);
+    const input = await composer();
+    const prior = '先看两个备选楼宇。  ';
+    const latest = prior + '\n尽量靠近地铁。';
+    fireEvent.change(input, { target: { value: prior } });
+    const file = image();
+    if (method === '粘贴') expect(pasteImage(input, file)).toBe(false);
+    else {
+      expect(screen.getByLabelText('导入需求文件')).toHaveAttribute('accept', expect.stringContaining('.png,.jpg,.jpeg,.webp,.gif'));
+      selectImage(file);
+    }
+    expect(confirmation()).toHaveTextContent(file.name);
+    expect(confirmation()).toHaveTextContent('1 KB');
+    expect(confirmation()).toHaveTextContent('原图仅用于本次识别，不会保存');
+    expect(confirmation().querySelector('img')).toHaveAttribute('src', 'blob:fixture');
+    expect(recognize).not.toHaveBeenCalled();
+    expect(input).toHaveValue(prior);
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await waitFor(() => expect(recognize).toHaveBeenCalledOnce());
+    const [init] = recognize.mock.calls[0];
+    expect(init?.method).toBe('POST');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-token');
+    const body = init?.body as FormData;
+    expect(body.get('confirmedRedacted')).toBe('true');
+    expect(body.get('requestId')).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+    expect(body.get('file')).toMatchObject({ name: 'screenshot', size: file.size, type: file.type });
+    fireEvent.change(input, { target: { value: latest } });
+    await act(async () => finish(recognized()));
+    expect(input).toHaveValue(latest + '\n\n' + prompt);
+    expect(input).toHaveFocus();
+    expect(screen.queryByRole('region', { name: '截图识别确认' })).not.toBeInTheDocument();
+    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(screen.getByText('已从截图整理需求草稿，请核对面积、预算和报价口径后再发送')).toBeInTheDocument();
+    expect(chatCalls()).toHaveLength(0);
+  });
+
+  it('纯文本粘贴照常，取消和卸载都释放本地预览', async () => {
+    const recognize = vi.fn(recognized);
+    mockApi({ briefImage: recognize });
+    const { unmount } = render(<AiPage />);
+    const input = await composer();
+    expect(fireEvent.paste(input, { clipboardData: { files: [], getData: () => '普通文本' } })).toBe(true);
+    expect(mocks.createUrl).not.toHaveBeenCalled();
+    pasteImage(input);
+    fireEvent.click(within(confirmation()).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('region', { name: '截图识别确认' })).not.toBeInTheDocument();
+    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(input).toHaveFocus();
+    expect(recognize).not.toHaveBeenCalled();
+    pasteImage(input);
+    unmount();
+    expect(mocks.revokeUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('切换会话中止识别且忽略迟到的结果', async () => {
+    let finish!: (response: Response) => void;
+    const recognize = vi.fn<(init?: RequestInit) => Promise<Response>>(() => new Promise(resolve => { finish = resolve; }));
+    mockApi({ existing: true, briefImage: recognize });
+    render(<AiPage />);
+    const input = await composer();
+    fireEvent.change(input, { target: { value: '原会话草稿' } });
+    selectImage(image());
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await waitFor(() => expect(recognize).toHaveBeenCalledOnce());
+    const requestSignal = recognize.mock.calls[0][0]?.signal;
+    await openHistory();
+    expect(requestSignal?.aborted).toBe(true);
+    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    await act(async () => finish(recognized()));
+    expect(await composer()).toHaveValue('');
+    expect(persistedDrafts()).toContain('原会话草稿');
+    expect(persistedDrafts()).not.toContain('截图识别内容');
+  });
+
+  it('发送现有问题中止识别，生成对话期间禁用确认', async () => {
+    let finish!: (response: Response) => void;
+    const recognize = vi.fn<(init?: RequestInit) => Promise<Response>>(() => new Promise(resolve => { finish = resolve; }));
+    mockApi({ briefImage: recognize, chat: () => stream(writer => {
+      writer.enqueue({ type: 'start', messageId: 'assistant-pending' });
+    }) });
+    render(<AiPage />);
+    const input = await composer();
+    fireEvent.change(input, { target: { value: '已经写好的问题' } });
+    pasteImage(input);
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await waitFor(() => expect(recognize).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(chatCalls()).toHaveLength(1));
+    expect(chatBody(chatCalls()[0][1]).message.parts[0].text).toBe('已经写好的问题');
+    expect(recognize.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    await act(async () => finish(recognized()));
+    const current = await composer();
+    expect(current.value).not.toContain('截图识别内容');
+    pasteImage(current);
+    expect(confirm()).toBeDisabled();
+    expect(confirmation()).toHaveTextContent('请等当前会话操作完成');
+  });
+
+  it('截图模型不可用时禁用确认并说明原因', async () => {
+    const recognize = vi.fn(recognized);
+    mockApi({ status: () => Response.json({ ...status, briefImageAvailable: false }), briefImage: recognize });
+    render(<AiPage />);
+    pasteImage(await composer());
+    expect(confirm()).toBeDisabled();
+    await waitFor(() => expect(confirmation()).toHaveTextContent('截图识别暂不可用。'));
+    expect(recognize).not.toHaveBeenCalled();
+  });
+
+  it.each(['断网', '超时'])('%s后确认复用同一 ID，显示防重回执，重新选图时生成新 ID', async error => {
+    const duplicate = '这次截图识别已受理，重复确认不会再次计费。如需重新识别，请取消后重新选图。';
+    const recognize = vi.fn<(init?: RequestInit) => Response>(recognized)
+      .mockImplementationOnce(() => {
+        if (error === '断网') throw new TypeError('Failed to fetch');
+        return apiError('TIMEOUT', 504);
+      })
+      .mockImplementationOnce(() => Response.json({ error: { code: 'CONFLICT', message: duplicate } }, { status: 409 }));
+    mockApi({ briefImage: recognize });
+    render(<AiPage />);
+    const input = await composer();
+    const file = image();
+    pasteImage(input, file);
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await screen.findByText(/未收到截图识别结果/);
+    expect(mocks.revokeUrl).not.toHaveBeenCalled();
+    expect(confirm()).toBeEnabled();
+    fireEvent.click(confirm());
+    await screen.findByText(duplicate);
+    const ids = () => recognize.mock.calls.map(([init]) => (init?.body as FormData).get('requestId'));
+    expect(ids()).toEqual([expect.any(String), ids()[0]]);
+    fireEvent.click(within(confirmation()).getByRole('button', { name: '取消' }));
+    pasteImage(input, file);
+    fireEvent.click(confirm());
+    await waitFor(() => expect(input).toHaveValue(prompt));
+    expect(ids()[2]).not.toBe(ids()[0]);
+    expect(mocks.revokeUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['unreadable', '截图看不清，请换图。'],
+    ['no_brief', '截图中没有选址需求。'],
+    ['recognized', '截图中未识别到可用的选址需求或租赁报价。'],
+  ])('截图状态 %s 无可用内容时保留原草稿及待确认请求', async (status, message) => {
+    const prior = '原问题待确认';
+    const chat = vi.fn<(init?: RequestInit) => Response>(init => stream(writer => {
+      writer.enqueue({ type: 'start', messageId: 'assistant-retry' });
+      sendText(writer, '已续接原问题。');
+      finishTurn(writer, chatBody(init).message.id);
+    })).mockImplementationOnce(() => apiError('RATE_LIMITED', 429));
+    mockApi({ chat, briefImage: () => Response.json({ status, message, prompt: status === 'recognized' ? ' ' : '意外附带的失败提示',
+      material: { markets: [], quotes: [] }, warnings: [] }) });
+    render(<AiPage />);
+    await sendQuestion(prior);
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试' })).toBeEnabled());
+    const pendingId = chatBody(chat.mock.calls[0][0]).message.id;
+    const before = persistedDrafts();
+    expect(before).toContain(pendingId);
+    pasteImage(await composer());
+    fireEvent.click(confirm());
+    await screen.findByText(message);
+    expect(await composer()).toHaveValue(prior);
+    expect(persistedDrafts()).toBe(before);
+    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('已续接原问题。');
+    expect(chatBody(chat.mock.calls[1][0]).message.id).toBe(pendingId);
+  });
+
+  it('超过 8000 字时完整保留原草稿', async () => {
+    mockApi({ briefImage: recognized });
+    render(<AiPage />);
+    const input = await composer();
+    const prior = '原'.repeat(7999);
+    fireEvent.change(input, { target: { value: prior } });
+    pasteImage(input);
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await screen.findByText(/追加截图内容会超过 8000 字/);
+    expect(input).toHaveValue(prior);
+    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+  });
 });
