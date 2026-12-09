@@ -14,11 +14,20 @@ vi.mock('../client', async original => ({
 beforeEach(() => { vi.mocked(pitchRequest).mockReset(); window.history.replaceState(null, '', '/intelligence/pitch'); localStorage.clear(); sessionStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+async function choosePreset(scenario: typeof pitchPresets[number]['scenario'], title: string) {
+  await screen.findByRole('heading', { name: '我的演示' });
+  const create = screen.getByRole('button', { name: '新建演示' });
+  await waitFor(() => expect(create).toBeEnabled());
+  fireEvent.click(create);
+  fireEvent.click(await screen.findByText('场景与示例'));
+  fireEvent.change(screen.getByRole('combobox', { name: '场景' }), { target: { value: scenario } });
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(title) }));
+}
+
 it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
   const store = createPitchDraftStore('owner');
   const view = render(<PitchWorkbench userId="owner" />);
-  fireEvent.click(await screen.findByText('从场景提案开始', { selector: 'summary' }));
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(preset.title) }));
+  await choosePreset(preset.scenario, preset.title);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(preset.title);
   expect(screen.getByRole('button', { name: '下载 PDF' })).toBeEnabled();
   const active = await store.getActiveDraftId();
@@ -32,8 +41,7 @@ it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
 it('画布演讲备注加入自动保存并在重新打开后恢复', async () => {
   const store = createPitchDraftStore('owner');
   const view = render(<PitchWorkbench userId="owner" />);
-  fireEvent.click(await screen.findByText('从场景提案开始', { selector: 'summary' }));
-  fireEvent.click(screen.getByRole('button', { name: /国际律所 CBD 升级选址/ }));
+  await choosePreset('site-selection', pitchPresets[0].title);
   await screen.findByRole('textbox', { name: '方案标题' });
   fireEvent.click(screen.getByText('演讲备注', { selector: 'summary' }));
   fireEvent.change(screen.getByLabelText('当前页演讲备注'), { target: { value: '口播：确认看楼名单' } });
@@ -98,8 +106,7 @@ it('IndexedDB 不可用且浏览器存储已满时，继续新建、切预设及
   const brief = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(brief, { target: { value: '手写需求' } });
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
-  fireEvent.click(await screen.findByText('从场景提案开始', { selector: 'summary' }));
-  fireEvent.click(screen.getByRole('button', { name: /国际律所 CBD 升级选址/ }));
+  await choosePreset('site-selection', pitchPresets[0].title);
   const title = await screen.findByRole('textbox', { name: '方案标题' });
   expect(screen.getByText(/草稿仅保留在当前页面/)).toBeInTheDocument();
   fireEvent.change(title, { target: { value: '手写律所标题' } });
@@ -107,8 +114,7 @@ it('IndexedDB 不可用且浏览器存储已满时，继续新建、切预设及
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('');
   expect(screen.getByText(/草稿仅保留在当前页面/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
-  fireEvent.click(await screen.findByText('从场景提案开始', { selector: 'summary' }));
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(pitchPresets[1].title) }));
+  await choosePreset('site-selection', pitchPresets[1].title);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(pitchPresets[1].title);
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
   fireEvent.click(await screen.findByRole('button', { name: '手写律所标题' }));
@@ -205,6 +211,7 @@ it('浏览器前进和后退可在首页与草稿间切换，删除的草稿不�
 
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(await screen.findByLabelText('草稿操作 · 历史位置'));
   fireEvent.click(await screen.findByRole('button', { name: '删除 · 历史位置' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: '历史位置' })).not.toBeInTheDocument());
   await act(async () => { window.history.back(); });

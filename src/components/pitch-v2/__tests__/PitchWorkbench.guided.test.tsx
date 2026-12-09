@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { pitchHandoffPrefix, readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
@@ -51,10 +51,12 @@ it('默认引导直出，无需选场景，资料齐备时自动完成大纲和�
   api.mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
   await renderStudio();
   expect(await screen.findByRole('button', { name: 'AI 引导直出', pressed: true })).toBeVisible();
-  const scenes = within(screen.getByRole('group', { name: '场景 可选' }));
-  expect(scenes.getAllByRole('button', { pressed: false })).toHaveLength(7);
+  expect(screen.getByText('场景与示例').closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(screen.getByText('场景与示例'));
+  expect(screen.getByRole('combobox', { name: '场景' }).querySelectorAll('option')).toHaveLength(8);
+  fireEvent.click(screen.getByText('预览与更换模板'));
   expect(screen.getByRole('button', { name: '高力官方', pressed: true })).toBeVisible();
-  expect(screen.getByText('更多风格').closest('details')).not.toHaveAttribute('open');
+  expect(screen.getByText('更多模板').closest('details')).not.toHaveAttribute('open');
   setBrief();
   click('开始引导');
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(deck.title);
@@ -77,8 +79,11 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
     .mockResolvedValueOnce(ready({ ...input, pageCount: 4 }, 2)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
   const opening = await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
-  click('内部 · 部门季报');
-  fireEvent.click(screen.getByText('更多风格', { selector: 'summary' }));
+  fireEvent.click(screen.getByText('场景与示例'));
+  fireEvent.change(screen.getByRole('combobox', { name: '场景' }), { target: { value: 'executive-report' } });
+  click('填入示例需求');
+  fireEvent.click(screen.getByText('预览与更换模板'));
+  fireEvent.click(screen.getByText('更多模板', { selector: 'summary' }));
   click('建筑暖石');
   click('开始引导');
   expect(await screen.findByText('第 1 轮 · 最多 2 轮')).toBeVisible();
@@ -106,6 +111,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
   });
   click('4 页精简版');
   click('需求');
+  fireEvent.click(screen.getByText('预览与更换模板'));
   expect(await screen.findByRole('button', { name: '建筑暖石', pressed: true })).toBeVisible();
   click('高力官方');
   click('继续引导');
@@ -170,6 +176,7 @@ it('仅换色后大纲模式保留手改标题，生成时使用新风格', asyn
   const title = await screen.findByRole('textbox', { name: '方案标题' });
   fireEvent.change(title, { target: { value: '手改后的管理层汇报' } });
   click('需求');
+  fireEvent.click(screen.getByText('预览与更换模板'));
   click('暖石金画册');
   click('大纲模式');
   click('生成大纲');
@@ -189,6 +196,7 @@ it('大纲模式原先规范化过的需求换色后仍复用手改大纲', asyn
   fireEvent.change(title, { target: { value: '手改的选址大纲' } });
   click('需求');
   click('AI 引导直出');
+  fireEvent.click(screen.getByText('预览与更换模板'));
   click('国际咨询墨翠');
   click('大纲模式');
   click('生成大纲');

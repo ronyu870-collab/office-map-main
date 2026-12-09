@@ -42,11 +42,11 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it.each([
-  ['site-selection', 'executive-report', '内部商务汇报'],
-  ['site-selection', 'project-review', '项目复盘与商业方案'],
-  ['site-selection', 'single-building', '单楼与项目推介'],
-  ['single-building', 'site-selection', '租户选址与续扩租'],
-] as const)('switches %s to %s without inheriting source or questions', async (from, to, label) => {
+  ['site-selection', 'executive-report'],
+  ['site-selection', 'project-review'],
+  ['site-selection', 'single-building'],
+  ['single-building', 'site-selection'],
+] as const)('switches %s to %s without inheriting source or questions', async (from, to) => {
   const store = createPitchDraftStore(account);
   const prompt = '为区域管理层准备演示，保留交付日期和决策要求';
   const input: PitchDraftContent = {
@@ -63,7 +63,8 @@ it.each([
   fireEvent.click(await screen.findByRole('button', { name: input.title }));
   fireEvent.click(await screen.findByRole('button', { name: '需求' }));
   expect(screen.getByText('已带入 Colliers AI 查询结果')).toBeVisible();
-  click(label);
+  fireEvent.click(screen.getByText('场景与示例'));
+  fireEvent.change(screen.getByRole('combobox', { name: '场景' }), { target: { value: to } });
   expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(prompt);
   expect(screen.getByRole('button', { name: '移除资料 ' + attachment.name })).toBeVisible();
   expect(screen.queryByText(/已带入/)).toBeNull();

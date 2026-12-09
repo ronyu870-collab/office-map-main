@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { ArrowRight, House } from 'lucide-react';
+import { ArrowRight, CheckCircle2, House } from 'lucide-react';
 import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
@@ -17,7 +17,9 @@ import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intak
 import { interviewQuestion, isInterviewQuestionId, usableInterviewAnswer } from '@/src/lib/pitch-v2/interview-questions';
 import { pitchInterviewResponseSchema, type PitchInterviewAnswer, type PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { BriefAttachments } from './BriefAttachments';
-import { defaultStudioTheme, DocumentModeChoice, GuidedBrief } from './GuidedBrief';
+import { DocumentModeChoice, GuidedBrief } from './GuidedBrief';
+import { defaultStudioTheme } from './TemplatePicker';
+import { ScenarioChooser } from './ScenarioChooser';
 import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
@@ -29,13 +31,6 @@ import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
 import { pitchRequest } from './client';
 import styles from './workbench.module.css';
-
-const quickExamples = [
-  { label: 'CBD + 望京 1,500㎡ 律所选址', prompt: '为北京外企律所做选址方案，优先 CBD 和望京，约 1,500 ㎡，预算不超过 280 元/㎡/月，2027年第一季度搬迁。关注地铁通勤与谈判风险。' },
-  { label: '4 页老板急件对比 3 栋楼', prompt: '只要 4 页给老板快速对比 CBD 3 栋甲级写字楼，重点看成本测算和同楼成交参照。' },
-  { label: '国贸写字楼招商代理提案', prompt: '为「国贸写字楼1座」做一份招商代理提案，对标 CBD 核心竞品，梳理楼层销控与招租去化策略。' },
-  { label: '北京写字楼季度市场简报', prompt: '出一份北京甲级写字楼季度市场简报，重点看 CBD、金融街、中关村和望京的租金与空置走势。' },
-] as const;
 
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
 const emptyInterview: PitchInterviewProgress = { round: 1, questions: [], notices: [], askedQuestionIds: [], answers: [] };
@@ -735,7 +730,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         disabled={changing || !deck} onClick={() => openStep('deck')}>成稿</button>
     </nav>
     <div className={styles.workbenchActions}>
-      {(step === 'deck' ? error || saveStatus : saveStatus) && <small role="status">{step === 'deck' ? error || saveStatus : saveStatus}</small>}
+      {(step === 'deck' ? error || saveStatus : saveStatus) && <small role="status" className={styles.saveStatus}
+        data-saved={saveStatus === '已自动保存' && !error || undefined}>
+        {saveStatus === '已自动保存' && !error && <CheckCircle2 size={14} aria-hidden="true" />}
+        {step === 'deck' ? error || saveStatus : saveStatus}
+      </small>}
       <button className={styles.textAction} disabled={changing} type="button" onClick={() => void manage('new')}>新建演示</button>
     </div>
   </header>;
@@ -765,22 +764,17 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     downloadPlan={generatedFrom ?? null} /></div>}
   {home ? <PitchStudioHome heading={homeHeading} drafts={visibleDrafts} busy={changing} error={error}
     saveNotice={saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined}
-    onNew={() => void manage('new')} onDraft={(action, id) => void manage(action, id)} onPreset={id => void startPreset(id)} />
+    onNew={() => void manage('new')} onDraft={(action, id) => void manage(action, id)} />
   : (step !== 'deck' || !deck) && <main className={styles.shell}>
     {workspaceNavigation}
-    {step !== 'outline' && <div className={styles.modeWrap}>
-      <div className={styles.modeSwitcher} role="group" aria-label="制作模式">
-        <button type="button" aria-pressed={mode === 'guided'} disabled={changing} onClick={() => switchMode('guided')}>AI 引导直出</button>
-        <button type="button" aria-pressed={mode === 'outline'} disabled={changing} onClick={() => switchMode('outline')}>大纲模式</button>
-      </div>
-    </div>}
     <section className={step === 'outline' ? styles.outline : mode === 'guided' ? styles.guidedWorkspace : styles.brief}>
       {step === 'interview' && interview ? <GuidedInterview progress={interview} language={draft.language ?? interview.language ?? draft.handoff?.language ?? plan?.language}
         stage={stage} locked={changing} error={error} onReviewFirstRound={reviewFirstRound}
         onAnswer={editAnswer} onSubmit={action => void submit(action)} />
-      : step === 'brief' && mode === 'guided' ? <GuidedBrief draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
+      : step === 'brief' && mode === 'guided' ? <GuidedBrief key={draft.id} draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
         reading={reading} error={error} onReading={setReading} onChange={editBrief}
-        onSubmit={() => void submit()} onCancel={cancelRequest} onReview={() => openStep('interview')} />
+        onSubmit={() => void submit()} onCancel={cancelRequest} onReview={() => openStep('interview')}
+        onPreset={id => void startPreset(id)} />
       : step === 'brief' ? <div className={styles.composer}>
         <h1>这次要做什么提案？</h1>
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
@@ -809,11 +803,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
             <button className={styles.primary} disabled={busy || changing || reading || (!prompt.trim() && !draft.attachments?.length)}>
             {busy ? '正在查资料、拟大纲…' : '生成大纲'} <ArrowRight size={18} /></button></div>
         </form>
-        {!ai && !pins && <div className={styles.examples} aria-label="快捷需求示例">
-          {quickExamples.map(item => (
-            <button key={item.label} type="button" disabled={busy || changing} onClick={() => editBrief({ prompt: item.prompt })}>{item.label}</button>
-          ))}
-        </div>}
+        <ScenarioChooser scenario={draft.selectedScenario} disabled={busy || changing || reading}
+          hasSource={Boolean(sourceLabel)} hasInput={Boolean(prompt.trim() || draft.attachments?.length)}
+          onChange={editBrief} onPreset={id => void startPreset(id)} />
         {error && <p role="alert">{error}</p>}
       </div> : plan && <>
         <InterviewNotices notices={interview?.notices} />
@@ -825,6 +817,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
             <button className={styles.primary} disabled={busy || changing}>{stage ?? (canResumeDeck ? '返回成稿' : '生成方案')} <ArrowRight size={18}/></button></div>
         </form></>}
     </section>
+    {step !== 'outline' && <div className={styles.modeWrap}>
+      <div className={styles.modeSwitcher} role="group" aria-label="制作模式">
+        <button type="button" aria-pressed={mode === 'guided'} disabled={changing} onClick={() => switchMode('guided')}>AI 引导直出</button>
+        <button type="button" aria-pressed={mode === 'outline'} disabled={changing} onClick={() => switchMode('outline')}>大纲模式</button>
+      </div>
+    </div>}
     {step === 'brief' && mode === 'outline' && <div className={styles.photo} aria-hidden="true" />}
   </main>}</>;
 }
