@@ -73,7 +73,7 @@ async function readDocument(file: File, signal: AbortSignal) {
 function uploadNotice(language: PitchLanguage, name: string, code: PitchInterviewNotice['code']): PitchInterviewNotice {
   const copy = code === 'duplicate-material' ? ['已合并重复资料', 'Duplicate material combined']
     : code === 'empty-material' ? ['没有可读取的正文，请粘贴关键段落', 'No readable text. Paste the key passages.']
-      : ['资料超出可读取范围，已保留本轮可用部分', 'Material exceeded the reading limit. The usable portion was retained.'];
+      : ['此资料超过读取上限，请拆分后重新上传', 'This file exceeds the reading limit. Split it and upload it again.'];
   return { code, message: `${name} · ${pitchCopy(language, copy[0], copy[1])}` };
 }
 
@@ -108,6 +108,10 @@ async function addDocuments(input: PitchInterviewRequest, files: File[], signal:
     }
     const text = document?.text ?? '';
     const redactedContact = label.redactedContact || document?.redactedContact;
+    if (text.length > MAX_PITCH_BRIEF_LENGTH) {
+      notices.push(uploadNotice(language, pitchCopy(language, `资料 ${i + 1}`, `Document ${i + 1}`), 'material-limited'));
+      continue;
+    }
     if (document) retained.push({ name, material: document.material, redactedContact });
     else if (redactedContact) retained.push({ name, material: { markets: [], quotes: [] }, redactedContact });
     if (!/[\p{L}\p{N}]/u.test(text)) {
@@ -115,11 +119,7 @@ async function addDocuments(input: PitchInterviewRequest, files: File[], signal:
       notices.push(uploadNotice(language, pitchCopy(language, `资料 ${i + 1}`, `Document ${i + 1}`), 'empty-material'));
       continue;
     }
-    if (text.length > MAX_PITCH_BRIEF_LENGTH) {
-      notices.push(uploadNotice(language, pitchCopy(language, `资料 ${i + 1}`, `Document ${i + 1}`), 'material-limited'));
-    }
-    const half = Math.floor(MAX_PITCH_BRIEF_LENGTH / 2) - 1;
-    intake.materials.push({ name, text: text.length > MAX_PITCH_BRIEF_LENGTH ? text.slice(0, half) + '\n' + text.slice(-half) : text });
+    intake.materials.push({ name, text });
   }
   return { input: { ...input, intake }, notices, materials: retained };
 }

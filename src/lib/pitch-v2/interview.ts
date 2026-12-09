@@ -8,7 +8,7 @@ import { findInterviewEvidence, interviewEvidenceClauses, interviewQuestion, isI
 import { pitchCopy, type PitchLanguage } from './locale';
 import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
-import { documentLanguage, markdownSource } from './markdown-deck';
+import { documentIntakeSummary, documentLanguage, markdownSource } from './markdown-deck';
 import { isNonOfficePitchScenario } from './scenarios';
 import { publicPitchModelText } from './model-input';
 import type { PitchDataPort } from './server-data';
@@ -73,6 +73,13 @@ function guidedAnswers(answers: PitchInterviewRequest['answers'], language: Pitc
   return answers.flatMap(({ questionId, optionIds, text }) => {
     if (!isInterviewQuestionId(questionId)) return [];
     const selected = selectedOptions(questionId, optionIds, language).map(option => option.label);
+    if (questionId === 'general-focus') {
+      const details = text && (text.length >= 24 || /[:：]\s*\S/.test(text)) ? text : undefined;
+      return [
+        ...(selected.length || text ? [{ id: questionId, value: [...selected, text].filter(Boolean).join(' · ') }] : []),
+        ...(details ? [{ id: 'general-content', value: details }] : []),
+      ];
+    }
     if (preferenceFields.has(questionId) || questionId === 'blockers' && !optionIds?.includes('none')) {
       return [
         ...(selected.length ? [{ id: `focus:${questionId}`, value: selected.join(' · ') }] : []),
@@ -162,12 +169,14 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const requestedLanguage = base.language ?? handoff?.language;
   const initialLanguage = requestedLanguage ?? 'zh';
   const initialIntake = sanitize(initialLanguage);
-  const scenario = pitchIntent([safePrompt, safeSummary, pitchIntakeText(initialIntake.intake)].filter(Boolean).join('\n'),
-    undefined, base.scenario, !hasOfficeSource).scenario;
+  const recognized = markdownSource(safePrompt, initialIntake.intake?.materials);
+  const scenario = base.scenario ?? (recognized && base.commercialSources === false && !hasOfficeSource ? 'general-document'
+    : pitchIntent([safePrompt, safeSummary, pitchIntakeText(initialIntake.intake)].filter(Boolean).join('\n'),
+      undefined, undefined, !hasOfficeSource).scenario);
   const office = !isNonOfficePitchScenario(scenario);
-  const document = scenario === 'general-document' ? markdownSource(safePrompt, initialIntake.intake?.materials) : undefined;
+  const document = scenario === 'general-document' ? recognized : undefined;
   const project = Boolean(base.projectId || handoff?.caseProject);
-  const ports = options.ports;
+  const ports = base.commercialSources === false ? undefined : options.ports;
   const dataDeadline = Date.now() + dataLimit;
   let referral: ResolvedPitchHandoff | null | undefined;
   let referralUnavailable = false;
@@ -233,7 +242,11 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   };
 
   if (document) {
-    notice('document-structure', ['已识别文档结构，将保留原有章节直接套用高力模板生成', 'Document structure detected. The Colliers template will preserve your sections.']);
+    const summary = documentIntakeSummary(document)!;
+    notice('document-structure', summary.chapterCount
+      ? [`已确认 ${summary.sections.length} 份资料，共 ${summary.chapterCount} 章。将按这些资料整理。`,
+        `The draft will use ${summary.chapterCount} sections from ${summary.sections.length} source documents.`]
+      : [`已确认 ${summary.sections.length} 份资料，将按全文整理。`, `The full text of ${summary.sections.length} source documents will be used.`]);
     return { status: 'ready', prepared: true, round, questions: [], missing: [], notices, planInput, engineMode: 'structured' };
   }
 

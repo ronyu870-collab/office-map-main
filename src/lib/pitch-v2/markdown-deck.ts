@@ -32,18 +32,86 @@ function promptDocument(prompt: string) {
 const pageCountInstruction = /(?:\d{1,2}|[一二两三四五六七八九十])\s*(?:页|slides?\b|pages?\b)/i;
 const languageInstruction = /双语|英文|英语|中文|汉语|\b(?:bilingual|in English|English version|in Chinese|Chinese version)\b/i;
 
+// Recognize paragraphs from rich-text paste without rewriting or discarding any body lines.
+function plainDocument(text: string, name?: string) {
+  const { lines, metadataTitle } = readMarkdown(text);
+  const first = lines.findIndex(line => line.trim());
+  const label = (line: string) => {
+    const value = line.trim();
+    return value.length <= 56 && /\p{L}/u.test(value) && !/[。！？!?；;|：:]/.test(value)
+      && !/[.,，]$/.test(value) && !markdownListMarker.test(value) && !/^\s*>/.test(value);
+  };
+  const last = lines.findLastIndex(line => line.trim());
+  const sections = lines.flatMap((line, index) => {
+    if (index <= first || index >= last || !label(line)) return [];
+    const next = lines[index + 1];
+    const opensList = /^\s*\|/.test(next) || markdownListMarker.test(next);
+    return opensList || !next.trim() && !lines[index - 1]?.trim() ? [index] : [];
+  });
+  const blocks = parseDocumentBlocks(lines);
+  const fullText = lines.join('\n').trim();
+  const request = /^(?:请|帮我|做[一份个]|生成|制作|想做|prepare|make\b|create\b|generate\b)/i;
+  const longBody = fullText.length >= 160 && (!request.test(fullText) || blocks.length > 1);
+  const attachedBody = name && blocks.some(block => block.kind === 'table' || block.kind === 'bullet'
+    || block.text.length >= 40 || /[。！？!?；;]|[:：]\s*\S/.test(block.text));
+  if (!(sections.length && blocks.length >= 3) && !longBody && !attachedBody
+    && !blocks.some(block => block.kind === 'table') && blocks.length < 3) return;
+  const hasTitle = first >= 0 && label(lines[first]) && blocks.length > 1
+    && (!lines[first + 1]?.trim() || sections.length > 0);
+  const sourceTitle = metadataTitle || name?.replace(/\.[^.]+$/, '');
+  const sectionLines = new Set(sections);
+  return [
+    ...(!hasTitle && sourceTitle ? [`# ${sourceTitle}`, ''] : []),
+    ...lines.map((line, index) => hasTitle && index === first ? `# ${line.trim()}`
+      : sectionLines.has(index) ? `## ${line.trim()}` : line),
+  ].join('\n');
+}
+
+function recognizeDocument(text: string, name?: string) {
+  if (hasStructuredMarkdown(text)) {
+    const blocks = parseDocumentBlocks(readMarkdown(text).lines);
+    return blocks.some(block => block.kind !== 'heading') ? { text, format: 'markdown' as const } : undefined;
+  }
+  const normalized = plainDocument(text, name);
+  return normalized && { text: normalized, format: 'text' as const };
+}
+
 export function markdownSource(prompt: string, materials: readonly MarkdownMaterial[] = []) {
   const { text, instructions } = promptDocument(prompt);
-  const fromPrompt = hasStructuredMarkdown(text);
+  const recognized = recognizeDocument(text);
+  const fromPrompt = Boolean(recognized);
   const seen = new Set<string>();
-  const documents = [...(fromPrompt ? [{ text }] : []), ...materials].filter(({ text }) => {
+  const documents = [...(fromPrompt ? [{ text }] : []), ...materials].flatMap(({ text, name }: MarkdownMaterial) => {
     const key = text.trim();
-    if (!key || seen.has(key)) return false;
+    if (!key || seen.has(key)) return [];
     seen.add(key);
-    return true;
+    const source = recognizeDocument(text, name);
+    return [{ text: source ? source.text : text, name, format: source ? source.format : undefined }];
   });
-  const primary = documents.findIndex(({ text }) => hasStructuredMarkdown(text));
+  const structured = documents.findIndex(document => document.format === 'markdown');
+  const primary = structured >= 0 ? structured : documents.findIndex(document => document.format === 'text');
   if (primary >= 0) return { documents, primary, fromPrompt, instructions: fromPrompt ? instructions : prompt };
+}
+
+export function documentIntakeSummary(source: ReturnType<typeof markdownSource>) {
+  if (!source) return;
+  const sections = source.documents.flatMap(({ text, name }) => {
+    const labels = readMarkdown(text).lines.flatMap(line => {
+      const head = heading.exec(line);
+      const title = head && documentText(head[2]);
+      return head && title ? [{ depth: head[1].length, title }] : [];
+    });
+    const sectionDepth = Math.min(...labels.filter(label => label.depth > 1).map(label => label.depth));
+    const chapters = labels.filter(label => label.depth === sectionDepth).map(label => label.title);
+    if (!chapters.length) chapters.push(...labels.filter(label => label.depth === 1).slice(1).map(label => label.title));
+    const title = labels.find(label => label.depth === 1)?.title ?? name;
+    return [{ title, chapters }];
+  });
+  return {
+    sections,
+    chapterCount: sections.reduce((total, { chapters }) => total + chapters.length, 0),
+    format: source.documents.some(document => document.format === 'text') ? 'text' as const : 'markdown' as const,
+  };
 }
 
 type MarkdownSource = NonNullable<ReturnType<typeof markdownSource>>;
@@ -289,6 +357,16 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     if (divider) return append(title, blocks, sectionTitle, true);
     const tables = blocks.filter(block => block.kind === 'table');
     if (!tables.length) {
+      if (pitchRosterHeading.test(title)) {
+        const role = (block: MarkdownBlock) => block.kind === 'bullet' && pitchDocumentPair.test(block.text);
+        const roles = blocks.filter(role);
+        const instructions = blocks.filter(block => !role(block));
+        if (roles.length && instructions.length && instructions.every(block => block.kind === 'text' || block.kind === 'quote')) {
+          push(title, roles, sectionTitle);
+          append(title + (language === 'en' ? ' · Follow-up' : ' · 执行说明'), instructions, sectionTitle);
+          return;
+        }
+      }
       const capacity = listCapacity(title, blocks);
       const chunks = capacity && blocks.length > capacity ? paginateItems(blocks, capacity)
         : !capacity && blocks.length > 6 && !blocks.some(block => block.kind === 'heading') ? balanced(blocks, false) : [blocks];

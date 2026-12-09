@@ -81,6 +81,7 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
       if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再打开 PPT Studio。', code }, 403);
       if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用 PPT Studio 的权限。' }, 403);
       if (code === 'PITCH_HANDOFF_CHANGED' || code === 'PITCH_SOURCE_CHANGED') return pitchJson({ error: '引用资料已发生变化，请返回来源重新审阅。' }, 409);
+      if (code === 'PITCH_DOCUMENT_CONTENT_REQUIRED') return pitchJson({ error: '目前只有标题或重点偏好。请粘贴正文、上传资料，或补写需要讲述的具体内容后重试。', code }, 422);
       if (code === 'PITCH_DOCUMENT_TOO_MANY_PAGES') return pitchJson({ error: '文档拆页后超过 120 页，请拆分文档后再生成。' }, 422);
       if (code === 'PITCH_HANDOFF_TOO_LARGE') return pitchJson({ error: '交接资料超过 120 页。请在来源处拆分后再生成。' }, 422);
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);

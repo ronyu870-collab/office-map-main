@@ -1204,8 +1204,11 @@ export function PitchStudioV2Preview({
       {deck.generation?.fallback && <p role="status" className={styles.generationNotice}>
         {deck.language === 'bilingual' && deck.scenario === 'general-document'
           ? '部分译文暂不可用，相关页面已保留原文。'
-          : pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
-            'Some content was prepared from the supplied material because AI editing did not complete.')}
+          : deck.scenario === 'general-document'
+            ? pitchCopy(deck.language, 'AI 未能完成全部处理，相关页面已保留原稿。可回「需求」重试，也可继续编辑当前成稿。',
+              'Original content was kept wherever AI editing did not complete. Retry from the brief or continue editing this deck.')
+            : pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
+              'Some content was prepared from the supplied material because AI editing did not complete.')}
       </p>}
       {message && <p role="alert" className={styles.error}>{message}</p>}
       {notice && <p role="status" className={styles.notice}><span>{notice}</span>

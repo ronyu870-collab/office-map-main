@@ -46,10 +46,10 @@ async function openNewDraft(userId: string) {
   return view;
 }
 
-it.each(['paste', 'md', 'txt', 'docx'])('opens an editable document canvas from %s in one click', async format => {
+it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens an editable document canvas from %s in one click', async format => {
   await openNewDraft("general-markdown");
   const field = await screen.findByRole('textbox', { name: '演示需求' });
-  if (format === 'paste') fireEvent.change(field, { target: { value: source } });
+  if (format === 'paste' || format === 'plain') fireEvent.change(field, { target: { value: format === 'plain' ? source.replace(/^#{1,6} +/gm, '') : source } });
   else {
     fireEvent.change(field, { target: { value: '按高力模板生成 PPT' } });
     const bytes = format === 'docx' ? await new JSZip().file('word/document.xml',
@@ -82,6 +82,7 @@ it('offers three relevant questions and generates from the first round', async (
   expect(within(groups[1]).getByRole('button', { name: '核心要点' })).toBeVisible();
   fireEvent.click(within(groups[0]).getByRole('button', { name: '新员工' }));
   fireEvent.click(within(groups[1]).getByRole('button', { name: '核心要点' }));
+  fireEvent.change(within(groups[1]).getByRole('textbox'), { target: { value: '报到流程：行政核对工牌，员工领取设备并完成安全培训。' } });
   fireEvent.click(screen.getByRole('button', { name: '生成整套 PPT' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('新员工入职培训');
   expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'interview', 'plan', 'generate']);
@@ -162,6 +163,7 @@ it('keeps an explicitly selected language after replacing the source', async () 
 });
 
 it('uses the newest attachment to detect the language when the brief stays the same', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   const attach = (name: string, markdown: string) => {
     const bytes = new TextEncoder().encode(markdown).buffer;
     const file = Object.assign(new File([bytes], name), { arrayBuffer: async () => bytes });
@@ -181,6 +183,7 @@ it('uses the newest attachment to detect the language when the brief stays the s
   expect(api.mock.calls.filter(([path]) => path === 'interview')[1][1]).toMatchObject({
     language: undefined, intake: { materials: [{ name: '报到.md', text: chineseMarkdown }] },
   });
+  confirm.mockRestore();
 });
 
 it('clears a live office handoff when the brief changes to Chinese HR Markdown', async () => {

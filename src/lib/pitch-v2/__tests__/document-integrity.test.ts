@@ -1,6 +1,9 @@
 // @vitest-environment node
 import JSZip from 'jszip';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
+import { readPitchBriefDocument } from '../brief-files';
+import { documentIntakeSummary, markdownSource } from '../markdown-deck';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
@@ -313,5 +316,64 @@ describe('remaining document audit cases', () => {
     expect(rendered.pdf).toContain('完整条目见演讲备注');
     expect(rendered.slides).toContain('Rule001');
     expect(rendered.notes.match(/Rule\d{3}/g)).toEqual(codes);
+  });
+});
+
+
+describe('materials confirmation and preserved drafts', () => {
+  const comparison = [
+    '北京客户团队办公点评审',
+    '', '请确认优先推进的办公点，给出应对方案。', '', '办公点对照',
+    '| 方案 | 工位 | 24 个月费用 | 最早交付 |',
+    '| --- | --- | --- | --- |',
+    '| A | 132 | 413.20 | 2027-02-22 |',
+    '| B | 148 | 406.80 | 2027-03-01 |',
+    '| C | 156 | 379.20 | 2027-03-15 |',
+    '', '分工与本次会后决策',
+    '- 财务负责人：复核 24 个月的同口径费用。',
+    '- 业务负责人：检查客户会议需求。',
+    '', '交付条件与总价均获书面确认前，不得签订租赁合同或支付押金。',
+  ].join('\n');
+
+  it('recognizes plain sections, preserves rows and follow-up notes, and never queries unselected commercial sources', async () => {
+    const fail = vi.fn(async () => { throw new Error('external source is unselected'); });
+    const external = { searchBuildings: fail, getMarketTrends: fail, readAiReference: fail, readTopic: fail,
+      searchBrochureHighlights: fail, readHandoff: fail } satisfies PitchDataPort;
+    const parsed = markdownSource(comparison);
+    expect(documentIntakeSummary(parsed)).toMatchObject({ chapterCount: 2, format: 'text',
+      sections: [{ title: '北京客户团队办公点评审', chapters: ['办公点对照', '分工与本次会后决策'] }],
+    });
+    const interview = await runPitchInterview(pitchInterviewRequestSchema.parse({
+      commercialSources: false, prompt: comparison,
+      answers: [{ questionId: 'general-focus', optionIds: ['takeaways'] }],
+    }), { ports: () => external });
+    expect(interview).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-document' } });
+    const plan = await planPitchOutline(interview.planInput, external);
+    const deck = await generateDeckFromOutline(plan, external, { write: async () => { throw new DOMException('Timeout', 'TimeoutError'); } });
+    expect(deck.generation?.fallback).toBe(true);
+    expect(deck.slides.find(slide => slide.kind === 'comparison')?.options.map(row => row.name)).toEqual(['A', 'B', 'C']);
+    expect(deck.slides.map(slide => slide.speakerNotes).join(' ')).toContain('不得签订租赁合同或支付押金');
+    expect(JSON.stringify(deck)).not.toContain('待补充');
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it('keeps questions and emphasis from producing an empty title-only presentation', async () => {
+    const interview = await runPitchInterview(pitchInterviewRequestSchema.parse({
+      commercialSources: false, scenario: 'general-document', prompt: '# 新员工首月入职',
+      skip: true, answers: [{ questionId: 'general-focus', optionIds: ['takeaways'] }],
+    }));
+    expect(interview.planInput.intake?.answers).toEqual([{ id: 'general-focus', value: '核心要点' }]);
+    await expect(planPitchOutline(interview.planInput, ports)).rejects.toThrow('PITCH_DOCUMENT_CONTENT_REQUIRED');
+  });
+
+  it('reports mixed PDF text and scanned pages instead of accepting an incomplete attachment', async () => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    pdf.addPage().drawText('Readable first page.', { font });
+    const png = await pdf.embedPng('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT2sAAAAASUVORK5CYII=');
+    pdf.addPage().drawImage(png);
+    const bytes = await pdf.save();
+    await expect(readPitchBriefDocument(new File([new Uint8Array(bytes)], 'mixed.pdf')))
+      .rejects.toThrow('PDF 第 2 页是扫描图像');
   });
 });

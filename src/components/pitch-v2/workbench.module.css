@@ -159,7 +159,18 @@
 .moreThemes summary { width: fit-content; min-height: 37px; padding-block: 7px; text-underline-offset: 4px; }
 .moreThemes summary:hover { text-decoration: underline; }
 .moreThemes[open] .themeGrid { margin-block: 7px 2px; }
-.guidedForm { border-top: 1px solid var(--line); padding-block-start: 18px; }
+.guidedForm { margin-block-start: 26px; }
+.materialReview { margin-block: 10px 16px; font-size: 14px; color: var(--ink); }
+.materialReview p { margin-block: 0 3px; }
+.materialReview summary { width: fit-content; min-block-size: 36px; padding-block: 7px; color: var(--brand); cursor: pointer; }
+.materialReview ul { margin-block: 0; padding-inline-start: 22px; }
+.materialReview ol { list-style: decimal; margin-block: 4px 8px; padding-inline-start: 24px; }
+.materialReview li { overflow-wrap: anywhere; padding-block: 2px; }
+.guidedForm > .emphasis { display: grid; gap: 5px; margin-block: 13px 8px; font-size: 14px; }
+.emphasis small { margin-inline-start: 4px; color: var(--muted); font-weight: 400; }
+.emphasis input { inline-size: min(100%, 520px); min-block-size: 42px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fcfcf8; color: var(--ink); font: inherit; }
+.guidedForm > .commercialChoice { display: flex; align-items: center; gap: 8px; min-block-size: 40px; font: inherit; }
+.commercialChoice input { accent-color: var(--brand); }
 .guidedForm > label { margin-block-end: 8px; }
 .sourceLabel { margin: 0 0 9px; font-size: 14px; color: var(--brand); }
 .guidedInput { border: 1px solid var(--line); border-radius: 12px; background: #fcfcf8; padding: 4px 18px; }

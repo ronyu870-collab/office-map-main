@@ -1,12 +1,12 @@
 import { ArrowRight, Check } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
-import { documentLanguage, documentTheme, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
+import { documentIntakeSummary, documentLanguage, documentTheme, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
-import { MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
+import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import { pitchCopy, pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import type { PitchDocumentMode } from '@/src/lib/pitch-v2/outline-types';
-import type { PitchScenario } from '@/src/lib/pitch-v2/scenarios';
+import { isNonOfficePitchScenario, type PitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { pitchThemes } from '@/src/lib/pitch-v2/themes';
 import type { PitchThemeId } from '@/src/lib/pitch-v2/types';
 import { BriefAttachments } from './BriefAttachments';
@@ -61,9 +61,15 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
 }) {
   const disabled = locked || Boolean(stage);
   const language = draft.language ?? draft.interview?.language;
-  const materials = draft.attachments?.flatMap(file => file.text ? [{ text: file.text }] : []);
-  const source = markdownSource(draft.prompt, materials);
-  const direct = Boolean(source && pitchIntent([draft.prompt, ...materials?.map(({ text }) => text) ?? []].join('\n'), undefined, draft.selectedScenario, true).scenario === 'general-document');
+  const materials = draft.attachments?.flatMap(file => file.text ? [{ name: file.name, text: file.text }] : []);
+  const source = markdownSource(cleanPitchText(draft.prompt).text, materials);
+  const intake = documentIntakeSummary(source);
+  const hasSource = Boolean(sourceLabel || draft.pinnedBuildingIds?.length || draft.aiEvidence || draft.handoff || draft.projectId);
+  const explicitScenario = draft.selectedScenario;
+  const direct = Boolean(source && (explicitScenario === 'general-document' || !explicitScenario && !hasSource));
+  const commercial = explicitScenario ? !isNonOfficePitchScenario(explicitScenario)
+    : !direct && !isNonOfficePitchScenario(pitchIntent(draft.prompt, undefined, undefined, true).scenario);
+  const hasInput = Boolean(draft.prompt.trim() || materials?.length);
   const selectedTheme = draft.themeId ?? (direct ? documentTheme(source?.instructions ?? '') : undefined) ?? defaultStudioTheme;
   const inferredLanguage = direct ? documentLanguage(draft.prompt, source) : undefined;
   const inheritsProjectLanguage = Boolean((draft.projectId || draft.handoff?.caseProject) && !language);
@@ -82,6 +88,47 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
 
   return <div className={styles.guidedBrief}>
     <h1>这次要做什么演示？</h1>
+    <form className={styles.guidedForm} onSubmit={event => { event.preventDefault(); onSubmit(); }}>
+      <label htmlFor="pitch-guided-brief">演示需求</label>
+      {sourceLabel && <p className={styles.sourceLabel}>{sourceLabel}</p>}
+      <div className={styles.guidedInput}>
+        <BriefAttachments key={draft.id} guided attachments={draft.attachments} disabled={disabled || reading}
+          onReading={onReading} onChange={attachments => onChange({ attachments })}
+          issues={draft.attachmentIssues ?? []} onIssues={attachmentIssues => onChange({ attachmentIssues })}>
+          <textarea id="pitch-guided-brief" rows={3} maxLength={MAX_PITCH_BRIEF_LENGTH} value={draft.prompt} disabled={disabled}
+            placeholder="粘贴原稿，或写下主题、听众和希望重点讲的内容"
+            onPaste={event => {
+              const field = event.currentTarget;
+              const size = field.value.length - (field.selectionEnd - field.selectionStart) + event.clipboardData.getData('text').length;
+              if (size <= MAX_PITCH_BRIEF_LENGTH) return;
+              event.preventDefault();
+              onChange({ attachmentIssues: ['粘贴的正文超过 16,000 字，当前内容已保留。请拆成多份附件。'] });
+            }}
+            onChange={event => onChange({ prompt: event.target.value })} />
+        </BriefAttachments>
+      </div>
+      {hasInput && <div className={styles.materialReview}>
+        <p role="status">{reading ? '正在读取附件…' : intake
+          ? `已识别 ${intake.sections.length} 份资料${intake.chapterCount ? `，共 ${intake.chapterCount} 章` : ''}。${direct
+            ? intake.chapterCount ? '将沿用这些章节和表格。' : '将用可读全文整理。' : '当前使用所选场景。'}`
+          : '目前只有简短需求，或未识别到可用正文。可补充正文，或开始引导填写具体内容。'}</p>
+        {intake && <details>
+          <summary>查看将使用的资料{intake.chapterCount > 0 ? '和章节' : ''}</summary>
+          <ul>
+            {intake.sections.map(({ title, chapters }, index) => <li key={index}>
+              {title || '粘贴的正文'}{chapters.length ? <ol>{chapters.map((chapter, i) => <li key={i}>{chapter}</li>)}</ol> : ' · 按全文整理'}
+            </li>)}
+          </ul>
+        </details>}
+      </div>}
+      {direct && <label className={styles.emphasis}>
+        <span>想重点讲什么 <small>选填</small></span>
+        <input type="text" disabled={disabled} maxLength={240} value={draft.emphasis ?? ''}
+          placeholder="例如：入职第一周的安排和责任人"
+          onChange={event => onChange({ emphasis: event.target.value })} />
+      </label>}
+      {(direct || draft.selectedScenario === 'general-document') && <DocumentModeChoice value={draft.documentMode}
+        disabled={disabled || reading} onChange={documentMode => onChange({ documentMode })} />}
     <div className={styles.guidedChoices}>
       <fieldset aria-labelledby="pitch-scene-label">
         <legend id="pitch-scene-label">场景 <span>可选</span></legend>
@@ -102,19 +149,11 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
         </details>
       </fieldset>
     </div>
-    <form className={styles.guidedForm} onSubmit={event => { event.preventDefault(); onSubmit(); }}>
-      <label htmlFor="pitch-guided-brief">演示需求</label>
-      {sourceLabel && <p className={styles.sourceLabel}>{sourceLabel}</p>}
-      <div className={styles.guidedInput}>
-        <BriefAttachments key={draft.id} guided attachments={draft.attachments} disabled={disabled || reading}
-          onReading={onReading} onChange={attachments => onChange({ attachments })}>
-          <textarea id="pitch-guided-brief" rows={3} maxLength={MAX_PITCH_BRIEF_LENGTH} value={draft.prompt} disabled={disabled}
-            placeholder="写下你的想法、听众或需要讲清的结论，也可以直接放入资料"
-            onChange={event => onChange({ prompt: event.target.value })} />
-        </BriefAttachments>
-      </div>
-      {(direct || draft.selectedScenario === 'general-document') && <DocumentModeChoice value={draft.documentMode}
-        disabled={disabled || reading} onChange={documentMode => onChange({ documentMode })} />}
+      {commercial && !hasSource && <label className={styles.commercialChoice}>
+        <input type="checkbox" checked={draft.commercialSources ?? false} disabled={disabled}
+          onChange={event => onChange({ commercialSources: event.target.checked })} />
+        加入高力楼宇库与正式季度数据
+      </label>}
       <div className={styles.guidedSubmit}>
         <div className={styles.guidedExamples} aria-label="快捷需求示例">
           {!sourceLabel && examples.map(example => <button key={example.scenario} type="button" disabled={disabled}
@@ -132,8 +171,8 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
               {Object.entries(pitchLanguageLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
-          <button className={styles.primary} disabled={disabled || reading || (!draft.prompt.trim() && !draft.attachments?.length)}>
-            {stage ?? (reading ? '正在读取资料…' : direct ? '一键生成 PPT' : draft.plan || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
+          <button className={styles.primary} disabled={disabled || reading || (!hasInput && !draft.attachments?.length)}>
+            {stage ?? (reading ? '正在读取资料…' : direct ? '一键生成 PPT' : (!draft.briefChanged && draft.plan) || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
             <ArrowRight size={18} aria-hidden="true" />
           </button>
         </div>

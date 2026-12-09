@@ -4,18 +4,20 @@ import { Paperclip, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { briefFileAccept, readPitchBriefDocument, readPitchBriefFile } from '@/src/lib/pitch-v2/brief-files';
 import { hasBriefMaterial } from '@/src/lib/pitch-v2/brief-material';
-import { hasStructuredMarkdown } from '@/src/lib/pitch-v2/markdown-structure';
+import { hasStructuredMarkdown, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import styles from './workbench.module.css';
 
 type Attachment = NonNullable<PitchDraftContent['attachments']>[number];
 
-export function BriefAttachments({ children, attachments = [], disabled, guided, onChange, onReading }: {
+export function BriefAttachments({ children, attachments = [], disabled, guided, issues, onIssues, onChange, onReading }: {
   children: ReactNode;
   attachments?: Attachment[];
   disabled?: boolean;
   guided?: boolean;
+  issues?: string[];
+  onIssues?: (value: string[]) => void;
   onChange: (value: Attachment[]) => void;
   onReading: (value: boolean) => void;
 }) {
@@ -32,19 +34,20 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
     reading.current = task;
     const { signal } = task;
     onReading(true);
-    setMessages([]);
     setFailed([]);
     const available = Math.max(0, 6 - attachments.length);
     const rejected: string[] = [];
     const retry: File[] = [];
     const parsed: Attachment[] = [];
+    const attempted = new Set<string>();
     for (const file of files) {
-      if (parsed.length >= available) {
-        rejected.push('最多添加 6 份资料');
-        break;
-      }
       const label = cleanPitchText(file.name);
       const name = label.text.slice(0, 160) || '资料';
+      attempted.add(name.slice(0, 80));
+      if (parsed.length >= available) {
+        rejected.push(`${name.slice(0, 80)} · 未添加：最多加入 6 份资料`);
+        continue;
+      }
       try {
         if (!guided && !/\.md$/i.test(file.name)) {
           const material = await readPitchBriefFile(file, signal);
@@ -62,27 +65,30 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
         signal.throwIfAborted();
         const { text, material, redactedContact } = document;
         if (!guided && !hasStructuredMarkdown(text) && !hasBriefMaterial(material)) throw new Error('未识别到选址条件');
-        if (!/[\p{L}\p{N}]/u.test(text) && !hasBriefMaterial(material)) throw new Error('未识别到正文，请粘贴关键段落');
-        const half = Math.floor(MAX_PITCH_BRIEF_LENGTH / 2) - 1;
-        const excerpt = text.length > MAX_PITCH_BRIEF_LENGTH ? text.slice(0, half) + '\n' + text.slice(-half) : text;
-        if (attachments.concat(parsed).some(item => (item.text === excerpt || item.text === undefined && item.name === name)
+        if (!/[\p{L}\p{N}]/u.test(text) && !hasBriefMaterial(material)
+          || hasStructuredMarkdown(text) && !markdownSource('', [{ name, text }]))
+          throw new Error('未识别到正文，请粘贴关键段落');
+        if (text.length > MAX_PITCH_BRIEF_LENGTH) throw new Error('文本超过 16,000 字，未加入本次资料。请拆分后重新上传。');
+        if (attachments.concat(parsed).some(item => (item.text === text || item.text === undefined && item.name === name)
           && JSON.stringify(item.material) === JSON.stringify(material))) {
           rejected.push('已合并重复资料');
           continue;
         }
         if (label.redactedContact || redactedContact) rejected.push('已移除资料中的个人联系方式');
-        if (text !== excerpt) rejected.push(name + ' · 已保留开头与结尾的正文');
-        parsed.push({ id: crypto.randomUUID(), name, text: excerpt, material });
+        parsed.push({ id: crypto.randomUUID(), name, text, material });
       } catch (error) {
         if (signal.aborted) return;
         const message = error instanceof Error ? error.message : '';
         const hint = /^(?:不支持|文件|单文件|截图|未识别|Excel|PDF|Word|扫描件|文本)/.test(message) ? message : '资料无法读取';
-        rejected.push(`${name.slice(0, 80)} · ${hint}`);
+        rejected.push(`${name.slice(0, 80)} · ${hint.replace(/。$/, '')}。其余可用资料已保留，可重新上传或粘贴正文。`.slice(0, 300));
         if (hint === '资料无法读取') retry.push(file);
       }
     }
     if (parsed.length) onChange([...attachments, ...parsed]);
-    setMessages([...new Set(rejected)]);
+    const earlier = (issues ?? messages).filter(issue => !attempted.has(issue.split(' · ', 1)[0]));
+    const updated = [...new Set([...rejected, ...earlier])].slice(0, 12);
+    if (onIssues) onIssues(updated);
+    else setMessages(updated);
     setFailed(retry);
     reading.current = null;
     onReading(false);
@@ -117,7 +123,9 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
           onClick={() => onChange(attachments.filter(item => item.id !== file.id))}><X size={15} aria-hidden="true" /></button>
       </span>)}
     </div>
-    {!!messages.length && <p role="alert" className={styles.attachmentError}>{messages.join(' · ')}</p>}
+    {Boolean((issues ?? messages).length) && <ul role="alert" className={styles.attachmentError}>
+      {(issues ?? messages).map(message => <li key={message}>{message}</li>)}
+    </ul>}
     {failed.length > 0 && <button type="button" className={styles.textAction} disabled={disabled}
       onClick={() => void add(failed)}>重试读取失败的资料</button>}
   </div>;

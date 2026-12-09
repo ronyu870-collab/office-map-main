@@ -76,7 +76,7 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
                 }}>{option.label}</button>)}
             </div>
             <input type="text" aria-label={question.prompt + ' 补充'} value={answer.text ?? ''} maxLength={1000}
-              placeholder="补充一句（选填）" onChange={event => onAnswer({ ...answer, text: event.target.value })} />
+              placeholder={question.id === 'general-focus' ? '补写具体内容，例如：报到流程：先领取工牌，再开通账号' : '补充一句（选填）'} onChange={event => onAnswer({ ...answer, text: event.target.value })} />
           </fieldset>;
         })}
       </div>

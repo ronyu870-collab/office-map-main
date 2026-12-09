@@ -127,7 +127,6 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
   const roster = () => ({
     ...base, kind: 'team-roster' as const, variant: 'advisory-grid' as const,
     sourceNote: pitchCopy(language, '职责分工', 'Roles and responsibilities'),
-    speakerNotes: named.map(({ name, body }) => `${name}：${body}`).join('\n\n'),
     members: named.slice(0, 4).map(({ name, body }) => ({ name, title: '—', roleTag: '—', experience: body, credentials: ['—'] })),
   });
   const metricHeading = is(pitchMetricHeading);

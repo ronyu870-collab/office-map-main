@@ -76,7 +76,7 @@ it('读取 Word 与会议纪要文本，合并重复附件并提示空表', asyn
   ] } }, notices: [expect.objectContaining({ code: 'duplicate-material' }), expect.objectContaining({ code: 'empty-material' })] });
 });
 
-it('拒绝超限与畸形请求，保留可读的长附件首尾', async () => {
+it('拒绝超限与畸形请求，保留同批未超限的完整附件', async () => {
   const tooLarge = await POST(new Request(url, { method: 'POST', headers: auth, body: '0'.repeat(512 * 1024 + 1) }));
   expect(tooLarge.status).toBe(413);
   const malformed = await POST(new Request(url, { method: 'POST', headers: auth, body: '{"round":3}' }));
@@ -84,12 +84,12 @@ it('拒绝超限与畸形请求，保留可读的长附件首尾', async () => {
   const form = new FormData();
   form.set('input', JSON.stringify({ prompt: '项目复盘', skip: true }));
   form.append('files', new Blob(['开头：项目成果。\n', '内容。'.repeat(10_000), '\n末尾：改进计划。']), '长纪要.txt');
+  form.append('files', new Blob(['现场记录：已对齐验收条件。']), '现场.txt');
   const response = await POST(new Request(url, { method: 'POST', headers: auth, body: form }));
   expect(response.status).toBe(200);
   const body = await response.json();
   expect(body.notices).toContainEqual(expect.objectContaining({ code: 'material-limited' }));
-  expect(body.planInput.intake.materials[0].text).toMatch(/^开头：项目成果。[^]*末尾：改进计划。$/);
-  expect(body.planInput.intake.materials[0].text.length).toBeLessThanOrEqual(16000);
+  expect(body.planInput.intake.materials).toEqual([{ name: '现场.txt', text: '现场记录：已对齐验收条件。' }]);
 });
 
 it('先移除私密段落再截取长附件，尾部保密内容不会进入大纲资料', async () => {
