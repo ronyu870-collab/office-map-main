@@ -66,7 +66,7 @@ try {
     });
     const deepConfig=withTimeout('deep',80000);
     await assert.rejects(()=>save(deepConfig),/invalid mode policy/);
-    await db.setup.query(await readFile(new URL('../../migrations/20261209153438_pitch_deep_model_timeout.sql',import.meta.url),'utf8'));
+    await db.setup.query(await readFile(new URL('../../migrations/20261209153438_ai_control_deep_model_timeout.sql',import.meta.url),'utf8'));
     for(const mode of ['quick','professional']){
       assert.equal((await save(withTimeout(mode,35000))).draft.config.modes[mode].limits.timeoutMs,35000);
       await assert.rejects(()=>save(withTimeout(mode,35001)),/invalid mode policy/);
