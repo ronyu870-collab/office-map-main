@@ -59,6 +59,26 @@ try {
     const event=(await db.setup.query("select * from private.ai_management_events where action='publish'")).rows[0];
     assert.equal(event.actor_id,OWNER);assert.equal(event.session_id,SESSION);
   });
+  await check('timeout migration permits 80 seconds only in deep mode and persists the published limit',async()=>{
+    const withTimeout = (mode,timeoutMs) => ({
+      ...config,
+      modes:{...config.modes,[mode]:{...config.modes[mode],limits:{...limits,timeoutMs}}},
+    });
+    const deepConfig=withTimeout('deep',80000);
+    await assert.rejects(()=>save(deepConfig),/invalid mode policy/);
+    await db.setup.query(await readFile(new URL('../../migrations/20261209153438_pitch_deep_model_timeout.sql',import.meta.url),'utf8'));
+    for(const mode of ['quick','professional']){
+      assert.equal((await save(withTimeout(mode,35000))).draft.config.modes[mode].limits.timeoutMs,35000);
+      await assert.rejects(()=>save(withTimeout(mode,35001)),/invalid mode policy/);
+    }
+    await assert.rejects(()=>save(withTimeout('deep',80001)),/invalid mode policy/);
+
+    const state=(await read()).state;
+    const {draft}=await save(deepConfig,state.revision);
+    assert.equal(draft.config.modes.deep.limits.timeoutMs,80000);
+    assert.equal((await publish(draft,state.revision,'synthetic deep timeout update')).allowed,true);
+    assert.deepEqual((await runtime()).config,deepConfig);
+  });
   await check('unverified/disabled/unknown/non-tool models cannot publish, including rollback',async()=>{
     const first=(await runtime()).version;const revision=(await read()).state.revision;
     for(const patch of [{verification:'unverified'},{enabled:false},{tools:false}]){
