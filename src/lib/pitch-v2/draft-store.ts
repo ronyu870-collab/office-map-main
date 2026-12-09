@@ -11,11 +11,12 @@ const databaseName = 'colliers-pitch-drafts';
 const storeName = 'accounts';
 
 // Inline editing can leave a title or field empty while its author is still typing.
-function completedText(value: unknown): unknown {
+function completedText(value: unknown, depth = 0): unknown {
+  if (depth > 32) return null;
   if (typeof value === 'string') return value.trim() ? value : '—';
-  if (Array.isArray(value)) return value.map(completedText);
+  if (Array.isArray(value)) return value.map(item => completedText(item, depth + 1));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, completedText(item)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, completedText(item, depth + 1)]));
   }
   return value;
 }
@@ -59,11 +60,12 @@ interface AccountDrafts { revision: number; active: string | null; drafts: Pitch
 type Edit<T> = (current: AccountDrafts) => { result: T; next?: AccountDrafts };
 
 const accountSchema = z.object({ revision: z.number().int().nonnegative(), active: z.string().nullish(), drafts: z.array(z.unknown()) });
+const emptyAccount = (): AccountDrafts => ({ revision: 0, active: null, drafts: [] });
 
-function readAccount(raw: unknown): AccountDrafts {
-  const account = accountSchema.safeParse(raw);
-  if (!account.success) return { revision: 0, active: null, drafts: [] };
-  const drafts = account.data.drafts.flatMap(item => {
+function readAccount(raw: unknown) {
+  const header = accountSchema.safeParse(raw);
+  if (!header.success) return { account: emptyAccount(), damaged: raw !== undefined };
+  const drafts = header.data.drafts.flatMap(item => {
     const draft = draftSchema.safeParse(item);
     return draft.success ? [draft.data] : [];
   }).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -73,7 +75,11 @@ function readAccount(raw: unknown): AccountDrafts {
     ids.add(draft.id);
     return true;
   }).slice(0, MAX_PITCH_DRAFTS);
-  return { revision: account.data.revision, drafts: unique, active: unique.some(item => item.id === account.data.active) ? account.data.active! : null };
+  const active = unique.find(item => item.id === header.data.active)?.id ?? null;
+  return {
+    account: { revision: header.data.revision, drafts: unique, active },
+    damaged: unique.length !== header.data.drafts.length || active !== (header.data.active ?? null),
+  };
 }
 
 function openDraftDatabase(factory: IDBFactory) {
@@ -89,8 +95,9 @@ function openDraftDatabase(factory: IDBFactory) {
 export function createPitchDraftStore(userId: string) {
   if (!userId.trim()) throw new Error('草稿需要当前账号');
   const localKey = `${databaseName}:${encodeURIComponent(userId)}`;
-  let lastRead = readAccount(null);
+  let lastRead = emptyAccount();
   let sessionOnly = false;
+  let recovered = false;
 
   function latest(stored: AccountDrafts) {
     // Continue from the in-memory revision if a previous write failed.
@@ -98,8 +105,21 @@ export function createPitchDraftStore(userId: string) {
   }
 
   function getLocal(): AccountDrafts {
-    try { return readAccount(JSON.parse(window.localStorage.getItem(localKey) ?? 'null')); }
-    catch { return readAccount(null); }
+    let raw: string | null;
+    try { raw = window.localStorage.getItem(localKey); }
+    catch { return emptyAccount(); }
+    if (raw === null) return emptyAccount();
+    let stored;
+    try { stored = readAccount(JSON.parse(raw)); }
+    catch { stored = { account: emptyAccount(), damaged: true }; }
+    if (stored.damaged) {
+      recovered = true;
+      try {
+        if (stored.account.drafts.length) window.localStorage.setItem(localKey, JSON.stringify(stored.account));
+        else window.localStorage.removeItem(localKey);
+      } catch { /* Continue with the recovered account in memory. */ }
+    }
+    return stored.account;
   }
 
   async function transact<T>(edit: Edit<T>, write = false): Promise<T> {
@@ -119,11 +139,13 @@ export function createPitchDraftStore(userId: string) {
           resolve(outcome.result);
         };
         request.onsuccess = () => {
-          const stored = readAccount(request.result);
+          const { account: stored, damaged } = readAccount(request.result);
+          recovered ||= damaged;
           lastRead = latest(local.revision > stored.revision ? local : stored);
           try {
             outcome = edit(lastRead);
             if (outcome.next) target.put(outcome.next, userId);
+            else if (write && damaged) target.put(lastRead, userId);
           } catch (error) {
             reject(error);
             transaction.abort();
@@ -158,6 +180,10 @@ export function createPitchDraftStore(userId: string) {
 
   return {
     hasSessionOnlyDrafts: () => sessionOnly,
+    restoreDrafts: async () => {
+      const stored = await transact(current => ({ result: { drafts: current.drafts, activeId: current.active } }), true);
+      return { ...stored, recovered };
+    },
     listDrafts: () => transact(current => ({ result: current.drafts })),
     loadDraft: (id: string) => transact(current => ({ result: current.drafts.find(item => item.id === id) })),
     saveDraft: (content: PitchDraftContent) => transact(current => insert(current, content, true), true),

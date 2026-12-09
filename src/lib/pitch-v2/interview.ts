@@ -168,7 +168,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const dataDeadline = Date.now() + dataLimit;
   let referral: ResolvedPitchHandoff | null | undefined;
   let referralUnavailable = false;
-  if (project && !requestedLanguage && ports) {
+  if (office && project && !requestedLanguage && ports) {
     try {
       referral = await withInterviewDeadline(async signal =>
         await ports(signal).readHandoff?.({ handoff, projectId: base.projectId }) ?? null, dataLimit, options.signal);
@@ -219,7 +219,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const pageCount = base.pageCount ?? pitchIntent(safePrompt).pageCount ?? customPageCount
     ?? (selectedPageCount ? Number(selectedPageCount) : intent.pageCount);
   const planInput: PlanPitchRequest = {
-    ...base, scenario, language: resolvedLanguage ?? (project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
+    ...base, scenario, language: resolvedLanguage ?? (office && project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
     prompt: safePrompt || pitchCopy(language, '根据已提供资料制作演示稿。', 'Prepare a presentation from the supplied brief.'),
     handoffSummary: safeSummary || undefined, privateBrief: privateBrief ? true : undefined,
     briefMaterial: office && hasBriefMaterial(officeMaterial) ? officeMaterial : undefined,

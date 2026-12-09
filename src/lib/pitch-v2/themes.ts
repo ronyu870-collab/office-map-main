@@ -12,7 +12,7 @@ import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterf
 import { normalizePitchChart } from './chart-safety';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
 import { estimatePitchTextWidth, wrapPitchTextRuns } from './text-layout';
-import type { PitchChart, PitchDeck, PitchMedia, PitchSlide, PitchThemeId } from './types';
+import { PITCH_COMPARISON_HORIZONTAL_LIMIT, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from './types';
 
 interface PitchPalette {
   canvas: string;
@@ -946,6 +946,21 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'comparison': {
       const label = (value: string | number | undefined) => typeof value === 'number' ? decimal(value, 2) : value ?? '—';
       const count = slide.columns.length;
+      if (!slide.options.length) {
+        write(tr('暂无可比数据', 'No comparable data'), { x: margin, y: contentTop, w: contentWidth, h: 32 }, type.body, secondary);
+        break;
+      }
+      if (count > PITCH_COMPARISON_HORIZONTAL_LIMIT) {
+        const labelWidth = 215;
+        const columns = [{ label: tr('对比项目', 'Criteria'), width: labelWidth }, ...slide.options.map(option => ({
+          label: option.recommended ? `${option.name} · ${tr('首选', 'Preferred')}` : option.name,
+          width: (contentWidth - labelWidth) / slide.options.length,
+        }))];
+        const rows = slide.columns.map(column => [column.label, ...slide.options.map(option =>
+          label(Object.hasOwn(option.values, column.key) ? option.values[column.key] : undefined))]);
+        table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * 31 }, columns, rows, 31);
+        break;
+      }
       const optionRows = slide.options.map(({ name, values }) => [name, ...slide.columns.map(({ key }) => label(Object.hasOwn(values, key) ? values[key] : undefined))]);
       if (slide.variant === 'matrix-table') {
         const weights = slide.columns.map(({ numeric, label }) => numeric ? (label.length > 8 ? 1.4 : 1)

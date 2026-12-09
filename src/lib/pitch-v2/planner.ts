@@ -178,6 +178,11 @@ export async function readPitchCandidates(ports: PitchDataPort, ids: string[], p
     ports.searchBuildings({ buildingIds, limit: buildingIds.length, ...(key && { period: key }) })))).flat();
 }
 
+function exactPitchBuildings(rows: PitchBuilding[], name: string) {
+  const key = briefNameKey(name);
+  return [...new Map(rows.filter(row => briefNameKey(row.name) === key).map(row => [row.id, row])).values()];
+}
+
 export async function selectPitchCandidates(input: PlanPitchRequest, ports: PitchDataPort, intent: Intent, period = input.handoff?.period, periods?: Record<string, string>) {
   if (isNonOfficePitchScenario(intent.scenario)) return { selected: [], missingPins: false };
   const withPeriod = period ? { period } : {};
@@ -186,7 +191,7 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
     const rows = intent.named
       ? await ports.searchBuildings({ keyword: intent.named, limit: 4, ...withPeriod })
       : await readPitchCandidates(ports, pinned.slice(0, 1), period, periods);
-    const matched = intent.named ? rows.filter(row => briefNameKey(row.name) === briefNameKey(intent.named!)) : rows;
+    const matched = intent.named ? exactPitchBuildings(rows, intent.named) : [...new Map(rows.map(row => [row.id, row])).values()];
     const selected: OutlineBuildingCandidate[] = matched.length === 1 ? [{
       ...matched[0], matchStatus: intent.named ? 'matched' : 'pinned', matchReason: '按指定楼宇纳入。',
     }] : [];
@@ -204,12 +209,13 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
   });
   const pinnedCount = selected.length;
   if (selected.length >= desired) return { selected, missingPins: pinnedCount < pinned.length };
+  const alreadySelected = (row: PitchBuilding) => selected.some(item => item.id === row.id
+    || briefNameKey(item.name) === briefNameKey(row.name));
 
   if (intent.named) {
-    const normalize = (name: string) => name.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-    const exact = explicit.filter(row => normalize(row.name) === normalize(intent.named!));
+    const exact = exactPitchBuildings(explicit, intent.named);
     const building = exact.length === 1 ? exact[0] : input.authoring ? undefined : explicit[0];
-    if (building && !selected.some(row => row.id === building.id)) {
+    if (building && !alreadySelected(building)) {
       selected.push({ ...building, matchStatus: 'matched', matchReason: '按需求指定楼宇纳入。' });
     }
     if (!intent.leasingAgency || input.authoring && !building) return { selected, missingPins: pinnedCount < pinned.length };
@@ -235,7 +241,7 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
       });
       for (const peer of rankedPeers) {
         if (selected.length >= desired) break;
-        if (selected.some(item => item.id === peer.id)) continue;
+        if (alreadySelected(peer)) continue;
         selected.push({ ...peer, matchStatus: 'matched', matchReason: '同商圈核心竞品对标样本。' });
       }
     }
@@ -255,7 +261,7 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
         if (completeA !== completeB) return completeB - completeA;
         return (b.totalArea ?? 0) - (a.totalArea ?? 0);
       });
-      const pick = ranked.find(row => !selected.some(item => item.id === row.id));
+      const pick = ranked.find(row => !alreadySelected(row));
       if (pick && selected.length < desired) {
         selected.push({ ...pick, matchStatus: 'matched', matchReason: `${pick.submarket}商圈季度代表样本。` });
       }
@@ -268,7 +274,7 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
       .sort((a, b) => a.reasons.length - b.reasons.length);
     for (const { row, reasons } of ranked) {
       if (selected.length >= desired) break;
-      if (selected.some(item => item.id === row.id) || (!relax && reasons.length)) continue;
+      if (alreadySelected(row) || (!relax && reasons.length)) continue;
       selected.push({ ...row, matchStatus: reasons.length ? 'relaxed' : 'matched',
         matchReason: reasons.length ? reasons.join('；') + '。' : intent.minAreaSqm
           ? '通过季度数据初筛，连续可租单元待带看确认。' : '符合已填写的筛选条件。' });
@@ -496,7 +502,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
 
   const imported = await Promise.all((intent.single ? [] : material?.quotes ?? []).filter(quote => !privatePitchPattern.test(quote.name)).map(async quote => {
     const options = await ports.searchBuildings({ keyword: quote.name, limit: 4, period: catalogPeriod });
-    const exact = options.filter(row => briefNameKey(row.name) === briefNameKey(quote.name));
+    const exact = exactPitchBuildings(options, quote.name);
     return exact.length === 1 ? exact[0].id : undefined;
   }));
   const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? []), ...(referral?.buildingIds ?? []), ...imported.flatMap(id => id ?? [])])].slice(0, MAX_PITCH_CANDIDATES);

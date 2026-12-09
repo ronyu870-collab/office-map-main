@@ -68,6 +68,7 @@
 
 .workbenchActions, .draftActions { display:flex; flex-wrap:wrap; align-items:center; gap:7px 16px }
 .workbenchActions small { color:var(--muted); font-size:13px }
+.recoveryNotice { --brand:#193e52; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 16px; padding:4px max(16px,4vw); background:#e9efed; color:#242a2b; font:15px/1.5 Arial,"PingFang SC","Microsoft YaHei",sans-serif }
 .textAction, .draftTitle { border:0; padding:0; background:none; color:var(--brand); font:inherit; text-align:start }
 .textAction { font-size:14px; text-decoration:underline; text-underline-offset:3px; min-height:40px }
 .presets, .recent { width:min(90%,1760px); margin:auto; padding:26px 0 54px; border-top:1.5px solid var(--ink) }

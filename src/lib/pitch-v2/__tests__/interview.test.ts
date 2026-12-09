@@ -352,17 +352,19 @@ describe('PPT Studio guided interview', () => {
     expect(data.searchBuildings).not.toHaveBeenCalled();
   });
 
-  it('从英文旧项目进入并改选项目复盘时，访谈与大纲仍继承英文且不泄漏商办来源', async () => {
+  it('改选项目复盘时只继承已知语言，访谈与大纲均不读取旧项目', async () => {
     const data = ports();
     data.readHandoff.mockResolvedValue({ buildingIds: ['handoff-1'], language: 'en', pages: [] });
     const out = await runPitchInterview(parse({
       prompt: 'Annual project retrospective',
       scenario: 'project-review',
       projectId: '76880166-b1a8-4ace-a16e-8dd20c43c438',
+      handoff: { language: 'en', source: { kind: 'buildings', buildingIds: ['76880166-b1a8-4ace-a16e-8dd20c43c438'] } },
     }), { ports: () => data });
     expect(out.status).toBe('questions');
     expect(out.planInput.language).toBe('en');
     expect(out.planInput.projectId).toBeUndefined();
+    expect(out.planInput.handoff).toBeUndefined();
     expect(out.planInput.pinnedBuildingIds).toBeUndefined();
     expect(out.questions[0]?.prompt).toMatch(/[A-Za-z]/);
     expect(data.searchBuildings).not.toHaveBeenCalled();
@@ -372,5 +374,6 @@ describe('PPT Studio guided interview', () => {
     expect(planned.language).toBe('en');
     expect(planned.candidates).toEqual([]);
     expect(planned.slides[0]?.title).toBe('Annual project retrospective');
+    expect(data.readHandoff).not.toHaveBeenCalled();
   });
 });

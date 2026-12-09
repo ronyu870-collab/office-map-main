@@ -144,7 +144,8 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
 
   it.each([true, false])('手改发生在 AI 返回前为 %s 时，旧预览不可应用', async editWhileWaiting => {
     let resolveRefine!: (result: RefinePitchResult) => void;
-    const onRefine = vi.fn(() => new Promise<RefinePitchResult>(resolve => { resolveRefine = resolve; }));
+    const onRefine = vi.fn<(input: RefinePitchRequest, signal: AbortSignal) => Promise<RefinePitchResult>>(() =>
+      new Promise<RefinePitchResult>(resolve => { resolveRefine = resolve; }));
     const onDeckChange = vi.fn();
     render(<PitchStudioV2Preview initialDeck={deck} onRefine={onRefine} onDeckChange={onDeckChange} />);
     const title = screen.getByRole('textbox', { name: '方案标题' });
@@ -155,18 +156,20 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '精简文字' }));
     expect(onRefine).toHaveBeenCalledWith(expect.objectContaining({ deck }), expect.any(AbortSignal));
-    if (editWhileWaiting) edit();
-    resolveRefine({ deck: { ...deck, title: '过期 AI 稿', slides: [{ ...deck.slides[0], title: '旧画布' }, deck.slides[1]] },
-      summary: '已精简', changes: ['调整标题'], mode: 'ai' });
-    await screen.findByRole('region', { name: '改稿预览' });
-    if (!editWhileWaiting) {
+    if (editWhileWaiting) {
+      edit();
+      expect(onRefine.mock.calls[0][1].aborted).toBe(true);
+    }
+    await act(async () => resolveRefine({ deck: { ...deck, title: '过期 AI 稿', slides: [{ ...deck.slides[0], title: '旧画布' }, deck.slides[1]] },
+      summary: '已精简', changes: ['调整标题'], mode: 'ai' }));
+    if (editWhileWaiting) {
+      expect(screen.queryByRole('region', { name: '改稿预览' })).not.toBeInTheDocument();
+    } else {
       expect(screen.getByRole('button', { name: '应用改动' })).toBeEnabled();
       edit();
+      expect(screen.getByRole('button', { name: '应用改动' })).toBeDisabled();
     }
     expect(screen.getByText('稿件已更新，请重新生成预览')).toBeInTheDocument();
-    const apply = screen.getByRole('button', { name: '应用改动' });
-    expect(apply).toBeDisabled();
-    fireEvent.click(apply);
     expect(onDeckChange).toHaveBeenLastCalledWith(expect.objectContaining({ title: '手改方案标题', slides: [
       expect.objectContaining({ title: '手改画布标题' }), deck.slides[1],
     ] }));

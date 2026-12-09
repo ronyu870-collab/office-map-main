@@ -1,6 +1,7 @@
 import { normalizePitchChart } from './chart-safety';
 import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from './types';
 import { pitchCopy } from './locale';
+import { isPlausiblePitchImage } from './image-source';
 
 export function cleanPitchXmlText(text: string) {
   // Strip invalid XML 1.0 code points, including lone surrogates, without changing astral characters.
@@ -35,6 +36,9 @@ function prepareChart(chart: PitchChart) {
 export function preparePitchExportDeck(deck: PitchDeck) {
   const safe = cleanTextFields(deck) as PitchDeck;
   const slides = safe.slides.map(slide => {
+    if (slide.kind === 'spotlight' && slide.image && /^data:/i.test(slide.image.src) && !isPlausiblePitchImage(slide.image.src)) {
+      return { ...slide, variant: 'data-only' as const, image: undefined };
+    }
     if (slide.kind === 'chart-insight') {
       const chart = prepareChart(slide.chart);
       return chart ? { ...slide, chart } : chartFallback(slide, safe.language);

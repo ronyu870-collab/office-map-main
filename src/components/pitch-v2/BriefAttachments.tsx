@@ -21,6 +21,7 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<AbortController | null>(null);
   const [messages, setMessages] = useState<string[]>([]);
+  const [failed, setFailed] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   useEffect(() => () => reading.current?.abort(), []);
 
@@ -31,19 +32,29 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
     const { signal } = task;
     onReading(true);
     setMessages([]);
+    setFailed([]);
     const available = Math.max(0, 6 - attachments.length);
-    const rejected = files.length > available ? ['最多添加 6 份资料'] : [];
+    const rejected: string[] = [];
+    const retry: File[] = [];
     const parsed: Attachment[] = [];
-    for (const file of files.slice(0, available)) {
+    for (const file of files) {
+      if (parsed.length >= available) {
+        rejected.push('最多添加 6 份资料');
+        break;
+      }
+      const label = cleanPitchText(file.name);
+      const name = label.text.slice(0, 160) || '资料';
       try {
         if (!guided) {
           const material = await readPitchBriefFile(file, signal);
           signal.throwIfAborted();
-          parsed.push({ id: crypto.randomUUID(), name: file.name.slice(0, 160), material });
+          if (attachments.concat(parsed).some(item => item.name === name && JSON.stringify(item.material) === JSON.stringify(material))) {
+            rejected.push('已合并重复资料');
+            continue;
+          }
+          parsed.push({ id: crypto.randomUUID(), name, material });
           continue;
         }
-        const label = cleanPitchText(file.name);
-        const name = label.text.slice(0, 160) || '资料';
         const document = label.privateMaterial
           ? { text: '', material: { markets: [], quotes: [], review: ['private-boundary' as const] }, redactedContact: false }
           : await readPitchBriefDocument(file, signal);
@@ -52,7 +63,8 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
         if (!/[\p{L}\p{N}]/u.test(text) && !hasBriefMaterial(material)) throw new Error('未识别到正文，请粘贴关键段落');
         const half = Math.floor(MAX_PITCH_BRIEF_LENGTH / 2) - 1;
         const excerpt = text.length > MAX_PITCH_BRIEF_LENGTH ? text.slice(0, half) + '\n' + text.slice(-half) : text;
-        if (attachments.concat(parsed).some(item => item.text === excerpt && JSON.stringify(item.material) === JSON.stringify(material))) {
+        if (attachments.concat(parsed).some(item => (item.text === excerpt || item.text === undefined && item.name === name)
+          && JSON.stringify(item.material) === JSON.stringify(material))) {
           rejected.push('已合并重复资料');
           continue;
         }
@@ -63,12 +75,13 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
         if (signal.aborted) return;
         const message = error instanceof Error ? error.message : '';
         const hint = /^(?:不支持|文件|单文件|截图|未识别|Excel|PDF|Word|扫描件|文本)/.test(message) ? message : '资料无法读取';
-        const fileLabel = guided ? cleanPitchText(file.name).text || '资料' : file.name;
-        rejected.push(`${fileLabel.slice(0, 80)} · ${hint}`);
+        rejected.push(`${name.slice(0, 80)} · ${hint}`);
+        if (hint === '资料无法读取') retry.push(file);
       }
     }
     if (parsed.length) onChange([...attachments, ...parsed]);
     setMessages([...new Set(rejected)]);
+    setFailed(retry);
     reading.current = null;
     onReading(false);
   }
@@ -103,5 +116,7 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
       </span>)}
     </div>
     {!!messages.length && <p role="alert" className={styles.attachmentError}>{messages.join(' · ')}</p>}
+    {failed.length > 0 && <button type="button" className={styles.textAction} disabled={disabled}
+      onClick={() => void add(failed)}>重试读取失败的资料</button>}
   </div>;
 }

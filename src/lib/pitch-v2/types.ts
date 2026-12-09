@@ -4,6 +4,9 @@ import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
 import { pitchScenarioSchema } from './scenarios';
 
+export const MAX_PITCH_COMPARISON_COLUMNS = 10;
+export const PITCH_COMPARISON_HORIZONTAL_LIMIT = 6;
+
 export const pitchThemeIds = [
   'colliers-official',
   'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate',
@@ -281,13 +284,13 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       key: text,
       label: text,
       numeric: z.boolean().optional(),
-    })).min(1).max(6),
+    })).min(1).max(MAX_PITCH_COMPARISON_COLUMNS),
     options: z.array(z.object({
       name: text,
       values: z.record(z.string(), z.union([text, z.number()])),
       score: score.optional(),
       recommended: z.boolean().optional(),
-    })).min(2).max(4),
+    })).max(4),
   }).superRefine(({ columns, options }, ctx) => {
     const columnKeys = new Set(columns.map(({ key }) => key));
     if (columnKeys.size !== columns.length) {

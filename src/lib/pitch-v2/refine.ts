@@ -13,7 +13,7 @@ import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
 import { autoFixPitchDeck, hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
 import { isNonOfficePitchScenario, pitchScenarioSchema, resolvePitchScenario, type PitchScenario } from './scenarios';
 import { collectPitchGaps, isRefineSourcePage } from './refine-gaps';
-import { sanitizeRefineTurn } from './refine-history';
+import { MAX_REFINE_CONTEXT_TURNS, sanitizeRefineTurn } from './refine-history';
 import { fillRefineGap, readRefinePageCount, refineLayoutIntent,
   resizeRefinePages, switchRefineLayout } from './refine-operations';
 
@@ -33,7 +33,7 @@ export const refineRequestSchema = z.object({
   scope: z.enum(['slide', 'deck']).default('slide'),
   instruction: z.string().trim().min(2).max(600),
   scenario: pitchScenarioSchema.optional(),
-  history: z.array(refineTurnSchema).transform(history => history.slice(-6)).optional(),
+  history: z.array(refineTurnSchema).transform(history => history.slice(-MAX_REFINE_CONTEXT_TURNS)).optional(),
   gapPath: z.string().min(1).max(256).optional(),
 });
 

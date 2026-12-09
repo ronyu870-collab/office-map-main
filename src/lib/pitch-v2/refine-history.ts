@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { cleanPitchText } from './intake';
 
 export const MAX_SAVED_REFINE_TURNS = 30;
+export const MAX_REFINE_CONTEXT_TURNS = 6;
 
 export function cleanRefineHistoryText(value: string, privateNotes: readonly string[] = [], relatedText?: string) {
   const result = cleanPitchText(value, relatedText);

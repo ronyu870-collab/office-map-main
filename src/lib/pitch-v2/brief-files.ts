@@ -66,15 +66,34 @@ async function wordText(bytes: Uint8Array, signal?: AbortSignal) {
     Array.from(paragraph.getElementsByTagNameNS(ns, 't'), text => text.textContent).join('')).filter(Boolean).join('\n');
 }
 
-function decode(bytes: Uint8Array) {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { return new TextDecoder('gb18030').decode(bytes); }
+const corruptText = '文本包含乱码或二进制内容，请另存为文本后重试';
+
+function checkBriefText(text: string, allowEmpty = false) {
+  const replacements = text.match(/\uFFFD/g)?.length ?? 0;
+  if (/[^\P{Cc}\t\n\r\f]/u.test(text) || replacements >= 8 || replacements / text.length > 0.02) {
+    throw new Error(corruptText);
+  }
+  if (!allowEmpty && !/[\p{L}\p{N}]/u.test(text)) throw new Error('文件没有可读正文');
+  return text;
+}
+
+function decodeBriefText(bytes: Uint8Array) {
+  const [first, second, third] = bytes;
+  const encoding = first === 0xff && second === 0xfe ? 'utf-16le'
+    : first === 0xfe && second === 0xff ? 'utf-16be' : 'utf-8';
+  let text: string;
+  try { text = new TextDecoder(encoding, { fatal: true }).decode(bytes); }
+  catch {
+    if (encoding !== 'utf-8' || (first === 0xef && second === 0xbb && third === 0xbf)) throw new Error(corruptText);
+    try { text = new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+    catch { throw new Error(corruptText); }
+  }
+  if (/^(?:%PDF-|GIF8[79]a|RIFF[\s\S]{4}WEBP)/.test(text)) throw new Error(corruptText);
+  return checkBriefText(text);
 }
 
 async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
-  if (decode(bytes.subarray(0, 5)) !== '%PDF-') throw new Error('PDF 文件无效');
+  if (new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-') throw new Error('PDF 文件无效');
   const pdf = typeof window === 'undefined' ? await import('pdfjs-dist/legacy/build/pdf.mjs') : await import('pdfjs-dist');
   signal?.throwIfAborted();
   const assets = `/vendor/pdfjs/${pdf.version}/`;
@@ -165,7 +184,7 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     if (ext === 'xls' && ![0xd0, 0x09].includes(bytes[0])) throw new Error('Excel 文件无效');
     const xlsx = await import('xlsx');
     signal?.throwIfAborted();
-    const book = ext === 'csv' ? xlsx.read(decode(bytes), { type: 'string', raw: true, sheetRows: 2001 })
+    const book = ext === 'csv' ? xlsx.read(decodeBriefText(bytes), { type: 'string', raw: true, sheetRows: 2001 })
       : xlsx.read(bytes, { type: 'array', sheetRows: 2001, cellHTML: false, cellFormula: false });
     if (book.SheetNames.length > 12) throw new Error('Excel 最多 12 张表');
     const sheets = book.SheetNames.filter((_, index) => !book.Workbook?.Sheets?.[index]?.Hidden).map(name => {
@@ -175,6 +194,12 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
       range.e.c = Math.min(range.e.c, range.s.c + 39);
       return xlsx.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, raw: false, blankrows: false });
     });
+    let hasText = false;
+    for (const rows of sheets) for (const row of rows) for (const value of row) {
+      const cell = checkBriefText(String(value ?? ''), true);
+      hasText ||= /[\p{L}\p{N}]/u.test(cell);
+    }
+    if (!hasText) throw new Error('文件没有可读正文');
     const publicSheets = sheets.map(publicSheetRows);
     if (includeText) {
       text = publicSheets.map(({ rows }) => rows.filter(row => row.some(Boolean)).map(row => row.join('\t')).join('\n'))
@@ -187,9 +212,10 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     redactedContact = publicSheets.some(sheet => sheet.redactedContact);
   } else {
     const raw = ext === 'pdf' ? await pdfText(bytes, signal)
-      : ext === 'docx' ? await wordText(bytes, signal) : decode(bytes);
+      : ext === 'docx' ? await wordText(bytes, signal) : decodeBriefText(bytes);
     signal?.throwIfAborted();
-    if (raw.includes('\u0000') || raw.length > 160000) throw new Error('文本无效或过长');
+    if (raw.length > 160000) throw new Error('文本过长，请拆分资料');
+    if (ext === 'pdf' || ext === 'docx') checkBriefText(raw);
     const sanitized = cleanPitchText(raw);
     text = sanitized.text;
     material = mergeBriefMaterials([extractBriefMaterial(text), {

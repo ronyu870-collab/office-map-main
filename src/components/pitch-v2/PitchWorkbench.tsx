@@ -21,6 +21,7 @@ import { BriefAttachments } from './BriefAttachments';
 import { defaultStudioTheme, GuidedBrief } from './GuidedBrief';
 import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
+import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { createPitchPreset, pitchPresets, type PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchStudioV2Preview } from './PitchStudioV2Preview';
 import { scenarioNames } from './labels';
@@ -39,6 +40,38 @@ const quickExamples = [
 const formatDraftTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
 const emptyInterview: PitchInterviewProgress = { round: 1, questions: [], notices: [], askedQuestionIds: [], answers: [] };
+const clearedOfficeSource = { pinnedBuildingIds: undefined, aiEvidence: undefined, handoff: undefined, projectId: undefined };
+
+function hasOfficeSource(draft: PitchDraftContent) {
+  return Boolean(draft.pinnedBuildingIds?.length || draft.aiEvidence || draft.handoff || draft.projectId);
+}
+
+function briefScenario(draft: PitchDraftContent, guided = draft.mode === 'guided') {
+  const attachments = draft.attachments ?? [];
+  const text = [draft.prompt, ...attachments.flatMap(file => file.text || [])].join('\n');
+  return pitchIntent(text, undefined, draft.selectedScenario, guided && !hasOfficeSource(draft)
+    && !attachments.some(file => file.material.quotes.length)).scenario;
+}
+
+function draftScenario(draft: PitchDraftContent) {
+  return draft.selectedScenario ?? draft.plan?.scenario ?? draft.interview?.scenario ?? briefScenario(draft);
+}
+
+function clearStaleInternalSource(draft: PitchDraftContent): PitchDraftContent {
+  const scenario = draftScenario(draft);
+  if (!isNonOfficePitchScenario(scenario) || !hasOfficeSource(draft)) return draft;
+  const stalePlan = draft.plan?.scenario && draft.plan.scenario !== scenario;
+  const staleDeck = draft.deck && !isBusinessPitchDeck({
+    title: draft.deck.title, scenario: draft.deck.scenario ?? draft.generatedFrom?.scenario,
+  });
+  if (stalePlan || staleDeck) {
+    return { ...draft, ...clearedOfficeSource, step: 'brief', interview: undefined, plan: undefined,
+      deck: undefined, generatedFrom: undefined, refineHistory: undefined, matchesPlan: false };
+  }
+  // Older drafts can carry an interview (including its prepared request) across scenarios.
+  return { ...draft, ...clearedOfficeSource, interview: undefined, language: draft.language ?? draft.interview?.language ?? draft.handoff?.language,
+    step: draft.step === 'interview' ? 'brief' : draft.step };
+}
 
 function newDraft(handoff?: PitchHandoffNavigation | null, projectId?: string, language = handoff?.language): PitchDraftContent {
   const source = handoff?.source;
@@ -54,8 +87,7 @@ function namedDraft(draft: PitchDraftContent): PitchDraftContent {
   return {
     ...draft,
     title: (draft.deck?.title.trim() || draft.plan?.title.trim() || draft.prompt.trim().split(/\n/)[0] || draft.title).slice(0, 72),
-    scenario: draft.plan?.scenario ?? draft.selectedScenario ?? draft.interview?.scenario
-      ?? pitchIntent(draft.prompt, undefined, undefined, draft.mode === 'guided' && !draft.handoff && !draft.projectId).scenario,
+    scenario: draftScenario(draft),
   };
 }
 
@@ -65,12 +97,17 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
   const prompt = (safe?.text ?? (privatePrompt ? splitPitchBrief(draft.prompt).text : draft.prompt.trim())).slice(0, MAX_PITCH_BRIEF_LENGTH);
   const materials = draft.attachments ?? [];
   const facts = materials.map(file => file.material);
-  if (privatePrompt || safe?.privateMaterial || safe?.redactedContact) facts.push({ markets: [], quotes: [], review: ['private-boundary'] });
+  const internal = isNonOfficePitchScenario(draftScenario(draft));
+  const privateBrief = privatePrompt || safe?.privateMaterial || safe?.redactedContact
+    || facts.some(material => material.review?.includes('private-boundary'));
+  if (privateBrief) facts.push({ markets: [], quotes: [], review: ['private-boundary'] });
   return {
     prompt,
-    privateBrief: privatePrompt || safe?.privateMaterial || safe?.redactedContact ? true as const : undefined,
-    briefMaterial: facts.length ? mergeBriefMaterials(facts) : undefined,
-    pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
+    privateBrief: privateBrief ? true as const : undefined,
+    briefMaterial: !internal && facts.length ? mergeBriefMaterials(facts) : undefined,
+    ...(internal ? clearedOfficeSource : {
+      pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
+    }),
     language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId,
     ...(guided && {
       themeId: draft.themeId ?? defaultStudioTheme,
@@ -93,6 +130,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const request = useRef<AbortController | null>(null);
   const switching = useRef(false);
   const [saveStatus, setSaveStatus] = useState('');
+  const [recovered, setRecovered] = useState(false);
   const saved = useRef<PitchDraftContent | null>(null);
   const pending = useRef<PitchDraftContent | null>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -114,12 +152,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     let cancelled = false;
     async function restore() {
       try {
-        const [list, activeId] = await Promise.all([store.listDrafts(), store.getActiveDraftId()]);
+        const { drafts: list, activeId, recovered } = await store.restoreDrafts();
         if (cancelled) return;
         setRecent(list);
+        setRecovered(recovered);
         const active = incoming ? undefined : list.find(item => item.id === activeId);
-        const opening = active ?? entry.current;
-        saved.current = incoming ? null : opening;
+        const original = active ?? entry.current;
+        const opening = clearStaleInternalSource(original);
+        saved.current = incoming ? null : original;
         draftRef.current = opening;
         setDraft(opening);
         setSaveStatus(active ? '已自动保存' : '');
@@ -219,6 +259,19 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     if (current.id !== draft.id || current.mode !== draft.mode || switching.current) return;
     if (Object.entries(patch).every(([key, value]) => current[key as keyof PitchDraftContent] === value)) return;
     const prior = current.interview;
+    const next = { ...current, ...patch };
+    const before = draftScenario(current);
+    const after = briefScenario(next);
+    const promptChangedScenario = 'prompt' in patch && !next.selectedScenario && next.prompt.trim()
+      && (after !== 'site-selection' || briefScenario({ ...next, ...clearedOfficeSource }, true) === 'site-selection');
+    if (before !== after && ('selectedScenario' in patch || promptChangedScenario)) {
+      edit({ ...patch, ...clearedOfficeSource, step: 'brief', interview: undefined, plan: undefined,
+        language: patch.language ?? current.language ?? prior?.language ?? current.handoff?.language,
+        deck: undefined, generatedFrom: undefined, refineHistory: undefined, matchesPlan: false },
+      Boolean(hasOfficeSource(current) || current.interview || current.plan || current.deck));
+      setError('');
+      return;
+    }
     if (patch.themeId) {
       const themeId = patch.themeId;
       const plan = current.plan && { ...current.plan, themeId };
@@ -263,8 +316,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   function openDraft(next: PitchDraftContent, status: string) {
     saved.current = next;
-    draftRef.current = next;
-    setDraft(next);
+    const clean = clearStaleInternalSource(next);
+    draftRef.current = clean;
+    setDraft(clean);
     setEdition(value => value + 1);
     setSaveStatus(status);
   }
@@ -427,7 +481,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   async function submit(action: InterviewAction = 'continue') {
     if (request.current || switching.current || reading) return;
-    const current = draftRef.current;
+    const previous = draftRef.current;
+    const current = clearStaleInternalSource(previous);
+    if (current !== previous) edit(current, true);
     if (current.step === 'brief' && current.mode === 'guided' && current.interview?.questions.length && !current.interview.prepared) {
       edit({ step: 'interview' }, true);
       return;
@@ -481,7 +537,10 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   if (!ready) return <p role="status">正在打开 PPT Studio…</p>;
   const internalDeck = deck && isBusinessPitchDeck({ title: deck.title, scenario: deck.scenario ?? generatedFrom?.scenario });
-  return <>{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId} teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
+  return <>{recovered && <div className={styles.recoveryNotice}>
+    <span role="status">已重置无法读取的本地草稿记录</span>
+    <button className={styles.textAction} type="button" onClick={() => setRecovered(false)}>关闭提示</button>
+  </div>}{deck && <div hidden={step !== 'deck'}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId} teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
     approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
     candidates={internalDeck ? undefined : generatedFrom?.candidates}
     onSyncBuildings={internalDeck ? undefined : handleSyncBuildings}
