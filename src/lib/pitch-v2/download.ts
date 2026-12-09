@@ -1,7 +1,8 @@
 import { plainPitchText } from './emphasis';
 import type { PitchDeck } from './types';
 import { exportPitchV2Pdf } from '@/src/lib/pitch-v2/export-pdf';
-import { exportPitchV2Pptx, isPitchExportImageSource } from '@/src/lib/pitch-v2/export-pptx';
+import { exportPitchV2Pptx } from '@/src/lib/pitch-v2/export-pptx';
+import { isPitchExportImageSource, pitchSlideImages, UnsafePitchImagePath } from './image-source';
 const mime = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   pdf: 'application/pdf',
@@ -20,12 +21,7 @@ function attachment(title: string, format: keyof typeof mime) {
 }
 
 export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
-  const images = deck.slides.flatMap(slide => {
-    if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') return slide.properties.map(property => property.image);
-    if (slide.kind === 'monograph-spread') return [slide.image, slide.detailLeft, slide.detailRight];
-    if (slide.kind === 'freeform') return slide.images ?? [];
-    return 'image' in slide ? [slide.image] : [];
-  });
+  const images = deck.slides.flatMap(pitchSlideImages);
   if (images.some(image => image && !isPitchExportImageSource(image.src))) {
     return Response.json({ error: '请使用工作台图库或上传 PNG、JPEG、WebP 图片。' }, { status: 400, headers: noStore });
   }
@@ -39,7 +35,10 @@ export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
         'X-Content-Type-Options': 'nosniff',
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsafePitchImagePath) {
+      return Response.json({ error: '请使用工作台图库或上传 PNG、JPEG、WebP 图片。' }, { status: 400, headers: noStore });
+    }
     return Response.json({ error: '方案导出失败，请检查图片后重试。' }, { status: 500, headers: noStore });
   }
 }

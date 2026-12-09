@@ -1,7 +1,8 @@
-import { briefNameKey, extractBriefMaterial, mergeBriefMaterials, modelPitchBrief, privatePitchPattern, splitPitchBrief } from './brief-material';
+import { briefNameKey, extractBriefMaterial, hasBriefMaterial, mergeBriefMaterials, modelPitchBrief, privatePitchPattern, splitPitchBrief, type BriefMaterial } from './brief-material';
 import { inferPitchTone, pitchCopy, pitchTones, type PitchLanguage, type PitchTone } from './locale';
 import { outlineCopy } from './outline-copy';
-import { localizedTerm } from './localized-copy';
+import { englishPitchCopy, localizedTerm } from './localized-copy';
+import { cleanPitchKnowledgeHighlights } from './page-writing-evidence';
 import type { PitchBuilding, PitchDataPort } from './server-data';
 import { DAYS_PER_RENT_MONTH } from './cost-model';
 import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
@@ -9,10 +10,15 @@ import { MAX_PITCH_CANDIDATES, pitchOutlinePlanSchema,
 } from './outline-types';
 import type { PitchThemeId, SlideKind } from './types';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy } from './copy-guard';
+import { advisoryCopy, pitchModelInstruction } from './copy-guard';
+import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
+import { buildGuidedOutline } from './guided-outline';
+import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
+import { matchesPitchMarketPeriod, pitchMarketRequest, type PitchMarketSource } from './market-request';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'insights'; brief: string; language?: PitchLanguage; tone?: PitchTone }) => Promise<unknown>;
-export type PitchEngineOptions = { write?: PitchWritingPort };
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal }) => Promise<unknown>;
+export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource };
+export type PitchEngineOptions = { write?: PitchWritingPort; captureSources?: (sources: PitchGeneratedSources) => void };
 
 const markets: readonly [string, RegExp][] = [
   ['CBD', /\bCBD\b|国贸商圈|国贸|central business district/i],
@@ -43,7 +49,7 @@ function numberValue(value: string | undefined) {
   return value ? (numberWords[value] ?? Number(value.replaceAll(',', ''))) : undefined;
 }
 
-export function pitchIntent(prompt: string, handoffSummary?: string) {
+export function pitchIntent(prompt: string, handoffSummary?: string, explicitScenario?: PitchScenario, guided = false) {
   const original = prompt.normalize('NFKC');
   const text = [original, handoffSummary?.normalize('NFKC')].filter(Boolean).join('；');
   const digits = '[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?';
@@ -66,26 +72,32 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
   const pageMatch = new RegExp(`(${count})(?:\\s*[-–—~～至到]\\s*(${count}))?\\s*(?:页|slides?|pages?)`, 'i').exec(original);
   const explicitPages = numberValue(pageMatch?.[2] || pageMatch?.[1]);
   const pageCount = explicitPages && explicitPages <= 30 ? explicitPages : undefined;
-  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼|写字楼|办公楼)`).exec(original)?.[1]);
+  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼宇|楼|写字楼|办公楼)`).exec(original)?.[1]);
   const submarkets = markets.map(([name, alias]) => ({ name, index: text.search(alias) }))
     .filter(item => item.index >= 0).sort((a, b) => a.index - b.index).map(item => item.name);
   const move = /(?:搬迁|迁入|入驻|启用|交付|进驻)(?:时间|日期|计划|目标|要求)?[\s为在于:：]*(20\d{2}\s*(?:年\s*)?(?:第?[一二三四1-4]\s*季(?:度)?|Q[1-4]|\d{1,2}\s*月(?:\d{1,2}\s*日)?|年底|年初|年中)?)/i.exec(text)?.[1]
     ?? /(20\d{2}\s*(?:年\s*)?(?:第?[一二三四1-4]\s*季(?:度)?|Q[1-4]|\d{1,2}\s*月(?:\d{1,2}\s*日)?|年底|年初|年中))\s*(?:前|内|完成)?\s*(?:搬迁|迁入|入驻|启用|交付)/i.exec(text)?.[1]
     ?? /(?:明年|今年|下季度|下个季度|本季度|下半年|上半年|年底)(?:[一二三四1-4]季度)?(?=.{0,4}(?:搬迁|迁入|入驻|启用|交付))/.exec(text)?.[0];
   const buildingToken = '(?:大厦|中心|广场|大楼|大座|写字楼|SOHO|银泰|国贸|嘉里|国际)(?:\\s*[A-Z0-9一二三四]+座)?(?:\\s*[（(][^）)]{1,12}[）)])?';
-  const named = new RegExp(`[「“《]([^」”》]{2,40}${buildingToken})[」”》]`, 'i').exec(original)?.[1]
+  const named = /(?:楼宇名称|楼名|物业名称|building name|property name|subject property)\s*[:：]\s*[「“《"']?([^\n。；;，,」”》"']{2,100})/i.exec(original)?.[1]?.trim()
+    ?? (explicitScenario === 'single-building' || /单楼|single-building/i.test(original)
+      ? /(?:^|[。；;，,\n])\s*(?:(?:请|麻烦|帮我)\s*){0,2}(?:给|为|对)\s*[「“《"']?([^\n。；;，,」”》"']{2,64}?)[」”》"']?\s*(?:做|出|写|制作|生成|准备|策划)\s*(?:一份|一版|个)?\s*(?:单楼|单栋)(?:方案|推介|介绍|提案)/u.exec(original)?.[1]?.trim()
+        ?? /[「“《"']([^」”》"']{2,64})[」”》"']/.exec(original)?.[1]
+        ?? /(?:项目名称|project name)\s*[:：]\s*([^\n。；;，,]{2,100})/i.exec(original)?.[1]?.trim() : undefined)
+    ?? new RegExp(`[「“《]([^」”》]{2,40}${buildingToken})[」”》]`, 'i').exec(original)?.[1]
     ?? new RegExp(`(?:推介|介绍|单楼精讲)\\s*[:：]?\\s*(?:一下)?\\s*([\\p{L}\\p{N}·]{2,22}?${buildingToken})`, 'iu').exec(original)?.[1]
     ?? new RegExp(`(?:给|为|对|^)([\\p{L}\\p{N}·]{2,22}?${buildingToken})\\s*(?:做|出|写)?\\s*(?:一份)?\\s*(?:楼宇|项目|招商|业主)?(?:推介|介绍|单楼方案|代理提案|招商代理|去化方案|业主提案)`, 'iu').exec(original)?.[1];
   const extra = /(?:自定义(?:专题|页)?|专题(?:页)?|专门(?:一页)?(?:讲|分析|看))\s*[:：为：是]?\s*[「“《]?([^」”》；;。！？\n，,]{2,80})/.exec(original)?.[1]?.trim();
-  const quarterlyBrief = /季度(?:市场)?(?:简报|研报|报告|回顾|行情)|市场季报|写字楼(?:市场)?季报|商圈行情(?:简报|分析)|quarterly (?:market |office )?(?:brief|report|review)/i.test(original);
-  const leasingAgency = !quarterlyBrief && /招商代理|业主提案|招租策略|去化方案|代理提案|业主汇报|招租推广|租赁代理|leasing agency|landlord (?:pitch|mandate)/i.test(original);
-  const single = !quarterlyBrief && !leasingAgency && (Boolean(named) || /单楼|单个楼宇|一栋(?:楼|写字楼)|单栋|项目推介|single-building|building proposal/i.test(original));
+  const scenario = resolvePitchScenario(original, explicitScenario, !!named, guided);
+  const quarterlyBrief = scenario === 'quarterly-brief';
+  const leasingAgency = scenario === 'leasing-agency';
+  const single = scenario === 'single-building';
   const quick = !quarterlyBrief && !leasingAgency && ((pageCount !== undefined && pageCount <= 5) || /快报|速览|快速对比|精简|简报|一页纸/.test(original));
-  const scenario: PitchScenario = quarterlyBrief ? 'quarterly-brief'
-    : leasingAgency ? 'leasing-agency'
-    : single ? 'single-building' : 'site-selection';
-  const effectiveSubmarkets = quarterlyBrief && !submarkets.length
-    ? ['CBD', '金融街', '中关村', '望京-酒仙桥'] : submarkets;
+  const specifiedMarket = /(?:商圈|子市场)\s*[:：]\s*([^\n，,。；;]{2,40})/.exec(text)?.[1]?.trim()
+    ?? /(?:于|在|只看|聚焦|限定)\s*[「“]?([\p{L}\p{N}·-]{2,18})商圈/iu.exec(text)?.[1];
+  const scopedMarkets = submarkets.length ? submarkets : specifiedMarket ? [specifiedMarket] : [];
+  const effectiveSubmarkets = quarterlyBrief && !guided && !scopedMarkets.length
+    ? ['CBD', '金融街', '中关村', '望京-酒仙桥'] : scopedMarkets;
   const scope = {
     ...(effectiveSubmarkets.length ? { submarkets: effectiveSubmarkets } : {}),
     ...(maxRentPerMonth ? { maxRentPerMonth } : {}),
@@ -111,6 +123,13 @@ export function pitchIntent(prompt: string, handoffSummary?: string) {
   };
 }
 type Intent = ReturnType<typeof pitchIntent>;
+
+export function pitchSingleBuildingTarget(input: Pick<PlanPitchRequest, 'intake'>, named?: string) {
+  const picked = input.intake?.answers.find(answer => answer.id === 'property')?.value
+    .split(/[\n。；;]/, 1)[0].replace(/^(?:楼名|楼宇名称|项目名称|building name|property name|project name)\s*[:：]\s*/i, '')
+    .replace(/^[「“《"']|[」”》"']$/g, '').trim();
+  return picked && picked.length <= 100 ? picked : named;
+}
 
 const formats = {
   cover: 'atelier-editorial', agenda: 'colliers-agenda', 'chapter-divider': 'dark-split', 'key-points': 'anchor-split',
@@ -159,11 +178,28 @@ export async function readPitchCandidates(ports: PitchDataPort, ids: string[], p
     ports.searchBuildings({ buildingIds, limit: buildingIds.length, ...(key && { period: key }) })))).flat();
 }
 
-async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, intent: Intent, period = input.handoff?.period, periods?: Record<string, string>) {
+function exactPitchBuildings(rows: PitchBuilding[], name: string) {
+  const key = briefNameKey(name);
+  return [...new Map(rows.filter(row => briefNameKey(row.name) === key).map(row => [row.id, row])).values()];
+}
+
+export async function selectPitchCandidates(input: PlanPitchRequest, ports: PitchDataPort, intent: Intent, period = input.handoff?.period, periods?: Record<string, string>) {
+  if (isNonOfficePitchScenario(intent.scenario)) return { selected: [], missingPins: false };
+  const withPeriod = period ? { period } : {};
   const pinned = [...new Set(input.pinnedBuildingIds ?? [])];
+  if (intent.single) {
+    const rows = intent.named
+      ? await ports.searchBuildings({ keyword: intent.named, limit: 4, ...withPeriod })
+      : await readPitchCandidates(ports, pinned.slice(0, 1), period, periods);
+    const matched = intent.named ? exactPitchBuildings(rows, intent.named) : [...new Map(rows.map(row => [row.id, row])).values()];
+    const selected: OutlineBuildingCandidate[] = matched.length === 1 ? [{
+      ...matched[0], matchStatus: intent.named ? 'matched' : 'pinned', matchReason: '按指定楼宇纳入。',
+    }] : [];
+    return { selected, missingPins: !intent.named && pinned.length > 0 && selected.length === 0 };
+  }
   const desired = input.handoff?.source.kind === 'buildings' ? pinned.length : Math.min(MAX_PITCH_CANDIDATES, Math.max(pinned.length, intent.single ? 1 : intent.candidateCount || (intent.quick ? 3 : 4)));
   const [explicit, pinnedRows] = await Promise.all([
-    pinned.length >= desired || !intent.named ? [] : ports.searchBuildings({ keyword: intent.named, limit: 4 }),
+    pinned.length >= desired || !intent.named ? [] : ports.searchBuildings({ keyword: intent.named, limit: 4, ...withPeriod }),
     readPitchCandidates(ports, pinned, period, periods),
   ]);
   const byId = new Map(pinnedRows.map(row => [row.id, row]));
@@ -173,19 +209,20 @@ async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, i
   });
   const pinnedCount = selected.length;
   if (selected.length >= desired) return { selected, missingPins: pinnedCount < pinned.length };
+  const alreadySelected = (row: PitchBuilding) => selected.some(item => item.id === row.id
+    || briefNameKey(item.name) === briefNameKey(row.name));
 
   if (intent.named) {
-    const normalize = (name: string) => name.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-    const exact = explicit.filter(row => normalize(row.name) === normalize(intent.named!));
-    const building = exact.length === 1 ? exact[0] : explicit.length === 1 ? explicit[0] : explicit[0];
-    if (building && !selected.some(row => row.id === building.id)) {
+    const exact = exactPitchBuildings(explicit, intent.named);
+    const building = exact.length === 1 ? exact[0] : input.authoring ? undefined : explicit[0];
+    if (building && !alreadySelected(building)) {
       selected.push({ ...building, matchStatus: 'matched', matchReason: '按需求指定楼宇纳入。' });
     }
-    if (!intent.leasingAgency) return { selected, missingPins: pinnedCount < pinned.length };
+    if (!intent.leasingAgency || input.authoring && !building) return { selected, missingPins: pinnedCount < pinned.length };
     // For leasing-agency pitches, supplement 2-3 same-submarket peers ranked by grade match & rent proximity.
     const anchorMarket = building?.submarket && building.submarket !== '待核实' ? building.submarket : intent.submarkets[0];
     if (anchorMarket && selected.length < desired) {
-      const peers = await ports.searchBuildings({ submarkets: [anchorMarket], limit: 24 });
+      const peers = await ports.searchBuildings({ submarkets: [anchorMarket], limit: 24, ...withPeriod });
       const gradeRank = (grade?: string) => grade === 'P' ? 3 : grade === 'A' ? 2 : grade === 'B' ? 1 : 0;
       const anchorGrade = gradeRank(building?.grade);
       const anchorRent = building?.effectiveRent;
@@ -204,7 +241,7 @@ async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, i
       });
       for (const peer of rankedPeers) {
         if (selected.length >= desired) break;
-        if (selected.some(item => item.id === peer.id)) continue;
+        if (alreadySelected(peer)) continue;
         selected.push({ ...peer, matchStatus: 'matched', matchReason: '同商圈核心竞品对标样本。' });
       }
     }
@@ -214,7 +251,7 @@ async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, i
   if (intent.quarterlyBrief && intent.submarkets.length > 1) {
     const gradeRank = (grade?: string) => grade === 'P' ? 3 : grade === 'A' ? 2 : grade === 'B' ? 1 : 0;
     const perMarket = await Promise.all(intent.submarkets.slice(0, 4).map(market =>
-      ports.searchBuildings({ submarkets: [market], limit: 16 }),
+      ports.searchBuildings({ submarkets: [market], limit: 16, ...withPeriod }),
     ));
     for (const rows of perMarket) {
       const ranked = [...rows].sort((a, b) => {
@@ -224,7 +261,7 @@ async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, i
         if (completeA !== completeB) return completeB - completeA;
         return (b.totalArea ?? 0) - (a.totalArea ?? 0);
       });
-      const pick = ranked.find(row => !selected.some(item => item.id === row.id));
+      const pick = ranked.find(row => !alreadySelected(row));
       if (pick && selected.length < desired) {
         selected.push({ ...pick, matchStatus: 'matched', matchReason: `${pick.submarket}商圈季度代表样本。` });
       }
@@ -237,19 +274,19 @@ async function selectCandidates(input: PlanPitchRequest, ports: PitchDataPort, i
       .sort((a, b) => a.reasons.length - b.reasons.length);
     for (const { row, reasons } of ranked) {
       if (selected.length >= desired) break;
-      if (selected.some(item => item.id === row.id) || (!relax && reasons.length)) continue;
+      if (alreadySelected(row) || (!relax && reasons.length)) continue;
       selected.push({ ...row, matchStatus: reasons.length ? 'relaxed' : 'matched',
         matchReason: reasons.length ? reasons.join('；') + '。' : intent.minAreaSqm
           ? '通过季度数据初筛，连续可租单元待带看确认。' : '符合已填写的筛选条件。' });
     }
   };
   const limit = Math.min(MAX_PITCH_CANDIDATES, Math.max(desired + pinned.length, 8));
-  const original = await ports.searchBuildings({ ...intent.scope, limit });
+  const original = await ports.searchBuildings({ ...intent.scope, limit, ...withPeriod });
   add(original, false);
-  if (selected.length < desired && Object.keys(intent.scope).length) {
-    const within = await ports.searchBuildings({ ...(intent.submarkets.length && { submarkets: intent.submarkets }), limit });
+  if (!input.authoring && selected.length < desired && Object.keys(intent.scope).length) {
+    const within = await ports.searchBuildings({ ...(intent.submarkets.length && { submarkets: intent.submarkets }), limit, ...withPeriod });
     add(within, true);
-    if (selected.length < desired && intent.submarkets.length) add(await ports.searchBuildings({ limit }), true);
+    if (selected.length < desired && intent.submarkets.length) add(await ports.searchBuildings({ limit, ...withPeriod }), true);
   }
   return { selected, missingPins: pinnedCount < pinned.length };
 }
@@ -358,22 +395,78 @@ function clientBrief(intent: Intent) {
   return facts.join('，') + '。';
 }
 
+function intakeConflictNotes(prompt: BriefMaterial, materials: BriefMaterial[], candidates: OutlineBuildingCandidate[], language?: PitchLanguage) {
+  const options = [prompt, ...materials];
+  const rentTerm = options.find(item => item.termMonths)?.termMonths;
+  const budgets = options.flatMap(item => mergeBriefMaterials([{ ...item, termMonths: item.termMonths ?? rentTerm }]).monthlyBudget ?? []);
+  const quotes = new Map<string, NonNullable<BriefMaterial['quotes'][number]['dailyRent']>[]>();
+  for (const item of options) for (const quote of item.quotes) {
+    if (quote.dailyRent === undefined) continue;
+    const key = briefNameKey(quote.name);
+    quotes.set(key, [...(quotes.get(key) ?? []), quote.dailyRent]);
+  }
+  for (const candidate of candidates) {
+    const key = briefNameKey(candidate.name);
+    if (candidate.rentPerSqmDay != null && quotes.has(key)) quotes.get(key)!.push(candidate.rentPerSqmDay);
+  }
+  return [
+    ...(budgets.some(budget => Math.abs(budget - budgets[0]) > 0.01) ? [pitchCopy(language,
+      '口述与附件预算换算为月度总额后有差异，筛选暂按口述，确认后再测算。',
+      'Spoken and attached budgets differ on a monthly basis. Screening uses the spoken budget pending confirmation.')] : []),
+    ...([...quotes.values()].some(values => values.some(value => Math.abs(value - values[0]) > 0.01)) ? [pitchCopy(language,
+      '同一楼宇的口述、附件或季度报价存在差异。报价保留各自来源，净有效租金按正式季度口径另列。',
+      'Asking rents differ across sources. Keep them attributed and report published quarterly effective rent separately.')] : []),
+    ...(rentTerm && options.some(item => item.termMonths && item.termMonths !== rentTerm) ? [pitchCopy(language,
+      '口述与附件的租期存在差异，需确认同一租期后比较总成本。',
+      'The stated lease terms differ. Confirm a common term before comparing total costs.')] : []),
+  ];
+}
+
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
-  const privateBrief = Boolean(input.privateBrief || input.briefMaterial || privatePitchPattern.test(input.prompt));
+  const cleaned = cleanPitchIntake(input.intake);
+  const useGuidance = Boolean(input.authoring || input.scenario || input.themeId === 'colliers-official' || input.intake || input.pageCount);
+  const hasOfficeSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId || input.briefMaterial?.quotes.length);
+  const scenario = pitchIntent(input.prompt, undefined, input.scenario, useGuidance && !hasOfficeSource).scenario;
+  const internal = isNonOfficePitchScenario(scenario);
+  const guided = internal || useGuidance;
+  const authoring = guided ? 'guided' as const : undefined;
+  const privateBrief = Boolean(input.privateBrief || !guided && input.briefMaterial || input.briefMaterial?.review?.includes('private-boundary')
+    || cleaned.privateMaterial || privatePitchPattern.test(input.prompt));
   const visibility = privatePitchPattern.test(input.prompt) ? splitPitchBrief(input.prompt) : undefined;
-  if (visibility) input = { ...input, prompt: visibility.text || '北京办公选址' };
+  input = { ...input, authoring, intake: cleaned.intake, handoffSummary: cleanPitchText(input.handoffSummary ?? '').text || undefined,
+    prompt: cleanPitchText(input.prompt).text || pitchCopy(input.language, '商务演示', 'Business presentation') };
+  const intakeText = pitchIntakeText(input.intake);
+  const count = input.pageCount ?? pitchIntent(input.prompt).pageCount ?? pitchIntent(intakeText).pageCount;
+  const guidedTheme = input.themeId ?? 'colliers-official';
+  if (internal) {
+    const outline = buildGuidedOutline(scenario, guidedTheme, input.language, count, { prompt: input.prompt, material: intakeText });
+    return pitchOutlinePlanSchema.parse({
+      ...outline, prompt: input.prompt, clientSummary: outline.title, scenario, authoring, pageCount: count,
+      intake: input.intake, language: input.language, tone: input.tone, themeId: guidedTheme,
+      privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
+      candidates: [], engineMode: 'structured',
+      dataNotes: cleaned.removedMaterial ? [pitchCopy(input.language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : [],
+    });
+  }
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
   const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
   const language = input.language ?? referral?.language;
   const tone = input.tone ?? inferPitchTone(input.prompt);
-  const handoffSummary = [input.handoffSummary, referral?.brief, source?.brief].filter(Boolean).join(' · ');
-  const intent = pitchIntent(input.prompt, handoffSummary);
+  const handoffSummary = [input.handoffSummary, referral?.brief, source?.brief, intakeText]
+    .flatMap(value => value?.split(/[。；;\n]| · /).map(part => cleanPitchText(part).text) ?? []).filter(Boolean).join(' · ');
+  const intent = pitchIntent(input.prompt, handoffSummary, scenario, guided);
+  if (intent.single) intent.named = pitchSingleBuildingTarget(input, intent.named);
+  intent.pageCount = count;
   const promptMaterial = extractBriefMaterial(input.prompt);
   const promptBudget = promptMaterial.budgetInput !== undefined || promptMaterial.rentBudget !== undefined
     || promptMaterial.review?.includes('budget-period');
-  const attachments = input.briefMaterial;
-  const material = (attachments || promptBudget) ? mergeBriefMaterials([{
+  const rawMaterials = (input.intake?.materials ?? []).map(item => extractBriefMaterial(item.text));
+  const answerMaterials = (input.intake?.answers ?? []).map(item => extractBriefMaterial(item.value));
+  const importedMaterials = [...answerMaterials, ...rawMaterials, ...(input.briefMaterial ? [input.briefMaterial] : [])];
+  const attachments = importedMaterials.length ? mergeBriefMaterials(importedMaterials) : undefined;
+  const material = (attachments || promptBudget || guided) ? mergeBriefMaterials([{
     markets: [], quotes: [], termMonths: intent.assumedTerm ? undefined : intent.termMonths,
+    areaSqm: guided ? intent.minAreaSqm : undefined,
   }, {
     markets: attachments?.markets ?? [], quotes: attachments?.quotes ?? [], areaSqm: attachments?.areaSqm,
     termMonths: attachments?.termMonths,
@@ -401,107 +494,150 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     if (intent.submarkets.length) intent.scope.submarkets = intent.submarkets;
   }
   if (input.handoff?.source.kind === 'submarket') intent.scope.submarkets = intent.submarkets = [input.handoff.source.key];
+  const marketRequest = guided && intent.quarterlyBrief
+    ? pitchMarketRequest([...input.intake?.answers.filter(answer => /^(?:focus:)?(?:reporting-period|market-scope)$/.test(answer.id)).map(answer => answer.value) ?? [], input.prompt, handoffSummary].join('\n'),
+        intent.submarkets, referral?.period ?? input.handoff?.period, input.handoff?.source.kind === 'submarket' ? input.handoff.source.key : undefined)
+    : undefined;
+  const catalogPeriod = marketRequest?.period ?? referral?.period;
 
-  const imported = await Promise.all((material?.quotes ?? []).filter(quote => !privatePitchPattern.test(quote.name)).map(async quote => {
-    const options = await ports.searchBuildings({ keyword: quote.name, limit: 4, period: referral?.period });
-    const exact = options.filter(row => briefNameKey(row.name) === briefNameKey(quote.name));
+  const imported = await Promise.all((intent.single ? [] : material?.quotes ?? []).filter(quote => !privatePitchPattern.test(quote.name)).map(async quote => {
+    const options = await ports.searchBuildings({ keyword: quote.name, limit: 4, period: catalogPeriod });
+    const exact = exactPitchBuildings(options, quote.name);
     return exact.length === 1 ? exact[0].id : undefined;
   }));
   const pinnedBuildingIds = [...new Set([...(input.pinnedBuildingIds ?? []), ...(source?.buildingIds ?? []), ...(referral?.buildingIds ?? []), ...imported.flatMap(id => id ?? [])])].slice(0, MAX_PITCH_CANDIDATES);
-  const selection = source && !pinnedBuildingIds.length && !intent.submarkets.length && !intent.named
+  const selection = (source && !intent.submarkets.length && !intent.named || marketRequest) && !pinnedBuildingIds.length
     ? { selected: [], missingPins: false }
-    : await selectCandidates({ ...input, pinnedBuildingIds }, ports, intent, referral?.period, referral?.periods);
+    : await selectPitchCandidates({ ...input, pinnedBuildingIds }, ports, intent, catalogPeriod, referral?.periods);
   const { selected: candidates, missingPins } = selection;
-  const [marketSnapshot, knowledgeHighlights] = await Promise.all([
-    ports.getMarketTrends(pitchMarketTargets(intent, candidates), ...(referral?.period ? [referral.period] : [])),
-    privateBrief ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), modelPitchBrief(input.prompt), candidates.map(row => row.id)),
+  const [marketReading, knowledgeHighlights] = await Promise.all([
+    intent.single && !candidates.length ? undefined
+      : ports.getMarketTrends(marketRequest?.submarkets ?? pitchMarketTargets(intent, candidates), ...(catalogPeriod ? [catalogPeriod] : [])),
+    privateBrief || !candidates.length ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), modelPitchBrief(input.prompt), candidates.map(row => row.id)),
   ]);
-  const outline = buildSlides(intent, candidates, marketSnapshot);
+  const marketSnapshot = matchesPitchMarketPeriod(marketReading, marketRequest?.period);
+  const outline = guided ? buildGuidedOutline(scenario, guidedTheme, language, count, {
+    prompt: input.prompt, material: intakeText, candidateCount: candidates.length,
+    marketMetrics: marketSnapshot?.series.map(series => series.metric ?? 'rent'),
+    marketFocus: input.intake?.answers.find(answer => /^(?:focus:)?market-metrics$/.test(answer.id))?.value,
+  }) : buildSlides(intent, candidates, marketSnapshot);
+  const basePages = outline.slides.length;
   if (source && input.aiEvidence) {
     const slide = { ...draft('ai-reference', 'freeform', source.title, source.caption), aiEvidence: input.aiEvidence };
-    if (outline.slides.length === intent.pageCount) outline.slides.splice(outline.slides.length > 1 ? 1 : 0, 1, slide);
+    if (guided) {
+      const closing = outline.slides.findIndex(page => page.kind === 'closing-contact');
+      outline.slides.splice(closing >= 0 ? closing : outline.slides.length, 0, slide);
+    } else if (outline.slides.length === intent.pageCount) outline.slides.splice(outline.slides.length > 1 ? 1 : 0, 1, slide);
     else outline.slides.splice(1, 0, slide);
   }
   if (referral?.pages.length) {
-    const room = Math.min(29, referral.pages.length);
-    const slots = referral.pages.slice(0, room).map((page): OutlineSlideDraft => ({
+    const slots = referral.pages.map((page): OutlineSlideDraft => ({
       id: page.id, kind: page.kind, variant: page.variant, title: page.title.slice(0, 120),
       purpose: page.sourceNote ?? '来源资料', handoffEvidence: true,
     }));
-    outline.slides = [outline.slides[0], ...slots, ...outline.slides.slice(1)].slice(0, 30);
+    const closing = outline.slides.findIndex(page => page.kind === 'closing-contact');
+    outline.slides.splice(guided ? closing >= 0 ? closing : outline.slides.length : 1, 0, ...slots);
   }
-  const titles: Record<PitchScenario, string> = {
+  if (outline.slides.length > 120) throw new Error('PITCH_HANDOFF_TOO_LARGE');
+  const titles: Record<Exclude<PitchScenario, 'executive-report' | 'project-review'>, string> = {
     'site-selection': 'Beijing Office Selection', 'single-building': 'Building Leasing Proposal',
     'leasing-agency': 'Leasing Agency Proposal', 'quarterly-brief': 'Beijing Office Market Brief',
   };
-  let title = pitchCopy(language, outline.title, titles[intent.scenario]);
+  let title = guided ? outline.title : pitchCopy(language, outline.title, titles[scenario]);
   const publicIntent = { ...pitchIntent(input.prompt), submarkets: intent.submarkets, minAreaSqm: intent.minAreaSqm, areaForCost: intent.areaForCost };
   let clientSummary = pitchCopy(language, clientBrief(publicIntent),
     [publicIntent.submarkets.map(market => localizedTerm(market, 'en')).join(', ') || 'Beijing office leasing',
       publicIntent.minAreaSqm ? `${publicIntent.areaForCost.toLocaleString('en-US')} m²` : undefined, publicIntent.move,
       tone ? pitchTones[tone].focus : undefined].filter(Boolean).join(' · '));
-  if (language && language !== 'zh') outline.slides = outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
+  if (!guided && language && language !== 'zh') outline.slides = outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
     ? slide : { ...slide, ...outlineCopy(slide.kind, language, slide.title, slide.purpose, slide.id) });
   let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
-  const formatLabel: Record<PitchScenario, string> = {
+  const formatLabel = {
     'site-selection': intent.quick ? '办公选址简报' : '办公选址方案',
     'single-building': '单楼推介',
     'leasing-agency': '招商代理提案',
     'quarterly-brief': '季度市场简报',
   };
-  if (options.write && !privateBrief) {
+  if (!guided && options.write && !privateBrief && !pitchModelInstruction.test(input.prompt)) {
     const result = await options.write({ stage: 'outline', language, tone,
-      brief: JSON.stringify({ format: formatLabel[intent.scenario], guidance: commercialAdvisory[intent.scenario],
+      brief: JSON.stringify({ format: formatLabel[scenario], guidance: commercialAdvisory[scenario],
         clientRequest: modelPitchBrief(input.prompt), focus: publicIntent.topics,
         slides: outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
           ? { kind: slide.kind } : { kind: slide.kind, role: slide.purpose, defaultTitle: slide.title }) }),
     }).catch(() => undefined);
     if (result && typeof result === 'object') {
       const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };
-      const nextTitle = advisoryCopy(copy.title, 36);
-      const summary = advisoryCopy(copy.summary, 90);
+      const boundary = { language, propertyEvidence: [input.prompt, intakeText, ...candidates.map(row => row.name)].join('\n') };
+      const nextTitle = advisoryCopy(copy.title, 36, boundary);
+      const summary = advisoryCopy(copy.summary, 90, boundary);
       if (nextTitle) title = nextTitle;
       if (summary) clientSummary = `${clientSummary}\n${summary}`;
       const titles = Array.isArray(copy.titles) ? copy.titles : [];
       const proposed = outline.slides.map((slide, i) =>
-        slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36));
+        slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36, boundary));
       outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
       if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
     }
   }
   if (outline.slides[0].kind === 'cover') outline.slides[0].title = title;
+  outline.slides = outline.slides.map(slide => {
+    const fallback = outlineCopy(slide.kind, language, undefined, undefined, slide.id);
+    const text = (value: string, otherwise: string) => {
+      const cleaned = cleanPitchText(value);
+      return (language === 'en' ? englishPitchCopy(cleaned.text) : cleaned.text) || otherwise;
+    };
+    return { ...slide, title: text(slide.title, fallback.title), purpose: text(slide.purpose, fallback.purpose),
+      customTopic: slide.customTopic && (text(slide.customTopic, '') || undefined) };
+  });
+  if (language === 'en') {
+    title = englishPitchCopy(title) || titles[scenario];
+    clientSummary = englishPitchCopy(clientSummary) || title;
+  }
   const reviewNotes = {
-    'budget-period': '预算期间待核对，暂未纳入筛选与测算',
-    'fee-unit': '部分物业费单位待核对，暂未采用附件值',
-    'rent-free-unit': '部分免租期单位待核对，暂未采用附件值',
-    'private-boundary': '内部段落截止位置待核对，相关内容已隔离',
+    'budget-period': ['预算期间待核对，暂未纳入筛选与测算', 'Confirm the budget period before screening or calculating costs.'],
+    'fee-unit': ['部分物业费单位待核对，暂未采用附件值', 'Some service charges need a confirmed unit.'],
+    'rent-free-unit': ['部分免租期单位待核对，暂未采用附件值', 'Some rent-free terms need a confirmed unit.'],
+    'private-boundary': ['内部段落截止位置待核对，相关内容已隔离', 'Private passages were withheld pending confirmation of their boundaries.'],
   } as const;
   const reviews = new Set([...((material ?? promptMaterial).review ?? []), ...(visibility?.review ? ['private-boundary' as const] : [])]);
+  const conflictNotes = guided ? intakeConflictNotes(promptMaterial, importedMaterials, candidates, language) : [];
   const dataNotes = [
-    ...[...reviews].map(item => reviewNotes[item]),
-    ...(imported.some(id => !id) ? ['部分附件楼名待核对'] : []),
-    ...(missingPins ? ['部分带入楼宇当前不可读取，已保留其余获权候选。'] : []),
-    ...(!candidates.length ? ['当前没有可确认的候选楼宇，可补充获权楼宇后再生成对比。'] : []),
-    ...(intent.monthlyTotal && !intent.minAreaSqm ? ['月度总预算需要租赁面积才能换算筛选单价。'] : []),
-    ...(candidates.some(row => row.managementFee == null || row.rentPerSqmDay == null)
-      ? ['部分楼宇缺报价或物业费，成本页会集中标明情景参考。'] : []),
+    ...(outline.slides.length > basePages ? [pitchCopy(language,
+      `保留全部交接原件，现为 ${outline.slides.length} 页，超出原大纲 ${outline.slides.length - basePages} 页。`,
+      `All handed-off pages are preserved. The outline is now ${outline.slides.length} pages, ${outline.slides.length - basePages} over the original count.`)] : []),
+    ...conflictNotes,
+    ...(cleaned.removedMaterial ? [pitchCopy(language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
+    ...[...reviews].map(item => {
+      const [zh, en] = reviewNotes[item];
+      return pitchCopy(language, zh, en);
+    }),
+    ...(imported.some(id => !id) ? [pitchCopy(language, '部分附件楼名待核对', 'Confirm the building names in the attachments.')] : []),
+    ...(missingPins ? [pitchCopy(language, '部分带入楼宇当前不可读取，已保留其余获权候选。', 'Some linked buildings are unavailable. The accessible candidates were retained.')] : []),
+    ...(!candidates.length && !intent.quarterlyBrief ? [intent.single
+      ? pitchCopy(language, '没有匹配楼宇，指定项目待核实。请确认楼宇全名或补充楼书。', 'No building matches the exact name. Confirm the name or provide property details.')
+      : pitchCopy(language, '当前没有匹配楼宇，可放宽筛选或补充实际报价。', 'No buildings match. Widen the search or provide a firm quote.')] : []),
+    ...(intent.monthlyTotal && !intent.minAreaSqm ? [pitchCopy(language, '月度总预算需要租赁面积才能换算筛选单价。', 'Enter the leased area to convert the monthly budget to a screening rate.')] : []),
+    ...(!guided && candidates.some(row => row.managementFee == null || row.rentPerSqmDay == null)
+      ? [pitchCopy(language, '部分楼宇缺报价或物业费，成本页会集中标明情景参考。', 'The cost page identifies estimates for missing asking rents or service charges.')] : []),
     ...(candidates.some(row => row.effectiveRent == null || row.totalArea == null || row.vacancyRate == null)
-      ? ['部分正式季度指标待核实。'] : []),
-    ...(intent.assumedTerm ? [pitchCopy(language, '未明确租期，测算暂按 36 个月。', 'Lease term unspecified. Estimates assume 36 months.')] : []),
-    ...(!intent.minAreaSqm ? ['测算暂按 1,000 ㎡，可在确认大纲时修改。'] : []),
-    ...(!marketSnapshot ? ['当前无足够正式季度市场样本可绘制趋势。'] : []),
+      ? [pitchCopy(language, '部分正式季度指标待核实。', 'Some published quarterly figures are pending confirmation.')] : []),
+    ...(!guided && intent.assumedTerm ? [pitchCopy(language, '未明确租期，测算暂按 36 个月。', 'Lease term unspecified. Estimates assume 36 months.')] : []),
+    ...(!guided && !intent.minAreaSqm ? [pitchCopy(language, '测算暂按 1,000 ㎡，可在确认大纲时修改。', 'The estimate uses 1,000 m², which can be changed in the outline.')] : []),
+    ...(!marketSnapshot ? [pitchCopy(language, '当前无足够正式季度市场样本可绘制趋势。', 'Available quarterly data is insufficient to plot a market trend.')] : []),
   ];
-  const defaultTheme: Record<PitchScenario, PitchThemeId> = {
+  const defaultTheme: Partial<Record<PitchScenario, PitchThemeId>> = {
     'site-selection': 'warm-atelier',
     'single-building': 'architectural-stone',
     'leasing-agency': 'executive-navy',
     'quarterly-brief': 'colliers-ink',
   };
   return pitchOutlinePlanSchema.parse({
-    title, prompt: input.prompt, clientSummary, briefMaterial: material, privateBrief: privateBrief ? true : undefined, scenario: intent.scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
-    themeId: input.themeId ?? defaultTheme[intent.scenario], candidates,
-    quarterLabel: candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
-    assumptions: { areaSqm: intent.areaForCost, termMonths: intent.termMonths, fitOutPerSqm: 0, depositMonths: 3 },
-    slides: outline.slides, marketSnapshot, knowledgeHighlights, dataNotes, engineMode,
+    title, prompt: input.prompt, clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
+    privateBrief: privateBrief ? true : undefined, scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
+    authoring, intake: input.intake, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
+    quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
+    assumptions: { areaSqm: guided ? material?.areaSqm ?? 1 : intent.areaForCost,
+      termMonths: guided ? material?.termMonths ?? 1 : intent.termMonths, fitOutPerSqm: 0, depositMonths: guided ? 0 : 3 },
+    slides: outline.slides, marketSnapshot, marketRequest, knowledgeHighlights: cleanPitchKnowledgeHighlights(knowledgeHighlights), dataNotes, engineMode,
   });
 }

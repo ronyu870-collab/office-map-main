@@ -1,15 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import { createPitchPreset, createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { teamCapacityError, teamSourceError } from '@/src/lib/pitch-v2/team-slides';
-import type { PitchSlide } from '@/src/lib/pitch-v2/types';
+import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { PitchWorkbench } from '../PitchWorkbench';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
-import { pitchHeaders, pitchRequest } from '../client';
+import { pitchDownload, pitchHeaders, pitchRequest } from '../client';
 
 vi.mock('../client', async original => ({
   ...await original<typeof import('../client')>(),
   pitchHeaders: vi.fn(),
+  pitchDownload: vi.fn(),
   pitchRequest: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.reset
 it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段和公开需求', async () => {
   vi.mocked(pitchRequest).mockRejectedValue(new Error('测试已捕获请求'));
   render(<PitchWorkbench userId="batch32" />);
+  fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
   const field = await screen.findByRole('textbox', { name: '客户需求' });
   fireEvent.change(field, { target: { value: '为望京做办公选址\n内部底线 919191' } });
   expect(screen.getByRole('button', { name: '添加资料' })).toBeVisible();
@@ -157,4 +159,47 @@ it('团队区位页插入有其他候选坐标的提案后仍保留收藏的完�
   fireEvent.click(await screen.findByRole('button', { name: '原版通勤图' }));
   expect(await screen.findByText(map.sourceNote!)).toBeVisible();
   expect(changed.mock.lastCall?.[0].slides[1]).toEqual({ ...map, id: expect.not.stringMatching(/^team-template$/) });
+});
+
+it('内部稿只允许插入中性团队页，下载请求不带旧来源', async () => {
+  const source: PitchSlide = {
+    id: 'team-template', kind: 'freeform', variant: 'two-column-story', title: '交付核对清单',
+    sections: [{ heading: '验收', body: '完成交付前核对签收记录' }],
+  };
+  const item = (slide: unknown) => ({ id: crypto.randomUUID(), canDelete: true, slide });
+  const oldMarket = { ...source, title: '旧季度表', sourceNote: '高力正式季度统计 · 2026-Q3' };
+  const oldRecord = { ...source, title: '旧记录', sourceRecordId: crypto.randomUUID() };
+  const olderRaw = { ...source, title: '旧交接副本', handoffEvidence: true };
+  const commercialCopy = { ...source, title: '客户沟通页', sections: [{ heading: '成本', body: '核对独立业主报价与免租期' }] };
+  const sample = createSampleSiteSelectionDeck();
+  const comparison = sample.slides.find(slide => slide.kind === 'comparison')!;
+  const teamRows = [item(oldMarket), item(oldRecord), item(olderRaw), item(commercialCopy), item(comparison), item(source)];
+  const scenario = 'project-review' as const;
+  const deck: PitchDeck = { title: '交付复盘', scenario, themeId: 'colliers-official', slides: [{ ...source, id: 'report', title: '交付复盘' }] };
+  const preset = createPitchPreset('law-firm').plan;
+  const plan = { ...preset, scenario, candidates: [], slides: [{ id: 'report', title: '交付复盘', purpose: '复盘',
+    kind: 'freeform' as const, variant: 'two-column-story' }] };
+  const changed = vi.fn();
+  vi.mocked(pitchHeaders).mockResolvedValue({ Authorization: 'Bearer fixture' });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: teamRows })));
+  vi.mocked(pitchDownload).mockResolvedValue({ blob: new Blob(['fixture']), disposition: 'attachment' });
+  const makeUrl = vi.fn(() => 'blob:team-test');
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = makeUrl; static revokeObjectURL = vi.fn(); });
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  try {
+    render(<PitchStudioV2Preview initialDeck={deck} downloadPlan={plan} onDeckChange={changed} teamAccount="owner" />);
+    fireEvent.click(screen.getByRole('button', { name: '加一页' }));
+    const safe = await screen.findByRole('button', { name: '交付核对清单' });
+    const team = within(screen.getByText('团队收藏').closest('section')!);
+    for (const title of [oldMarket.title, oldRecord.title, olderRaw.title, commercialCopy.title, comparison.title]) {
+      expect(team.queryByRole('button', { name: title })).toBeNull();
+    }
+    fireEvent.click(safe);
+    const saved = changed.mock.lastCall![0] as PitchDeck;
+    expect(saved.slides).toHaveLength(2);
+    expect(saved.slides[1]).toEqual({ ...source, id: expect.not.stringMatching(/^team-template$/) });
+    fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    await waitFor(() => expect(clicked).toHaveBeenCalledOnce());
+    expect(pitchDownload).toHaveBeenCalledWith('download', { deck: saved, format: 'pptx', plan }, expect.any(AbortSignal));
+  } finally { clicked.mockRestore(); }
 });

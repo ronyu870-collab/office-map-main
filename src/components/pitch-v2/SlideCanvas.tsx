@@ -20,7 +20,7 @@ import {
   pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchHeroBrand, pitchHeroShade, pitchThemes,
   isFlagshipTheme, layoutPitchPage, pitchTypography, resolveSpotlightVariant, showcasePropertyOrder, summaryStackedChart, usesSerifTitle,
 } from '@/src/lib/pitch-v2/themes';
-import { floorStatuses, MAX_RENEWAL_AMOUNT, pitchChartSchema, renewalCostFields, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from '@/src/lib/pitch-v2/types';
+import { floorStatuses, MAX_PITCH_COMPARISON_COLUMNS, MAX_RENEWAL_AMOUNT, PITCH_COMPARISON_HORIZONTAL_LIMIT, pitchChartSchema, renewalCostFields, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from '@/src/lib/pitch-v2/types';
 import styles from './pitch-v2.module.css';
 
 export interface AuthorizedBuildingPhoto {
@@ -447,7 +447,7 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
   const { columns, options } = slide;
 
   function addColumn() {
-    if (columns.length >= 6) return;
+    if (columns.length >= MAX_PITCH_COMPARISON_COLUMNS) return;
     const key = crypto.randomUUID();
     focusColumn.current = key;
     onChange({ ...slide, columns: [...columns, { key, label: '新项目' }] });
@@ -511,7 +511,7 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
 
   const recommendation = <span className={styles.recommended}>首选推荐</span>;
   return <div className={`${styles.comparison} ${styles.itemGroup}`}>
-    {slide.variant === 'matrix-table' ? (
+    {(!options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
       <div className={styles.tableScroll} tabIndex={0} role="region" aria-label="楼宇对比表">
         <table className={`${styles.table} ${styles.comparisonTable}`}>
           <thead><tr><th scope="col">{tr('楼宇', 'Building')}</th>{columns.map(column =>
@@ -536,8 +536,9 @@ function Comparison({ slide, onChange }: { slide: SlideOf<'comparison'>; onChang
         </div>)}</dl>
       </section>)}
     </div>}
-    <button type="button" className={styles.textButton} onClick={addColumn} disabled={columns.length >= 6}
-      title={columns.length >= 6 ? '每页最多对比六项' : undefined}>
+    {!options.length && <p>{tr('暂无可比数据', 'No comparable data')}</p>}
+    <button type="button" className={styles.textButton} onClick={addColumn} disabled={columns.length >= MAX_PITCH_COMPARISON_COLUMNS}
+      title={columns.length >= MAX_PITCH_COMPARISON_COLUMNS ? '每页最多对比十项' : undefined}>
       <Plus size={16} aria-hidden="true" />加一列
     </button>
     {options.length < 4 && <ItemAction add label="添加对比方案" onClick={() =>
@@ -1155,6 +1156,11 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
     </>;
     analysis = <>
       <CommercialFacts label="技术规格" items={slide.specs} limit={5} onChange={specs => onChange({ ...slide, specs })} />
+      {slide.stackingReference && slide.subtitle && <section className={styles.note}>
+        <h3>{tr('验收与核对事项', 'Acceptance checks')}</h3>
+        <p><InlineText label="验收与核对事项" value={slide.subtitle}
+          onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></p>
+      </section>}
       {slide.delivery && <div className={styles.commercialAnchor}><span>{slide.delivery.label}</span>
         <InlineText label={slide.delivery.label} value={slide.delivery.value} onChange={value => onChange({
           ...slide, delivery: { label: slide.delivery!.label, value },
@@ -2116,7 +2122,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   } as CSSProperties;
   const heading = <header className={styles.slideHeading}>
     <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-    {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase' ? <div className={styles.subtitle}>
+    {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase'
+      && !(slide.kind === 'stacking-plan' && slide.stackingReference) ? <div className={styles.subtitle}>
       <InlineText label="页面副标题" value={slide.subtitle}
         onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
     </div> : null}

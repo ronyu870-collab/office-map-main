@@ -9,7 +9,7 @@ import { generateDeckFromOutline } from '../generator';
 import { planPitchOutline } from '../planner';
 import { refinePitchDeck } from '../refine';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
-import { reusablePitchSlide } from '../team-slides';
+import { canInsertTeamSlide, reusablePitchSlide } from '../team-slides';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from '../types';
 
 const makeDeck = (...slides: PitchSlide[]): PitchDeck => ({ title: '北京选址', themeId: 'warm-atelier', slides });
@@ -135,6 +135,22 @@ describe('发前检查', () => {
 });
 
 describe('团队模板隐私', () => {
+  it('按语境区分内部稿里的商圈招商和楼宇报价与普通招商招聘', () => {
+    const page = (title: string, heading = '本周安排', body = '下周复核') => ({
+      id: 'team-template', kind: 'freeform' as const, variant: 'two-column-story' as const, title, sections: [{ heading, body }],
+    });
+    for (const commercial of [
+      page('CBD 招商方案'), page('国贸招商安排'), page('区域进展', '候选楼宇', '本轮书面报价已收到'),
+      page('Weekly agenda', 'Building quotes', 'Review the numbers'),
+    ]) {
+      expect(canInsertTeamSlide(commercial, true)).toBe(false);
+      expect(canInsertTeamSlide(commercial, false)).toBe(true);
+    }
+    for (const neutral of [page('秋季招聘方案'), page('渠道招商方案'), page('合作伙伴招商', '本周进展', '更新产品渠道报价')]) {
+      expect(canInsertTeamSlide(neutral, true)).toBe(true);
+    }
+  });
+
   it('剥离私密备注、客户标记、预算和私图，仅留下公开图库与版式', () => {
     const draft = { kind: 'dual-showcase', id: 'private-project', variant: 'side-by-side', title: '候选对照',
       speakerNotes: '仅供我口播', clientLogo: { src: 'private-logo' }, sourceNote: '只在客户项目留存',

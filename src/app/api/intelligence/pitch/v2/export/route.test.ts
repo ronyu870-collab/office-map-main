@@ -120,6 +120,15 @@ describe('Pitch Studio V2 export security', () => {
     },
   );
 
+  it('redirects legacy transaction content to the source-replay download gate', async () => {
+    const response = await post({ format: 'pdf', deck: { ...deck, slides: [{
+      id: 'transactions', kind: 'freeform', variant: 'two-column-story', title: '成交',
+      sourceNote: '候选楼宇成交汇总', sections: [{ heading: '成交面积', body: '1200 平方米' }],
+    }] } });
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Content-Disposition')).toBeNull();
+  });
+
   it.each([
     ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'PK'],
     ['pdf', 'application/pdf', '%PDF-'],

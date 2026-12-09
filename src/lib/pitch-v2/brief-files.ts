@@ -1,65 +1,176 @@
 import JSZip from 'jszip';
-import { extractBriefMaterial, extractBriefRows, hasBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
+import { extractBriefMaterial, extractBriefRows, hasBriefMaterial, mergeBriefMaterials, privatePitchPattern, type BriefMaterial } from './brief-material';
+import { cleanPitchText, isPitchContactHeader } from './intake';
 
 export const briefFileAccept = '.xlsx,.xls,.csv,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif,.bmp,.heic,.heif';
 const maxFileBytes = 8 * 1024 * 1024;
 const imageExtensions = /^(png|jpe?g|webp|gif|bmp|heic|heif)$/;
 const zipLimit = 24 * 1024 * 1024;
 
-// Inspect ZIP directory sizes before the workbook reader decompresses sheets.
-function checkWorkbookArchive(bytes: Uint8Array) {
+// Inspect ZIP directory sizes before opening an Office archive.
+function checkOfficeArchive(bytes: Uint8Array, format: string) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = bytes.length - 22;
   while (end >= 0 && end >= bytes.length - 65557 && view.getUint32(end, true) !== 0x06054b50) end--;
-  if (end < 0 || end < bytes.length - 65557 || view.getUint32(end, true) !== 0x06054b50) throw new Error('Excel 文件无效');
+  if (end < 0 || end < bytes.length - 65557 || view.getUint32(end, true) !== 0x06054b50) throw new Error(format + ' 文件无效');
   const entries = view.getUint16(end + 10, true);
   let cursor = view.getUint32(end + 16, true);
   let size = 0;
-  if (entries > 1000) throw new Error('Excel 内容过大');
+  if (entries > 1000) throw new Error(format + ' 内容过大');
   for (let i = 0; i < entries; i++) {
-    if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) throw new Error('Excel 文件无效');
+    if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) throw new Error(format + ' 文件无效');
     size += view.getUint32(cursor + 24, true);
-    if (size > zipLimit) throw new Error('Excel 内容过大');
+    if (size > zipLimit) throw new Error(format + ' 内容过大');
     cursor += 46 + view.getUint16(cursor + 28, true) + view.getUint16(cursor + 30, true) + view.getUint16(cursor + 32, true);
   }
 }
 
-function decode(bytes: Uint8Array) {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { return new TextDecoder('gb18030').decode(bytes); }
+async function wordText(bytes: Uint8Array, signal?: AbortSignal) {
+  checkOfficeArchive(bytes, 'Word');
+  const zip = await JSZip.loadAsync(bytes);
+  signal?.throwIfAborted();
+  const entry = zip.file('word/document.xml') as (JSZip.JSZipObject & {
+    internalStream(type: 'string'): JSZip.JSZipStreamHelper<string>;
+  }) | null;
+  if (!entry || Object.keys(zip.files).some(name => /vbaProject|activeX\//i.test(name))) {
+    throw new Error('Word 文件无效或包含宏');
+  }
+  const xml = await new Promise<string>((resolve, reject) => {
+    const stream = entry.internalStream('string');
+    let value = '';
+    const stop = (error: unknown) => {
+      signal?.removeEventListener('abort', abort);
+      stream.pause();
+      reject(error);
+    };
+    const abort = () => stop(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    stream.on('data', chunk => {
+      value += chunk;
+      if (value.length > 2_000_000) stop(new Error('Word 正文过长，请拆分资料'));
+    }).on('error', error => {
+      signal?.removeEventListener('abort', abort);
+      reject(error);
+    }).on('end', () => {
+      signal?.removeEventListener('abort', abort);
+      resolve(value);
+    }).resume();
+  });
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('Word 文件无效');
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Word 文件无效');
+  const ns = doc.documentElement.namespaceURI;
+  if (ns !== 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    && ns !== 'http://purl.oclc.org/ooxml/wordprocessingml/main') throw new Error('Word 文件无效');
+  return Array.from(doc.getElementsByTagNameNS(ns, 'p'), paragraph =>
+    Array.from(paragraph.getElementsByTagNameNS(ns, 't'), text => text.textContent).join('')).filter(Boolean).join('\n');
 }
 
-async function pdfText(bytes: Uint8Array) {
-  if (decode(bytes.subarray(0, 5)) !== '%PDF-') throw new Error('PDF 文件无效');
+const corruptText = '文本包含乱码或二进制内容，请另存为文本后重试';
+// Match UTF-8 byte sequences misread as Latin-1 or Windows-1252 before being saved again.
+const continuationByte = '[\\u0080-\\u00bf€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]';
+const mojibake = new RegExp(`(?:[\\u00c2-\\u00df]${continuationByte}|[\\u00e0-\\u00ef]${continuationByte}{2}|[\\u00f0-\\u00f4]${continuationByte}{3})`, 'gu');
+const distinctiveMojibake = /Ã[©¨ª«§±³¶¹º¼½]|â€[“”‘’—–•…]|æŸ|ï¿½/u;
+
+function checkBriefText(text: string, allowEmpty = false) {
+  const replacements = text.match(/\uFFFD/g)?.length ?? 0;
+  if (/[^\P{Cc}\t\n\r\f]/u.test(text) || distinctiveMojibake.test(text) || replacements >= 8 || replacements / text.length > 0.02) {
+    throw new Error(corruptText);
+  }
+  let garbled = 0;
+  let sequences = 0;
+  for (const [match] of text.matchAll(mojibake)) {
+    garbled += match.length;
+    sequences++;
+    if (sequences >= 2 && garbled / text.length >= 0.12) throw new Error(corruptText);
+  }
+  if (!allowEmpty && !/[\p{L}\p{N}]/u.test(text)) throw new Error('文件没有可读正文');
+  return text;
+}
+
+function decodeBriefText(bytes: Uint8Array) {
+  const [first, second, third] = bytes;
+  const encoding = first === 0xff && second === 0xfe ? 'utf-16le'
+    : first === 0xfe && second === 0xff ? 'utf-16be' : 'utf-8';
+  let text: string;
+  try { text = new TextDecoder(encoding, { fatal: true }).decode(bytes); }
+  catch {
+    if (encoding !== 'utf-8' || (first === 0xef && second === 0xbb && third === 0xbf)) throw new Error(corruptText);
+    try { text = new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+    catch { throw new Error(corruptText); }
+  }
+  if (/^(?:%PDF-|GIF8[79]a|RIFF[\s\S]{4}WEBP)/.test(text)) throw new Error(corruptText);
+  return checkBriefText(text);
+}
+
+async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
+  if (new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-') throw new Error('PDF 文件无效');
   const pdf = typeof window === 'undefined' ? await import('pdfjs-dist/legacy/build/pdf.mjs') : await import('pdfjs-dist');
+  signal?.throwIfAborted();
   const assets = `/vendor/pdfjs/${pdf.version}/`;
   if (typeof window !== 'undefined') pdf.GlobalWorkerOptions.workerSrc = `${assets}pdf.worker.min.mjs`;
   const task = pdf.getDocument({ data: bytes, enableXfa: false, ...(typeof window !== 'undefined' && {
     cMapUrl: `${assets}cmaps/`, cMapPacked: true, standardFontDataUrl: `${assets}standard_fonts/` }),
   });
+  let destruction: Promise<void> | undefined;
+  const abort = () => {
+    destruction ??= task.destroy();
+    void destruction.catch(() => undefined);
+  };
+  signal?.addEventListener('abort', abort, { once: true });
   try {
     const document = await task.promise;
+    signal?.throwIfAborted();
     if (document.numPages > 40) throw new Error('PDF 最多 40 页');
     const pages: string[] = [];
     for (let n = 1; n <= document.numPages; n++) {
-      const content = await (await document.getPage(n)).getTextContent();
+      signal?.throwIfAborted();
+      const page = await document.getPage(n);
+      signal?.throwIfAborted();
+      const content = await page.getTextContent();
       pages.push(content.items.flatMap(item => 'str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : []).join(''));
       if (pages.join('').length > 160000) throw new Error('PDF 文本过多');
     }
     const text = pages.join('\n');
     if (!text.trim()) throw new Error('扫描件请粘贴关键文字');
     return text;
-  } finally { await task.destroy(); }
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    await (destruction ?? task.destroy());
+  }
 }
 
-export async function readPitchBriefFile(file: File): Promise<BriefMaterial> {
+const privateTableHeader = (cell: string) => isPitchContactHeader(cell)
+  || /^(?:保密底价|底价|内部价|内部备注|reservation price|confidential price)$/i.test(cell);
+
+function publicSheetRows(rows: unknown[][]) {
+  const cells = rows.map(row => Array.from(row, cell => String(cell ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim()));
+  const privateSection = cells.findIndex(row => row.filter(Boolean).length === 1 && row.some(cell => privateTableHeader(cell) || privatePitchPattern.test(cell)));
+  const heading = cells.find(row => row.some(Boolean)) ?? [];
+  const privateColumns = new Set([
+    ...heading.flatMap((cell, index) => privateTableHeader(cell) || privatePitchPattern.test(cell) ? [index] : []),
+    ...cells.flatMap(row => row.flatMap((cell, index) => privateTableHeader(cell) ? [index] : [])),
+  ]);
+  let removed = privateColumns.size > 0 || privateSection >= 0;
+  let redactedContact = false;
+  const width = Math.max(0, ...cells.map(row => row.length));
+  const safe = cells.slice(0, privateSection >= 0 ? privateSection : undefined).map(row => Array.from({ length: width }, (_, index) => row[index] ?? '')
+    .filter((_, index) => !privateColumns.has(index)).map(cell => {
+      const sanitized = cleanPitchText(cell);
+      removed ||= sanitized.privateMaterial;
+      redactedContact ||= sanitized.redactedContact;
+      return sanitized.text.slice(0, 150);
+    }));
+  return { rows: safe, removed, redactedContact };
+}
+
+async function readBriefDocument(file: File, includeText: boolean, signal?: AbortSignal) {
   const ext = file.name.split('.').at(-1)?.toLowerCase() ?? '';
-  if (!briefFileAccept.split(',').includes('.' + ext)) throw new Error('不支持此文件类型');
+  if (!briefFileAccept.split(',').includes('.' + ext) && !(includeText && ext === 'docx')) throw new Error('不支持此文件类型');
   if (!file.size) throw new Error('文件为空');
   if (file.size > maxFileBytes) throw new Error('单文件限 8 MB');
   const bytes = new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
   if (imageExtensions.test(ext)) {
     if (!file.type.startsWith('image/') && file.type !== '') throw new Error('截图格式无效');
     const header = new TextDecoder('latin1').decode(bytes.subarray(0, 16));
@@ -72,24 +183,66 @@ export async function readPitchBriefFile(file: File): Promise<BriefMaterial> {
     throw new Error('截图请粘贴关键文字');
   }
   let material: BriefMaterial;
+  let text = '';
+  let redactedContact = false;
   if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
     if (ext === 'xlsx') {
-      checkWorkbookArchive(bytes);
+      checkOfficeArchive(bytes, 'Excel');
       const zip = await JSZip.loadAsync(bytes);
+      signal?.throwIfAborted();
       if (!zip.file('xl/workbook.xml') && !zip.file('xl/workbook.bin')) throw new Error('Excel 文件无效');
     }
     if (ext === 'xls' && ![0xd0, 0x09].includes(bytes[0])) throw new Error('Excel 文件无效');
     const xlsx = await import('xlsx');
-    const book = ext === 'csv' ? xlsx.read(decode(bytes), { type: 'string', raw: true, sheetRows: 2001 })
+    signal?.throwIfAborted();
+    const book = ext === 'csv' ? xlsx.read(decodeBriefText(bytes), { type: 'string', raw: true, sheetRows: 2001 })
       : xlsx.read(bytes, { type: 'array', sheetRows: 2001, cellHTML: false, cellFormula: false });
     if (book.SheetNames.length > 12) throw new Error('Excel 最多 12 张表');
-    material = mergeBriefMaterials(book.SheetNames.filter((_, index) => !book.Workbook?.Sheets?.[index]?.Hidden).map(name =>
-      extractBriefRows(xlsx.utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1, raw: false, blankrows: false }))));
+    const sheets = book.SheetNames.filter((_, index) => !book.Workbook?.Sheets?.[index]?.Hidden).map(name => {
+      const sheet = book.Sheets[name];
+      const range = xlsx.utils.decode_range(sheet['!ref'] ?? 'A1');
+      range.e.r = Math.min(range.e.r, range.s.r + 1999);
+      range.e.c = Math.min(range.e.c, range.s.c + 39);
+      return xlsx.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, raw: false, blankrows: false });
+    });
+    let hasText = false;
+    for (const rows of sheets) for (const row of rows) for (const value of row) {
+      const cell = checkBriefText(String(value ?? ''), true);
+      hasText ||= /[\p{L}\p{N}]/u.test(cell);
+    }
+    if (!hasText) throw new Error('文件没有可读正文');
+    const publicSheets = sheets.map(publicSheetRows);
+    if (includeText) {
+      text = publicSheets.map(({ rows }) => rows.filter(row => row.some(Boolean)).map(row => row.join('\t')).join('\n'))
+        .filter(Boolean).join('\n\n');
+    }
+    material = mergeBriefMaterials([
+      ...publicSheets.map(({ rows }) => extractBriefRows(rows)),
+      ...(publicSheets.some(sheet => sheet.removed) ? [{ markets: [], quotes: [], review: ['private-boundary' as const] }] : []),
+    ]);
+    redactedContact = publicSheets.some(sheet => sheet.redactedContact);
   } else {
-    const text = ext === 'pdf' ? await pdfText(bytes) : decode(bytes);
-    if (text.includes('\u0000') || text.length > 160000) throw new Error('文本无效或过长');
-    material = extractBriefMaterial(text);
+    const raw = ext === 'pdf' ? await pdfText(bytes, signal)
+      : ext === 'docx' ? await wordText(bytes, signal) : decodeBriefText(bytes);
+    signal?.throwIfAborted();
+    if (raw.length > 160000) throw new Error('文本过长，请拆分资料');
+    if (ext === 'pdf' || ext === 'docx') checkBriefText(raw);
+    const sanitized = cleanPitchText(raw);
+    text = sanitized.text;
+    material = mergeBriefMaterials([extractBriefMaterial(text), {
+      markets: [], quotes: [], review: sanitized.privateMaterial ? ['private-boundary'] : undefined,
+    }]);
+    redactedContact = sanitized.redactedContact;
   }
+  return { text, material, redactedContact };
+}
+
+export function readPitchBriefDocument(file: File, signal?: AbortSignal) {
+  return readBriefDocument(file, true, signal);
+}
+
+export async function readPitchBriefFile(file: File, signal?: AbortSignal): Promise<BriefMaterial> {
+  const { material } = await readBriefDocument(file, false, signal);
   if (!hasBriefMaterial(material)) throw new Error('未识别到选址条件');
   return material;
 }

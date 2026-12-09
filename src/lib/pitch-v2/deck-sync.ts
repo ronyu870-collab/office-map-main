@@ -4,6 +4,7 @@ import { DAYS_PER_RENT_MONTH } from './cost-model';
 import { pitchCopy } from './locale';
 import { localizedNameForms, localizedTerm } from './localized-copy';
 import { matchPitchPhoto, pitchMediaCatalog } from './media-catalog';
+import type { RecordPitchMarketUse } from './market-request';
 import type { PitchMarketSnapshot } from './outline-types';
 import type { PitchBuilding } from './server-data';
 import { pitchDeckSchema, type LeaseCostCandidate, type PitchDeck, type PitchSlide } from './types';
@@ -25,10 +26,14 @@ function quarterNote(buildings: readonly PitchBuilding[]) {
   return quarters.length ? `高力国际正式季度数据 · ${quarters.join('、')}` : undefined;
 }
 
-function rentRef(row: PitchBuilding, market?: PitchMarketSnapshot) {
-  const marketRent = market?.series.find(s => s.name === row.submarket && (s.metric ?? 'rent') === 'rent')?.values.at(-1);
+function rentRef(row: PitchBuilding, market?: PitchMarketSnapshot, record?: RecordPitchMarketUse) {
   if (row.effectiveRent != null) return { value: row.effectiveRent / DAYS_PER_RENT_MONTH, basis: '楼宇净有效租金折算' };
-  if (marketRent != null) return { value: marketRent / DAYS_PER_RENT_MONTH, basis: '商圈正式净有效租金折算' };
+  const series = market?.series.find(s => s.name === row.submarket && (s.metric ?? 'rent') === 'rent');
+  const marketRent = series?.values.at(-1), period = series?.categories.at(-1);
+  if (series && marketRent != null && period) {
+    record?.({ name: series.name, metric: 'rent', periods: [period] });
+    return { value: marketRent / DAYS_PER_RENT_MONTH, basis: '商圈正式净有效租金折算' };
+  }
   return { value: scenarioDailyRent, basis: `情景价 ${scenarioDailyRent} 元/㎡/天` };
 }
 
@@ -84,6 +89,7 @@ export async function syncDeckWithCandidates(
   deck: PitchDeck,
   candidates: readonly PitchBuilding[],
   market?: PitchMarketSnapshot,
+  recordMarket?: RecordPitchMarketUse,
 ): Promise<{ deck: PitchDeck; summary: string }> {
   if (!candidates.length) {
     return { deck, summary: '至少保留 1 栋候选楼宇后再同步方案。' };
@@ -301,8 +307,9 @@ export async function syncDeckWithCandidates(
         const bases = new Set<string>();
         const nextCandidates: LeaseCostCandidate[] = candidates.slice(0, 6).map(row => {
           const prev = prevByName.get(row.name);
-          const ref = rentRef(row, market);
-          if (row.rentPerSqmDay == null) bases.add(ref.basis);
+          const fromReference = !prev && row.rentPerSqmDay == null;
+          const ref = rentRef(row, market, fromReference ? recordMarket : undefined);
+          if (fromReference) bases.add(ref.basis);
           return {
             buildingName: row.name,
             submarket: row.submarket,

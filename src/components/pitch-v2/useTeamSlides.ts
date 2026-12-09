@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { isRestrictedTeamSlide, reusablePitchSlide, teamSourceError, teamSlideSchema, teamSlidesSchema, type TeamSlide, type TeamSlideSource } from '@/src/lib/pitch-v2/team-slides';
+import { isRestrictedTeamSlide, readTeamSlide, reusablePitchSlide, teamSourceError, teamSlidesSchema, type TeamSlide, type TeamSlideSource } from '@/src/lib/pitch-v2/team-slides';
 import type { PitchSlide } from '@/src/lib/pitch-v2/types';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
@@ -11,7 +11,7 @@ const offline = [401, 502, 503, 504];
 function localSlides(account?: string): TeamSlide[] {
   try {
     const value = teamSlidesSchema.safeParse({ items: JSON.parse(localStorage.getItem(localKey(account)) ?? '[]') });
-    return value.success ? value.data.items.filter(item => !isRestrictedTeamSlide(item.slide)) : [];
+    return value.success ? value.data.items : [];
   } catch { return []; }
 }
 
@@ -81,10 +81,10 @@ export function useTeamSlides(account?: string) {
         const error = response.payload;
         return typeof error?.error === 'string' ? error.error : '收藏失败';
       }
-      const result = teamSlideSchema.safeParse(response.payload);
-      if (!result.success) return '收藏失败';
+      const result = readTeamSlide(response.payload);
+      if (!result) return '收藏失败';
       saveAttempt.current = null;
-      setRemote(items => [result.data, ...items.filter(item => item.id !== id)]);
+      setRemote(items => [result, ...items.filter(item => item.id !== id)]);
       return '已收藏';
     } finally {
       operation.current = false;

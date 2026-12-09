@@ -3,6 +3,9 @@ import { syncDeckWithCandidates } from '@/src/lib/pitch-v2/deck-sync';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
+import { extendPitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { hasPitchMarketEvidence } from '@/src/lib/pitch-v2/source-replay';
+import { pitchMarketSource, type PitchMarketUse } from '@/src/lib/pitch-v2/market-request';
 
 const syncSchema = z.object({
   deck: pitchDeckSchema,
@@ -15,15 +18,20 @@ export const maxDuration = 60;
 export const POST = withPitchRequest(async context => {
   const parsed = syncSchema.safeParse(await context.request.json().catch(() => null));
   if (!parsed.success) return pitchJson({ error: '请至少选择 1 栋获权楼宇后再同步方案。' }, 400);
+  const previous = readPitchSourceReceipt(parsed.data.deck, context.actor.actorId);
+  if (hasPitchMarketEvidence(parsed.data.deck) && !previous?.markets.length)
+    return pitchJson({ error: '稿件中的正式市场资料需要重新核验。请从原大纲重新生成后再同步。' }, 409);
   const ports = context.ports();
   const ids = [...new Set(parsed.data.buildingIds)];
   const rows = await ports.searchBuildings({ buildingIds: ids, limit: ids.length });
   if (rows.length !== ids.length) throw new Error('PITCH_BUILDING_UNAVAILABLE');
-  const submarkets = [...new Set(rows.map(row => row.submarket).filter(s => s !== '待核实'))];
+  const submarkets = [...new Set(rows.map(row => row.submarket).filter(s => s !== '待核实'))].slice(0, 8);
   const market = await ports.getMarketTrends(submarkets);
-  const synced = await syncDeckWithCandidates(parsed.data.deck, rows, market);
+  const marketUses: PitchMarketUse[] = [];
+  const synced = await syncDeckWithCandidates(parsed.data.deck, rows, market, use => { marketUses.push(use); });
   return pitchJson({
-    deck: synced.deck,
+    deck: extendPitchSourceReceipt(synced.deck, previous, context.actor.actorId, rows.map(row => row.id),
+      market && pitchMarketSource(submarkets, marketUses, market.quarterLabel)),
     candidates: rows.map(row => ({ ...row, matchStatus: 'pinned' as const, matchReason: '工作台已同步楼宇。' })),
     summary: synced.summary,
   });

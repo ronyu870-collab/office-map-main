@@ -179,7 +179,7 @@ export function PitchWorkspace() {
     if (status === "unauthenticated") router.replace("/login");
   }, [status, router]);
   return (
-    <WorkspaceShell header={<AppHeader title="Pitch Studio" homeHref="/" onHomeNavigate={event => {
+    <WorkspaceShell header={<AppHeader title="PPT Studio" homeHref="/" onHomeNavigate={event => {
       if (leave.current) {
         event.preventDefault();
         trackGuardedNavigation(leave.current());
@@ -1552,7 +1552,7 @@ function Studio({ session, leave }: { session: AuthSessionResult; leave: React.R
         "--pitch-left-size": `${leftWidth}px`,
         "--pitch-right-size": `${rightWidth}px`,
       } as React.CSSProperties}>
-      {panel !== "quick" && <nav className={styles.nav} aria-label="Pitch Studio 板块">
+      {panel !== "quick" && <nav className={styles.nav} aria-label="PPT Studio 板块">
         {availableTabs.map((t) => (
             <button
               key={t.id}

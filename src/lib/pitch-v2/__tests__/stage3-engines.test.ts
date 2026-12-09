@@ -174,7 +174,6 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
     }, {
       write: async () => ({
         title: '围绕核心办公诉求界定选楼边界',
-        'properties.0.strength': '捏造了 999 元每平米的虚假数据。',
         'properties.2.strength': '兼顾总部形象、日常通勤效率与长期财务稳健性。',
       }),
     });
@@ -195,12 +194,15 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
       { heading: '面积', body: '按 900 ㎡比较，预留团队扩容和保密会谈室。' },
     ] };
     const result = await refinePitchDeck({ deck: { ...sample, slides: [page] }, activeSlideId: page.id, scope: 'slide', instruction: '改为顾问口吻' }, {
-      write: async () => ({ 'points.0.body': '捏造了 999 元每平米的虚假数据。',
-        'points.1.body': page.points[1].body + '同步复核通勤效率。' }),
+      write: async () => ({ 'points.1.body': page.points[1].body + '同步复核通勤效率。' }),
     });
     expect(result.mode).toBe('ai');
     expect(result.deck.slides[0]).toMatchObject({ points: [page.points[0],
       { ...page.points[1], body: page.points[1].body + '同步复核通勤效率。' }] });
+    await expect(refinePitchDeck({ deck: { ...sample, slides: [page] }, activeSlideId: page.id, scope: 'slide', instruction: '改为顾问口吻' }, {
+      write: async () => ({ 'points.0.body': '捏造了 999 元每平米的虚假数据。',
+        'points.1.body': page.points[1].body + '同步复核通勤效率。' }),
+    })).resolves.toMatchObject({ rejected: true, affectedSlideIds: [] });
   });
 
   it('整稿改写客户策略和正文，覆盖后续页面并锁定事实句与结构数据', async () => {
@@ -227,16 +229,14 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
     const write: PitchRefineWritingPort = async ({ scope, slots }) => {
       expect(scope).toBe('deck');
       slots.forEach(slot => paths.add(slot.path));
-      return {
+      const updates: Record<string, string> = {
         's0.title': '研发团队选址与谈判',
         's0.recommendation': '净有效租金为 230 元/㎡/月。将工程复核作为入围前提。',
         's1.title': '机房条件决定入围',
         's1.points.0.body': '请工程复测配电负荷与承重，再确认机房交付责任。',
-        's1.points.1.body': '以 230 元/㎡/天询价。',
-        's1.points.2.body': '要求 2027 年第二季度进驻。',
-        's2.assumptions.areaSqm': '800',
         's13.conclusion': '保留替代楼报价，把加时空调封顶写入租赁条款。',
       };
+      return Object.fromEntries(slots.filter(({ path }) => Object.hasOwn(updates, path)).map(({ path }) => [path, updates[path]]));
     };
     const input = { deck, activeSlideId: 'overview', scope: 'deck' as const, instruction: '面向研发团队重塑提案，增加空调封顶的谈判立场' };
     const result = await refinePitchDeck(input, { write });

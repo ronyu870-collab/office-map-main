@@ -8,11 +8,13 @@ import {
   rectangle, rgb, setLineWidth, setStrokingColor, setTextRenderingMode,
   type PDFFont, type PDFPage,
 } from 'pdf-lib';
-import { preparePitchExportImage } from './export-pptx';
+import { preparePitchImageMark } from './export-pptx';
+import { preparePitchExportDeck } from './export-content';
 import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { wrapPitchParagraph } from './text-layout';
-import { pitchDeckSchema, type PitchDeck } from './types';
+import type { PitchDeck } from './types';
+import { pitchCopy } from './locale';
 
 const { width, height } = pitchCanvas;
 const color = (hex: string) => rgb(
@@ -144,11 +146,13 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
-        const lines = plainPitchText(cell).split('\n').flatMap(value => wrapPitchParagraph(value, width - 2 * inset, line => measure(line, size)));
+        const bold = header || Boolean(highlighted && !j);
+        const usableWidth = width - 2 * inset - (bold ? .5 : .1);
+        const lines = plainPitchText(cell).split('\n').flatMap(value => wrapPitchParagraph(value, usableWidth, line => measure(line, size)));
         const textHeight = size * 1.21 + (lines.length - 1) * size * 1.31;
         const padding = Math.max((rowHeight - textHeight) / 2, 1);
         write(cell, { x: x + inset, y: top + padding, w: width - 2 * inset, h: rowHeight - 2 * padding + .1 },
-          highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', header || Boolean(highlighted && !j));
+          highlighted && !j ? palette.accent : palette.ink, size, numeric ? 'right' : 'left', bold);
         x += width;
       });
       line(box.x, top + rowHeight, box.x + box.w, top + rowHeight, palette.line, .75);
@@ -172,7 +176,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       const value = min + tick * unit;
       const top = y(value);
       line(plot.x, top, plot.x + plot.w, top, palette.line);
-      write(axisLabel(value), { x: box.x, y: top - 7, w: 40, h: 15 }, palette.secondary, labelSize, 'right');
+      write(axisLabel(value), { x: box.x, y: top - 9, w: 40, h: 20 }, palette.secondary, labelSize, 'right');
     }
 
     chart.categories.forEach((category, i) => {
@@ -204,7 +208,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
           if (chart.categories.length <= 4 && chart.series.length <= 2) {
             const near = chart.series.some((series, k) => j !== k && Math.abs(y(series.values[i]) - y(value)) < 20);
             const labelY = y(value) + (near && j === 1 ? 5 : -19);
-            write(axisLabel(value), { x: position(i) - step / 2, y: labelY, w: step, h: 16 }, palette.ink, labelSize, 'center');
+            write(axisLabel(value), { x: position(i) - step / 2, y: labelY, w: step, h: 20 }, palette.ink, labelSize, 'center');
           }
         });
       });
@@ -223,11 +227,11 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
 }
 
 export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
-  const model = pitchDeckSchema.parse(deck);
+  const model = preparePitchExportDeck(deck);
   const document = await PDFDocument.create();
   document.registerFontkit(pitchFontkit);
   document.setTitle(plainPitchText(model.title));
-  document.setSubject(model.language === 'en' ? 'Office selection and leasing' : model.language === 'bilingual' ? '选址与租赁 / Office selection and leasing' : '选址与租赁提案');
+  document.setSubject(pitchCopy(model.language, '商务演示', 'Business presentation'));
   document.setLanguage(model.language === 'en' ? 'en-US' : 'zh-CN');
   const prefix = Array.from({ length: 6 }, () => String.fromCharCode(65 + randomInt(26))).join('');
   const font = await document.embedFont(await readFile(path.join(process.cwd(), 'private/chart-fonts/NotoSansSC-PdfRegular.ttf')), {
@@ -254,7 +258,12 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const { data, box } = await preparePitchExportImage(mark.media, mark.box, mark.background ?? layout.palette.canvas, mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops);
+          const image = await preparePitchImageMark(mark, layout);
+          if (!image) {
+            if (!mark.logo && mark.background) draw.fill(mark.box, mark.background);
+            break;
+          }
+          const { data, box } = image;
           page.drawImage(await (mark.logo ? document.embedPng(data) : document.embedJpg(data)), { x: box.x, y: height - box.y - box.h, width: box.w, height: box.h });
           break;
         }

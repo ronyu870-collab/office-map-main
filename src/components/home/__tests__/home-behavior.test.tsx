@@ -87,13 +87,13 @@ describe('Home workspace behavior', () => {
   it.each(['admin', 'editor', 'viewer'] as const)('shows the independent Pitch pilot entrance to %s only when enabled and outside simulation', role => {
     setSession(role);
     const { rerender } = render(<HomeWorkspace />);
-    expect(screen.queryByRole('link', { name: /客户提案/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
     rerender(<HomeWorkspace pitchStudioVisible />);
-    expect(screen.getByRole('link', { name: /客户提案/ })).toHaveAttribute('href', '/intelligence/pitch');
+    expect(screen.getByRole('link', { name: /PPT Studio/ })).toHaveAttribute('href', '/intelligence/pitch');
     expect(screen.queryByText('内部试点')).not.toBeInTheDocument();
     state.impersonating = true;
     rerender(<HomeWorkspace pitchStudioVisible />);
-    expect(screen.queryByRole('link', { name: /客户提案/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
   });
 
   it('makes just the map link actionable during profile recovery and keeps its keyboard focus when the profile arrives', () => {

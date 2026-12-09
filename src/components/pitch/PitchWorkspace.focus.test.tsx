@@ -1246,7 +1246,7 @@ describe("Pitch workspace continuous editing", () => {
     const project = screen.getByRole("banner");
     const more = within(project).getByRole("button", { name: "更多项目操作" });
     expect(within(project).queryByRole("group", { name: "项目操作" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "Pitch Studio 板块" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "PPT Studio 板块" })).not.toBeInTheDocument();
     expect(within(project).getByRole("status")).toHaveTextContent("已保存");
     expect(within(project).getByRole("button", { name: "演示" })).toBeInTheDocument();
     expect(within(project).getByRole("button", { name: "导出" })).toBeInTheDocument();

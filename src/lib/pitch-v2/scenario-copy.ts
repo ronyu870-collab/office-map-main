@@ -1,14 +1,16 @@
 import { modelPitchBrief } from './brief-material';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy } from './copy-guard';
-import { outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
+import { advisoryCopy, pitchModelInstruction } from './copy-guard';
+import { isNonOfficePitchScenario, outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { PitchWritingPort } from './planner';
 import type { PitchBuilding } from './server-data';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { localizedTerm } from './localized-copy';
+import { cleanPitchText, pitchIntakeText } from './intake';
 import type { PitchChart } from './types';
+import type { RecordPitchMarketUse } from './market-request';
 
-const copyByScenario: Record<PitchScenario, Record<string, string>> = {
+const copyByScenario: Partial<Record<PitchScenario, Record<string, string>>> = {
   'site-selection': {
     'opening.summary': '一句话给出适合该行业的首推路径及转向备选的前提。',
     'compare.subtitle': '说明首推、备选或排除的差异条件；仅有短名单时写明排序与取舍，避免断言尚未确认的可租或交付条件。',
@@ -53,45 +55,52 @@ export async function writeScenarioInsights(
   scenario: PitchScenario,
   plan: PitchOutlinePlan,
   buildings: PitchBuilding[],
-  market: PitchMarketSnapshot | undefined,
 ) {
-  const slots = Object.entries(copyByScenario[scenario]).filter(([key]) =>
+  if (isNonOfficePitchScenario(scenario) || pitchModelInstruction.test(plan.prompt)) return;
+  const guidance = copyByScenario[scenario];
+  if (!guidance) return;
+  const slots = Object.entries(guidance).filter(([key]) =>
     plan.slides.some(slide => key.startsWith(`${slide.id}.`) && !slide.aiEvidence && !slide.handoffEvidence && !outlineEvidenceTopic(slide)));
   const topics = plan.slides.flatMap(slide => slide.handoffEvidence || slide.aiEvidence || outlineEvidenceTopic(slide) ? [] : slide.customTopic ?? []);
   if (!slots.length && !topics.length) return;
-  // Use the freshly read catalog and statistics. Source excerpts and AI reference pages stay in the deck.
-  const candidates = buildings.map(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>
-    ({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }));
+  // Market observations are written separately from the exact chart series.
+  const candidates = buildings.flatMap(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>
+    [name, submarket, grade, quarterLabel].some(value => {
+      const safe = cleanPitchText(value ?? '');
+      return safe.redactedContact || safe.privateMaterial;
+    }) ? [] : [{ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }]);
   const output = await write({ stage: 'insights', language: plan.language, tone: plan.tone, brief: JSON.stringify({
     scenario, guidance: commercialAdvisory[scenario], clientRequest: modelPitchBrief(plan.prompt),
-    series: market?.series, candidates, slots: Object.fromEntries(slots), topics,
+    candidates, slots: Object.fromEntries(slots), topics,
   }) }).catch(() => undefined);
   const record = output && typeof output === 'object' ? output as Record<string, unknown> : {};
   const insights = record.insights && typeof record.insights === 'object' && !Array.isArray(record.insights)
     ? record.insights as Record<string, unknown> : {};
   const actions = Array.isArray(output) ? output : Array.isArray(record.actions) ? record.actions : [];
+  const boundary = { language: plan.language, propertyEvidence: [plan.prompt, pitchIntakeText(plan.intake), ...candidates.map(row => row.name)].join('\n') };
   return {
     copy: new Map(slots.flatMap(([key]) => {
-      const value = advisoryCopy(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82);
+      const value = advisoryCopy(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82, boundary);
       return value ? [[key, value] as const] : [];
     })),
-    actions,
+    actions: actions.map(action => advisoryCopy(action, 82, boundary)),
   };
 }
 
-export function pairedMarketObservation(market: PitchMarketSnapshot | undefined, chart: PitchChart, language?: PitchLanguage) {
+export function pairedMarketObservation(market: PitchMarketSnapshot | undefined, chart: PitchChart, language?: PitchLanguage,
+  record?: RecordPitchMarketUse) {
   const direction = (delta: number, en = false) => delta > 0 ? (en ? 'rose' : '上行')
     : delta < 0 ? (en ? 'fell' : '下行') : (en ? 'held steady' : '持平');
-  const observations = chart.series.flatMap(({ name }) => {
+  for (const { name } of chart.series) {
     const rent = market?.series.find(row => row.name === name && (row.metric ?? 'rent') === 'rent');
     const vacancy = market?.series.find(row => row.name === name && row.metric === 'vacancy');
-    if (!rent || !vacancy) return [];
+    if (!rent || !vacancy) continue;
     const [start, end] = chart.categories.filter(period =>
       rent.categories.includes(period) && vacancy.categories.includes(period)).slice(-2);
-    if (!start || !end) return [];
+    if (!start || !end) continue;
     const change = (row: typeof rent) => row.values[row.categories.indexOf(end)] - row.values[row.categories.indexOf(start)];
-    return [pitchCopy(language, `${name}（${start} 至 ${end}）净有效租金${direction(change(rent))}、空置率${direction(change(vacancy))}`,
-      `${localizedTerm(name, 'en')} (${start}–${end}): effective rent ${direction(change(rent), true)}; vacancy ${direction(change(vacancy), true)}`)];
-  });
-  return observations[0];
+    for (const metric of ['rent', 'vacancy'] as const) record?.({ name, metric, periods: [start, end] });
+    return pitchCopy(language, `${name}（${start} 至 ${end}）净有效租金${direction(change(rent))}、空置率${direction(change(vacancy))}`,
+      `${localizedTerm(name, 'en')} (${start}–${end}): effective rent ${direction(change(rent), true)}; vacancy ${direction(change(vacancy), true)}`);
+  }
 }

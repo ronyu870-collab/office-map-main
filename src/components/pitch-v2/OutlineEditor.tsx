@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
-import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import {
+  isNonOfficePitchScenario, MAX_PITCH_CANDIDATES, MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES,
+  type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan,
+} from '@/src/lib/pitch-v2/outline-types';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { MAX_LEASE_TERM_MONTHS, pitchVariants, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { scenarioNames, slideNames, themeNames } from './labels';
@@ -50,8 +53,12 @@ function BuildingPicker({ plan, onChange }: Props) {
 }
 
 export function OutlineEditor({ plan, onChange }: Props) {
+  const scenario = plan.scenario ?? pitchIntent(plan.prompt).scenario;
+  const internal = isNonOfficePitchScenario(scenario);
   const [kind, setKind] = useState<SlideKind>('freeform');
   const [after, setAfter] = useState('');
+  const canAdd = plan.slides.length < MAX_PITCH_OUTLINE_PAGES
+    && plan.slides.filter(slide => !slide.handoffEvidence && !slide.aiEvidence).length < MAX_PITCH_OUTLINE_BODY_PAGES;
   const inserted = useRef<string | null>(null);
   const inputRefs = useRef(new Map<string, HTMLInputElement>());
   useEffect(() => {
@@ -66,6 +73,7 @@ export function OutlineEditor({ plan, onChange }: Props) {
     onChange({ ...plan, slides });
   }
   function add() {
+    if (!canAdd) return;
     const id = crypto.randomUUID();
     const slides = [...plan.slides];
     const index = slides.findIndex(s => s.id === after);
@@ -75,22 +83,24 @@ export function OutlineEditor({ plan, onChange }: Props) {
     inserted.current = id; onChange({ ...plan, slides });
   }
   const criteria = useMemo(() => {
-    const parsed = pitchIntent(plan.prompt);
     const items: { label: string; value: string }[] = [
-      { label: '提案场景', value: scenarioNames[plan.scenario ?? parsed.scenario] },
+      { label: '提案场景', value: scenarioNames[scenario] },
     ];
+    if (internal) return items;
+    const parsed = pitchIntent(plan.prompt, undefined, scenario);
     if (parsed.submarkets.length) items.push({ label: '目标商圈', value: parsed.submarkets.join('、') });
-    if (!parsed.quarterlyBrief) items.push({ label: '测算面积', value: `${plan.assumptions.areaSqm.toLocaleString('zh-CN')} ㎡` });
+    const area = plan.authoring ? plan.briefMaterial?.areaSqm : plan.assumptions.areaSqm;
+    if (!parsed.quarterlyBrief && area) items.push({ label: '测算面积', value: `${area.toLocaleString('zh-CN')} ㎡` });
     if (parsed.unitBudget) items.push({ label: '预算上限', value: `${parsed.unitBudget} 元/㎡/${parsed.unitPeriod}` });
     else if (parsed.monthlyTotal) items.push({ label: '月度预算', value: `${parsed.monthlyTotal.toLocaleString('zh-CN')} 元` });
     if (parsed.move) items.push({ label: '目标迁入', value: parsed.move });
     if (plan.quarterLabel) items.push({ label: '数据季度', value: plan.quarterLabel });
     return items;
-  }, [plan.prompt, plan.scenario, plan.assumptions.areaSqm, plan.quarterLabel]);
+  }, [internal, scenario, plan.prompt, plan.authoring, plan.briefMaterial?.areaSqm, plan.assumptions.areaSqm, plan.quarterLabel]);
 
   return <>
     <h1>确认提案大纲</h1>
-    {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label="本轮选址硬条件">
+    {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>
       {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>}
     <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
@@ -102,7 +112,7 @@ export function OutlineEditor({ plan, onChange }: Props) {
           ref={el => { if (el) inputRefs.current.set(slide.id, el); else inputRefs.current.delete(slide.id); }}
           onChange={e => updateSlide(slide.id, { title: e.target.value, ...(slide.customTopic && { customTopic: e.target.value }) })} />
           <input required aria-label={'第 ' + (i + 1) + ' 页要点'} value={slide.purpose} placeholder="这一页希望回答什么问题？" maxLength={300}
-            onChange={e => updateSlide(slide.id, { purpose: e.target.value })} /></div>
+            onChange={e => updateSlide(slide.id, { purpose: e.target.value, manualPurpose: true })} /></div>
         <div className={styles.actions}>
           <button type="button" aria-label={'上移第 ' + (i + 1) + ' 页'} disabled={!i} onClick={() => move(i, -1)}><ArrowUp size={16}/></button>
           <button type="button" aria-label={'下移第 ' + (i + 1) + ' 页'} disabled={i === plan.slides.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16}/></button>
@@ -113,16 +123,16 @@ export function OutlineEditor({ plan, onChange }: Props) {
         {Object.entries(slideNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
           <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>
-        <button type="button" onClick={add} disabled={plan.slides.length >= 30}>＋ 加一页</button></div>
-    </section><aside><BuildingPicker plan={plan} onChange={onChange}/>
-      <details><summary>配色与测算条件</summary>
+        <button type="button" onClick={add} disabled={!canAdd}>＋ 加一页</button></div>
+    </section><aside>{!internal && <BuildingPicker plan={plan} onChange={onChange}/>}
+      <details><summary>{internal ? '方案配色' : '配色与测算条件'}</summary>
         <label>方案配色<select value={plan.themeId} onChange={e => onChange({ ...plan, themeId: e.target.value as PitchOutlinePlan['themeId'] })}>
           {Object.entries(themeNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-        {([['areaSqm','租赁面积（㎡）'], ['termMonths','租期（月）'], ['fitOutPerSqm','装修单价（元/㎡）'], ['depositMonths','押金（月）']] as const).map(([key, label]) =>
+        {!internal && ([['areaSqm','租赁面积（㎡）'], ['termMonths','租期（月）'], ['fitOutPerSqm','装修单价（元/㎡）'], ['depositMonths','押金（月）']] as const).map(([key, label]) =>
           <label key={key}>{label}<input type="number" required step="any" min={key === 'areaSqm' || key === 'termMonths' ? 0.01 : 0}
             max={key === 'termMonths' ? MAX_LEASE_TERM_MONTHS : undefined} value={Number.isFinite(plan.assumptions[key]) ? plan.assumptions[key] : ''}
             onChange={e => onChange({ ...plan, assumptions: { ...plan.assumptions, [key]: e.target.valueAsNumber } })} /></label>)}
-        {plan.briefMaterial && (['monthlyBudget', 'rentBudget'] as const).map(key => {
+        {!internal && plan.briefMaterial && (['monthlyBudget', 'rentBudget'] as const).map(key => {
           const material = plan.briefMaterial!;
           if (material[key] === undefined) return null;
           const label = key === 'monthlyBudget' ? '月度预算（元）' : '租金预算（元/㎡/月）';

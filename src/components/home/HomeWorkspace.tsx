@@ -64,7 +64,7 @@ const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
   icon: ChartNoAxesCombined,
 };
 
-const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: '客户提案', icon: FileText };
+const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: FileText };
 
 const BUSINESS_WORKSPACES: WorkspaceModule[] = [
   {

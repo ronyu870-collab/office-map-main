@@ -68,9 +68,10 @@ describe('新版式调稿', () => {
       write: async ({ slots, tone }) => {
         expect(tone).toBe('corporate-finance');
         expect(slots.some(slot => slot.path.endsWith('speakerNotes'))).toBe(false);
-        return { 's1.actions.0.body': '核对空间及客户动线', 's3.actions.0.body': '要求书面确认免租',
-          's3.adjustments.0.value': '999', 's4.points.0.x': '999', 's6.floors.0.status': 'available',
-          's8.message': '请与顾问确认带看安排' };
+        const updates: Record<string, string> = {
+          's1.actions.0.body': '核对空间及客户动线', 's3.actions.0.body': '要求书面确认免租', 's8.message': '请与顾问确认带看安排',
+        };
+        return Object.fromEntries(slots.filter(({ path }) => Object.hasOwn(updates, path)).map(({ path }) => [path, updates[path]]));
       },
     });
     expect(result.mode).toBe('ai');

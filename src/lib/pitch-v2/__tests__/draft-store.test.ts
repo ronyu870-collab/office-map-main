@@ -9,6 +9,29 @@ beforeEach(() => localStorage.clear());
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('提案草稿', () => {
+  it('刷新后恢复脱敏的精修记录，异常记录不影响原草稿', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    const store = createPitchDraftStore('refine-history');
+    await store.saveDraft({ ...content, refineHistory: [{ instruction: '补充时间为 5 月，联系人是张三，138.1234.5678，邮箱 user@example.com',
+      summary: '更新了日期，联系人为李四，由张三确认', scope: 'slide', slideId: 'schedule', affectedPages: 1 }] });
+    const key = 'colliers-pitch-drafts:refine-history';
+    const saved = localStorage.getItem(key)!;
+    expect(saved).not.toMatch(/张三|李四|138\.1234\.5678|user@example.com/);
+    const reopened = createPitchDraftStore('refine-history');
+    expect((await reopened.loadDraft(content.id))?.refineHistory).toMatchObject([{
+      instruction: expect.stringContaining('补充时间为 5 月'), affectedPages: 1,
+    }]);
+    const snapshot = JSON.parse(saved);
+    snapshot.drafts[0].refineHistory[0].instruction = '按管理层口吻，联系人是王五，139.1234.5678';
+    localStorage.setItem(key, JSON.stringify(snapshot));
+    const restoredHistory = (await createPitchDraftStore('refine-history').loadDraft(content.id))?.refineHistory;
+    expect(restoredHistory?.[0].instruction).toContain('按管理层口吻');
+    expect(JSON.stringify(restoredHistory)).not.toMatch(/王五|139\.1234\.5678/);
+    snapshot.drafts[0].refineHistory = 'invalid';
+    localStorage.setItem(key, JSON.stringify(snapshot));
+    expect(await createPitchDraftStore('refine-history').loadDraft(content.id)).toMatchObject(content);
+  });
+
   it('通过 IndexedDB 重开同账号草稿，隔离账号，复制和删除独立生效', async () => {
     vi.stubGlobal('indexedDB', new IDBFactory());
     const first = createPitchDraftStore('user-1');

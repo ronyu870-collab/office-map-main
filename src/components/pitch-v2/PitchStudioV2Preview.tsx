@@ -3,12 +3,16 @@
 import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { bidPageNames, createBidPage, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
+import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
 import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, LayoutTemplate, Play, Plus, Star, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import type { OutlineBuildingCandidate, PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
-import { refinePitchDeck, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import { refinePitchDeck, type RefinePitchRequest, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import { collectPitchGaps, type PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
+import { cleanRefineHistoryText, MAX_REFINE_CONTEXT_TURNS, MAX_SAVED_REFINE_TURNS, sanitizeRefineTurn, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
+import { isPlausiblePitchImage, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
@@ -19,18 +23,20 @@ import {
   MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchThemeIds, pitchVariants,
   type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind,
 } from '@/src/lib/pitch-v2/types';
-import { auditPitchDeck, autoFixPitchDeck, splitPitchDeckPage, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
+import { auditPitchDeck, autoFixPitchDeck, hasPitchVisualRegression, splitPitchDeckPage, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
 import { samplePhotos, SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
 import { DeckOverview } from './DeckOverview';
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { checkPitchBeforeSend, type CriticIssue } from '@/src/lib/pitch-v2/executive-critic';
-import { reusablePitchSlide, type TeamSlide } from '@/src/lib/pitch-v2/team-slides';
+import { canInsertTeamSlide, reusablePitchSlide, type TeamSlide } from '@/src/lib/pitch-v2/team-slides';
 import { ExecutiveCritic } from './ExecutiveCritic';
 import { SlideFrame } from './SlideFrame';
 import { useTeamSlides } from './useTeamSlides';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
 import { pitchDownload, pitchRequest, usePitchRequestLifetime } from './client';
+import type { PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
+import { InterviewNotices } from './GuidedInterview';
 import styles from './pitch-v2.module.css';
 
 import { themeNames, slideNames } from './labels';
@@ -388,8 +394,8 @@ function LayoutMenu({ slide, themeId, language, onChange }: { slide: PitchSlide;
   </ToolbarMenu>;
 }
 
-function TemplateGallery({ themeId, language, onInsert, team, onOpen, onDelete, pending }: {
-  themeId: PitchThemeId; language?: PitchLanguage; onInsert: (slide: PitchSlide, fromCatalog?: boolean) => void;
+function TemplateGallery({ themeId, language, business, onInsert, team, onOpen, onDelete, pending }: {
+  themeId: PitchThemeId; language?: PitchLanguage; business: boolean; onInsert: (slide: PitchSlide, fromCatalog?: boolean) => void;
   team: TeamSlide[]; onOpen: () => void; onDelete: (id: string) => void; pending: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -397,15 +403,19 @@ function TemplateGallery({ themeId, language, onInsert, team, onOpen, onDelete, 
   const closeButton = useRef<HTMLButtonElement>(null);
   const labelId = useId();
   const [open, setOpen] = useState(false);
-  const examples = useMemo(() => createSampleSiteSelectionDeck().slides, []);
+  const examples = useMemo(() => business ? [] : createSampleSiteSelectionDeck().slides, [business]);
   const showcase = useMemo(() => examples.filter(slide => slide.kind === 'dual-showcase' || slide.kind === 'credentials-team')
     .flatMap(slide => {
       const clean = reusablePitchSlide(slide);
       return clean ? [{ id: slide.id, slide: clean, canDelete: false }] : [];
     }).slice(0, 2), [examples]);
   const tiles = useMemo(() => slideGroups.map(group => ({
-    name: group.name, slides: group.kinds.map(kind => createSlide(kind, kind, examples, language)),
-  })), [examples, language]);
+    name: business && group.name === '财务与自由' ? '自由内容' : group.name,
+    slides: business ? group.kinds.filter(isBusinessSlideKind).map(kind => createBusinessSlide(kind, kind, themeId, language))
+      : group.kinds.map(kind => createSlide(kind, kind, examples, language)),
+  })).filter(group => group.slides.length), [business, examples, language, themeId]);
+  const eligible = team.filter(({ slide }) => canInsertTeamSlide(slide, business));
+  const saved = eligible.length ? eligible : showcase;
   useEffect(() => { if (open) closeButton.current?.focus(); }, [open]);
 
   function dismiss() {
@@ -436,10 +446,10 @@ function TemplateGallery({ themeId, language, onInsert, team, onOpen, onDelete, 
           <h2 id={labelId}>选择页面模板</h2>
           <button ref={closeButton} type="button" className={styles.button} aria-label="关闭模板画廊" onClick={dismiss}><X size={18} aria-hidden="true" /></button>
         </div>
-        <div className={styles.templateGroups}><section className={styles.templateGroup}>
+        <div className={styles.templateGroups}>{(!business || saved.length > 0) && <section className={styles.templateGroup}>
           <h3>团队收藏</h3>
           <div className={styles.templateGrid}>
-            {(team.length ? team : showcase).map(({ id, slide, canDelete }) => <div key={id} className={styles.teamTile}>
+            {saved.map(({ id, slide, canDelete }) => <div key={id} className={styles.teamTile}>
               <button type="button" className={styles.templateTile} aria-label={slide.title}
                 onClick={() => { onInsert({ ...slide, id: crypto.randomUUID() }); dismiss(); }}>
                 <SlideFrame page={presentationFromDeck({ title: slide.title, themeId, language, slides: [slide] }).slides[0]} thumbnail />
@@ -449,7 +459,7 @@ function TemplateGallery({ themeId, language, onInsert, team, onOpen, onDelete, 
                 title="删除收藏" disabled={pending} onClick={() => onDelete(id)}><Trash2 size={16} aria-hidden="true" /></button>}
             </div>)}
           </div>
-        </section>{tiles.map(group => <section key={group.name} className={styles.templateGroup}>
+        </section>}{tiles.map(group => <section key={group.name} className={styles.templateGroup}>
           <h3>{group.name}</h3>
           <div className={styles.templateGrid}>
             {group.slides.map(slide => <button key={slide.kind} type="button" className={styles.templateTile}
@@ -477,6 +487,21 @@ function filenameFrom(disposition: string | null, format: ExportFormat) {
 }
 
 const MAX_HISTORY = 40;
+type RefineTurn = PersistedRefineTurn & { refinedDeck?: PitchDeck };
+type PendingRefine = Pick<RefinePitchResult, 'deck' | 'focusSlideId'> & {
+  sourceSlideId: string; revision: number; input: string; turn: RefineTurn; gapId?: string;
+};
+
+function countAffectedPages(before: PitchDeck, after: PitchDeck) {
+  const pages = new Map(before.slides.map(page => [page.id, JSON.stringify(page)]));
+  let count = 0;
+  for (const page of after.slides) {
+    if (pages.get(page.id) !== JSON.stringify(page)) count++;
+    pages.delete(page.id);
+  }
+  return count + pages.size;
+}
+
 const quickRefinePrompts = [
   ['精简文字', '精简文字'],
   ['收紧语气', '语气更克制'],
@@ -612,27 +637,44 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, approvedProjectHref, teamAccount, teamProjectSource,
+  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
+  initialRefineHistory, onRefineHistoryChange,
 }: {
   initialDeck: PitchDeck;
   onBack?: () => void;
   onDeckChange?: (deck: PitchDeck) => void;
+  initialRefineHistory?: PersistedRefineTurn[];
+  onRefineHistoryChange?: (turns: PersistedRefineTurn[]) => void;
   onNew?: () => void;
   saveStatus?: string;
+  intakeNotices?: PitchInterviewProgress['notices'];
   approvedProjectHref?: string;
   teamAccount?: string;
   teamProjectSource?: true;
   downloadPlan?: PitchOutlinePlan | null;
   candidates?: OutlineBuildingCandidate[];
   onSyncBuildings?: (deck: PitchDeck, buildingIds: string[], signal: AbortSignal) => Promise<{ deck: PitchDeck; summary: string }>;
-  onRefine?: (input: { deck: PitchDeck; activeSlideId: string; scope: 'slide' | 'deck'; instruction: string }, signal: AbortSignal) => Promise<RefinePitchResult>;
+  onRefine?: (input: RefinePitchRequest, signal: AbortSignal) => Promise<RefinePitchResult>;
   loadBuildingPhotos?: (buildingIds: string[], signal: AbortSignal) => Promise<AuthorizedBuildingPhoto[]>;
 }) {
   const lifetime = usePitchRequestLifetime();
-  const [{ deck, past, future, revision }, setHistory] = useState({ deck: initialDeck, past: [] as PitchDeck[], future: [] as PitchDeck[], revision: 0 });
+  const [{ deck, past, future, revision, turns }, setHistory] = useState(() => {
+    const privateNotes = initialDeck.slides.flatMap(slide => slide.speakerNotes?.trim() || []);
+    return {
+      deck: initialDeck.scenario || !downloadPlan?.scenario ? initialDeck : { ...initialDeck, scenario: downloadPlan.scenario },
+      past: [] as PitchDeck[], future: [] as PitchDeck[], revision: 0,
+      turns: (initialRefineHistory ?? []).slice(-MAX_SAVED_REFINE_TURNS)
+        .map<RefineTurn>(turn => sanitizeRefineTurn(turn, privateNotes)),
+    };
+  });
+  const business = isBusinessPitchDeck(deck);
   useEffect(() => { onDeckChange?.(deck); }, [deck, onDeckChange]);
+  useEffect(() => {
+    onRefineHistoryChange?.(turns.map(({ instruction, summary, scope, slideId, affectedPages, undone }) => ({
+      instruction, summary, scope, slideId, affectedPages, undone,
+    })));
+  }, [onRefineHistoryChange, turns]);
   const [activePage, setActivePage] = useState({ id: initialDeck.slides[0].id, index: 0 });
-  const setActiveId = useCallback((id: string) => setActivePage(page => id === page.id ? page : { ...page, id }), []);
   const [presenting, setPresenting] = useState(false);
   const presentationButton = useRef<HTMLButtonElement>(null);
   const returningFromPresentation = useRef(false);
@@ -641,15 +683,23 @@ export function PitchStudioV2Preview({
   const [notice, setNotice] = useState('');
   const [refineScope, setRefineScope] = useState<'slide' | 'deck'>('slide');
   const [refineInput, setRefineInput] = useState('');
-  const [pendingRefine, setPendingRefine] = useState<(RefinePitchResult & { revision: number }) | null>(null);
+  const refineField = useRef<HTMLInputElement>(null);
+  const refineRequest = useRef<AbortController | null>(null);
+  const [gapTarget, setGapTarget] = useState<PitchGap>();
+  const [gapDrafts, setGapDrafts] = useState(() => new Map<string, string>());
+  const [refinePreview, setPendingRefine] = useState<PendingRefine | null>(null);
+  const [refineFeedback, setRefineFeedback] = useState<{ text: string; error?: boolean }>();
+  const [showRefineHistory, setShowRefineHistory] = useState(false);
+  const refineHistoryId = useId();
   const [checkSource, setCheckSource] = useState<'refine' | 'share'>();
   const team = useTeamSlides(teamAccount);
   const critic = useMemo(() => checkSource ? checkPitchBeforeSend(deck) : [], [checkSource, deck]);
-  const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
+  const gaps = useMemo(() => collectPitchGaps(deck), [deck]);
   const [buildingPhotos, setBuildingPhotos] = useState<AuthorizedBuildingPhoto[]>([]);
   const [showOverview, setShowOverview] = useState(false);
   const overviewButton = useRef<HTMLButtonElement>(null);
   const [showDirectory, setShowDirectory] = useState(false);
+  const directoryButton = useRef<HTMLButtonElement>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' }>();
   const [draggedId, setDraggedId] = useState<string>();
   const dragging = useRef<string | undefined>(undefined);
@@ -657,13 +707,75 @@ export function PitchStudioV2Preview({
   const found = deck.slides.findIndex(({ id }) => id === activePage.id);
   const activeIndex = found >= 0 ? found : Math.max(0, Math.min(activePage.index - 1, deck.slides.length - 1));
   const active = deck.slides[activeIndex];
+  const pendingRefine = refinePreview?.sourceSlideId === active.id ? refinePreview : null;
+  const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
   if (active.id !== activePage.id || activeIndex !== activePage.index) {
     setActivePage({ id: active.id, index: activeIndex });
   }
   const selectedPage = useRef<HTMLButtonElement>(null);
-  const auditIssues = useMemo(() => auditPitchDeck(deck), [deck]);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const imageSources = useMemo(() => JSON.stringify([...new Set(
+    [...deck.slides.flatMap(pitchSlideImages), deck.clientLogo].flatMap(image => image && isPlausiblePitchImage(image.src)
+      && (/^data:/i.test(image.src) || /\.(?:png|jpe?g|webp|avif)$/i.test(image.src)) ? [image.src] : []),
+  )]), [deck.slides, deck.clientLogo]);
+  useEffect(() => {
+    const images = (JSON.parse(imageSources) as string[]).map(src => {
+      const image = new Image();
+      image.onload = () => setFailedImages(current => {
+        if (!current.has(src)) return current;
+        const next = new Set(current);
+        next.delete(src);
+        return next;
+      });
+      image.onerror = () => setFailedImages(current => current.has(src) ? current : new Set([...current, src]));
+      image.src = /^data:|^\//i.test(src) ? src : `/${src}`;
+      return image;
+    });
+    return () => images.forEach(image => { image.onload = image.onerror = null; });
+  }, [imageSources]);
+  const auditIssues = useMemo(() => auditPitchDeck(deck, failedImages), [deck, failedImages]);
   const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
   const splitDeck = useMemo(() => splitPitchDeckPage(deck, active.id), [active.id, deck]);
+  const activeGap = refineScope === 'slide' && gapTarget?.slideId === active.id
+    ? gaps.find(gap => !gap.blocked && gap.id === gapTarget.id && gap.label === gapTarget.label && gap.value === gapTarget.value)
+    : undefined;
+  const currentRefineInput = activeGap ? gapDrafts.get(activeGap.id) ?? activeGap.instruction : refineInput;
+  const isGapPrefill = activeGap && currentRefineInput.trim() === activeGap.instruction.trim();
+  const latestTurn = turns.at(-1);
+  const canUndoRefine = past.length > 0 && latestTurn?.refinedDeck === deck && !latestTurn.undone;
+
+  const stopRefine = useCallback(() => {
+    const controller = refineRequest.current;
+    if (!controller) return false;
+    refineRequest.current = null;
+    controller.abort();
+    setBusy(null);
+    return true;
+  }, []);
+
+  const setActiveId = useCallback((id: string) => {
+    if (id === active.id) return;
+    stopRefine();
+    setPendingRefine(null);
+    setGapTarget(undefined);
+    setRefineFeedback(undefined);
+    setActivePage(page => ({ ...page, id }));
+  }, [active.id, stopRefine]);
+
+  const discardRefine = useCallback(() => {
+    setPendingRefine(null);
+    refineField.current?.focus();
+  }, []);
+
+  const cancelRefine = useCallback(() => {
+    if (!stopRefine()) return;
+    setRefineFeedback({ text: '改稿已取消。' });
+    refineField.current?.focus();
+  }, [stopRefine]);
+
+  useEffect(() => {
+    if (gapTarget) refineField.current?.focus();
+  }, [gapTarget]);
 
   useEffect(() => {
     if (!presenting && returningFromPresentation.current) {
@@ -672,30 +784,36 @@ export function PitchStudioV2Preview({
     }
   }, [presenting]);
 
-  const commitDeck = useCallback((updater: PitchDeck | ((current: PitchDeck) => PitchDeck), expectedRevision?: number) => {
+  const commitDeck = useCallback((updater: PitchDeck | ((current: PitchDeck) => PitchDeck), expectedRevision?: number, turn?: RefineTurn) => {
+    if (stopRefine()) setRefineFeedback({ text: '稿件已更新，请重新生成预览' });
     setHistory(current => {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) return current;
       const next = typeof updater === 'function' ? updater(current.deck) : updater;
       if (next === current.deck) return current;
-      return { deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: [], revision: current.revision + 1 };
+      return { ...current, deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: [], revision: current.revision + 1,
+        turns: turn ? [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] : current.turns };
     });
-  }, []);
+  }, [stopRefine]);
 
   const undo = useCallback(() => {
+    stopRefine();
     setHistory(current => {
       const prior = current.past.at(-1);
-      return prior ? { deck: prior, past: current.past.slice(0, -1), future: [current.deck, ...current.future.slice(0, MAX_HISTORY - 1)], revision: current.revision + 1 } : current;
+      return prior ? { ...current, deck: prior, past: current.past.slice(0, -1), future: [current.deck, ...current.future.slice(0, MAX_HISTORY - 1)],
+        revision: current.revision + 1, turns: current.turns.map(turn => turn.refinedDeck === current.deck ? { ...turn, undone: true } : turn) } : current;
     });
     setPendingRefine(null);
-  }, []);
+  }, [stopRefine]);
 
   const redo = useCallback(() => {
+    stopRefine();
     setHistory(current => {
       const [next, ...rest] = current.future;
-      return next ? { deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: rest, revision: current.revision + 1 } : current;
+      return next ? { ...current, deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: rest,
+        revision: current.revision + 1, turns: current.turns.map(turn => turn.refinedDeck === next ? { ...turn, undone: false } : turn) } : current;
     });
     setPendingRefine(null);
-  }, []);
+  }, [stopRefine]);
 
   const duplicate = useCallback((source: PitchSlide) => {
     const copy = { ...structuredClone(source), id: crypto.randomUUID() };
@@ -725,8 +843,12 @@ export function PitchStudioV2Preview({
           event.preventDefault();
           layer.open = false;
           layer.querySelector('summary')?.focus();
-        } else if (showDirectory) setShowDirectory(false);
-        else if (pendingRefine) setPendingRefine(null);
+        } else if (showDirectory) {
+          event.preventDefault();
+          setShowDirectory(false);
+          directoryButton.current?.focus();
+        } else if (pendingRefine) discardRefine();
+        else if (refineRequest.current) cancelRefine();
         return;
       }
       const command = event.metaKey || event.ctrlKey;
@@ -745,11 +867,15 @@ export function PitchStudioV2Preview({
         if (!next) return;
         event.preventDefault();
         setActiveId(next.id);
+        if (target === selectedPage.current) {
+          const buttons = root.querySelectorAll<HTMLButtonElement>(`.${styles.pageLink}`);
+          buttons[activeIndex + offset]?.focus();
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, activeIndex, deck.slides, duplicate, pendingRefine, redo, setActiveId, showDirectory, showOverview, undo]);
+  }, [active, activeIndex, cancelRefine, deck.slides, discardRefine, duplicate, pendingRefine, redo, setActiveId, showDirectory, showOverview, undo]);
 
   const candidateIdsKey = (candidates ?? []).map(c => c.id).join(',');
   useEffect(() => {
@@ -831,6 +957,7 @@ export function PitchStudioV2Preview({
   }
 
   function insert(slide: PitchSlide, fromCatalog = false) {
+    if (!fromCatalog && !canInsertTeamSlide(slide, business)) return;
     commitDeck(current => ({ ...current, slides: [...current.slides, slide] }));
     setActiveId(slide.id);
     if (fromCatalog && slide.kind === 'location-schematic' && candidates?.some(row => row.lat !== undefined && row.lng !== undefined)) {
@@ -868,33 +995,82 @@ export function PitchStudioV2Preview({
   }
 
   async function submitRefine(customInstruction?: string) {
-    const text = (customInstruction ?? refineInput).trim();
-    if (!text || busy) return;
-    const { signal } = lifetime.current;
-    setBusy('refine'); setMessage(''); setNotice(''); setPendingRefine(null);
+    const text = (customInstruction ?? currentRefineInput).trim();
+    if (text.length < 2 || (busy && busy !== 'refine') || refineRequest.current || (!customInstruction && isGapPrefill)) return;
+    const controller = new AbortController();
+    refineRequest.current = controller;
+    const signal = AbortSignal.any([lifetime.current.signal, controller.signal]);
+    const scope = refineScope;
+    const requestGap = customInstruction ? undefined : activeGap;
+    if (customInstruction) { setRefineInput(text); setGapTarget(undefined); }
+    setBusy('refine'); setRefineFeedback(undefined); setPendingRefine(null);
+    const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim() || []);
     try {
-      const payload = { deck, activeSlideId: active.id, scope: refineScope, instruction: text };
-      const result = onRefine ? await onRefine(payload, signal) : await refinePitchDeck(payload);
-      signal.throwIfAborted();
+      const history = turns.filter(turn => !turn.undone).slice(-MAX_REFINE_CONTEXT_TURNS)
+        .map(({ instruction, summary, scope, slideId }) => sanitizeRefineTurn({ instruction, summary, scope, slideId }, privateNotes));
+      const payload = { deck, activeSlideId: active.id, scope, instruction: text, scenario: deck.scenario, history, gapPath: requestGap?.path };
+      const result = onRefine ? await onRefine(payload, signal) : await refinePitchDeck(payload, { signal });
+      if (signal.aborted || refineRequest.current !== controller) return;
+      const { instruction: safeInstruction, summary } = sanitizeRefineTurn({ instruction: text, summary: result.summary }, privateNotes);
+      if (result.rejected) { setRefineFeedback({ text: summary, error: true }); return; }
+      const turn: RefineTurn = {
+        instruction: safeInstruction.slice(0, 600), summary: summary.slice(0, 400),
+        scope: result.appliedScope ?? scope, slideId: result.focusSlideId ?? active.id,
+        affectedPages: 0,
+      };
       if (result.changes.length) {
-        setPendingRefine({ ...result, revision });
+        if (hasPitchVisualRegression(deck, result.deck)) {
+          setRefineFeedback({ text: '本次修改会引起排版问题，已保留原稿。', error: true });
+          return;
+        }
+        const affectedPages = result.affectedSlideIds?.length ?? countAffectedPages(deck, result.deck);
+        setPendingRefine({ deck: result.deck, focusSlideId: result.focusSlideId, sourceSlideId: active.id, revision, input: text, gapId: requestGap?.id,
+          turn: { ...turn, affectedPages, refinedDeck: result.deck } });
       } else {
-        setNotice(result.summary);
+        setHistory(current => ({ ...current, turns: [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] }));
       }
-      if (!customInstruction) setRefineInput('');
     } catch (err) {
-      if (!signal.aborted) setMessage(err instanceof Error ? err.message : '改稿未能完成，请重试。');
+      if (!signal.aborted && refineRequest.current === controller) setRefineFeedback({ text: (err instanceof Error && cleanRefineHistoryText(err.message, privateNotes, text)) || '改稿未能完成，请重试。', error: true });
     } finally {
-      if (!signal.aborted) setBusy(null);
+      if (refineRequest.current === controller) {
+        refineRequest.current = null;
+        if (!signal.aborted) setBusy(null);
+      }
     }
   }
 
   function applyPendingRefine() {
     if (!pendingRefine || staleRefine) return;
-    commitDeck(pendingRefine.deck, pendingRefine.revision);
+    commitDeck(pendingRefine.deck, pendingRefine.revision, pendingRefine.turn);
     if (pendingRefine.focusSlideId) setActiveId(pendingRefine.focusSlideId);
-    setNotice(pendingRefine.summary);
+    const { gapId, input } = pendingRefine;
+    if (gapId) {
+      if (gapDrafts.get(gapId)?.trim() === input) {
+        setGapDrafts(drafts => {
+          const remaining = new Map(drafts);
+          remaining.delete(gapId);
+          return remaining;
+        });
+        if (gapTarget?.id === gapId) setGapTarget(undefined);
+      }
+    } else if (refineInput.trim() === input) {
+      setRefineInput('');
+    }
+    discardRefine();
+  }
+
+  function fillGap(gap: PitchGap) {
+    stopRefine();
+    setCheckSource(undefined);
+    const shareMenu = studio.current?.querySelector<HTMLDetailsElement>(`details.${styles.shareMenu}[open]`);
+    if (shareMenu) shareMenu.open = false;
+    setActiveId(gap.slideId);
+    setShowOverview(false);
+    setShowDirectory(false);
     setPendingRefine(null);
+    setRefineFeedback(undefined);
+    setRefineScope('slide');
+    setGapTarget({ ...gap });
   }
 
   function repairCritic(issue: CriticIssue) {
@@ -978,10 +1154,12 @@ export function PitchStudioV2Preview({
   return <main ref={studio} className={styles.studio} style={workspaceColors} data-editorial={editorial}>
     <div className={styles.workspace}>
       {(onBack || onNew) && <div className={styles.studioNavigation}>
+        <strong>PPT Studio</strong>
         {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
-        {onNew && <button type="button" className={styles.button} disabled={busy !== null} onClick={onNew}>新建提案</button>}
+        {onNew && <button type="button" className={styles.button} disabled={busy !== null} onClick={onNew}>新建 PPT</button>}
         {saveStatus && <span role="status">{saveStatus}</span>}
       </div>}
+      <InterviewNotices notices={intakeNotices} />
       <header className={styles.toolbar}>
         <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
           onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
@@ -994,14 +1172,14 @@ export function PitchStudioV2Preview({
               <Redo2 size={16} aria-hidden="true" />
             </button>
           </div>
-          {candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
+          {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
           <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
           <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
           <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />
           <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
             onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
           <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
-            checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} />} />
+            checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
           <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
             {busy === 'pptx' ? '生成中…' : '下载 PPT'}
           </button>
@@ -1017,7 +1195,7 @@ export function PitchStudioV2Preview({
         <aside className={styles.sidebar} aria-label="方案页码">
           <div className={styles.directoryHeading}>
             <h1>方案目录</h1><span>{deck.slides.length} 页</span>
-            <button type="button" className={`${styles.button} ${styles.directoryToggle}`} aria-expanded={showDirectory}
+            <button ref={directoryButton} type="button" className={`${styles.button} ${styles.directoryToggle}`} aria-expanded={showDirectory}
               onClick={() => { setShowOverview(false); setShowDirectory(open => !open); }}>目录 · {activeIndex + 1}/{deck.slides.length}<ChevronDown size={15} aria-hidden="true" /></button>
             <button ref={overviewButton} type="button" className={`${styles.button} ${styles.overviewToggle}`} aria-label="鸟瞰" aria-pressed={showOverview}
               onClick={toggleOverview}><Grid2X2 size={16} aria-hidden="true" /></button>
@@ -1046,7 +1224,12 @@ export function PitchStudioV2Preview({
                 onDrop={event => dropPage(event, slide.id)} onDragEnd={clearDrag}>
                 <button type="button" className={styles.pageLink} aria-current={slide.id === active.id ? 'page' : undefined}
                   ref={slide.id === active.id ? selectedPage : undefined}
-                  onClick={() => { setActiveId(slide.id); setShowDirectory(false); setShowOverview(false); }}>
+                  onClick={() => {
+                    setActiveId(slide.id);
+                    if (showDirectory) directoryButton.current?.focus();
+                    setShowDirectory(false);
+                    setShowOverview(false);
+                  }}>
                   <span className={styles.pageIndex}>{String(index + 1).padStart(2, '0')}</span>
                   <span className={styles.pageDescription}>
                     <strong>{plainPitchText(slide.title).replace(/\s+/g, ' ') || '未命名页面'}</strong>
@@ -1057,14 +1240,14 @@ export function PitchStudioV2Preview({
               </li>)}
             </ol>
           </nav>
-          <TemplateGallery themeId={deck.themeId} language={deck.language} onInsert={insert} team={team.items}
+          <TemplateGallery themeId={deck.themeId} language={deck.language} business={business} onInsert={insert} team={team.items}
             pending={team.busy} onOpen={() => void team.refresh()} onDelete={id => {
               void team.remove(id).then(result => { if (result) setNotice(result); });
             }} />
         </aside>
         <div className={styles.stage}>
           {showOverview && staticDeck ? <DeckOverview slides={staticDeck.slides} activeId={active.id} onMove={movePage}
-            onCopy={copyPages} onRemove={removePages} onOpen={id => { setActiveId(id); setShowOverview(false); }} /> : <>
+            onCopy={copyPages} onRemove={removePages} onOpen={id => { setActiveId(id); setShowOverview(false); overviewButton.current?.focus(); }} /> : <>
           <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
             <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
@@ -1083,37 +1266,69 @@ export function PitchStudioV2Preview({
             </details>
           </section>
           <section className={styles.refineBar} aria-label="一句话 AI 改稿">
+            {latestTurn && <div className={styles.refineConversation}>
+              <button type="button" className={`${styles.textButton} ${styles.refineHistoryToggle}`} aria-expanded={showRefineHistory}
+                aria-controls={refineHistoryId} onClick={() => setShowRefineHistory(value => !value)}>
+                <ChevronDown size={15} aria-hidden="true" />改稿记录 <span>{turns.length} 轮</span>
+              </button>
+              <ol className={styles.refineHistory} id={refineHistoryId} aria-label="改稿对话" hidden={!showRefineHistory}>
+                  {turns.slice().reverse().map((turn, index) => <li key={index}>
+                    <strong>{turn.instruction}</strong>
+                    <p>{turn.summary}</p>
+                    <span>{turn.scope === 'deck' ? '整套' : '单页'} · 影响 {turn.affectedPages} 页{turn.undone ? ' · 已撤销' : ''}</span>
+                  </li>)}
+              </ol>
+              <div className={styles.refineLatest}>
+                <span role="status">{latestTurn.undone ? '上次改稿已撤销' : `上次影响 ${latestTurn.affectedPages} 页`}</span>
+                {canUndoRefine && <button type="button" className={styles.textButton} disabled={busy !== null} onClick={undo}>
+                  <Undo2 size={15} aria-hidden="true" />撤销本次改稿
+                </button>}
+              </div>
+            </div>}
             {pendingRefine && <div className={styles.refinePreview} role="region" aria-label="改稿预览">
               <div>
                 {staleRefine ? <strong role="status">稿件已更新，请重新生成预览</strong> : <>
-                  <strong>{pendingRefine.summary}</strong>
-                  <ul>{pendingRefine.changes.map(item => <li key={item}>{item}</li>)}</ul>
+                  <strong>影响 {pendingRefine.turn.affectedPages} 页</strong>
+                  <p role="status">{pendingRefine.turn.summary}</p>
                 </>}
               </div>
               <div className={styles.refinePreviewActions}>
                 <button type="button" className={`${styles.button} ${styles.primary} ${styles.compactBtn}`} disabled={staleRefine} onClick={applyPendingRefine}>应用改动</button>
-                <button type="button" className={`${styles.button} ${styles.compactBtn}`} onClick={() => setPendingRefine(null)}>放弃</button>
+                <button type="button" className={`${styles.button} ${styles.compactBtn}`} onClick={discardRefine}>放弃</button>
               </div>
             </div>}
             <form className={styles.refineForm} onSubmit={event => { event.preventDefault(); void submitRefine(); }}>
               <div className={styles.scopeToggle} role="group" aria-label="改稿范围">
-                <button type="button" aria-pressed={refineScope === 'slide'} onClick={() => setRefineScope('slide')}>改当前页</button>
-                <button type="button" aria-pressed={refineScope === 'deck'} onClick={() => setRefineScope('deck')}>改整套</button>
+                <button type="button" disabled={busy !== null} aria-pressed={refineScope === 'slide'} onClick={() => setRefineScope('slide')}>改当前页</button>
+                <button type="button" disabled={busy !== null} aria-pressed={refineScope === 'deck'} onClick={() => setRefineScope('deck')}>改整套</button>
               </div>
-              <input type="text" value={refineInput} maxLength={400} disabled={busy !== null}
+              <input ref={refineField} type="text" value={currentRefineInput} maxLength={600} readOnly={busy !== null}
                 aria-label="一句话改稿要求"
                 placeholder="输入改稿要求"
-                onChange={event => setRefineInput(event.target.value)} />
-              <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={busy !== null || !refineInput.trim()}>
-                <Sparkles size={15} aria-hidden="true" />{busy === 'refine' ? '调整中…' : '调整'}
-              </button>
+                onChange={event => {
+                  const value = event.target.value;
+                  if (activeGap) setGapDrafts(drafts => new Map(drafts).set(activeGap.id, value));
+                  else setRefineInput(value);
+                }} />
+              {busy === 'refine' ? <button type="button" className={styles.button} onClick={cancelRefine}>
+                <X size={15} aria-hidden="true" />取消改稿
+              </button> : <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={busy !== null || currentRefineInput.trim().length < 2 || isGapPrefill}>
+                <Sparkles size={15} aria-hidden="true" />{refineFeedback?.error ? '重试' : '调整'}
+              </button>}
             </form>
+            {busy === 'refine' && <p className={styles.refineFeedback} role="status">正在改稿…</p>}
+            {refineFeedback && <p className={styles.refineFeedback} role={refineFeedback.error ? 'alert' : 'status'}>{refineFeedback.text}</p>}
+            {!refineFeedback && !busy && !pendingRefine && latestTurn && !latestTurn.refinedDeck && !latestTurn.affectedPages &&
+              <p className={styles.refineFeedback} role="status">{latestTurn.summary}</p>}
             <div className={styles.refineChips} aria-label="常用改稿指令">
-              {quickRefinePrompts.map(([label, instruction]) => <button key={label} type="button" disabled={busy !== null}
+              {(business ? [...quickRefinePrompts.slice(0, 2), ['加要点页', '加一页要点']] : quickRefinePrompts).map(([label, instruction]) => <button key={label} type="button" disabled={busy !== null}
                 onClick={() => void submitRefine(instruction)}>{label}</button>)}
-              <button type="button" onClick={() => setCheckSource('refine')}>发前检查</button>
+              <button className={styles.refineCheck} type="button" aria-expanded={checkSource === 'refine'}
+                onClick={() => setCheckSource(source => source === 'refine' ? undefined : 'refine')}>
+                发前检查{gaps.length > 0 && ` · ${gaps.length} 项待补充`}
+              </button>
             </div>
-            {checkSource === 'refine' && <ExecutiveCritic issues={critic} onApply={repairCritic} />}
+            {checkSource === 'refine' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />}
           </section>
           </>}
         </div>

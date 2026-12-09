@@ -38,6 +38,7 @@ describe('方案工作台', () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}));
     vi.stubGlobal('fetch', fetchMock);
     render(<PitchWorkbench userId="timeout-test" />);
+    fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
     const prompt = await screen.findByLabelText('客户需求');
     vi.useFakeTimers();
     fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
@@ -176,6 +177,23 @@ describe('方案工作台', () => {
     expect(directory.getAllByRole('listitem')).toHaveLength(48);
     expect(screen.queryByLabelText('页面副标题')).toBeNull();
   }, 60_000);
+
+  it('内部汇报的加页菜单提供空白业务版式，不显示办公租赁样例', () => {
+    const saved = vi.fn();
+    render(<PitchStudioV2Preview initialDeck={{ title: '区域经营汇报', scenario: 'executive-report', themeId: 'colliers-official', slides: [
+      { id: 'report', title: '区域经营汇报', kind: 'freeform', variant: 'two-column-story', sections: [{ heading: '已确认', body: '季度培训计划' }] },
+    ] }} onDeckChange={saved} />);
+    fireEvent.click(screen.getByRole('button', { name: '加一页' }));
+    const gallery = within(screen.getByRole('dialog', { name: '选择页面模板' }));
+    expect(gallery.queryByText('团队收藏')).toBeNull();
+    expect(gallery.queryByRole('button', { name: '租赁成本瀑布' })).toBeNull();
+    expect(gallery.queryByRole('button', { name: '多楼画廊' })).toBeNull();
+    fireEvent.click(gallery.getByRole('button', { name: '执行摘要' }));
+    const deck = saved.mock.lastCall![0];
+    expect(deck.scenario).toBe('executive-report');
+    expect(deck.slides[1]).toMatchObject({ kind: 'executive-summary', verdict: '—' });
+    expect(JSON.stringify(deck.slides[1])).not.toMatch(/国贸|面积|租金|4,200|目标迁入/);
+  });
 
   it('直接换楼图和改评分，切换排法后保留内容与复算结果', async () => {
     const user = userEvent.setup();

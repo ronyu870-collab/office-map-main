@@ -9,9 +9,10 @@ import { isPitchClientLogo } from './client-logo';
 import { encodePitchRuns, plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
+import { normalizePitchChart } from './chart-safety';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
 import { estimatePitchTextWidth, wrapPitchTextRuns } from './text-layout';
-import type { PitchChart, PitchDeck, PitchMedia, PitchSlide, PitchThemeId } from './types';
+import { PITCH_COMPARISON_HORIZONTAL_LIMIT, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from './types';
 
 interface PitchPalette {
   canvas: string;
@@ -145,7 +146,8 @@ type Note = { heading: string; body: string };
 type Fact = { label: string; value: string };
 type Metric = Fact & { detail?: string };
 type SurfaceOptions = Pick<Extract<PitchMark, { kind: 'surface' }>, 'shape' | 'opacity'>;
-const decimal = (value: number, digits = 1) => value.toLocaleString('en-US', { maximumFractionDigits: digits });
+const decimal = (value: number, digits = 1) => Math.abs(value) >= 1e8 ? value.toExponential(digits)
+  : value.toLocaleString('en-US', { maximumFractionDigits: digits });
 export const pitchCostDecimal = (value: number) => value.toLocaleString('en-US', {
   minimumFractionDigits: 1, maximumFractionDigits: 1,
 });
@@ -185,7 +187,7 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
   const costsInWan = bars.every(bar => /万元|× 10k|RMB 10k/.test(bar.totalLabel));
   const unit = slide.barsUnit ?? (costsInWan ? '万元' : '数值');
   const divisor = /万元|RMB 10k/.test(unit) ? 10000 : 1;
-  return {
+  return normalizePitchChart({
     type: 'stacked-bar', unit: unit === '万元' ? pitchCopy(language, '万元', 'RMB 10k') : unit === '数值' ? pitchCopy(language, '数值', 'Value') : unit,
     focusIndex: Math.max(0, bars.findIndex(bar => !bar.muted)),
     categories: bars.map(bar => plainPitchText(bar.name)),
@@ -193,7 +195,7 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
       { name: slide.barsLegend?.[0] ?? pitchCopy(language, '第一项', 'Series 1'), values: bars.map(bar => bar.primary / divisor) },
       { name: slide.barsLegend?.[1] ?? pitchCopy(language, '第二项', 'Series 2'), values: bars.map(bar => (bar.secondary ?? 0) / divisor) },
     ],
-  };
+  });
 }
 
 /** Builds one layout in points for both native export formats. */
@@ -267,7 +269,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   function table(box: PitchBox, columns: PitchTableColumn[], rows: string[][], rowHeight: number, showHeader = true, highlightRows?: number[]) {
     marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader, highlightRows });
   }
-  function chart(data: PitchChart, box: PitchBox) {
+  function chart(input: PitchChart, box: PitchBox) {
+    const data = normalizePitchChart(input);
     if (data.type === 'waterfall') {
       marks.push({ kind: 'chart', chart: data, box });
     } else {
@@ -302,14 +305,16 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     });
   }
 
-  function metric(item: Metric, box: PitchBox, size: number, dark = false) {
-    write(item.label, { ...box, h: 24 }, type.body, dark ? darkMuted : secondary);
+  function metric(item: Metric, box: PitchBox, size: number, wrapValue = false) {
+    write(item.label, { ...box, h: 24 }, type.body, secondary);
     const units = [...plainPitchText(item.value)].reduce((sum, ch) => sum + (/[\u3000-\u9fff\uff00-\uffef㎡]/.test(ch) ? 1.05 : 0.62), 0);
     const fitted = Math.max(18, Math.min(size, Math.floor((box.w / Math.max(units, 1)) * 1.02)));
-    const valueHeight = fitted * 1.28;
-    write(item.value, { ...box, y: box.y + 26, h: valueHeight }, fitted, dark ? darkAccent : accent, true);
+    const fontSize = wrapValue ? Math.max(22, fitted) : fitted;
+    const lines = wrapValue ? wrapPitchTextRuns(item.value, box.w - 1, text => estimatePitchTextWidth(text, fontSize)).length : 1;
+    const valueHeight = wrapValue ? Math.min(box.h - (item.detail ? 54 : 26), Math.ceil(fontSize * (1.28 + (lines - 1) * 1.31))) : fontSize * 1.28;
+    write(item.value, { ...box, y: box.y + 26, h: valueHeight }, fontSize, accent, true);
     if (item.detail) {
-      write(item.detail, { ...box, y: box.y + 34 + valueHeight, h: Math.max(20, box.h - 34 - valueHeight) }, type.caption, dark ? darkMuted : secondary);
+      write(item.detail, { ...box, y: box.y + 34 + valueHeight, h: Math.max(20, box.h - 34 - valueHeight) }, type.caption, secondary);
     }
   }
   function band(value: string, y = 398, dark = true) {
@@ -328,13 +333,15 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 
   const fullBleed = slide.kind === 'cover' && (slide.variant === 'full-bleed-hero' || slide.variant === 'colliers-horizon');
   const serifTitle = usesSerifTitle(deck.themeId);
+  const stackingPurpose = slide.kind === 'stacking-plan' && slide.stackingReference ? slide.subtitle : undefined;
   const customHeader = isBidKind(slide.kind) || isColliersBidKind(slide.kind)
     || slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'chapter-divider'
     || slide.kind === 'executive-summary' || slide.kind === 'dual-showcase' || slide.kind === 'credentials-team' || slide.kind === 'closing-contact';
   if (!customHeader) {
-    write(slide.title, { x: margin, y: 46, w: contentWidth, h: slide.subtitle ? 40 : 75 }, type.title, ink, true, 'left', serifTitle);
+    const subtitle = stackingPurpose ? undefined : slide.subtitle;
+    write(slide.title, { x: margin, y: 46, w: contentWidth, h: subtitle ? 40 : 75 }, type.title, ink, true, 'left', serifTitle);
     if (isFlagshipTheme(deck.themeId)) rule(margin, 37, contentWidth, accent, 1.5);
-    if (slide.subtitle) write(slide.subtitle, { x: margin, y: 92, w: contentWidth, h: 33 }, type.body, secondary);
+    if (subtitle) write(subtitle, { x: margin, y: 92, w: contentWidth, h: 33 }, type.body, secondary);
   }
 
   switch (slide.kind) {
@@ -362,7 +369,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(slide.recommendation, { x: 48, y: international ? 350 : 336, w: 460, h: 64 }, 14, darkSub);
           rule(48, 444, 460, darkRule, .75);
           const dateMeta = slide.subtitle ?? slide.meta?.[0]?.value ?? '';
-          write(tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`), { x: 48, y: 458, w: 260, h: 22 }, 14, darkText, true);
+          write(tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN), { x: 48, y: 458, w: 260, h: 22 }, 14, darkText, true);
           if (dateMeta) write(dateMeta, { x: 48, y: 482, w: 260, h: 22 }, 14, darkSub);
           write(COLLIERS_TAGLINE, { x: 318, y: 482, w: 190, h: 22 }, 14, darkSub, false, 'right');
           return { language, palette, chartColors: theme.chart, highlightSoft, marks };
@@ -379,7 +386,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const fallback = colliersDefaultMedia(useMidnight ? 'cover-midnight' : 'cover-editorial');
         photo(slide.image ?? fallback, { x: split, y: 0, w: width - split, h: pitchCanvas.height }, bg);
         marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: colliersAccent, thickness: 1.5 });
-        const titleSize = international ? 25 : 27;
+        const defaultTitleSize = international ? 25 : 27;
+        const title = plainPitchText(slide.title);
+        const titleWidth = estimatePitchTextWidth(title, defaultTitleSize);
+        const titleSize = !title.includes('\n') && titleWidth > copyW && titleWidth <= copyW * 1.12
+          ? Math.floor(defaultTitleSize * (copyW - 2) / titleWidth) : defaultTitleSize;
         const titleLines = Math.min(3, Math.max(1, wrapPitchTextRuns(slide.title, copyW, text => estimatePitchTextWidth(text, titleSize)).length));
         const titleTop = titleLines >= 3 ? 210 : titleLines === 2 ? 236 : 264;
         const titleH = Math.ceil(titleLines * titleSize * 1.31 + titleSize * 0.28);
@@ -390,7 +401,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         write(slide.recommendation, { x: 40, y: recTop, w: copyW, h: Math.max(44, 424 - recTop) }, 14, subColor);
         rule(40, 434, copyW, lineColor, .75);
         const meta = slide.meta ?? [];
-        const leftMeta = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
+        const leftMeta = meta[0] ? `${meta[0].label}  ${meta[0].value}` : tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN);
         const secondMeta = meta[1] ? `${meta[1].label}  ${meta[1].value}` : '';
         const dateLine = slide.subtitle ?? '';
         if (secondMeta) {
@@ -505,7 +516,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         }
       });
       rule(rightX, 482, rightW, borderColor, .75);
-      write(tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问服务`, `${COLLIERS_BRAND_EN} Advisory`), { x: rightX, y: 492, w: rightW - 60, h: 22 }, 14, mutedColor);
+      write(tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN), { x: rightX, y: 492, w: rightW - 60, h: 22 }, 14, mutedColor);
       write(String(pageIndex + 1).padStart(2, '0'), { x: rightX + rightW - 44, y: 492, w: 44, h: 22 }, 14, mutedColor, false, 'right');
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
@@ -522,8 +533,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const span = leftWidth / metrics.length;
         const x = left + i * span;
         if (i) marks.push({ kind: 'line', x1: x - 14, y1: 103, x2: x - 14, y2: 170, color: line, thickness: .75 });
-        write(item.value, { x, y: 101, w: span - 20, h: 47 }, 37, i ? ink : accent, true);
-        write(item.delta ? item.label + ' · ' + item.delta : item.label, { x, y: bilingual ? 147 : 155, w: span - 21, h: bilingual ? 36 : 24 }, 14, secondary);
+        const w = span - 20;
+        const units = Math.max(1, estimatePitchTextWidth(plainPitchText(item.value), 1));
+        const size = Math.max(22, Math.min(37, Math.floor((w - 1) / units)));
+        write(item.value, { x, y: 97, w, h: 57 }, size, i ? ink : accent, true);
+        write(item.delta ? item.label + ' · ' + item.delta : item.label, { x, y: 156, w: span - 21, h: bilingual ? 36 : 24 }, 14, secondary);
       });
       const data = summaryStackedChart(slide, language);
       if (data) {
@@ -544,9 +558,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       } else {
         if (slide.image) photo(slide.image, { x: left, y: 196, w: leftWidth, h: 129 });
         slide.rationale.forEach((item, i) => {
-          const y = (slide.image ? 337 : 199) + i * 50;
+          const y = slide.image ? 337 + i * 50 : 199 + i * 63;
           write(item.heading, { x: left, y, w: leftWidth, h: 20 }, 14, ink, true);
-          write(item.body, { x: left, y: y + 21, w: leftWidth, h: 32 }, 14, secondary);
+          write(item.body, { x: left, y: y + 21, w: leftWidth, h: slide.image ? 32 : 39 }, 14, secondary);
         });
       }
       write(tr('推进路线', 'Next steps'), { x: right, y: 40, w: rightWidth, h: 24 }, 14, ink, true);
@@ -721,6 +735,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         stackFacts(slide.commutes, commuteStep, false, compact);
       } else {
         stackFacts(slide.specs, 47);
+        if (stackingPurpose) {
+          const end = graphic.y + graphic.h - (slide.delivery ? 36 : 0);
+          rule(railX, y, railW);
+          write(tr('验收与核对事项', 'Acceptance checks'), { x: railX, y: y + 11, w: railW, h: 21 }, 14, ink, true);
+          write(stackingPurpose, { x: railX, y: y + 35, w: railW, h: end - y - 35 }, 14, secondary);
+        }
         if (slide.delivery) {
           y = graphic.y + graphic.h - 28;
           stackFacts([slide.delivery], 28, true);
@@ -776,7 +796,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         if (slide.message) write(slide.message, { x: 52, y: 306, w: 480, h: 46 }, 14, colliersBrandColors.darkMuted);
         rule(52, 474, width - 104, colliersBrandColors.darkLine, .75);
         write(COLLIERS_WEBSITE, { x: 52, y: 486, w: 240, h: 22 }, 14, colliersBrandColors.darkMuted);
-        write(tr(`${COLLIERS_BRAND_ZH} · 中国区`, `${COLLIERS_BRAND_EN} China`), { x: width - 292, y: 486, w: 240, h: 22 }, 14, colliersBrandColors.darkMuted, false, 'right');
+        write(tr(`${COLLIERS_BRAND_ZH} · 中国区`, `${COLLIERS_BRAND_EN} China`), { x: width - 340, y: 486, w: 288, h: 22 }, 14, colliersBrandColors.darkMuted, false, 'right');
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
       }
       if (slide.variant === 'colliers-advisory') {
@@ -826,7 +846,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const x = margin + (anchored ? anchorWidth + gap : 0);
         if (anchored) {
           fill({ x: margin, y: contentTop, w: anchorWidth, h: 307 }, darkSurface);
-          write(lead.heading, { x: margin + 24, y: 179, w: anchorWidth - 48, h: 102 }, 33, darkAccent, true);
+          const headingWidth = anchorWidth - 48;
+          const headingSize = estimatePitchTextWidth(plainPitchText(lead.heading), 33) > headingWidth * 1.85 ? 26 : 33;
+          write(lead.heading, { x: margin + 24, y: 179, w: headingWidth, h: 106 }, headingSize, darkAccent, true);
           write(lead.body, { x: margin + 24, y: 291, w: anchorWidth - 48, h: 130 }, 17, darkInk);
         }
         const columns = Math.min(anchored ? 2 : 3, items.length);
@@ -924,9 +946,25 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'comparison': {
       const label = (value: string | number | undefined) => typeof value === 'number' ? decimal(value, 2) : value ?? '—';
       const count = slide.columns.length;
+      if (!slide.options.length) {
+        write(tr('暂无可比数据', 'No comparable data'), { x: margin, y: contentTop, w: contentWidth, h: 32 }, type.body, secondary);
+        break;
+      }
+      if (count > PITCH_COMPARISON_HORIZONTAL_LIMIT) {
+        const labelWidth = 215;
+        const columns = [{ label: tr('对比项目', 'Criteria'), width: labelWidth }, ...slide.options.map(option => ({
+          label: option.recommended ? `${option.name} · ${tr('首选', 'Preferred')}` : option.name,
+          width: (contentWidth - labelWidth) / slide.options.length,
+        }))];
+        const rows = slide.columns.map(column => [column.label, ...slide.options.map(option =>
+          label(Object.hasOwn(option.values, column.key) ? option.values[column.key] : undefined))]);
+        table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * 31 }, columns, rows, 31);
+        break;
+      }
       const optionRows = slide.options.map(({ name, values }) => [name, ...slide.columns.map(({ key }) => label(Object.hasOwn(values, key) ? values[key] : undefined))]);
       if (slide.variant === 'matrix-table') {
-        const weights = slide.columns.map(({ numeric, label }) => numeric ? 1 : label === '商圈' ? 1.2 : label.length <= 2 ? .95 : 1.45);
+        const weights = slide.columns.map(({ numeric, label }) => numeric ? (label.length > 8 ? 1.4 : 1)
+          : label === '商圈' ? 1.2 : label.length <= 2 ? .95 : 1.45);
         const nameWidth = 156;
         const remaining = contentWidth - nameWidth;
         const totalWeight = weights.reduce((a, b) => a + b, 0);
@@ -1161,7 +1199,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const others = slide.metrics.slice(1);
       const featuredWidth = others.length ? 418 : contentWidth;
       if (featured) {
-        metric(slide.metrics[0], { x: margin, y: 140, w: featuredWidth - 24, h: 194 }, 41);
+        metric(slide.metrics[0], { x: margin, y: 140, w: featuredWidth - 24, h: 194 }, 41, true);
       }
       const items = featured ? others : slide.metrics;
       const left = featured ? margin + featuredWidth + 15 : margin;
@@ -1177,7 +1215,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(item.value, { x: x + w * .46, y: y + 12, w: w * .54 - 16, h: 38 }, 14, accent, true, 'right');
           if (item.detail) write(item.detail, { x: x + 16, y: y + 44, w: w - 32, h: 25 }, type.caption, secondary);
         } else {
-          metric(item, { x: x + 18, y: y + 44, w: w - 36, h: 170 }, 41);
+          metric(item, { x: x + 18, y: y + 44, w: w - 36, h: 170 }, 41, true);
         }
       });
       band(slide.conclusion, 396, !featured);
@@ -1352,27 +1390,28 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           highlight: slide.outcome,
         }];
         const kpiTop = 112;
+        const scale = records[0]?.scale ?? slide.facts[2]?.value;
         const summaryCards = [
-          { icon: 'trophy' as ColliersIconId, label: tr('精选代表案例', 'Featured mandates'), value: `${records.length} ${tr('项标杆成交', 'mandates')}` },
-          { icon: 'office-tower' as ColliersIconId, label: tr('主力服务规模', 'Lead mandate scale'), value: records[0]?.scale ?? slide.facts[2]?.value ?? '—' },
-          { icon: 'accelerate-up' as ColliersIconId, label: tr('代表量化成果', 'Headline outcome'), value: records[0]?.highlight ?? slide.outcome },
+          { icon: 'trophy' as ColliersIconId, label: tr('案例数量', 'Case count'), value: String(records.length) },
+          { icon: 'accelerate-up' as ColliersIconId, label: tr('代表成果', 'Headline outcome'), value: records[0]?.highlight ?? slide.outcome },
+          ...(scale && scale !== '—' ? [{ icon: 'office-tower' as ColliersIconId, label: tr('项目规模', 'Project scale'), value: scale }] : []),
         ];
         summaryCards.forEach((card, ci) => {
-          const cx = margin + ci * (contentWidth / 3);
-          const cw = contentWidth / 3 - 14;
+          const cx = margin + ci * (contentWidth / summaryCards.length);
+          const cw = contentWidth / summaryCards.length - 14;
           if (ci) marks.push({ kind: 'line', x1: cx - 10, y1: kpiTop + 4, x2: cx - 10, y2: kpiTop + 56, color: line, thickness: .75 });
           brandIcon(card.icon, cx, kpiTop + 4, 20, ci === 0 ? 'cobalt' : 'ink');
           write(card.label, { x: cx + 28, y: kpiTop + 4, w: cw - 28, h: 20 }, 14, secondary);
-          write(card.value, { x: cx + 28, y: kpiTop + 28, w: cw - 28, h: 36 }, 15, ci === 0 ? accent : ink, true);
+          write(card.value, { x: cx + 28, y: kpiTop + 27, w: cw - 28, h: 38 }, 15, ci === 0 ? accent : ink, true);
         });
         rule(margin, 178, contentWidth, line, .75);
         const cols: PitchTableColumn[] = [
           { label: tr('客户与项目', 'Client'), width: 204 },
-          { label: tr('商圈 / 规模', 'Location & scale'), width: 176 },
-          { label: tr('服务类型', 'Service'), width: 152 },
-          { label: tr('交付成果', 'Key outcome'), width: contentWidth - 532 },
+          { label: tr('地点 / 规模', 'Location & scale'), width: 176 },
+          { label: tr('服务类型', 'Service'), width: 180 },
+          { label: tr('交付成果', 'Key outcome'), width: contentWidth - 560 },
         ];
-        const rows = records.slice(0, 4).map(r => [r.client, `${r.location} · ${r.scale}`, r.service, r.highlight]);
+        const rows = records.slice(0, 4).map(r => [r.client, [r.location, r.scale].filter(value => value !== '—').join(' · ') || '—', r.service, r.highlight]);
         table({ x: margin, y: 190, w: contentWidth, h: 274 }, cols, rows, Math.min(54, 268 / (rows.length + 1)), true, [0]);
         rule(margin, 478, contentWidth, line, .75);
         write(slide.sourceNote ?? tr(`${COLLIERS_BRAND_ZH} · 精选成交业绩`, `${COLLIERS_BRAND_EN} · Selected Track Record`), { x: margin, y: 488, w: contentWidth - 60, h: 24 }, 14, secondary);
@@ -1474,40 +1513,59 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const colW = gridW / periods.length;
       const headerY = 122;
       const bodyTop = 158;
-      const rowH = Math.min(86, 268 / streams.length);
+      const rows = streams.map(stream => {
+        const trackEnds: number[] = [];
+        const tasks = [...stream.tasks].sort((a, b) => a.start - b.start).map(task => {
+          const start = Math.min(periods.length - 1, task.start);
+          const span = Math.min(periods.length - start, task.span);
+          const track = trackEnds.findIndex(end => end <= start);
+          const lane = track === -1 ? trackEnds.length : track;
+          trackEnds[lane] = start + span;
+          return { ...task, start, span, lane };
+        });
+        return { name: stream.name, tasks, lanes: trackEnds.length };
+      });
+      const laneCount = rows.reduce((sum, row) => sum + row.lanes, 0);
+      const laneH = Math.min(86, 268 / laneCount);
       const streamIcons: readonly ColliersIconId[] = ['contract-sign', 'blueprint-ruler', 'project-gear', 'key-handover'];
-      write(tr('专业工作流', 'Workstream'), { x: margin, y: headerY + 4, w: labelW - 12, h: 24 }, 14, secondary, true);
+      write(tr('工作流', 'Workstream'), { x: margin, y: headerY + 4, w: labelW - 12, h: 24 }, 14, secondary, true);
       periods.forEach((period, pi) => {
         const px = gridX + pi * colW;
         write(period, { x: px + 4, y: headerY + 4, w: colW - 8, h: 24 }, 14, ink, true, 'center');
-        marks.push({ kind: 'line', x1: px, y1: bodyTop, x2: px, y2: bodyTop + streams.length * rowH, color: line, thickness: .75, dashed: true });
+        marks.push({ kind: 'line', x1: px, y1: bodyTop, x2: px, y2: bodyTop + laneCount * laneH, color: line, thickness: .75, dashed: true });
       });
       rule(margin, bodyTop, contentWidth, ink, 1.25);
-      streams.forEach((stream, si) => {
-        const sy = bodyTop + si * rowH;
+      let sy = bodyTop;
+      rows.forEach((stream, si) => {
+        const rowH = stream.lanes * laneH;
         if (si) rule(margin, sy, contentWidth, line, .75);
         const midY = sy + Math.round((rowH - 22) / 2);
         brandIcon(streamIcons[si % streamIcons.length], margin, midY, 18, si === 0 ? 'cobalt' : 'ink');
         write(stream.name, { x: margin + 24, y: midY, w: labelW - 34, h: 26 }, 14, ink, true);
         stream.tasks.forEach((task) => {
-          const start = Math.max(0, Math.min(periods.length - 1, task.start));
-          const span = Math.max(1, Math.min(periods.length - start, task.span));
-          const bx = gridX + start * colW + 4;
-          const bw = span * colW - 8;
+          const bx = gridX + task.start * colW + 4;
+          const bw = task.span * colW - 8;
+          const trackY = sy + task.lane * laneH;
           const isFocus = Boolean(task.milestone);
           if (slide.variant === 'phased-workstreams') {
-            fill({ x: bx, y: sy + 10, w: bw, h: rowH - 20 }, isFocus ? highlightSoft : soft, { shape: 'rectangle' });
-            if (isFocus) fill({ x: bx, y: sy + 10, w: 2.5, h: rowH - 20 }, accent, { shape: 'rectangle' });
-            write(task.label, { x: bx + 8, y: sy + 18, w: bw - 14, h: rowH - 30 }, 14, isFocus ? accent : ink, isFocus);
+            const inset = Math.min(10, (laneH - 19) / 2);
+            const h = laneH - 2 * inset;
+            const y = trackY + inset;
+            const padding = Math.min(8, (h - 17) / 2);
+            fill({ x: bx, y, w: bw, h }, isFocus ? highlightSoft : soft, { shape: 'rectangle' });
+            if (isFocus) fill({ x: bx, y, w: 2.5, h }, accent, { shape: 'rectangle' });
+            write(task.label, { x: bx + 8, y: y + padding, w: bw - 14, h: h - 2 * padding }, 14, isFocus ? accent : ink, isFocus);
           } else {
-            const barH = 38;
-            const barY = sy + Math.round((rowH - barH) / 2);
+            const barH = Math.min(38, laneH - 4);
+            const barY = trackY + Math.round((laneH - barH) / 2);
+            const padding = Math.min(9, (barH - 16) / 2);
             const barColor = isFocus ? accent : si === 0 ? darkSurface : soft;
             const barInk = isFocus || si === 0 ? darkInk : ink;
             fill({ x: bx, y: barY, w: bw, h: barH }, barColor, { shape: 'rectangle' });
-            write(task.label, { x: bx + 4, y: barY + 9, w: bw - 8, h: barH - 12 }, 13, barInk, isFocus || si === 0, 'center');
+            write(task.label, { x: bx + 4, y: barY + padding, w: bw - 8, h: barH - 2 * padding }, 13, barInk, isFocus || si === 0, 'center');
           }
         });
+        sy += rowH;
       });
       if (slide.checkpoint) {
         const cpY = 434;
@@ -1718,9 +1776,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       write(slide.title, { x: margin, y: 40, w: contentWidth, h: 62 }, 23, ink, true, 'left', serifTitle);
       const members = slide.members.slice(0, 4);
       const monogram = (name: string) => Array.from(name.trim())[0] ?? 'C';
-      const rolePill = (text: string, x: number, y: number, w: number, bg = highlightSoft) => {
-        fill({ x, y, w, h: 23 }, bg, { shape: 'rectangle' });
-        write(text, { x: x + 8, y: y + 3, w: w - 16, h: 18 }, 13, accent, true);
+      const rolePill = (text: string, x: number, y: number, w: number, bg = highlightSoft, wrap = false) => {
+        fill({ x, y, w, h: wrap ? 38 : 23 }, bg, { shape: 'rectangle' });
+        write(text, { x: x + 8, y: y + 3, w: w - 16, h: wrap ? 34 : 18 }, 13, accent, true);
       };
       if (slide.variant === 'governance-split') {
         const lead = members.find(m => m.lead) ?? members[0];
@@ -1780,11 +1838,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(monogram(m.name), { x: cx + pad, y: 134, w: 36, h: 22 }, 15, darkInk, true, 'center');
           write(m.name, { x: cx + pad + 44, y: 124, w: innerW - 44, h: 22 }, 15.5, ink, true);
           write(m.title, { x: cx + pad + 44, y: 147, w: innerW - 44, h: 36 }, 13, secondary);
-          rolePill(m.roleTag, cx + pad, 188, innerW, isLead ? '#FFFFFF' : highlightSoft);
-          write(m.experience, { x: cx + pad, y: 220, w: innerW, h: 40 }, 13.5, ink, true);
-          rule(cx + pad, 264, innerW, line, .75);
+          rolePill(m.roleTag, cx + pad, 188, innerW, isLead ? '#FFFFFF' : highlightSoft, bilingual);
+          const roleOffset = bilingual ? 15 : 0;
+          write(m.experience, { x: cx + pad, y: 220 + roleOffset, w: innerW, h: 40 }, 13.5, ink, true);
+          rule(cx + pad, 264 + roleOffset, innerW, line, .75);
           m.credentials.slice(0, 2).forEach((cred, ci) => {
-            const by = 274 + ci * 64;
+            const by = 274 + roleOffset + ci * 60;
             fill({ x: cx + pad, y: by + 6, w: 4, h: 4 }, accent, { shape: 'circle' });
             write(cred, { x: cx + pad + 10, y: by, w: innerW - 10, h: 58 }, 13, secondary);
           });
@@ -1884,17 +1943,20 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 }
 
 export function pitchChartScale(chart: PitchChart) {
-  const values = chart.stacked
+  chart = normalizePitchChart(chart);
+  const safe = (value: number) => Number.isFinite(value) ? value : 0;
+  const values = chart.stacked || chart.type === 'stacked-bar'
     ? chart.categories.flatMap((_, i) => [
-      chart.series.reduce((sum, { values }) => sum + Math.max(0, values[i]), 0),
-      chart.series.reduce((sum, { values }) => sum + Math.min(0, values[i]), 0),
+      chart.series.reduce((sum, { values }) => sum + Math.max(0, safe(values[i])), 0),
+      chart.series.reduce((sum, { values }) => sum + Math.min(0, safe(values[i])), 0),
     ])
-    : chart.series.flatMap(({ values }) => values);
+    : chart.series.flatMap(({ values }) => values.map(safe));
+  if (!values.length || values.every(value => value === 0)) return { min: 0, max: 1, unit: .2 };
   const minimum = Math.min(...values);
   const maximum = Math.max(...values);
   const pad = (maximum - minimum || Math.abs(maximum) || 1) * .12;
-  const lower = chart.type === 'bar' ? Math.min(0, minimum) : minimum - pad;
-  const upper = chart.type === 'bar' ? Math.max(0, maximum) : maximum + pad;
+  const lower = chart.type !== 'line' ? Math.min(0, minimum) : minimum - pad;
+  const upper = chart.type !== 'line' ? Math.max(0, maximum) : maximum + pad;
   const interval = (upper - lower || 1) / 5;
   const order = 10 ** Math.floor(Math.log10(interval));
   const unit = ([1, 2, 2.5, 5, 10].find(factor => factor * order >= interval) ?? 10) * order;

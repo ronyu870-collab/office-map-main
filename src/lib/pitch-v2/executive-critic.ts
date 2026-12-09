@@ -2,6 +2,7 @@ import { computeLeaseCostModel } from './cost-model';
 import { pitchSlideSchema } from './types';
 import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
+import { isBusinessPitchDeck } from './business-slides';
 import type { PitchDeck, PitchSlide } from './types';
 
 export type CriticIssue = {
@@ -24,6 +25,7 @@ const clean = (text: string) => plainPitchText(text).normalize('NFKC').toLowerCa
 const sameName = (a: string, b: string) => clean(a) === clean(b);
 
 export function checkPitchBeforeSend(deck: PitchDeck): CriticIssue[] {
+  if (isBusinessPitchDeck(deck)) return [];
   const issues: CriticIssue[] = [];
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
   const update = (slide: PitchSlide, message: string, id: CriticIssue['id'], fix: (current: PitchSlide) => PitchSlide) => {
