@@ -212,23 +212,31 @@ function textRecords(text: string, source: Source, trustedAttachment = false, ex
   const sourceId = source.id ?? source.kind;
   let columns: string[] = [];
   let section: { field: PageField; line: number } | undefined;
-  let skippedOffice: { level?: number } | undefined;
+  let skippedOffice: { level?: number; hasBody: boolean } | undefined;
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim().replace(identifier, '').trim();
-    if (!line) { columns = []; section = undefined; skippedOffice = undefined; continue; }
+    if (!line) {
+      columns = [];
+      section = undefined;
+      if (skippedOffice?.level === undefined || skippedOffice.hasBody) skippedOffice = undefined;
+      continue;
+    }
     const heading = fieldFor(line.replace(/[:：]\s*$/, ''));
     if (excludeOfficeSections) {
       const boundary = attachmentSection(raw, line);
       if (boundary.kind === 'office') {
         if (!skippedOffice || boundary.level !== undefined
-          && (skippedOffice.level === undefined || boundary.level < skippedOffice.level)) skippedOffice = { level: boundary.level };
+          && (skippedOffice.level === undefined || boundary.level < skippedOffice.level)) skippedOffice = { level: boundary.level, hasBody: false };
         columns = [];
         section = undefined;
         continue;
       }
       if (skippedOffice) {
         if (boundary.kind !== 'topic' || boundary.level !== undefined
-          && skippedOffice.level !== undefined && boundary.level > skippedOffice.level) continue;
+          && skippedOffice.level !== undefined && boundary.level > skippedOffice.level) {
+          skippedOffice.hasBody = true;
+          continue;
+        }
         skippedOffice = undefined;
       }
     }

@@ -173,10 +173,17 @@ export function usableInterviewAnswer(id: string, value: string) {
     && (!isInterviewQuestionId(id) || !resultQuestions.has(id) || !absentResult.test(value) && !plannedResult.test(value));
 }
 
+function isContinuationPrefix(prefix: string) {
+  const trimmed = prefix.trim();
+  return Boolean(trimmed) && !/[。！？!?；;.]$/.test(trimmed) && !/[:：]/.test(trimmed)
+    && (absentResult.test(trimmed) || plannedResult.test(trimmed));
+}
+
 export function supportsInterviewModelEvidence(id: InterviewQuestionId, quote: string, sourceClauses: readonly string[]) {
   if (!usableInterviewAnswer(id, quote)) return false;
   return (findInterviewEvidence(id, quote) || Boolean(modelEvidenceClues[id]?.test(quote)))
-    && sourceClauses.some(clause => clause.includes(quote) && usableInterviewAnswer(id, clause));
+    && sourceClauses.some((clause, index) => clause.includes(quote) && usableInterviewAnswer(id, clause)
+      && (!resultQuestions.has(id) || index === 0 || !isContinuationPrefix(sourceClauses[index - 1])));
 }
 
 const priorities: Record<PitchScenario, readonly InterviewQuestionId[]> = {
@@ -208,7 +215,9 @@ export function isInterviewQuestionId(id: string): id is InterviewQuestionId {
 export function findInterviewEvidence(id: InterviewQuestionId, text: string) {
   const evidence = interviewQuestions[id].evidence;
   if (!evidence || pitchModelInstruction.test(text)) return false;
-  return interviewEvidenceClauses(text).some(clause => usableInterviewAnswer(id, clause)
+  const clauses = interviewEvidenceClauses(text);
+  return clauses.some((clause, index) => usableInterviewAnswer(id, clause)
+    && (!resultQuestions.has(id) || index === 0 || !isContinuationPrefix(clauses[index - 1]))
     && [...clause.matchAll(new RegExp(evidence.source, evidence.flags + 'g'))]
       .some(([match]) => !/(?:待补充?|待定|待确认|待填写|未填写|未知|待核实|TBD|TBC|pending|unknown)\s*[。.;；]?$/i.test(match.trim())));
 }

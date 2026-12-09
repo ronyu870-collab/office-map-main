@@ -21,7 +21,7 @@ const countUnit = '(?:people|persons?|employees?|users?|clients?|customers?|team
 const measuredUnit = `(?:${timeUnit}|${effortUnit}|${scaleUnit}|${englishScale})`;
 const unitModifier = `(?:(?:full|half|entire|additional|extra|consecutive|successive|operating|pilot|planned|dedicated|active|new|signed|regional)${countJoiner}){0,2}`;
 const englishQuantity = new RegExp(
-  `\\b(?:(?:${count})${countJoiner}${unitModifier}(?:${measuredUnit}|${countUnit})|(?:a|an)${countJoiner}${unitModifier}${measuredUnit})\\b`, 'i',
+  `\\b(?:(?:${count})${countJoiner}${unitModifier}(?:${measuredUnit}|${countUnit})|(?:a|an)${countJoiner}${unitModifier}${measuredUnit}|(?:in|within|under|over|about|around|above|below|at[ \\t]+least|up[ \\t]+to|more[ \\t]+than|less[ \\t]+than|fewer[ \\t]+than)${countJoiner}${count})\\b`, 'i',
 );
 const rank = /第[一二两三四五六七八九十百\d]+(?:名|位|梯队)|(?:全市|全国|市场|行业|同类)第一|首屈一指|排名第|名列前|#\s*\d+|\b(?:top[ -]*(?:\d+|one|ranked)|number[ -]+one|no\.?\s+one|(?:ranked|ranks?)\s+(?:first|second|third|no\.?)|(?:first|second|third)[ -]ranked)\b/i;
 const chineseProperty = /[\p{Script=Han}]{1,24}(?:大厦|广场|中心|写字楼|商务园|产业园|双子塔|办公塔|塔楼|国际城|金融城|总部基地|[一二三四]号楼|塔)/gu;
@@ -41,10 +41,15 @@ function unsupportedProperty(text: string, evidence: string) {
   const knownWords = ` ${known.replace(/[^\p{L}\p{N}'’&-]+/gu, ' ')} `;
   if ([...text.matchAll(namedCompetitor)].some(match => !known.includes((match[1] ?? match[2]).toLowerCase()))) return true;
   for (const match of text.matchAll(englishPropertyType)) {
-    const head = match[0].toLowerCase().replace(/[ \t]+/g, ' ');
-    const words = propertyWords.exec(text.slice(0, match.index))?.[0].trim().toLowerCase().split(/[ \t]+/);
+    const rawHead = match[0];
+    const head = rawHead.toLowerCase().replace(/[ \t]+/g, ' ');
+    const rawWords = propertyWords.exec(text.slice(0, match.index))?.[0].trim().split(/[ \t]+/);
+    const words = rawWords?.map(word => word.toLowerCase());
     const qualifier = words?.at(-1);
-    if (!words || !qualifier || commonPropertyPhrases.test(`${qualifier} ${head}`) || genericEnglishQualifier.test(qualifier)) continue;
+    const rawQualifier = rawWords?.at(-1);
+    const determiner = /^(?:a|an|the|any|this|that|each|another|same|other|current|existing)$/i;
+    const properNamed = Boolean(qualifier && rawQualifier && /^[A-Z]/.test(rawQualifier) && /^[A-Z]/.test(rawHead) && !determiner.test(qualifier));
+    if (!words || !qualifier || commonPropertyPhrases.test(`${qualifier} ${head}`) || (!properNamed && genericEnglishQualifier.test(qualifier))) continue;
     if (!words.some((_, index) => knownWords.includes(` ${words.slice(index).join(' ')} ${head} `))) return true;
   }
   for (const [mention] of text.matchAll(chineseProperty)) {

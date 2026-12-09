@@ -4,12 +4,14 @@ import { PDFDocument } from 'pdf-lib';
 import { SaxesParser } from 'saxes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
+import { readPitchBriefFile } from '../brief-files';
 import { advisoryCopy } from '../copy-guard';
 import { renderDownload } from '../download';
 import { generateDeckFromOutline } from '../generator';
 import { pitchRefineWriting, pitchWriting } from '../http';
 import { cleanPitchText } from '../intake';
 import { pitchInterviewRequestSchema, runPitchInterview } from '../interview';
+import { interviewEvidenceClauses, supportsInterviewModelEvidence } from '../interview-questions';
 import { preparePitchPageWriting, writePitchPage } from '../page-writing';
 import { planPitchOutline, type PitchWritingPort } from '../planner';
 import { refinePitchDeck } from '../refine';
@@ -549,5 +551,55 @@ describe('native export and visual audit', () => {
     }))];
     expect(auditPitchDeck(deckOf(slides)).filter(issue => issue.kind === 'text-overflow').map(issue => issue.slideId))
       .toEqual(['fees', 'long-0', 'long-1']);
+  });
+
+  it('closes final audit regressions across redaction, copy-guard, multiline future quotes, markdown office sections and mojibake', async () => {
+    // 1. Phone with trailing currency after contact label & blank-line unlabeled fullwidth phone vs multiline USD amount
+    const labeledPhoneCurrency = cleanPitchText('负责人手机 13912345678 元');
+    expect(labeledPhoneCurrency.text).not.toContain('13912345678');
+    expect(labeledPhoneCurrency.redactedContact).toBe(true);
+
+    const unlabeledSplitPhone = cleanPitchText('联系方式待核对\n１３９\n\n１２３４５６７８');
+    expect(unlabeledSplitPhone.text).not.toMatch(/139[\s\S]*12345678/);
+    expect(unlabeledSplitPhone.redactedContact).toBe(true);
+
+    const multilineUsd = cleanPitchText('Budget ceiling:\nUSD\n13912345678');
+    expect(multilineUsd.text).toContain('13912345678');
+    expect(multilineUsd.redactedContact).toBe(false);
+
+    // 2. Baseline English bare count & Title-Case competitor property name
+    expect(advisoryCopy('Deliver in seven', 80, { language: 'en', propertyEvidence: '' })).toBeUndefined();
+    expect(advisoryCopy('Benchmark Central Plaza', 80, { language: 'en', propertyEvidence: '' })).toBeUndefined();
+    expect(advisoryCopy('Benchmark Central Plaza', 80, { language: 'en', propertyEvidence: 'Central Plaza' })).toBe('Benchmark Central Plaza');
+
+    // 3. Multiline future-planned sentence split by newline must not count as achieved outcome
+    const multilineFuture = '预计本月底\n达成验收目标';
+    expect(supportsInterviewModelEvidence('project-results', '达成验收目标', interviewEvidenceClauses(multilineFuture))).toBe(false);
+
+    // 4. Markdown office heading followed by blank line stays filtered for internal decks
+    const mdOutline = await planPitchOutline({
+      prompt: '内部项目复盘',
+      scenario: 'project-review',
+      intake: {
+        answers: [],
+        materials: [{
+          name: 'notes.md',
+          text: '# 写字楼租赁数据\n\n完成率：98.3%\n\n# 交付验收结果\n\n交付准时率：96.5%',
+        }],
+      },
+    }, {
+      listBuildings: vi.fn(),
+      listHighlights: vi.fn(),
+      listMarketMetrics: vi.fn(),
+      readHandoff: vi.fn(),
+    } as unknown as PitchDataPort);
+    const mdWriting = await preparePitchPageWriting({ plan: mdOutline, buildings: [], highlights: [] });
+    const mdRendered = JSON.stringify(mdOutline.slides.map(page => writePitchPage(page, mdWriting)));
+    expect(mdRendered).not.toContain('98.3%');
+    expect(mdRendered).toContain('96.5%');
+
+    // 5. UTF-8 Windows-1252 em-dash mojibake rejected
+    const badFile = new File([new TextEncoder().encode('Office â€” review')], 'notes.txt', { type: 'text/plain' });
+    await expect(readPitchBriefFile(badFile)).rejects.toThrow(/乱码/);
   });
 });

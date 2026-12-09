@@ -31,14 +31,14 @@ const contactName = /(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|�
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
 const currency = '(?:[$¥€£]|(?<![a-z])(?:CNY|RMB|USD|HKD|GBP|EUR|JPY|CAD|AUD|SGD|CHF)(?![a-z])|人民币|美元|美金|港币|港元|英镑|欧元|日元)';
 const businessUnit = '(?:[万亿]?(?:元|㎡|m[²2]|sqm|平(?:方米|米))|万|亿|CNY|RMB|USD|HKD|GBP|EUR|JPY|[%‰])';
-const phoneSeparator = '[ \\t.-]*(?:\\n[ \\t]*)?';
+const phoneSeparator = '[ \\t.-]*(?:\\n[ \\t]*){0,2}';
 const labeledPhoneSeparator = `(?:[ \\t.\\n-]|${fieldMark})*`;
 const areaUnit = '(?:m2|sqm|平方米|平米)(?![a-z\\d])';
 const phoneArea = `(?:\\.\\d+)?[ \\t]*${areaUnit}`;
 const phoneSuffix = `(?:${phoneArea}|(?![\\p{N}]|[.,]\\d))`;
 const mobileDigits = (separator: string) => `(?:\\+?86${separator})?1${separator}[3-9](?:${separator}\\d){9}`;
+const labeledPhone = new RegExp(`(?<![\\p{N}.])${fieldOpening}${contactLabel}${fieldSeparator}${mobileDigits(labeledPhoneSeparator)}${phoneSuffix}[*_~\`]{0,3}`, 'giu');
 const phoneForms = [
-  `${fieldOpening}${contactLabel}${fieldSeparator}${mobileDigits(labeledPhoneSeparator)}${phoneSuffix}` + '[*_~`]{0,3}',
   `${currency}[ \\t]*${mobileDigits(phoneSeparator)}${phoneArea}`,
   `${mobileDigits(phoneSeparator)}${phoneSuffix}`,
 ];
@@ -51,7 +51,7 @@ const amount = '[+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,3}(?:[ \\t]\\d{3})+|\\d+)(
 const numberEnd = '(?!\\d|[.,]\\d)';
 const businessDate = /(?<![\p{N}.,])(?<!\d{6}[ \t-])(?:19|20)\d{2}([ /-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?![\p{N}]|[.,]\d)/u;
 const businessNumbers = new RegExp(
-  `${businessDate.source}|${currency}[ \\t]*${amount}${numberEnd}(?![ \\t]*${areaUnit})|(?<![\\p{N}.,])${amount}${numberEnd}[ \\t]*(?:${currency}|[万亿]?元)`, 'giu',
+  `${businessDate.source}|${currency}[ \\t\\n]*${amount}${numberEnd}(?![ \\t]*${areaUnit})|(?<![\\p{N}.,])${amount}${numberEnd}[ \\t]*(?:${currency}|[万亿]?元)`, 'giu',
 );
 
 function isBankCard(value: string) {
@@ -71,7 +71,7 @@ function redactNumbers(value: string) {
 }
 
 function redactIdentifiers(value: string) {
-  const text = value.replace(labeledIdentifier, '').replace(emailAddress, '');
+  const text = value.replace(labeledIdentifier, '').replace(labeledPhone, '').replace(emailAddress, '');
   let current = 0;
   let safe = '';
   for (const match of text.matchAll(businessNumbers)) {
