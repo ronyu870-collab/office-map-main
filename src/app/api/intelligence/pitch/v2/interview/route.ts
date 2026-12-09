@@ -4,7 +4,7 @@ import { pitchInterviewResponseSchema } from '@/src/lib/pitch-v2/interview-contr
 import { readPitchInterviewRequest } from '@/src/lib/pitch-v2/interview-upload';
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export const POST = withPitchRequest(async context => {
   const request = await readPitchInterviewRequest(context.request);

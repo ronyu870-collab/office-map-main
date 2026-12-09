@@ -34,8 +34,9 @@ export function pitchAccessIssue(error: unknown): PitchAccessIssue {
   return 'unavailable';
 }
 
-const WRITE_TIMEOUT_MS = 60_000;
+const WRITE_TIMEOUT_MS = 120_000;
 const READ_TIMEOUT_MS = 20_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 export function checkClassicPitchAccess(parent: AbortSignal) {
   return withRequestTimeout(READ_TIMEOUT_MS, parent, async signal => {
@@ -50,7 +51,8 @@ export function checkClassicPitchAccess(parent: AbortSignal) {
 }
 
 function request<T>(path: string, body: unknown, parent: AbortSignal | undefined, read: (response: Response) => Promise<T>, fallback: string) {
-  return withRequestTimeout(body === undefined ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS, parent, async signal => {
+  const timeout = body === undefined ? READ_TIMEOUT_MS : path === 'export' || path === 'download' ? DOWNLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS;
+  return withRequestTimeout(timeout, parent, async signal => {
     const headers = await pitchHeaders();
     signal.throwIfAborted();
     const response = await fetch('/api/intelligence/pitch/v2/' + path, {

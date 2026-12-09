@@ -1,5 +1,5 @@
 import 'server-only';
-import { SLOW_CHAT_OUTPUT_TOKENS, SLOW_CHAT_TIMEOUT_MS } from '../../intelligence/control/config';
+import { deepDeploymentTimeout, SLOW_CHAT_OUTPUT_TOKENS, SLOW_CHAT_TIMEOUT_MS } from '../../intelligence/control/config';
 import { assessModelBudget, modelBudgetLimits, type ModelBudgetInput } from './budget';
 import { DATA_CLASSIFICATIONS, mayDiscloseToModel, type ConfidentialDisclosureApproval, type DataClassification, type ModelActor } from './policy';
 import { configuredModel, modelTarget, targetModelId, type RoleRoutingConfig } from './registry';
@@ -19,6 +19,7 @@ export type ResolveModelRouteInput = Readonly<{
   budget?: ModelBudgetInput;
   reasoningEffort?: 'low' | 'high';
   workload?: 'pitch-writing';
+  deepMode?: boolean;
 }>;
 
 /** Resolve on the server for each attempt. Execution must admit/reserve before any provider call. */
@@ -49,7 +50,8 @@ export function resolveModelRoute(input: ResolveModelRouteInput, env: NodeJS.Pro
     const outputLimit = deepPitchWriting ? SLOW_CHAT_OUTPUT_TOKENS
       : pitchWriting ? 4096 : deepChat ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
     const { timeoutMs: deploymentTimeoutMs, ...limits } = modelBudgetLimits(outputLimit, settings.outputLimit, budget?.limits, env);
-    const timeoutMs = deepPitchWriting && env.AI_AGENT_PROVIDER_TIMEOUT_MS === undefined ? 55_000
+    const timeoutMs = pitchWriting && input.deepMode
+      ? deepDeploymentTimeout(env, { timeoutMs: deploymentTimeoutMs })
       : Math.min(deploymentTimeoutMs, deepChat || pitchWriting ? SLOW_CHAT_TIMEOUT_MS : 18_000);
     const maxOutputTokens = budget?.outputTokens ?? limits.maxOutputTokens;
     const reservation = budget ? assessModelBudget(budget, limits, settings.rates) : null;

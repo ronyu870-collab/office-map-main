@@ -1,16 +1,17 @@
 'use client';
 import * as React from 'react';
 import { TOOL_GROUPS, TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
-import { controlConfigSchema, type ControlConfig, type RegisteredModel } from '@/src/lib/intelligence/control/config';
+import { controlConfigSchema, SLOW_CHAT_TIMEOUT_MS, type ControlConfig, type RegisteredModel } from '@/src/lib/intelligence/control/config';
 import { configurationDiff, type ManagementRead } from '@/src/lib/intelligence/control/managementView';
 import type { ControlAction } from './common';
 import { labels } from './common';
 
-type Props={read:ManagementRead;initial:ControlConfig|null;onDirty:(dirty:boolean)=>void;act:ControlAction;busy:boolean;budgetOnly?:boolean;availableTools?:string[];hardLimits?:{tokens:number;usd:number;outputTokens:number;timeoutMs:number}};
+type Props={read:ManagementRead;initial:ControlConfig|null;onDirty:(dirty:boolean)=>void;act:ControlAction;busy:boolean;budgetOnly?:boolean;availableTools?:string[];hardLimits?:{tokens:number;usd:number;outputTokens:number;timeoutMs:number;deepTimeoutMs?:number}};
 export function defaultConfiguration(model:RegisteredModel,hard?:Props['hardLimits']):ControlConfig{
  const policy={model:model.id,fallback:null,limits:{tokens:60000,usd:.25,outputTokens:1800,timeoutMs:18000,attempts:4,tools:4}};
- if(hard)policy.limits={...policy.limits,...hard,outputTokens:Math.min(hard.outputTokens,model.outputLimit??hard.outputTokens)};
- return controlConfigSchema.parse({protocol:'ai-control-config/1',modes:{quick:policy,professional:policy,deep:policy},purposes:{semantic_intent:null,synthesis:null},budget:{kind:'observe',dailyUsd:1,monthlyUsd:10,testDailyUsd:0,warningPercent:[85],providerLimits:{deepseek:null,openai:null},modelLimits:{}},disabledTools:[]});
+ if(hard)policy.limits={...policy.limits,tokens:hard.tokens,usd:hard.usd,timeoutMs:Math.min(hard.timeoutMs,SLOW_CHAT_TIMEOUT_MS),outputTokens:Math.min(hard.outputTokens,model.outputLimit??hard.outputTokens)};
+ const deep={...policy,limits:{...policy.limits,timeoutMs:hard?.deepTimeoutMs??policy.limits.timeoutMs}};
+ return controlConfigSchema.parse({protocol:'ai-control-config/1',modes:{quick:policy,professional:policy,deep},purposes:{semantic_intent:null,synthesis:null},budget:{kind:'observe',dailyUsd:1,monthlyUsd:10,testDailyUsd:0,warningPercent:[85],providerLimits:{deepseek:null,openai:null},modelLimits:{}},disabledTools:[]});
 }
 export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=false,availableTools=[],hardLimits}:Props){
  const first=read.models.find(m=>m.enabled&&m.verification!=='unverified'&&m.tools&&m.streaming);

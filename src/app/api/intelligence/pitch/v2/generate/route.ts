@@ -13,7 +13,11 @@ export const POST = withPitchRequest(async context => {
   const ports = context.ports();
   const data = input.data;
   const outlineOnly = 'plan' in data;
-  const write = pitchWriting(context);
+  const writer = pitchWriting(context);
+  // Direct generation can plan and write within one route invocation.
+  const deadline = outlineOnly ? undefined : AbortSignal.timeout(110_000);
+  const write: typeof writer = input => writer({ ...input, signal: deadline && input.signal
+    ? AbortSignal.any([deadline, input.signal]) : deadline ?? input.signal });
   const plan = outlineOnly ? data.plan : await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports, { write });
   let sources: PitchGeneratedSources | undefined;
   const deck = await generateDeckFromOutline(plan, ports, {

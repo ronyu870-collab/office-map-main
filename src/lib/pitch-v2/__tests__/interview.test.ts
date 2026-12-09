@@ -119,7 +119,10 @@ describe('PPT Studio guided interview', () => {
       pinnedBuildingIds: ['building-1'], briefMaterial: { areaSqm: 4200, markets: ['CBD'], quotes: [] },
     }), { ports: getPorts, write });
     expect(getPorts).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+    const payload = write.mock.calls[0][0].brief;
+    expect(payload).toContain('提前安排复核');
+    expect(payload).not.toMatch(/示例赵某|999888|QQQ-771/);
     expect(JSON.stringify(out)).not.toMatch(/示例赵某|999888|QQQ-771|building-1|4200|CBD/);
     expect(out.planInput.privateBrief).toBe(true);
     expect(out.notices.some(({ code }) => code === 'private-material')).toBe(true);
@@ -327,7 +330,7 @@ describe('PPT Studio guided interview', () => {
         reject(signal.reason);
       }, { once: true })),
     });
-    await vi.advanceTimersByTimeAsync(13_000);
+    await vi.advanceTimersByTimeAsync(38_000);
     expect(await out).toMatchObject({ status: 'questions', engineMode: 'structured', notices: [{ code: 'ai-fallback' }] });
     expect(onAbort).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
   });

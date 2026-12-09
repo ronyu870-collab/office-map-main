@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { cleanPitchIntake, cleanPitchText, MAX_PITCH_BRIEF_LENGTH, pitchIntakeText } from './intake';
-import { hasBriefMaterial, mergeBriefMaterials, modelPitchBrief, type BriefMaterial } from './brief-material';
+import { hasBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
 import { withInterviewDeadline } from './interview-deadline';
 import { MAX_PITCH_INTERVIEW_QUESTIONS } from './interview-contract';
 import { filterInterviewMaterial, interviewConflictNotices, officeInterviewMaterial, readOfficeInterviewEvidence, type InterviewEvidence } from './interview-evidence';
@@ -10,7 +10,7 @@ import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
 import { documentLanguage, markdownSource } from './markdown-deck';
 import { isNonOfficePitchScenario } from './scenarios';
-import { pitchModelInstruction } from './copy-guard';
+import { publicPitchModelText } from './model-input';
 import type { PitchDataPort } from './server-data';
 import type { ResolvedPitchHandoff } from './server-handoff';
 
@@ -48,7 +48,7 @@ export type PitchInterviewResult = {
   engineMode: 'ai' | 'structured';
 };
 
-const modelLimit = 13_000;
+const modelLimit = 38_000;
 const dataLimit = 14_000;
 const modelTextLimit = 14_000;
 const placeholder = /(?:待补|待定|待确认|待填写|未填写|未知|待核实|\bTBD\b|\bTBC\b|\bpending\b|\bunknown\b)/i;
@@ -98,8 +98,7 @@ function answerOfficeText(answers: NonNullable<PlanPitchRequest['intake']>['answ
   }).join('\n');
 }
 
-function sourceSnippet(text: string, budget: number) {
-  const safe = modelPitchBrief(text);
+function sourceSnippet(safe: string, budget: number) {
   if (safe.length <= budget) return safe;
   const half = Math.floor(budget / 2);
   return safe.slice(0, half) + '\n' + safe.slice(-half);
@@ -134,9 +133,10 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
 } = {}): Promise<PitchInterviewResult> {
   const { round, answers: answerChoices, askedQuestionIds, skip, ...base } = input;
   const notices = [...(options.notices ?? [])];
-  const prompt = cleanPitchText(base.prompt ?? '');
-  const handoffSummary = cleanPitchText(base.handoffSummary ?? '');
   const incoming = base.intake ?? { answers: [], materials: [] };
+  const related = [base.prompt, base.handoffSummary, pitchIntakeText(incoming), ...answerChoices.map(({ text }) => text)].join('\n');
+  const prompt = cleanPitchText(base.prompt ?? '', related);
+  const handoffSummary = cleanPitchText(base.handoffSummary ?? '', related);
   const sanitize = (language: PitchLanguage) => {
     const cleaned = cleanPitchIntake({
       answers: [...incoming.answers, ...guidedAnswers(answerChoices, language)], materials: incoming.materials,
@@ -202,7 +202,9 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
     || options.materials?.some(item => item.redactedContact);
   if (hasPrivate || contactRemoved) notice('private-material', ['已移除私密信息或个人联系方式。', 'Private details or personal contact information were removed.']);
 
-  const modelInputText = [safePrompt, safeSummary, ...intake?.materials.map(material => material.text) ?? []].filter(Boolean);
+  const modelInputText = [safePrompt, safeSummary, ...intake?.materials.map(material => material.text) ?? [],
+    ...(office ? [answerOfficeText(intake?.answers ?? [], language)] : intake?.answers.map(({ value }) => value) ?? [])].filter(Boolean);
+  const modelWithheld = base.modelWithheld || !modelInputText.some(value => publicPitchModelText(value, office, related));
   const officeText = office ? [safePrompt, safeSummary, answerOfficeText(intake?.answers ?? [], language),
     ...intake?.materials.map(material => material.text) ?? []].filter(Boolean).join('\n') : '';
   const officeSources = office ? [
@@ -225,7 +227,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const planInput: PlanPitchRequest = {
     ...base, scenario, language: resolvedLanguage ?? (office && project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
     prompt: safePrompt || pitchCopy(language, '根据已提供资料制作演示稿。', 'Prepare a presentation from the supplied brief.'),
-    handoffSummary: safeSummary || undefined, privateBrief: privateBrief ? true : undefined,
+    handoffSummary: safeSummary || undefined, privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined,
     briefMaterial: office && hasBriefMaterial(officeMaterial) ? officeMaterial : undefined,
     ...(!office && { handoff: undefined, aiEvidence: undefined, pinnedBuildingIds: undefined, projectId: undefined, handoffSummary: undefined }),
   };
@@ -257,8 +259,8 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   if (reviewUnits) notice('unit-review', ['部分费用缺少明确单位或预算期间。', 'Some figures need a unit or a budget period.']);
 
   const sourceBrief = cleanPitchText(evidence.sourceText);
-  const passages = [...modelInputText, sourceBrief.text].filter(value => !pitchModelInstruction.test(value));
-  const facts = passages.join('\n');
+  const passages = [...modelInputText, sourceBrief.text];
+  const facts = [safePrompt, safeSummary, ...intake?.materials.map(({ text }) => text) ?? [], sourceBrief.text].join('\n');
   const critical: InterviewQuestionId[] = [
     ...(conflicts.length ? ['source-conflict', 'conflict-basis'] as const : []),
     ...(evidence.noMatch ? scenario === 'quarterly-brief' ? ['market-no-match', 'market-no-match-scope'] as const
@@ -274,15 +276,15 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   let missing = eligible.filter(id => !answered.has(id));
   let engineMode: PitchInterviewResult['engineMode'] = 'structured';
 
-  if (scenario !== 'general-document' && !skip && missing.length > 1 && options.write && !hasPrivate && !sourceBrief.privateMaterial && !base.privateBrief) {
+  const reviewIds = missing.filter(id => !critical.includes(id));
+  const modelFacts = passages.map(text => publicPitchModelText(text, office, related)).filter(Boolean);
+  if (!skip && reviewIds.length && modelFacts.length && options.write && !modelWithheld) {
     const write = options.write;
-    const modelFacts = passages.filter(Boolean);
     const perSource = Math.floor(modelTextLimit / Math.max(modelFacts.length, 1));
     const snippets = modelFacts.map(text => sourceSnippet(text, perSource));
-    const reviewIds = missing.filter(id => !critical.includes(id));
     try {
       const output = modelInterviewSchema.parse(await withInterviewDeadline(signal => write({
-        stage: 'interview', language, tone: base.tone, signal,
+        stage: 'interview', scenario, language, tone: base.tone, signal,
         brief: JSON.stringify({ scenario, passages: snippets, questions: reviewIds.map(id => ({ id, prompt: interviewQuestion(id, language).prompt })) }),
       }), modelLimit, options.signal));
       const provided = snippets.map(snippet => snippet.normalize('NFKC'));
@@ -303,6 +305,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
       missing = [...new Set(missing)];
       engineMode = 'ai';
     } catch {
+      planInput.generationFallback = true;
       notice('ai-fallback', ['AI 暂未返回，本轮已根据现有资料列出问题，可重试。', 'AI review was unavailable. Questions were prepared from the supplied material. You can retry.']);
     }
   }

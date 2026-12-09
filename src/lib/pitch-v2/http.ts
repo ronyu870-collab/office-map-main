@@ -8,15 +8,19 @@ import { loadDataAuthority, verifyQueryIdentity } from '@/src/lib/business-core'
 import { parseModelJson } from '@/src/lib/intelligence/modelJson.mjs';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
-import { pitchBudgetText, privatePitchPattern } from './brief-material';
+import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
+import { stripPitchOfficeBudgets } from './brief-material';
 import { documentEnrichmentInstructions, pitchDocumentEnrichmentSchema, sanitizeDocumentEnrichmentBrief } from './document-enrich';
-import { cleanPitchText } from './intake';
+import { isPitchContactHeader } from './intake';
+import { cleanPitchModelContacts, publicPitchModelText } from './model-input';
 import { pitchWritingStyle } from './locale';
+import { interviewQuestion, isInterviewQuestionId } from './interview-questions';
 import { pitchDocumentTranslationSchema } from './page-writing';
 import type { PitchWritingPort } from './planner';
 import type { PitchRefineWritingPort } from './refine';
 import { sanitizeRefineTurn } from './refine-history';
-import { isNonOfficePitchScenario } from './scenarios';
+import { scenarioInsightGuidance } from './scenario-copy';
+import { isNonOfficePitchScenario, pitchScenarioSchema, type PitchScenario } from './scenarios';
 import { checkPitchAuthority, createPitchDataPort } from './server-data';
 
 const auth = { persistSession: false, autoRefreshToken: false };
@@ -148,26 +152,80 @@ const writingInstructions = {
   'document-enrich': documentEnrichmentInstructions,
 };
 
+function safeWritingBrief(brief: string, stage: keyof typeof writingSchemas | 'refine', scenario?: PitchScenario) {
+  const parsed = z.record(z.string(), z.unknown()).safeParse(JSON.parse(brief));
+  if (!parsed.success) return false;
+  scenario ??= pitchScenarioSchema.safeParse(parsed.data.scenario).data;
+  const office = scenario ? !isNonOfficePitchScenario(scenario) : stage === 'insights';
+  const guidance = scenario && !isNonOfficePitchScenario(scenario) ? commercialAdvisory[scenario] : undefined;
+  const insightFields = scenario && scenarioInsightGuidance[scenario];
+  const safeText = (value: string) => {
+    const cleaned = cleanPitchModelContacts(value);
+    return !cleaned.privateMaterial && !cleaned.redactedContact && !stripPitchOfficeBudgets(cleaned.text, office).removed;
+  };
+  const safe = (value: unknown): boolean => {
+    if (typeof value === 'string') return safeText(value);
+    if (typeof value === 'number') return safeText(String(value));
+    if (Array.isArray(value)) return value.every(safe);
+    if (value === null || typeof value !== 'object') return true;
+    const record = value as Record<string, unknown>;
+    if ([record.label, record.heading, record.title].some(label => typeof label === 'string' && isPitchContactHeader(label))
+      && (record.text || record.body || record.value || record.source)) return false;
+    const measure = record.text ?? record.value;
+    const label = typeof record.label === 'string' ? record.label : office && record.field === 'budget' ? '预算' : undefined;
+    if (label && (typeof measure === 'string' || typeof measure === 'number')
+      && stripPitchOfficeBudgets(`${label}: ${measure}`, office).removed) return false;
+    const title = record.title ?? record.heading;
+    const body = record.body ?? record.source;
+    if (typeof title === 'string' && typeof body === 'string'
+      && stripPitchOfficeBudgets(`${title}\n${body}`, office).removed) return false;
+    return Object.entries(record).every(([key, field]) => safeText(key) && safe(field)
+      && (!field || !/^(?:rentBudget|tenantBudget|leaseBudget|monthlyBudget|budgetInput)$/i.test(key)));
+  };
+  return Object.entries(parsed.data).every(([key, field]) => {
+    if ((stage === 'outline' || stage === 'insights') && key === 'guidance'
+      && guidance && JSON.stringify(field) === JSON.stringify(guidance)) return true;
+    if (stage === 'insights' && key === 'slots' && insightFields && field && typeof field === 'object' && !Array.isArray(field)) {
+      return Object.entries(field).every(([slot, instruction]) =>
+        Object.hasOwn(insightFields, slot) && insightFields[slot] === instruction);
+    }
+    if (stage === 'interview' && key === 'questions' && Array.isArray(field)) {
+      return field.every(question => {
+        const id: unknown = question?.id;
+        if (typeof id !== 'string' || !isInterviewQuestionId(id) || Object.keys(question).length !== 2) return safe(question);
+        return (['zh', 'en', 'bilingual'] as const).some(language => interviewQuestion(id, language).prompt === question.prompt) || safe(question);
+      });
+    }
+    return safe({ [key]: field });
+  });
+}
+
 async function writePitchJson(context: PitchRequestContext, input: {
   brief: string;
   system: string;
   plan: { operation: 'pitch_copy'; stage: keyof typeof writingSchemas } | { operation: 'pitch_refine'; scope: 'slide' | 'deck' };
   schema: z.ZodType;
-  complexityMode: 'deep' | 'slow' | 'fast';
-  deadlineMs?: number;
+  reasoningEffort: 'high' | 'low';
+  deadlineMs: number;
+  scenario?: PitchScenario;
   operationSignal?: AbortSignal;
 }) {
   const keys = auditKeys();
   if (!keys) return;
   const document = input.plan.operation === 'pitch_copy' && input.plan.stage === 'document-enrich';
   const brief = document ? sanitizeDocumentEnrichmentBrief(input.brief) : input.brief;
-  if (!brief || !document && (privatePitchPattern.test(brief) || pitchBudgetText.test(brief) || cleanPitchText(brief).redactedContact)) return;
+  const stage = input.plan.operation === 'pitch_copy' ? input.plan.stage : 'refine';
+  try {
+    if (!brief || !safeWritingBrief(brief, stage, input.scenario)) return;
+  } catch {
+    return;
+  }
   const { request, client, actor, authority } = context;
   const requestId = randomUUID();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(input.deadlineMs ?? 35_000),
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(input.deadlineMs),
     ...(input.operationSignal ? [input.operationSignal] : [])]);
   const audit = createRpcAuditPort(client, actor, keys);
-  const { system, plan, schema, complexityMode } = input;
+  const { system, plan, schema, reasoningEffort } = input;
   let received = false;
   try {
     signal.throwIfAborted();
@@ -177,8 +235,7 @@ async function writePitchJson(context: PitchRequestContext, input: {
       client, identity: actor, control, requestId, signal, classification: 'internal',
       workload: 'pitch-writing',
       pitchPermissionRevision: authority.permissionRevision,
-      ...(complexityMode === 'deep' ? { complexity: { mode: 'deep', reasoningEffort: 'high' } }
-        : complexityMode === 'slow' ? { complexity: { mode: 'slow', reasoningEffort: 'low' } } : {}),
+      complexity: { mode: 'deep', reasoningEffort },
       checkAuthority: current => checkPitchAuthority(context, current),
     });
     await audit.receive({ requestId, submittedText: brief, plan, authority });
@@ -222,18 +279,23 @@ async function writePitchJson(context: PitchRequestContext, input: {
 }
 
 export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
-  return ({ stage, brief, language, tone, signal }) => writePitchJson(context, {
+  return ({ stage, brief, language, tone, signal, scenario }) => writePitchJson(context, {
     brief, plan: { operation: 'pitch_copy', stage },
-    complexityMode: stage === 'document-enrich' ? 'deep' : stage === 'insights' ? 'slow' : 'fast', operationSignal: signal,
-    schema: writingSchemas[stage], deadlineMs: stage === 'document-enrich' ? 55_000
-      : stage === 'interview' || stage === 'pages' || stage === 'document-translation' ? 12_000 : undefined,
-    system: writingInstructions[stage] + (stage === 'outline' || stage === 'insights' ? ' ' + pitchWritingStyle(language, tone) : ''),
+    scenario, reasoningEffort: stage === 'interview' ? 'low' : 'high', operationSignal: signal,
+    schema: writingSchemas[stage], deadlineMs: stage === 'document-enrich' ? 75_000 : stage === 'interview' ? 35_000 : 65_000,
+    system: (stage === 'insights' && isNonOfficePitchScenario(scenario)
+      ? '你是商务演示编辑。按 slots 中的要求，基于 clientRequest 写出听众可执行的决策建议。只输出 {"insights":{"槽位键":"一句话建议"}}，沿用已有主题，省略未经证实的事实、数字与地产内容。'
+      : stage === 'outline' && isNonOfficePitchScenario(scenario)
+      ? '你是商务演示编辑。仅输出 JSON 对象，键为 title、summary、titles。按页序提供贴合当前主题的短结论标题，并用一句话概括整稿建议。只使用输入资料，不添加数字、人物或未经确认的结果。'
+      : writingInstructions[stage]) + (stage === 'outline' || stage === 'insights' ? ' ' + pitchWritingStyle(language, tone) : ''),
   });
 }
 
 export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWritingPort {
   return ({ instruction, scope, slots, language, tone, scenario, audience, history, signal }) => {
     const nonOffice = isNonOfficePitchScenario(scenario);
+    const publicInstruction = publicPitchModelText(instruction, !nonOffice, [instruction, ...slots.map(slot => slot.text)].join('\n'));
+    if (!publicInstruction) return Promise.resolve(undefined);
     const role = scenario === 'general-document'
       ? '你是演示文稿编辑。沿用用户的主题、章节与事实，按听众与用途精简表述。禁止引入原文没有的数字、日期、实体或商办数据。'
       : nonOffice
@@ -250,11 +312,11 @@ export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWri
     const writableSlots = slots.filter(slot => !/(?:^|\.)speakerNotes$/i.test(slot.path));
     const writablePaths = new Set(writableSlots.map(slot => slot.path));
     return writePitchJson(context, {
-      brief: JSON.stringify({ scope, scenario, audience, instruction: instruction.slice(0, 600),
+      brief: JSON.stringify({ scope, scenario, audience, instruction: publicInstruction.slice(0, 600),
         history: history?.slice(-6).map(({ instruction, summary, scope }) => sanitizeRefineTurn({ instruction, summary, scope })),
         slots: writableSlots }),
       plan: { operation: 'pitch_refine', scope },
-      complexityMode: scope === 'deck' ? 'slow' : 'fast', operationSignal: signal,
+      scenario, reasoningEffort: scope === 'deck' ? 'high' : 'low', deadlineMs: 65_000, operationSignal: signal,
       schema: stringMap.refine(values => Object.keys(values).every(path => writablePaths.has(path))),
       system: [role, voice,
         '以本轮 instruction 为准，history 只用于理解指代、延续改稿要求或受众偏好。先给结论和取舍，再用原稿已有依据支撑。整套改写保持同一叙事。单页深度重写应按现有字段组织材料。',

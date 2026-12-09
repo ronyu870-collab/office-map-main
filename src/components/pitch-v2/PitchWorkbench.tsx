@@ -122,6 +122,8 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
   return {
     prompt,
     privateBrief: privateBrief ? true as const : undefined,
+    modelWithheld: privateBrief && !prompt && !materials.some(file => cleanPitchText(file.text ?? '').text)
+      ? true as const : undefined,
     briefMaterial: !internal && facts.length ? mergeBriefMaterials(facts) : undefined,
     ...(internal ? clearedOfficeSource : {
       pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
@@ -502,7 +504,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         step: 'interview' }, true);
         return;
       }
-      prepared = result.planInput;
+      prepared = prior.notices.some(({ code }) => code === 'ai-fallback')
+        ? { ...result.planInput, generationFallback: true } : result.planInput;
       edit({ interview: { ...progress, prepared, ...(result.prepared && { questions: [] }) } }, true);
     }
     setStage('正在整理大纲…');

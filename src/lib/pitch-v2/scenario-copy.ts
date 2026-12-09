@@ -1,6 +1,7 @@
-import { modelPitchBrief } from './brief-material';
+import { collectPublicPitchPageFacts } from './page-writing-evidence';
+import { publicPitchModelText } from './model-input';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy, pitchModelInstruction } from './copy-guard';
+import { advisoryCopy, officePitchContent } from './copy-guard';
 import { isNonOfficePitchScenario, outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { PitchWritingPort } from './planner';
 import type { PitchBuilding } from './server-data';
@@ -10,7 +11,13 @@ import { cleanPitchText, pitchIntakeText } from './intake';
 import type { PitchChart } from './types';
 import type { RecordPitchMarketUse } from './market-request';
 
-const copyByScenario: Partial<Record<PitchScenario, Record<string, string>>> = {
+const businessInsightGuidance = {
+  'opening.summary': '用一句话概括听众应先做的决定或采取的行动。',
+  'summary.subtitle': '根据现有依据写清一个取舍条件或下一步动作。',
+};
+export const scenarioInsightGuidance: Partial<Record<PitchScenario, Record<string, string>>> = {
+  'executive-report': businessInsightGuidance,
+  'project-review': businessInsightGuidance,
   'site-selection': {
     'opening.summary': '一句话给出适合该行业的首推路径及转向备选的前提。',
     'compare.subtitle': '说明首推、备选或排除的差异条件；仅有短名单时写明排序与取舍，避免断言尚未确认的可租或交付条件。',
@@ -56,8 +63,8 @@ export async function writeScenarioInsights(
   plan: PitchOutlinePlan,
   buildings: PitchBuilding[],
 ) {
-  if (isNonOfficePitchScenario(scenario) || pitchModelInstruction.test(plan.prompt)) return;
-  const guidance = copyByScenario[scenario];
+  const nonOffice = isNonOfficePitchScenario(scenario);
+  const guidance = scenarioInsightGuidance[scenario];
   if (!guidance) return;
   const slots = Object.entries(guidance).filter(([key]) =>
     plan.slides.some(slide => key.startsWith(`${slide.id}.`) && !slide.aiEvidence && !slide.handoffEvidence && !outlineEvidenceTopic(slide)));
@@ -69,22 +76,24 @@ export async function writeScenarioInsights(
       const safe = cleanPitchText(value ?? '');
       return safe.redactedContact || safe.privateMaterial;
     }) ? [] : [{ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }]);
-  const output = await write({ stage: 'insights', language: plan.language, tone: plan.tone, brief: JSON.stringify({
-    scenario, guidance: commercialAdvisory[scenario], clientRequest: modelPitchBrief(plan.prompt),
-    candidates, slots: Object.fromEntries(slots), topics,
-  }) }).catch(() => undefined);
+  const clientRequest = nonOffice
+    ? collectPublicPitchPageFacts({ plan, buildings: [], highlights: [] }, false)
+      .map(({ label, value }) => label ? `${label}：${value}` : value).join('\n')
+    : [plan.prompt, pitchIntakeText(plan.intake)].map(text => publicPitchModelText(text, true)).filter(Boolean).join('\n');
+  const output = await Promise.resolve().then(() => write({ stage: 'insights', scenario, language: plan.language, tone: plan.tone, brief: JSON.stringify({
+    scenario, guidance: nonOffice ? undefined : commercialAdvisory[scenario], clientRequest,
+    candidates, slots: Object.fromEntries(slots), topics: topics.map(topic => publicPitchModelText(topic, !nonOffice)).filter(Boolean),
+  }) })).catch(() => undefined);
   const record = output && typeof output === 'object' ? output as Record<string, unknown> : {};
   const insights = record.insights && typeof record.insights === 'object' && !Array.isArray(record.insights)
     ? record.insights as Record<string, unknown> : {};
   const actions = Array.isArray(output) ? output : Array.isArray(record.actions) ? record.actions : [];
   const boundary = { language: plan.language, propertyEvidence: [plan.prompt, pitchIntakeText(plan.intake), ...candidates.map(row => row.name)].join('\n') };
-  return {
-    copy: new Map(slots.flatMap(([key]) => {
+  const copy = new Map(slots.flatMap(([key]) => {
       const value = advisoryCopy(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82, boundary);
-      return value ? [[key, value] as const] : [];
-    })),
-    actions: actions.map(action => advisoryCopy(action, 82, boundary)),
-  };
+    return value && (!nonOffice || !officePitchContent.test(value)) ? [[key, value] as const] : [];
+  }));
+  return { copy, fallback: !output, actions: actions.map(action => advisoryCopy(action, 82, boundary)) };
 }
 
 export function pairedMarketObservation(market: PitchMarketSnapshot | undefined, chart: PitchChart, language?: PitchLanguage,

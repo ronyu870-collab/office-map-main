@@ -242,8 +242,8 @@ describe('admitted DeepSeek writing', () => {
     expect(text).toBe('候选人通过面试，应聘者。员工负责复核。候选人体验、员工福利、员工关系、人力资源部。');
   });
 
-  it('does not call a writer for private briefs, including direct enrichment calls', async () => {
-    const plan = { ...await planFor(admin), privateBrief: true as const };
+  it('keeps wholly private briefs local and sends the public portion of mixed material', async () => {
+    const plan = { ...await planFor(admin), privateBrief: true as const, modelWithheld: true as const };
     const { fetchModel, write } = provider(() => completion('{}'));
     const writer = vi.fn(write);
     const deck = await generateDeckFromOutline(plan, ports, { write: writer });
@@ -256,7 +256,9 @@ describe('admitted DeepSeek writing', () => {
     const marked = await planFor(admin + '\n## 内部备注\n只用于团队复核的文字');
     expect(marked.privateBrief).toBe(true);
     await generateDeckFromOutline(marked, ports, { write: writer });
-    expect(writer).not.toHaveBeenCalled();
+    expect(writer).toHaveBeenCalledOnce();
+    expect(writer.mock.calls[0][0].brief).toContain('工牌管理');
+    expect(writer.mock.calls[0][0].brief).not.toContain('只用于团队复核');
   });
 
   it.each(['429', '500', 'timeout', 'truncated'] as const)('falls back to the same deck as faithful for %s', async failure => {

@@ -157,8 +157,9 @@ describe('画布连续精修', () => {
     const deck = makeDeck(Array.from({ length: 8 }, (_, i) => ({ ...brief, id: 'page-' + i })));
     let start: () => void = () => {};
     const writing = new Promise<void>(resolve => { start = resolve; });
+    let writingSignal: AbortSignal | undefined;
     const write = vi.fn<PitchRefineWritingPort>(async ({ signal }) => {
-      expect(signal).toBe(controller.signal);
+      writingSignal = signal;
       start();
       return new Promise(() => {});
     });
@@ -167,6 +168,7 @@ describe('画布连续精修', () => {
     const aborted = expect(result).rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();
     await aborted;
+    expect(writingSignal?.aborted).toBe(true);
     expect(write).toHaveBeenCalledOnce();
   });
 });

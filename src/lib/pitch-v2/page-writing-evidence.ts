@@ -2,6 +2,7 @@ import { privatePitchPattern, publicPitchBrief } from './brief-material';
 import { officePitchContent, pitchModelInstruction } from './copy-guard';
 import { cleanPitchText, isPitchContactResidue, matchingPitchText } from './intake';
 import { pitchCopy, type PitchLanguage } from './locale';
+import { publicPitchModelText } from './model-input';
 import { localizedTerm } from './localized-copy';
 import { pitchMarketHeadlineUse, type PitchMarketUse } from './market-request';
 import type { OutlineSlideDraft, PitchKnowledgeHighlight, PitchOutlinePlan } from './outline-types';
@@ -211,9 +212,9 @@ function tableCells(raw: string) {
 }
 
 function textRecords(text: string, source: Source, trustedAttachment = false, excludeOfficeSections = false) {
-  if (pitchModelInstruction.test(text)) return [];
   const facts: Omit<PageFact, 'id'>[] = [];
-  const lines = cleanPitchText(text).text.split(/\r?\n/);
+  const lines = cleanPitchText(text).text.split(/\r?\n/)
+    .map(line => line.split(/(?<=[。；;！？!?])/u).filter(part => !pitchModelInstruction.test(part)).join(''));
   const sourceId = source.id ?? source.kind;
   let columns: string[] = [];
   let section: { field: PageField; line: number } | undefined;
@@ -473,6 +474,20 @@ export function collectPitchPageFacts(input: EvidenceInput, includeOffice: boole
     seen.add(key);
     return [{ ...fact, value, id: `f${seen.size}` }];
   });
+}
+
+export function collectPublicPitchPageFacts(input: EvidenceInput, office: boolean) {
+  const { plan } = input;
+  const related = [plan.prompt, ...(plan.intake?.materials ?? []).map(({ text }) => text),
+    ...(plan.intake?.answers ?? []).map(({ value }) => value)].join('\n');
+  const safe = (value: string) => publicPitchModelText(value, office, related);
+  const publicPlan = { ...plan, prompt: safe(plan.prompt), intake: plan.intake && {
+    materials: plan.intake.materials.map(({ name, text }) => ({ name: safe(name), text: safe(text) })),
+    answers: plan.intake.answers.map(({ id, value }) => ({
+      id, value: office && id === 'budget' ? '' : safe(value),
+    })),
+  } };
+  return collectPitchPageFacts({ ...input, plan: publicPlan }, office).filter(fact => fact.field !== 'member');
 }
 
 const generalFields: PageField[] = ['decision', 'outcome', 'metric', 'blocker', 'lesson', 'response', 'action', 'impact',

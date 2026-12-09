@@ -1,6 +1,7 @@
 import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from './business-slides';
-import { pitchBudgetText, privatePitchPattern } from './brief-material';
+import { stripPitchOfficeBudgets } from './brief-material';
+import { publicPitchModelText } from './model-input';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
 import { advisoryCopy, officePitchContent, pitchModelInstruction, safeRefinedText } from './copy-guard';
@@ -336,13 +337,17 @@ export async function refinePitchDeck(
   const scenario = deck.scenario ?? (isBusinessPitchDeck(deck)
     ? (isNonOfficePitchScenario(inferred) ? inferred : 'executive-report') : requestedScenario ?? inferred);
   const nonOffice = isNonOfficePitchScenario(scenario);
+  let modelFallback = false;
+  const withFallback = (current: PitchDeck) => modelFallback
+    ? { ...current, generation: { engineMode: current.generation?.engineMode ?? 'structured' as const, ...current.generation, fallback: true as const } }
+    : current;
   const reject = (summary: string): RefinePitchResult => ({
-    deck, summary, changes: [], affectedSlideIds: [], mode: 'structured', focusSlideId: active.id, rejected: true,
+    deck: withFallback(deck), summary, changes: [], affectedSlideIds: [], mode: 'structured', focusSlideId: active.id, rejected: true,
   });
   const finish = (proposed: PitchDeck, summary: string, focusSlideId = active.id,
     mode: RefinePitchResult['mode'] = 'structured', appliedScope = scope): RefinePitchResult => {
     signal?.throwIfAborted();
-    const result = pitchDeckSchema.safeParse(proposed);
+    const result = pitchDeckSchema.safeParse(withFallback(proposed));
     if (!result.success || hasPitchVisualRegression(deck, result.data)) return reject(tr(
       '这次调整会导致排版异常，已保留原稿。可缩短内容后重试。',
       'This edit would cause layout issues. Shorten the copy and try again.',
@@ -352,13 +357,13 @@ export async function refinePitchDeck(
       && JSON.stringify(previous.get(slide.id)) !== JSON.stringify(slide));
     const currentIds = new Set(proposed.slides.map(slide => slide.id));
     const affected = [...changed, ...deck.slides.filter(slide => !currentIds.has(slide.id))];
-    return { deck: affected.length ? result.data : deck, summary, mode, focusSlideId, appliedScope,
+    return { deck: affected.length || modelFallback ? result.data : deck, summary, mode, focusSlideId, appliedScope,
       affectedSlideIds: affected.map(slide => slide.id), changes: affected.map(slide => slide.title) };
   };
 
   const pageCount = readRefinePageCount(instruction);
   const hasLayout = refineLayoutIntent.test(instruction);
-  const hasNotes = /讲稿|备注|speaker notes/i.test(rawInstruction);
+  const hasNotes = /讲稿|备注|speaker notes/i.test(instruction || rawInstruction);
   const editsToPages = /删光|清空.{0,8}(?:页|整套|全稿)|(?:删除|删掉|删|移除|去掉)\s*(?:全部|所有|整套|封面|尾页|封底|末页|最后|第|这|当前)|\b(?:delete|remove|drop|strip)\s+(?:all|every|(?:the )?(?:cover|closing|last|first|current)|this (?:slide|page)|slide\s*\d)/i;
   const evidenceStart = /(?:补充材料|补充信息|事实依据|参考资料|evidence|source material)\s*[:：]/i;
   const command = instruction.split(evidenceStart, 1)[0];
@@ -386,7 +391,7 @@ export async function refinePitchDeck(
     return finish({ ...deck, slides }, hasChange ? tr('已整理讲稿段落与空格。', 'Tidied the speaker notes.')
       : tr('讲稿可在备注栏直接改写。', 'Edit the speaker notes in the notes field.'));
   }
-  if (!instruction || cleaned.privateMaterial || pitchModelInstruction.test(rawInstruction)) return reject(tr(
+  if (!instruction || pitchModelInstruction.test(instruction)) return reject(tr(
     '请使用可写入成稿的信息后重试。', 'Use information suitable for the deck and try again.',
   ));
 
@@ -418,13 +423,14 @@ export async function refinePitchDeck(
   const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim().normalize('NFKC') || []);
   const safeText = (value: string) => {
     const safe = cleanPitchText(value);
-    return !safe.privateMaterial && !safe.redactedContact && !isRefineContactLabel(safe.text) && !privatePitchPattern.test(value) && !pitchBudgetText.test(safe.text)
+    return !safe.privateMaterial && !safe.redactedContact && !isRefineContactLabel(safe.text) && !stripPitchOfficeBudgets(safe.text, !nonOffice).removed
       && (!nonOffice || !officePitchContent.test(safe.text)) && !privateNotes.some(note => value.normalize('NFKC').includes(note));
   };
   const localInstructions: string[] = [];
   const history = submittedHistory.flatMap<PitchRefineTurn>(turn => {
-    if (!safeText(turn.instruction)) return [];
-    const { instruction, summary } = sanitizeRefineTurn(turn, privateNotes);
+    const cleaned = sanitizeRefineTurn(turn, privateNotes);
+    const instruction = publicPitchModelText(cleaned.instruction, !nonOffice, cleaned.summary);
+    const summary = publicPitchModelText(cleaned.summary, !nonOffice, cleaned.instruction);
     if (!safeText(instruction)) return [];
     if (scope === 'slide' && turn.scope !== 'deck' && turn.slideId === active.id) {
       localInstructions.push(instruction);
@@ -438,11 +444,21 @@ export async function refinePitchDeck(
   const toneInstruction = [instruction, ...previousInstructions].find(text => /语气|口吻|风格|tone|style/i.test(text) && inferPitchTone(text));
   const tone = audience === 'cfo' ? 'corporate-finance' : audience === 'owner' && !nonOffice ? 'owner-capital'
     : (toneInstruction ? inferPitchTone(toneInstruction) : undefined) ?? deck.tone;
-  const provider = !deck.privateBrief && safeText(rawInstruction) ? options.write : undefined;
+  const modelInstruction = publicPitchModelText(instruction, !nonOffice);
+  const provider = !deck.modelWithheld && modelInstruction && !privateNotes.some(note => modelInstruction.normalize('NFKC').includes(note))
+    ? options.write : undefined;
+  const deadline = provider && scope === 'deck' ? AbortSignal.timeout(100_000) : undefined;
+  const writerSignal = deadline && signal ? AbortSignal.any([deadline, signal]) : deadline ?? signal;
   const write = provider && (async (request: Parameters<PitchRefineWritingPort>[0]) => {
     const slots = request.slots.filter(slot => safeText(slot.text));
     if (!slots.length) return {};
-    const result = await askRefineWriter(provider, { ...request, slots, scenario, audience, history, signal });
+    let result: unknown;
+    try {
+      result = await askRefineWriter(provider, { ...request, slots, scenario, audience, history, signal: writerSignal });
+    } catch (error) {
+      if (!deadline?.aborted || signal?.aborted) throw error;
+    }
+    if (result === undefined) modelFallback = true;
     if (result === undefined) return;
     if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
     const allowed = new Set(slots.map(slot => slot.path));
@@ -534,7 +550,8 @@ export async function refinePitchDeck(
     return finish({ ...deck, slides }, tr(`已新增「${page.title}」专题页。`, `Added “${page.title}”.`), newId, mode);
   }
 
-  if (officeRequest) return rejectOfficeContent();
+  if (officeRequest && (!modelInstruction || officePitchContent.test(modelInstruction)
+    && /空置|净吸纳|新供应|\bvacancy\b/i.test(modelInstruction))) return rejectOfficeContent();
   const splitRequested = scope === 'deck' ? /拆成两页|拆分页|拆分当前页|分两页/ : /拆成两页|拆分|太挤|分两页/;
   if (splitRequested.test(instruction) && deck.slides.length < 30 && !isRefineSourcePage(active)) {
     const split = splitPitchDeckPage(deck, active.id);
@@ -578,7 +595,7 @@ export async function refinePitchDeck(
     return marker ? text.slice(marker.index + marker[0].length).trim() : undefined;
   };
   const evidence = scope === 'slide' && (explicitRewrite || isFollowUp)
-    ? writtenEvidence(instruction) ?? (isFollowUp ? localInstructions.map(writtenEvidence).findLast(Boolean) : undefined)
+    ? writtenEvidence(modelInstruction) ?? (isFollowUp ? localInstructions.map(writtenEvidence).findLast(Boolean) : undefined)
     : undefined;
   const failedBatch = () => reject(tr('改稿未完成，已保留原稿。可以重试。', 'Refinement did not finish. Your draft is intact. Try again.'));
   if (write) {
@@ -590,7 +607,7 @@ export async function refinePitchDeck(
       const group = targets.slice(start, start + 4);
       const slots = pageSlots.slice(start, start + 4).flat();
       if (!slots.length) continue;
-      const output = await write({ instruction, scope, slots, language: deck.language, tone });
+      const output = await write({ instruction: modelInstruction, scope, slots, language: deck.language, tone });
       if (!output) {
         if (output === undefined && scope === 'slide' && layoutSlide === active) break;
         return failedBatch();
@@ -613,7 +630,9 @@ export async function refinePitchDeck(
   }
   const changes = [...edits.values()].filter(item => item.count).length;
   if (changes > 0) return finish({ ...draft, slides: draft.slides.map(slide => edits.get(slide.id)?.slide ?? slide) },
-    tr(`已调整 ${changes} 页文案。`, `Updated copy on ${changes} slides.`), active.id, aiUpdated ? 'ai' : 'structured');
+    modelFallback ? tr(`暂未完成 AI 改写，已按现有内容精简 ${changes} 页。`, `AI editing was unavailable. Shortened ${changes} pages using the existing copy.`)
+      : tr(`已调整 ${changes} 页文案。`, `Updated copy on ${changes} slides.`), active.id, aiUpdated ? 'ai' : 'structured');
 
+  if (modelFallback) return failedBatch();
   return reject(tr('本次没有可采用的修改。可调整要求后重试。', 'No edits could be applied. Revise the request and try again.'));
 }

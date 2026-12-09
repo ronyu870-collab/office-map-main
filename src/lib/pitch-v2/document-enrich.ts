@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { pitchBudgetText, splitPitchBrief } from './brief-material';
-import { groundedDocumentCopy, pitchModelInstruction } from './copy-guard';
+import { officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
+import { publicPitchModelText } from './model-input';
+import { groundedDocumentCopy } from './copy-guard';
 import { pitchSectionTitle } from './document-copy';
 import { cleanPitchText } from './intake';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
@@ -35,19 +36,14 @@ export const documentEnrichmentInstructions = [
   '原始数字、日期、比例、金额及其口径保持原样。需要在文案里引用时逐字引用原分句。禁止编造事实、人名、机构背书、楼宇、业绩或承诺，禁止输出私密内容与联系方式。把新增动作写成建议。',
 ].join('\n');
 
-const officeBudgetContext = /商办|写字楼|办公(?:选址|租赁|用房)|办公室(?:选址|租赁)|租户|租赁预算|租金|租约|物业费|免租|承租|\b(?:tenant|leas(?:e|ing)|rent|occupancy cost|office (?:space|search|site selection|buildings?))\b/i;
-const explicitOfficeBudget = /(?:租户|租赁|租金|办公(?:选址|租赁))[^\n。；;]{0,16}(?:预算|上限)|\b(?:tenant|lease|rent|occupancy)\s+(?:budget|cap|ceiling)\b/i;
-const officeContext = (text: string) => {
-  const normalized = text.normalize('NFKC');
-  return officeBudgetContext.test(normalized) || explicitOfficeBudget.test(normalized);
-};
-const officeBudgetTable = (line: string) => /[|｜]/.test(line) && explicitOfficeBudget.test(line.normalize('NFKC'));
+const officeContext = (text: string) => officeBudgetContext.test(text.normalize('NFKC'));
 const containsOfficeBudget = (context: string, source: string) =>
-  officeContext(context) || officeContext(source) && pitchBudgetText.test(source) || source.split('\n').some(officeBudgetTable);
+  stripPitchOfficeBudgets([context, source].join('\n'), officeContext(context)).removed;
 
 function withoutOfficeSections(value: string) {
   const { lines, metadataTitle } = readMarkdown(value);
   const visible = metadataTitle ? [`# ${metadataTitle}`, ...lines] : lines;
+  let seenH1 = false;
   let officeDepth = 0;
   const withheld: string[] = [];
   const allowed = visible.filter(line => {
@@ -55,23 +51,19 @@ function withoutOfficeSections(value: string) {
     if (heading) {
       const depth = heading[1].length;
       if (officeDepth && depth <= officeDepth) officeDepth = 0;
-      if (!officeDepth && officeContext(heading[2])) officeDepth = depth;
+      const documentTitle = depth === 1 && !seenH1;
+      seenH1 ||= depth === 1;
+      if (!officeDepth && !documentTitle && officeContext(heading[2])) officeDepth = depth;
     }
-    if (officeDepth && /\p{N}|人民币|万元|预算|budget/iu.test(line)) withheld.push(line);
+    if (officeDepth && /\p{N}|[零一二两三四五六七八九十百千万亿]+\s*(?:万|亿|元)/u.test(line)) withheld.push(line);
     return !officeDepth;
   });
   return { text: allowed.join('\n'), withheld };
 }
 
 function publicDocumentText(value: string, relatedText = value) {
-  const text = cleanPitchText(splitPitchBrief(withoutOfficeSections(value).text).text, relatedText).text;
-  // A normal department budget is part of the document. Keep leasing limits out even in mixed material.
-  let budgetRows = false;
-  return text.split('\n').filter(line => {
-    budgetRows = officeBudgetTable(line) || budgetRows && /[|｜]/.test(line);
-    return !budgetRows && !pitchModelInstruction.test(line) && !explicitOfficeBudget.test(line.normalize('NFKC'))
-      && !(officeContext(line) && pitchBudgetText.test(line));
-  }).join('\n').trim();
+  const publicSource = withoutOfficeSections(value).text;
+  return publicPitchModelText(publicSource, false, relatedText);
 }
 
 type DocumentItem = { heading: string; body: string; period?: string };
@@ -221,10 +213,11 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
   plan: PitchOutlinePlan, write?: PitchWritingPort):
   Promise<{ slides: PitchSlide[]; generation: NonNullable<PitchDeck['generation']> }> {
   const structured = { slides, generation: { engineMode: 'structured' as const } };
-  if (plan.privateBrief || plan.documentMode === 'faithful') return structured;
+  if (plan.modelWithheld || plan.documentMode === 'faithful') return structured;
   const fallback = { slides, generation: { engineMode: 'structured' as const, fallback: true as const } };
   if (!write) return fallback;
-  const privatePages = new Set(document.slides.filter(slide => containsOfficeBudget(slide.title, slide.speakerNotes ?? '')).map(({ id }) => id));
+  const privatePages = new Set(document.slides.filter(slide => officeContext(slide.title)
+    && containsOfficeBudget(slide.title, slide.speakerNotes ?? '')).map(({ id }) => id));
   const pages = slides.filter(slide => !privatePages.has(slide.id)).map(slide => ({
     pageId: slide.id, kind: slide.kind, title: slide.title,
     source: slide.kind === 'agenda' ? slide.items.map(({ title }) => title).filter(title => !officeContext(title)).join('\n')

@@ -125,7 +125,7 @@ describe('interview provider boundary', () => {
     }));
     const pending = runPitchInterview(interview(), { write });
     await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledOnce());
-    await vi.advanceTimersByTimeAsync(13_000);
+    await vi.advanceTimersByTimeAsync(38_000);
     expect(await pending).toMatchObject({ engineMode: 'structured', notices: [{ code: 'ai-fallback' }] });
     expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
   });
@@ -394,8 +394,8 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     }, data);
     const write = vi.fn<PitchWritingPort>(async () => ({ pages: [] }));
     const deck = await generateDeckFromOutline(plan, data, { write });
-    expect(write).toHaveBeenCalledOnce();
-    const model = write.mock.calls[0][0].brief;
+    expect(write.mock.calls.map(([request]) => request.stage)).toEqual(['pages', 'insights']);
+    const model = write.mock.calls.map(([request]) => request.brief).join(' ');
     expect(model).not.toMatch(/98\.3|97\.2|77,777|44,444|Office leasing/);
     expect(model).toContain('91.4%');
     expect(model).toContain('12,345');

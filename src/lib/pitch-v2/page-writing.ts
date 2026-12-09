@@ -5,13 +5,14 @@ import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
 import { cleanPitchText } from './intake';
 import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
-import { officePitchContent, pitchModelInstruction, safeRefinedText } from './copy-guard';
-import { pitchBudgetText } from './brief-material';
+import { officePitchContent, safeRefinedText } from './copy-guard';
+import { officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
+import { publicPitchModelText } from './model-input';
 import type { MarkdownTranslationSource } from './markdown-deck';
 import type { RecordPitchMarketUse } from './market-request';
 import type { OutlineSlideDraft } from './outline-types';
 import {
-  authoredOutlinePurpose, collectPitchPageFacts, isPitchMetricValue, pageFieldLabel, preferredPageFields, type EvidenceInput, type PageFact, type PageField,
+  authoredOutlinePurpose, collectPitchPageFacts, collectPublicPitchPageFacts, isPitchMetricValue, pageFieldLabel, preferredPageFields, type EvidenceInput, type PageFact, type PageField,
 } from './page-writing-evidence';
 import type { PitchEngineOptions } from './planner';
 import { isNonOfficePitchScenario } from './scenarios';
@@ -70,16 +71,31 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
     allocatePageClaims(writing, slides);
     return writing;
   };
-  if (!slides.length || !write || plan.privateBrief || !facts.length) return finalize();
+  if (!slides.length || !write || plan.modelWithheld || !facts.length) return finalize();
+  const safe = (value: string) => publicPitchModelText(value, !nonOffice);
+  const factKey = (fact: PageFact) => JSON.stringify([fact.field, fact.label, fact.value, fact.source.id ?? fact.source.kind, fact.source.name, fact.buildingId]);
+  const localFacts = new Map(facts.map(fact => [`${factKey(fact)}:${fact.record}`, fact]));
+  const byValue = Map.groupBy(facts, factKey);
   const priorities = slides.map(slide => new Set(preferredPageFields(slide)));
-  const usable = facts.filter(fact => priorities.some(fields => fields.has(fact.field)));
+  const usable = collectPublicPitchPageFacts(input, !nonOffice)
+    .filter(fact => priorities.some(fields => fields.has(fact.field)))
+    .map(fact => {
+      const key = factKey(fact);
+      const matches = byValue.get(key);
+      const previous = localFacts.get(`${key}:${fact.record}`) ?? (matches?.length === 1 ? matches[0] : undefined);
+      if (previous) return previous;
+      const publicFact = { ...fact, id: `f${facts.length + 1}` };
+      facts.push(publicFact);
+      return publicFact;
+    });
   // Spend the model context on distinct evidence and keep a full local set for fallback.
   const modeled = new Set<string>();
   const modelFacts = [];
   let length = 0;
   const covered = distinct(usable, fact => `${fact.field}:${fact.source.id ?? fact.source.name}`);
   for (const fact of [...covered, ...usable]) {
-    if (fact.field === 'budget' || fact.value.length > 180 || modeled.has(fact.id)) continue;
+    if (!nonOffice && (fact.field === 'budget' || fact.focusOn === 'budget') || fact.value.length > 180
+      || modeled.has(fact.id) || stripPitchOfficeBudgets([fact.label, fact.value].filter(Boolean).join(': '), !nonOffice).removed) continue;
     const proposed = {
       id: fact.id, field: fact.field, label: fact.label, text: fact.value, source: fact.source.name, record: fact.record,
     };
@@ -92,12 +108,11 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
   if (!modelFacts.length) return finalize();
   try {
     const output = await write({
-      stage: 'pages', language: plan.language, tone: plan.tone,
+      stage: 'pages', scenario: plan.scenario, language: plan.language, tone: plan.tone,
       brief: JSON.stringify({
         pages: slides.flatMap(({ id, kind, title, purpose, customTopic }) => {
           const key = cleanPitchText(id);
           if (key.redactedContact || key.privateMaterial) return [];
-          const safe = (text: string) => pitchModelInstruction.test(text) ? '' : cleanPitchText(text).text;
           return [{ pageId: id, kind, title: safe(title), purpose: safe(purpose), customTopic: customTopic && safe(customTopic) }];
         }),
         facts: modelFacts,
@@ -729,28 +744,45 @@ export function writePitchPage(
 export async function translateDocumentPages(slides: PitchSlide[], sources: ReadonlyMap<string, MarkdownTranslationSource>, write?: PitchEngineOptions['write']) {
   if (!write) return { slides, generation: { engineMode: 'structured' as const } };
   const translatable = (slide: PitchSlide) => slide.kind === 'cover' || slide.kind === 'freeform' || slide.kind === 'key-points';
-  const pages = [];
+  const batches: (MarkdownTranslationSource & { pageId: string })[][] = [];
+  let batch: (typeof batches)[number] = [];
   let size = 0;
   for (const slide of slides) {
     const source = sources.get(slide.id);
     if (!source || !translatable(slide)) continue;
-    const text = source.title + '\n' + source.body;
-    const safe = cleanPitchText(text);
-    if (safe.privateMaterial || safe.redactedContact || pitchModelInstruction.test(text) || pitchBudgetText.test(text)) continue;
-    const page = { pageId: slide.id, ...source };
-    size += JSON.stringify(page).length;
-    if (size > 12_000 || pages.length === 30) break;
-    pages.push(page);
+    const office = officeBudgetContext.test(source.title.normalize('NFKC'));
+    if (stripPitchOfficeBudgets(`${source.title}\n${source.body}`, office).removed && !stripPitchOfficeBudgets(source.body, office).removed) continue;
+    const title = publicPitchModelText(source.title, office, source.body);
+    const body = publicPitchModelText(source.body, office, source.title);
+    if (!title || !body) continue;
+    const page = { pageId: slide.id, title, body };
+    const length = JSON.stringify(page).length;
+    if (size + length > 12_000 || batch.length === 30) {
+      batches.push(batch);
+      batch = [];
+      size = 0;
+    }
+    if (length > 12_000) continue;
+    batch.push(page);
+    size += length;
   }
+  if (batch.length) batches.push(batch);
   const fallback = { slides, generation: { engineMode: 'structured' as const, fallback: true as const } };
-  if (!pages.length) return fallback;
+  if (!batches.length) return fallback;
   try {
-    const output = pitchDocumentTranslationSchema.parse(await write({
-      stage: 'document-translation', language: 'en', brief: JSON.stringify({ pages }),
+    const results = await Promise.all(batches.map(async pages => {
+      try {
+        const output = pitchDocumentTranslationSchema.parse(await write({
+          stage: 'document-translation', scenario: 'general-document', language: 'en', brief: JSON.stringify({ pages }),
+        }));
+        const requested = new Set(pages.map(({ pageId }) => pageId));
+        if (new Set(output.pages.map(({ pageId }) => pageId)).size !== output.pages.length
+          || output.pages.some(({ pageId }) => !requested.has(pageId))) return [];
+        return output.pages;
+      } catch { return []; }
     }));
-    const requested = new Map(pages.map(page => [page.pageId, page]));
-    const translations = new Map(output.pages.map(page => [page.pageId, page]));
-    if (translations.size !== output.pages.length) return fallback;
+    const requested = new Map(batches.flat().map(page => [page.pageId, page]));
+    const translations = new Map(results.flat().map(page => [page.pageId, page]));
     const english = (value: string, source: string, max: number) => {
       if (!/[a-z]/i.test(value)) return;
       const boundary = { language: 'en', propertyEvidence: source } as const;

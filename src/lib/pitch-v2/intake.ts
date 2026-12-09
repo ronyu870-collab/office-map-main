@@ -29,8 +29,10 @@ const fieldSeparator = `${fieldDecoration}(?:${fieldOperator}${fieldDecoration})
 const contactField = new RegExp(`${fieldOpening}(?:${contactRole}${contactLabel}${fieldDecoration}${fieldOperator}|候选人${fieldDecoration}[:=])${fieldDecoration}[^\\r\\n\\t,;，；。！？!?|·]*`, 'gi');
 const nameDecoration = `(?:[ \\t]|[*_~\`【】\\[\\]])*`;
 const nameAfterOperator = `${nameDecoration}(?:\\n${nameDecoration}){0,2}`;
+const personInCharge = `(?:项目|客户)负责人(?:姓名)?${nameDecoration}${fieldOperator}${nameAfterOperator}`
+  + '(?!\\p{Script=Han}{0,3}(?:团队|部门|中心|组|部)(?!\\p{Script=Han}))';
 const contactName = new RegExp(
-  `${fieldOpening}(?:${personalNameLabel}${nameDecoration}(?:${fieldOperator}${nameAfterOperator})?|候选人${nameDecoration}[:=]${nameAfterOperator})(\\p{Script=Han}{2,4}(?:·\\p{Script=Han}{1,8})?)${nameDecoration}(?=[,;:、。！？.!?"”|(\\n]|$)`,
+  `${fieldOpening}(?:${personalNameLabel}${nameDecoration}(?:${fieldOperator}${nameAfterOperator})?|候选人${nameDecoration}[:=]${nameAfterOperator}|${personInCharge})(\\p{Script=Han}{2,4}(?:·\\p{Script=Han}{1,8})?)${nameDecoration}(?=[,;:、。！？.!?"”|(/\\n]|$)`,
   'gu',
 );
 const personalRole = '(?:候选人|应聘者|面试者|员工|入职人员)';
@@ -57,6 +59,9 @@ const phoneForms = [
 const phoneNumber = new RegExp(`(?<![\\p{N}.])(?:${phoneForms.join('|')})`, 'giu');
 const internationalPhone = new RegExp(`(?<![\\p{N}.])(?:\\+[1-9]\\d{7,14}|\\+[1-9]\\d{0,2}(?:[ -]?\\(\\d{2,4}\\)|[ -]\\d{1,4})(?:[ .-]\\d{2,5}){1,4})(?![ ,-]\\d)${phoneSuffix}`, 'giu');
 const labeledIdentifier = new RegExp(`${fieldOpening}${identifierLabel}${fieldSeparator}(?:\\+?\\d(?:[ .-]*\\d){5,}[xX]?(?![a-z0-9_.-])|[a-z0-9][a-z0-9_.-]{2,})`, 'gi');
+const maskedContact = new RegExp(
+  `${fieldOpening}(?:${contactRole}${sensitiveLabel})${fieldDecoration}${fieldOperator}${fieldDecoration}`
+  + '[*_~`\\[【]*(?:已(?:脱敏|隐藏|删去)|redacted|masked|\\d{0,6}[*×✱]{3,}\\d{0,4})[*_~`\\]】]*(?=[ \\t]*(?:$|[,;，；。！？!?|]))', 'gim');
 const shortHandle = new RegExp(`${fieldOpening}${identifierLabel}${fieldDecoration}[:=]${fieldDecoration}[a-z0-9]{1,2}(?![a-z0-9_.-])`, 'gi');
 const longIdentifier = new RegExp(`(?<![\\p{N}.,]|\\d[ -])\\d(?:[ \\t-]*\\d){12,18}(?:[ \\t-]*[xX])?(?![\\p{N}]|[.,]\\d|[ \\t-]+\\d|[ \\t]*${businessUnit})`, 'giu');
 const markdownLink = /!?\[((?:\\.|[^\[\]\\\n])*)\]\(((?:\\.|[^()\\\n]|\([^()\n]*\))*)\)/g;
@@ -259,7 +264,7 @@ function stripMarkdownContactColumns(input: string) {
 }
 
 export function cleanPitchText(input: string, relatedText = '') {
-  const original = cleanControls(input);
+  const original = matchingPitchText(cleanControls(input)).replace(maskedContact);
   const originalMatch = matchingPitchText(original);
   const withoutContactColumns = stripMarkdownContactColumns(original);
   const nameText = cleanControls(relatedText).normalize('NFKC');

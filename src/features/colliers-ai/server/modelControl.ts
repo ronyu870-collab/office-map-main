@@ -64,14 +64,15 @@ function visionRouteInput(control: Control, actorId: string, dataClassification:
 }
 
 function routeInput(control: Control, actorId: string, dataClassification: DataClassification,
-  complexity?: ReturnType<typeof routeComplexity>) {
+  complexity?: ReturnType<typeof routeComplexity>, pitchWriting = false) {
   const role = 'chat.agent' as const;
   const base = { actor: { id: actorId }, role, dataClassification };
   const { professional, deep, quick } = control.config?.modes ?? {};
   const environment = modelTarget(role, false, undefined, process.env);
   const deepModel = control.models?.find(model => model.id === deep?.model);
   if (complexity?.mode === 'deep') {
-    const registered = deepModel?.reasoning === true && deepModel.continuation ? deepModel : undefined;
+    const registered = deepModel?.reasoning === true && deepModel.continuation
+      && (!pitchWriting || deepModel.provider === 'deepseek' && deepModel.model === DEEPSEEK_PRO_MODEL) ? deepModel : undefined;
     const environmentPro = !control.version && environment?.provider === 'deepseek'
       && process.env.DEEPSEEK_CHAT_MODEL_DEEP?.trim() === DEEPSEEK_PRO_MODEL;
     const primary = registered ? { provider: registered.provider, modelId: registered.model }
@@ -86,16 +87,19 @@ function routeInput(control: Control, actorId: string, dataClassification: DataC
       // Apply tighter deep settings while retaining the existing chat caps.
       const policy: RequestLimits | undefined = professional && deep && registered
         ? { tokens: Math.min(professional.limits.tokens, deep.limits.tokens), usd: Math.min(professional.limits.usd, deep.limits.usd),
-          outputTokens: Math.min(professional.limits.outputTokens, deep.limits.outputTokens), timeoutMs: Math.min(professional.limits.timeoutMs, deep.limits.timeoutMs),
+          outputTokens: Math.min(professional.limits.outputTokens, deep.limits.outputTokens),
+          timeoutMs: pitchWriting ? deep.limits.timeoutMs : Math.min(professional.limits.timeoutMs, deep.limits.timeoutMs),
           attempts: Math.min(professional.limits.attempts, deep.limits.attempts), tools: Math.min(professional.limits.tools, deep.limits.tools) }
         : professional?.limits;
       return { route, policy };
     }
   }
   const professionalModel = control.models?.find(model => model.id === professional?.model);
-  const chosen = professionalModel?.model === DEEPSEEK_PRO_MODEL
+  const professionalIsPro = professionalModel?.provider === 'deepseek' && professionalModel.model === DEEPSEEK_PRO_MODEL;
+  const quickDeepSeek = professionalIsPro || pitchWriting && professionalModel?.provider !== 'deepseek'
     ? control.models?.find(model => model.id === quick?.model && model.provider === 'deepseek' && model.model !== DEEPSEEK_PRO_MODEL)
-    : professionalModel;
+    : undefined;
+  const chosen = quickDeepSeek ?? (professionalIsPro ? undefined : professionalModel);
   if (control.version && (!chosen || !professional)) throw new ColliersError('SERVICE_UNAVAILABLE');
   const environmentPro = environment?.provider === 'deepseek' && targetModelId(environment, role, process.env) === DEEPSEEK_PRO_MODEL;
   const primary = chosen ? { provider: chosen.provider, modelId: chosen.model }
@@ -169,7 +173,7 @@ export function controlledSdkModel(input: {
 }) {
   const { client, identity, control, requestId } = input;
   const prepared = input.visionOnly ? visionRouteInput(control, identity.actorId, input.classification)
-    : routeInput(control, identity.actorId, input.classification, input.complexity);
+    : routeInput(control, identity.actorId, input.classification, input.complexity, input.workload === 'pitch-writing');
   const { route, policy } = prepared;
   const maxSteps = input.visionOnly ? 1 : Math.min(policy?.attempts ?? 10, 10);
   const budget = 'budget' in prepared ? prepared.budget : { inputTokens: 0, limits: policy && requestBudgetLimits(policy, maxSteps) };
@@ -185,7 +189,8 @@ export function controlledSdkModel(input: {
     }
   };
   const { workload } = input;
-  const sdk = resolveSdkModel({ ...route, workload, budget }, async (url, init) => {
+  const deepMode = input.complexity?.mode === 'deep';
+  const sdk = resolveSdkModel({ ...route, workload, budget, deepMode }, async (url, init) => {
     const signal = AbortSignal.any([input.signal, ...(init?.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
     if (pending || attempt >= maxSteps || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
@@ -193,9 +198,9 @@ export function controlledSdkModel(input: {
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
     if (!sdk.ok) throw new ColliersError('POLICY_DENIED');
     const currentRoute = input.visionOnly ? visionRouteInput(live, identity.actorId, input.classification).route
-      : routeInput(live, identity.actorId, input.classification, input.complexity).route;
+      : routeInput(live, identity.actorId, input.classification, input.complexity, workload === 'pitch-writing').route;
     const estimatedTokens = estimateRequestTokens(init.body);
-    const admission = resolveModelRoute({ ...currentRoute, workload,
+    const admission = resolveModelRoute({ ...currentRoute, workload, deepMode,
       budget: { inputTokens: input.visionOnly ? Math.max(estimatedTokens, MIN_IMAGE_REQUEST_INPUT_TOKENS) : estimatedTokens,
         outputTokens: sdk.route.maxOutputTokens, limits: budget.limits, taskUsed } });
     if (!admission.ok || !admission.route.reservation) throw new ColliersError(admission.ok || admission.code === 'BUDGET_EXCEEDED'

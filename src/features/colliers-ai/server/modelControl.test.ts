@@ -173,6 +173,34 @@ it.each(['unconfigured', 'unverified', 'disabled'])('falls back to low-thinking 
   await runtime.settle({ inputTokens: 20, outputTokens: 2 });
 });
 
+it('uses the approved OpenAI professional model for deep pitch writing with no DeepSeek fallback', async () => {
+  const db = fixture(), actor = identity();
+  vi.stubEnv('AI_OPENAI_ENABLED', 'true');
+  vi.stubEnv('AI_OPENAI_ACTOR_IDS', actor.actorId);
+  vi.stubEnv('OPENAI_API_KEY', 'test-openai-token');
+  vi.stubEnv('DEEPSEEK_API_KEY', undefined);
+  publishModels(db);
+  const { config, models } = await readModelControl(db.client, actor, signal);
+  const professional = { ...models![0], id: 'approved-openai', provider: 'openai', model: 'gpt-4.1', name: 'GPT-4.1' };
+  const mode = { ...config!.modes.professional, model: professional.id };
+  Object.assign(db.control, { models: [professional], config: { ...config,
+    modes: { quick: mode, deep: mode, professional: mode } } });
+  const control = await readModelControl(db.client, actor, signal);
+  const fetchProvider = vi.fn<typeof fetch>(async () => modelResponse());
+  vi.stubGlobal('fetch', fetchProvider);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, control, signal, classification: 'internal',
+    checkAuthority: async () => undefined, workload: 'pitch-writing', pitchPermissionRevision: 'pitch-permission',
+    complexity: { mode: 'deep', reasoningEffort: 'high' } });
+  expect(runtime.destination).toMatchObject({ provider: 'openai', modelId: professional.model, registrationId: professional.id });
+  expect(await streamText({ model: runtime.model, prompt: '整理公开项目进度', maxRetries: 0,
+    maxOutputTokens: runtime.maxOutputTokens }).text).toBe('结果');
+  expect(fetchProvider).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetchProvider.mock.calls[0][1]?.body))).toMatchObject({ model: professional.model });
+  expect(db.calls.find(call => call.name === 'pitch_model_budget' && call.args.p_action === 'reserve')?.args.p_input)
+    .toMatchObject({ provider: 'openai', modelId: professional.id });
+  await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+});
+
 it('blocks a prepared Pro request when the control center disables it before admission', async () => {
   const db = fixture(), actor = identity();
   publishModels(db);
