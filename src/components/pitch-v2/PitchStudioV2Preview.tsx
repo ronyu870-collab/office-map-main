@@ -638,16 +638,17 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
-  initialRefineHistory, onRefineHistoryChange, useModelRefinement,
+  initialDeck, navigation, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
+  initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
-  onBack?: () => void;
+  navigation?: ReactNode;
+  initialActiveSlideId?: string;
+  onActiveSlideChange?: (id: string) => void;
+  workspaceVisible?: boolean;
   onDeckChange?: (deck: PitchDeck) => void;
   initialRefineHistory?: PersistedRefineTurn[];
   onRefineHistoryChange?: (turns: PersistedRefineTurn[]) => void;
-  onNew?: () => void;
-  saveStatus?: string;
   intakeNotices?: PitchInterviewProgress['notices'];
   approvedProjectHref?: string;
   teamAccount?: string;
@@ -676,7 +677,10 @@ export function PitchStudioV2Preview({
       instruction, summary, scope, slideId, affectedPages, undone,
     })));
   }, [onRefineHistoryChange, turns]);
-  const [activePage, setActivePage] = useState({ id: initialDeck.slides[0].id, index: 0 });
+  const [activePage, setActivePage] = useState(() => {
+    const index = Math.max(0, initialDeck.slides.findIndex(slide => slide.id === initialActiveSlideId));
+    return { id: initialDeck.slides[index].id, index };
+  });
   const [presenting, setPresenting] = useState(false);
   const presentationButton = useRef<HTMLButtonElement>(null);
   const returningFromPresentation = useRef(false);
@@ -709,6 +713,7 @@ export function PitchStudioV2Preview({
   const found = deck.slides.findIndex(({ id }) => id === activePage.id);
   const activeIndex = found >= 0 ? found : Math.max(0, Math.min(activePage.index - 1, deck.slides.length - 1));
   const active = deck.slides[activeIndex];
+  useEffect(() => { onActiveSlideChange?.(active.id); }, [active.id, onActiveSlideChange]);
   const pendingRefine = refinePreview?.sourceSlideId === active.id ? refinePreview : null;
   const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
   if (active.id !== activePage.id || activeIndex !== activePage.index) {
@@ -757,6 +762,10 @@ export function PitchStudioV2Preview({
     setBusy(null);
     return true;
   }, []);
+
+  useEffect(() => {
+    if (!workspaceVisible) stopRefine();
+  }, [workspaceVisible, stopRefine]);
 
   const setActiveId = useCallback((id: string) => {
     if (id === active.id) return;
@@ -1159,13 +1168,38 @@ export function PitchStudioV2Preview({
     }} />;
 
   return <main ref={studio} className={styles.studio} style={workspaceColors} data-editorial={editorial}>
-    <div className={styles.workspace}>
-      {(onBack || onNew) && <div className={styles.studioNavigation}>
-        <strong>PPT Studio</strong>
-        {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
-        {onNew && <button type="button" className={styles.button} disabled={busy !== null} onClick={onNew}>新建 PPT</button>}
-        {saveStatus && <span role="status">{saveStatus}</span>}
-      </div>}
+    <div className={styles.workspace} data-draft={Boolean(navigation) || undefined}>
+      <div className={styles.workspaceTools}>
+        {navigation}
+        <header className={styles.toolbar}>
+          <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
+            onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
+          <div className={styles.topActions} role="group" aria-label="排版与下载">
+            <div className={styles.historyGroup}>
+              <button type="button" className={styles.button} aria-label="撤销" title="撤销" disabled={!past.length || busy !== null} onClick={undo}>
+                <Undo2 size={16} aria-hidden="true" />
+              </button>
+              <button type="button" className={styles.button} aria-label="重做" title="重做" disabled={!future.length || busy !== null} onClick={redo}>
+                <Redo2 size={16} aria-hidden="true" />
+              </button>
+            </div>
+            {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
+            <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
+            <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
+            <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />
+            <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
+              onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
+            <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
+              checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
+            <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
+              {busy === 'pptx' ? '生成中…' : '下载 PPT'}
+            </button>
+            <button type="button" className={styles.button} onClick={() => void download('pdf')} disabled={busy !== null}>
+              {busy === 'pdf' ? '生成中…' : '下载 PDF'}
+            </button>
+          </div>
+        </header>
+      </div>
       <InterviewNotices notices={intakeNotices} />
       {deck.generation?.fallback && <p role="status" className={styles.generationNotice}>
         {deck.language === 'bilingual' && deck.scenario === 'general-document'
@@ -1173,34 +1207,6 @@ export function PitchStudioV2Preview({
           : pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
             'Some content was prepared from the supplied material because AI editing did not complete.')}
       </p>}
-      <header className={styles.toolbar}>
-        <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
-          onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
-        <div className={styles.topActions} role="group" aria-label="排版与下载">
-          <div className={styles.historyGroup}>
-            <button type="button" className={styles.button} aria-label="撤销" title="撤销" disabled={!past.length || busy !== null} onClick={undo}>
-              <Undo2 size={16} aria-hidden="true" />
-            </button>
-            <button type="button" className={styles.button} aria-label="重做" title="重做" disabled={!future.length || busy !== null} onClick={redo}>
-              <Redo2 size={16} aria-hidden="true" />
-            </button>
-          </div>
-          {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
-          <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
-          <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
-          <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />
-          <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
-            onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
-          <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
-            checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
-          <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
-            {busy === 'pptx' ? '生成中…' : '下载 PPT'}
-          </button>
-          <button type="button" className={styles.button} onClick={() => void download('pdf')} disabled={busy !== null}>
-            {busy === 'pdf' ? '生成中…' : '下载 PDF'}
-          </button>
-        </div>
-      </header>
       {message && <p role="alert" className={styles.error}>{message}</p>}
       {notice && <p role="status" className={styles.notice}><span>{notice}</span>
         <button type="button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></p>}

@@ -39,6 +39,7 @@ const draftContentSchema = planRequestSchema.pick({
   prompt: z.string().max(MAX_PITCH_BRIEF_LENGTH),
   plan: editable(pitchOutlinePlanSchema).optional(),
   deck: editable(pitchDeckSchema).optional(),
+  activeSlideId: z.string().trim().min(1).optional().catch(undefined),
   generatedFrom: editable(pitchOutlinePlanSchema).optional(),
   matchesPlan: z.boolean().optional(),
   refineHistory: persistedRefineHistorySchema.optional().catch(undefined),

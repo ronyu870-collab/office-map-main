@@ -175,8 +175,6 @@
 .guidedLanguage select { background: transparent; border: 0; font-size: 14px; }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .interviewNav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin-block-end: 15px; }
-.interviewBack { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0; border: 0; background: none; color: var(--brand); font: inherit; font-size: 14px; }
-.interviewBack:hover { text-decoration: underline; text-underline-offset: 4px; }
 .interviewHeading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; margin-block-end: 24px; }
 .interviewHeading h1 { font-size: clamp(32px, 3.3vw, 54px); }
 .interviewHeading h1:focus { outline: none; }
@@ -192,7 +190,6 @@
 .option[aria-pressed='true'], .option:hover:not(:disabled) { border-color: #829b8e; background: #e3ede2; color: #20483f; }
 .question input { min-height: 44px; width: 100%; margin-block-start: auto; padding: 6px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; }
 .interviewActions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin-block-start: 22px; }
-.guidedWorkspace ~ .recent, .guidedWorkspace ~ .presets { width: min(90%, 1480px); border-top: 1px solid var(--line); padding-block: 15px 22px; }
 .presets > summary { width: fit-content; min-height: 42px; margin-block-end: 3px; color: var(--ink); font-weight: 600; }
 .presets[open] > summary { margin-block-end: 14px; }
 @media (max-width: 850px) {
@@ -221,4 +218,95 @@
   .guidedActions { width: 100%; }
   .guidedExamples { gap: 6px 16px; }
   .interviewActions .primary { flex-basis: 100%; }
+}
+
+.homeContent {
+  width: min(90%, 1480px);
+  margin-inline: auto;
+  padding-block: 40px 64px;
+}
+.homeHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px 24px;
+  margin-block-end: 28px;
+}
+.homeHeading h1 { margin: 0; font-size: 36px; line-height: 1.2; letter-spacing: -.025em; }
+.homeHeading h1:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }
+.homeHeading .primary { flex: none; }
+.homeContent :is(.recent, .presets) {
+  width: 100%;
+  margin: 0;
+  padding-block: 22px 30px;
+  border-block-start: 1px solid var(--line);
+}
+.homeContent .recent h2 { margin-block-end: 14px; font-size: 20px; line-height: 1.35; }
+.homeContent .recent li { min-height: 72px; border-block-start: 1px solid var(--line); }
+.homeContent .draftActions .textAction { text-decoration: none; }
+.homeContent .draftActions .textAction:hover:not(:disabled) { text-decoration: underline; }
+.homeEmpty { margin: 0; color: var(--muted); }
+.draftSummary { min-width: 0; }
+
+.draftNavigation {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 10;
+  background: var(--work-bg, var(--paper));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  width: min(90%, 1480px);
+  min-height: 64px;
+  margin-inline: auto;
+  padding-block: 8px;
+  border-block-end: 1px solid var(--work-line, var(--line));
+}
+.draftNavigation[data-canvas] { position: relative; width: 100%; z-index: auto; }
+.draftNavigation .workbenchActions { margin-inline-start: auto; }
+.draftNavigation small { color: var(--work-muted, var(--muted)); }
+.homeLink, .draftSteps button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--work-ink, var(--ink));
+  background: transparent;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.homeLink { padding-inline: 0 8px; color: var(--brand); font-size: 16px; }
+.draftSteps { display: flex; flex-wrap: wrap; gap: 4px; }
+.draftSteps button[aria-current="step"] { background: var(--selected, #e7ece5); color: var(--brand); }
+.draftNavigation :is(.homeLink, .draftSteps button):hover:not(:disabled) { background: var(--selected, #e7ece5); }
+.draftNavigation button:disabled { opacity: .55; cursor: default; }
+.draftNavigation button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+@media (max-width: 760px) {
+  .homeContent { padding-block: 24px 42px; }
+  .homeHeading { margin-block-end: 22px; }
+  .homeHeading h1 { font-size: 28px; }
+  .homeHeading .primary { padding-inline: 12px; }
+  .homeContent .recent li { min-height: 66px; }
+  .draftNavigation { gap: 4px 8px; }
+  .draftNavigation .workbenchActions { flex: 1; }
+  .draftNavigation .draftSteps { order: 1; width: 100%; }
+  .draftNavigation :is(.homeLink, .draftSteps button) { min-height: 44px; }
+}
+
+@media (min-width: 761px) {
+  .homeContent .recent ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; }
+}
+
+@media (max-width: 600px) {
+  .draftNavigation[data-canvas] { position: sticky; z-index: 20; }
 }

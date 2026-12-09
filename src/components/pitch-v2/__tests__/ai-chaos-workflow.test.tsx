@@ -33,7 +33,9 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 const changeRefine = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: '一句话改稿要求' }), { target: { value } });
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/intelligence/pitch');
   localStorage.clear();
+  sessionStorage.clear();
   vi.stubGlobal('indexedDB', undefined);
   api.mockReset();
 });
@@ -58,7 +60,8 @@ it.each([
   api.mockImplementation(async () => ({ status: 'questions', round: 1, questions: [oldQuestion], notices: [],
     planInput: { prompt, scenario: to } }));
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: '返回需求' }));
+  fireEvent.click(await screen.findByRole('button', { name: input.title }));
+  fireEvent.click(await screen.findByRole('button', { name: '需求' }));
   expect(screen.getByText('已带入 Colliers AI 查询结果')).toBeVisible();
   click(label);
   expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(prompt);
@@ -88,6 +91,7 @@ it('drops a legacy internal draft’s inherited office sources before resuming i
   api.mockResolvedValueOnce({ status: 'questions', round: 1, questions: [oldQuestion], notices: [],
     planInput: { prompt: '部门汇报', scenario: 'executive-report' } });
   render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '内部会' }));
   fireEvent.click(await screen.findByRole('button', { name: '开始引导' }));
   await screen.findByText('第 1 轮 · 最多 2 轮');
   expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'executive-report', projectId: undefined, pinnedBuildingIds: undefined });
@@ -111,6 +115,7 @@ it.each(['executive-report', 'project-review'] as const)('never reads handoff wh
   });
 
   render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '经营情况' }));
   fireEvent.click(await screen.findByRole('button', { name: '生成方案' }));
   await waitFor(async () => {
     const saved = await store.loadDraft('outline-only');
@@ -148,7 +153,7 @@ it.each(['broken JSON', 'malformed record'] as const)('recovers %s, keeps valid 
   expect(screen.queryByText('已重置无法读取的本地草稿记录')).toBeNull();
   workbench.unmount();
   render(<PitchWorkbench userId={account} />);
-  await screen.findByRole('textbox', { name: '演示需求' });
+  await screen.findByRole('heading', { name: kind === 'malformed record' ? '这次要做什么演示？' : '我的演示' });
   expect(screen.queryByText('已重置无法读取的本地草稿记录')).toBeNull();
 });
 
@@ -160,7 +165,8 @@ it('reports discarded refinement history while retaining the active draft', asyn
 
   render(<PitchWorkbench userId={account} />);
   expect(await screen.findByText('已重置无法读取的本地草稿记录')).toBeVisible();
-  expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(valid.prompt);
+  fireEvent.click(await screen.findByRole('button', { name: valid.title }));
+  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue(valid.prompt);
   expect(screen.getByRole('button', { name: `移除资料 ${attachment.name}` })).toBeVisible();
   const restored = await createPitchDraftStore(account).restoreDrafts();
   expect(restored).toMatchObject({ activeId: valid.id, recovered: false });
@@ -175,6 +181,7 @@ function file(name: string, content: string, read?: () => Promise<ArrayBuffer>) 
 
 it('rejects garbled attachments, retries only failed reads, and keeps exactly one copy of each valid source', async () => {
   render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
   await screen.findByRole('textbox', { name: '演示需求' });
   const read = vi.fn(async () => new TextEncoder().encode('交付条件须经业主确认').buffer)
     .mockRejectedValueOnce(new DOMException('Read interrupted', 'NotReadableError'));

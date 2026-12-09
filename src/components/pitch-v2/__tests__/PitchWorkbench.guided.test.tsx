@@ -28,7 +28,13 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 function setBrief(value = '做个季度汇报') {
   fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), { target: { value } });
 }
-const renderStudio = (handoff?: PitchHandoffNavigation) => render(<PitchWorkbench userId={account} handoff={handoff} />);
+async function renderStudio(handoff?: PitchHandoffNavigation) {
+  const view = render(<PitchWorkbench userId={account} handoff={handoff} />);
+  if (!handoff && !new URLSearchParams(window.location.search).has('draft')) {
+    fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
+  }
+  return view;
+}
 const calls = () => api.mock.calls.map(([path]) => path);
 
 function pendingReply() {
@@ -37,13 +43,13 @@ function pendingReply() {
   return { reply, resolve };
 }
 
-beforeEach(() => { localStorage.clear(); vi.stubGlobal('indexedDB', undefined); api.mockReset(); });
+beforeEach(() => { window.history.replaceState(null, '', '/intelligence/pitch'); localStorage.clear(); sessionStorage.clear(); vi.stubGlobal('indexedDB', undefined); api.mockReset(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('默认引导直出，无需选场景，资料齐备时自动完成大纲和画布，画布能退回并恢复', async () => {
   const input = brief({ pageCount: 4 });
   api.mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  renderStudio();
+  await renderStudio();
   expect(await screen.findByRole('button', { name: 'AI 引导直出', pressed: true })).toBeVisible();
   const scenes = within(screen.getByRole('group', { name: '场景 可选' }));
   expect(scenes.getAllByRole('button', { pressed: false })).toHaveLength(7);
@@ -56,7 +62,7 @@ it('默认引导直出，无需选场景，资料齐备时自动完成大纲和�
   expect(api.mock.calls[0][1]).toMatchObject({ prompt: input.prompt, themeId: 'colliers-official', round: 1, skip: false });
   expect(api.mock.calls[0][1]).not.toMatchObject({ scenario: expect.anything() });
   expect(api.mock.calls[1][1]).toEqual(input);
-  click('← 返回大纲');
+  click('大纲');
   expect(await screen.findByRole('button', { name: '返回成稿' })).toBeEnabled();
   click('返回成稿');
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(deck.title);
@@ -69,7 +75,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound, notices: [noMatch] })
     .mockResolvedValueOnce({ ...ready(input, 2), status: 'questions', questions: secondRound })
     .mockResolvedValueOnce(ready({ ...input, pageCount: 4 }, 2)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  const opening = renderStudio();
+  const opening = await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   click('内部 · 部门季报');
   fireEvent.click(screen.getByText('更多风格', { selector: 'summary' }));
@@ -86,7 +92,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
   await waitFor(async () => expect((await store.listDrafts())[0].interview?.answers).toHaveLength(2), { timeout: 2000 });
   opening.unmount();
 
-  const next = renderStudio();
+  const next = await renderStudio();
   expect(await screen.findByRole('button', { name: '财务与审批人', pressed: true })).toBeVisible();
   expect(screen.getByRole('button', { name: '管理层', pressed: false })).toBeVisible();
   expect(screen.getByRole('textbox', { name: firstRound[1].prompt + ' 补充' })).toHaveValue('两个项目按期交付');
@@ -99,7 +105,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
     ],
   });
   click('4 页精简版');
-  click('返回需求');
+  click('需求');
   expect(await screen.findByRole('button', { name: '建筑暖石', pressed: true })).toBeVisible();
   click('高力官方');
   click('继续引导');
@@ -109,7 +115,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
   }), { timeout: 2000 });
   next.unmount();
 
-  renderStudio();
+  await renderStudio();
   expect(await screen.findByRole('button', { name: '4 页精简版', pressed: true })).toBeVisible();
   click('生成整套 PPT');
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(deck.title);
@@ -124,7 +130,7 @@ it('已答问题后新增附件，刷新仍保留选项和补充，下一次请�
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan)
     .mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  const opening = renderStudio();
+  const opening = await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
@@ -133,7 +139,7 @@ it('已答问题后新增附件，刷新仍保留选项和补充，下一次请�
   fireEvent.change(screen.getByRole('textbox', { name: answerLabel }), { target: { value: '华北区域经营例会' } });
   click('先看大纲');
   await screen.findByRole('textbox', { name: '方案标题' });
-  click('← 修改需求');
+  click('需求');
   const text = '本季按期交付两个项目';
   const bytes = new TextEncoder().encode(text);
   const file = Object.assign(new File([text], '补充纪要.txt'), { arrayBuffer: async () => bytes.buffer });
@@ -142,7 +148,7 @@ it('已答问题后新增附件，刷新仍保留选项和补充，下一次请�
   click('继续引导');
   await screen.findByText('第 1 轮 · 最多 2 轮');
   opening.unmount();
-  renderStudio();
+  await renderStudio();
   expect(await screen.findByRole('button', { name: '管理层', pressed: true })).toBeVisible();
   expect(screen.getByRole('textbox', { name: answerLabel })).toHaveValue('华北区域经营例会');
   click('跳过直接生成');
@@ -156,14 +162,14 @@ it('仅换色后大纲模式保留手改标题，生成时使用新风格', asyn
   const input = brief();
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  renderStudio();
+  await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
   fireEvent.click(await screen.findByRole('button', { name: '先看大纲' }));
   const title = await screen.findByRole('textbox', { name: '方案标题' });
   fireEvent.change(title, { target: { value: '手改后的管理层汇报' } });
-  click('← 修改需求');
+  click('需求');
   click('暖石金画册');
   click('大纲模式');
   click('生成大纲');
@@ -175,13 +181,13 @@ it('仅换色后大纲模式保留手改标题，生成时使用新风格', asyn
 
 it('大纲模式原先规范化过的需求换色后仍复用手改大纲', async () => {
   api.mockResolvedValueOnce({ ...plan, prompt: '写一份选址方案,包含通勤' });
-  renderStudio();
+  await renderStudio();
   fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
   fireEvent.change(screen.getByRole('textbox', { name: '客户需求' }), { target: { value: '写一份选址方案，包含通勤' } });
   click('生成大纲');
   const title = await screen.findByRole('textbox', { name: '方案标题' });
   fireEvent.change(title, { target: { value: '手改的选址大纲' } });
-  click('← 修改需求');
+  click('需求');
   click('AI 引导直出');
   click('国际咨询墨翠');
   click('大纲模式');
@@ -195,7 +201,7 @@ it('第二轮可回改首轮，刷新后可返回第二轮并提交两轮最新�
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce({ ...ready(input, 2), status: 'questions', questions: secondRound })
     .mockResolvedValueOnce(ready(input, 2)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  const opening = renderStudio();
+  const opening = await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
@@ -210,7 +216,7 @@ it('第二轮可回改首轮，刷新后可返回第二轮并提交两轮最新�
   await waitFor(async () => expect((await store.listDrafts())[0].interview?.answers[1]?.text).toBe('区域财务例会'),
     { timeout: 2_000 });
   opening.unmount();
-  renderStudio();
+  await renderStudio();
   expect(await screen.findByRole('button', { name: '财务与审批人', pressed: true })).toBeVisible();
   click('返回第 2 轮');
   expect(screen.getByRole('button', { name: '4 页精简版', pressed: true })).toBeVisible();
@@ -224,7 +230,7 @@ it('第二轮可回改首轮，刷新后可返回第二轮并提交两轮最新�
 });
 
 it('引导附件按钮以可见文字作为辅助名称', async () => {
-  renderStudio();
+  await renderStudio();
   const control = await screen.findByRole('button', { name: '添加或拖入资料' });
   expect(control).toHaveTextContent('添加或拖入资料');
   expect(screen.queryByRole('button', { name: '添加资料' })).not.toBeInTheDocument();
@@ -234,12 +240,12 @@ it('返回后换成英文重译当前问答，保留轮次与已选值', async (
   const input = brief();
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce(ready({ ...input, language: 'en' })).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  renderStudio();
+  await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
   fireEvent.click(await screen.findByRole('button', { name: '管理层' }));
-  click('返回需求');
+  click('需求');
   fireEvent.change(screen.getByRole('combobox', { name: '提案语言' }), { target: { value: 'en' } });
   click('继续引导');
   expect(screen.getByText('第 1 轮 · 最多 2 轮')).toBeVisible();
@@ -255,7 +261,7 @@ it.each(['跳过直接生成', '先看大纲'] as const)('%s 使用已答内容�
   const input = brief({ intake: { materials: [], answers: [{ id: 'audience', value: '管理层' }] } });
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  renderStudio();
+  await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
@@ -275,14 +281,14 @@ it('回看问题改答案后，切大纲模式会按新答案重新编排', asyn
   api.mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan)
     .mockResolvedValueOnce(ready(updated)).mockResolvedValueOnce({ ...plan, title: '财务审批稿' });
-  renderStudio();
+  await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
   fireEvent.click(await screen.findByRole('button', { name: '管理层' }));
   click('先看大纲');
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(plan.title);
-  click('← 修改需求');
+  click('需求');
   click('查看已答问题');
   click('财务与审批人');
   click('大纲模式');
@@ -300,7 +306,7 @@ it('异常结果可重试，生成失败时刷新仍保留已答与准备结果'
     .mockResolvedValueOnce({ ...ready(input), status: 'questions', questions: firstRound })
     .mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockRejectedValueOnce(new TypeError('network'))
     .mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
-  const opening = renderStudio();
+  const opening = await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
@@ -313,7 +319,7 @@ it('异常结果可重试，生成失败时刷新仍保留已答与准备结果'
   expect(screen.getByRole('button', { name: '管理层', pressed: true })).toBeVisible();
   opening.unmount();
 
-  renderStudio();
+  await renderStudio();
   expect(await screen.findByRole('button', { name: '管理层', pressed: true })).toBeVisible();
   click('生成整套 PPT');
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(deck.title);
@@ -326,7 +332,7 @@ it('同批连点仅启动一次请求，切模式、返回需求和新建会中�
   const result = { ...ready(input), status: 'questions', questions: firstRound };
   api.mockReturnValueOnce(first.reply).mockResolvedValueOnce(result).mockReturnValueOnce(second.reply)
     .mockReturnValueOnce(third.reply);
-  renderStudio();
+  await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   const button = screen.getByRole('button', { name: '开始引导' });
@@ -341,14 +347,14 @@ it('同批连点仅启动一次请求，切模式、返回需求和新建会中�
   click('开始引导');
   await screen.findByText('第 1 轮 · 最多 2 轮');
   click('继续');
-  click('返回需求');
+  click('需求');
   expect(api.mock.calls[2][2]?.aborted).toBe(true);
   await act(async () => second.resolve(ready(input, 2)));
   expect(calls()).toHaveLength(3);
 
   click('继续引导');
   click('跳过直接生成');
-  click('新建 PPT');
+  click('新建演示');
   expect(api.mock.calls[3][2]?.aborted).toBe(true);
   await act(async () => third.resolve(ready(input)));
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('');
@@ -361,13 +367,14 @@ it('切换到另一草稿会中止生成，迟到画布不能覆盖目标草稿'
   await store.setActiveDraftId(null);
   const final = pendingReply();
   api.mockResolvedValueOnce(ready(brief())).mockResolvedValueOnce(plan).mockReturnValueOnce(final.reply);
-  renderStudio();
+  await renderStudio();
   await screen.findByRole('textbox', { name: '演示需求' });
   setBrief();
   click('开始引导');
   await screen.findByRole('button', { name: '正在生成整套 PPT…' });
-  click('已保存的租户选址');
+  click('PPT Studio 首页');
   expect(api.mock.calls[2][2]?.aborted).toBe(true);
+  fireEvent.click(await screen.findByRole('button', { name: '已保存的租户选址' }));
   await act(async () => final.resolve(deck));
   await waitFor(() => expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue('已保存的租户选址'));
   expect(screen.queryByRole('textbox', { name: '方案标题' })).not.toBeInTheDocument();
@@ -386,7 +393,7 @@ it.each(sources)('原有 $handoff.source.kind 交接可走引导和大纲', asyn
   api.mockReturnValueOnce(initial.reply).mockResolvedValueOnce(plan);
   const decoded = readPitchHandoff(pitchHandoffPrefix + encodeURIComponent(JSON.stringify(handoff)));
   expect(decoded).toEqual(handoff);
-  renderStudio(decoded ?? undefined);
+  await renderStudio(decoded ?? undefined);
   expect(await screen.findByText(message)).toBeVisible();
   expect(screen.getByRole('textbox', { name: '演示需求' })).not.toHaveValue('');
   click('开始引导');
@@ -424,7 +431,7 @@ it('只拖入 Word 汇报资料也能跨模式编排，并保留经过脱敏的�
   const bytes = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
   const file = Object.assign(new File([bytes], '部门季报.docx'), { arrayBuffer: async () => bytes });
   api.mockResolvedValueOnce(ready(brief())).mockResolvedValueOnce(plan);
-  renderStudio();
+  await renderStudio();
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.drop(field, { dataTransfer: { files: [file, file] } });
   expect(await screen.findByRole('button', { name: '移除资料 部门季报.docx' })).toBeVisible();
@@ -438,7 +445,7 @@ it('只拖入 Word 汇报资料也能跨模式编排，并保留经过脱敏的�
   });
   expect(JSON.stringify(api.mock.calls[0][1])).not.toContain('private@example.test');
   fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: '手工调整的季报大纲' } });
-  click('← 修改需求');
+  click('需求');
   click('生成大纲');
   expect(screen.getByRole('textbox', { name: '方案标题' })).toHaveValue('手工调整的季报大纲');
   expect(calls()).toHaveLength(2);

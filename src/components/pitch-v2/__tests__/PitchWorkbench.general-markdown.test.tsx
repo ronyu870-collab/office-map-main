@@ -23,7 +23,9 @@ const ports = {
 } satisfies PitchDataPort;
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/intelligence/pitch');
   localStorage.clear();
+  sessionStorage.clear();
   vi.stubGlobal('indexedDB', undefined);
   api.mockReset();
   api.mockImplementation(async (path, body) => {
@@ -38,8 +40,14 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+async function openNewDraft(userId: string) {
+  const view = render(<PitchWorkbench userId={userId} />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
+  return view;
+}
+
 it.each(['paste', 'md', 'txt', 'docx'])('opens an editable document canvas from %s in one click', async format => {
-  render(<PitchWorkbench userId="general-markdown" />);
+  await openNewDraft("general-markdown");
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   if (format === 'paste') fireEvent.change(field, { target: { value: source } });
   else {
@@ -58,12 +66,12 @@ it.each(['paste', 'md', 'txt', 'docx'])('opens an editable document canvas from 
   expect(JSON.stringify(api.mock.calls)).not.toMatch(/13800138000|campus_contact_abc/);
   expect(screen.queryByDisplayValue(/campus_contact_abc/)).not.toBeInTheDocument();
   for (const read of Object.values(ports)) expect(read).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '← 返回大纲' }));
+  fireEvent.click(screen.getByRole('button', { name: '大纲' }));
   expect(await screen.findByRole('textbox', { name: '第 2 页标题' })).toHaveValue('岗位分配');
 });
 
 it('offers three relevant questions and generates from the first round', async () => {
-  render(<PitchWorkbench userId="general-guidance" />);
+  await openNewDraft("general-guidance");
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: '做一份新员工入职培训 PPT' } });
   fireEvent.click(screen.getByRole('button', { name: '开始引导' }));
@@ -80,7 +88,7 @@ it('offers three relevant questions and generates from the first round', async (
 });
 
 it('shows every cell on the two HR table pages and adds a generic row', async () => {
-  render(<PitchWorkbench userId="general-wide-table" />);
+  await openNewDraft("general-wide-table");
   const headers = ['岗位', '组别', '学历', '批次', '主管', '流程', '状态', '反馈'];
   const rows = Array.from({ length: 7 }, (_, i) => headers.map((_, j) => `HR${i + 1}C${j + 1}`));
   const markdown = ['# 校招表格', '---', '## 岗位汇总',
@@ -114,11 +122,11 @@ it.each([
 ])('re-detects the language after replacing the brief instead of reusing the generated language', async (first, second, title, page, body, language) => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   try {
-    render(<PitchWorkbench userId="general-language-switch" />);
+    await openNewDraft("general-language-switch");
     fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: first } });
     fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
-    fireEvent.click(await screen.findByRole('button', { name: '← 返回大纲' }));
-    fireEvent.click(screen.getByRole('button', { name: '← 修改需求' }));
+    fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+    fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), { target: { value: second } });
     fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
     const cover = await screen.findByRole('article', { name: title });
@@ -135,12 +143,12 @@ it.each([
 it('keeps an explicitly selected language after replacing the source', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   try {
-    render(<PitchWorkbench userId="general-language-locked" />);
+    await openNewDraft("general-language-locked");
     fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: englishMarkdown } });
     fireEvent.change(screen.getByRole('combobox', { name: '提案语言' }), { target: { value: 'en' } });
     fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
-    fireEvent.click(await screen.findByRole('button', { name: '← 返回大纲' }));
-    fireEvent.click(screen.getByRole('button', { name: '← 修改需求' }));
+    fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+    fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), {
       target: { value: '# Onboarding briefing\n## 报到事项\nBring a badge and a laptop' },
     });
@@ -159,13 +167,13 @@ it('uses the newest attachment to detect the language when the brief stays the s
     const file = Object.assign(new File([bytes], name), { arrayBuffer: async () => bytes });
     fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file] } });
   };
-  render(<PitchWorkbench userId="general-attachment-language" />);
+  await openNewDraft("general-attachment-language");
   fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '按高力模板生成 PPT' } });
   attach('onboarding.md', englishMarkdown);
   fireEvent.click(await screen.findByRole('button', { name: '一键生成 PPT' }));
   expect(await screen.findByRole('article', { name: 'Campus onboarding' })).toHaveAttribute('lang', 'en');
-  fireEvent.click(screen.getByRole('button', { name: '← 返回大纲' }));
-  fireEvent.click(screen.getByRole('button', { name: '← 修改需求' }));
+  fireEvent.click(screen.getByRole('button', { name: '大纲' }));
+  fireEvent.click(screen.getByRole('button', { name: '需求' }));
   fireEvent.click(screen.getByRole('button', { name: '移除资料 onboarding.md' }));
   attach('报到.md', chineseMarkdown);
   fireEvent.click(await screen.findByRole('button', { name: '一键生成 PPT' }));
@@ -193,7 +201,7 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
 
 it('remembers the document mode and submits the restored choice with the generation request', async () => {
   const userId = 'document-mode-draft';
-  const first = render(<PitchWorkbench userId={userId} />);
+  const first = await openNewDraft(userId);
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: source } });
   expect(screen.getByRole('button', { name: 'AI 充实润色' })).toHaveAttribute('aria-pressed', 'true');
