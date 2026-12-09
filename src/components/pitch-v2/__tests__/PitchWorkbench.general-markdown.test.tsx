@@ -174,3 +174,19 @@ it('uses the newest attachment to detect the language when the brief stays the s
     language: undefined, intake: { materials: [{ name: '报到.md', text: chineseMarkdown }] },
   });
 });
+
+it('clears a live office handoff when the brief changes to Chinese HR Markdown', async () => {
+  const buildingId = '11111111-1111-4111-8111-111111111111';
+  render(<PitchWorkbench userId="general-office-switch" handoff={{
+    source: { kind: 'buildings', buildingIds: [buildingId] }, language: 'en',
+  }} />);
+  const field = await screen.findByRole('textbox', { name: '演示需求' });
+  expect(screen.getByText(/已带入选择的 1 栋楼/)).toBeVisible();
+  fireEvent.change(field, { target: { value: chineseMarkdown } });
+  expect(screen.queryByText(/已带入选择的 1 栋楼/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+  expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'plan', 'generate']);
+  expect(JSON.stringify(api.mock.calls)).not.toContain(buildingId);
+  expect(api.mock.calls[1][1]).toMatchObject({ scenario: 'general-document', language: 'zh' });
+});

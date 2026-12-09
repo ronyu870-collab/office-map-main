@@ -237,13 +237,14 @@ export function createDocumentShell(deck: ReturnType<typeof parseMarkdownDeck>, 
   const cover = createBusinessSlide('cover', 'document-cover', theme, language, compactDocumentText(deck.title, 105)) as Extract<PitchSlide, { kind: 'cover' }>;
   const introduction = deck.intro.map(markdownBlockText).join('\n');
   const content = body.filter(slide => slide.kind !== 'chapter-divider');
-  const topics = [...new Set(body.map(slide => slide.title))];
+  const sections = [...new Set(deck.pages.map(page => page.sectionTitle ?? page.title))];
+  const topics = sections.length >= 2 ? sections : [...new Set(content.map(slide => slide.title))];
   const slides: PitchSlide[] = [{ ...cover, subtitle: introduction ? compactDocumentText(introduction, 130) : undefined,
     speakerNotes: introduction || undefined }];
-  if (content.length >= 4) slides.push({
+  if (content.length >= 4 && topics.length >= 2) slides.push({
     id: 'document-agenda', kind: 'agenda', title: pitchCopy(language, '目录', 'Agenda'),
     variant: theme === 'colliers-official' ? 'colliers-agenda' : 'clean-index',
-    image: businessShellMedia('agenda', language), items: (topics.length >= 2 ? topics : content.map(item => item.title)).slice(0, 6).map(title => ({ title: compactDocumentText(title, 72) })),
+    image: businessShellMedia('agenda', language), items: topics.slice(0, 6).map(title => ({ title: compactDocumentText(title, 72) })),
   });
   let chapter = 0;
   deck.pages.forEach((page, index) => {

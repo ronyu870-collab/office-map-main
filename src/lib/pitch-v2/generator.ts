@@ -1,4 +1,4 @@
-import { buildDocumentSlides } from './guided-outline';
+import { buildDocumentPresentation } from './guided-outline';
 import { documentLanguage, documentText, markdownSource } from './markdown-deck';
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
 import { briefNameKey, extractBriefMaterial, modelPitchBrief } from './brief-material';
@@ -13,7 +13,7 @@ import { pitchCopy, pitchTones } from './locale';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketHeadlineUse, pitchMarketSource, type PitchMarketUse, type RecordPitchMarketUse } from './market-request';
 import { isNonOfficePitchScenario, outlineEvidenceTopic } from './outline-types';
-import { preparePitchPageWriting, refineDocumentPages, writePitchPage } from './page-writing';
+import { preparePitchPageWriting, refineDocumentPages, translateDocumentPages, writePitchPage } from './page-writing';
 import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from './cost-model';
 import { matchPitchPhoto, pitchPhotos } from './media-catalog';
 import { createCommercialTemplate } from './commercial-templates';
@@ -626,7 +626,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     confirmed.prompt = prompt.text || 'Presentation';
     confirmed.language ??= documentLanguage(confirmed.prompt, markdownSource(confirmed.prompt, confirmed.intake?.materials));
     const privateBrief = Boolean(confirmed.privateBrief || cleaned.privateMaterial || prompt.privateMaterial);
-    const source = new Map(buildDocumentSlides(confirmed).map(slide => [slide.id, slide]));
+    const document = buildDocumentPresentation(confirmed);
+    const source = new Map(document.slides.map(slide => [slide.id, slide]));
     const safe = (value: string) => documentText(value, confirmed.language);
     const fallback = pitchCopy(confirmed.language, '演示文档', 'Presentation');
     const allowed = confirmed.slides.filter(draft => !draft.buildingId && !draft.aiEvidence && !draft.handoffEvidence
@@ -652,7 +653,11 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       }
       return createDocumentPage({ ...base, blocks: purpose ? [{ kind: 'text', text: purpose }] : [] }, confirmed.language);
     });
-    const written = await refineDocumentPages(slides.length ? slides : [...source.values()], confirmed, privateBrief ? undefined : options.write);
+    const pages = slides.length ? slides : document.slides;
+    const write = privateBrief ? undefined : options.write;
+    const written = document.translationSources.size
+      ? await translateDocumentPages(pages, document.translationSources, write)
+      : await refineDocumentPages(pages, confirmed, write);
     return fitGeneratedPitchDeck(pitchDeckSchema.parse({
       ...written, title: safe(confirmed.title) || fallback, themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined,

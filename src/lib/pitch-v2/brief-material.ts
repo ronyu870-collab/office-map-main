@@ -24,7 +24,7 @@ export const briefMaterialSchema = z.object({
 export type BriefMaterial = z.infer<typeof briefMaterialSchema>;
 type Quote = z.infer<typeof quoteSchema>;
 
-export const privatePitchPattern = /(?:私密|底线|不外传|不对外|不对客|仅内部|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线)|经理备注|内部备注|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
+export const privatePitchPattern = /(?:私密|底线|不外传|不对外|不对客|仅(?:供)?内部|内部机密|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线|规则|制度|培训|规范)|经理备注|内部备注|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
 
 export const pitchBudgetText = /(?:预算|上限|不超过|最高可接受|budget|price cap|ceiling)[^。；;\n]{0,24}[0-9一二三四五六七八九十]/i;
 
@@ -35,20 +35,46 @@ export function modelPitchBrief(input: string) {
 export function splitPitchBrief(input: string) {
   const lines = input.normalize('NFKC').split(/\r?\n/);
   let privateSection = false;
+  let privateDepth: number | undefined;
+  let sectionDepth: number | undefined;
+  let fence = '';
+  let comment = false;
   const publicLines: string[] = [];
   for (const line of lines) {
     const trimmed = line.trim();
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const hiddenHeading = Boolean(fence || marker || comment);
+    if (fence) {
+      if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = '';
+    } else if (!comment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+    } else {
+      const commentText: string = comment ? '<!--' + line : line;
+      comment = commentText.replace(/<!--.*?-->/g, '').includes('<!--');
+    }
+    const depth = hiddenHeading ? undefined : /^ {0,3}(#{1,6})[ \t]+/.exec(line)?.[1].length;
+    if (depth !== undefined) {
+      sectionDepth = depth;
+      if (privateDepth !== undefined && depth <= privateDepth) {
+        privateSection = false;
+        privateDepth = undefined;
+      }
+    }
     const heading = /^(?:#{1,6}\s|\[[^\]]+\]\s*:?$|【[^】]+】\s*:?$)/.test(trimmed);
     const label = trimmed.replace(/^(?:#{1,6}\s+|[-*•]\s*)/, '').replace(/^(?:\[([^\]]+)\]|【([^】]+)】)\s*:?$/, '$1$2');
-    const privateHeading = /^(?:内部备注|内部信息|内部条款|演讲备注|仅内部|私密|底价|客户底线|客户实名|客户真实姓名|客户联系人|客户电话|保密|internal notes|confidential|client legal name|client contact|customer full name)\s*(?::.*)?$/i.test(label);
+    const privateHeading = /^(?:内部备注|内部信息|内部条款|内部机密(?:数据)?|演讲备注|仅(?:供)?内部|私密|底价|客户底线|客户实名|客户真实姓名|客户联系人|客户电话|保密|internal notes|confidential|client legal name|client contact|customer full name)\s*(?::.*)?$/i.test(label);
     const publicBoundary = /^(?:对外(?:信息|报价|备选|口径|资料)?|公开(?:信息|报价|资料)?|可对客(?:资料|内容)?)\s*(?::\s*(.*))?$/.exec(label);
     if (privateHeading || heading && privatePitchPattern.test(trimmed)) {
+      if (!privateSection) privateDepth = sectionDepth;
       privateSection = true;
       continue;
     }
-    if (publicBoundary) privateSection = false;
+    if (!hiddenHeading && publicBoundary) {
+      privateSection = false;
+      privateDepth = undefined;
+    }
     if (privateSection) continue;
-    const parts = (publicBoundary ? publicBoundary[1] ?? '' : line).split(/[;；。！？]/);
+    const parts = (!hiddenHeading && publicBoundary ? publicBoundary[1] ?? '' : line).split(/[;；。！？]/);
     const firstPrivate = parts.findIndex(part => privatePitchPattern.test(part));
     publicLines.push(...(firstPrivate < 0 ? [line] : parts.slice(0, firstPrivate)));
   }

@@ -14,10 +14,12 @@ export const pitchIntakeSchema = z.strictObject({
 });
 export type PitchIntake = z.infer<typeof pitchIntakeSchema>;
 
-const contactLabel = '(?:客户(?:真实姓名|实名|全名|姓名|手机(?:号)?|电话|邮箱|电邮)|(?:客户)?联系人(?:姓名)?|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机号(?:码)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)';
+const personalNameLabel = '(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名)|(?:员工|候选人|应聘者|面试者|入职人员)姓名|员工实名)';
+const contactLabel = `(?:${personalNameLabel}|客户(?:手机(?:号)?|电话|邮箱|电邮)|(?:项目|客户|业务|部门)?负责人(?:手机(?:号码?)?|电话|邮箱)|联系(?:电话|方式|手机|邮箱)|电子邮件|电子邮箱|邮件地址|邮箱地址|邮箱|手机号(?:码)?|身份证(?:号|号码)?|个人(?:邮箱|电话)|微信号|(?:candidate|employee|applicant)[ \\t]+name|(?:client|customer|personal|private|contact|primary) (?:legal name|full name|name|contact|phone(?: number)?|mobile|e-?mail(?: address)?)|contact(?: person)?|point of contact|phone(?: number)?|mobile(?: number)?|e-?mail(?: address)?)`;
 const identifierLabel = '(?:(?:个人|企业)?微信(?:账号|帐号|账户|号码|号|ID)?|(?<![a-z])(?:(?:(?:personal|corporate|enterprise)[ -]+)?wechat(?:[ -]+(?:account(?:[ -]+(?:id|number))?|number|handle|id))?|wx(?:id)?)(?![a-z])|银行卡(?:号|号码)?|银行账号|(?:bank|credit|debit) card(?: number)?|bank account(?: number)?|身份证(?:号码|号)?|(?:national |personal )?id (?:number|no\\.?))';
 const sensitiveLabel = `(?:${contactLabel}|${identifierLabel})`;
-const contactHeader = new RegExp(`^(?:(?:员工|个人|候选人|讲师|面试官|employee |candidate |instructor |interviewer )\\s*)?${sensitiveLabel}(?:\\s*[(:][^)]*\\)?)?$`, 'i');
+const contactRole = '(?:(?:员工|个人|候选人|讲师|面试官)[ \\t]*|(?:employee|candidate|instructor|interviewer|(?:information|policy|data) owner) +)?';
+const contactHeader = new RegExp(`^(?:${contactRole}${sensitiveLabel}|候选人)(?:\\s*[(:][^)]*\\)?)?$`, 'i');
 // Interpret Markdown decoration around contact labels without rewriting public Markdown.
 const fieldMark = '[*_~`|【】\\[\\]]';
 const fieldOpening = `(?:${fieldMark}{1,3}[ \\t]*)?`;
@@ -25,9 +27,13 @@ const fieldDecoration = `(?:[ \\t]|${fieldMark})*`;
 const fieldOperator = '(?:[:=]|是|为|改为|改成|填写为|设为|\\bis\\b)';
 const fieldHeading = `${fieldDecoration}(?:[:=]${fieldDecoration})?`;
 const fieldSeparator = `${fieldDecoration}(?:${fieldOperator}${fieldDecoration})?(?:\\n${fieldDecoration})*`;
-const contactField = new RegExp(`${fieldOpening}${contactLabel}${fieldDecoration}${fieldOperator}${fieldDecoration}[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
+const contactField = new RegExp(`${fieldOpening}(?:${contactRole}${contactLabel}${fieldDecoration}${fieldOperator}|候选人${fieldDecoration}[:=])${fieldDecoration}[^\\r\\n\\t,;，；。！？|·]*`, 'gi');
 const contactHeading = new RegExp(`^([#•-]*[ \\t]*)${fieldDecoration}${sensitiveLabel}${fieldHeading}$`, 'gim');
-const contactName = /(?:(?:客户)?联系人(?:姓名)?|客户(?:真实姓名|实名|全名|姓名))[ \t]*(?:[:=]|是|为|改为|改成|填写为|设为)?[ \t]*(\p{Script=Han}{2,4}(?:·\p{Script=Han}{1,8})?)(?=[ \t]*(?:[,，;；。！？.!?"”|(（\n]|$))/gu;
+const nameDecoration = `(?:[ \\t]|[*_~\`【】\\[\\]])*`;
+const contactName = new RegExp(
+  `${fieldOpening}(?:${personalNameLabel}${nameDecoration}(?:${fieldOperator})?|候选人${nameDecoration}[:=])${nameDecoration}(\\p{Script=Han}{2,4}(?:·\\p{Script=Han}{1,8})?)${nameDecoration}(?=[,，;；。！？.!?"”|(（\\n]|$)`,
+  'gu',
+);
 const emailAddress = /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]{1,128}[ \t]{0,8}@[ \t]{0,8}(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8}[\p{L}]{2,63}/gu;
 const currency = '(?:[$¥€£]|(?<![a-z])(?:CNY|RMB|USD|HKD|GBP|EUR|JPY|CAD|AUD|SGD|CHF)(?![a-z])|人民币|美元|美金|港币|港元|英镑|欧元|日元)';
 const businessUnit = '(?:[万亿]?(?:元|㎡|m[²2]|sqm|平(?:方米|米))|万|亿|CNY|RMB|USD|HKD|GBP|EUR|JPY|[%‰])';
@@ -37,7 +43,7 @@ const areaUnit = '(?:m2|sqm|平方米|平米)(?![a-z\\d])';
 const phoneArea = `(?:\\.\\d+)?[ \\t]*${areaUnit}`;
 const phoneSuffix = `(?:${phoneArea}|(?![\\p{N}]|[.,]\\d))`;
 const mobileDigits = (separator: string) => `(?:\\+?86${separator})?1${separator}[3-9](?:${separator}\\d){9}`;
-const labeledPhone = new RegExp(`(?<![\\p{N}.])${fieldOpening}${contactLabel}${fieldSeparator}${mobileDigits(labeledPhoneSeparator)}${phoneSuffix}[*_~\`]{0,3}`, 'giu');
+const labeledPhone = new RegExp(`(?<![\\p{N}.])${fieldOpening}${contactRole}${contactLabel}${fieldSeparator}${mobileDigits(labeledPhoneSeparator)}${phoneSuffix}[*_~\`]{0,3}`, 'giu');
 const phoneForms = [
   `${currency}[ \\t]*${mobileDigits(phoneSeparator)}${phoneArea}`,
   `${mobileDigits(phoneSeparator)}${phoneSuffix}`,

@@ -18,7 +18,7 @@ import { matchesPitchMarketPeriod, pitchMarketRequest, type PitchMarketSource } 
 
 import { documentLanguage, documentTheme, markdownSource } from './markdown-deck';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal }) => Promise<unknown>;
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource };
 export type PitchEngineOptions = { write?: PitchWritingPort; captureSources?: (sources: PitchGeneratedSources) => void };
 
@@ -447,8 +447,9 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     ?? (scenario === 'general-document' && document !== input.prompt ? documentTheme(input.prompt) : undefined)
     ?? 'colliers-official';
   if (internal) {
-    const outline = scenario === 'general-document' ? buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count })
-      : buildGuidedOutline(scenario, guidedTheme, input.language, count, { prompt: input.prompt, material: intakeText });
+    const documentPlan = scenario === 'general-document' ? buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count }) : undefined;
+    const outline = documentPlan?.outline
+      ?? buildGuidedOutline(scenario, guidedTheme, input.language, count, { prompt: input.prompt, material: intakeText });
     const pageNote = document && count && count !== outline.slides.length
       ? pitchCopy(input.language, `为保留原有章节，本稿共 ${outline.slides.length} 页，原定 ${count} 页。`,
         `The original sections need ${outline.slides.length} slides. The requested count was ${count}.`) : undefined;
@@ -459,6 +460,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       candidates: [], engineMode: 'structured',
       dataNotes: [
         ...(pageNote ? [pageNote] : []),
+        ...(documentPlan?.needsTranslation ? ['Sections from the Chinese source are marked for translation until English copy is available.'] : []),
         ...(cleaned.removedMaterial ? [pitchCopy(input.language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
       ],
     });

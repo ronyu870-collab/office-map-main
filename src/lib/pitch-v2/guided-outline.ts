@@ -151,7 +151,7 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
 
 type DocumentInput = Pick<PitchOutlinePlan, 'prompt' | 'intake' | 'language' | 'themeId' | 'pageCount'>;
 
-export function buildDocumentSlides(input: DocumentInput) {
+export function buildDocumentPresentation(input: DocumentInput) {
   const { prompt, intake, language = 'zh', themeId, pageCount } = input;
   const markdown = markdownSource(prompt, intake?.materials);
   const title = briefTitle(prompt, language) ?? pitchCopy(language, '演示文档', 'Presentation');
@@ -160,7 +160,10 @@ export function buildDocumentSlides(input: DocumentInput) {
   const topics = focus?.split(/\s+·\s+|[\n、；;]|,(?=\s)/).map(value => value.trim()).filter(Boolean) ?? [];
   const source = markdown ?? [
     `# ${title}`, audience && documentText(audience, language),
-    ...topics.map(topic => `## ${topic}`), ...intake?.materials.map(material => material.text) ?? [],
+    ...topics.flatMap(topic => {
+      const detail = /^([^:：]{1,60})[:：]\s*(.+)$/.exec(topic);
+      return detail ? [`## ${detail[1].trim()}`, detail[2]] : [`## ${topic}`];
+    }), ...intake?.materials.map(material => material.text) ?? [],
   ].filter(Boolean).join('\n');
   const parsed = parseMarkdownDeck(source, language, pageCount, !markdown);
   const body: PitchSlide[] = [];
@@ -169,12 +172,15 @@ export function buildDocumentSlides(input: DocumentInput) {
   }
   const slides = createDocumentShell(parsed, body, themeId, language);
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');
-  return slides;
+  return { slides, translationSources: parsed.translationSources };
 }
 
 export function buildDocumentOutline(input: DocumentInput) {
-  const pages = buildDocumentSlides(input);
-  return { title: pages[0].title, slides: pages.map(({ id, kind, variant, title, subtitle, speakerNotes }): OutlineSlideDraft => ({
-    id, kind, variant, title, purpose: (subtitle || speakerNotes || title).slice(0, 300).trimEnd(),
-  })) };
+  const { slides, translationSources } = buildDocumentPresentation(input);
+  return {
+    needsTranslation: translationSources.size > 0,
+    outline: { title: slides[0].title, slides: slides.map(({ id, kind, variant, title, subtitle, speakerNotes }): OutlineSlideDraft => ({
+      id, kind, variant, title, purpose: (subtitle || speakerNotes || title).slice(0, 300).trimEnd(),
+    })) },
+  };
 }

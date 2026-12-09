@@ -9,6 +9,7 @@ const listMarker = /^\s*(?:[-+*]|\d{1,9}[.)])\s+/;
 const han = /\p{Script=Han}/gu;
 const frontmatterField = /^([\w-][\w -]*):(?:[ \t]+(.*)|[ \t]*)$/;
 const tableRowsPerPage = 4;
+const emojiHeading = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\p{Variation_Selector}]|\s)+$/u;
 
 function readMarkdown(text: string) {
   let lines = text.replace(/\r\n?/g, '\n').split('\n');
@@ -63,7 +64,30 @@ export function hasStructuredMarkdown(text: string) {
   // Ordinary one-line briefs are by far the common case.
   if (!/[#*\n\r-]/.test(text)) return false;
   const { lines } = readMarkdown(text);
-  return lines.some(line => [1, 2].includes(heading.exec(line)?.[1].length ?? 0)) || splitPages(lines).length >= 2;
+  return lines.some(line => heading.test(line)) || splitPages(lines).length >= 2;
+}
+
+export function markdownOpening(text: string) {
+  if (!/[#*\n\r-]/.test(text)) return;
+  const { lines, metadataTitle } = readMarkdown(text);
+  const first = lines.findIndex(line => heading.test(line));
+  if (first < 0 && splitPages(lines).length < 2) return;
+  const head = first < 0 ? undefined : heading.exec(lines[first]);
+  const paragraph = (lines: string[]) => {
+    const start = lines.findIndex(line => line.trim());
+    if (start < 0) return '';
+    const prose: string[] = [];
+    for (const line of lines.slice(start)) {
+      if (!line.trim() || heading.test(line) || pageBreak.test(line)) break;
+      prose.push(line.trim());
+    }
+    return prose.join(' ');
+  };
+  return {
+    core: [first < 0 ? '' : paragraph(lines.slice(0, first)), head?.[1] === '#' ? head[2] : metadataTitle ?? head?.[2]]
+      .filter(Boolean).join('\n'),
+    opening: paragraph(lines.slice(first + 1)),
+  };
 }
 
 export function markdownSource(prompt: string, materials: Pick<PitchIntake['materials'][number], 'text'>[] = []) {
@@ -130,8 +154,11 @@ export type MarkdownPage = {
   id: string;
   title: string;
   blocks: MarkdownBlock[];
+  sectionTitle?: string;
   divider?: true;
 };
+
+export type MarkdownTranslationSource = { title: string; body: string };
 
 function cells(line: string) {
   const value = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
@@ -230,24 +257,30 @@ function balanced(blocks: MarkdownBlock[], short: boolean) {
   return groups;
 }
 
-export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
+function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
   const source = cleanPitchText(raw).text;
   const { lines, metadataTitle } = readMarkdown(source);
   const explicit = splitPages(lines);
   const fallback = language === 'en' ? 'Presentation' : '演示文档';
+  const sourceLanguage = language === 'en' ? undefined : language;
   const firstH1 = lines.findIndex(line => heading.exec(line)?.[1] === '#');
-  const title = (firstH1 >= 0 && documentText(heading.exec(lines[firstH1])![2], language))
-    || (firstH1 < 0 && metadataTitle && documentText(metadataTitle, language))
-    || documentText(heading.exec(lines.find(line => Boolean(heading.exec(line))) ?? '')?.[2] ?? '', language) || fallback;
-  const pages: MarkdownPage[] = [];
-  const append = (title: string, blocks: MarkdownBlock[], divider?: true) => {
-    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, divider });
+  const readableHeading = (value: string) => {
+    const text = documentText(value, sourceLanguage);
+    // The PDF font has no emoji glyphs. Prefer a meaningful document heading in both formats.
+    return emojiHeading.test(text) ? '' : text;
   };
-  const push = (title: string, blocks: MarkdownBlock[], divider?: true) => {
-    if (divider) return append(title, blocks, true);
+  const candidate = firstH1 >= 0 ? heading.exec(lines[firstH1])![2] : metadataTitle;
+  const title = (candidate && readableHeading(candidate)) || lines
+    .map(line => heading.exec(line)?.[2]).filter(text => text !== undefined).map(readableHeading).find(Boolean) || fallback;
+  const pages: MarkdownPage[] = [];
+  const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true) => {
+    pages.push({ id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider });
+  };
+  const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
+    if (divider) return append(title, blocks, sectionTitle, true);
     const tables = blocks.filter(block => block.kind === 'table');
     if (!tables.length) {
-      if (blocks.length || keepEmptySections) append(title, blocks);
+      if (blocks.length || keepEmptySections) append(title, blocks, sectionTitle);
       return;
     }
     const chunks: MarkdownBlock[] = [];
@@ -263,16 +296,16 @@ export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCoun
     chunks.forEach((chunk, index) => {
       const suffix = language === 'en' ? ` (${index + 1}/${chunks.length})` : `（${index + 1}/${chunks.length}）`;
       append(chunks.length > 1 ? compactDocumentText(title, 125 - suffix.length * 2) + suffix : title,
-        index === 0 ? [...blocks.filter(block => block.kind !== 'table'), chunk] : [chunk]);
+        index === 0 ? [...blocks.filter(block => block.kind !== 'table'), chunk] : [chunk], sectionTitle);
     });
   };
   let intro: MarkdownBlock[] = [];
-  const displayTitle = (value: string) => documentText(value, language) || fallback;
+  const displayTitle = (value: string) => readableHeading(value) || fallback;
   if (explicit.length >= 2) {
     explicit.forEach((section, index) => {
       const first = section.findIndex(line => line.trim());
       const head = heading.exec(section[first]);
-      const blocks = parseBlocks(section.slice(head ? first + 1 : first), language);
+      const blocks = parseBlocks(section.slice(head ? first + 1 : first), sourceLanguage);
       if (index === 0 && head?.[1] === '#' && blocks.length <= 1 && blocks.every(block => block.kind === 'text')) {
         intro = blocks;
       } else {
@@ -283,29 +316,60 @@ export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCoun
     return { title, intro, pages, explicit: true };
   }
 
-  const sectionDepth = lines.some(line => heading.exec(line)?.[1] === '##') ? '##' : '###';
+  const sectionDepth = Math.min(...lines.flatMap(line => {
+    const head = heading.exec(line);
+    return head && head[1] !== '#' ? [head[1].length] : [];
+  }));
   const sections: { title: string; lines: string[]; introductory: boolean }[] = [{ title, lines: [], introductory: true }];
   lines.forEach((line, index) => {
     if (index === firstH1) return;
     const head = heading.exec(line);
-    if (head && (head[1] === sectionDepth || head[1] === '#')) {
+    if (head && (head[1].length === sectionDepth || head[1] === '#')) {
       sections.push({ title: displayTitle(head[2]), lines: [], introductory: false });
     } else sections.at(-1)!.lines.push(line);
   });
   const shortPages = Boolean(pageCount && pageCount > sections.length + 2);
   for (const section of sections) {
-    const blocks = parseBlocks(section.lines, language);
+    const blocks = parseBlocks(section.lines, sourceLanguage);
     if (section.introductory && (firstH1 >= 0 || metadataTitle) && blocks[0]?.kind === 'text') intro = [blocks.shift()!];
     if (!blocks.length && (section.introductory || !keepEmptySections)) continue;
     const sub = subsections(blocks);
     const split = dense(blocks) || blocks.filter(block => block.kind === 'heading').length > 3;
-    if (split) push(section.title, blocks, true);
+    if (split) push(section.title, blocks, section.title, true);
     if (split || shortPages && blocks.length > 3 && blocks.every(block => block.kind !== 'table')) {
       for (const group of sub) {
         const chunks = balanced(group.blocks, shortPages);
-        for (const chunk of chunks.length ? chunks : [[]]) push(group.title ?? section.title, chunk);
+        for (const chunk of chunks.length ? chunks : [[]]) push(group.title ?? section.title, chunk, section.title);
       }
     } else push(section.title, blocks);
   }
   return { title, intro, pages, explicit: false };
+}
+
+export function parseMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
+  const parsed = parseSourceMarkdownDeck(raw, language, pageCount, keepEmptySections);
+  const translationSources = new Map<string, MarkdownTranslationSource>();
+  if (language !== 'en') return { ...parsed, translationSources };
+
+  const containsHan = (text: string) => /\p{Script=Han}/u.test(text);
+  const sectionLabels = new Map<string, string>();
+  let sectionNumber = 0;
+  const pages = parsed.pages.map(page => {
+    const body = page.blocks.map(markdownBlockText).join('\n');
+    const section = page.sectionTitle ?? page.title;
+    if (containsHan(section) && !sectionLabels.has(section)) sectionLabels.set(section, `Section ${sectionNumber + 1}`);
+    const sectionTitle = sectionLabels.get(section) ?? section;
+    if (!containsHan(page.title) && !containsHan(body)) {
+      if (!page.divider) sectionNumber++;
+      return { ...page, sectionTitle };
+    }
+    const title = page.divider ? sectionTitle : `Section ${++sectionNumber}`;
+    if (!page.divider) translationSources.set(page.id, { title: page.title, body });
+    return { ...page, title, sectionTitle, blocks: [{ kind: 'text' as const, text: 'To translate from Chinese source' }] };
+  });
+  return {
+    ...parsed, pages, translationSources,
+    title: containsHan(parsed.title) ? 'Presentation' : parsed.title,
+    intro: parsed.intro.filter(block => !containsHan(markdownBlockText(block))),
+  };
 }
