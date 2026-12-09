@@ -2,10 +2,24 @@ import { pitchTextRuns, slicePitchRuns } from './emphasis';
 
 const closing = /^[，。！？；：、）】》〉」』％…,.!?;:%)\]}]/u;
 const opening = /[（【《〈「『(\[{]$/u;
-const wordOrGlyph = /[\p{Script=Latin}\d]+(?:[.\-/'’][\p{Script=Latin}\d]+)*|[^\S\n]+|./gu;
+const currency = '(?:[￥¥$€£]|人民币|美元|港元|欧元|RMB|CNY|USD|EUR|GBP|HKD)';
+const amountNumber = '(?:[0-9]{1,3}(?:[,，\\u00a0 ][0-9]{3})+|[0-9]+)(?:[.．][0-9]+)?';
+const amountUnits = '(?:万元人民币|亿元人民币|千元人民币|人民币|万元|亿元|千元|美元|欧元|港元|元)(?:\\s*[/／]\\s*(?:㎡|m²|平方米|月|天|年))*';
+const amountPattern = `(?:${currency}[ \\t]*[+−-]?${amountNumber}(?:[ \\t]*${amountUnits})?|[+−-]?${amountNumber}[ \\t\\u00a0]*(?:${amountUnits}|\\b(?:RMB|CNY|USD|EUR|GBP|HKD)\\b))`;
+const amounts = new RegExp(amountPattern, 'giu');
+const wordOrGlyph = new RegExp(`${amountPattern}|[\\p{Script=Latin}\\d]+(?:[.\\-/'’][\\p{Script=Latin}\\d]+)*|[\\p{Script=Han}]+|[^\\S\\n]+|.`, 'giu');
+const wordBoundaries = new Intl.Segmenter('zh', { granularity: 'word' });
+const onlyHan = /^\p{Script=Han}+$/u;
+
+export function keepPitchAmountsTogether(text: string) {
+  return text.replace(amounts, amount => amount.replace(/[ \t]/g, '\u00a0'));
+}
 
 export function wrapPitchParagraph(text: string, available: number, measure: (text: string) => number): string[] {
-  const words = (text.match(wordOrGlyph) ?? []).flatMap(word => measure(word) > available ? Array.from(word) : [word]);
+  const words = (text.match(wordOrGlyph) ?? []).flatMap(word => {
+    const segments = onlyHan.test(word) ? Array.from(wordBoundaries.segment(word), item => item.segment) : [word];
+    return segments.flatMap(segment => measure(segment) > available ? Array.from(segment) : [segment]);
+  });
   const lines: string[] = [];
   let start = 0;
   while (start < words.length) {
@@ -56,7 +70,6 @@ export function estimatePitchTextWidth(text: string, fontSize: number) {
 }
 
 // Redistribute the last two lines without breaking punctuation or a CJK word.
-const titleWords = new Intl.Segmenter('zh', { granularity: 'word' });
 
 export function wrapPitchTitle(text: string, available: number, measure: (text: string) => number): string[] {
   const lines = wrapPitchParagraph(text, available, measure);
@@ -66,11 +79,13 @@ export function wrapPitchTitle(text: string, available: number, measure: (text: 
   const position = text.lastIndexOf(last);
   const start = text.lastIndexOf(previous, position - previous.length);
   const pair = text.slice(start, position + last.length);
-  const breaks = [...titleWords.segment(pair)].map(({ index }) => index);
+  const breaks = [...wordBoundaries.segment(pair)].map(({ index }) => index);
+  const amountSpans = [...pair.matchAll(amounts)].map(({ index, 0: amount }) => [index, index + amount.length]);
   const candidates = (positions: number[]) => positions.flatMap(index => {
     const left = pair.slice(0, index).trimEnd();
     const right = pair.slice(index).trimStart();
     if (!left || !right || opening.test(left) || closing.test(right)
+      || amountSpans.some(([from, to]) => index > from && index < to)
       || /^\p{Script=Han}[，。！？；：、）】》]*$/u.test(right)) return [];
     const l = measure(left), r = measure(right);
     return l <= available && r <= available ? [{ left, right, difference: Math.abs(l - r) }] : [];

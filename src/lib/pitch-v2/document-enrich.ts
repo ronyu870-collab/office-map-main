@@ -34,7 +34,7 @@ export const documentEnrichmentInstructions = [
   '围绕每页原主题写结论标题。正文适合三到四个模块时，中文标题约六到十二字，说明约二十五到五十五字。每页写一段可直接口播的 speakerNotes，交代依据和过渡。目录页只写讲稿。',
   '详案优先保留每页原稿依据，在原有事项上补可执行步骤、检查点和讲稿。原稿提供的例子可以展开，建议若未在原稿发生，必须写成建议。',
   'focus 仅用来调整强调和讲述顺序，原文章节、事实和表格仍为内容依据。',
-  '用 insight 写封面导语、表格顶层洞察或收束句。表格、指标和引用内容由原稿保留，无需复写。分工项沿用原责任方，写清职责与协同。排期项沿用原日期（无需返回日期），写短标题和动作与交付物。按 sourceIndex 改写原条目；仅在普通要点或正文页确有依据时，可省略 sourceIndex 补充建议模块。',
+  '用 insight 写封面导语、表格顶层洞察或收束句。表格、指标和引用内容由原稿保留，无需复写。分工项沿用原责任方，写清职责与协同。排期项沿用原日期（无需返回日期），写短标题和动作与交付物。按 sourceIndex 改写原条目；仅在普通要点或正文页确有依据时，可省略 sourceIndex 补充建议模块。新增模块在标题或正文开头明确写「建议」或「可」，只写供选择的动作。',
   '带禁止、许可、义务、例外或未生效条件的页面由系统保留原稿，跳过其标题、导语、正文和讲稿改写。其他页面也不得增加原稿没有的许可或义务。',
   '原始数字、日期、比例、金额及其口径保持原样。需要在文案里引用时逐字引用原分句。禁止编造事实、人名、机构背书、楼宇、业绩或承诺，禁止输出私密内容与联系方式。把新增动作写成建议。',
 ].join('\n');
@@ -123,6 +123,8 @@ export function sanitizeDocumentEnrichmentBrief(input: string) {
   }
 }
 
+const explicitSuggestion = /^(?:建议|可优先|可考虑|可先|可按|可以|可\s|不妨|考虑|建议采取|suggest(?:ion|ed)?\b|recommend(?:ation|ed)?\b|consider\b|optionally\b|proposed\b)/iu;
+
 type PageCopy = z.infer<typeof pitchDocumentEnrichmentSchema>['pages'][number];
 
 function pageEvidence(page: ModelPage) {
@@ -174,7 +176,8 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
     const current = sourceIndex === undefined ? undefined : sourceItems[sourceIndex];
     const originalItem = sourceIndex === undefined ? undefined : original.items[sourceIndex];
     if (sourceIndex !== undefined && (!current || !originalItem || seen.has(sourceIndex))
-      || sourceIndex === undefined && (!canAdd || sourceItems.length + additions.length >= 4)) {
+      || sourceIndex === undefined && (!canAdd || sourceItems.length + additions.length >= 4
+        || ![heading, body].some(value => explicitSuggestion.test(value.trim())))) {
       rejected = true;
       continue;
     }

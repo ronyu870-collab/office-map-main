@@ -191,7 +191,7 @@ describe('Markdown authoring and export layout', () => {
       stage: 'document-translation', language: 'en', brief: expect.stringContaining('将评审记录归档'),
     }));
     expect(JSON.stringify(deck)).not.toMatch(/\p{Script=Han}|To translate from Chinese source/u);
-    expect(deck.slides[1]).toMatchObject({ title: 'Archive records', speakerNotes: 'Archive the review records.' });
+    expect(deck.slides[1]).toMatchObject({ title: 'Archive records', speakerNotes: expect.stringContaining('Archive the review records.') });
     write.mockResolvedValue({ pages: [
       { pageId: 'markdown-1', title: 'Archive records', body: 'Archive 99 records.' },
       { pageId: 'markdown-2', title: 'Review files', body: 'Check the 归档 files.' },

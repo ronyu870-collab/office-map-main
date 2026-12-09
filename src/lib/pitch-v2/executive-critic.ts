@@ -2,14 +2,17 @@ import { computeLeaseCostModel } from './cost-model';
 import { pitchSlideSchema } from './types';
 import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
+import { visiblePitchCopy } from './document-copy';
+import { isDocumentBodyPage } from './document-speaker-notes';
 import { isBusinessPitchDeck } from './business-slides';
 import type { PitchDeck, PitchSlide } from './types';
 
 export type CriticIssue = {
-  id: 'budget' | 'commute' | 'cost' | 'recommendation' | 'next-step';
+  id: 'budget' | 'commute' | 'cost' | 'recommendation' | 'next-step' | `notes:${string}` | `body:${string}` | `translation:${string}`;
   message: string;
   apply: (deck: PitchDeck) => PitchDeck;
   slideId?: string;
+  field?: 'notes' | 'body';
 };
 
 const timeEvidence = /(?:实测|实走|实地|实乘|计时|高峰实测|measured|timed|observed)/i;
@@ -24,7 +27,36 @@ const nextDate = /(?:\d{1,4}[年月周日/-]|第\s*\d+\s*周|[本下]周|工作�
 const clean = (text: string) => plainPitchText(text).normalize('NFKC').toLowerCase().replace(/[\s·‐‑–—-]/g, '');
 const sameName = (a: string, b: string) => clean(a) === clean(b);
 
+function documentReview(deck: PitchDeck): CriticIssue[] {
+  const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
+  const visible = (value: string | undefined) => Boolean(value && visiblePitchCopy(plainPitchText(value)));
+  const untranslated = /^(?:To translate from Chinese source|待翻译)[。.]?$/i;
+  return deck.slides.flatMap((slide): CriticIssue[] => {
+    if (!isDocumentBodyPage(slide)) return [];
+    const notes = slide.speakerNotes;
+    if (untranslated.test(notes?.trim() ?? '')) return [{
+      id: `translation:${slide.id}`, slideId: slide.id, field: 'notes', apply: deck => deck,
+      message: tr('本页译稿尚未完成，请补入正文及对应讲稿。', 'Complete this slide’s translation and corresponding speaker notes.'),
+    }];
+    const hasBody = slide.kind === 'freeform' ? slide.sections.some(({ body }) => visible(body))
+      : slide.kind === 'key-points' ? slide.points.some(({ body }) => visible(body))
+        : slide.kind === 'timeline' ? slide.milestones.some(({ heading, body }) => visible(body) || visible(heading))
+          : slide.kind === 'comparison' ? slide.options.some(({ values }) => Object.values(values)
+            .some(value => typeof value === 'number' || visible(value)))
+            : slide.kind === 'team-roster' ? slide.members.some(({ experience }) => visible(experience)) : true;
+    if (!hasBody && !visible(slide.subtitle)) return [{
+      id: `body:${slide.id}`, slideId: slide.id, field: 'body', apply: deck => deck,
+      message: tr('本页缺少正文。请补一条有依据的事实、结论或行动，或移除本页。', 'Add a supported fact, conclusion or action, or remove this slide.'),
+    }];
+    return visible(notes) ? [] : [{
+      id: `notes:${slide.id}`, slideId: slide.id, field: 'notes', apply: deck => deck,
+      message: tr('本页缺少讲稿。请补写口播、依据和到下一页的转场。', 'Add a talk track, the basis for it and a transition to the next slide.'),
+    }];
+  });
+}
+
 export function checkPitchBeforeSend(deck: PitchDeck): CriticIssue[] {
+  if (deck.scenario === 'general-document') return documentReview(deck);
   if (isBusinessPitchDeck(deck)) return [];
   const issues: CriticIssue[] = [];
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);

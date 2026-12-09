@@ -1,4 +1,4 @@
-import { estimatePitchTextWidth, fitCompletePitchText, wrapPitchTextRuns } from './text-layout';
+import { estimatePitchTextWidth, fitCompletePitchText, keepPitchAmountsTogether, wrapPitchTextRuns } from './text-layout';
 import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -23,7 +23,7 @@ const fontFor = (text: string, serif = false) => eastAsian.test(text)
   ? (serif ? pitchTypography.fonts.serifZh : zh) : (serif ? pitchTypography.fonts.serifLatin : latin);
 
 function textRuns(text: string, serif?: boolean, accent?: string): PptxGenJS.TextProps[] {
-  const runs = pitchTextRuns(text.replace(/\r\n?/g, '\n'));
+  const runs = pitchTextRuns(keepPitchAmountsTogether(text.replace(/\r\n?/g, '\n')));
   const lines = runs.map(run => run.text).join('').split('\n');
   let offset = 0;
   return lines.flatMap((line, index) => {

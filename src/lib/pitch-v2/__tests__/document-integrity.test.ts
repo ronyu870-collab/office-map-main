@@ -6,6 +6,9 @@ import { readPitchBriefDocument } from '../brief-files';
 import { documentIntakeSummary, markdownSource } from '../markdown-deck';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
+import { checkPitchBeforeSend } from '../executive-critic';
+import { collectPitchGaps } from '../refine-gaps';
+import { keepPitchAmountsTogether, wrapPitchParagraph } from '../text-layout';
 import { generateDeckFromOutline } from '../generator';
 import { refinePitchDeck } from '../refine';
 import { pitchInterviewRequestSchema, runPitchInterview, type PitchInterviewRequest } from '../interview';
@@ -83,7 +86,11 @@ describe('document integrity through guided generation and export', () => {
 
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
     expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
-    expect(deck.slides.find(page => page.id === rule.id)).toEqual(original.slides.find(page => page.id === rule.id));
+    const protectedOriginal = original.slides.find(page => page.id === rule.id)!;
+    const protectedAfter = deck.slides.find(page => page.id === rule.id)!;
+    expect({ ...protectedAfter, speakerNotes: undefined }).toEqual({ ...protectedOriginal, speakerNotes: undefined });
+    expect(protectedAfter.speakerNotes).toContain('禁止未经审批的报销');
+    expect(protectedAfter.speakerNotes).toContain('转场：接着看「整理审批记录」');
     expect(deck.slides.find(page => page.id === operational.id)).toMatchObject({
       title: '整理审批记录', speakerNotes: expect.stringContaining('先交代整理流程'),
     });
@@ -422,5 +429,60 @@ describe('detailed documents', () => {
       documentSource: { prompt: '# 一个标题', pageCount: 18 } });
     expect(result).toMatchObject({ deck, rejected: true });
     expect(result.summary).toMatch(/当前.*目标 18 页.*返回需求/);
+  });
+});
+
+
+describe('delivery craft', () => {
+  it('uses the explicit cost unit, retains native values and speaks the table by row', async () => {
+    const plan = await outline({ scenario: 'general-document', documentMode: 'faithful', prompt: [
+      '# 租赁办公点评审', '金额单位为万元人民币。', '## 同口径比较', '',
+      '月固定费包含租金和物业费；一次性投入包含基础装修和搬家费。24 个月合计 = 月固定费 × 24 + 一次性投入。可退押金、用电费及临时施工增项单列，待书面报价确认。', '',
+      '| 方案 | 固定工位 | 步行至地铁 | 月固定费 | 一次性投入 | 24 个月合计 | 最早可交付 |',
+      '| --- | --- | --- | --- | --- | --- | --- |', '| A | 132 | 6 分钟 | 14.80 | 58.00 | 413.20 | 2027-02-22 |',
+      '| B | 148 | 8 分钟 | 13.95 | 72.00 | 406.80 | 2027-03-01 |', '',
+      '影响结论的是交付日期与扩编余量。选址经办人须复核候选现场的通行条件和进场日期。', '',
+      '## 分工与决策', '- 行政负责人：核对交付时间。', '- 业务负责人：确认客户会议窗口。', '',
+      '本次会议只确认：是否先推进 B。',
+    ].join('\n') });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const table = deck.slides.find(slide => slide.kind === 'comparison')!;
+    expect(table.sourceNote).toBe('金额单位：万元人民币');
+    expect(table.speakerNotes).toContain('固定工位：132，步行至地铁：6 分钟，月固定费：14.80，一次性投入：58.00，24 个月合计：413.20');
+    const tablePage = deck.slides.findIndex(page => page.id === table.id);
+    expect(deck.slides.slice(tablePage - 1, tablePage + 2).map(page => page.title)).toEqual([
+      '月固定费包含租金和物业费', '同口径比较', '影响结论的是交付日期与扩编余量',
+    ]);
+    expect(table.speakerNotes).toContain('依据：原稿「同口径比较」。');
+    expect(table.speakerNotes).toContain('转场：接着看');
+    expect(collectPitchGaps(deck)).toEqual([]);
+    expect(checkPitchBeforeSend(deck)).toEqual([]);
+    const roles = deck.slides.find(slide => slide.kind === 'team-roster')!;
+    expect(roles.members.map(member => member.name)).toEqual(['行政负责人', '业务负责人']);
+    expect(deck.slides.find(slide => slide.title.includes('执行说明'))?.kind).toBe('freeform');
+    const stripped = { ...deck, slides: deck.slides.map(page => page.id === table.id ? { ...page, speakerNotes: undefined } : page) };
+    expect(checkPitchBeforeSend(stripped)).toEqual([expect.objectContaining({ slideId: table.id, field: 'notes',
+      message: expect.stringContaining('口播、依据和到下一页的转场') })]);
+  });
+
+  it('allows an explicit suggestion while rejecting an unmarked added claim', async () => {
+    const plan = await outline({ prompt: '# 交付检查\n## 验收\n行政检查工位是否可用。' });
+    const raw = await generateDeckFromOutline(plan, ports);
+    const body = raw.slides.find(slide => slide.kind === 'freeform')!;
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId: body.id, items: [
+      { heading: '交付状态', body: '该流程已在各业务线落地。' },
+      { heading: '建议复核', body: '建议在例会上复核现有执行安排。' },
+    ] }] });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    expect(JSON.stringify(deck)).toContain('建议在例会上复核现有执行安排');
+    expect(JSON.stringify(deck)).not.toContain('该流程已在各业务线落地');
+  });
+
+  it('keeps grouped currency with its unit when the line wraps', () => {
+    const text = '初始经费 1,280,500.00 元，审批后归档。';
+    const lines = wrapPitchParagraph(text, 16.5, value => value.length);
+    expect(lines.some(line => line.includes('1,280,500.00 元'))).toBe(true);
+    expect(lines.some(line => line.startsWith('，'))).toBe(false);
+    expect(keepPitchAmountsTogether(text)).toContain('1,280,500.00\u00a0元');
   });
 });

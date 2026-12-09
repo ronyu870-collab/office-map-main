@@ -1110,6 +1110,26 @@ export function PitchStudioV2Preview({
     setGapTarget({ ...gap });
   }
 
+  function locateCritic(issue: CriticIssue) {
+    if (!issue.slideId) return;
+    stopRefine();
+    setCheckSource(undefined);
+    const shareMenu = studio.current?.querySelector<HTMLDetailsElement>(`details.${styles.shareMenu}[open]`);
+    if (shareMenu) shareMenu.open = false;
+    setActiveId(issue.slideId);
+    setShowOverview(false);
+    setShowDirectory(false);
+    requestAnimationFrame(() => {
+      if (issue.field === 'notes') {
+        const panel = studio.current?.querySelector<HTMLDetailsElement>(`details.${styles.speakerNotes}`);
+        if (panel) panel.open = true;
+        panel?.querySelector('textarea')?.focus();
+      } else {
+        studio.current?.querySelector('article')?.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+  }
+
   function repairCritic(issue: CriticIssue) {
     commitDeck(issue.apply);
     if (issue.slideId) setActiveId(issue.slideId);
@@ -1211,7 +1231,7 @@ export function PitchStudioV2Preview({
             <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
               onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
             <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
-              checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
+              checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} onJump={locateCritic} slides={deck.slides} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
             <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
               {busy === 'pptx' ? '生成中…' : '下载 PPT'}
             </button>
@@ -1392,7 +1412,7 @@ export function PitchStudioV2Preview({
                 发前检查{gaps.length > 0 && ` · ${gaps.length} 项待补充`}
               </button>
             </div>
-            {checkSource === 'refine' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />}
+            {checkSource === 'refine' && <ExecutiveCritic issues={critic} onApply={repairCritic} onJump={locateCritic} slides={deck.slides} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />}
           </section>
           </>}
         </div>

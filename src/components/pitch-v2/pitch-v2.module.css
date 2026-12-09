@@ -2222,8 +2222,10 @@ span.itemRow { display: block; }
 }
 
 .canvas h2 .textMeasure, .canvas h2 textarea { text-wrap: balance; }
-.canvas h2 .inlineText:not(:focus-within) .textMeasure { visibility: visible; }
-.canvas h2 .inlineText:not(:focus-within) textarea { color: transparent; }
+.canvas :is(h2 .inlineText,.inlineText[data-amount-copy]):not(:focus-within) .textMeasure { visibility: visible; }
+.canvas :is(h2 .inlineText,.inlineText[data-amount-copy]):not(:focus-within) textarea { color: transparent; }
+.canvas[lang="zh-CN"] :is(.textMeasure,.inlineText textarea) { line-break: strict; }
+.canvas[lang="zh-CN"] .comparisonTable th :is(.textMeasure,.inlineText textarea) { word-break: keep-all; text-wrap: balance; }
 .inlineText[data-empty-copy]:not(:focus-within):not(:hover) textarea::placeholder { opacity: 0; }
 .canvas [data-empty-annotation] { background: transparent; border: 0; padding: 0; }
 

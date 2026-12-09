@@ -242,7 +242,8 @@ async function writePitchJson(context: PitchRequestContext, input: {
     await audit.receive({ requestId, submittedText: brief, plan, authority });
     received = true;
     signal.throwIfAborted();
-    await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });
+    await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision,
+      ...(document && { stage, provider: model.destination.provider, model: model.destination.modelId, reasoningEffort }) });
     for (let attempt = 0; attempt < Math.min(2, model.maxSteps); attempt++) {
       signal.throwIfAborted();
       let usage: { inputTokens: number; outputTokens: number } | undefined;
@@ -267,14 +268,14 @@ async function writePitchJson(context: PitchRequestContext, input: {
       }
       const output = schema.safeParse(parsed);
       if (output.success) {
-        await audit.append(requestId, 'succeeded', { operation: plan.operation });
+        await audit.append(requestId, 'succeeded', { operation: plan.operation, ...(document && { stage, writeStatus: 'valid_response' }) });
         return output.data;
       }
     }
-    await audit.append(requestId, 'failed', { operation: plan.operation });
+    await audit.append(requestId, 'failed', { operation: plan.operation, ...(document && { stage, writeStatus: 'source_fallback' }) });
     return plan.operation === 'pitch_refine' ? null : undefined;
   } catch {
-    if (received) await audit.append(requestId, 'failed', { operation: plan.operation }).catch(() => undefined);
+    if (received) await audit.append(requestId, 'failed', { operation: plan.operation, ...(document && { stage, writeStatus: 'source_fallback' }) }).catch(() => undefined);
     return undefined;
   }
 }

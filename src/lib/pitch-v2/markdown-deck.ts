@@ -164,6 +164,8 @@ export type MarkdownPage = {
   grouped?: 'adjacent' | 'subsections';
   itemOffset?: number;
   completeNotes?: MarkdownBlock[];
+  amountUnit?: string;
+  prose?: true;
 };
 
 export type MarkdownTranslationSource = { title: string; body: string; target?: 'en' | 'zh' };
@@ -326,6 +328,10 @@ function paginateItems(blocks: MarkdownBlock[], capacity: number) {
 function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
   const source = cleanPitchText(raw).text;
   const { lines, metadataTitle } = readMarkdown(source);
+  const amountUnits = new Set(lines.flatMap(line => [...line.matchAll(
+    /(?:金额|费用|租金|成本)(?:的)?(?:单位|计量单位)\s*(?:为|是|[:：=]|采用|：用)\s*(万元人民币|亿元人民币|人民币万元|人民币元|[$￥¥€£]|万元|亿元|元|美元|欧元|港元|RMB|CNY|USD|EUR|HKD)/gi,
+  )].map(([, unit]) => unit)));
+  const amountUnit = amountUnits.size === 1 ? amountUnits.values().next().value : undefined;
   const explicit = splitPages(lines);
   const manualPages = lines.some(line => pageBreak.test(line));
   const fallback = language === 'en' ? 'Presentation' : '演示文档';
@@ -342,7 +348,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   const pages: MarkdownPage[] = [];
   const timelines = new Set<string>();
   const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true, itemOffset?: number, grouped?: MarkdownPage['grouped']) => {
-    const page = { id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped };
+    const page: MarkdownPage = { id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped, amountUnit };
     if (!divider && listCapacity(title, blocks) === 5) {
       const slide = createDocumentPage(page, sourceLanguage);
       if (slide.kind === 'timeline') {
@@ -352,6 +358,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
       }
     }
     pages.push(page);
+    return page;
   };
   const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
     if (divider) return append(title, blocks, sectionTitle, true);
@@ -363,7 +370,8 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
         const instructions = blocks.filter(block => !role(block));
         if (roles.length && instructions.length && instructions.every(block => block.kind === 'text' || block.kind === 'quote')) {
           push(title, roles, sectionTitle);
-          append(title + (language === 'en' ? ' · Follow-up' : ' · 执行说明'), instructions, sectionTitle);
+          const followUp = append(title + (language === 'en' ? ' · Follow-up' : ' · 执行说明'), instructions, sectionTitle);
+          if (followUp) followUp.prose = true;
           return;
         }
       }
@@ -478,9 +486,11 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
       && grouped.every(item => proseDensity(item.blocks) <= 110) && !blocks.some(block => block.kind === 'table' || block.kind === 'quote');
     if (split) push(section.title, blocks, section.title, true);
     if (split) {
+      const containsTable = blocks.some(block => block.kind === 'table');
       for (const chunk of balanceSubsections(sub)) {
-        if (chunk.grouped) append(section.title, chunk.blocks, section.title, undefined, undefined, chunk.grouped);
-        else push(chunk.title ?? section.title, chunk.blocks, section.title);
+        const title = chunk.title ?? (containsTable && chunk.blocks.length ? detailTitle(chunk.blocks[0], section.title) : section.title);
+        if (chunk.grouped) append(title, chunk.blocks, section.title, undefined, undefined, chunk.grouped);
+        else push(title, chunk.blocks, section.title);
       }
     } else if (fitsGrid) {
       append(section.title, blocks, section.title, undefined, undefined, 'subsections');
@@ -499,8 +509,9 @@ function detailTitle(block: MarkdownBlock, fallback: string) {
   const label = /^([^　]{2,14})　/.exec(block.text)?.[1];
   const pair = pitchDocumentPair.exec(block.text);
   const readable = pair && /^[0-9]/.test(pair[1]) ? pair[3] : pair?.[1] ?? block.text;
-  const sentence = readable.split(/[。！？；，、;!?]/, 1)[0].trim();
-  return label || compactDocumentText(sentence, 50) || fallback;
+  const sentence = readable.split(/[。！？；;!?]/, 1)[0].trim();
+  const clause = sentence.split(/[，,]/, 1)[0].trim();
+  return label || (sentence.length <= 53 ? sentence : clause.length >= 10 && clause.length <= 48 ? clause : fallback) || fallback;
 }
 
 function distributeDocumentPages(parsed: ReturnType<typeof parseSourceMarkdownDeck>, count: number, agendas: number) {

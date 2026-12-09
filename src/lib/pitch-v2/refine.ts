@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { advisoryCopy, officePitchContent, pitchModelInstruction, safeRefinedText } from './copy-guard';
 import { cleanPitchText, isPitchContactHeader } from './intake';
 import { planRequestSchema } from './outline-types';
+import { withDocumentSpeakerNotes } from './document-speaker-notes';
 import { buildDocumentPresentation } from './guided-outline';
 import { enrichPitchDocument } from './document-enrich';
 import { translateDocumentPages } from './page-writing';
@@ -510,8 +511,9 @@ export async function refinePitchDeck(
         const old = previous.get(slide.id);
         return old?.speakerNotes ? { ...slide, speakerNotes: old.speakerNotes } : slide;
       });
-      const expanded = fitGeneratedPitchDeck({ ...deck, scenario: 'general-document', slides,
+      const fitted = fitGeneratedPitchDeck({ ...deck, scenario: 'general-document', slides,
         generation: { ...result.generation, targetPageCount: requestedTotal } });
+      const expanded = { ...fitted, slides: withDocumentSpeakerNotes(fitted.slides, original.slides, original.sectionTitles, deck.language) };
       if (expanded.slides.length !== requestedTotal) return reject(tr(
         `当前 ${before} 页，目标 ${requestedTotal} 页。按可读版式需要 ${expanded.slides.length} 页，可按此页数重试。`,
         `Current: ${before} slides. Target: ${requestedTotal}. The readable layout needs ${expanded.slides.length}. Retry with that count.`,

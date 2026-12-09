@@ -1,4 +1,5 @@
 import { distinctPitchSections, pitchSectionKey, pitchSectionTitle, visiblePitchCopy } from './document-copy';
+import { withDocumentSpeakerNotes } from './document-speaker-notes';
 import { buildDocumentPresentation } from './guided-outline';
 import { documentLanguage, documentText, markdownSource } from './markdown-deck';
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
@@ -693,7 +694,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined, modelWithheld: confirmed.modelWithheld,
     }));
-    return { ...fitted, slides: balancePitchRhythm(fitted.slides) };
+    const slidesWithNotes = withDocumentSpeakerNotes(fitted.slides, document.slides, document.sectionTitles, confirmed.language);
+    return { ...fitted, slides: balancePitchRhythm(slidesWithNotes) };
   }
   let privateFields = cleaned.privateMaterial;
   let redactedContact = cleaned.redactedContact;

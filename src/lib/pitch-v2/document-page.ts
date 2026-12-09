@@ -49,6 +49,9 @@ function documentTable(page: MarkdownPage, table: Extract<MarkdownBlock, { kind:
     key: `column-${index}`, label: header(label),
     numeric: table.rows.every(row => /^[+$¥€£-]?\d[\d,.]*(?:%|‰)?$/.test(row[index + 1] ?? '')),
   }));
+  const monetary = columns.some(({ label }) => /费用|金额|租金|物业费|合计|成本|一次性投入|月固定费|\b(?:cost|fees?|rent|amount)\b/i.test(label));
+  const sourceNote = monetary && page.amountUnit
+    ? pitchCopy(language, `金额单位：${page.amountUnit}`, `Currency unit: ${page.amountUnit}`) : undefined;
   const description = page.blocks.filter(block => block.kind !== 'table').map(markdownBlockText).filter(visiblePitchCopy).join(' · ');
   return {
     ...base, kind: 'comparison', variant: 'matrix-table', rowHeading: header(table.headers[0]),
@@ -57,7 +60,7 @@ function documentTable(page: MarkdownPage, table: Extract<MarkdownBlock, { kind:
       name: header(name),
       values: Object.fromEntries(columns.flatMap(({ key }, index) => values[index] ? [[key, values[index]]] : [])),
     })),
-    subtitle: description || undefined,
+    subtitle: description || undefined, sourceNote,
   };
 }
 
@@ -70,11 +73,14 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     speakerNotes: [...(title === shortTitle ? [] : [title]), ...(page.completeNotes ?? blocks).map(markdownBlockText)].join('\n\n') || undefined };
   const firstHeading = page.grouped ? blocks.findIndex(block => block.kind === 'heading') : -1;
   const introduction = firstHeading > 0 ? blocks.slice(0, firstHeading).map(markdownBlockText).filter(visiblePitchCopy).join(' · ') : '';
-  const items = documentItems(firstHeading > 0 ? blocks.slice(firstHeading) : blocks);
+  const items = page.prose
+    ? blocks.flatMap(block => block.kind === 'text' ? [{ name: '', body: block.text, order: undefined, pipe: false }] : [])
+    : documentItems(firstHeading > 0 ? blocks.slice(firstHeading) : blocks);
   const notes = items.map(item => documentNote(item));
   const named = items.filter(item => item.name && item.body);
   if (page.completeNotes) return { ...base, kind: 'key-points', variant: 'anchor-split', points: notes };
   const is = (pattern: RegExp) => pattern.test(title);
+  const rolePage = !page.prose && pitchRosterHeading.test(page.sectionTitle ?? title);
   const table = blocks.find(block => block.kind === 'table');
   if (table) return documentTable(page, table, base, language);
   const quote = blocks.find(block => block.kind === 'quote');
@@ -130,7 +136,7 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     members: named.slice(0, 4).map(({ name, body }) => ({ name, title: '—', roleTag: '—', experience: body, credentials: ['—'] })),
   });
   const metricHeading = is(pitchMetricHeading);
-  if (named.length && is(pitchRosterHeading)
+  if (named.length && rolePage
     && (is(/分工|职责|responsibilit/i) || !metricHeading && named.some(item => item.pipe))) return roster();
   const metrics = named.flatMap(({ name, body }) => {
     const copy = matchingPitchText(body);
@@ -147,7 +153,7 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     return { ...base, kind: 'kpi-showcase', variant: metrics.length >= 3 ? 'hero-four-up' : 'featured-metric',
       metrics: metrics.slice(0, 4), conclusion: conclusion || '—' };
   }
-  if (named.length && (is(pitchRosterHeading) || named.every(item => item.pipe))) return roster();
+  if (named.length && (rolePage || named.every(item => item.pipe))) return roster();
   if (page.grouped && named.length >= 2 && named.length <= 4) {
     const variant = named.length === 4 ? 'structured-grid' : page.grouped === 'adjacent' ? 'numbered-cards' : 'anchor-split';
     return { ...base, kind: 'key-points', variant, points: named.map(documentNote), subtitle: introduction || undefined };
@@ -167,6 +173,14 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     highlights: named.map(item => documentNote(item)),
     sourceNote: pitchCopy(language, '核心要点', 'Key points'),
   };
+  if (blocks.length === 1 && items.length === 1) {
+    const content = items[0].body.replace(/^([^　]{2,14})　/, (prefix, label: string) => label === title ? '' : prefix);
+    const clauses = (content.match(/[^。！？]+(?:[。！？]+|$)/g) ?? []).map(clause => clause.trim()).filter(Boolean);
+    if (clauses.length >= 3 && clauses.length <= 4 && clauses.every(clause => clause.length >= 12 && clause.length <= 80)) {
+      return { ...base, kind: 'key-points', variant: clauses.length === 4 ? 'structured-grid' : 'numbered-cards',
+        points: clauses.map(clause => ({ heading: '—', body: clause })) };
+    }
+  }
   if (notes.length <= 2) return {
     ...base, kind: 'freeform', variant: 'two-column-story',
     sections: notes.length ? notes.map((note, index) => ({ heading: items[index]?.name ? note.heading : '—', body: items[index].body || '—' }))

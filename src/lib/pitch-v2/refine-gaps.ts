@@ -84,6 +84,8 @@ export function collectPitchGaps(deck: PitchDeck): PitchGap[] {
       if (typeof value === 'string') {
         const text = plainPitchText(value);
         const rosterField = path[0] === 'members' || path[0] === 'team';
+        if (deck.scenario === 'general-document' && slide.kind === 'team-roster' && path[0] === 'members'
+          && /^(?:title|roleTag|credentials)$/.test(path[2] ?? '') && /^[—–-]+$/.test(text.trim())) return;
         if (markers.test(text) || verbMarker.test(text.trim()) || rosterField && isPitchGapMarker(text)) add(path, value, context);
         return;
       }
