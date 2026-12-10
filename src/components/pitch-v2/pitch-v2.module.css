@@ -2552,17 +2552,17 @@ span.itemRow { display: block; }
   background: var(--slide-line);
   margin-block: 7px;
 }
-[data-diagram="funnel-stages"] li[data-focus] .diagramTaper { background: var(--slide-accent); }
-[data-diagram="process-flow"] .diagramNodes { position: relative; padding-inline-start: 18px; }
-[data-diagram="process-flow"] .diagramNodes::before {
+.consultingDiagram[data-diagram="funnel-stages"] .diagramNodes li[data-focus] .diagramTaper { background: var(--slide-accent); }
+.consultingDiagram[data-diagram="process-flow"] .diagramNodes { position: relative; padding-inline-start: 18px; }
+.consultingDiagram[data-diagram="process-flow"] .diagramNodes::before {
   position: absolute;
   inset-block: 21px 34px;
   inset-inline-start: 3px;
   border-inline-start: 1px solid var(--slide-secondary);
   content: '';
 }
-[data-diagram="process-flow"] .diagramNodes li { position: relative; border-block-end: 0; }
-[data-diagram="process-flow"] li::before {
+.consultingDiagram[data-diagram="process-flow"] .diagramNodes li { position: relative; border-block-end: 0; }
+.consultingDiagram[data-diagram="process-flow"] .diagramNodes li::before {
   position: absolute;
   inset-block-start: 19px;
   inset-inline-start: -18px;
@@ -2572,15 +2572,15 @@ span.itemRow { display: block; }
   background: var(--slide-secondary);
   content: '';
 }
-[data-diagram="process-flow"] li[data-focus]::before { background: var(--slide-accent); }
-[data-diagram="matrix-2x2"] .diagramNodes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-[data-diagram="matrix-2x2"] .diagramNodes li { padding: 9px 11px; border: 0; }
-[data-diagram="matrix-2x2"] .diagramNodes li:nth-child(odd) { border-inline-end: 1px solid var(--slide-secondary); }
-[data-diagram="matrix-2x2"] .diagramNodes li:nth-child(-n+2) { border-block-end: 1px solid var(--slide-secondary); }
-:is([data-diagram="matrix-2x2"], [data-diagram="layered-architecture"], [data-diagram="pros-cons-split"]) li[data-focus] {
+.consultingDiagram[data-diagram="process-flow"] .diagramNodes li[data-focus]::before { background: var(--slide-accent); }
+.consultingDiagram[data-diagram="matrix-2x2"] .diagramNodes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.consultingDiagram[data-diagram="matrix-2x2"] .diagramNodes li { padding: 9px 11px; border: 0; }
+.consultingDiagram[data-diagram="matrix-2x2"] .diagramNodes li:nth-child(odd) { border-inline-end: 1px solid var(--slide-secondary); }
+.consultingDiagram[data-diagram="matrix-2x2"] .diagramNodes li:nth-child(-n+2) { border-block-end: 1px solid var(--slide-secondary); }
+.consultingDiagram:is([data-diagram="matrix-2x2"], [data-diagram="layered-architecture"], [data-diagram="pros-cons-split"]) .diagramNodes li[data-focus] {
   background: var(--slide-highlight);
 }
-[data-diagram="layered-architecture"] .diagramNodes li, [data-diagram="pros-cons-split"] .diagramNodes li { padding-inline: 11px; }
+.consultingDiagram[data-diagram="layered-architecture"] .diagramNodes li, .consultingDiagram[data-diagram="pros-cons-split"] .diagramNodes li { padding-inline: 11px; }
 @container consulting-diagram (max-width: 710px) {
   .diagramArt { display: none; }
   .diagramCompact { display: block; }
