@@ -1,5 +1,7 @@
 'use client';
 
+import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
+
 import { useMemo } from 'react';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
@@ -355,6 +357,7 @@ export function SpatialSubmarketWorkspace({
               <div className={styles.sectionLead}>
                 空置率 {selectedRow.vacancyDisplay}（环比 {formatVacancyChange(selectedRow.vacancyQoqReported)} / 同比 {formatVacancyChange(selectedRow.vacancyYoyReported)}）
               </div>
+              <MarketReferencePhoto submarket={selectedRow.area} module="research" compact />
               {compareQ2 && (selectedRow.priorRent !== null || selectedRow.priorVacancy !== null) && (
                 <div className={styles.kpiPrior}>
                   {payload.previousShortTitle}：租金 {selectedRow.priorRent ?? '—'} 元 · 空置率{' '}

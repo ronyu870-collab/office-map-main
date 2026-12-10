@@ -1,5 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- staged photos already have slide-specific crop geometry. */
 
+import { pitchMediaFallback } from '@/src/lib/pitch-v2/image-source';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { pitchPhotoPosition } from '@/src/lib/pitch-v2/photo-framing';
 import { pitchTextRuns } from '@/src/lib/pitch-v2/emphasis';
 import type { CSSProperties, ReactNode } from 'react';
@@ -48,10 +50,14 @@ export function SlideFrame({ page, thumbnail = false, children }: {
           </svg>;
         case 'image': {
           const gradient = mark.shade && `linear-gradient(${mark.shadeDirection === 'horizontal' ? 'to right, ' : ''}
-            ${(mark.shadeDirection === 'horizontal' ? pitchAtelierShade : pitchHeroShade).map(([stop, alpha]) =>
+            ${(mark.shadeStops ?? (mark.shadeDirection === 'horizontal' ? pitchAtelierShade : pitchHeroShade)).map(([stop, alpha]) =>
               `${mark.shade}${Math.round(alpha * 255).toString(16).padStart(2, '0')} ${stop}%`).join(', ')})`;
           return <div key={i} className={styles.slideMark} style={{ ...box, background: mark.background }}>
-            {displayImage.test(mark.media.src) && <img src={mark.media.src} alt={mark.media.alt} draggable={false} referrerPolicy="no-referrer"
+            {(displayImage.test(mark.media.src) || isMediaImageUrl(mark.media.src)) && <img src={mark.media.src} alt={mark.media.alt} draggable={false} referrerPolicy="no-referrer"
+              onError={event => {
+                const fallback = pitchMediaFallback(mark.media);
+                if (fallback && event.currentTarget.getAttribute('src') !== fallback) event.currentTarget.src = fallback;
+              }}
               style={{ objectFit: mark.media.fit ?? 'cover', objectPosition: pitchPhotoPosition(mark.media),
                 filter: mark.logo === 'outlined' ? `drop-shadow(0 0 ${displaySize(1)} ${pitchHeroBrand.ink})` : undefined }} />}
             {gradient && <div className={styles.slideShade} style={{ background: gradient }} />}

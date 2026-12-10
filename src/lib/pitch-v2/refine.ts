@@ -1,3 +1,7 @@
+import { loadMediaCatalog } from '@/src/lib/media-library/catalog';
+import { configuredMediaPrefix } from '@/src/lib/media-library/urls';
+import { pitchSlideImages } from './image-source';
+import { assignDeckMedia } from './deck-media';
 import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from './business-slides';
 import { stripPitchOfficeBudgets } from './brief-material';
@@ -378,8 +382,18 @@ export async function refinePitchDeck(
   const reject = (summary: string): RefinePitchResult => ({
     deck: withFallback(deck), summary, changes: [], affectedSlideIds: [], mode: 'structured', focusSlideId: active.id, rejected: true,
   });
-  const finish = (proposed: PitchDeck, summary: string, focusSlideId = active.id,
-    mode: RefinePitchResult['mode'] = 'structured', appliedScope = scope): RefinePitchResult => {
+  const finish = async (proposed: PitchDeck, summary: string, focusSlideId = active.id,
+    mode: RefinePitchResult['mode'] = 'structured', appliedScope = scope): Promise<RefinePitchResult> => {
+    const before = new Map(deck.slides.map(slide => [slide.id, slide]));
+    const keepPageIds = new Set(proposed.slides.flatMap(slide => {
+      const prior = before.get(slide.id);
+      return prior?.kind === slide.kind && JSON.stringify(pitchSlideImages(prior)) === JSON.stringify(pitchSlideImages(slide))
+        ? [slide.id] : [];
+    }));
+    if (proposed.slides.some(slide => !keepPageIds.has(slide.id))) {
+      const assets = configuredMediaPrefix() ? await loadMediaCatalog() : [];
+      proposed = assignDeckMedia(proposed, { assets, keepPageIds, title: proposed.title });
+    }
     signal?.throwIfAborted();
     const result = pitchDeckSchema.safeParse(withFallback(proposed));
     if (!result.success || hasPitchVisualRegression(deck, result.data)) return reject(tr(
@@ -570,7 +584,7 @@ export async function refinePitchDeck(
           .map(title => plainPitchText(title).slice(0, 24)).filter(Boolean);
         return [labels[patch.op], titles.join(' / ')].join(' ');
       }).join(' · ').slice(0, 300) + (skipped ? tr(`。保留 ${skipped} 处原文`, `. Kept ${skipped} original fields`) : '');
-      const result = finish(proposed, summary, focusSlideId, 'ai', patchScope);
+      const result = await finish(proposed, summary, focusSlideId, 'ai', patchScope);
       return result.rejected ? result : { ...result, patches: applied };
     }
     if (semanticLayout.test(command) || pageActions.some(action => action.op !== 'add_slide') || compound && pageActions.length > 0 || editsToPages || output === null) return reject(tr(

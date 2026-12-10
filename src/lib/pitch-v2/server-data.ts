@@ -15,6 +15,7 @@ import {
 } from '@/src/lib/business-core';
 import { configuredKnowledgeEmbeddingProvider, searchHybridKnowledge } from '@/src/lib/shared-intelligence/knowledge';
 import { digest } from '@/src/lib/pitch/data/store';
+import { readAuthorizedPitchPhotos, type AuthorizedPitchPhoto } from './authorized-photos';
 import { readNativeStacking } from './stacking-source';
 import type { PitchLanguage } from './locale';
 import { resolvePitchHandoff, type HandoffRequest, type ResolvedPitchHandoff } from './server-handoff';
@@ -30,13 +31,17 @@ export type PitchBuildingQuery = {
   limit?: number;
   period?: string;
 };
-export type PitchBuilding = Omit<OutlineBuildingCandidate, 'matchStatus' | 'matchReason'>;
+export type PitchBuilding = Omit<OutlineBuildingCandidate, 'matchStatus' | 'matchReason'> & {
+  // Optional, same-building alternatives supplied by the authorized data port.
+  photoAlternatives?: readonly { src: string; alt: string }[];
+};
 
 export type PitchEvidencePage = { title: string; caption: string; sections: { heading: string; body: string }[] };
 export interface PitchDataPort {
   readAiReference(ref: AiEvidenceSource): Promise<PitchEvidencePage & { buildingIds: string[]; brief?: string }>;
   readTopic(topic: 'transactions' | 'floors', ids: string[]): Promise<PitchEvidencePage & { available: boolean }>;
   searchBuildings(query: PitchBuildingQuery): Promise<PitchBuilding[]>;
+  readBuildingPhotos?(buildingIds: readonly string[]): Promise<AuthorizedPitchPhoto[]>;
   readStacking?(buildingId: string, language?: PitchLanguage): ReturnType<typeof readNativeStacking>;
   readHandoff?(input: HandoffRequest): Promise<ResolvedPitchHandoff>;
   getMarketTrends(submarkets: string[], period?: string): Promise<PitchMarketSnapshot | undefined>;
@@ -355,5 +360,13 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   async function readStacking(buildingId: string, language?: PitchLanguage) {
     return readNativeStacking(visualContext, buildingId, {}, language);
   }
-  return { searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking };
+  return {
+    searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking,
+    async readBuildingPhotos(buildingIds) {
+      const requested = new Set(buildingIds);
+      const names = new Map((await getCatalog()).filter(row => requested.has(row.id)).map(row => [row.id, row.name]));
+      const albums = await Promise.all([...names].map(pair => readAuthorizedPitchPhotos(client, new Map([pair]), signal, 2)));
+      return albums.flat();
+    },
+  };
 }

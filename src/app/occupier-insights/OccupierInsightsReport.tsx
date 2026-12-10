@@ -4,6 +4,8 @@ import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 
 
 import Image from 'next/image';
+import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
+import type { MediaCategory } from '@/src/lib/media-library/catalog';
 import Link from 'next/link';
 import { useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight } from 'lucide-react';
@@ -122,11 +124,21 @@ const chartScenes: ChartScene[] = [
   },
 ];
 
-function Background({ src, eager = false }: { src: string; eager?: boolean }) {
-  return <picture className={styles.picture}>
-    <source type="image/avif" srcSet={src.replace(/\.webp$/, '.avif')} />
-    <Image src={src} alt="" fill sizes="100vw" className={styles.background} unoptimized loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} aria-hidden="true" />
-  </picture>;
+const scenePhotoCategories = {
+  portfolio: 'corporate-business',
+  workplace: 'workplace-interior',
+  sustainability: 'esg-sustainability',
+  ecosystem: 'urban-transit-macro',
+} as const;
+
+function Background({ src, category = 'cover-hero', keywords, eager = false }: {
+  src: string; category?: MediaCategory; keywords?: string; eager?: boolean;
+}) {
+  return <div className={styles.picture}>
+    <CatalogImage fallbackSrc={src} query={{ module: 'occupier-insights', category, keywords, slideUse: 'banner', aspect: '21:9' }}
+      alt="" fill sizes="100vw" className={styles.background} loading={eager ? 'eager' : 'lazy'}
+      fetchPriority={eager ? 'high' : 'auto'} aria-hidden="true" />
+  </div>;
 }
 type PlotMode = 'bars' | 'columns' | 'dots' | 'composition' | 'portfolio';
 const plotModes: Record<ChartKey, PlotMode> = {
@@ -174,7 +186,8 @@ function SurveyScene({ scene }: { scene: ChartScene }) {
         <p className={styles.takeaway}>{scene.takeaway}</p>
       </div>
       <div className={styles.visual}>
-        {image && <div className={styles.scenePhoto} data-reveal><Background src={'/occupier-insights/'+image+'.webp'} /></div>}
+        {image && <div className={styles.scenePhoto} data-reveal><Background src={'/occupier-insights/'+image+'.webp'}
+          category={scenePhotoCategories[scene.id as keyof typeof scenePhotoCategories]} keywords={scene.title} /></div>}
         <DataPlot title={scene.chartTitle} data={surveyPlots[scene.chartKey]} chartKey={scene.chartKey} />
       </div>
     </div>
@@ -251,7 +264,9 @@ export function OccupierInsightsReport() {
             <p>从人才密度到客户可达性，再到研发及供应链条件，不同行业存在不同的选址驱动因素。先明确行业需求，再确定看楼时必须验证的条件。</p>
           </div>
           <div className={styles.industryGrid}>
-            {industryDrivers.map((sector)=><article className={styles.industryCard} key={sector.name} data-reveal>
+            {industryDrivers.map((sector, index)=><article className={styles.industryCard} key={sector.name} data-reveal>
+              <div className={styles.industryPhoto}><Background src="/occupier-insights/office-workplace.webp"
+                category={(['industry-tech-ai', 'industry-finance-law', 'industry-life-consumer'] as const)[index]} keywords={sector.name} /></div>
               <h3>{sector.name}</h3>
               <p>{sector.intro}</p>
               <ul>{sector.points.map(point=><li key={point}>{point}</li>)}</ul>

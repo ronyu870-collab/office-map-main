@@ -1,3 +1,4 @@
+import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
 import { pitchFallbackPageIds, type PitchGenerationEvent, type PitchGenerationProgress } from '@/src/lib/pitch-v2/generation-stream';
 import { pitchFailure, pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
@@ -52,6 +53,8 @@ export const POST = withPitchRequest(async context => {
     } : plan;
     const generated = await generateDeckFromOutline(protectedPlan, ports, {
       write, signal, onProgress: retry ? undefined : onProgress, onlySlideId: retry?.retrySlideId,
+      excludeMediaUrls: retry?.deck.slides.filter(slide => slide.id !== retry.retrySlideId)
+        .flatMap(pitchSlideImageUrls),
       captureSources: actual => { sources = actual; },
     });
     if (!retry) return { plan, deck: issuePitchSourceReceipt(generated, plan, sources, context.actor.actorId) };

@@ -2,7 +2,9 @@
 
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import Image from 'next/image';
+import { MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
+import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
@@ -139,6 +141,11 @@ function FlagshipReader({
   const requestKey = `${owner}:${edition}:${attempt}`;
   const error = failure?.key === requestKey ? failure.message : '';
   const payload = loaded && loaded.owner === owner && loaded.edition === edition ? loaded.payload : null;
+  const assets = useMediaCatalog(visible);
+  const cover = resolveResearchCoverPhoto({
+    coverImage: '/occupier-insights/office-cover.webp', coverImageAlt: '北京办公建筑',
+    title: '北京写字楼市场', category: 'quarterly', period: edition, stockCover: true,
+  }, undefined, assets);
   const [, setAppendixOpen] = useReadingParam<boolean>('appendix', false);
   const search = useReadingSearch();
   const [chart, setChart] = useReadingParam<string | null>('chart',null,acceptedCharts);
@@ -472,10 +479,11 @@ function FlagshipReader({
             </div>
 
             <div className={styles.heroPhotoCol}>
-              <Image
-                src="/occupier-insights/office-cover.webp"
+              <MediaLibraryImage
+                src={cover.src}
+                fallbackSrc={cover.fallbackSrc ?? cover.src}
                 loading="eager"
-                alt="北京核心商务区写字楼实景"
+                alt={cover.alt}
                 width={1200}
                 height={800}
                 unoptimized

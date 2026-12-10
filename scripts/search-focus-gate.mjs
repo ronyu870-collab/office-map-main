@@ -152,7 +152,10 @@ export function verifyReport(entries, report, root = process.cwd()) {
 function run() {
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   const paths = text => text.split('\0').filter(Boolean);
-  const base = process.env.SEARCH_FOCUS_BASE_SHA;
+  const requestedBase = process.env.SEARCH_FOCUS_BASE_SHA;
+  const base = requestedBase === 'origin/main'
+    ? git('rev-parse', '--verify', 'origin/main^{commit}').trim()
+    : requestedBase;
   if (!/^[0-9a-f]{40}$/.test(base ?? '')) throw new Error('SEARCH_FOCUS_BASE_SHA must be the exact comparison commit SHA.');
   git('merge-base', '--is-ancestor', base, 'HEAD');
   const untracked = paths(git('ls-files', '-z', '--others', '--exclude-standard'));

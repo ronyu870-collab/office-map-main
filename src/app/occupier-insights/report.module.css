@@ -285,3 +285,5 @@
     background: linear-gradient(90deg, rgba(246,248,250,.98), rgba(246,248,250,.84));
   }
 }
+
+.industryPhoto { position: relative; aspect-ratio: 16 / 7; overflow: hidden; margin-block-end: 14px; }

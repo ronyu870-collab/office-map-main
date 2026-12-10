@@ -13,7 +13,7 @@ import { refinePitchDeck, type RefinePitchRequest, type RefinePitchResult } from
 import { collectPitchGaps, isRefineSourcePage, type PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
 import { cleanRefineHistoryText, MAX_REFINE_CONTEXT_TURNS, MAX_SAVED_REFINE_TURNS, sanitizeRefineTurn, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
-import { isPlausiblePitchImage, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
+import { isPlausiblePitchImage, pitchBrowserImageSource, pitchImageProbeKey, pitchMediaFallback, pitchSlideImageUrls, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
@@ -840,21 +840,30 @@ export function PitchStudioV2Preview({
   }
   const selectedPage = useRef<HTMLButtonElement>(null);
   const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
-  const imageSources = useMemo(() => JSON.stringify([...new Set(
+  const imageSources = useMemo(() => JSON.stringify([...new Map(
     [...deck.slides.flatMap(pitchSlideImages), deck.clientLogo].flatMap(image => image && isPlausiblePitchImage(image.src)
-      && (/^data:/i.test(image.src) || /\.(?:png|jpe?g|webp|avif)$/i.test(image.src)) ? [image.src] : []),
+      && (/^data:/i.test(image.src) || /\.(?:png|jpe?g|webp|avif)$/i.test(image.src))
+      ? [[pitchImageProbeKey(image), { src: pitchBrowserImageSource(image.src), fallback: pitchMediaFallback(image) }] as const] : []),
   )]), [deck.slides, deck.clientLogo]);
   useEffect(() => {
-    const images = (JSON.parse(imageSources) as string[]).map(src => {
+    const images = (JSON.parse(imageSources) as [string, { src: string; fallback?: string }][]).map(([key, { src, fallback }]) => {
       const image = new Image();
+      let retried = false;
       image.onload = () => setFailedImages(current => {
-        if (!current.has(src)) return current;
+        if (!current.has(key)) return current;
         const next = new Set(current);
-        next.delete(src);
+        next.delete(key);
         return next;
       });
-      image.onerror = () => setFailedImages(current => current.has(src) ? current : new Set([...current, src]));
-      image.src = /^data:|^\//i.test(src) ? src : `/${src}`;
+      image.onerror = () => {
+        if (fallback && !retried) {
+          retried = true;
+          image.src = fallback;
+          return;
+        }
+        setFailedImages(current => current.has(key) ? current : new Set([...current, key]));
+      };
+      image.src = src;
       return image;
     });
     return () => images.forEach(image => { image.onload = image.onerror = null; });
@@ -1467,6 +1476,8 @@ export function PitchStudioV2Preview({
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
             <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
               buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}
+              otherPhotoUrls={deck.slides.filter(slide => slide.id !== active.id)
+                .flatMap(pitchSlideImageUrls)}
               onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} />
             {splitDeck !== deck && <div className={styles.splitAction}>
               <button type="button" className={styles.button}

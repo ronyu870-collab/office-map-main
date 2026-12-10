@@ -6,7 +6,7 @@ import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPit
 import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
-import { isPlausiblePitchImage, pitchSlideImages } from './image-source';
+import { isPlausiblePitchImage, pitchImageProbeKey, pitchSlideImages } from './image-source';
 import { isNonOfficePitchScenario } from './scenarios';
 
 export interface VisualAuditIssue {
@@ -416,7 +416,7 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
       || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image))
       || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => !slide[key]));
     const brokenImage = [...pitchSlideImages(slide), ...(slide.kind === 'cover' ? [deck.clientLogo] : [])]
-      .some(image => image && (!isPlausiblePitchImage(image.src) || failedImages?.has(image.src)));
+      .some(image => image && (!isPlausiblePitchImage(image.src) || failedImages?.has(image.src) || failedImages?.has(pitchImageProbeKey(image))));
     if (missingEditorialImage || brokenImage) {
       issues.push({
         id: `${slide.id}:missing-photo`, slideId: slide.id, slideIndex, kind: 'missing-photo',
@@ -686,7 +686,7 @@ export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string, options?
 }
 
 type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold' | 'complete'>;
-const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'chart', 'matrix', 'sourcePageIds', 'src', 'alt', 'fit']);
+const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'chart', 'matrix', 'sourcePageIds', 'src', 'fallbackSrc', 'alt', 'fit']);
 const oneLine = (text: string) => plainPitchText(text).replace(/\s+/g, ' ').trim();
 const wordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
 const unbrokenUrl = /^https?:\/\/\S{24,}$/i;

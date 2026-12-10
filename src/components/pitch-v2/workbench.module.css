@@ -381,3 +381,5 @@
   .guidedSubmit { margin-block: 11px 15px; }
   .templateChoiceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.sceneImage { display: block; inline-size: 100%; max-block-size: 150px; aspect-ratio: 21 / 9; object-fit: cover; border-radius: 8px; }

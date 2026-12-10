@@ -1,3 +1,4 @@
+import { pitchPropertyReferenceLabel } from './image-source';
 import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from './document-copy';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_ASPECT, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
@@ -256,6 +257,15 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   }
   function photo(media: PitchMedia, box: PitchBox, background = palette.canvas, shade?: string, shadeDirection?: 'horizontal', shadeStops?: readonly (readonly [number, number])[]) {
     marks.push({ kind: 'image', media, box, background, shade, shadeDirection, ...(shadeStops && { shadeStops }) });
+  }
+  function propertyPhoto(media: PitchMedia, box: PitchBox, background?: string) {
+    photo(media, box, background);
+    const reference = pitchPropertyReferenceLabel(media, language);
+    if (!reference) return;
+    const width = Math.min(box.w - 16, estimatePitchTextWidth(reference, type.caption) + 20);
+    const label = { x: box.x + 8, y: box.y + box.h - 31, w: width, h: 23 };
+    fill(label, '#202629');
+    write(reference, { ...label, x: label.x + 7, y: label.y + 3, w: width - 14, h: 18 }, type.caption, '#FFFFFF');
   }
   function officialBadge(x: number, y: number, h = 31) {
     const w = h * COLLIERS_LOGO_ASPECT;
@@ -649,7 +659,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const item = slide.properties[index];
         const left = x + column * (span + gap);
         const frame = { x: left, y: 85, w: span, h: 155 };
-        if (item.image) photo(item.image, frame, soft);
+        if (item.image) propertyPhoto(item.image, frame, soft);
         else fill(frame, soft);
         if (item.recommended) rule(left, 80, span, accent, 1.5);
         write(item.name, { x: left, y: 253, w: span - (international ? 132 : 100), h: 23 }, 14, ink, true);
@@ -718,7 +728,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const boxes = monographImageBoxes(slide.variant);
       monographImageSlots.forEach(key => {
         const media = slide[key];
-        if (media) photo(media, boxes[key], palette.canvas);
+        if (media) propertyPhoto(media, boxes[key], palette.canvas);
       });
       write(slide.title, { x: 568, y: 45, w: 344, h: 67 }, 25, ink, true, 'left', serifTitle);
       if (slide.positioning) write(slide.positioning, { x: 568, y: 118, w: 344, h: 43 }, 14, secondary);
@@ -954,12 +964,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'spotlight': {
       const variant = resolveSpotlightVariant(slide);
       if (variant === 'photo-left' && slide.image) {
-        photo(slide.image, { x: margin, y: contentTop, w: 411, h: 299 });
+        propertyPhoto(slide.image, { x: margin, y: contentTop, w: 411, h: 299 });
         const factHeight = slide.facts.length > 4 ? 147 : 132;
         facts(slide.facts, { x: 486, y: contentTop, w: 426, h: factHeight }, 2);
         notes(slide.highlights, { x: 486, y: contentTop + factHeight + 6, w: 426, h: 305 - factHeight }, false);
       } else if (variant === 'banner-trio' && slide.image) {
-        photo(slide.image, { x: margin, y: 125, w: contentWidth, h: 180 });
+        propertyPhoto(slide.image, { x: margin, y: 125, w: contentWidth, h: 180 });
         const gap = 14;
         const w = (contentWidth - gap * 2) / 3;
         fill({ x: margin, y: 317, w, h: 129 }, soft);
@@ -973,7 +983,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           notes(group, { x: x + 16, y: 330, w: span - 32, h: 110 }, false);
         });
       } else if (variant === 'photo-top' && slide.image) {
-        photo(slide.image, { x: margin, y: 125, w: contentWidth, h: 126 });
+        propertyPhoto(slide.image, { x: margin, y: 125, w: contentWidth, h: 126 });
         facts(slide.facts, { x: margin, y: 268, w: 421, h: 170 }, 2);
         notes(slide.highlights, { x: 500, y: 268, w: 412, h: 179 }, false);
       } else {
@@ -1333,7 +1343,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const frame = { x, y: contentTop, w, h: 172 };
         fill({ x, y: contentTop, w, h: 307 }, recommended ? highlightSoft : surface, { shape: 'rectangle' });
         fill(frame, i % 2 ? soft : darkSurface, { shape: 'rectangle' });
-        if (image) photo(image, frame, i % 2 ? soft : darkSurface);
+        if (image) propertyPhoto(image, frame, i % 2 ? soft : darkSurface);
         if (recommended) {
           fill({ x: x + 12, y: contentTop + 12, w: 78, h: 24 }, darkSurface, { shape: 'rectangle' });
           write(tr('首选推荐', 'Preferred'), { x: x + 12, y: contentTop + 16, w: 78, h: 17 }, type.caption, darkInk, true, 'center');
@@ -1825,7 +1835,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         write(slide.positioning, { x: margin, y: 112, w: 514, h: 24 }, 14, accent, true);
         const photoW = 318;
         const photoX = width - margin - photoW;
-        photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: photoX, y: 32, w: photoW, h: 114 }, surface);
+        propertyPhoto(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: photoX, y: 32, w: photoW, h: 114 }, surface);
         marks.push({ kind: 'line', x1: photoX, y1: 32, x2: photoX, y2: 146, color: accent, thickness: 2.5 });
         const gapX = 22;
         const gapY = 14;
@@ -1858,7 +1868,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
       }
       const splitX = 382;
-      photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: 0, y: 0, w: splitX, h: 316 }, surface);
+      propertyPhoto(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: 0, y: 0, w: splitX, h: 316 }, surface);
       fill({ x: 0, y: 316, w: splitX, h: pitchCanvas.height - 316 }, soft, { shape: 'rectangle' });
       marks.push({ kind: 'line', x1: splitX, y1: 0, x2: splitX, y2: pitchCanvas.height, color: accent, thickness: 2 });
       fill({ x: 34, y: 332, w: 30, h: 2.5 }, accent, { shape: 'rectangle' });

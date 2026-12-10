@@ -76,6 +76,8 @@ const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'co
 export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
 export const pitchMediaSchema = z.object({
   src: text,
+  fallbackSrc: text.optional(),
+  illustrative: z.literal(true).optional(),
   alt: text,
   fit: z.enum(['cover', 'contain']).optional(),
   position: z.enum(['top', 'center', 'bottom']).optional(),

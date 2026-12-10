@@ -1,6 +1,7 @@
 'use client';
 
 import { ArrowRight, ArrowUpRight, CheckCircle2, FileText, MoreHorizontal, Plus } from 'lucide-react';
+import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
 import type { RefObject } from 'react';
 import { classicPitchHref } from '@/src/lib/pitch-v2/handoff';
 import type { PitchDraft } from '@/src/lib/pitch-v2/draft-store';
@@ -42,7 +43,8 @@ export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, onNe
           </button>
         </div>
         <div className={styles.homePreview} aria-hidden="true">
-          <TemplatePageImage theme={defaultStudioTheme} page="cover" sizes="440px" eager />
+          <CatalogImage query={{ module: 'ppt-studio', category: 'cover-hero', slideUse: 'cover', scenario: 'executive-report', tone: 'dark', safeZone: 'left', aspect: '16:9' }}
+            fallbackSrc={`/pitch-studio/template-previews/${defaultStudioTheme}-cover.webp`} alt="" width={640} height={360} sizes="440px" loading="eager" />
           <TemplatePageImage theme={defaultStudioTheme} page="body" sizes="310px" />
         </div>
       </section>

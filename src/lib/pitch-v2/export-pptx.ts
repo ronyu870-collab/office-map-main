@@ -12,7 +12,9 @@ import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitch
 import type { PitchDeck, PitchMedia } from './types';
 import { pitchCopy } from './locale';
 import { cleanPitchXmlText, preparePitchExportDeck } from './export-content';
-import { localPitchImagePath, maxPitchImageBytes, pitchDataImage, UnsafePitchImagePath } from './image-source';
+import { readBoundedBody } from '@/src/lib/media-library/bounded-body';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
+import { localPitchImagePath, maxPitchImageBytes, pitchDataImage, pitchMediaFallback, UnsafePitchImagePath } from './image-source';
 
 const hex = (color: string) => color.slice(1);
 const inches = (points: number) => points / 72;
@@ -40,7 +42,65 @@ function textRuns(text: string, serif?: boolean, accent?: string): PptxGenJS.Tex
   });
 }
 
-async function readPitchImage(src: string) {
+type RemotePitchImage = { buffer: Buffer; format: 'png' | 'jpeg' | 'webp' };
+const remoteImages = new Map<string, RemotePitchImage>();
+const maxCachedBytes = 32 * 1024 * 1024;
+let cachedBytes = 0;
+
+export function createPitchRemoteImageBudget() {
+  return Date.now() + 14_000;
+}
+
+async function downloadPitchImage(src: string, timeout: number): Promise<RemotePitchImage> {
+  const response = await fetch(src, {
+    signal: AbortSignal.timeout(timeout), redirect: 'error', credentials: 'omit', cache: 'no-store',
+  });
+  const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const format = mime === 'image/png' ? 'png' : mime === 'image/jpeg' ? 'jpeg' : mime === 'image/webp' ? 'webp' : undefined;
+  if (!response.ok || response.redirected || !format) {
+    await response.body?.cancel();
+    throw new Error('素材库图片不可用或格式不受支持');
+  }
+  const buffer = Buffer.from(await readBoundedBody(response, maxPitchImageBytes));
+  const signature = format === 'webp' ? buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP'
+    : format === 'jpeg' ? buffer.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+      : buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const decoder = sharp(buffer, { limitInputPixels: 32_000_000, failOn: 'warning' });
+  if (!signature || (await decoder.metadata()).format !== format) {
+    throw new Error('素材库图片内容与声明的格式不一致');
+  }
+  // Header inspection can accept truncated files. Decode all pixels before caching the input.
+  await decoder.stats();
+  return { buffer, format };
+}
+
+async function readRemotePitchImage(src: string, deadline?: number) {
+  const cached = remoteImages.get(src);
+  if (cached) {
+    remoteImages.delete(src);
+    remoteImages.set(src, cached);
+    return cached;
+  }
+  const remaining = deadline === undefined ? 8000 : Math.min(8000, deadline - Date.now());
+  if (remaining <= 0) throw new Error('已达素材库图片读取时限');
+  const image = await downloadPitchImage(src, remaining);
+
+  const previous = remoteImages.get(src);
+  if (previous) {
+    remoteImages.delete(src);
+    cachedBytes -= previous.buffer.length;
+  }
+  while (remoteImages.size >= 64 || cachedBytes + image.buffer.length > maxCachedBytes) {
+    const oldest = remoteImages.keys().next().value!;
+    cachedBytes -= remoteImages.get(oldest)!.buffer.length;
+    remoteImages.delete(oldest);
+  }
+  remoteImages.set(src, image);
+  cachedBytes += image.buffer.length;
+  return image;
+}
+
+export async function readPitchImage(src: string, deadline?: number) {
   if (/^data:/i.test(src)) {
     const match = pitchDataImage.exec(src);
     if (!match || match[2].length > Math.ceil(maxPitchImageBytes / 3) * 4 || match[2].length % 4) {
@@ -51,6 +111,7 @@ async function readPitchImage(src: string) {
     return { buffer, format: match[1].toLowerCase() };
   }
 
+  if (isMediaImageUrl(src)) return readRemotePitchImage(src, deadline);
   const relative = localPitchImagePath(src);
   const root = await realpath(path.join(process.cwd(), 'public'));
   const file = await realpath(path.join(root, relative));
@@ -63,9 +124,9 @@ async function readPitchImage(src: string) {
   return { buffer: await readFile(file) };
 }
 
-export function preparePitchImageMark(mark: Extract<PitchMark, { kind: 'image' }>, page: PitchPage) {
+export function preparePitchImageMark(mark: Extract<PitchMark, { kind: 'image' }>, page: PitchPage, remoteDeadline?: number) {
   return preparePitchExportImage(mark.media, mark.box, mark.background ?? page.palette.canvas,
-    mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops).catch(error => {
+    mark.shade, mark.shadeDirection, mark.logo, mark.shadeStops, remoteDeadline).catch(error => {
     if (error instanceof UnsafePitchImagePath) throw error;
   });
 }
@@ -99,9 +160,25 @@ export async function preparePitchExportImage(
   shadeDirection?: 'horizontal',
   logo?: Extract<PitchMark, { kind: 'image' }>['logo'],
   shadeStops?: readonly (readonly [number, number])[],
+  remoteDeadline?: number,
 ) {
-  const { buffer, format } = await readPitchImage(media.src);
-  const input = sharp(buffer, { limitInputPixels: 32_000_000 });
+  const render = (src: string) => renderPitchExportImage(src, media, box, background, shade, shadeDirection, logo, shadeStops, remoteDeadline);
+  try {
+    return await render(media.src);
+  } catch (error) {
+    const fallback = pitchMediaFallback(media);
+    if (!fallback) throw error;
+    return render(fallback);
+  }
+}
+
+async function renderPitchExportImage(
+  src: string, media: PitchMedia, box: PitchBox, background: string, shade: string | undefined,
+  shadeDirection: 'horizontal' | undefined, logo: Extract<PitchMark, { kind: 'image' }>['logo'],
+  shadeStops: readonly (readonly [number, number])[] | undefined, remoteDeadline: number | undefined,
+) {
+  const { buffer, format } = await readPitchImage(src, remoteDeadline);
+  const input = sharp(buffer, { limitInputPixels: 32_000_000, failOn: 'warning' });
   const metadata = await input.metadata();
   if (!['png', 'jpeg', 'webp'].includes(metadata.format ?? '') || (format && format !== metadata.format)) {
     throw new Error('图片内容必须为 PNG、JPEG 或 WebP');
@@ -326,6 +403,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
   const pptx = await createOfficePresentation({ author: 'Colliers PPT Studio', title: plainPitchText(model.title), subject: pitchCopy(model.language, '商务演示', 'Business presentation'), font: model.language === 'en' ? latin : zh });
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
+  const remoteDeadline = createPitchRemoteImageBudget();
   for (const [index, data] of model.slides.entries()) {
     const page = layoutPitchPage(model, data, index);
     const slide = pptx.addSlide();
@@ -382,7 +460,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           break;
         }
         case 'image': {
-          const image = await preparePitchImageMark(mark, page);
+          const image = await preparePitchImageMark(mark, page, remoteDeadline);
           if (!image) {
             if (!mark.logo && mark.background) slide.addShape(pptx.ShapeType.rect, {
               ...toInches(mark.box), line: { transparency: 100 }, fill: { color: hex(mark.background) },

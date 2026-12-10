@@ -1,4 +1,5 @@
 'use client';
+import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
 import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { leedDisplayValue } from '@/src/lib/leed-display';
@@ -39,7 +40,7 @@ function Photos({ detail, reading, onChange }: { detail: Detail; reading?: Build
     return bindBuildingPhotoGallery(root.current, id, detail.photos, { initial: readingRef.current ?? { open: defaultOpen, index: 0 }, onChange: photo => changeRef.current(photo) }) ?? undefined;
   }, [active, defaultOpen, id, detail.photos, detail.isDemo, markup]);
   if (detail.isDemo) return null;
-  if (!id || !detail.photos.length) return <p className="workspace-note">暂无项目图片</p>;
+  if (!id || !detail.photos.length) return <MarketReferencePhoto submarket={detail.building.submarket} grade={detail.building.grade} />;
   return <div ref={root} className="workspace-building-photos" dangerouslySetInnerHTML={markup} />;
 }
 const number = (value: unknown, suffix = '') => {

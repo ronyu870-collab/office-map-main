@@ -1,9 +1,11 @@
+import { mediaTermsMatch, searchMediaCatalog, type MediaAsset, type MediaCategory } from '@/src/lib/media-library/catalog';
 import { pitchMediaCatalog, pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import type { AiReportComposition, ResearchPublicationCategory } from './aiReportTypes';
 
 export type ResolvedCoverPhoto = {
   src: string;
   alt: string;
+  fallbackSrc?: string;
 };
 
 const CURATED_FALLBACK_ORDER: readonly ResolvedCoverPhoto[] = [
@@ -79,12 +81,15 @@ function preferredCandidates(input: {
 }
 
 /**
- * 联动 Pitch Studio 官方实景摄影素材库，为每篇研报匹配主题相符的高清实景封面。
+ * 为研究报告匹配主题插图，原刊封面优先保留。
  * 支持通过 usedSrcs 自动去重，保证同一画面内不出现重复封面。
  */
 export function resolveResearchCoverPhoto(
   input: {
     coverImage?: string;
+    stockCover?: boolean;
+    period?: string;
+    submarket?: string;
     coverImageAlt?: string;
     title?: string;
     summary?: string;
@@ -94,8 +99,9 @@ export function resolveResearchCoverPhoto(
     isPersonal?: boolean;
   },
   usedSrcs?: Set<string>,
+  assets: readonly MediaAsset[] = [],
 ): ResolvedCoverPhoto {
-  if (input.coverImage) {
+  if (input.coverImage && !input.stockCover) {
     usedSrcs?.add(input.coverImage);
     return {
       src: input.coverImage,
@@ -109,6 +115,29 @@ export function resolveResearchCoverPhoto(
     ?? candidates[0]
     ?? pitchPhotos.dawn;
 
+  const keywords = [input.title, input.summary, input.tag].filter(Boolean).join(' ');
+  const submarket = input.submarket ?? keywords;
+  const marketAssets = assets.filter(asset => asset.submarkets.some(name => mediaTermsMatch(submarket, name)));
+  const category: MediaCategory | readonly MediaCategory[] = /ESG|低碳|可持续|绿色/i.test(keywords) ? 'esg-sustainability'
+    : /金融|律所|法律/i.test(keywords) ? 'industry-finance-law'
+      : /科技|研发|互联网/i.test(keywords) ? 'industry-tech-ai'
+        : /医药|生命科学|消费/i.test(keywords) ? 'industry-life-consumer'
+          : input.category === 'quarterly' ? 'cover-hero' : input.category === 'insights'
+            ? 'workplace-interior' : ['cover-hero', 'workplace-interior', 'architecture-details'];
+  const query = { module: 'research', slideUse: 'cover', submarket, keywords, aspect: '16:9' as const, excludeUrls: usedSrcs };
+  const ranked = searchMediaCatalog(marketAssets, { ...query, category: input.submarket ? 'beijing-submarkets' : undefined });
+  const covers = ranked.length ? ranked : searchMediaCatalog(assets, { ...query, category });
+  const quarter = input.period?.match(/(20\d{2}).*?[Qq]([1-4])/);
+  const index = quarter ? (+quarter[1] * 4 + +quarter[2]) % Math.min(4, covers.length || 1) : 0;
+  const asset = covers[index];
+  if (asset) {
+    usedSrcs?.add(asset.publicUrl);
+    return { src: asset.publicUrl, alt: asset.altZh, fallbackSrc: input.coverImage ?? chosen.src };
+  }
+  if (input.coverImage) {
+    usedSrcs?.add(input.coverImage);
+    return { src: input.coverImage, alt: input.coverImageAlt || input.title || '研究报告封面' };
+  }
   usedSrcs?.add(chosen.src);
   return { src: chosen.src, alt: chosen.alt };
 }

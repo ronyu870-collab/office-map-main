@@ -67,6 +67,7 @@ describe('比稿模板画布', () => {
     fireEvent.pointerUp(photo, { ...pointer, clientX: 60 });
     expect(slides()[0]).toMatchObject({ title: '嘉里中心', image: { focalX: 75, focalY: 50 } });
     fireEvent.click(screen.getByLabelText('更换左侧细节图'));
+    click('内置图库');
     click('高空董事会议室');
     expect(slides()[0]).toMatchObject({ detailLeft: { src: '/pitch-studio/interior-boardroom-skyline.webp' } });
   });

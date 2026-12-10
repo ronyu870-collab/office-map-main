@@ -1,8 +1,10 @@
 import Image from 'next/image';
+import { pitchBrowserImageSource, pitchMediaFallback, pitchPropertyReferenceLabel } from '@/src/lib/pitch-v2/image-source';
 import { createContext, useContext, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { COLLIERS_BRAND_EN, COLLIERS_LOGO_PATH } from '@/src/lib/presentation/colliers-brand';
 import { isPitchClientLogo, MAX_CLIENT_LOGO_BYTES } from '@/src/lib/pitch-v2/client-logo';
 import { dragPitchPhoto, nudgePitchPhoto, pitchPhotoFocus, pitchPhotoPosition, pitchPhotoSize } from '@/src/lib/pitch-v2/photo-framing';
+import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import type { PitchDeck, PitchMedia } from '@/src/lib/pitch-v2/types';
 import styles from './pitch-v2.module.css';
 
@@ -11,10 +13,11 @@ export const PhotoAspectRatios = createContext<ReadonlyMap<PitchMedia, number>>(
 type Focus = ReturnType<typeof pitchPhotoFocus>;
 type Drag = { id: number; src: string; x: number; y: number; start: Focus; latest: Focus; space: Focus; moved: boolean };
 
-export function Photo({ media, className, aspectRatio, onFrame }: {
+export function Photo({ media, className, aspectRatio, onFrame, propertyReference }: {
   media: PitchMedia;
   className?: string;
   aspectRatio?: number;
+  propertyReference?: { language?: PitchLanguage };
   onFrame?: (media: PitchMedia) => void;
 }) {
   const ratio = useContext(PhotoAspectRatios).get(media) ?? aspectRatio;
@@ -22,6 +25,10 @@ export function Photo({ media, className, aspectRatio, onFrame }: {
   const drag = useRef<Drag>(undefined);
   const suppressClick = useRef(false);
   const [preview, setPreview] = useState<Focus>();
+  const [failed, setFailed] = useState<string>();
+  const fallback = pitchMediaFallback(media);
+  const src = failed === media.src ? fallback ?? media.src : pitchBrowserImageSource(media.src);
+  const reference = propertyReference && pitchPropertyReferenceLabel(media, propertyReference.language);
   const percent = preview ? `${preview.x}% ${preview.y}%` : pitchPhotoPosition(media);
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
@@ -83,8 +90,10 @@ export function Photo({ media, className, aspectRatio, onFrame }: {
       event.preventDefault();
       event.stopPropagation();
     }}>
-    <Image ref={image} src={media.src} alt={media.alt} fill unoptimized draggable={false}
+    <Image ref={image} src={src} alt={media.alt} fill unoptimized draggable={false}
+      onError={() => { if (fallback) setFailed(media.src); }}
       sizes="(max-width: 740px) 90vw, 650px" style={{ objectFit: media.fit ?? 'cover', objectPosition: percent }} />
+    {reference && <span className={styles.propertyReference}>{reference}</span>}
   </div>;
 }
 

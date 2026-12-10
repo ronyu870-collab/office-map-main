@@ -8,7 +8,7 @@ import {
   rectangle, rgb, setLineWidth, setStrokingColor, setTextRenderingMode,
   type PDFFont, type PDFPage,
 } from 'pdf-lib';
-import { preparePitchImageMark } from './export-pptx';
+import { createPitchRemoteImageBudget, preparePitchImageMark } from './export-pptx';
 import { preparePitchExportDeck } from './export-content';
 import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
@@ -246,6 +246,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
     subset: true, customName: `${prefix}+NotoSansSC-Regular`,
   });
   const paged = paginatePitchTimelines(model, undefined, (text, size) => font.widthOfTextAtSize(text, size));
+  const remoteDeadline = createPitchRemoteImageBudget();
   for (const [index, slide] of paged.slides.entries()) {
     const layout = layoutPitchPage(model, slide, index);
     const page = document.addPage([width, height]);
@@ -267,7 +268,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
         case 'table': draw.table(mark, layout); break;
         case 'chart': draw.chart(mark, layout); break;
         case 'image': {
-          const image = await preparePitchImageMark(mark, layout);
+          const image = await preparePitchImageMark(mark, layout, remoteDeadline);
           if (!image) {
             if (!mark.logo && mark.background) draw.fill(mark.box, mark.background);
             break;
