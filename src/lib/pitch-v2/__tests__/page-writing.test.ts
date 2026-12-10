@@ -179,10 +179,10 @@ describe('source-grounded pages', () => {
     expect(slide).not.toHaveProperty('records');
   });
 
-  it('offers the weighted decision chart only in scenarios where it can use comparable rents', () => {
+  it('offers the weighted decision chart across scenarios', () => {
     expect(compactCatalogForScenario('executive-report').find(({ kind }) => kind === 'decision-matrix')?.variants)
-      .toEqual(['three-pillar-verdict']);
-    expect(isScenarioLayout('project-review', 'decision-matrix', 'weighted-bars')).toBe(false);
+      .toEqual(['three-pillar-verdict', 'weighted-bars']);
+    expect(isScenarioLayout('project-review', 'decision-matrix', 'weighted-bars')).toBe(true);
     expect(isScenarioLayout('site-selection', 'decision-matrix', 'weighted-bars')).toBe(true);
   });
 

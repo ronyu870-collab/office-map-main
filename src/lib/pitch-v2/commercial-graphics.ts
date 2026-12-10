@@ -1,7 +1,7 @@
 import { layoutProjectedLocation } from './location-projection';
 import { normalizePitchChart } from './chart-safety';
 import { plainPitchText } from './emphasis';
-import { pitchCopy } from './locale';
+import { pitchCopy, type PitchLanguage } from './locale';
 import type { PitchBox, PitchMark, PitchPage } from './themes';
 import type { PitchChart, PitchSlide } from './types';
 
@@ -20,6 +20,22 @@ const niceStep = (size: number) => {
 };
 const finiteValue = (value: number) => Number.isFinite(value) ? value : 0;
 const addWaterfallValue = (sum: number, value: number) => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, sum + value));
+
+const horizontalValueMinLane = 14;
+const horizontalRowHeight = (height: number, categories: number) => (height - 40) / categories;
+const horizontalLane = (rowHeight: number, series: number) => Math.min(19, (rowHeight - 3) / series);
+
+export function horizontalChartShowsValues(height: number, categories: number, series: number) {
+  return horizontalLane(horizontalRowHeight(height, categories), series) >= horizontalValueMinLane;
+}
+
+export function waterfallBudgetLabel(label: string, amount: number, unit: string) {
+  return `${label} ${amount} ${unit}`;
+}
+
+export function waterfallBudgetName(language?: PitchLanguage) {
+  return pitchCopy(language, '预算上限', 'Budget cap');
+}
 
 export function waterfallChart(slide: Extract<PitchSlide, { kind: 'cost-waterfall' }>): PitchChart {
   const start = finiteValue(slide.start.value);
@@ -145,7 +161,9 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     if (chart.budget !== undefined && Number.isFinite(chart.budget)) {
       const at = map(chart.budget);
       p.line(left, at, right, at, palette.accent, 1, true);
-      p.text(pitchCopy(colors.language, '预算上限', 'Budget cap') + ' ' + chartNumber(chart.budget), x + w - 212, y, 206, 'right', true, palette.accent);
+      const labelWidth = w * .65;
+      p.text(waterfallBudgetLabel(waterfallBudgetName(colors.language), chart.budget, chart.unit),
+        x + w - labelWidth - 6, y, labelWidth, 'right', true, palette.accent);
     }
     steps.forEach((item, i) => {
       const cx = center(i);
@@ -192,19 +210,19 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     const from = x + w * .29;
     const to = x + w - 51;
     const px = (value: number) => from + (value - min) / (max - min || 1) * (to - from);
-    const rowHeight = (h - 40) / chart.categories.length;
+    const rowHeight = horizontalRowHeight(h, chart.categories.length);
     p.line(px(0), y + 12, px(0), y + h - 27, palette.line);
     chart.categories.forEach((name, i) => {
       const row = y + 10 + i * rowHeight;
       p.text(name, x, row + rowHeight / 2 - 10, from - x - 6);
-      const lane = Math.min(19, (rowHeight - 3) / chart.series.length);
+      const lane = horizontalLane(rowHeight, chart.series.length);
       chart.series.forEach((series, j) => {
         const value = series.values[i];
         const end = px(value);
         const barY = row + (rowHeight - lane * chart.series.length) / 2 + j * lane;
         p.box(Math.min(px(0), end), barY + 1, Math.abs(px(0) - end), Math.max(2, lane - 3),
           j ? chartColors[j] : i === chart.focusIndex ? palette.accent : palette.ink);
-        if (lane >= 14) p.text(chartNumber(value), to + 4, barY - 3, 44, 'right', true);
+        if (lane >= horizontalValueMinLane) p.text(chartNumber(value), to + 4, barY - 3, 44, 'right', true);
       });
     });
     p.text(chartNumber(min), from - 14, y + h - 25, 53);
@@ -227,6 +245,11 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   const map = scale(low, high);
   ticks(map, low, high);
   labels();
+  const trend = isCombo ? chart.series[1].values : undefined;
+  const trendLow = trend ? Math.min(0, ...trend) : 0;
+  const trendHigh = trend ? Math.max(...trend, trendLow + .001) : 0;
+  const trendCeiling = trendHigh + (trendHigh - trendLow) * .21;
+  const trendY = scale(trendLow, trendCeiling);
   chart.categories.forEach((_, i) => {
     let positive = 0;
     let negative = 0;
@@ -241,24 +264,22 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
       else positive = to;
     });
     const mainValue = isCombo ? positive + negative : positive || negative;
+    let labelY = positive === 0 && negative < 0 ? map(negative) - 18 : map(positive) - 19;
+    if (trend && Math.abs(labelY + 9 - trendY(trend[i])) < 17) labelY = trendY(trend[i]) - 24;
     p.text(chartNumber(/万元|RMB 10k/.test(chart.unit) ? Math.round(mainValue) : mainValue), center(i) - step / 2,
-      positive === 0 && negative < 0 ? map(negative) - 18 : map(positive) - 19, step, 'center', true);
+      labelY, step, 'center', true);
   });
-  if (isCombo) {
-    const line = chart.series[1].values;
-    const low = Math.min(0, ...line);
-    const high = Math.max(...line, low + .001);
-    const dy = scale(low, high + (high - low) * .21);
-    ticks(dy, low, high + (high - low) * .21, true);
+  if (trend) {
+    ticks(trendY, trendLow, trendCeiling, true);
     p.text(chart.secondaryUnit ?? '', x + w - 125, y, 118, 'right', false, palette.secondary);
-    line.forEach((value, i) => {
-      if (i) p.line(center(i - 1), dy(line[i - 1]), center(i), dy(value), palette.accent, 2);
+    trend.forEach((value, i) => {
+      if (i) p.line(center(i - 1), trendY(trend[i - 1]), center(i), trendY(value), palette.accent, 2);
     });
-    line.forEach((value, i) => {
-      p.dot(center(i), dy(value), 3, palette.accent);
+    trend.forEach((value, i) => {
+      p.dot(center(i), trendY(value), 3, palette.accent);
       const label = chartNumber(value);
       const labelW = Math.min(step, plainPitchText(label).length * 8 + 9);
-      const labelY = dy(value) + 5;
+      const labelY = trendY(value) + 5;
       p.box(center(i) - labelW / 2, labelY, labelW, 19, palette.canvas);
       p.text(label, center(i) - labelW / 2, labelY, labelW, 'center', true, palette.accent);
     });

@@ -174,7 +174,11 @@ describe('PPT Studio source-grounded generation', () => {
     await expect(generateDeckFromOutline(plan, book, { write })).resolves.toEqual({
       ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured', fallback: true },
     });
-    expect(write.mock.calls.map(([request]) => request.stage)).toEqual(['pages', 'insights', 'pages', 'insights']);
+    const requests = write.mock.calls.map(([request]) => request);
+    expect(requests.filter(request => request.stage === 'insights')).toHaveLength(2);
+    const writing = requests.filter(request => request.stage === 'pages');
+    expect(writing.length).toBeGreaterThanOrEqual(2);
+    expect(writing.every(request => JSON.parse(request.brief).pages.length <= 4)).toBe(true);
     expectNoOfficeReads(book);
     expect(baseline.slides.map(slide => slide.id)).toEqual(plan.slides.map(slide => slide.id));
     expect(JSON.stringify(baseline)).toContain('98.25%');

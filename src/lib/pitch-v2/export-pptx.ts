@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import sharp from 'sharp';
 import type PptxGenJS from 'pptxgenjs';
 import { createOfficePresentation } from '@/src/lib/intelligence/query/officePresentation';
-import { layoutChartGraphic, stackedLegendColors } from './commercial-graphics';
+import { layoutChartGraphic, stackedLegendColors, waterfallBudgetLabel, waterfallBudgetName, waterfallScale } from './commercial-graphics';
 import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import type { PitchDeck, PitchMedia } from './types';
 import { pitchCopy } from './locale';
@@ -181,8 +181,64 @@ function addTable(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'tabl
   });
 }
 
+const invisibleWaterfallBase = 'Waterfall position (hidden)';
+
+function nativeWaterfall(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'chart' }>, page: PitchPage) {
+  const { chart, box } = mark;
+  const { steps } = waterfallScale(chart);
+  const { palette, chartColors } = page;
+  const tr = (zh: string, en: string) => pitchCopy(page.language, zh, en);
+  const lower = steps.map(step => Math.min(step.start, step.end));
+  const upper = steps.map(step => Math.max(step.start, step.end));
+  const base = steps.map((_, index) => Math.max(0, lower[index]) + Math.min(0, upper[index]));
+  const span = (index: number, sign: 1 | -1) => sign === 1
+    ? Math.max(0, upper[index]) - Math.max(0, lower[index])
+    : Math.min(0, lower[index]) - Math.min(0, upper[index]);
+  const data = [{ name: invisibleWaterfallBase, labels: chart.categories, values: base }];
+  for (const [name, matches] of [
+    [tr('起值与终值', 'Opening and closing'), (index: number) => steps[index].boundary],
+    [tr('增加', 'Increase'), (index: number) => !steps[index].boundary && steps[index].amount >= 0],
+    [tr('减少', 'Decrease'), (index: number) => !steps[index].boundary && steps[index].amount < 0],
+  ] as const) {
+    for (const sign of [1, -1] as const) {
+      const values = steps.map((_, index) => matches(index) ? span(index, sign) : 0);
+      if (values.some(Boolean)) data.push({ name: name + (sign < 0 ? ' (−)' : ''), labels: chart.categories, values });
+    }
+  }
+  const colors = [hex(palette.canvas), ...data.slice(1).map(({ name }) => name.startsWith(tr('起值与终值', 'Opening and closing'))
+    ? hex(palette.ink) : name.startsWith(tr('增加', 'Increase')) ? hex(chartColors[2]) : hex(palette.accent))];
+  const budget = chart.budget;
+  const budgetLabelHeight = budget === undefined ? 0 : 20;
+  const options: PptxGenJS.IChartOpts = {
+    ...toInches({ ...box, y: box.y + budgetLabelHeight, h: box.h - budgetLabelHeight }), barDir: 'col', barGrouping: 'stacked', barOverlapPct: 100, barGapWidthPct: 72, chartColors: colors,
+    showLegend: false, showValAxisTitle: true, valAxisTitle: chart.unit,
+    catAxisLabelFontFace: fontFor(chart.categories.join('')), catAxisLabelFontSize: pitchTypography.caption,
+    valAxisLabelFontFace: latin, valAxisLabelFontSize: pitchTypography.caption,
+    catAxisLabelPos: 'low', valGridLine: { color: hex(palette.line), size: .6 },
+  };
+  if (budget === undefined) {
+    slide.addChart('bar', data, options);
+    return;
+  }
+  const name = waterfallBudgetName(page.language);
+  slide.addChart([
+    { type: 'bar', data, options },
+    { type: 'line', data: [{ name, labels: chart.categories, values: steps.map(() => budget) }],
+      options: { chartColors: [hex(palette.accent)], lineSize: 1, lineDataSymbol: 'none' } },
+  ], options as unknown as PptxGenJS.OptsChartData[]);
+  const label = waterfallBudgetLabel(name, budget, chart.unit);
+  slide.addText(label, {
+    ...toInches({ ...box, h: budgetLabelHeight }), fontFace: fontFor(label), fontSize: pitchTypography.caption,
+    color: hex(palette.accent), bold: true, margin: 0, align: 'right', valign: 'middle', fit: 'shrink',
+  });
+}
+
 function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'chart' }>, page: PitchPage) {
   const { chart, box } = mark;
+  if (chart.type === 'waterfall') {
+    nativeWaterfall(slide, mark, page);
+    return;
+  }
   const { palette, chartColors } = page;
   const stacked = chart.stacked || chart.type === 'stacked-bar';
   const horizontal = chart.type === 'horizontal-bar';
@@ -246,6 +302,12 @@ async function packPitchPptx(bytes: Uint8Array) {
     // DrawingML permits one a:pPr at the start of a paragraph, before its runs.
     const sanitized = cleanPitchXmlText(xml);
     const drawingPart = /^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/.test(file.name);
+    const chartPart = /^ppt\/charts\/chart\d+\.xml$/.test(file.name);
+    // PptxGenJS cannot emit a transparent fill for one series in a stacked plot.
+    const chartXml = chartPart ? sanitized.replace(/<c:ser>[\s\S]*?<\/c:ser>/g, series =>
+      series.includes(`<c:v>${invisibleWaterfallBase}</c:v>`)
+        ? series.replace(/<c:spPr>[\s\S]*?<\/c:spPr>/, '<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>')
+        : series) : sanitized;
     const valid = drawingPart ? sanitized.replace(/<a:p>([\s\S]*?)<\/a:p>/g, (_, paragraph: string) => {
       let properties = '';
       const runs = paragraph.replace(/<a:pPr\b[^>]*(?:\/>|>[\s\S]*?<\/a:pPr>)/g, match => {
@@ -253,7 +315,7 @@ async function packPitchPptx(bytes: Uint8Array) {
         return '';
       });
       return `<a:p>${properties}${runs}</a:p>`;
-    }) : sanitized;
+    }) : chartXml;
     if (xml !== valid) zip.file(file.name, valid);
   }));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
@@ -269,7 +331,8 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
     const slide = pptx.addSlide();
     slide.background = { color: hex(page.palette.canvas) };
     if (data.speakerNotes?.trim()) slide.addNotes(plainPitchText(data.speakerNotes).trim());
-    const marks = page.marks.flatMap(mark => mark.kind === 'chart' && mark.chart.type === 'waterfall'
+    const newWaterfall = data.sourcePageIds?.length || model.generation?.pageSources?.[data.id] === 'ai';
+    const marks = newWaterfall ? page.marks : page.marks.flatMap(mark => mark.kind === 'chart' && mark.chart.type === 'waterfall'
       ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
     for (const mark of marks) {
       switch (mark.kind) {

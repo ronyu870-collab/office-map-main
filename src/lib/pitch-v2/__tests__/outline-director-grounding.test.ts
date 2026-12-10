@@ -63,9 +63,9 @@ describe('outline subject binding', () => {
     expect(plan.slides.find(({ kind }) => kind === 'spotlight')).toMatchObject({ buildingId: 'west' });
   });
 
-  it('takes a chart metric from its primary title or explicit selection and requires a matching series', async () => {
+  it('uses the primary title within a bound market trend and requires a matching series', async () => {
     const plan = await planPitchOutline(brief, makePorts(), { write: async () => reply([
-      cover, { ...marketSlide, visualIntent: '折线图展示季度走势' }, points, closing,
+      cover, { ...marketSlide, id: 'rent-trend', visualIntent: '折线图展示季度走势' }, points, closing,
     ]) });
     expect(plan.engineMode).toBe('ai');
     expect(plan.slides[1]).toMatchObject({ marketMetric: 'rent', title: marketSlide.title });
@@ -74,7 +74,7 @@ describe('outline subject binding', () => {
     expect(resolveOutlineMarketMetric({ ...marketSlide, marketMetric: 'vacancy' }, market)).toBeUndefined();
     const vacancyOnly = { ...market, series: market.series.slice(0, 1) };
     const fallback = await planPitchOutline(brief, makePorts(vacancyOnly), {
-      write: async () => reply([cover, marketSlide, points, closing]),
+      write: async () => reply([cover, { ...marketSlide, id: 'rent-trend' }, points, closing]),
     });
     expect(fallback).toMatchObject({ engineMode: 'structured', generationFallback: true });
   });

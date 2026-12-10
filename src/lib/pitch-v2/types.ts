@@ -145,6 +145,7 @@ export const pitchChartSchema = z.object({
 const baseSlide = z.object({
   id: text,
   sourceRecordId: z.uuid().optional(),
+  sourcePageIds: z.array(text).min(1).max(4).optional(),
   title: text,
   subtitle: text.optional(),
   sourceNote: text.optional(),
@@ -171,16 +172,20 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('executive-summary'),
     variant: z.enum(pitchVariants['executive-summary']),
     verdict: text,
-    metrics: z.array(metric).min(2).max(4),
-    rationale: z.array(note).min(2).max(3),
+    partialEvidence: z.literal(true).optional(),
+    metrics: z.array(metric).max(4),
+    rationale: z.array(note).max(3),
     image: pitchMediaSchema.optional(),
     bars: z.array(summaryBar).min(1).max(4).optional(),
     barsUnit: text.optional(),
     barsHeading: text.optional(),
     barsLegend: z.tuple([text, text]).optional(),
-    actions: z.array(note.extend({ tag: text.optional() })).min(1).max(4),
+    actions: z.array(note.extend({ tag: text.optional() })).max(4),
     target: fact.optional(),
-  }),
+  }).refine(({ partialEvidence, metrics, rationale, actions }) =>
+    partialEvidence ? [metrics, rationale, actions].filter(slot => slot.length).length >= 2
+      : metrics.length >= 2 && rationale.length >= 2 && actions.length >= 1,
+  { message: '执行摘要须有指标、依据和行动，缺项时须保留至少两类内容' }),
   baseSlide.extend({
     kind: z.literal('dual-showcase'),
     variant: z.enum(pitchVariants['dual-showcase']),
