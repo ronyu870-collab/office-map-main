@@ -8,6 +8,7 @@ import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff
 import { pitchLanguageLabels, pitchTones, type PitchTone, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
+import type { PitchGenerationOutline, PitchSlideReady } from '@/src/lib/pitch-v2/generation-stream';
 import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import type { PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
@@ -25,7 +26,7 @@ import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { isNonOfficePitchScenario, type NonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { createPitchPreset, type PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
-import { PitchStudioV2Preview } from './PitchStudioV2Preview';
+import { PitchGenerationPreview, PitchStudioV2Preview } from './PitchStudioV2Preview';
 import { PitchStudioHome } from './PitchStudioHome';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
@@ -173,6 +174,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const homeHeading = useRef<HTMLHeadingElement>(null);
   const focusHome = useRef(false);
   const [edition, setEdition] = useState(0);
+  const generatedSelection = useRef<string | undefined>(undefined);
+  const [generatingDeck, setGeneratingDeck] = useState<{ outline: PitchGenerationOutline; pages: Map<string, PitchSlideReady> }>();
   const [stage, setStage] = useState<StudioRequestStage | null>(null);
   const [changing, setChanging] = useState(false);
   const [reading, setReading] = useState(false);
@@ -410,6 +413,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     request.current?.abort();
     request.current = null;
     setStage(null);
+    setGeneratingDeck(undefined);
     setError('');
   }
 
@@ -548,8 +552,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const origin = current.generatedFrom ?? current.plan;
     const scenario = input.deck.scenario ?? origin?.scenario ?? briefScenario(current, true);
     const fromDraft = briefSource(current, true);
-    const includeOriginal = scenario === 'general-document' && !input.gapPath
-      && (input.scope === 'deck' || /整套|全稿|整体|全套|整稿/.test(input.instruction));
+    const includeOriginal = !input.gapPath && (scenario === 'general-document' || origin?.intake?.materials.length
+      || fromDraft.intake?.materials.length);
     const currentAnswers = fromDraft.intake?.answers ?? [];
     const sourceAnswers = new Map([...origin?.intake?.answers ?? [], ...currentAnswers].map(answer => [answer.id, answer]));
     const documentSource = includeOriginal ? {
@@ -592,14 +596,23 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   async function generate(current: PitchDraftContent, plan: PitchOutlinePlan, signal: AbortSignal, guided = false) {
     if (current.deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
     const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
-    const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : plan;
+    const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : { ...plan };
     if (scenario === 'general-document') confirmed.documentMode = current.documentMode ?? plan.documentMode ?? 'enrich';
     setStage(scenario === 'general-document' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
       : guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
-    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed }, signal));
+    generatedSelection.current = undefined;
+    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed }, signal, event => {
+      if (signal.aborted) return;
+      if (event.type === 'evidence_ready') setStage('正在生成整套 PPT…');
+      if (event.type === 'outline_ready') setGeneratingDeck({ outline: event.outline, pages: new Map() });
+      if (event.type === 'slide_ready') {
+        generatedSelection.current ??= event.slideId;
+        setGeneratingDeck(previous => previous && { ...previous, pages: new Map(previous.pages).set(event.slideId, event) });
+      }
+    }));
     signal.throwIfAborted();
     edit({ plan: confirmed, deck: next, generatedFrom: confirmed, language: confirmed.language, tone: confirmed.tone,
-      pageCount: current.pageCount ?? confirmed.pageCount, matchesPlan: true, briefChanged: undefined, step: 'deck', activeSlideId: undefined, refineHistory: undefined }, true);
+      pageCount: current.pageCount ?? confirmed.pageCount, matchesPlan: true, briefChanged: undefined, step: 'deck', activeSlideId: generatedSelection.current, refineHistory: undefined }, true);
     setEdition(value => value + 1);
   }
 
@@ -711,31 +724,34 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       if (request.current === controller) {
         request.current = null;
         setStage(null);
+        setGeneratingDeck(undefined);
       }
     }
   }
 
   if (!ready) return <p role="status">正在打开 PPT Studio…</p>;
 
-  const workspaceNavigation = <header className={styles.draftNavigation} data-canvas={step === 'deck' || undefined}>
-    <button className={styles.homeLink} disabled={changing} type="button" onClick={() => void manage('home')}>
+  const showingDeck = step === 'deck' || !!generatingDeck;
+  const navigationLocked = changing || !!generatingDeck;
+  const workspaceNavigation = <header className={styles.draftNavigation} data-canvas={showingDeck || undefined}>
+    <button className={styles.homeLink} disabled={navigationLocked} type="button" onClick={() => void manage('home')}>
       <House size={18} aria-hidden="true" />PPT Studio 首页
     </button>
     <nav className={styles.draftSteps} aria-label="制作步骤">
-      <button type="button" aria-current={step === 'brief' || step === 'interview' ? 'step' : undefined}
-        disabled={changing} onClick={() => openStep('brief')}>需求</button>
-      <button type="button" aria-current={step === 'outline' ? 'step' : undefined}
-        disabled={changing || !plan} onClick={() => openStep('outline')}>大纲</button>
-      <button type="button" aria-current={step === 'deck' ? 'step' : undefined}
-        disabled={changing || !deck} onClick={() => openStep('deck')}>成稿</button>
+      <button type="button" aria-current={!showingDeck && (step === 'brief' || step === 'interview') ? 'step' : undefined}
+        disabled={navigationLocked} onClick={() => openStep('brief')}>需求</button>
+      <button type="button" aria-current={!showingDeck && step === 'outline' ? 'step' : undefined}
+        disabled={navigationLocked || !plan} onClick={() => openStep('outline')}>大纲</button>
+      <button type="button" aria-current={showingDeck ? 'step' : undefined}
+        disabled={navigationLocked || !deck} onClick={() => openStep('deck')}>成稿</button>
     </nav>
     <div className={styles.workbenchActions}>
-      {(step === 'deck' ? error || saveStatus : saveStatus) && <small role="status" className={styles.saveStatus}
+      {(showingDeck ? error || saveStatus : saveStatus) && <small role="status" className={styles.saveStatus}
         data-saved={saveStatus === '已自动保存' && !error || undefined}>
         {saveStatus === '已自动保存' && !error && <CheckCircle2 size={14} aria-hidden="true" />}
-        {step === 'deck' ? error || saveStatus : saveStatus}
+        {showingDeck ? error || saveStatus : saveStatus}
       </small>}
-      <button className={styles.textAction} disabled={changing} type="button" onClick={() => void manage('new')}>新建演示</button>
+      <button className={styles.textAction} disabled={navigationLocked} type="button" onClick={() => void manage('new')}>新建演示</button>
     </div>
   </header>;
   const internalDeck = deck && isBusinessPitchDeck({ title: deck.title, scenario: deck.scenario ?? generatedFrom?.scenario });
@@ -744,7 +760,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     <span role="status">已重置无法读取的本地草稿记录</span>
     <button className={styles.textAction} type="button" onClick={() => setRecovered(false)}>关闭提示</button>
   </div>}
-  {!home && deck && <div hidden={step !== 'deck'} inert={changing}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId}
+  {!home && deck && <div hidden={step !== 'deck' || !!generatingDeck} inert={changing}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId}
     teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
     approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
     candidates={internalDeck ? undefined : generatedFrom?.candidates}
@@ -757,7 +773,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     initialActiveSlideId={draft.activeSlideId}
     onActiveSlideChange={editActiveSlide}
     navigation={workspaceNavigation}
-    workspaceVisible={step === 'deck'}
+    workspaceVisible={step === 'deck' && !generatingDeck}
     intakeNotices={interview?.notices}
     onOpenBrief={() => openStep('brief')}
     targetPageCount={deck.generation?.targetPageCount ?? draft.pageCount ?? generatedFrom?.pageCount}
@@ -765,12 +781,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   {home ? <PitchStudioHome heading={homeHeading} drafts={visibleDrafts} busy={changing} error={error}
     saveNotice={saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined}
     onNew={() => void manage('new')} onDraft={(action, id) => void manage(action, id)} />
+  : generatingDeck ? <PitchGenerationPreview {...generatingDeck} navigation={workspaceNavigation} onCancel={cancelRequest}
+    onSelect={id => { generatedSelection.current = id; }} />
   : (step !== 'deck' || !deck) && <main className={styles.shell}>
     {workspaceNavigation}
     <section className={step === 'outline' ? styles.outline : mode === 'guided' ? styles.guidedWorkspace : styles.brief}>
       {step === 'interview' && interview ? <GuidedInterview progress={interview} language={draft.language ?? interview.language ?? draft.handoff?.language ?? plan?.language}
         stage={stage} locked={changing} error={error} onReviewFirstRound={reviewFirstRound}
-        onAnswer={editAnswer} onSubmit={action => void submit(action)} />
+        onAnswer={editAnswer} onSubmit={action => void submit(action)} onCancel={cancelRequest} />
       : step === 'brief' && mode === 'guided' ? <GuidedBrief key={draft.id} draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
         reading={reading} error={error} onReading={setReading} onChange={editBrief}
         onSubmit={() => void submit()} onCancel={cancelRequest} onReview={() => openStep('interview')}
@@ -814,6 +832,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
             <OutlineEditor plan={plan} onChange={plan => edit({ plan, matchesPlan: false })} />
           </fieldset>
           <div className={styles.footer}>{error && <p role="alert">{error}</p>}
+            {stage && <button type="button" className={styles.textAction} onClick={cancelRequest}>取消生成</button>}
             <button className={styles.primary} disabled={busy || changing}>{stage ?? (canResumeDeck ? '返回成稿' : '生成方案')} <ArrowRight size={18}/></button></div>
         </form></>}
     </section>

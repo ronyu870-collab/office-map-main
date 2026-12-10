@@ -67,16 +67,16 @@ const isWrittenKind = (kind: PitchSlide['kind']): kind is keyof typeof gaps => O
 const dash = '—';
 const worthComparing: PageField[] = ['budget', 'fee', 'total', 'lease', 'asking', 'rent', 'availability', 'period', 'goal', 'outcome'];
 
-export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write'] }): Promise<PitchPageWriting> {
+export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string; allocationBase?: PitchPageWriting }): Promise<PitchPageWriting> {
   const { plan, buildings, write } = input;
   const nonOffice = isNonOfficePitchScenario(plan.scenario);
-  const facts = collectPitchPageFacts(input, !nonOffice);
+  const facts = input.allocationBase ? [...input.allocationBase.facts] : collectPitchPageFacts(input, !nonOffice);
   const selection: PitchPageWriting['selection'] = new Map();
   const writing: PitchPageWriting = {
     evidence: { plan, buildings: nonOffice ? [] : buildings, market: nonOffice ? undefined : input.market }, facts, selection,
-    engineMode: 'structured', allocations: new Map(), structured: new Map(), chartFallbacks: new Map(), failedPages: new Set(),
+    engineMode: 'structured', allocations: input.allocationBase?.allocations ?? new Map(), structured: new Map(), chartFallbacks: new Map(), failedPages: new Set(),
   };
-  const slides = plan.slides.filter(draft => !draft.handoffEvidence && !draft.aiEvidence
+  const slides = plan.slides.filter(draft => (!input.onlySlideId || draft.id === input.onlySlideId) && !draft.handoffEvidence && !draft.aiEvidence
     && (isWrittenKind(draft.kind) || acceptsStructuredPage(draft.kind)));
   const office = !nonOffice;
   const sources = sourceTexts(plan, office);
@@ -93,7 +93,7 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
     writing.chartFallbacks.set(page.id, chartFallback(page, plan, tables, ledger));
   }
   const finalize = () => {
-    allocatePageClaims(writing, slides);
+    if (!input.allocationBase) allocatePageClaims(writing, slides);
     return writing;
   };
   if (!slides.length || !write || plan.modelWithheld || !facts.length && !ledger.facts.length) return finalize();
@@ -181,7 +181,10 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
         }
         for (const page of group) {
           const results = parsed.data.pages.filter(item => item && typeof item === 'object' && 'pageId' in item && item.pageId === page.id);
-          if (!results.length) continue;
+          if (!results.length) {
+            if (input.onlySlideId) reject(page);
+            continue;
+          }
           const item = pageCopySchema.safeParse(results[0]);
           if (!item.success || results.length > 1) {
             reject(page);

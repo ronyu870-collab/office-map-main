@@ -162,3 +162,25 @@ it('访谈操作取消时中止已发出的提供方请求', async () => {
   expect(cancelled).toHaveBeenCalledOnce();
   expect(db.calls.filter(call => call.name === 'pitch_model_budget').map(call => call.args.p_action)).toEqual(['reserve', 'settle']);
 });
+
+it('精修协议允许不同 Patch 使用同名键，并拒绝同一 Patch 的重复键', async () => {
+  const { response, bodies, context } = setup();
+  const patches = [
+    { op: 'delete_slides', slideIds: ['third'] },
+    { op: 'update_slide_fields', slideId: 'second', fields: { title: '先明确交接职责' } },
+  ];
+  const request = {
+    scope: 'deck' as const, scenario: 'project-review' as const, instruction: '删除第 3 页，同时改写第 2 页标题',
+    slots: [{ path: 'second.title', text: '核对交付记录', maxLength: 85 }],
+    patchContext: {
+      activeSlideId: 'second',
+      pages: [{ id: 'second', index: 2, kind: 'key-points' as const, variant: 'structured-grid' }],
+      layouts: [], evidence: ['核对交付记录'], factLedger: [],
+    },
+  };
+  response.mockImplementationOnce(completion(JSON.stringify({ patches })));
+  await expect(pitchRefineWriting(context)(request)).resolves.toEqual({ patches });
+  response.mockImplementation(completion('{"patches":[{"op":"delete_slides","o\\u0070":"delete_slides","slideIds":["third"]}]}'));
+  await expect(pitchRefineWriting(context)(request)).resolves.toBeNull();
+  expect(bodies).toHaveLength(3);
+});

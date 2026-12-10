@@ -3,7 +3,9 @@ import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
 import { englishPitchCopy } from './localized-copy';
 import { collectPitchGaps, isPitchGapMarker, isRefineSourcePage, type PitchGap } from './refine-gaps';
+import { pitchDisplayedEvidenceTopics } from './source-replay';
 import { pitchSlideSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
+import type { DeckPatch } from './refine-patches';
 import { hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
 
 const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保持|保留|页数[至到为：:=]?)[ ]*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
@@ -29,6 +31,24 @@ function isEssentialPage(slide: PitchSlide) {
 }
 
 const publishedMarketEvidence = /高力(?:国际)?[^。\n]{0,24}(?:季报|季度(?:数据|统计|报告|行情))|\bColliers (?:Beijing office data|(?:Beijing )?(?:office )?(?:quarterly (?:data|report)|market (?:statistics|report)))\b/i;
+export function canRestructureRefineSlide(slide: PitchSlide, deck: PitchDeck, variantOnly = false) {
+  return !isRefineSourcePage(slide) && (variantOnly || !['cover', 'closing-contact'].includes(slide.kind)
+    && !publishedMarketEvidence.test(slide.sourceNote ?? '')
+    && !pitchDisplayedEvidenceTopics({ ...deck, slides: [slide] }).length);
+}
+
+export function mergeRefineSlides(deck: PitchDeck, firstIndex: number, secondIndex: number): PitchSlide | undefined {
+  const first = deck.slides[firstIndex], second = deck.slides[secondIndex];
+  const body = (slide?: PitchSlide) => slide?.kind === 'freeform' ? slide.sections : slide?.kind === 'key-points' ? slide.points : undefined;
+  const a = body(first), b = body(second);
+  if (secondIndex !== firstIndex + 1 || !a || !b || a.length + b.length > 4
+    || !canRestructureRefineSlide(first, deck) || !canRestructureRefineSlide(second, deck)) return;
+  return { id: first.id, title: first.title, subtitle: first.subtitle, kind: 'key-points', variant: 'anchor-split', points: [...a, ...b],
+    sourceRecordId: first.sourceRecordId, sourceNote: [...new Set([first.sourceNote, second.sourceNote].filter(Boolean))].join(' · ') || undefined,
+    sourcePageIds: first.sourcePageIds || second.sourcePageIds ? [...new Set([...first.sourcePageIds ?? [], ...second.sourcePageIds ?? []])] : undefined,
+    speakerNotes: [first.speakerNotes, second.title, second.speakerNotes].filter(Boolean).join('\n\n') };
+}
+
 const firstRecommendation = /^(?:首选(?:推荐|方案|楼宇)|优先推荐|推荐首选|first choice\b|preferred (?:option|building)\b|primary recommendation\b)/i;
 
 function pagePriority(slide: PitchSlide) {
@@ -230,4 +250,113 @@ export function fillRefineGap(deck: PitchDeck, active: PitchSlide, cleaned: Retu
   const replacement = latest && (english ? englishPitchCopy(latest) : latest);
   return { attempted: true, slide: safe && slide && replacement && !isRefineSourcePage(slide)
     ? setGapValue(slide, gap, replacement, english) : undefined };
+}
+
+type PageAction =
+  | { op: 'delete_slides' | 'merge_slides'; slideIds: string[] }
+  | { op: 'split_slide'; slideId: string }
+  | { op: 'reorder_slides'; slideId?: string; anchorSlideId?: string; position?: 'before' | 'after' }
+  | { op: 'add_slide'; anchorSlideId?: string; position?: 'before' | 'after'; count: number };
+
+const pageRef = String.raw`(?:第\s*(?:\d+|[一二两三四五六七八九十]+)\s*页|(?:最后一|末|第一|首|当前|这|本)页|(?:slides?|pages?)\s+\d+|(?:last|first|current|this)\s+(?:slide|page))`;
+const pageJoin = String.raw`\s*(?:[,、]\s*(?:and\b)?|以及|和|与|及|\band\b|&)\s*`;
+const pageList = String.raw`${pageRef}(?:${pageJoin}(?:${pageRef}|\d+))*`;
+const pageDelete = String.raw`(?:删除|删掉|删|移除|去掉|\b(?:delete|remove|drop)\b)`;
+const movePage = String.raw`(?:移到|移至|移动到|放到|放在|\b(?:move|put|place)\b)`;
+const anchor = String.raw`(?:(${pageRef})\s*(之前|之后|前面|后面|前|后)|(before|after)\s+(?:the\s+)?(${pageRef})|(最前面|前面|开头|最后面|末尾|\b(?:to the )?(?:front|end)\b))`;
+const deleteClause = new RegExp(String.raw`^${pageDelete}\s*(?:把|将|the\s+)?(${pageList})$|^(?:把|将)\s*(${pageList})\s*${pageDelete}$`, 'i');
+const mergeClause = new RegExp(String.raw`^(?:合并|\bmerge\b)\s*(?:the\s+)?(${pageList})$|^(?:把|将)\s*(${pageList})\s*合并$`, 'i');
+const splitClause = new RegExp(String.raw`^(?:拆分|拆开|\bsplit\b)\s*(?:the\s+)?(${pageRef})(?:\s*(?:拆成|分成|into)\s*(?:两页|2\s*页|two (?:pages|slides)))?$|^(?:把|将)?\s*(${pageRef})\s*(?:拆成|分成)\s*(?:两页|2\s*页)$`, 'i');
+const reorderClause = new RegExp(String.raw`^(?:把|将)?\s*(${pageRef})\s*${movePage}\s*${anchor}$`, 'i');
+const reorderEnglish = new RegExp(String.raw`^\b(?:move|put|place|reorder)\s+(?:the\s+)?(${pageRef})\s*${anchor}$`, 'i');
+const addClause = /^(?:再)?(?:加|新增|增加|插入)\s*(一|两|[1-9]\d*)\s*页(?![码数])/i;
+const anchoredInsert = new RegExp(String.raw`^在\s*(${pageRef})\s*(之前|之后|前面|后面|前|后)\s*(?=加|新增|增加|插入)`, 'i');
+const insertionPlacement = new RegExp(String.raw`(?:放在|插在|放到|(?=before|after))\s*${anchor}$`, 'i');
+const addEnglishClause = /^(?:add|insert)\s+(a|an|one|two|[1-9]\d*)\s+(?:new\s+)?(?:slides?|pages?)\b/i;
+
+export function readRefinePageActions(command: string, deck: PitchDeck, activeSlideId: string): PageAction[] {
+  const clauses = command.trim().replace(/[。.!?]+$/, '').split(
+    /[。；;\n]|[,，](?!\s*(?:第\s*(?:\d+|[一二两三四五六七八九十]+)\s*页|(?:and\s+)?\d+\b))|(?:并且|然后|随后|同时|顺便|再(?=把|将|删|加|改|移|拆|合)|并(?=把|将|删|加|改|移|拆|合|重写))|\band\s+(?:then\s+)?(?=delete|remove|move|split|merge|add|insert|change|turn|rewrite)\b/i,
+  );
+  const resolve = (reference: string) => {
+    if (/当前|这页|本页|current|this/i.test(reference)) return activeSlideId;
+    const chinese = /^第\s*([一二两三四五六七八九十]+)\s*页$/.exec(reference);
+    const number = chinese ? readRefinePageCount(`保留${chinese[1]}页`) ?? 0 : Number(reference.match(/\d+/)?.[0]);
+    const index = /最后|末页|last/i.test(reference) ? deck.slides.length - 1 : /第一|首页|first/i.test(reference) ? 0 : number - 1;
+    return deck.slides[index]?.id;
+  };
+  const selected = (list: string) => {
+    const ids = list.split(new RegExp(pageJoin, 'i')).map(resolve);
+    return ids.every((id): id is string => Boolean(id)) ? ids : [];
+  };
+  const target = ([beforePage, chinese, english, afterPage, edge]: (string | undefined)[]) => {
+    const position = /前|开头|front/i.test(chinese ?? english ?? edge ?? '') || english === 'before' ? 'before' as const : 'after' as const;
+    const reference = beforePage ?? afterPage;
+    const anchorSlideId = reference ? resolve(reference) : (position === 'before' ? deck.slides[0] : deck.slides.at(-1))?.id;
+    return anchorSlideId && { anchorSlideId, position };
+  };
+  const actions: PageAction[] = [];
+  for (const raw of clauses) {
+    const clause = raw.trim().replace(/^(?:请\s*|please\s+)/i, '').trim();
+    const remove = deleteClause.exec(clause);
+    const merge = mergeClause.exec(clause);
+    const split = splitClause.exec(clause);
+    const reorder = reorderClause.exec(clause) ?? reorderEnglish.exec(clause);
+    const prefix = anchoredInsert.exec(clause);
+    const insertion = prefix ? clause.slice(prefix[0].length) : clause;
+    const insert = addClause.exec(insertion) ?? addEnglishClause.exec(insertion);
+    if (remove) actions.push({ op: 'delete_slides', slideIds: selected(remove[1] ?? remove[2]) });
+    else if (merge) actions.push({ op: 'merge_slides', slideIds: selected(merge[1] ?? merge[2]) });
+    else if (split || /^(?:把这页)?(?:拆成|分成)两页$/.test(clause)) {
+      const slideId = split ? resolve(split[1] ?? split[2]) : activeSlideId;
+      if (slideId) actions.push({ op: 'split_slide', slideId });
+    } else if (reorder) {
+      const slideId = resolve(reorder[1]);
+      const placement = target(reorder.slice(2));
+      if (slideId && placement) actions.push({ op: 'reorder_slides', slideId, ...placement });
+    } else if (/^(?:重排|调序|调整)\s*(?:整套|所有|全部)?\s*(?:页面(?:顺序)?|页序)$|^reorder\s+(?:the\s+)?(?:slides|pages)$/i.test(clause)) {
+      actions.push({ op: 'reorder_slides' });
+    } else if (insert) {
+      const count = /^(?:两|two)$/i.test(insert[1]) ? 2 : Number(insert[1]) || 1;
+      // Page numbers in the insertion topic do not authorize a move.
+      const placement = insertionPlacement.exec(insertion.slice(insert[0].length).trim());
+      const specified = prefix ? target(prefix.slice(1)) : placement && target(placement.slice(1));
+      if ((!prefix && !placement) || specified) actions.push({ op: 'add_slide', count, ...specified });
+    }
+  }
+  return actions;
+}
+
+export function requestedRefinePagePatches(actions: readonly PageAction[], patches: readonly DeckPatch[]) {
+  if (actions.some(action => 'slideIds' in action && !action.slideIds.length)) return false;
+  const deleted = new Set(actions.flatMap(action => action.op === 'delete_slides' ? action.slideIds : []));
+  const additions = actions.filter(action => action.op === 'add_slide').map(action => ({ ...action }));
+  const used = new Set<PageAction>();
+  return patches.every(patch => {
+    switch (patch.op) {
+      case 'delete_slides': return patch.slideIds.every(id => deleted.delete(id));
+      case 'add_slide': {
+        const permitted = additions.find(action => action.count > 0 && (!action.anchorSlideId
+          || action.anchorSlideId === patch.anchorSlideId && action.position === patch.position));
+        if (!permitted) return false;
+        permitted.count--;
+        return true;
+      }
+      case 'reorder_slides': case 'split_slide': case 'merge_slides': {
+        const permitted = actions.find(action => {
+          if (action.op === 'split_slide' && patch.op === action.op) return action.slideId === patch.slideId;
+          if (action.op === 'merge_slides' && patch.op === action.op) return action.slideIds.length === 2
+            && action.slideIds.every(id => patch.slideIds.includes(id));
+          if (action.op === 'reorder_slides' && patch.op === action.op) return !action.slideId
+            || action.slideId === patch.slideId && action.anchorSlideId === patch.anchorSlideId && action.position === patch.position;
+          return false;
+        });
+        if (!permitted || used.has(permitted) && (permitted.op !== 'reorder_slides' || permitted.slideId)) return false;
+        used.add(permitted);
+        return true;
+      }
+      default: return true;
+    }
+  }) && deleted.size === 0 && additions.every(action => action.count === 0)
+    && actions.every(action => action.op === 'delete_slides' || action.op === 'add_slide' || used.has(action));
 }

@@ -527,6 +527,7 @@ export const pitchDeckSchema = z.object({
     engineMode: z.enum(['ai', 'structured']), enriched: z.boolean().optional(), fallback: z.literal(true).optional(),
     targetPageCount: z.number().int().min(1).max(120).optional(),
     pageSources: z.record(z.string(), z.enum(['ai', 'structured'])).optional(),
+    fallbackPageIds: z.array(z.string()).optional(),
   }).optional(),
   handoffFingerprint: visualSha256.optional(),
 }).superRefine(({ slides }, ctx) => {

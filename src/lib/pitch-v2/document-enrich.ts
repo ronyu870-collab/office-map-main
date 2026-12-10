@@ -264,11 +264,12 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
 export async function enrichPitchDocument(slides: PitchSlide[], document: { source: string; slides: PitchSlide[] },
   plan: Pick<PitchOutlinePlan, 'language' | 'tone' | 'intake' | 'documentMode' | 'modelWithheld'>, write?: PitchWritingPort,
   manualTitles?: ReadonlySet<string>, lockedPages = manualTitles):
-  Promise<{ slides: PitchSlide[]; generation: NonNullable<PitchDeck['generation']> }> {
+  Promise<{ slides: PitchSlide[]; generation: NonNullable<PitchDeck['generation']>; failedPageIds?: string[] }> {
   const structured = { slides, generation: { engineMode: 'structured' as const } };
   if (plan.modelWithheld || plan.documentMode === 'faithful') return structured;
-  const fallback = { slides, generation: { engineMode: 'structured' as const, fallback: true as const } };
-  if (!write) return fallback;
+  const fallback = (failedPageIds: string[] = []) => ({
+    slides, generation: { engineMode: 'structured' as const, fallback: true as const }, failedPageIds,
+  });
   const privatePages = new Set(document.slides.filter(slide => officeContext(slide.title)
     && containsOfficeBudget(slide.title, slide.speakerNotes ?? '')).map(({ id }) => id));
   const pages = slides.filter(slide => !privatePages.has(slide.id)).map(slide => ({
@@ -284,14 +285,21 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
     audience: plan.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value,
     focus: plan.intake?.answers.find(answer => answer.id === 'general-focus')?.value, pages,
   }), placeholders);
-  if (!brief) return fallback;
+  if (!brief) return fallback();
   const source = modelBriefSchema.parse(JSON.parse(brief));
+  const originals = new Map(source.pages.map(page => [page.pageId, page]));
+  const eligible = new Set(slides.flatMap(slide => {
+    const original = originals.get(slide.id);
+    return original && isDocumentBodyPage(slide) && !rulePage(slide, pageEvidence(original)) ? [slide.id] : [];
+  }));
+  if (!write) return fallback([...eligible]);
+  const failed = new Set<string>();
+  const fail = (ids: readonly string[]) => ids.forEach(id => { if (eligible.has(id)) failed.add(id); });
   try {
     const result = pitchDocumentEnrichmentSchema.safeParse(await write({
       stage: 'document-enrich', brief, language: plan.language, tone: plan.tone,
     }));
-    if (!result.success) return fallback;
-    const originals = new Map(source.pages.map(page => [page.pageId, page]));
+    if (!result.success) return fallback([...eligible]);
     const proposals = new Map<string, PageCopy>();
     const seenSources = new Map<string, string[]>();
     const invalidSources = new Set<string>();
@@ -312,6 +320,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
       if (!parsed.success || previous) {
         rejected = true;
         allSources.forEach(id => invalidSources.add(id));
+        fail(allSources);
         proposals.delete(pageId);
         continue;
       }
@@ -345,6 +354,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
             && positions.get(slide.id) === positions.get(first.id)! + index;
         });
       if (!isValid) {
+        fail(ids);
         rejected = true;
         continue;
       }
@@ -366,6 +376,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
       });
       // Replacement is atomic for pages sharing originals, so a rejected split cannot consume source text.
       if (written.some(slide => !slide)) {
+        fail(ids);
         rejected = true;
         continue;
       }
@@ -391,11 +402,14 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
         original, plan.language, placeholders);
       accepted ||= result.page !== slide;
       if (result.page !== slide) pageSources[slide.id] = 'ai';
+      if (result.rejected && result.page === slide) fail([slide.id]);
       rejected ||= result.rejected;
       return result.page;
     });
-    return accepted ? { slides: enriched, generation: { engineMode: 'ai', enriched: true, pageSources, ...(rejected && { fallback: true }) } } : fallback;
+    if (rejected && ![...seenSources.values()].some(ids => ids.some(id => originals.has(id)))) fail([...eligible]);
+    return accepted ? { slides: enriched, failedPageIds: [...failed],
+      generation: { engineMode: 'ai', enriched: true, pageSources, ...(rejected && { fallback: true }) } } : fallback([...failed]);
   } catch {
-    return fallback;
+    return fallback([...eligible]);
   }
 }

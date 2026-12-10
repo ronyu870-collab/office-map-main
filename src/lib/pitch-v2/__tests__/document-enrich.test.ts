@@ -145,6 +145,23 @@ describe('Markdown authoring and export layout', () => {
     for (const port of Object.values(ports)) expect(port).not.toHaveBeenCalled();
   });
 
+  it('流式区分模型保留原文、略过壳页与正文写作失败', async () => {
+    const plan = await planFor();
+    const faithful = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
+    const body = faithful.slides.find(slide => slide.kind === 'key-points')!;
+    const kept = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId: body.id }] });
+    const onProgress = vi.fn();
+    const unchanged = await generateDeckFromOutline(plan, ports, { write: kept, onProgress });
+    expect(unchanged.slides).toEqual(faithful.slides);
+    expect(unchanged.generation).toMatchObject({ engineMode: 'structured', fallbackPageIds: [] });
+    expect(unchanged.generation?.fallback).toBeUndefined();
+    expect(onProgress.mock.calls.filter(([event]) => event.type === 'slide_ready').every(([event]) => !event.fallback)).toBe(true);
+    const failed = await generateDeckFromOutline(plan, ports, { write: async () => undefined, onProgress: () => undefined });
+    expect(failed.generation?.fallbackPageIds).toContain(body.id);
+    expect(failed.slides.filter(slide => ['cover', 'agenda', 'chapter-divider', 'closing-contact'].includes(slide.kind))
+      .some(slide => failed.generation?.fallbackPageIds?.includes(slide.id))).toBe(false);
+  });
+
   it('rejects unsupported copy locally while keeping unaffected notes and sourced values', async () => {
     const plan = await planFor();
     const pageId = plan.slides.find(page => page.kind === 'key-points')!.id;
