@@ -13,9 +13,10 @@ import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario } from './scenarios';
 import { horizontalChartShowsValues, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
 import { normalizePitchChart } from './chart-safety';
-import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
+import { computeLeaseCostModel, currentLeaseCostAssumptions, YUAN_PER_WAN } from './cost-model';
 import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchTextRuns } from './text-layout';
 import { PITCH_COMPARISON_HORIZONTAL_LIMIT, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from './types';
+import { layoutConsultingDiagram } from './consulting-diagram';
 
 interface PitchPalette {
   canvas: string;
@@ -161,6 +162,7 @@ export interface PitchPage {
   chartColors: PitchTheme['chart'];
   highlightSoft: string;
   marks: PitchMark[];
+  diagram?: ReturnType<typeof layoutConsultingDiagram>;
 }
 
 type Note = { heading: string; body: string };
@@ -234,6 +236,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const { darkSurface, darkInk, darkMuted, darkAccent, highlightSoft } = theme;
   const type = pitchTypography;
   const marks: PitchMark[] = [];
+  let diagram: PitchPage['diagram'];
 
   function write(text: string, box: PitchBox, size: number = type.body, color = ink, bold = false, align: Alignment = 'left', serif = false, complete = false, minSize?: number) {
     if (!visiblePitchCopy(text)) return;
@@ -385,7 +388,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     || slide.kind === 'executive-summary' || slide.kind === 'dual-showcase' || slide.kind === 'credentials-team' || slide.kind === 'closing-contact';
   if (!customHeader) {
     const subtitle = stackingPurpose ? undefined : slide.subtitle;
-    const openLayout = ['key-points', 'timeline', 'freeform', 'kpi-showcase'].includes(slide.kind)
+    const openLayout = ['key-points', 'timeline', 'freeform', 'kpi-showcase', 'process-flow', 'funnel-stages', 'matrix-2x2',
+      'layered-architecture', 'pros-cons-split'].includes(slide.kind)
       || slide.kind === 'comparison' && (nonOffice || Boolean(slide.rowHeading));
     write(slide.title, { x: margin, y: 46, w: contentWidth, h: subtitle ? 43 : 75 }, type.title, ink, true, 'left', serifTitle, openLayout, 17);
     if (isFlagshipTheme(deck.themeId) && !openLayout) rule(margin, 37, contentWidth, accent, 1.5);
@@ -393,6 +397,15 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   }
 
   switch (slide.kind) {
+    case 'process-flow':
+    case 'funnel-stages':
+    case 'matrix-2x2':
+    case 'layered-architecture':
+    case 'pros-cons-split': {
+      diagram = layoutConsultingDiagram(slide, { palette, highlightSoft });
+      marks.push(...diagram.marks);
+      break;
+    }
     case 'cover': {
       if (isColliersShellVariant(slide.variant)) {
         const useMidnight = slide.variant === 'colliers-midnight';
@@ -1011,7 +1024,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       }
       if (slide.variant === 'matrix-transposed' || generic && (slide.variant === 'matrix-table' || count > PITCH_COMPARISON_HORIZONTAL_LIMIT)) {
         const { columns, rows, rowHeight, top } = pitchGenericMatrix(slide, slide.rowHeading ?? (generic ? tr('项目', 'Item') : tr('楼宇', 'Building')));
-        table({ x: margin, y: top, w: contentWidth, h: (rows.length + 1) * rowHeight }, columns, rows, rowHeight);
+        const preferred = slide.options.flatMap(({ recommended }, index) => recommended ? [index] : []);
+        if (slide.variant === 'matrix-transposed') preferred.forEach(index => { columns[index + 1].label += ` · ${tr('首选', 'Preferred')}`; });
+        else preferred.forEach(index => { rows[index][0] += ` · ${tr('首选', 'Preferred')}`; });
+        table({ x: margin, y: top, w: contentWidth, h: (rows.length + 1) * rowHeight }, columns, rows, rowHeight, true,
+          slide.variant === 'matrix-transposed' ? undefined : preferred);
         break;
       }
       if (!generic && count > PITCH_COMPARISON_HORIZONTAL_LIMIT) {
@@ -1067,7 +1084,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         optionRows.forEach(([name, ...values], index) => {
           const x = margin + index % columns * (w + 20);
           const y = contentTop + Math.floor(index / columns) * (h + 12);
-          fill({ x, y, w, h }, surface);
+          const preferred = slide.options[index].recommended;
+          fill({ x, y, w, h }, preferred ? highlightSoft : surface);
           write(name, { x: x + 15, y: y + 12, w: w - 30, h: 23 }, type.section, accent, true);
           const step = Math.min(wrap ? 19 : 36, (h - 39) / count);
           const labelWidth = (w - 30) * .48;
@@ -1080,8 +1098,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'cost-model': {
-      const { assumptions, candidates } = slide;
+      const { candidates } = slide;
+      const assumptions = currentLeaseCostAssumptions(slide);
       const { rows, summary } = computeLeaseCostModel(assumptions, candidates);
+      const preferred = rows.findIndex(row => row.buildingName === slide.recommendedBuilding);
       const ledger = slide.variant === 'assumption-ledger';
       const areaUnit = language === 'en' ? 'm²' : '㎡';
       const termUnit = tr('月', 'mo');
@@ -1089,13 +1109,13 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const costs = (zh: string, en: string) => `${tr(zh, en)}\n${currency}`;
       const executive = slide.variant === 'executive-ledger';
       const allowance = `${tr('装修', 'Fit-out')} ${decimal(assumptions.fitOutPerSqm)} ${tr('元/㎡', 'RMB/m²')} · ${tr('押金', 'Deposit')} ${decimal(assumptions.depositMonths)} ${termUnit}`;
-      const roof = `${decimal(assumptions.areaSqm)} ${areaUnit} · ${decimal(assumptions.termMonths)} ${termUnit} · ${allowance}`;
+      const roof = `${slide.scenarioAssumptions ? `${tr('情景假设', 'Scenario basis')} · ` : ''}${decimal(assumptions.areaSqm)} ${areaUnit} · ${decimal(assumptions.termMonths)} ${termUnit} · ${allowance}`;
       if (executive && summary.lowestTotalCost !== null) {
         rule(margin, 122, contentWidth);
         const metrics = [
           { label: tr('最低总成本', 'Lowest cost'), value: `${pitchCostWan(summary.lowestTotalCost)} ${currency}`, detail: summary.lowestCostBuilding ?? undefined },
           { label: tr('方案最大差额', 'Cost spread'), value: `${pitchCostDecimal(summary.spreadWan)} ${currency}` },
-          { label: tr('测算口径', 'Basis'), value: `${decimal(assumptions.areaSqm)} ${areaUnit} / ${decimal(assumptions.termMonths)} ${termUnit}`, detail: allowance },
+          { label: slide.scenarioAssumptions ? tr('情景假设', 'Scenario basis') : tr('测算口径', 'Basis'), value: `${decimal(assumptions.areaSqm)} ${areaUnit} / ${decimal(assumptions.termMonths)} ${termUnit}`, detail: allowance },
         ];
         metrics.forEach((item, i) => metric(item, { x: margin + i * 285 + 17, y: 130, w: 266, h: 76 }, 25));
       } else {
@@ -1103,7 +1123,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       }
       const chartWidth = executive ? 425 : ledger ? 356 : 386;
       const chartTop = executive ? 220 : 151;
-      chart(pitchCostChart(rows, language), { x: margin, y: chartTop, w: chartWidth, h: executive ? 224 : 273 });
+      chart({ ...pitchCostChart(rows, language), focusIndex: preferred >= 0 ? preferred : undefined },
+        { x: margin, y: chartTop, w: chartWidth, h: executive ? 224 : 273 });
       const x = margin + chartWidth + 20;
       const tableWidth = width - margin - x;
       const heading = ledger ? tr('楼宇条款', 'Lease terms') : tr('方案支出与排名', 'Cost ranking');
@@ -1120,7 +1141,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         : [row.buildingName, pitchCostWan(row.recurringCost), pitchCostWan(row.fitOutCost), pitchCostWan(row.totalCost), pitchCostWan(row.monthlyAverageCost), row.rank === 1 ? '—' : pitchCostDecimal(row.differenceToLowestWan)]);
       const rowHeight = executive ? Math.min(43, 216 / (cells.length + 1)) : rows.length > 4 ? 31 : 40;
       table({ x, y: executive ? 222 : 181, w: tableWidth, h: (cells.length + 1) * rowHeight }, columns, cells, rowHeight, true,
-        executive ? rows.flatMap(({ rank }, i) => rank === 1 ? [i] : []) : undefined);
+        preferred >= 0 ? [preferred] : executive ? [0] : undefined);
       if (!executive && summary.lowestTotalCost !== null) {
         write(`${tr('最低总成本', 'Lowest cost')} · ${summary.lowestCostBuilding} · ${pitchCostWan(summary.lowestTotalCost)} ${currency}`, { x, y: 186 + (cells.length + 1) * rowHeight, w: tableWidth, h: 23 }, type.body, accent, true);
       }
@@ -2098,7 +2119,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   rule(margin, 478, contentWidth, fullBleed ? darkMuted : line);
   write(deck.title, { x: margin, y: 484, w: 740, h: 18 }, type.footer, footerColor);
   write(String(pageIndex + 1).padStart(2, '0'), { x: 872, y: 484, w: 40, h: 18 }, type.footer, footerColor, false, 'right');
-  return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+  return { language, palette, chartColors: theme.chart, highlightSoft, marks, ...(diagram && { diagram }) };
 }
 
 export function pitchChartScale(chart: PitchChart) {

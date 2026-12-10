@@ -27,11 +27,20 @@
 .columns h2 { font-size:21px; margin:0 0 12px; font-weight:600 }
 .columns h2 span { font-size:15px; font-weight:400; color:var(--muted); margin-left:8px }
 .pages ol,.buildings ul { padding:0; margin:0; list-style:none }
-.pages ol>li { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:12px; align-items:start; padding:15px 0; border-top:1px solid var(--line) }
-.number { color:var(--muted); font-variant-numeric:tabular-nums; padding-top:6px }
-.pageFields input { display:block; width:100%; background:transparent; border:1px solid transparent; border-radius:4px; padding:4px 2px; font-weight:600 }
-.pageFields input+input { font-size:15px; color:var(--muted); font-weight:400 }
-.pageFields input:hover { border-color:var(--line) }
+.pages ol>li { display:grid; grid-template-columns:144px minmax(0,1fr) 104px; gap:16px; align-items:center; padding:16px 0; border-top:1px solid var(--line) }
+.number { color:var(--muted); font-variant-numeric:tabular-nums }
+.pageThumbnail { min-width:0; border:1px solid var(--line); border-radius:4px; overflow:hidden; align-self:center }
+.pageLabel { display:flex; align-items:baseline; gap:10px; padding-inline:3px; font-size:14px; color:var(--muted) }
+.outlineAdjustment { margin:0 0 20px; padding:14px 16px; border-radius:9px; background:#eeeee7 }
+.outlineAdjustmentRow { display:grid; grid-template-columns:minmax(0,1fr) max-content; align-items:stretch; gap:8px; margin-top:7px }
+.outlineAdjustmentRow input { min-width:0; width:100%; padding:9px 12px; border:1px solid #c6cbc3; border-radius:7px; background:#fcfbf7 }
+.outlineAdjustmentRow button { padding-inline:14px; gap:6px; font-size:15px }
+.outlineAdjustment p { margin:8px 0 0; font-size:15px }
+.pageFields { min-width:0 }
+.pageFields textarea { display:block; field-sizing:content; width:100%; background:transparent; border:1px solid transparent; border-radius:4px; padding:4px 2px; margin:0; min-height:0; max-height:6em; resize:none; font-weight:600; line-height:1.45 }
+.pageFields textarea:last-child,.pageFields p { font-size:15px; color:var(--muted); font-weight:400 }
+.pageFields p { margin:0 3px; overflow-wrap:anywhere }
+.pageFields textarea:hover:not([readonly]) { border-color:var(--line) }
 .actions,.add { display:flex; align-items:center; gap:4px }
 .actions button,.buildings li button,.add button { display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:6px; color:var(--brand); background:transparent; min-height:36px; min-width:32px }
 .actions button:hover,.buildings li button:hover { background:#e6e6dd }
@@ -48,13 +57,15 @@
 .shell [role=alert] { color:#923420 }
 .criteriaStrip { display:flex; flex-wrap:wrap; gap:10px 24px; margin:0 0 22px; padding:14px 18px; border-radius:10px; background:#ecece4 }
 .criteriaStrip div { display:flex; align-items:baseline; gap:8px }
-.criteriaStrip dt { font-size:13px; color:var(--muted) }
+.criteriaStrip dt { font-size:13px; color:var(--muted); white-space:nowrap }
 .criteriaStrip dd { margin:0; font-size:15px; font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums }
 @media(max-width:760px) {
 .brief { min-height:auto; width:90%; padding:32px 0 28px; display:block }.composer { width:100% }
 .shell h1 { font-size:32px; margin-bottom:20px }.photo { position:relative; top:0; width:100%; height:clamp(170px,49vw,310px); background-position:center 48% }
-.columns { display:flex; flex-direction:column; gap:22px }.columns aside { width:100% }
-.outline { width:92%; padding-top:20px }.pages ol>li { grid-template-columns:24px minmax(0,1fr); gap:4px 8px }.actions { grid-column:2; justify-content:flex-end }.actions button { min-width:44px; min-height:40px }.footer .primary { width:100% }
+.columns { display:flex; flex-direction:column; gap:22px }.columns > * { width:100%; min-width:0 }
+.outline { width:92%; padding-top:20px }.pages ol>li { grid-template-columns:96px minmax(0,1fr); gap:4px 10px }.actions { grid-column:1/-1; justify-self:end }.actions button { min-width:44px; min-height:44px }.footer .primary { width:100% }
+.add select { max-width:100% }
+.outlineAdjustment { padding:12px }.outlineAdjustmentRow { grid-template-columns:minmax(0,1fr) }.outlineAdjustmentRow button { justify-self:end }
 }
 @media(max-width:760px) {
   .shell:has(.brief) { display:flex; flex-direction:column }

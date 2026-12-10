@@ -57,4 +57,9 @@ export const slideNames: Record<SlideKind, string> = {
   'project-highlights': '项目亮点',
   'team-roster': '专属团队',
   'value-proposition': '项目理解与优势',
+  'process-flow': '阶段流程',
+  'funnel-stages': '分层漏斗',
+  'matrix-2x2': '策略四象限',
+  'layered-architecture': '分层架构',
+  'pros-cons-split': '收益与代价',
 };

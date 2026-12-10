@@ -3,13 +3,14 @@ import { groundPitchChart, pitchGroundingTables, pitchTableFacts } from './chart
 import { verifiedAdvisoryCopy } from './copy-guard';
 import { buildVerifiedFactLedger, compactFactLedger } from './fact-ledger';
 import { isScenarioLayout } from './layout-catalog';
-import { collectPitchGaps } from './refine-gaps';
+import { collectPitchGaps, isRefineSourcePage } from './refine-gaps';
+import { applyDataPresentation, pitchDataPresentationSchema, preservesRefineData, refinePresentationOptions } from './refine-data';
 import { publicPitchModelText } from './model-input';
 import { isNonOfficePitchScenario, type PitchScenario } from './scenarios';
 import { buildStructuredPage, structuredPageFields } from './structured-page';
 import { pitchDeckSchema, pitchSlideSchema, slideKindSchema, type PitchDeck, type PitchSlide } from './types';
 import { hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
-import { canRestructureRefineSlide, mergeRefineSlides } from './refine-operations';
+import { canRestructureRefineSlide, mergeRefineSlides, preservesRefineFunnel } from './refine-operations';
 
 const id = z.string().trim().min(1).max(120);
 const ids = z.array(id).min(1).max(120).refine(values => new Set(values).size === values.length);
@@ -25,6 +26,7 @@ const position = { anchorSlideId: id, position: z.enum(['before', 'after']) };
 export const pitchRefinePatchSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('update_slide_fields'), slideId: id,
     fields: z.record(z.string().max(128), z.string().max(3000)).refine(fields => Object.keys(fields).length <= 40) }),
+  z.strictObject({ op: z.literal('set_data_presentation'), slideId: id, presentation: pitchDataPresentationSchema }),
   z.strictObject({ op: z.literal('transform_slide_kind'), slideId: id, kind: slideKindSchema, variant, content: pageCopySchema.optional() }),
   z.strictObject({ op: z.literal('add_slide'), slideId: id.regex(/^[a-zA-Z0-9_-]+$/), ...position, kind: slideKindSchema, variant, content: pageCopySchema }),
   z.strictObject({ op: z.literal('delete_slides'), slideIds: ids }),
@@ -39,7 +41,8 @@ type PageCopy = z.infer<typeof pageCopySchema>;
 type GroundedCopy = ReturnType<typeof refinePatchEvidence>;
 export type PitchRefinePatchContext = {
   activeSlideId: string;
-  pages: { id: string; index: number; kind: PitchSlide['kind']; variant: string; protected?: boolean }[];
+  pages: { id: string; index: number; kind: PitchSlide['kind']; variant: string; protected?: boolean;
+    presentation?: ReturnType<typeof refinePresentationOptions> }[];
   layouts: { kind: PitchSlide['kind']; variants: readonly string[]; slots: string; charsPerSlot: number }[];
   evidence: string[];
   factLedger: ReturnType<typeof compactFactLedger>;
@@ -57,8 +60,9 @@ function existingData(slide: PitchSlide) {
       tableLine([category, ...chart.series.map(series => series.values[index])]))].join('\n');
   }
   if (slide.kind === 'comparison') {
-    return [tableLine(['项目', ...slide.columns.map(({ label }) => label)]), ...slide.options.map(({ name, values }) =>
-      tableLine([name, ...slide.columns.map(({ key }) => values[key] ?? '')]))].join('\n');
+    const columns = slide.columns.filter(column => !column.commentary);
+    return [tableLine(['项目', ...columns.map(({ label }) => label)]), ...slide.options.map(({ name, values }) =>
+      tableLine([name, ...columns.map(({ key }) => values[key] ?? '')]))].join('\n');
   }
   return '';
 }
@@ -152,6 +156,7 @@ export async function applyPitchDeckPatches(before: PitchDeck, patches: readonly
   activeSlideId: string;
   evidence: GroundedCopy;
   signal?: AbortSignal;
+  validateAnalysis?: (text: string) => boolean;
   updateFields: (slide: PitchSlide, fields: Record<string, string>) => Promise<{ slide: PitchSlide; fields: Record<string, string>; skipped: number } | undefined>;
 }) {
   const transaction = pitchRefinePatchPlanSchema.safeParse({ patches });
@@ -164,7 +169,7 @@ export async function applyPitchDeckPatches(before: PitchDeck, patches: readonly
   for (const patch of transaction.data.patches) {
     options.signal?.throwIfAborted();
     if (options.scope === 'slide' && (!('slideId' in patch) || patch.slideId !== options.activeSlideId
-      || !['update_slide_fields', 'transform_slide_kind', 'split_slide'].includes(patch.op))) return;
+      || !['update_slide_fields', 'set_data_presentation', 'transform_slide_kind', 'split_slide'].includes(patch.op))) return;
     const slides = draft.slides;
     const target = 'slideId' in patch ? slides.find(page => page.id === patch.slideId) : undefined;
     const movable = (page: PitchSlide) => canRestructureRefineSlide(page, draft);
@@ -174,9 +179,9 @@ export async function applyPitchDeckPatches(before: PitchDeck, patches: readonly
         ? -1 : slides.indexOf(anchor) + Number(position === 'after');
     switch (patch.op) {
       case 'update_slide_fields': {
-        if (!target) return;
+        if (!target || isRefineSourcePage(target)) return;
         const result = await options.updateFields(target, patch.fields);
-        if (!result) return;
+        if (!result || !preservesRefineData(target, result.slide) || !preservesRefineFunnel(target, result.slide)) return;
         skipped += result.skipped;
         if (result.slide === target) continue;
         slides[index] = result.slide;
@@ -184,10 +189,18 @@ export async function applyPitchDeckPatches(before: PitchDeck, patches: readonly
         applied.push({ ...patch, fields: result.fields });
         continue;
       }
+      case 'set_data_presentation': {
+        if (!target || isRefineSourcePage(target) || !options.validateAnalysis) return;
+        const page = applyDataPresentation(target, patch.presentation, options.validateAnalysis);
+        if (!page || !preservesRefineData(target, page)) return;
+        if (JSON.stringify(target) === JSON.stringify(page)) continue;
+        slides[index] = page;
+        break;
+      }
       case 'transform_slide_kind': {
         if (!target || !movable(target) && patch.kind !== target.kind || !canRestructureRefineSlide(target, draft, true)) return;
         const page = newPatchSlide(patch, draft, options.scenario, options.evidence, target);
-        if (!page) return;
+        if (!page || !preservesRefineData(target, page) || !preservesRefineFunnel(target, page)) return;
         slides[index] = page;
         break;
       }

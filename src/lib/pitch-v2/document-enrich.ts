@@ -9,7 +9,8 @@ import { parseDocumentBlocks } from './markdown-deck';
 import { heading as markdownHeading, readMarkdown } from './markdown-structure';
 import type { PitchOutlinePlan } from './outline-types';
 import type { PitchWritingPort } from './planner';
-import { slideKindSchema, type PitchDeck, type PitchSlide } from './types';
+import { isConsultingDiagramKind, slideKindSchema, type ConsultingDiagramKind, type PitchDeck, type PitchSlide } from './types';
+import { consultingDiagramGuidance } from './consulting-diagram';
 import { buildVerifiedFactLedger } from './fact-ledger';
 import { pitchLayoutCatalog } from './layout-catalog';
 import { buildStructuredPage, structuredPageFields } from './structured-page';
@@ -25,6 +26,8 @@ const documentLayouts = {
   'key-points': 'anchor-split', freeform: 'two-column-story', 'chart-insight': 'wide-chart',
   'scenario-options': 'decision-table', 'decision-matrix': 'weighted-bars',
   'workstream-roadmap': 'swimlane-gantt', 'kpi-showcase': 'hero-four-up', 'cost-waterfall': 'bridge',
+  'process-flow': 'stage-sequence', 'funnel-stages': 'stage-taper', 'matrix-2x2': 'strategy-quadrants',
+  'layered-architecture': 'layer-stack', 'pros-cons-split': 'paired-columns',
 } as const satisfies Partial<Record<PitchSlide['kind'], string>>;
 
 const pageCopySchema = z.strictObject({
@@ -47,6 +50,7 @@ export const documentEnrichmentInstructions = [
   '用 insight 写封面导语、表格顶层洞察或收束句。表格、指标和引用内容由原稿保留，无需复写。分工项沿用原责任方，写清职责与协同。排期项沿用原日期（无需返回日期），写短标题和动作与交付物。按 sourceIndex 改写原条目；仅在普通要点或正文页确有依据时，可省略 sourceIndex 补充建议模块。新增模块在标题或正文开头明确写「建议」或「可」，只写供选择的动作。',
   '可以将连续的短节合成一页，或将密集内容拆成结论总览和细节。每张新稿写 sourcePageIds 指出原页；拆分组成页使用同一组原页编号，第一张可保留原编号，其他用不同的新编号。列出输出顺序。每张用 kind、variant 和布局字段，保留原稿关键事实，系统会将完整原文附在演讲备注。锁定页面和封面、目录、章节页及封底不能参与重组。',
   'layoutCatalog 给出可选页型。对比可用 scenario-options 或 decision-matrix，阶段分工可用 workstream-roadmap，可量化表格可用 chart-insight、kpi-showcase 或 cost-waterfall。图表分类、系列、单位和值逐格抄原表，禁止换算或推算未列出的起终值。加权矩阵按原表给出百分权重与原始得分，权重合计 100。成本桥需 unit、start、adjustments、endLabel、endValue 和 actions。工作流需 periods、streams，任务的 start 为从 0 开始的时段索引，span 为时段数。',
+  'requestedKind 指明用户在大纲为该页选定的图示。有源文依据时，按 layoutCatalog 中对应的 diagram 字段规则，使用同一个 pageId 生成该页；diagram.nodes 的每项含 heading、body，focusIndex 可省略。保留确认的题目。',
   '带禁止、许可、义务、例外或未生效条件的页面由系统保留原稿，跳过其标题、导语、正文和讲稿改写。其他页面也不得增加原稿没有的许可或义务。',
   '可将该页原稿中的真实数字、日期、比例和金额写入结论，保持原口径和归属。禁止新增原稿之外的数字、人名、机构背书、楼宇、业绩或承诺。占位符标记被遮盖的信息，不猜测或补写。把新增动作写成建议。',
 ].join('\n');
@@ -103,6 +107,7 @@ const modelBriefSchema = z.strictObject({
   pages: z.array(z.strictObject({
     locked: z.literal(true).optional(),
     pageId: z.string().regex(/^[a-z0-9_-]{1,128}$/i), kind: slideKindSchema, title: z.string(), source: z.string(),
+    requestedKind: slideKindSchema.optional(),
     items: z.array(z.strictObject({ sourceIndex: z.number(), heading: z.string(), body: z.string(), period: z.string().optional() })),
   })).max(120),
 });
@@ -129,7 +134,8 @@ export function sanitizeDocumentEnrichmentBrief(input: string, placeholders?: Pi
     return JSON.stringify({
       language, markdown: safeMarkdown, layoutCatalog: Object.entries(documentLayouts).map(([kind, variant]) => {
         const { slots, charsPerSlot } = pitchLayoutCatalog[kind as keyof typeof documentLayouts];
-        return { kind, variant, slots, charsPerSlot };
+        return { kind, variant, slots, charsPerSlot,
+          ...(isConsultingDiagramKind(kind) && { diagram: consultingDiagramGuidance[kind] }) };
       }),
       audience: audience && clean(audience), focus: focus && clean(focus), tone,
       pages: pages.filter(page => {
@@ -139,6 +145,7 @@ export function sanitizeDocumentEnrichmentBrief(input: string, placeholders?: Pi
           && !withheld.some(line => normalized.includes(line));
       }).map(page => ({
         pageId: page.pageId, kind: page.kind, locked: page.locked, title: clean(page.title), source: clean(page.source),
+        requestedKind: page.requestedKind,
         items: page.items.map(({ sourceIndex, heading, body, period }) => ({
           sourceIndex, heading: clean(heading), body: clean(body), period: period && clean(period),
         })),
@@ -263,7 +270,7 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
 
 export async function enrichPitchDocument(slides: PitchSlide[], document: { source: string; slides: PitchSlide[] },
   plan: Pick<PitchOutlinePlan, 'language' | 'tone' | 'intake' | 'documentMode' | 'modelWithheld'>, write?: PitchWritingPort,
-  manualTitles?: ReadonlySet<string>, lockedPages = manualTitles):
+  manualTitles?: ReadonlySet<string>, lockedPages = manualTitles, requestedDiagrams?: ReadonlyMap<string, ConsultingDiagramKind>):
   Promise<{ slides: PitchSlide[]; generation: NonNullable<PitchDeck['generation']>; failedPageIds?: string[] }> {
   const structured = { slides, generation: { engineMode: 'structured' as const } };
   if (plan.modelWithheld || plan.documentMode === 'faithful') return structured;
@@ -274,7 +281,8 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
     && containsOfficeBudget(slide.title, slide.speakerNotes ?? '')).map(({ id }) => id));
   const pages = slides.filter(slide => !privatePages.has(slide.id)).map(slide => ({
     pageId: slide.id, kind: slide.kind, title: slide.title,
-    locked: (lockedPages?.has(slide.id) || rulePage(slide, slide.speakerNotes ?? '')) ? true : undefined,
+    requestedKind: requestedDiagrams?.get(slide.id),
+    locked: (lockedPages?.has(slide.id) && !requestedDiagrams?.has(slide.id) || rulePage(slide, slide.speakerNotes ?? '')) ? true : undefined,
     source: slide.kind === 'agenda' ? slide.items.map(({ title }) => title).filter(title => !officeContext(title)).join('\n')
       : slide.speakerNotes ?? slide.subtitle ?? '',
     items: documentItems(slide).map((item, sourceIndex) => ({ ...item, sourceIndex })),
@@ -361,13 +369,17 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
       const originalNotes = documentSourceNotes(selection.filter(slide => slide !== undefined));
       const evidence = sources.flatMap(page => page ? [restorePitchPlaceholders(pageEvidence(page))] : []);
       const ledger = buildVerifiedFactLedger({ sourceText: evidence.join('\n') });
+      const explicit = ids.filter(id => requestedDiagrams?.has(id));
       const written = group.map(proposal => {
         const { pageId, kind = 'key-points', insight } = proposal;
         const existing = positions.has(pageId);
+        if (explicit.length && (ids.length !== 1 || group.length !== 1 || pageId !== first.id || kind !== requestedDiagrams?.get(pageId))) return;
         if (!Object.hasOwn(documentLayouts, kind) || !/^[a-z0-9_-]{1,128}$/i.test(pageId)
           || existing && !ids.includes(pageId)) return;
         const variant = documentLayouts[kind as keyof typeof documentLayouts];
-        const result = buildStructuredPage({ ...proposal, subtitle: proposal.subtitle ?? insight }, {
+        const result = buildStructuredPage({
+          ...proposal, subtitle: proposal.subtitle ?? insight, ...(manualTitles?.has(pageId) && { title: undefined }),
+        }, {
           id: pageId, kind, variant, title: first.title,
         }, { ledger, sources: evidence, language: plan.language });
         if (!result) return;

@@ -12,14 +12,15 @@ import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { ImagePlus, Plus, Upload, X } from 'lucide-react';
 import { createContext, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
+import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, pitchBarSeriesColor, pitchChartPointColor, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
 import { CommercialFigure } from './CommercialFigure';
+import { ConsultingDiagramCanvas } from './ConsultingDiagramCanvas';
 import { CoverBrand, Photo, PhotoAspectRatios } from './CanvasMedia';
 import { InlineText } from './CanvasText';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { CanvasDataEditor, ItemAction } from './CanvasControls';
 import type { CommercialSlide } from '@/src/lib/pitch-v2/commercial-templates';
-import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
+import { computeLeaseCostModel, currentLeaseCostAssumptions } from '@/src/lib/pitch-v2/cost-model';
 import { pitchMediaCatalog, pitchMediaFromAsset, pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import {
   pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchGenericMatrix, pitchHeroBrand, pitchHeroShade, pitchThemes,
@@ -246,12 +247,12 @@ const percent = (value: number) => `${value}%`;
 
 function Chart({ chart, colors, heading }: { chart: PitchChart; colors: readonly string[]; heading?: ReactNode }) {
   const language = useContext(CanvasLanguage);
-  if (!isAdvancedChart(chart)) return <LegacyChart chart={chart} colors={colors} />;
   const theme: CommercialColors = {
     language, palette: { canvas: 'var(--slide-canvas)', surface: 'var(--slide-surface)', soft: 'var(--slide-soft)',
       ink: 'var(--slide-ink)', secondary: 'var(--slide-secondary)', accent: 'var(--slide-accent)', line: 'var(--slide-line)' },
     chartColors: [colors[0], colors[1], colors[2], colors[3]], highlightSoft: 'var(--slide-highlight)',
   };
+  if (!isAdvancedChart(chart)) return <LegacyChart chart={chart} theme={theme} />;
   const legendColors = stackedLegendColors(theme);
   return <figure className={styles.openChart}>
     {heading ? <figcaption className={styles.summaryChartHeading}>
@@ -366,7 +367,8 @@ function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (char
   </CanvasDataEditor>;
 }
 
-function LegacyChart({ chart, colors }: { chart: PitchChart; colors: readonly string[] }) {
+function LegacyChart({ chart, theme }: { chart: PitchChart; theme: CommercialColors }) {
+  const { chartColors: colors } = theme;
   const { min, max, unit } = pitchChartScale(chart);
   const span = max - min;
   const y = (value: number) => 100 * (max - value) / span;
@@ -407,7 +409,7 @@ function LegacyChart({ chart, colors }: { chart: PitchChart; colors: readonly st
                 const start = chart.stacked ? (value < 0 ? negative : positive) : 0;
                 if (value >= 0) positive += value;
                 else negative += value;
-                return <rect key={j} fill={colors[j]}
+                return <rect key={j} fill={pitchChartPointColor(chart, theme, i, j)}
                   x={percent(x(i) - groupWidth / 2 + (chart.stacked ? 0 : j * barWidth))}
                   y={percent(Math.min(y(start), y(start + value)))}
                   width={percent(barWidth)} height={percent(Math.abs(y(start) - y(start + value)))}>
@@ -430,7 +432,7 @@ function LegacyChart({ chart, colors }: { chart: PitchChart; colors: readonly st
       </div>
     </div>
     <ul className={styles.legend}>{chart.series.map(({ name }, i) => (
-      <li key={i}><span style={{ background: colors[i] }} />{name}</li>
+      <li key={i}><span style={{ background: chart.type === 'bar' ? pitchBarSeriesColor(chart, theme, i) : colors[i] }} />{name}</li>
     ))}</ul>
     {chart.type === 'line' && !showValues && <details className={styles.chartDetails} data-pitch-layer>
       <summary className={styles.textButton}>查看数值</summary>
@@ -628,8 +630,9 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
 function CostModel({ slide, colors }: { slide: SlideOf<'cost-model'>; colors: readonly string[] }) {
   const tr = useCanvasCopy();
   const language = useContext(CanvasLanguage);
-  const { assumptions } = slide;
+  const assumptions = currentLeaseCostAssumptions(slide);
   const { rows, summary } = computeLeaseCostModel(assumptions, slide.candidates);
+  const preferred = rows.findIndex(row => row.buildingName === slide.recommendedBuilding);
   const ledger = slide.variant === 'assumption-ledger';
   const executive = slide.variant === 'executive-ledger';
   const currency = tr('万元', 'RMB 10k');
@@ -646,13 +649,13 @@ function CostModel({ slide, colors }: { slide: SlideOf<'cost-model'>; colors: re
       <dl className={`${styles.metrics} ${styles.costBand}`}>
         <div><dt>{tr('最低总成本', 'Lowest cost')}</dt><dd>{pitchCostWan(summary.lowestTotalCost)} {currency}</dd><dd>{summary.lowestCostBuilding}</dd></div>
         <div><dt>{tr('方案最大差额', 'Cost spread')}</dt><dd>{pitchCostDecimal(summary.spreadWan)} {currency}</dd></div>
-        <div><dt>{tr('测算口径', 'Basis')}</dt><dd>{numberText(assumptions.areaSqm)} {area} / {numberText(assumptions.termMonths)} {months}</dd><dd>{assumptionText}</dd></div>
+        <div><dt>{slide.scenarioAssumptions ? tr('情景假设', 'Scenario basis') : tr('测算口径', 'Basis')}</dt><dd>{numberText(assumptions.areaSqm)} {area} / {numberText(assumptions.termMonths)} {months}</dd><dd>{assumptionText}</dd></div>
       </dl>
     ) : <p className={styles.costAssumptions}>
-      {numberText(assumptions.areaSqm)} {area} · {numberText(assumptions.termMonths)} {months} · {assumptionText}
+      {slide.scenarioAssumptions && `${tr('情景假设', 'Scenario basis')} · `}{numberText(assumptions.areaSqm)} {area} · {numberText(assumptions.termMonths)} {months} · {assumptionText}
     </p>}
     <div className={styles.costGrid} data-layout={slide.variant}>
-      <Chart chart={pitchCostChart(rows, language)} colors={colors} />
+      <Chart chart={{ ...pitchCostChart(rows, language), focusIndex: preferred >= 0 ? preferred : undefined }} colors={colors} />
       <div className={styles.costResults}>
         {!executive && <h3>{ledger ? tr('楼宇条款', 'Lease terms') : tr('支出与排名', 'Cost ranking')}</h3>}
         <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={ledger ? tr('楼宇条款', 'Lease terms') : tr('支出与排名', 'Cost ranking')}>
@@ -667,7 +670,7 @@ function CostModel({ slide, colors }: { slide: SlideOf<'cost-model'>; colors: re
                   pitchCostWan(row.estimatedDeposit)]
                 : [pitchCostWan(row.recurringCost), pitchCostWan(row.fitOutCost), pitchCostWan(row.totalCost),
                   pitchCostWan(row.monthlyAverageCost), row.rank === 1 ? '—' : pitchCostDecimal(row.differenceToLowestWan)];
-              return <tr key={row.rank} data-recommended={executive && row.rank === 1}>
+              return <tr key={row.rank} data-recommended={preferred >= 0 ? row.rank === preferred + 1 : executive && row.rank === 1}>
                 <th scope="row"><span className={styles.rank}>{row.rank}</span>{row.buildingName}</th>
                 {cells.map((value, i) => <td key={i} data-numeric="true">{value}</td>)}
               </tr>;
@@ -2208,10 +2211,11 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[themeId];
   const nonOffice = isNonOfficePitchScenario(scenario);
-  const photoRatios = useMemo(() => {
-    const { marks } = layoutPitchPage({ title: deckTitle, themeId, language, scenario, slides: [slide] }, slide, pageNumber - 1);
-    return new Map(marks.flatMap(mark => mark.kind === 'image' ? [[mark.media, mark.box.w / mark.box.h] as const] : []));
+  const page = useMemo(() => {
+    return layoutPitchPage({ title: deckTitle, themeId, language, scenario, slides: [slide] }, slide, pageNumber - 1);
   }, [deckTitle, language, pageNumber, scenario, slide, themeId]);
+  const photoRatios = useMemo(() => new Map(page.marks.flatMap(mark =>
+    mark.kind === 'image' ? [[mark.media, mark.box.w / mark.box.h] as const] : [])), [page]);
   const isDarkHeroCover = slide.kind === 'cover' && (slide.variant === 'full-bleed-hero' || slide.variant === 'colliers-horizon');
   const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
   const colliersShell = (slide.kind === 'cover' && isColliersShellVariant(slide.variant))
@@ -2253,6 +2257,9 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   </header>;
   let body: ReactNode;
   switch (slide.kind) {
+    case 'process-flow': case 'funnel-stages': case 'matrix-2x2': case 'layered-architecture': case 'pros-cons-split':
+      body = page.diagram && <ConsultingDiagramCanvas slide={slide} layout={page.diagram} language={language} onChange={onChange} />;
+      break;
     case 'cover': {
       const hero = slide.variant === 'full-bleed-hero';
       const image = slide.image;

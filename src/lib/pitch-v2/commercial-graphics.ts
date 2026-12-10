@@ -13,6 +13,28 @@ const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 export const chartNumber = (amount: number) => format.format(amount);
 export const signedChartNumber = (amount: number) => amount > 0 ? '+' + chartNumber(amount) : chartNumber(amount);
 export const isAdvancedChart = (chart: PitchChart) => chart.type !== 'line' && chart.type !== 'bar';
+
+export const pitchChartFocusTypes: readonly PitchChart['type'][] = ['bar', 'horizontal-bar', 'stacked-bar', 'combo', 'donut'];
+export const supportsPitchChartFocus = (type: PitchChart['type']) => pitchChartFocusTypes.includes(type);
+
+export function pitchBarSeriesColor(chart: PitchChart, { palette, chartColors }: CommercialColors, series: number) {
+  if (chart.focusIndex !== undefined && series < 2) return series === 0 ? palette.ink : palette.secondary;
+  return chartColors[series];
+}
+
+export function pitchChartPointColor(chart: PitchChart, colors: CommercialColors, category: number, series: number) {
+  const { palette, chartColors } = colors;
+  if (chart.type === 'donut') return category === (chart.focusIndex ?? 0)
+    ? palette.accent : [palette.ink, chartColors[2], palette.line, palette.secondary][category % 4];
+  if (chart.type === 'bar' || chart.type === 'horizontal-bar') {
+    if (series === 0 && category === chart.focusIndex) return palette.accent;
+    if (series === 0 && chart.type === 'horizontal-bar') return palette.ink;
+    return pitchBarSeriesColor(chart, colors, series);
+  }
+  if (chart.focusIndex !== undefined && category !== chart.focusIndex) return series ? palette.line : chartColors[2];
+  return series ? chartColors[series] : palette.ink;
+}
+
 const total = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0);
 const niceStep = (size: number) => {
   const base = Math.max(Number.MIN_VALUE, 10 ** Math.floor(Math.log10(size || 1)));
@@ -141,7 +163,9 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     if (!showLegend) return;
     const segment = w / names.length;
     names.forEach((name, i) => {
-      p.box(x + i * segment + 4, y + h - 12, 8, 8, i === 0 ? palette.ink : chart.type === 'combo' ? palette.accent : chartColors[i]);
+      const color = i === 0 ? palette.ink : chart.type === 'combo' ? palette.accent
+        : chart.type === 'horizontal-bar' ? pitchBarSeriesColor(chart, colors, i) : chartColors[i];
+      p.box(x + i * segment + 4, y + h - 12, 8, 8, color);
       p.text(name, x + i * segment + 17, y + h - 18, segment - 17);
     });
   };
@@ -192,7 +216,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
       const arc = (radius: number) => Array.from({ length: count + 1 }, (_, j) => ({
         x: cx + Math.cos(angle + j * slice / count) * radius, y: cy + Math.sin(angle + j * slice / count) * radius,
       }));
-      const color = i === (chart.focusIndex ?? 0) ? palette.accent : [palette.ink, chartColors[2], palette.line, palette.secondary][i % 4];
+      const color = pitchChartPointColor(chart, colors, i, 0);
       if (slice > 0) p.marks.push({ kind: 'polygon', points: [...arc(r), ...arc(r * .62).reverse()], color });
       const row = y + (h - chart.categories.length * 23) / 2 + i * 23;
       p.box(x + w * .5, row + 6, 8, 8, color);
@@ -221,7 +245,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
         const end = px(value);
         const barY = row + (rowHeight - lane * chart.series.length) / 2 + j * lane;
         p.box(Math.min(px(0), end), barY + 1, Math.abs(px(0) - end), Math.max(2, lane - 3),
-          j ? chartColors[j] : i === chart.focusIndex ? palette.accent : palette.ink);
+          pitchChartPointColor(chart, colors, i, j));
         if (lane >= horizontalValueMinLane) p.text(chartNumber(value), to + 4, barY - 3, 44, 'right', true);
       });
     });
@@ -257,9 +281,8 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
       const value = series.values[i];
       const from = value < 0 ? negative : positive;
       const to = from + value;
-      const muted = chart.focusIndex !== undefined && i !== chart.focusIndex;
       p.box(center(i) - step * .26, Math.min(map(from), map(to)), step * .52, Math.abs(map(to) - map(from)),
-        muted ? (j ? palette.line : chartColors[2]) : j ? chartColors[j] : palette.ink);
+        pitchChartPointColor(chart, colors, i, j));
       if (value < 0) negative = to;
       else positive = to;
     });

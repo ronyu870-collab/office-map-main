@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import sharp from 'sharp';
 import type PptxGenJS from 'pptxgenjs';
 import { createOfficePresentation } from '@/src/lib/intelligence/query/officePresentation';
-import { layoutChartGraphic, stackedLegendColors, waterfallBudgetLabel, waterfallBudgetName, waterfallScale } from './commercial-graphics';
+import { layoutChartGraphic, pitchBarSeriesColor, pitchChartPointColor, stackedLegendColors, supportsPitchChartFocus, waterfallBudgetLabel, waterfallBudgetName, waterfallScale } from './commercial-graphics';
 import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchChartScale, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import type { PitchDeck, PitchMedia } from './types';
 import { pitchCopy } from './locale';
@@ -327,10 +327,15 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
   const valAxis = axis(chart.type === 'combo' ? chart.series.slice(0, 1) : chart.series, chart.type === 'line' ? 'line' : 'bar', stacked);
   const data = chart.series.map(({ name, values }) => ({ name, values, labels: chart.categories }));
   const paletteColors = mark.showLegend === false && stacked ? stackedLegendColors(page) : chartColors;
+  const seriesColors = chart.focusIndex !== undefined && (chart.type === 'bar' || horizontal)
+    ? data.map((_, series) => pitchBarSeriesColor(chart, page, series))
+    : paletteColors.slice(0, data.length);
   const options: PptxGenJS.IChartOpts = {
     ...toInches(box),
-    // PptxGenJS treats extra colors on a one-series bar chart as per-category overrides.
-    chartColors: (chart.type === 'donut' ? paletteColors : paletteColors.slice(0, data.length)).map(hex),
+    // PptxGenJS supports point palettes on doughnuts. Keep bars in series mode.
+    chartColors: chart.type === 'donut'
+      ? chart.categories.map((_, index) => hex(pitchChartPointColor(chart, page, index, 0)))
+      : seriesColors.map(hex),
     showLegend: mark.showLegend ?? true, legendPos: 'b', legendFontFace: fontFor(chart.series.map(({ name }) => name).join('')),
     legendColor: hex(palette.secondary), legendFontSize: pitchTypography.caption,
     catAxisLabelColor: hex(palette.secondary), catAxisLabelFontSize: pitchTypography.caption,
@@ -368,10 +373,76 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
   } else {
     slide.addChart(chart.type === 'line' ? 'line' : 'bar', data, options);
   }
+  if (chart.focusIndex !== undefined && chart.type !== 'donut' && supportsPitchChartFocus(chart.type)) {
+    const coloredSeries = chart.type === 'stacked-bar' ? chart.series : chart.series.slice(0, 1);
+    return coloredSeries.map((_, series) => chart.categories.map((_, category) =>
+      hex(pitchChartPointColor(chart, page, category, series))));
+  }
 }
 
-async function packPitchPptx(bytes: Uint8Array) {
+type NativePointColors = NonNullable<ReturnType<typeof addChart>>;
+
+async function nativePointColorParts(zip: JSZip, slides: ReadonlyMap<number, readonly (NativePointColors | undefined)[]>) {
+  const parts = new Map<string, NativePointColors>();
+  for (const [slide, styles] of slides) {
+    // Native chart part numbers can advance across exports. Follow each slide's relationships.
+    const rels = await zip.file(`ppt/slides/_rels/slide${slide}.xml.rels`)?.async('string');
+    const targets = [...(rels ?? '').matchAll(/Type="[^"]+\/chart" Target="([^"]+)"/g)];
+    for (const [index, colors] of styles.entries()) {
+      if (!colors) continue;
+      const target = targets[index]?.[1];
+      const part = target?.startsWith('/') ? target.slice(1) : target && path.posix.join('ppt/slides', target);
+      if (!part || !zip.file(part)) throw new Error('PITCH_CHART_HIGHLIGHT_INVALID');
+      parts.set(part, colors);
+    }
+  }
+  return parts;
+}
+
+function addNativePointColors(xml: string, colors: NativePointColors) {
+  let applied = 0;
+  const result = xml.replace(/<c:barChart>[\s\S]*?<\/c:barChart>/, chart => {
+    let index = 0;
+    return chart.replace(/<c:ser>[\s\S]*?<\/c:ser>/g, series => {
+      const points = colors[index++];
+      if (!points) return series;
+      const overrides = points.map((color, category) =>
+        `<c:dPt><c:idx val="${category}"/><c:invertIfNegative val="0"/><c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr></c:dPt>`).join('');
+      return series.replace(/<c:dPt>[\s\S]*?<\/c:dPt>/g, '').replace(/<c:(?:dLbls|cat)>/, opening => {
+        applied++;
+        return overrides + opening;
+      });
+    });
+  });
+  if (applied !== colors.length) throw new Error('PITCH_CHART_HIGHLIGHT_INVALID');
+  return result;
+}
+
+const diagramShapeName = 'Pitch diagram element ';
+const emu = (points: number) => Math.round(points * 12_700);
+
+type NativeDiagramGroup = { box: PitchBox; count: number };
+
+function groupDiagramShapes(xml: string, { box, count }: NativeDiagramGroup) {
+  const shapes = [...xml.matchAll(/<p:sp(?:\s[^>]*)?>[\s\S]*?<\/p:sp>/g)].filter(match => match[0].includes(`name="${diagramShapeName}`));
+  const first = shapes[0]?.index;
+  const last = shapes.at(-1);
+  if (first === undefined || !last || shapes.length !== count
+    || shapes.some((shape, index) => index > 0 && shapes[index - 1].index + shapes[index - 1][0].length !== shape.index))
+    throw new Error('PITCH_DIAGRAM_GROUP_INVALID');
+  const id = Math.max(...Array.from(xml.matchAll(/<p:cNvPr\s+id="(\d+)"/g), match => Number(match[1]))) + 1;
+  const { x, y, w, h } = box;
+  const offset = `x="${emu(x)}" y="${emu(y)}"`;
+  const extent = `cx="${emu(w)}" cy="${emu(h)}"`;
+  const parts = shapes.map(([shape]) => shape).join('');
+  const group = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${id}" name="Consulting diagram"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off ${offset}/><a:ext ${extent}/><a:chOff ${offset}/><a:chExt ${extent}/></a:xfrm></p:grpSpPr>${parts}</p:grpSp>`;
+  return xml.slice(0, first) + group + xml.slice(last.index + last[0].length);
+}
+
+async function packPitchPptx(bytes: Uint8Array, diagrams: ReadonlyMap<string, NativeDiagramGroup>,
+  chartStyles: ReadonlyMap<number, readonly (NativePointColors | undefined)[]>) {
   const zip = await JSZip.loadAsync(bytes);
+  const chartColors = await nativePointColorParts(zip, chartStyles);
   const xmlParts = zip.file(/\.(?:xml|rels)$/i);
   await Promise.all(xmlParts.map(async file => {
     const xml = await file.async('string');
@@ -393,7 +464,11 @@ async function packPitchPptx(bytes: Uint8Array) {
       });
       return `<a:p>${properties}${runs}</a:p>`;
     }) : chartXml;
-    if (xml !== valid) zip.file(file.name, valid);
+    // PptxGenJS emits editable shapes but has no group API.
+    const diagram = diagrams.get(file.name);
+    const pointColors = chartColors.get(file.name);
+    const grouped = diagram ? groupDiagramShapes(valid, diagram) : pointColors ? addNativePointColors(valid, pointColors) : valid;
+    if (xml !== grouped) zip.file(file.name, grouped);
   }));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
@@ -404,6 +479,8 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
   const remoteDeadline = createPitchRemoteImageBudget();
+  const diagrams = new Map<string, NativeDiagramGroup>();
+  const chartStyles = new Map<number, (NativePointColors | undefined)[]>();
   for (const [index, data] of model.slides.entries()) {
     const page = layoutPitchPage(model, data, index);
     const slide = pptx.addSlide();
@@ -412,7 +489,14 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
     const newWaterfall = data.sourcePageIds?.length || model.generation?.pageSources?.[data.id] === 'ai';
     const marks = newWaterfall ? page.marks : page.marks.flatMap(mark => mark.kind === 'chart' && mark.chart.type === 'waterfall'
       ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
+    const groupedMarks = new Map<PitchMark, number>(page.diagram?.marks.map((mark, index) => [mark, index]));
+    const slideChartStyles: (NativePointColors | undefined)[] = [];
+    if (page.diagram) diagrams.set(`ppt/slides/slide${index + 1}.xml`, {
+      box: page.diagram.box, count: page.diagram.marks.length,
+    });
     for (const mark of marks) {
+      const member = groupedMarks.get(mark);
+      const name = member === undefined ? {} : { objectName: `${diagramShapeName}${member + 1}` };
       switch (mark.kind) {
         case 'text': {
           const available = mark.box.w - (mark.bold ? .5 : .1);
@@ -424,7 +508,8 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
             : mark.text;
           slide.addText(textRuns(text, mark.serif, mark.emphasisColor ?? page.palette.accent), {
             ...toInches(mark.box), fontFace: fontFor(text, mark.serif), fontSize: size, color: hex(mark.color),
-            margin: 0, align: mark.align, bold: mark.bold, valign: 'top',
+            margin: 0, align: mark.align, bold: mark.bold, valign: 'top', ...name,
+            ...(member !== undefined && { isTextBox: true }),
             ...(mark.complete ? {} : { fit: 'shrink' as const }), lineSpacingMultiple: 1.13,
           });
           break;
@@ -433,7 +518,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           const shape = mark.shape === 'circle' ? pptx.ShapeType.ellipse
             : mark.shape === 'rectangle' ? pptx.ShapeType.rect : pptx.ShapeType.roundRect;
           slide.addShape(shape, {
-            ...toInches(mark.box), ...(shape === pptx.ShapeType.roundRect && { rectRadius: .09 }),
+            ...toInches(mark.box), ...name, ...(shape === pptx.ShapeType.roundRect && { rectRadius: .09 }),
             line: mark.stroke ? { color: hex(mark.stroke), width: .75 } : { transparency: 100 },
             fill: { color: hex(mark.color), transparency: mark.opacity === undefined ? undefined : Math.round(100 * (1 - mark.opacity)) },
           });
@@ -443,7 +528,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           slide.addShape(pptx.ShapeType.line, {
             x: inches(Math.min(mark.x1, mark.x2)), y: inches(Math.min(mark.y1, mark.y2)),
             w: inches(Math.abs(mark.x2 - mark.x1)), h: inches(Math.abs(mark.y2 - mark.y1)),
-            flipV: (mark.x2 - mark.x1) * (mark.y2 - mark.y1) < 0,
+            flipV: (mark.x2 - mark.x1) * (mark.y2 - mark.y1) < 0, ...name,
             line: { color: hex(mark.color), width: mark.thickness ?? .75, dashType: mark.dashed ? 'dash' : 'solid' },
           });
           break;
@@ -453,6 +538,14 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           const w = Math.max(...mark.points.map(point => point.x)) - x;
           const h = Math.max(...mark.points.map(point => point.y)) - y;
           if (w <= 0 || h <= 0) break;
+          if (member !== undefined) {
+            // The runtime supports custom geometry; the package enum types omit it.
+            slide.addShape('custGeom' as PptxGenJS.ShapeType, {
+              ...toInches({ x, y, w, h }), ...name,
+              points: [...mark.points.map(point => ({ x: inches(point.x - x), y: inches(point.y - y) })), { close: true }],
+              line: { transparency: 100 }, fill: { color: hex(mark.color) } });
+            break;
+          }
           const points = mark.points.map(point => `${point.x - x},${point.y - y}`).join(' ');
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(w)}" height="${Math.ceil(h)}" viewBox="0 0 ${w} ${h}"><polygon points="${points}" fill="${mark.color}"/></svg>`;
           const data = Buffer.from(svg);
@@ -471,9 +564,10 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           break;
         }
         case 'table': addTable(slide, mark, page); break;
-        case 'chart': addChart(slide, mark, page); break;
+        case 'chart': slideChartStyles.push(addChart(slide, mark, page)); break;
       }
     }
+    if (slideChartStyles.some(Boolean)) chartStyles.set(index + 1, slideChartStyles);
   }
-  return packPitchPptx(await pptx.write({ outputType: 'uint8array' }) as Uint8Array);
+  return packPitchPptx(await pptx.write({ outputType: 'uint8array' }) as Uint8Array, diagrams, chartStyles);
 }

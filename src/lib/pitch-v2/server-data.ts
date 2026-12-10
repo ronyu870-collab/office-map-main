@@ -1,7 +1,14 @@
 import 'server-only';
 import type { AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
+import { errorDetails } from '@/src/features/colliers-ai/server/errors';
 import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
+import { readResearchReports } from '@/src/features/colliers-ai/server/tools/reports';
+import { readKnowledgeTool, restoreKnowledgeCitations } from '@/src/features/colliers-ai/server/tools/knowledge';
+import { brochureCell, brochureTopics, buildBrochureMatrix, canExportBrochureMatrix } from '@/src/features/colliers-ai/server/tools/brochureClauses';
+import { researchEditions } from '@/src/config/quarterlyResearch';
+import { recheckBusinessResults } from '@/src/lib/intelligence/business/research';
+import { recheckLeaseResult } from '@/src/lib/intelligence/lease/research';
 import { cellTextWithUnit } from '@/src/lib/intelligence/query/presentation';
 import { readAvailablePeriodGroups } from '@/src/lib/intelligence/query/availablePeriods';
 import { executeQueryPlan } from '@/src/lib/intelligence/query/executePlan';
@@ -13,7 +20,6 @@ import {
   canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryProject, queryTransactions,
   type BusinessQueryContext, type DataAuthority, type NumericField, type Quarter, type QueryPlan, type QueryResult, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
-import { configuredKnowledgeEmbeddingProvider, searchHybridKnowledge } from '@/src/lib/shared-intelligence/knowledge';
 import { digest } from '@/src/lib/pitch/data/store';
 import { readAuthorizedPitchPhotos, type AuthorizedPitchPhoto } from './authorized-photos';
 import { readNativeStacking } from './stacking-source';
@@ -21,6 +27,11 @@ import type { PitchLanguage } from './locale';
 import { resolvePitchHandoff, type HandoffRequest, type ResolvedPitchHandoff } from './server-handoff';
 import { confirmedDailyRent } from './cost-model';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type PitchKnowledgeHighlight, type PitchMarketSnapshot } from './outline-types';
+import { pitchEvidenceReferenceSchema, pitchEvidenceRequestSchema, type PitchEvidenceReference, type PitchEvidenceRequest, type PitchEvidenceResult, type PitchRetrievedFact } from './evidence-contract';
+import { createPitchEvidenceAudit } from './audit';
+import { signPitchEvidence, verifyPitchEvidence } from './server-evidence-receipt';
+import { cleanPitchText } from './intake';
+import { publicPitchModelText } from './model-input';
 
 export type PitchBuildingQuery = {
   keyword?: string;
@@ -46,6 +57,8 @@ export interface PitchDataPort {
   readHandoff?(input: HandoffRequest): Promise<ResolvedPitchHandoff>;
   getMarketTrends(submarkets: string[], period?: string): Promise<PitchMarketSnapshot | undefined>;
   searchBrochureHighlights(buildingNames: string[], prompt: string, buildingIds?: string[]): Promise<PitchKnowledgeHighlight[]>;
+  readEvidence?(request: PitchEvidenceRequest): Promise<PitchEvidenceResult>;
+  replayEvidence?(reference: PitchEvidenceReference): Promise<PitchRetrievedFact[]>;
 }
 
 type PitchDataContext = BusinessQueryContext & {
@@ -207,13 +220,15 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const canRent = fields.includes('totalArea') && fields.includes('netEffectiveRent');
     const canVacancy = fields.includes('totalArea') && fields.includes('vacantArea');
     if (!canRent && !canVacancy) return;
-    const targets = pitchMarketScope(submarkets).slice(0, 4);
-    if (submarkets.length && !targets.length) return;
+    const requested = pitchMarketScope(submarkets);
+    if (submarkets.length && !requested.length) return;
+    const citywide = authority.allBuildings && authority.allSubmarkets;
+    // Weighted trends over a permission-constrained catalog are never citywide statistics.
+    const targets = (requested.length ? requested : ['北京']).filter(name => citywide || name !== '北京').slice(0, 4);
+    if (!targets.length) return;
     const available = await getCatalog();
     signal.throwIfAborted();
-    const groups = targets.length
-      ? targets.map(name => ({ name, ids: available.filter(row => name === '北京' || marketName(row.submarket) === name).map(row => row.id) }))
-      : [{ name: '北京', ids: available.map(row => row.id) }];
+    const groups = targets.map(name => ({ name, ids: available.filter(row => name === '北京' || marketName(row.submarket) === name).map(row => row.id) }));
     const readings = await Promise.all(groups.flatMap(({ name, ids }) =>
       !ids.length ? [] : [
         ...(canRent ? [readTrend(name, ids, 'rent', period)] : []),
@@ -231,7 +246,8 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
           : new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 }).format(item.values.at(-1)!),
         detail: item.categories.at(-1)!,
       })),
-      sourceNote: '高力国际北京写字楼正式季度统计，按当期有效样本面积加权。',
+      sourceNote: citywide ? '高力国际北京写字楼正式季度统计，按当期有效样本面积加权。'
+        : `高力正式季度统计 · ${[...new Set(series.map(item => item.name))].join('、')}部分楼宇，按获准样本面积加权。`,
     };
   }
 
@@ -266,28 +282,19 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
 
   async function searchBrochureHighlights(buildingNames: string[], prompt: string, buildingIds?: string[]) {
     if (!authority.grants.includes('query:brochure') || !buildingNames.length) return [];
-    try {
-      const names = new Set(buildingNames);
-      const requested = buildingIds && new Set(buildingIds);
-      const ids = (await getCatalog()).filter(row => requested ? requested.has(row.id) : names.has(row.name)).map(row => row.id).slice(0, MAX_PITCH_CANDIDATES);
-      if (!ids.length) return [];
-      const query = prompt.trim().slice(0, 512) || '楼宇区位、交通、空间、配套及交付';
-      const input = { query, filters: { buildingIds: ids }, limit: Math.min(24, ids.length * 3) };
-      const knowledgeContext = { client: context.client, identity: context.actor, signal };
-      const result = await searchHybridKnowledge(knowledgeContext, input, {
-        embeddingProvider: configuredKnowledgeEmbeddingProvider(),
-        queryClassification: 'internal',
-      }).catch(() => searchHybridKnowledge(knowledgeContext, input));
-      if (!result.allowed) return [];
-      const allowed = new Set(ids);
-      return result.citations.filter(item => allowed.has(item.buildingId)).map(item => ({
-        buildingId: item.buildingId, buildingName: item.buildingName, title: item.title,
-        excerpt: item.excerpt.trim().slice(0, 220),
-        source: [item.title, item.pageNumber ? `第 ${item.pageNumber} 页` : item.sectionLabel].filter(Boolean).join(' · ').slice(0, 220),
-      })).filter(item => item.excerpt);
-    } catch {
-      return [];
-    }
+    const names = new Set(buildingNames);
+    const requested = buildingIds && new Set(buildingIds);
+    const ids = (await getCatalog()).filter(row => requested ? requested.has(row.id) : names.has(row.name))
+      .map(row => row.id).slice(0, MAX_PITCH_CANDIDATES);
+    if (!ids.length) return [];
+    const result = await readEvidence({ tool: 'search_brochures', buildingIds: ids,
+      query: publicPitchModelText(prompt, true).trim().slice(0, 180) || '交付标准与楼宇配置' });
+    // Only data cleared for the writing model may enter these shared highlights.
+    return result.facts.filter(fact => fact.modelAllowed).flatMap(fact => {
+      const row = (buildingIds && ids.length === buildingIds.length)
+        ? [...names].find(name => name === fact.subject) : fact.subject;
+      return row ? [{ buildingName: row, title: fact.label, excerpt: fact.value, source: fact.source }] : [];
+    });
   }
 
   function evidencePage(title: string, caption: string, table?: QueryResult['table'], fields?: string[]) {
@@ -325,25 +332,200 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       ['Colliers AI', read.periodLabel].filter(Boolean).join(' · '), read.result.table), buildingIds, brief: read.conversationBrief };
   }
 
+  function transactionDates(from?: string, to?: string) {
+    const end = to ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const today = new Date(end + 'T00:00:00Z');
+    const start = from ?? new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth(), today.getUTCDate() + 1)).toISOString().slice(0, 10);
+    return { from: start, to: end };
+  }
+
+  async function authorizedCatalogRows(ids: string[]) {
+    const catalog = new Map((await getCatalog()).map(row => [row.id.toLowerCase(), row]));
+    return [...new Set(ids.map(id => id.toLowerCase()))].map(id => {
+      const row = catalog.get(id);
+      if (!row) throw new Error('QUERY_DENIED');
+      return row;
+    });
+  }
+
+  async function topicDelivery(floors: boolean, ids: string[], dates: ReturnType<typeof transactionDates>) {
+    const rows = await authorizedCatalogRows(ids);
+    const buildingIds = rows.map(row => row.id);
+    const delivery = floors ? await queryProject(context, { tool: 'query_stacking_plan', buildingIds })
+      : await queryTransactions(context, { source: 'combined', ...dates, buildingIds, groupBy: 'building', topN: 4 });
+    if (!('result' in delivery) || !delivery.evidence.accessPolicies.length
+      || !delivery.evidence.accessPolicies.every(policy => policy.exportAllowedAtRead)) throw new Error('QUERY_DENIED');
+    if (floors) await recheckBusinessResults(client, actor, signal, [delivery.result], true);
+    else await recheckLeaseResult(client, actor, signal, delivery.result, true);
+    return delivery;
+  }
+
   async function readTopic(topic: 'transactions' | 'floors', ids: string[]) {
     const floors = topic === 'floors';
     const title = floors ? '楼层销控与单元状态' : '同楼成交参照';
-    const to = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const today = new Date(to + 'T00:00:00Z');
-    const from = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth(), today.getUTCDate() + 1)).toISOString().slice(0, 10);
-    const caption = floors ? '楼层销控来源快照，单元状态须向业主复核' : from + ' 至 ' + to + ' · 候选楼宇成交汇总';
-    if (!ids.length) return evidencePage(title, caption);
-    try {
-      const delivery = floors ? await queryProject(context, { tool: 'query_stacking_plan', buildingIds: ids })
-        : await queryTransactions(context, { source: 'combined', from, to, buildingIds: ids, groupBy: 'building', topN: 4 });
-      if ('result' in delivery && delivery.evidence.accessPolicies.every(policy => policy.exportAllowedAtRead)) {
-        return evidencePage(title, caption, delivery.result.table, floors
-          ? ['building', 'tower', 'floor', 'unit', 'status', 'verification', 'sourceDate', 'review'] : undefined);
+    const dates = transactionDates();
+    const caption = floors ? '楼层销控来源快照，单元状态须向业主复核' : dates.from + ' 至 ' + dates.to + ' · 候选楼宇成交汇总';
+    if (ids.length) {
+      try {
+        const { result } = await topicDelivery(floors, ids, dates);
+        return evidencePage(title, caption, result.table, floors ? floorFields : undefined);
+      } catch (error) {
+        if (!(error instanceof Error && error.message === 'QUERY_DENIED')) throw error;
       }
-    } catch (error) {
-      if (!(error instanceof Error && error.message === 'QUERY_DENIED')) throw error;
     }
     return evidencePage(title, caption);
+  }
+
+  const floorFields = ['building', 'tower', 'floor', 'unit', 'status', 'verification', 'sourceDate', 'review'];
+  const auditEvidence = createPitchEvidenceAudit(client, actor, authority);
+  const formFact = (fact: Omit<PitchRetrievedFact, 'id'>, sourceIds: readonly string[] = []): PitchRetrievedFact | undefined => {
+    const { label, value, source, subject, period, modelAllowed } = fact;
+    const fields = [label, value, source, subject, period];
+    const related = fields.filter(Boolean).join('\n');
+    const clean = (value: string) => cleanPitchText(value, related).text.replace(/\s+/g, ' ').trim();
+    if (!label || !value || !source || fields.some(text => {
+      if (!text) return false;
+      const cleaned = cleanPitchText(text, related);
+      return cleaned.privateMaterial || cleaned.redactedContact || !cleaned.text;
+    })) return;
+    const safe = { label: clean(label).slice(0, 96), value: clean(value).slice(0, 380), source: clean(source).slice(0, 180),
+      ...(subject && { subject: clean(subject).slice(0, 120) }), ...(period && { period: clean(period).slice(0, 48) }) };
+    return { id: digest(Buffer.from(JSON.stringify([safe, sourceIds]))), ...safe,
+      modelAllowed: modelAllowed && Object.values(safe).every(value => publicPitchModelText(value, true) === value) };
+  };
+
+  const factsIn = (result: QueryResult, label: string, policyRevisions: string[], period?: string, keys?: string[]) => result.table.rows.slice(0, 4).flatMap(row => {
+    const columns = result.table.columns.filter(column => !keys || keys.includes(column.key));
+    const subject = ['name', 'building', 'buildingName'].flatMap(key => cellText(row.cells[key]) ?? [])[0];
+    const values = columns.flatMap(({ key, label, unit }) => {
+      const cell = row.cells[key];
+      return cell && cell.kind !== 'unknown' ? [label + ' ' + cellTextWithUnit({ ...cell, sourceIds: [...cell.sourceIds] }, unit)] : [];
+    });
+    if (!values.length) return [];
+    return formFact({ label, value: values.join('，'), subject, period, source: label, modelAllowed: false },
+      [...policyRevisions, ...columns.flatMap(({ key }) => [...row.cells[key]?.sourceIds ?? []])]) ?? [];
+  });
+
+  async function readEvidenceData(request: PitchEvidenceRequest): Promise<PitchEvidenceResult> {
+    const ok = (facts: PitchRetrievedFact[], extra?: Pick<PitchEvidenceResult, 'buildings' | 'market'>): PitchEvidenceResult =>
+      ({ status: facts.length || extra?.buildings?.length ? 'ok' : 'empty', facts, ...extra });
+    switch (request.tool) {
+      case 'search_buildings': {
+        if (request.buildingIds) await authorizedCatalogRows(request.buildingIds);
+        const buildings = await searchBuildings({ ...request, keyword: request.query });
+        const facts = buildings.slice(0, 4).flatMap(row => ([
+          ['effectiveRent', '净有效租金', row.effectiveRent, '元/㎡/月'], ['askingRent', '业主报价', row.rentPerSqmDay, '元/㎡/天'],
+          ['managementFee', '物业费', row.managementFee, '元/㎡/月'], ['vacantArea', '季度空置面积', row.vacantArea, '㎡'],
+          ['vacancyRate', '空置率', row.vacancyRate == null ? null : row.vacancyRate * 100, '%'], ['totalArea', '季度总面积', row.totalArea, '㎡'],
+        ] as const).flatMap(([key, label, value, unit]) => value == null || request.metrics && !request.metrics.includes(key) ? [] : formFact({ label,
+          value: `${Number(value.toFixed(4))}${unit === '%' ? '' : ' '}${unit}`, subject: row.name, period: row.quarterLabel,
+          source: '高力国际正式季度数据', modelAllowed: true }, [row.id]) ?? []));
+        return ok(facts, { buildings });
+      }
+      case 'quarterly_market': {
+        if (!authority.grants.includes('query:quarter')) throw new Error('QUERY_DENIED');
+        const market = await getMarketTrends(request.submarkets ?? [], request.period);
+        if (!market) return ok([]);
+        const source = authority.allBuildings && authority.allSubmarkets ? '高力国际北京写字楼正式季度统计' : market.sourceNote;
+        const facts = market.headlineMetrics.flatMap(fact => formFact({
+          label: fact.label, value: fact.value, period: fact.detail, source, modelAllowed: true,
+        }) ?? []);
+        return ok(facts, { market });
+      }
+      case 'same_building_transactions': {
+        const dates = transactionDates(request.from, request.to);
+        const { result, evidence } = await topicDelivery(false, request.buildingIds, dates);
+        return ok(factsIn(result, '高力国际成交汇总', evidence.accessPolicies.map(policy => policy.permissionRevision), dates.from + ' 至 ' + dates.to));
+      }
+      case 'floor_availability': {
+        const { result, evidence } = await topicDelivery(true, request.buildingIds, transactionDates());
+        return ok(factsIn(result, '楼层销控来源快照', evidence.accessPolicies.map(policy => policy.permissionRevision), undefined, floorFields));
+      }
+      case 'search_brochures': {
+        if (!authority.grants.includes('query:brochure')) throw new Error('QUERY_DENIED');
+        const rows = await authorizedCatalogRows(request.buildingIds);
+        if (rows.length > 4) return { status: 'denied', facts: [] };
+        const matchedTopics = (Object.keys(brochureTopics) as (keyof typeof brochureTopics)[]).filter(key =>
+          Object.values(brochureTopics[key].fields).some(pattern => pattern.test(request.query))).slice(0, 2);
+        const topics = matchedTopics.length ? matchedTopics : ['delivery', 'height'] as const;
+        const buildingIds = rows.map(row => row.id);
+        const { evidence, knowledgeRevision } = rows.length === 1
+          ? await readKnowledgeTool(context, 'search_knowledge_base', { buildingIds, query: request.query,
+            extraQueries: topics.map(topic => brochureTopics[topic].query), limit: 8 })
+          : await readKnowledgeTool(context, 'compare_brochure_clauses', { buildingIds, topics });
+        const restored = await restoreKnowledgeCitations(context, evidence.evidence, knowledgeRevision);
+        if (!restored.citations.length) return ok([]);
+        if (!canExportBrochureMatrix(restored.liveEvidence, restored.citations, true, restored.unavailable)) throw new Error('QUERY_DENIED');
+        const readings = rows.length === 1 ? [{ buildingName: rows[0].name,
+          clauses: topics.map(topic => ({ topic, ...brochureCell(topic, restored.citations) })) }]
+          : buildBrochureMatrix({ buildingIds, topics }, restored.citations, new Map(rows.map(row => [row.id, row.name]))).buildings;
+        return ok(readings.flatMap(({ buildingName, clauses }) => clauses.flatMap(clause => {
+          if (clause.status !== 'disclosed') return [];
+          const sources = clause.sources.map(({ title, locator }) => [title, locator].filter(Boolean).join(' · '));
+          const chunks = new Set(clause.sources.map(source => source.chunkId));
+          const evidenceIds = restored.liveEvidence.filter(item => item.entityIds.some(id => chunks.has(id))).map(item => item.digest);
+          return formFact({ label: brochureTopics[clause.topic].label, value: clause.summary, subject: buildingName ?? undefined,
+            source: [...new Set(sources)].join('；'), modelAllowed: false }, [knowledgeRevision, ...evidenceIds]) ?? [];
+        })));
+      }
+      case 'search_research': {
+        // These publications include citywide comparisons. Limited catalog grants cannot acquire that scope via the report.
+        if (request.reportType !== 'occupier' && (!authority.allBuildings || !authority.allSubmarkets)) throw new Error('QUERY_DENIED');
+        const reportAuthority = await loadDataAuthority(client, actor, signal);
+        if (!reportAuthority.grants.includes('export:internal') || request.reportType !== 'occupier'
+          && (!reportAuthority.allBuildings || !reportAuthority.allSubmarkets)) throw new Error('QUERY_DENIED');
+        const edition = request.period?.replace('-', '') ?? (request.reportType === 'quarterly' ? researchEditions[0] : undefined);
+        const { result, evidence } = await readResearchReports(context, { query: request.query, reportType: request.reportType, edition });
+        if (!evidence.accessPolicies.length || !evidence.accessPolicies.every(policy => policy.exportAllowedAtRead
+          && policy.permissionRevision === reportAuthority.permissionRevision)) throw new Error('QUERY_DENIED');
+        return ok(result.table.rows.slice(0, 4).flatMap(({ cells }) => {
+          const label = cellText(cells.topic), value = cellText(cells.finding), report = cellText(cells.report);
+          if (!label || !value || !report) return [];
+          const pages = [...new Set([...(cellText(cells.citation) ?? '').matchAll(/(?:^|[^A-Z])P0*(\d+)\/S\d+/g)]
+            .map(([, page]) => page))];
+          const title = cellText(cells.type) === '北京写字楼季度研究' ? '高力国际北京甲级写字楼市场概览' : report;
+          const source = [title, pages.length ? `第 ${pages.join('、')} 页` : undefined].filter(Boolean).join(' · ');
+          return formFact({ label, value, source, period: cellText(cells.edition), modelAllowed: false }, [reportAuthority.permissionRevision, ...cells.finding.sourceIds]) ?? [];
+        }));
+      }
+    }
+  }
+
+  async function readEvidence(request: PitchEvidenceRequest): Promise<PitchEvidenceResult> {
+    return auditEvidence(request.tool, async () => {
+      const parsed = pitchEvidenceRequestSchema.safeParse(request);
+      if (!parsed.success) return { status: 'denied', facts: [] };
+      request = parsed.data;
+      try {
+        if (request.tool === 'same_building_transactions') request = { ...request, ...transactionDates(request.from, request.to) };
+        if ('query' in request && request.query && publicPitchModelText(request.query, true) !== request.query) {
+          return { status: 'denied', facts: [] };
+        }
+        await checkPitchAuthority(context, signal);
+        if (allowedMarkets && 'submarkets' in request && pitchMarketScope(request.submarkets)
+          .some(name => name !== '北京' && ![...allowedMarkets].some(allowed => marketName(allowed) === name))) {
+          return { status: 'denied', facts: [] };
+        }
+        const result = await readEvidenceData(request);
+        await checkPitchAuthority(context, signal);
+        if (result.status !== 'ok' || !result.facts.length) return result;
+        const version = digest(Buffer.from(JSON.stringify(result.facts.map(fact => fact.id))));
+        return { ...result, reference: signPitchEvidence({ request, version, permissionRevision: authority.permissionRevision }, actor.actorId) };
+      } catch (error) {
+        signal.throwIfAborted();
+        const { status } = errorDetails(error);
+        return { status: status === 401 || status === 403 ? 'denied' : 'error', facts: [] };
+      }
+    }, request.tool === 'search_buildings' ? request.relaxed : undefined);
+  }
+
+  async function replayEvidence(reference: PitchEvidenceReference) {
+    const parsed = pitchEvidenceReferenceSchema.parse(reference);
+    verifyPitchEvidence(parsed, actor.actorId);
+    if (parsed.permissionRevision !== authority.permissionRevision) throw new Error('PITCH_SOURCE_CHANGED');
+    const result = await readEvidence(parsed.request);
+    if (!result.reference || result.reference.version !== parsed.version) throw new Error('PITCH_SOURCE_CHANGED');
+    return result.facts;
   }
   const visualContext = { client: context.client, identity: context.actor, signal };
   async function readHandoff(input: HandoffRequest): Promise<ResolvedPitchHandoff> {
@@ -361,7 +543,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     return readNativeStacking(visualContext, buildingId, {}, language);
   }
   return {
-    searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking,
+    searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking, readEvidence, replayEvidence,
     async readBuildingPhotos(buildingIds) {
       const requested = new Set(buildingIds);
       const names = new Map((await getCatalog()).filter(row => requested.has(row.id)).map(row => [row.id, row.name]));

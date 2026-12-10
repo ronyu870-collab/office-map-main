@@ -1,17 +1,22 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Sparkles, Trash2, X } from 'lucide-react';
 import {
-  isNonOfficePitchScenario, MAX_PITCH_CANDIDATES, MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES,
+  isNonOfficePitchScenario, isOutlineSourcePage, MAX_PITCH_CANDIDATES, MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES,
+  pitchOutlinePlanSchema,
   type OutlineBuildingCandidate, type OutlineSlideDraft, type PitchOutlinePlan,
 } from '@/src/lib/pitch-v2/outline-types';
+import type { OutlineEditResult } from '@/src/lib/pitch-v2/outline-edit';
 import { isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
 import { UNCONFIRMED_GUIDED_COST_INPUT } from '@/src/lib/pitch-v2/cost-model';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
-import { MAX_LEASE_TERM_MONTHS, pitchVariants, type SlideKind } from '@/src/lib/pitch-v2/types';
+import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import { isConsultingDiagramKind, MAX_LEASE_TERM_MONTHS, pitchVariants, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { scenarioNames, slideNames, themeNames } from './labels';
 import { pitchRequest } from './client';
+import { LayoutThumbnail } from './LayoutThumbnail';
+import { createSlide, variantSlide } from './slide-templates';
 import styles from './workbench.module.css';
 
 type Props = { plan: PitchOutlinePlan; onChange: (value: PitchOutlinePlan) => void };
@@ -35,9 +40,10 @@ function BuildingPicker({ plan, onChange }: Props) {
   function remove(id: string) {
     const candidates = plan.candidates.filter(row => row.id !== id);
     // Remove only pages explicitly bound to the removed property.
-    const slides = plan.slides.filter(s => s.buildingId !== id);
-    onChange({ ...plan, candidates, slides: slides.length ? slides : [{ id: crypto.randomUUID(), kind: 'freeform',
-      variant: 'two-column-story', title: '选址建议', purpose: '记录本轮需确认的事项。' }] });
+    const slides = plan.slides.filter(s => s.buildingId !== id || isOutlineSourcePage(s));
+    if (slides.every(isOutlineSourcePage)) slides.unshift({ id: crypto.randomUUID(), kind: 'freeform',
+      variant: 'two-column-story', title: '选址建议', purpose: '记录本轮需确认的事项。' });
+    onChange({ ...plan, candidates, slides });
   }
   return <section className={styles.buildings}><h2>候选楼宇 <span>{plan.candidates.length}</span></h2>
     <ul>{plan.candidates.map(row => <li key={row.id}><div><strong>{row.name}</strong><small>{row.submarket}
@@ -54,16 +60,47 @@ function BuildingPicker({ plan, onChange }: Props) {
   </section>;
 }
 
-export function OutlineEditor({ plan, onChange }: Props) {
+const visualNames = { chart: '数据图表', table: '对照表', diagram: '咨询图示', photo: '配图', metrics: '关键指标',
+  cards: '要点', timeline: '时间轴', text: '图文' } as const;
+
+function outlineVisualLabel(slide: OutlineSlideDraft, template: PitchSlide) {
+  if (isOutlineSourcePage(slide)) return '引用来源';
+  if (isConsultingDiagramKind(slide.kind)) return slideNames[slide.kind];
+  if (slide.visualIntent) return visualNames[slide.visualIntent];
+  if (['chart-insight', 'cost-waterfall', 'renewal-relocation'].includes(slide.kind)) return visualNames.chart;
+  if (['comparison', 'cost-model', 'mep-esg'].includes(slide.kind)) return visualNames.table;
+  if (['timeline', 'workstream-roadmap'].includes(slide.kind)) return visualNames.timeline;
+  if (['location-schematic', 'stacking-plan', 'positioning-matrix', 'decision-matrix'].includes(slide.kind)) return visualNames.diagram;
+  if (['property-gallery', 'dual-showcase', 'monograph-spread'].includes(slide.kind) || ('image' in template && template.image)) return visualNames.photo;
+  return slideNames[slide.kind];
+}
+
+export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjusting?: (adjusting: boolean) => void }) {
   const scenario = plan.scenario ?? pitchIntent(plan.prompt).scenario;
   const internal = isNonOfficePitchScenario(scenario);
   const document = scenario === 'general-document';
   const [kind, setKind] = useState<SlideKind>('freeform');
   const [after, setAfter] = useState('');
+  const [instruction, setInstruction] = useState('');
+  const instructionId = useId();
+  const [adjustment, setAdjustment] = useState<{ pending?: boolean; error?: boolean; message: string }>();
+  const pending = useRef<AbortController | null>(null);
+  const composing = useRef(false);
+  const latestPlan = useRef(plan);
+  useLayoutEffect(() => { latestPlan.current = plan; }, [plan]);
+  useEffect(() => () => {
+    if (pending.current) {
+      pending.current.abort();
+      pending.current = null;
+      onAdjusting?.(false);
+    }
+  }, [onAdjusting]);
+  const examples = useMemo(() => createSampleSiteSelectionDeck().slides, []);
+  const currentBodyCount = plan.slides.filter(slide => !isOutlineSourcePage(slide)).length;
   const canAdd = plan.slides.length < MAX_PITCH_OUTLINE_PAGES
-    && (document || plan.slides.filter(slide => !slide.handoffEvidence && !slide.aiEvidence).length < MAX_PITCH_OUTLINE_BODY_PAGES);
+    && (document || currentBodyCount < MAX_PITCH_OUTLINE_BODY_PAGES);
   const inserted = useRef<string | null>(null);
-  const inputRefs = useRef(new Map<string, HTMLInputElement>());
+  const inputRefs = useRef(new Map<string, HTMLTextAreaElement>());
   useEffect(() => {
     if (inserted.current) { inputRefs.current.get(inserted.current)?.focus(); inserted.current = null; }
   }, [plan.slides]);
@@ -81,6 +118,44 @@ export function OutlineEditor({ plan, onChange }: Props) {
     const slides = [...plan.slides];
     [slides[i], slides[i + by]] = [slides[i + by], slides[i]];
     onChange({ ...plan, slides });
+  }
+  async function adjustOutline() {
+    const text = instruction.trim();
+    if (text.length < 2 || pending.current || composing.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    onAdjusting?.(true);
+    setAdjustment({ pending: true, message: '正在调整大纲…' });
+    try {
+      const { slides } = await pitchRequest<OutlineEditResult>('outline-edit', {
+        instruction: text, scenario, language: plan.language, modelWithheld: plan.modelWithheld, slides: plan.slides,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (latestPlan.current !== plan) {
+        setAdjustment({ error: true, message: '大纲已更新，请按当前版本重试。' });
+        return;
+      }
+      const bodyCount = slides.filter(slide => !isOutlineSourcePage(slide)).length;
+      const resized = slides.length !== plan.slides.length && !document;
+      const updated = pitchOutlinePlanSchema.parse({ ...plan, slides, pageCount: resized ? bodyCount : plan.pageCount });
+      onChange(updated);
+      setInstruction(value => value.trim() === text ? '' : value);
+      setAdjustment({ message: '大纲已调整' });
+    } catch (error) {
+      if (!controller.signal.aborted) setAdjustment({ error: true, message: error instanceof Error && 'status' in error
+        ? error.message : '未能调整大纲，原大纲已保留。请重试。' });
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        onAdjusting?.(false);
+      }
+    }
+  }
+  function cancelAdjustment() {
+    pending.current?.abort();
+    pending.current = null;
+    onAdjusting?.(false);
+    setAdjustment({ message: '已取消调整' });
   }
   function add() {
     if (!canAdd) return;
@@ -101,40 +176,70 @@ export function OutlineEditor({ plan, onChange }: Props) {
     if (parsed.submarkets.length) items.push({ label: '目标商圈', value: parsed.submarkets.join('、') });
     const area = plan.authoring && plan.assumptions.areaSqm === UNCONFIRMED_GUIDED_COST_INPUT
       && !plan.briefMaterial?.areaSqm && !plan.confirmedCostFields?.includes('areaSqm') ? undefined : plan.assumptions.areaSqm;
-    if (!parsed.quarterlyBrief && area) items.push({ label: '测算面积', value: `${area.toLocaleString('zh-CN')} ㎡` });
+    const estimated = plan.areaEstimate && !plan.confirmedCostFields?.includes('areaSqm');
+    if (!parsed.quarterlyBrief && area) items.push({ label: estimated ? '估算面积' : '测算面积', value: `${area.toLocaleString('zh-CN')} ㎡` });
     if (parsed.unitBudget) items.push({ label: '预算上限', value: `${parsed.unitBudget} 元/㎡/${parsed.unitPeriod}` });
     else if (parsed.monthlyTotal) items.push({ label: '月度预算', value: `${parsed.monthlyTotal.toLocaleString('zh-CN')} 元` });
     if (parsed.move) items.push({ label: '目标迁入', value: parsed.move });
     if (plan.quarterLabel) items.push({ label: '数据季度', value: plan.quarterLabel });
     return items;
-  }, [internal, scenario, plan.prompt, plan.authoring, plan.briefMaterial?.areaSqm, plan.assumptions.areaSqm, plan.confirmedCostFields, plan.quarterLabel]);
+  }, [internal, scenario, plan.prompt, plan.authoring, plan.areaEstimate, plan.briefMaterial?.areaSqm, plan.assumptions.areaSqm, plan.confirmedCostFields, plan.quarterLabel]);
 
   return <>
     <h1>确认提案大纲</h1>
-    {plan.pageCount !== undefined && <p role="status">大纲 {plan.slides.length} 页{plan.pageCount !== plan.slides.length
-      ? ` · 目标 ${plan.pageCount} 页` : plan.pageCount === 18 ? ' · 详案' : ''}</p>}
+    {plan.pageCount !== undefined && plan.pageCount !== currentBodyCount
+      && <p role="status">目标 {plan.pageCount} 页</p>}
     {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>
       {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>}
     <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
       onChange={e => onChange({ ...plan, title: e.target.value, manualTitle: true })}/></label>
     <div className={styles.columns}><section className={styles.pages}><h2>页面顺序 <span>{plan.slides.length} 页</span></h2>
-      <ol>{plan.slides.map((slide, i) => <li key={slide.id}>
-        <span className={styles.number}>{String(i + 1).padStart(2, '0')}</span>
-        <div className={styles.pageFields}><input required aria-label={'第 ' + (i + 1) + ' 页标题'} value={slide.title} maxLength={160}
-          ref={el => { if (el) inputRefs.current.set(slide.id, el); else inputRefs.current.delete(slide.id); }}
-          onChange={e => updateSlide(slide.id, { title: e.target.value, manualTitle: true,
-            ...(slide.customTopic && { customTopic: e.target.value }) })} />
-          <input required aria-label={'第 ' + (i + 1) + ' 页要点'} value={slide.purpose} placeholder="这一页希望回答什么问题？" maxLength={300}
-            onChange={e => updateSlide(slide.id, { purpose: e.target.value, manualPurpose: true })} /></div>
-        <div className={styles.actions}>
-          <button type="button" aria-label={'上移第 ' + (i + 1) + ' 页'} disabled={!i} onClick={() => move(i, -1)}><ArrowUp size={16}/></button>
-          <button type="button" aria-label={'下移第 ' + (i + 1) + ' 页'} disabled={i === plan.slides.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16}/></button>
-          <button type="button" aria-label={'删除第 ' + (i + 1) + ' 页'} disabled={plan.slides.length === 1}
-            onClick={() => onChange({ ...plan, slides: plan.slides.filter(s => s.id !== slide.id) })}><Trash2 size={16}/></button>
-        </div></li>)}</ol>
+      <div className={styles.outlineAdjustment}>
+        <label htmlFor={instructionId}>一句话 AI 调大纲</label>
+        <div className={styles.outlineAdjustmentRow}>
+          <input id={instructionId} value={instruction} maxLength={600} placeholder="把季度走势放在案例前，整套压到 8 页"
+            onChange={event => setInstruction(event.currentTarget.value)}
+            onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || composing.current || event.nativeEvent.keyCode === 229) return;
+              event.preventDefault(); void adjustOutline();
+            }} />
+          {adjustment?.pending
+            ? <button className={styles.textAction} type="button" onClick={cancelAdjustment}>取消调整</button>
+            : <button className={styles.primary} type="button" disabled={instruction.trim().length < 2}
+              onClick={() => void adjustOutline()}><Sparkles size={16} aria-hidden="true"/>调整大纲</button>}
+        </div>
+        {adjustment && <p role={adjustment.error ? 'alert' : 'status'}>{adjustment.message}</p>}
+      </div>
+      <ol>{plan.slides.map((slide, i) => {
+        const source = isOutlineSourcePage(slide);
+        const template = variantSlide(createSlide(slide.kind, slide.id, examples, plan.language), slide.variant as PitchSlide['variant']);
+        return <li key={slide.id}>
+          <div className={styles.pageThumbnail} role="img" aria-label={`第 ${i + 1} 页版式预览`}>
+            <LayoutThumbnail slide={template} themeId={plan.themeId} language={plan.language} />
+          </div>
+          <div className={styles.pageFields}>
+            <div className={styles.pageLabel}><span className={styles.number}>{String(i + 1).padStart(2, '0')}</span>
+              <span>{outlineVisualLabel(slide, template)}</span></div>
+            <textarea rows={1} required readOnly={source} aria-label={'第 ' + (i + 1) + ' 页标题'} value={slide.title} maxLength={160}
+            ref={el => { if (el) inputRefs.current.set(slide.id, el); else inputRefs.current.delete(slide.id); }}
+            onChange={e => updateSlide(slide.id, { title: e.target.value, manualTitle: true,
+              ...(slide.customTopic && { customTopic: e.target.value }) })} />
+            {slide.coreClaim && slide.coreClaim !== slide.title && slide.coreClaim !== slide.purpose && <p>{slide.coreClaim}</p>}
+            <textarea rows={2} required readOnly={source} aria-label={'第 ' + (i + 1) + ' 页要点'} value={slide.purpose} placeholder="这一页希望回答什么问题？" maxLength={300}
+              onChange={e => updateSlide(slide.id, { purpose: e.target.value, manualPurpose: true })} /></div>
+          <div className={styles.actions}>
+            <button type="button" aria-label={'上移第 ' + (i + 1) + ' 页'} disabled={source || !i} onClick={() => move(i, -1)}><ArrowUp size={16}/></button>
+            <button type="button" aria-label={'下移第 ' + (i + 1) + ' 页'} disabled={source || i === plan.slides.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16}/></button>
+            <button type="button" aria-label={'删除第 ' + (i + 1) + ' 页'} disabled={source || currentBodyCount <= 1}
+              onClick={() => onChange({ ...plan, slides: plan.slides.filter(s => s.id !== slide.id) })}><Trash2 size={16}/></button>
+          </div>
+        </li>;
+      })}</ol>
       <div className={styles.add}><select aria-label="新增页类型" value={kind} onChange={e => setKind(e.target.value as SlideKind)}>
-        {Object.entries(slideNames).filter(([key]) => !document || isBusinessSlideKind(key as SlideKind)).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+        {Object.entries(slideNames).filter(([key]) => !document || isBusinessSlideKind(key as SlideKind) || isConsultingDiagramKind(key))
+          .map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
           <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>
         <button type="button" onClick={add} disabled={!canAdd}>＋ 加一页</button></div>
@@ -146,6 +251,8 @@ export function OutlineEditor({ plan, onChange }: Props) {
           <label key={key}>{label}<input type="number" required step="any" min={key === 'areaSqm' || key === 'termMonths' ? 0.01 : 0}
             max={key === 'termMonths' ? MAX_LEASE_TERM_MONTHS : undefined} value={Number.isFinite(plan.assumptions[key]) ? plan.assumptions[key] : ''}
             onChange={e => updateAssumption(key, e.target.valueAsNumber)} /></label>)}
+        {!internal && plan.areaEstimate && !plan.confirmedCostFields?.includes('areaSqm') && <button type="button" className={styles.textAction}
+          onClick={() => updateAssumption('areaSqm', plan.assumptions.areaSqm)}>确认估算面积</button>}
         {!internal && plan.briefMaterial && (['monthlyBudget', 'rentBudget'] as const).map(key => {
           const material = plan.briefMaterial!;
           if (material[key] === undefined) return null;

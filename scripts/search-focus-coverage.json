@@ -754,7 +754,8 @@
     ],
     "file": "src/components/pitch-v2/__tests__/OutlineEditor.search-focus.test.tsx",
     "cases": [
-      "preserves building search focus, caret and Chinese composition across delayed, empty and added results"
+      "preserves building search focus, caret and Chinese composition across delayed, empty and added results",
+      "keeps outline instructions focused through Chinese composition, pending edits, and failed revisions"
     ]
   },
   {

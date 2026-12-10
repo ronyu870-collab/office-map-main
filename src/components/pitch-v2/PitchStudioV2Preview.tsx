@@ -1,32 +1,35 @@
 'use client';
 
-import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
+import { isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
-import { bidPageNames, createBidPage, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
+import { bidPageNames, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
 import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, LayoutTemplate, Play, Plus, Star, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { pitchFallbackPageIds, type PitchGenerationOutline, type PitchSlideReady } from '@/src/lib/pitch-v2/generation-stream';
+import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
 import type { OutlineBuildingCandidate, PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
 import { refinePitchDeck, type RefinePitchRequest, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import type { PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import { collectPitchGaps, isRefineSourcePage, type PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
 import { cleanRefineHistoryText, MAX_REFINE_CONTEXT_TURNS, MAX_SAVED_REFINE_TURNS, sanitizeRefineTurn, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
-import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import { isPlausiblePitchImage, pitchBrowserImageSource, pitchImageProbeKey, pitchMediaFallback, pitchSlideImageUrls, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import { currentLeaseCostAssumptions } from '@/src/lib/pitch-v2/cost-model';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { copyPitchPages, movePitchPage, removePitchPages } from '@/src/lib/pitch-v2/page-order';
 import { presentationFromDeck, presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
 import { isFlagshipTheme, pitchThemes } from '@/src/lib/pitch-v2/themes';
 import {
-  MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchSlideSchema, pitchThemeIds, pitchVariants,
+  isConsultingDiagramKind, MAX_LEASE_COST_SCENARIO, MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchSlideSchema, pitchThemeIds, pitchVariants,
   type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind,
 } from '@/src/lib/pitch-v2/types';
 import { auditPitchDeck, autoFixPitchDeck, hasPitchVisualRegression, splitPitchDeckPage, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
-import { samplePhotos, SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
+import { SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
 import { DeckOverview } from './DeckOverview';
+import { createSlide, variantSlide } from './slide-templates';
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { checkPitchBeforeSend, type CriticIssue } from '@/src/lib/pitch-v2/executive-critic';
 import { canInsertTeamSlide, reusablePitchSlide, type TeamSlide } from '@/src/lib/pitch-v2/team-slides';
@@ -35,7 +38,7 @@ import { SlideFrame } from './SlideFrame';
 import { useTeamSlides } from './useTeamSlides';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
-import { pitchDownload, pitchRequest, pitchStream, usePitchRequestLifetime } from './client';
+import { pitchDownload, pitchRefineStream, pitchRequest, pitchStream, usePitchRequestLifetime } from './client';
 import type { PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { InterviewNotices } from './GuidedInterview';
 import styles from './pitch-v2.module.css';
@@ -47,9 +50,25 @@ const slideGroups = [
   { name: '数据与决策', kinds: ['executive-summary', 'market-overview', 'scenario-options', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
   { name: '项目展示', kinds: ['project-highlights', 'spotlight', 'dual-showcase', 'case-study', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
   { name: '财务与自由', kinds: ['cost-model', 'fee-structure', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
+  { name: '咨询图示', kinds: ['process-flow', 'funnel-stages', 'matrix-2x2', 'layered-architecture', 'pros-cons-split'] },
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
+const isRetrievedPage = (id: string) => id.startsWith(PITCH_EVIDENCE_PAGE_ID);
+
+function RetrievedEvidenceView({ slide }: { slide: Extract<PitchSlide, { kind: 'freeform' }> }) {
+  return <article className={styles.retrievedEvidence} aria-label={slide.title}>
+    <h2>{plainPitchText(slide.title)}</h2>
+    {slide.sections.map((section, index) => <section key={index}>
+      <h3>{plainPitchText(section.heading)}</h3>
+      <p>{plainPitchText(section.body)}</p>
+    </section>)}
+    {slide.sourceNote && <p>{plainPitchText(slide.sourceNote)}</p>}
+  </article>;
+}
+
 const layoutNames: Record<PitchSlide['variant'], string> = {
+  'stage-sequence': '阶段流程', 'stage-taper': '转化漏斗', 'strategy-quadrants': '战略四象限',
+  'layer-stack': '分层架构', 'paired-columns': '双面对照',
   'colliers-editorial': '高力画册封面', 'colliers-midnight': '高力深蓝权威', 'colliers-horizon': '高力通幅视界',
   'colliers-agenda': '高力图文目录', 'clean-index': '极简纯排目录',
   'colliers-light': '高力留白章节',
@@ -85,6 +104,8 @@ const layoutNames: Record<PitchSlide['variant'], string> = {
   'three-pillar-verdict': '三项权衡', 'weighted-bars': '加权评分',
 };
 const bidLayoutEnglish: Partial<Record<PitchSlide['variant'], string>> = {
+  'stage-sequence': 'Process flow', 'stage-taper': 'Conversion funnel', 'strategy-quadrants': 'Strategy matrix',
+  'layer-stack': 'Layered architecture', 'paired-columns': 'Trade-offs',
   'colliers-editorial': 'Colliers Editorial', 'colliers-midnight': 'Colliers Midnight', 'colliers-horizon': 'Colliers Horizon',
   'colliers-agenda': 'Colliers Agenda', 'clean-index': 'Clean Index',
   'colliers-light': 'Colliers Light',
@@ -102,12 +123,6 @@ const bidLayoutEnglish: Partial<Record<PitchSlide['variant'], string>> = {
   'detail-pair': 'Architecture spread', 'detail-pair-tall': 'Tall detail photographs',
 };
 
-type DecisionSlide = Extract<PitchSlide, { kind: 'decision-matrix' }>;
-const decisionPillars = () => ['核心优势', '潜在风险', '谈判重点'].map(heading => ({ heading, body: '填写判断依据' }));
-const decisionScores = () => ({
-  dimensions: [{ label: '空间适配', weight: 60 }, { label: '租赁成本', weight: 40 }],
-  options: ['方案一', '方案二'].map(name => ({ name, scores: [0, 0] })),
-});
 type CostSlide = Extract<PitchSlide, { kind: 'cost-model' }>;
 type ExportFormat = 'pptx' | 'pdf';
 
@@ -123,99 +138,31 @@ function slideSummary(slide: PitchSlide) {
     case 'chart-insight': return slide.chart.unit;
     case 'spotlight': return slide.buildingName;
     case 'comparison': return slide.options.map(({ name }) => name).join(' · ');
-    case 'cost-model': return `${slide.candidates.length} 个方案 · ${slide.assumptions.termMonths} 个月`;
+    case 'cost-model': return `${slide.candidates.length} 个方案 · ${currentLeaseCostAssumptions(slide).termMonths} 个月`;
     case 'timeline': return `${slide.milestones.length} 个关键节点`;
     case 'freeform': return slide.sections[0].heading;
     case 'chapter-divider': return slide.verdict;
     case 'kpi-showcase': return slide.conclusion;
     case 'property-gallery': return slide.properties.map(({ name }) => name).join(' · ');
     case 'decision-matrix': return slide.conclusion;
+    case 'process-flow': case 'funnel-stages': case 'matrix-2x2': case 'layered-architecture': case 'pros-cons-split':
+      return slide.diagram.nodes[slide.diagram.focusIndex ?? 0]?.heading;
   }
 }
 
-function createSlide(kind: SlideKind, id: string, examples: PitchSlide[], language?: PitchLanguage): PitchSlide {
-  if (isBidKind(kind)) return createBidPage(kind, id, language);
-  if (isColliersBidKind(kind)) return { ...createColliersBidSlide(kind, id, language), title: slideNames[kind] };
-  const base = { id, title: slideNames[kind] };
-  const example = examples.find(slide => slide.kind === kind);
-  if (example) return { ...example, ...base, subtitle: undefined };
-  if (isCommercialKind(kind)) return createCommercialTemplate(kind, base.id, base.title);
-  const note = { heading: '要点标题', body: '在此填写内容。' };
-  switch (kind) {
-    case 'cover': return {
-      ...base, kind, variant: 'atelier-editorial',
-      subtitle: '提案期次', recommendation: '填写本次提案的核心建议。', image: pitchPhotos.dawn,
-      meta: ['提案类型', '目标面积', '对标区位', '计划迁入'].map(label => ({ label, value: '—' })),
-    };
-    case 'agenda': return {
-      ...base, kind, variant: 'colliers-agenda',
-      subtitle: '北京核心区商业地产提案', activeIndex: 0, image: colliersDefaultMedia('agenda'),
-      items: [
-        { title: '项目理解与核心诉求', summary: '对齐面积配置、预算与核心决策条件' },
-        { title: '市场洞察与议价窗口', summary: '拆解核心商圈租金走势、空置格局与新增供给' },
-        { title: '候选楼宇与空间比选', summary: '短名单硬件标准、通勤可达性与交付核验' },
-        { title: '全周期租赁成本测算', summary: '统一口径对比续租与搬迁三年总成本及现金流' },
-        { title: '谈判策略与推进计划', summary: '明确比价筹码、免租补贴诉求与落地节点' },
-      ],
-    };
-    case 'executive-summary': return {
-      ...base, kind, variant: 'board-brief', verdict: '填写本轮决策建议。',
-      metrics: ['面积', '月度预算'].map(label => ({ label, value: '—' })), target: { label: '目标迁入', value: '待确认' },
-      rationale: ['区位与来访', '空间与成本'].map(heading => ({ heading, body: '填写推荐依据。' })),
-      actions: ['确认带看名单', '统一询价', '核对交付'].map(heading => ({ heading, body: '填写行动要求。' })),
-    };
-    case 'dual-showcase': return {
-      ...base, kind, variant: 'side-by-side', takeaway: '填写两栋楼宇的取舍建议。', takeawayMetric: '—',
-      properties: ['楼宇一', '楼宇二'].map((name, index) => ({
-        name, submarket: '商圈', tagline: '填写楼宇定位', recommended: index === 0,
-        image: index === 0 ? pitchPhotos.facade : pitchPhotos.wangjing, specs: '商圈 · 楼宇规格', headlineMetric: '—',
-        facts: ['面积', '租金', '物业费', '免租期'].map(label => ({ label, value: '—', ratio: 0 })),
-        strength: '填写核心优势。', watchout: '填写谈判重点。',
-      })),
-    };
-    case 'key-points': return { ...base, kind, variant: 'structured-grid', points: [note, { ...note }] };
-    case 'chart-insight': return {
-      ...base, kind, variant: 'kpi-band-chart', insights: [note],
-      chart: { type: 'bar', unit: '数量', categories: ['项目一'], series: [{ name: '数量', values: [0] }] },
-    };
-    case 'spotlight': return {
-      ...base, kind, variant: 'data-only', buildingName: '楼宇名称',
-      facts: [{ label: '区位', value: '—' }, { label: '目标单元', value: '—' }], highlights: [note],
-    };
-    case 'comparison': return {
-      ...base, kind, variant: 'matrix-table',
-      columns: [{ key: 'location', label: '商圈' }, { key: 'notes', label: '现场重点' }],
-      options: [{ name: '楼宇一', values: {} }, { name: '楼宇二', values: {} }],
-    };
-    case 'cost-model': return {
-      ...base, kind, variant: 'executive-ledger',
-      assumptions: { areaSqm: 900, termMonths: 36, fitOutPerSqm: 0, depositMonths: 3 },
-      candidates: ['方案一', '方案二'].map(buildingName => ({
-        buildingName, submarket: '—', quoteRentPerSqmDay: 0, managementFeePerSqmMonth: 0, rentFreeMonths: 0, annualEscalationPct: 0,
-      })),
-    };
-    case 'timeline': return {
-      ...base, kind, variant: 'milestone-track',
-      milestones: [{ period: '第 1 周', ...note }, { period: '第 2 周', ...note }],
-    };
-    case 'freeform': return { ...base, kind, variant: 'gallery-strip', sections: [note, { ...note }] };
-    case 'chapter-divider': return {
-      ...base, kind, variant: 'dark-split', chapter: 1, verdict: '填写本章主张', agenda: ['填写下一步关注重点'],
-    };
-    case 'kpi-showcase': return {
-      ...base, kind, variant: 'hero-four-up', conclusion: '填写指标结论',
-      metrics: ['面积', '租期', '月度预算', '交付日期'].map(label => ({ label, value: '—' })),
-    };
-    case 'property-gallery': return {
-      ...base, kind, variant: 'three-up-cards', properties: ['楼宇一', '楼宇二', '楼宇三'].map((name, i) => ({
-        name, recommended: i === 0, image: samplePhotos[i], facts: [{ label: '商圈', value: '—' }, { label: '面积', value: '—' }],
-      })),
-    };
-    case 'decision-matrix': return {
-      ...base, kind, variant: 'three-pillar-verdict', conclusion: '填写优先推进的方向',
-      pillars: decisionPillars(), matrix: decisionScores(),
-    };
-  }
+function insertTemplate(slide: PitchSlide, id: string, language?: PitchLanguage): PitchSlide {
+  if (slide.kind === 'location-schematic') return createCommercialTemplate(slide.kind, id, slide.title);
+  if (!isConsultingDiagramKind(slide.kind) || !('diagram' in slide)) return { ...slide, id };
+  const draft = structuredClone({ ...slide, id, title: pitchCopy(language, slideNames[slide.kind], bidLayoutEnglish[slide.variant] ?? slideNames[slide.kind]) });
+  draft.diagram.nodes = draft.diagram.nodes.map((_node, index) => ({
+    heading: pitchCopy(language, `要点 ${index + 1}`, `Point ${index + 1}`),
+    body: pitchCopy(language, '待补充', 'To add'),
+  }));
+  delete draft.diagram.focusIndex;
+  if (draft.kind === 'matrix-2x2') draft.diagram.axes = {
+    x: pitchCopy(language, '横轴', 'Horizontal axis'), y: pitchCopy(language, '纵轴', 'Vertical axis'),
+  };
+  return draft;
 }
 
 const assumptionFields: { key: keyof LeaseCostAssumptions; label: string; positive?: boolean; max?: number }[] = [
@@ -266,42 +213,71 @@ function NumberField({ label, name, value, min = 0, positive, max, placeholder, 
   </label>;
 }
 
+function CostCandidateName({ index, value, onChange }: { index: number; value: string; onChange: (value: string) => void }) {
+  const [draft, setDraft] = useState(() => ({ value, text: value }));
+  if (draft.value !== value) setDraft({ value, text: value });
+  return <label className={styles.numberField}>
+    <span>楼宇名称</span>
+    <input aria-label={`测算楼宇 ${index + 1} 名称`} value={draft.text} onChange={event => {
+      const text = event.currentTarget.value;
+      const name = text.trim();
+      setDraft({ value: name || value, text });
+      if (name && name !== value) onChange(name);
+    }} onBlur={() => setDraft({ value, text: value })} />
+  </label>;
+}
+
 function CostParameters({ slide, onChange }: { slide: CostSlide; onChange: (slide: CostSlide) => void }) {
+  const hasScenario = Boolean(slide.scenarioAssumptions);
+  const effective = currentLeaseCostAssumptions(slide);
   function editCandidate(index: number, patch: Partial<LeaseCostCandidate>) {
-    onChange({ ...slide, candidates: slide.candidates.map((candidate, i) => i === index ? { ...candidate, ...patch } : candidate) });
+    const recommendedBuilding = patch.buildingName !== undefined && slide.recommendedBuilding === slide.candidates[index].buildingName
+      ? patch.buildingName : slide.recommendedBuilding;
+    onChange({ ...slide, recommendedBuilding,
+      candidates: slide.candidates.map((candidate, i) => i === index ? { ...candidate, ...patch } : candidate) });
+  }
+
+  function parameters(scenario: boolean, label: string, includeBudget: boolean) {
+    const assumptions = scenario ? effective : slide.assumptions;
+    return <div className={styles.parameters} role="group" aria-label={label}>
+      {assumptionFields.map(({ key, label, positive, max }) => <NumberField key={key} label={label}
+        positive={positive} max={scenario ? MAX_LEASE_COST_SCENARIO[key] : max} value={assumptions[key]}
+        onChange={value => {
+          if (value === undefined) return;
+          if (scenario) onChange({ ...slide, scenarioAssumptions: { ...slide.scenarioAssumptions, [key]: value } });
+          else onChange({ ...slide, assumptions: { ...slide.assumptions, [key]: value } });
+        }} />)}
+      {includeBudget && slide.budget !== undefined && <NumberField label="全期预算 元" value={slide.budget}
+        onChange={budget => onChange({ ...slide, budget })} />}
+    </div>;
   }
 
   return <div className={styles.costControls}>
-    <div className={styles.parameters} role="group" aria-label="成本测算参数">
-      {assumptionFields.map(({ key, label, positive, max }) => (
-        <NumberField key={key} label={label} positive={positive} max={max} value={slide.assumptions[key]}
-          onChange={value => {
-            if (value !== undefined) onChange({ ...slide, assumptions: { ...slide.assumptions, [key]: value } });
-          }} />
-      ))}
-      {slide.budget !== undefined && <NumberField label="全期预算 元" value={slide.budget}
-        onChange={budget => onChange({ ...slide, budget })} />}
-    </div>
+    {hasScenario ? <div className={styles.costScenario}>
+      <div className={styles.costScenarioHeading}>
+        <strong>当前情景</strong>
+        <button type="button" className={styles.textButton}
+          onClick={() => onChange({ ...slide, scenarioAssumptions: undefined })}>恢复基准</button>
+      </div>
+      {parameters(true, '当前情景参数', true)}
+      <details>
+        <summary className={styles.textButton}>基准参数<ChevronDown size={15} aria-hidden="true" /></summary>
+        {parameters(false, '基准参数', false)}
+      </details>
+    </div> : parameters(false, '成本测算参数', true)}
     <details className={styles.candidateEditor} data-pitch-layer>
       <summary className={styles.textButton}>调整楼宇条款<ChevronDown size={15} aria-hidden="true" /></summary>
       <div className={styles.candidateFields}>
         {slide.candidates.map((candidate, index) => <fieldset key={index}>
           <legend>{candidate.buildingName || `方案 ${index + 1}`}</legend>
-          <label className={styles.numberField}>
-            <span>楼宇名称</span>
-            <input aria-label={`测算楼宇 ${index + 1} 名称`} defaultValue={candidate.buildingName}
-              onChange={event => {
-                if (event.target.value.trim()) editCandidate(index, { buildingName: event.target.value });
-              }}
-              onBlur={event => { event.currentTarget.value = candidate.buildingName; }} />
-          </label>
+          <CostCandidateName index={index} value={candidate.buildingName} onChange={buildingName => editCandidate(index, { buildingName })} />
           {candidateFields.map(({ key, label, min }) => <NumberField key={key} label={label}
             name={`${candidate.buildingName} ${label}`} min={min} value={candidate[key]}
             onChange={value => {
               if (value !== undefined) editCandidate(index, { [key]: value });
             }} />)}
           <NumberField label="装修 元/㎡" name={`${candidate.buildingName} 装修 元/㎡`}
-            value={candidate.fitOutPerSqm} placeholder={String(slide.assumptions.fitOutPerSqm)}
+            value={candidate.fitOutPerSqm} placeholder={String(effective.fitOutPerSqm)}
             onChange={fitOutPerSqm => editCandidate(index, { fitOutPerSqm })} />
         </fieldset>)}
       </div>
@@ -357,32 +333,6 @@ function ThemeMenu({ themeId, onChange }: { themeId: PitchThemeId; onChange: (id
   </div></ToolbarMenu>;
 }
 
-function variantSlide(slide: PitchSlide, variant: PitchSlide['variant']): PitchSlide {
-  if (slide.kind === 'decision-matrix') return {
-    ...slide, variant: variant as DecisionSlide['variant'],
-    pillars: variant === 'three-pillar-verdict' ? slide.pillars ?? decisionPillars() : slide.pillars,
-    matrix: variant === 'weighted-bars' ? slide.matrix ?? decisionScores() : slide.matrix,
-  };
-  if (slide.kind === 'cover' && !slide.image) {
-    if (variant === 'colliers-editorial') return { ...slide, variant, image: colliersDefaultMedia('cover-editorial') };
-    if (variant === 'colliers-midnight') return { ...slide, variant, image: colliersDefaultMedia('cover-midnight') };
-    if (variant === 'colliers-horizon') return { ...slide, variant, image: colliersDefaultMedia('cover-horizon') };
-  }
-  if (slide.kind === 'agenda' && variant === 'colliers-agenda' && !slide.image) {
-    return { ...slide, variant, image: colliersDefaultMedia('agenda') };
-  }
-  if (slide.kind === 'chapter-divider' && !slide.image) {
-    if (variant === 'colliers-midnight') return { ...slide, variant, image: colliersDefaultMedia('divider-midnight') };
-    if (variant === 'colliers-light') return { ...slide, variant, image: colliersDefaultMedia('divider-light') };
-  }
-  if (slide.kind === 'closing-contact' && !slide.image) {
-    if (variant === 'colliers-signature') return { ...slide, variant, image: colliersDefaultMedia('closing-signature') };
-    if (variant === 'colliers-advisory') return { ...slide, variant, image: colliersDefaultMedia('closing-advisory') };
-  }
-  // Choices come from this slide kind's variant list.
-  return { ...slide, variant } as PitchSlide;
-}
-
 function LayoutMenu({ slide, themeId, language, onChange }: { slide: PitchSlide; themeId: PitchThemeId; language?: PitchLanguage; onChange: (slide: PitchSlide) => void }) {
   const variants: readonly PitchSlide['variant'][] = pitchVariants[slide.kind];
   return <ToolbarMenu label={<><LayoutTemplate size={17} aria-hidden="true" />换一种排法</>}>
@@ -413,7 +363,8 @@ function TemplateGallery({ themeId, language, business, onInsert, team, onOpen, 
     }).slice(0, 2), [examples]);
   const tiles = useMemo(() => slideGroups.map(group => ({
     name: business && group.name === '财务与自由' ? '自由内容' : group.name,
-    slides: business ? group.kinds.filter(isBusinessSlideKind).map(kind => createBusinessSlide(kind, kind, themeId, language))
+    slides: business ? group.kinds.flatMap(kind => isBusinessSlideKind(kind) ? [createBusinessSlide(kind, kind, themeId, language)]
+      : isConsultingDiagramKind(kind) ? [createSlide(kind, kind, examples, language)] : [])
       : group.kinds.map(kind => createSlide(kind, kind, examples, language)),
   })).filter(group => group.slides.length), [business, examples, language, themeId]);
   const eligible = team.filter(({ slide }) => canInsertTeamSlide(slide, business));
@@ -466,12 +417,13 @@ function TemplateGallery({ themeId, language, business, onInsert, team, onOpen, 
           <div className={styles.templateGrid}>
             {group.slides.map(slide => <button key={slide.kind} type="button" className={styles.templateTile}
               onClick={() => {
-                const id = crypto.randomUUID();
-                onInsert(slide.kind === 'location-schematic' ? createCommercialTemplate(slide.kind, id, slide.title) : { ...slide, id }, true);
+                onInsert(insertTemplate(slide, crypto.randomUUID(), language), true);
                 dismiss();
               }}>
               <LayoutThumbnail slide={slide} themeId={themeId} language={language} />
-              <span>{isBidKind(slide.kind) ? pitchCopy(language, bidPageNames[slide.kind][0], bidPageNames[slide.kind][1]) : slide.title}</span>
+              <span>{isBidKind(slide.kind) ? pitchCopy(language, bidPageNames[slide.kind][0], bidPageNames[slide.kind][1])
+                : isConsultingDiagramKind(slide.kind) ? pitchCopy(language, slideNames[slide.kind], bidLayoutEnglish[slide.variant] ?? slideNames[slide.kind])
+                  : slide.title}</span>
             </button>)}
           </div>
         </section>)}</div>
@@ -490,6 +442,12 @@ function filenameFrom(disposition: string | null, format: ExportFormat) {
 
 const MAX_HISTORY = 40;
 type RefineTurn = PersistedRefineTurn & { refinedDeck?: PitchDeck };
+
+function refineProgressText(progress?: PitchRefineProgress) {
+  if (!progress) return '正在改稿…';
+  if (progress.type === 'progress') return `已处理 ${progress.completed} / ${progress.total} 页`;
+  return { coordinator: '正在梳理整套提案…', editing: '正在逐页调整…', validation: '正在核对改动…' }[progress.stage];
+}
 type PendingRefine = Pick<RefinePitchResult, 'deck' | 'focusSlideId'> & {
   sourceSlideId: string; revision: number; input: string; turn: RefineTurn; gapId?: string; previewPageIds?: string[];
 };
@@ -770,7 +728,7 @@ export function PitchStudioV2Preview({
   candidates?: OutlineBuildingCandidate[];
   onSyncBuildings?: (deck: PitchDeck, buildingIds: string[], signal: AbortSignal) => Promise<{ deck: PitchDeck; summary: string }>;
   useModelRefinement?: boolean;
-  onRefine?: (input: RefinePitchRequest, signal: AbortSignal) => Promise<RefinePitchResult>;
+  onRefine?: (input: RefinePitchRequest, signal: AbortSignal, onProgress?: (progress: PitchRefineProgress) => void) => Promise<RefinePitchResult>;
   loadBuildingPhotos?: (buildingIds: string[], signal: AbortSignal) => Promise<AuthorizedBuildingPhoto[]>;
 }) {
   const lifetime = usePitchRequestLifetime();
@@ -812,6 +770,7 @@ export function PitchStudioV2Preview({
   const [gapDrafts, setGapDrafts] = useState(() => new Map<string, string>());
   const [refinePreview, setPendingRefine] = useState<PendingRefine | null>(null);
   const [refineFeedback, setRefineFeedback] = useState<{ text: string; error?: boolean }>();
+  const [refineProgress, setRefineProgress] = useState<PitchRefineProgress>();
   const [showRefineHistory, setShowRefineHistory] = useState(false);
   const refineHistoryId = useId();
   const [checkSource, setCheckSource] = useState<'refine' | 'share'>();
@@ -873,7 +832,8 @@ export function PitchStudioV2Preview({
   const formatPreview = useMemo(() => showFormatPreview ? presentationPageFromSlide(deck, activeIndex) : undefined,
     [showFormatPreview, activeIndex, deck]);
   const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
-  const splitDeck = useMemo(() => splitPitchDeckPage(deck, active.id), [active.id, deck]);
+  const retrievedPage = isRetrievedPage(active.id);
+  const splitDeck = useMemo(() => retrievedPage ? deck : splitPitchDeckPage(deck, active.id), [active.id, deck, retrievedPage]);
   const activeGap = refineScope === 'slide' && gapTarget?.slideId === active.id
     ? gaps.find(gap => !gap.blocked && gap.id === gapTarget.id && gap.label === gapTarget.label && gap.value === gapTarget.value)
     : undefined;
@@ -888,6 +848,7 @@ export function PitchStudioV2Preview({
     refineRequest.current = null;
     controller.abort();
     setBusy(null);
+    setRefineProgress(undefined);
     return true;
   }, []);
 
@@ -958,6 +919,7 @@ export function PitchStudioV2Preview({
   }, [stopRefine]);
 
   const duplicate = useCallback((source: PitchSlide) => {
+    if (isRetrievedPage(source.id)) return;
     const copy = { ...structuredClone(source), id: crypto.randomUUID() };
     commitDeck(current => {
       const index = current.slides.findIndex(slide => slide.id === source.id);
@@ -1036,7 +998,10 @@ export function PitchStudioV2Preview({
   }, [active.id, activeIndex]);
 
   function updateSlide(next: PitchSlide) {
-    commitDeck(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? next : slide) }));
+    commitDeck(current => ({ ...current, slides: current.slides.map(slide => {
+      if (slide.id !== next.id) return slide;
+      return isRetrievedPage(slide.id) ? { ...slide, speakerNotes: next.speakerNotes } : next;
+    }) }));
   }
 
   function move(index: number, by: -1 | 1) {
@@ -1076,13 +1041,14 @@ export function PitchStudioV2Preview({
   }
 
   function copyPages(ids: ReadonlySet<string>) {
-    const copies = new Map([...ids].map(id => [id, crypto.randomUUID()]));
+    const copies = new Map([...ids].filter(id => !isRetrievedPage(id)).map(id => [id, crypto.randomUUID()]));
+    if (!copies.size) return;
     commitDeck(current => ({ ...current, slides: copyPitchPages(current.slides, copies) }));
   }
 
   function removePages(ids: ReadonlySet<string>) {
     commitDeck(current => {
-      const slides = removePitchPages(current.slides, ids);
+      const slides = removePitchPages(current.slides, new Set([...ids].filter(id => !isRetrievedPage(id))));
       return slides === current.slides ? current : { ...current, slides };
     });
   }
@@ -1093,7 +1059,7 @@ export function PitchStudioV2Preview({
   }
 
   function remove(index: number) {
-    if (deck.slides.length <= 1) return;
+    if (deck.slides.length <= 1 || isRetrievedPage(deck.slides[index].id)) return;
     if (deck.slides[index].id === active.id) setActiveId((deck.slides[index + 1] ?? deck.slides[index - 1]).id);
     commitDeck(current => ({ ...current, slides: current.slides.filter((_, i) => i !== index) }));
   }
@@ -1182,14 +1148,18 @@ export function PitchStudioV2Preview({
     const scope = refineScope;
     const requestGap = customInstruction ? undefined : activeGap;
     if (customInstruction) { setRefineInput(text); setGapTarget(undefined); }
-    setBusy('refine'); setRefineFeedback(undefined); setPendingRefine(null);
+    setBusy('refine'); setRefineFeedback(undefined); setPendingRefine(null); setRefineProgress(undefined);
     const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim() || []);
     try {
       const history = turns.filter(turn => !turn.undone).slice(-MAX_REFINE_CONTEXT_TURNS)
         .map(({ instruction, summary, scope, slideId }) => sanitizeRefineTurn({ instruction, summary, scope, slideId }, privateNotes));
       const payload = { deck, activeSlideId: active.id, scope, instruction: text, scenario: deck.scenario, history, gapPath: requestGap?.path };
-      const result = onRefine ? await onRefine(payload, signal)
-        : useModelRefinement ? await pitchRequest<RefinePitchResult>('refine', payload, signal)
+      const onProgress = (progress: PitchRefineProgress) => {
+        if (!signal.aborted && refineRequest.current === controller) setRefineProgress(progress);
+      };
+      const result = onRefine ? await (scope === 'deck' ? onRefine(payload, signal, onProgress) : onRefine(payload, signal))
+        : useModelRefinement ? await (scope === 'deck' ? pitchRefineStream(payload, onProgress, signal)
+          : pitchRequest<RefinePitchResult>('refine', payload, signal))
           : await refinePitchDeck(payload, { signal });
       if (signal.aborted || refineRequest.current !== controller) return;
       const { instruction: safeInstruction, summary } = sanitizeRefineTurn({ instruction: text, summary: result.summary }, privateNotes);
@@ -1217,7 +1187,7 @@ export function PitchStudioV2Preview({
     } finally {
       if (refineRequest.current === controller) {
         refineRequest.current = null;
-        if (!signal.aborted) setBusy(null);
+        if (!signal.aborted) { setBusy(null); setRefineProgress(undefined); }
       }
     }
   }
@@ -1282,6 +1252,7 @@ export function PitchStudioV2Preview({
   }
 
   function pageActions(index: number) {
+    const protectedPage = isRetrievedPage(deck.slides[index].id);
     return <div className={styles.pageActions}>
       <button type="button" aria-label={`上移第 ${index + 1} 页`} title="上移" disabled={index === 0} onClick={() => move(index, -1)}>
         <ArrowUp size={16} aria-hidden="true" />
@@ -1289,15 +1260,15 @@ export function PitchStudioV2Preview({
       <button type="button" aria-label={`下移第 ${index + 1} 页`} title="下移" disabled={index === deck.slides.length - 1} onClick={() => move(index, 1)}>
         <ArrowDown size={16} aria-hidden="true" />
       </button>
-      <button type="button" aria-label={`复制第 ${index + 1} 页`} title="复制页面" onClick={() => duplicate(deck.slides[index])}>
+      <button type="button" aria-label={`复制第 ${index + 1} 页`} title="复制页面" disabled={protectedPage} onClick={() => duplicate(deck.slides[index])}>
         <Copy size={16} aria-hidden="true" />
       </button>
-      {index === activeIndex && <button type="button" aria-label="收藏到团队页" title="收藏到团队页" disabled={team.busy}
+      {index === activeIndex && <button type="button" aria-label="收藏到团队页" title="收藏到团队页" disabled={team.busy || protectedPage}
         onClick={() => { void team.save(deck.slides[index], { restrictedSource: deck.restrictedSource ?? (deck.handoffFingerprint ? true : undefined), projectSource: teamProjectSource }).then(result => { if (result) setNotice(result); }); }}>
         <Star size={16} aria-hidden="true" />
       </button>}
       <button type="button" aria-label={`删除第 ${index + 1} 页`} title="删除" className={styles.danger}
-        disabled={deck.slides.length === 1} onClick={() => remove(index)}>
+        disabled={deck.slides.length === 1 || protectedPage} onClick={() => remove(index)}>
         <Trash2 size={16} aria-hidden="true" />
       </button>
     </div>;
@@ -1373,7 +1344,7 @@ export function PitchStudioV2Preview({
             {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
             <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
             <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
-            <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />
+            {!retrievedPage && <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />}
             <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
               onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
             <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
@@ -1461,6 +1432,7 @@ export function PitchStudioV2Preview({
         </aside>
         <div className={styles.stage}>
           {showOverview && staticDeck ? <DeckOverview slides={staticDeck.slides} activeId={active.id} onMove={movePage}
+            isSelectable={id => !isRetrievedPage(id)}
             onCopy={copyPages} onRemove={removePages} onOpen={id => { setActiveId(id); setShowOverview(false); overviewButton.current?.focus(); }} /> : <>
           <section key={active.id} className={styles.sheet} aria-label={`第 ${activeIndex + 1} 页`}>
             <div className={styles.mobileActions}>{pageActions(activeIndex)}</div>
@@ -1474,11 +1446,12 @@ export function PitchStudioV2Preview({
               </div>}
             </div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
-            <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
+            {retrievedPage && active.kind === 'freeform' ? <RetrievedEvidenceView slide={active} />
+              : <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
               buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}
               otherPhotoUrls={deck.slides.filter(slide => slide.id !== active.id)
                 .flatMap(pitchSlideImageUrls)}
-              onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} />
+              onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} />}
             {splitDeck !== deck && <div className={styles.splitAction}>
               <button type="button" className={styles.button}
                 onClick={() => commitDeck(current => splitPitchDeckPage(current, active.id))}>拆成两页</button>
@@ -1547,7 +1520,7 @@ export function PitchStudioV2Preview({
                 <Sparkles size={15} aria-hidden="true" />{refineFeedback?.error ? '重试' : '调整'}
               </button>}
             </form>
-            {busy === 'refine' && <p className={styles.refineFeedback} role="status">正在改稿…</p>}
+            {busy === 'refine' && <p className={styles.refineFeedback} role="status">{refineProgressText(refineProgress)}</p>}
             {refineFeedback && <div className={styles.refineFeedback}>
               <p role={refineFeedback.error ? 'alert' : 'status'}>{refineFeedback.text}</p>
               {refineFeedback.error && /当前\s*\d+\s*页|超时/.test(refineFeedback.text) && <>

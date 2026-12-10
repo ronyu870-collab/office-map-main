@@ -6,19 +6,20 @@ import styles from './pitch-v2.module.css';
 
 type Drop = { id: string; after: boolean };
 
-export function DeckOverview({ slides, activeId, onOpen, onMove, onCopy, onRemove }: {
+export function DeckOverview({ slides, activeId, onOpen, onMove, onCopy, onRemove, isSelectable }: {
   slides: PresentationDeck['slides'];
   activeId: string;
   onOpen: (id: string) => void;
   onMove: (source: string, target: string, after: boolean) => void;
   onCopy: (ids: ReadonlySet<string>) => void;
   onRemove: (ids: ReadonlySet<string>) => void;
+  isSelectable?: (id: string) => boolean;
 }) {
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [dragged, setDragged] = useState<string>();
   const [drop, setDrop] = useState<Drop>();
   const source = useRef<string>(undefined);
-  const selectionId = (id: string) => slides.some(page => page.id === id);
+  const selectionId = (id: string) => (isSelectable?.(id) ?? true) && slides.some(page => page.id === id);
   const selected = new Set([...selection].filter(selectionId));
   const grid = useRef<HTMLOListElement>(null);
 
@@ -91,7 +92,8 @@ export function DeckOverview({ slides, activeId, onOpen, onMove, onCopy, onRemov
             start(page.id);
           }} onDragEnd={clear} />
         <label className={styles.overviewCheck}>
-          <input type="checkbox" aria-label={`选择第 ${index + 1} 页`} checked={selected.has(page.id)} onChange={() => toggle(page.id)} />
+          <input type="checkbox" aria-label={`选择第 ${index + 1} 页`} checked={selected.has(page.id)}
+            disabled={isSelectable?.(page.id) === false} onChange={() => toggle(page.id)} />
         </label>
         <button type="button" className={styles.overviewGrip} aria-label={`移动第 ${index + 1} 页`}
           aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" onKeyDown={event => {

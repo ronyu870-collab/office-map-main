@@ -4,6 +4,7 @@ import { createPitchDraftStore } from '@/src/lib/pitch-v2/draft-store';
 import type { PitchGenerationEvent } from '@/src/lib/pitch-v2/generation-stream';
 import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { refinePitchDeck, type RefinePitchRequest } from '@/src/lib/pitch-v2/refine';
+import type { PitchRefineEvent } from '@/src/lib/pitch-v2/refine-stream';
 import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { PitchWorkbench } from '../PitchWorkbench';
 import { pitchStream } from '../client';
@@ -37,7 +38,7 @@ function liveResponse() {
     { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
   return {
     response, onCancel,
-    emit(event: PitchGenerationEvent) {
+    emit(event: PitchGenerationEvent | PitchRefineEvent) {
       const data = new TextEncoder().encode(`event: ${event.type}\r\ndata: ${JSON.stringify(event)}\r\n\r\n`);
       stream.enqueue(data.slice(0, data.length - 3));
       stream.enqueue(data.slice(data.length - 3));
@@ -144,6 +145,73 @@ it('普通 JSON 自动降级，流中断时报告可恢复错误', async () => {
   expect(fallthrough).not.toHaveBeenCalled();
   await expect(pitchStream('generate', { plan }, fallthrough)).rejects.toThrow('生成未完成');
   expect(fallthrough).toHaveBeenCalledWith({ type: 'stage', stage: 'evidence' });
+});
+
+it('大纲调整完成前阻止提交旧版，成稿使用更新后的页序', async () => {
+  const store = createPitchDraftStore(account);
+  await store.saveDraft({ id: 'stream', title: plan.title, step: 'outline', prompt: plan.prompt, plan, scenario: 'project-review' });
+  let finishAdjustment!: (response: Response) => void;
+  const fetcher = vi.fn(async (url: string) => url.endsWith('/outline-edit')
+    ? new Promise<Response>(resolve => { finishAdjustment = resolve; }) : Response.json({ deck }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<PitchWorkbench userId={account} />);
+  const generate = await screen.findByRole('button', { name: '生成方案' });
+  fireEvent.change(screen.getByRole('textbox', { name: '一句话 AI 调大纲' }), { target: { value: '第 2 页放在开头' } });
+  fireEvent.click(screen.getByRole('button', { name: '调整大纲' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(generate).toBeDisabled();
+  fireEvent.submit(generate.closest('form')!);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+
+  const slides = [plan.slides[1], plan.slides[0], plan.slides[2]];
+  await act(async () => finishAdjustment(Response.json({ slides })));
+  expect(generate).toBeEnabled();
+  fireEvent.click(generate);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const [, request] = (fetcher.mock.calls as unknown as [string, RequestInit][])[1];
+  expect(JSON.parse(String(request.body)).plan.slides).toEqual(slides);
+});
+
+it('整套改稿展示流式进度，取消或中断都保留原稿，完成后等待预览确认', async () => {
+  const store = createPitchDraftStore(account);
+  await store.saveDraft({ id: 'stream', title: deck.title, step: 'deck', prompt: plan.prompt, plan,
+    generatedFrom: plan, activeSlideId: 'first', deck, scenario: 'project-review' });
+  const streams: ReturnType<typeof liveResponse>[] = [];
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get('accept')).toContain('text/event-stream');
+    const live = liveResponse(); streams.push(live);
+    return live.response;
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '改整套' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '一句话改稿要求' }), { target: { value: '统一全稿表达' } });
+  fireEvent.click(screen.getByRole('button', { name: '调整' }));
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await act(async () => streams[0].emit({ type: 'stage', stage: 'coordinator' }));
+  expect(await screen.findByText('正在梳理整套提案…')).toBeInTheDocument();
+  await act(async () => streams[0].emit({ type: 'progress', completed: 2, total: 3 }));
+  expect(await screen.findByText('已处理 2 / 3 页')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '取消改稿' }));
+  await waitFor(() => expect(streams[0].onCancel).toHaveBeenCalled());
+  expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue(first.title);
+  fireEvent.click(screen.getByRole('button', { name: '调整' }));
+  await waitFor(() => expect(streams).toHaveLength(2));
+  await act(async () => streams[1].close());
+  expect(await screen.findByText(/改稿未完成/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await waitFor(() => expect(streams).toHaveLength(3));
+  const title = '先明确交付验收条件';
+  await act(async () => {
+    streams[2].emit({ type: 'stage', stage: 'validation' });
+    streams[2].emit({ type: 'done', result: { deck: { ...deck, slides: [{ ...first, title }, second, third] },
+      summary: '已统一表述', mode: 'ai', changes: ['修改标题'] } });
+    streams[2].close();
+  });
+  const preview = await screen.findByRole('region', { name: '改稿预览' });
+  expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue(first.title);
+  fireEvent.click(within(preview).getByRole('button', { name: '应用改动' }));
+  expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue(title);
 });
 
 it('单页重试再次降级时，保留手改页、重试入口和撤销记录', async () => {
