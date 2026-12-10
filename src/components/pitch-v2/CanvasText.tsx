@@ -1,3 +1,4 @@
+import { keepPitchAmountsTogether } from '@/src/lib/pitch-v2/text-layout';
 import { visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -43,6 +44,7 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
   const runs = pitchTextRuns(value);
   const plain = runs.map(run => run.text).join('');
   const styled = runs.some(run => run.emphasis);
+  const amountCopy = keepPitchAmountsTogether(plain);
   const active = selection?.text === plain ? selection : undefined;
 
   useEffect(() => {
@@ -116,7 +118,7 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
     });
   }
 
-  return <span className={styles.inlineText} data-emphasized={styled || undefined} data-empty-copy={empty || undefined}
+  return <span className={styles.inlineText} data-emphasized={styled || undefined} data-amount-copy={amountCopy !== plain || undefined} data-empty-copy={empty || undefined}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSelection(undefined); }}
     onKeyDown={event => {
       if (event.key !== 'Escape' || !active) return;
@@ -126,7 +128,7 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
       setSelection(undefined);
     }}>
     <span ref={mirror} className={styles.textMeasure} aria-hidden="true">{runs.length ? runs.map((run, index) =>
-      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{run.text}</strong> : run.text) : hint}{'\u200b'}</span>
+      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{keepPitchAmountsTogether(run.text)}</strong> : keepPitchAmountsTogether(run.text)) : hint}{'\u200b'}</span>
     <textarea ref={element => { input.current = element; inputRef?.(element); }} rows={1} aria-label={label}
       data-pitch-undo spellCheck={false} placeholder={hint} value={plain}
       onSelect={event => readSelection(event.currentTarget)}

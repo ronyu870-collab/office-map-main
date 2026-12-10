@@ -102,6 +102,8 @@ export function OutlineEditor({ plan, onChange }: Props) {
 
   return <>
     <h1>确认提案大纲</h1>
+    {plan.pageCount !== undefined && <p role="status">大纲 {plan.slides.length} 页{plan.pageCount !== plan.slides.length
+      ? ` · 目标 ${plan.pageCount} 页` : plan.pageCount === 18 ? ' · 详案' : ''}</p>}
     {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>
       {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>}

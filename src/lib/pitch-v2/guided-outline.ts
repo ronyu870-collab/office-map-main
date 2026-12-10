@@ -154,22 +154,27 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
 type DocumentInput = Pick<PitchOutlinePlan, 'prompt' | 'intake' | 'language' | 'themeId' | 'pageCount' | 'documentMode'>;
 
 export function buildDocumentPresentation(input: DocumentInput) {
-  const { prompt, intake, language = 'zh', themeId, pageCount, documentMode } = input;
+  const { prompt, intake, language = 'zh', themeId, pageCount } = input;
   const markdown = markdownSource(prompt, intake?.materials);
   const title = briefTitle(prompt, language) ?? pitchCopy(language, '演示文档', 'Presentation');
   const audience = intake?.answers.find(answer => answer.id === 'general-audience')?.value;
-  const focus = intake?.answers.find(answer => answer.id === 'general-focus')?.value;
-  const topics = focus?.split(/\s+·\s+|[\n、；;]|,(?=\s)/).map(value => value.trim()).filter(Boolean) ?? [];
+  const suppliedContent = intake?.answers.find(answer => answer.id === 'general-content')?.value;
+  const details = suppliedContent ?? intake?.answers.find(answer => answer.id === 'general-focus')?.value;
+  const topics = details?.split(/\s+·\s+|[\n；;]/).flatMap(topic => {
+    const detail = pitchDocumentPair.exec(topic.trim());
+    return detail ? [`## ${detail[1].trim()}`, detail[3]] : suppliedContent ? [topic.trim()] : [];
+  }).filter(Boolean) ?? [];
   const merged = markdown && parseMarkdownDocuments(markdown, language, pageCount);
   const source = merged?.text ?? [
     `# ${title}`, audience && documentText(audience, language),
-    ...topics.flatMap(topic => {
-      const detail = pitchDocumentPair.exec(topic);
-      return detail ? [`## ${detail[1].trim()}`, detail[3]] : [`## ${topic}`];
-    }), ...intake?.materials.map(material => material.text) ?? [],
-    !topics.length && !intake?.materials.length && documentMode !== 'faithful' && `## ${title}\n${prompt}`,
+    ...(topics.length && !topics[0].startsWith('## ') ? [`## ${title}`] : []), ...topics,
   ].filter(Boolean).join('\n');
   const parsed = merged?.parsed ?? parseMarkdownDeck(source, language, pageCount, true);
+  if ((!markdown && !topics.length)
+    || !parsed.pages.some(page => !page.divider && page.blocks.some(block => block.kind !== 'heading'))
+      && !parsed.translationSources.size && !parsed.intro.some(block => block.kind !== 'heading')) {
+    throw new Error('PITCH_DOCUMENT_CONTENT_REQUIRED');
+  }
   const body = parsed.pages.map(page => createDocumentPage(page, language));
   const slides: PitchSlide[] = balancePitchRhythm(createDocumentShell(parsed, body, themeId, language));
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');

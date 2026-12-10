@@ -293,11 +293,10 @@ describe('PPT Studio real model dispatch', () => {
     expect(requests[0].prompt).toContain('行政预算');
   });
 
-  it('keeps a whole confidential original on the local drafting path', async () => {
+  it('withholds a whole confidential original and reports the absence of usable content', async () => {
     const { write, requests, port } = setup();
-    const plan = await planPitchOutline({ ...zhDocument, prompt: '# 绝密原件\n仅供谈判团队使用的资料。' }, port, { write });
-    const deck = await generateDeckFromOutline(plan, port, { write });
-    expect(deck.modelWithheld).toBe(true);
+    await expect(planPitchOutline({ ...zhDocument, prompt: '# 绝密原件\n仅供谈判团队使用的资料。' }, port, { write }))
+      .rejects.toThrow('PITCH_DOCUMENT_CONTENT_REQUIRED');
     expect(requests).toHaveLength(0);
   });
 });

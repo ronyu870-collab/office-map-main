@@ -1,4 +1,5 @@
 import { distinctPitchSections, pitchSectionKey, pitchSectionTitle, visiblePitchCopy } from './document-copy';
+import { withDocumentSpeakerNotes } from './document-speaker-notes';
 import { buildDocumentPresentation } from './guided-outline';
 import { documentLanguage, documentText, markdownSource } from './markdown-deck';
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
@@ -23,7 +24,7 @@ import { matchPitchPhoto, pitchPhotos } from './media-catalog';
 import { createCommercialTemplate } from './commercial-templates';
 import { pitchOutlinePlanSchema, type OutlineSlideDraft, type PitchKnowledgeHighlight, type PitchMarketSnapshot, type PitchOutlinePlan } from './outline-types';
 import { officePitchContent, pitchModelInstruction } from './copy-guard';
-import { readPitchCandidates, pitchIntent, pitchMarketTargets, pitchSingleBuildingTarget, pitchTopicGuidance, type PitchEngineOptions } from './planner';
+import { pitchSourcePorts, readPitchCandidates, pitchIntent, pitchMarketTargets, pitchSingleBuildingTarget, pitchTopicGuidance, type PitchEngineOptions } from './planner';
 import { pairedMarketObservation, writeScenarioInsights } from './scenario-copy';
 import { resolvePitchScenario } from './scenarios';
 import type { PitchBuilding, PitchDataPort } from './server-data';
@@ -621,6 +622,7 @@ function readyForGuidedOfficePage(draft: OutlineSlideDraft, buildings: PitchBuil
 }
 
 export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchDeck> {
+  ports = pitchSourcePorts(ports, plan.commercialSources);
   const confirmed = pitchOutlinePlanSchema.parse(plan);
   const cleaned = cleanPitchIntake(confirmed.intake);
   const intakeProvided = Boolean(cleaned.intake?.answers.length || cleaned.intake?.materials.length);
@@ -692,7 +694,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined, modelWithheld: confirmed.modelWithheld,
     }));
-    return { ...fitted, slides: balancePitchRhythm(fitted.slides) };
+    const slidesWithNotes = withDocumentSpeakerNotes(fitted.slides, document.slides, document.sectionTitles, confirmed.language);
+    return { ...fitted, slides: balancePitchRhythm(slidesWithNotes) };
   }
   let privateFields = cleaned.privateMaterial;
   let redactedContact = cleaned.redactedContact;

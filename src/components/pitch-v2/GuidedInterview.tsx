@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { PitchInterviewAnswer, PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { interviewQuestion, isInterviewQuestionId } from '@/src/lib/pitch-v2/interview-questions';
@@ -23,13 +23,12 @@ export function InterviewNotices({ notices }: { notices?: PitchInterviewProgress
   </aside>;
 }
 
-export function GuidedInterview({ progress, language = 'zh', stage, locked, error, onBack, onReviewFirstRound, onAnswer, onSubmit }: {
+export function GuidedInterview({ progress, language = 'zh', stage, locked, error, onReviewFirstRound, onAnswer, onSubmit }: {
   progress: PitchInterviewProgress;
   language?: PitchLanguage;
   stage: StudioRequestStage | null;
   locked: boolean;
   error: string;
-  onBack: () => void;
   onReviewFirstRound: (reviewing: boolean) => void;
   onAnswer: (answer: PitchInterviewAnswer) => void;
   onSubmit: (action: InterviewAction) => void;
@@ -47,13 +46,9 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
   const general = progress.scenario === 'general-document';
   const isFinal = general || round === 2 || Boolean(prepared);
   return <div className={styles.interview}>
-    <div className={styles.interviewNav}>
-      <button type="button" className={styles.interviewBack} disabled={locked} onClick={onBack}>
-        <ArrowLeft size={17} aria-hidden="true" /> 返回需求
-      </button>
-      {!reviewing && firstRound.length > 0 && <button type="button" className={styles.textAction} disabled={disabled}
-        onClick={() => onReviewFirstRound(true)}>回到第 1 轮</button>}
-    </div>
+    {!reviewing && firstRound.length > 0 && <div className={styles.interviewNav}>
+      <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onReviewFirstRound(true)}>回到第 1 轮</button>
+    </div>}
     <div className={styles.interviewHeading}>
       <h1 ref={heading} tabIndex={-1}>再确认几个细节</h1>
       {!general && <p>第 {round} 轮 · 最多 2 轮</p>}
@@ -81,7 +76,7 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
                 }}>{option.label}</button>)}
             </div>
             <input type="text" aria-label={question.prompt + ' 补充'} value={answer.text ?? ''} maxLength={1000}
-              placeholder="补充一句（选填）" onChange={event => onAnswer({ ...answer, text: event.target.value })} />
+              placeholder={question.id === 'general-focus' ? '补写具体内容，例如：报到流程：先领取工牌，再开通账号' : '补充一句（选填）'} onChange={event => onAnswer({ ...answer, text: event.target.value })} />
           </fieldset>;
         })}
       </div>

@@ -285,7 +285,9 @@ describe('PPT Studio general Markdown department stress', () => {
       intake: { answers: [], materials: [{ name: '入职.md', text }] } });
     expect(ready.notices.map(notice => notice.code)).toContain('document-structure');
     expect(outline.slides.slice(1, -1).map(page => page.title)).toEqual(['入职安排', '首次登录']);
-    expect(deck.slides.slice(1, -1).map(page => page.speakerNotes)).toEqual(['请携带报到材料。', '使用公司账号激活系统。']);
+    expect(deck.slides.slice(1, -1).map(page => page.speakerNotes)).toEqual([
+      expect.stringContaining('请携带报到材料。'), expect.stringContaining('使用公司账号激活系统。'),
+    ]);
   });
 
   it('keeps confidentiality policy sections and resumes only at the private Markdown section boundary', async () => {
@@ -344,7 +346,7 @@ describe('PPT Studio general Markdown department stress', () => {
     expect(write.mock.calls[0][0].brief).not.toContain('李小花');
     expect(deck.generation).toEqual({ engineMode: 'ai', fallback: true });
     expect(deck.slides.slice(1, -1).map(page => [page.title, page.speakerNotes])).toEqual([
-      ['Joining arrangements', 'Bring the onboarding documents.'], ['Section 2', placeholder], ['Section 3', placeholder],
+      ['Joining arrangements', expect.stringContaining('Bring the onboarding documents.')], ['Section 2', placeholder], ['Section 3', placeholder],
     ]);
     expect(JSON.stringify(deck)).not.toMatch(han);
     const contact = vi.fn<PitchWritingPort>().mockResolvedValue({
@@ -370,7 +372,7 @@ describe('PPT Studio general Markdown department stress', () => {
     expect(timeline?.milestones.map(({ period }) => period)).toEqual(['2026-03-12', '2026-04-08', '2026-05-20']);
     const roster = deck.slides.find(page => page.kind === 'team-roster');
     expect(roster?.members.map(({ name }) => name)).toEqual(['人才团队', '部门主管', '运营团队']);
-    expect(roster?.speakerNotes).toBe('人才团队：资格初筛\n\n部门主管：岗位评估\n\n运营团队：组织群面');
+    expect(roster?.speakerNotes).toContain('人才团队：资格初筛\n\n部门主管：岗位评估\n\n运营团队：组织群面');
     expect(deck.slides.find(page => page.variant === 'dark-quote-split')?.speakerNotes).toContain('给每位候选人同等机会');
     const exports = await verifyExports('01-hr', outline, deck, ['北京办公楼报到', '校园宣讲', '资格初筛', '给每位候选人同等机会'], true);
     for (const [{ index }, rows] of [[tables[0], hrRows.slice(0, 4)], [tables[1], hrRows.slice(4)]] as const) {

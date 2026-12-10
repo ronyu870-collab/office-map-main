@@ -81,6 +81,7 @@ export function withPitchRequest(handler: (context: PitchRequestContext) => Prom
       if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再打开 PPT Studio。', code }, 403);
       if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用 PPT Studio 的权限。' }, 403);
       if (code === 'PITCH_HANDOFF_CHANGED' || code === 'PITCH_SOURCE_CHANGED') return pitchJson({ error: '引用资料已发生变化，请返回来源重新审阅。' }, 409);
+      if (code === 'PITCH_DOCUMENT_CONTENT_REQUIRED') return pitchJson({ error: '目前只有标题或重点偏好。请粘贴正文、上传资料，或补写需要讲述的具体内容后重试。', code }, 422);
       if (code === 'PITCH_DOCUMENT_TOO_MANY_PAGES') return pitchJson({ error: '文档拆页后超过 120 页，请拆分文档后再生成。' }, 422);
       if (code === 'PITCH_HANDOFF_TOO_LARGE') return pitchJson({ error: '交接资料超过 120 页。请在来源处拆分后再生成。' }, 422);
       if (code === 'PITCH_BUILDING_UNAVAILABLE') return pitchJson({ error: '部分候选楼宇已不可读取，请更新清单后重试。' }, 403);
@@ -241,7 +242,8 @@ async function writePitchJson(context: PitchRequestContext, input: {
     await audit.receive({ requestId, submittedText: brief, plan, authority });
     received = true;
     signal.throwIfAborted();
-    await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });
+    await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision,
+      ...(document && { stage, provider: model.destination.provider, model: model.destination.modelId, reasoningEffort }) });
     for (let attempt = 0; attempt < Math.min(2, model.maxSteps); attempt++) {
       signal.throwIfAborted();
       let usage: { inputTokens: number; outputTokens: number } | undefined;
@@ -266,14 +268,14 @@ async function writePitchJson(context: PitchRequestContext, input: {
       }
       const output = schema.safeParse(parsed);
       if (output.success) {
-        await audit.append(requestId, 'succeeded', { operation: plan.operation });
+        await audit.append(requestId, 'succeeded', { operation: plan.operation, ...(document && { stage, writeStatus: 'valid_response' }) });
         return output.data;
       }
     }
-    await audit.append(requestId, 'failed', { operation: plan.operation });
+    await audit.append(requestId, 'failed', { operation: plan.operation, ...(document && { stage, writeStatus: 'source_fallback' }) });
     return plan.operation === 'pitch_refine' ? null : undefined;
   } catch {
-    if (received) await audit.append(requestId, 'failed', { operation: plan.operation }).catch(() => undefined);
+    if (received) await audit.append(requestId, 'failed', { operation: plan.operation, ...(document && { stage, writeStatus: 'source_fallback' }) }).catch(() => undefined);
     return undefined;
   }
 }
@@ -294,12 +296,12 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
 }
 
 export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWritingPort {
-  return ({ instruction, scope, slots, language, tone, scenario, audience, history, signal }) => {
+  return ({ instruction, scope, slots, language, tone, scenario, audience, sourceAudience, history, signal }) => {
     const nonOffice = isNonOfficePitchScenario(scenario);
     const publicInstruction = publicPitchModelText(instruction, !nonOffice, [instruction, ...slots.map(slot => slot.text)].join('\n'));
     if (!publicInstruction) return Promise.resolve(undefined);
     const role = scenario === 'general-document'
-      ? '你是演示文稿编辑。沿用用户的主题、章节与事实，按听众与用途精简表述。禁止引入原文没有的数字、日期、实体或商办数据。'
+      ? '你是演示文稿编辑。沿用用户的主题、章节与事实，按听众与用途调整详略。扩写时使用已有论据补充动作或检查点。禁止引入原文没有的数字、日期、实体或商办数据。'
       : nonOffice
       ? '你是商务汇报编辑，聚焦交付、经营结果、取舍和下一步。禁止引入选址、楼宇、租金、租赁或招商内容。'
       : '你是商业地产提案编辑，围绕当前场景和已有取舍改写。';
@@ -314,7 +316,8 @@ export function pitchRefineWriting(context: PitchRequestContext): PitchRefineWri
     const writableSlots = slots.filter(slot => !/(?:^|\.)speakerNotes$/i.test(slot.path));
     const writablePaths = new Set(writableSlots.map(slot => slot.path));
     return writePitchJson(context, {
-      brief: JSON.stringify({ scope, scenario, audience, instruction: publicInstruction.slice(0, 600),
+      brief: JSON.stringify({ scope, scenario, audience, sourceAudience: sourceAudience && publicPitchModelText(sourceAudience, !nonOffice),
+        instruction: publicInstruction.slice(0, 600),
         history: history?.slice(-6).map(({ instruction, summary, scope }) => sanitizeRefineTurn({ instruction, summary, scope })),
         slots: writableSlots }),
       plan: { operation: 'pitch_refine', scope },

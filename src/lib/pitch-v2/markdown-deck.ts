@@ -1,6 +1,6 @@
 import { cleanPitchText, isPitchContactResidue } from './intake';
 import { createDocumentPage } from './document-page';
-import { compactDocumentText, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
+import { compactDocumentText, distinctPitchSections, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { hasDocumentRule, pitchModelInstruction } from './copy-guard';
 import { MAX_PITCH_COMPARISON_COLUMNS, type PitchThemeId } from './types';
 import type { PitchLanguage } from './locale';
@@ -32,18 +32,86 @@ function promptDocument(prompt: string) {
 const pageCountInstruction = /(?:\d{1,2}|[一二两三四五六七八九十])\s*(?:页|slides?\b|pages?\b)/i;
 const languageInstruction = /双语|英文|英语|中文|汉语|\b(?:bilingual|in English|English version|in Chinese|Chinese version)\b/i;
 
+// Recognize paragraphs from rich-text paste without rewriting or discarding any body lines.
+function plainDocument(text: string, name?: string) {
+  const { lines, metadataTitle } = readMarkdown(text);
+  const first = lines.findIndex(line => line.trim());
+  const label = (line: string) => {
+    const value = line.trim();
+    return value.length <= 56 && /\p{L}/u.test(value) && !/[。！？!?；;|：:]/.test(value)
+      && !/[.,，]$/.test(value) && !markdownListMarker.test(value) && !/^\s*>/.test(value);
+  };
+  const last = lines.findLastIndex(line => line.trim());
+  const sections = lines.flatMap((line, index) => {
+    if (index <= first || index >= last || !label(line)) return [];
+    const next = lines[index + 1];
+    const opensList = /^\s*\|/.test(next) || markdownListMarker.test(next);
+    return opensList || !next.trim() && !lines[index - 1]?.trim() ? [index] : [];
+  });
+  const blocks = parseDocumentBlocks(lines);
+  const fullText = lines.join('\n').trim();
+  const request = /^(?:请|帮我|做[一份个]|生成|制作|想做|prepare|make\b|create\b|generate\b)/i;
+  const longBody = fullText.length >= 160 && (!request.test(fullText) || blocks.length > 1);
+  const attachedBody = name && blocks.some(block => block.kind === 'table' || block.kind === 'bullet'
+    || block.text.length >= 40 || /[。！？!?；;]|[:：]\s*\S/.test(block.text));
+  if (!(sections.length && blocks.length >= 3) && !longBody && !attachedBody
+    && !blocks.some(block => block.kind === 'table') && blocks.length < 3) return;
+  const hasTitle = first >= 0 && label(lines[first]) && blocks.length > 1
+    && (!lines[first + 1]?.trim() || sections.length > 0);
+  const sourceTitle = metadataTitle || name?.replace(/\.[^.]+$/, '');
+  const sectionLines = new Set(sections);
+  return [
+    ...(!hasTitle && sourceTitle ? [`# ${sourceTitle}`, ''] : []),
+    ...lines.map((line, index) => hasTitle && index === first ? `# ${line.trim()}`
+      : sectionLines.has(index) ? `## ${line.trim()}` : line),
+  ].join('\n');
+}
+
+function recognizeDocument(text: string, name?: string) {
+  if (hasStructuredMarkdown(text)) {
+    const blocks = parseDocumentBlocks(readMarkdown(text).lines);
+    return blocks.some(block => block.kind !== 'heading') ? { text, format: 'markdown' as const } : undefined;
+  }
+  const normalized = plainDocument(text, name);
+  return normalized && { text: normalized, format: 'text' as const };
+}
+
 export function markdownSource(prompt: string, materials: readonly MarkdownMaterial[] = []) {
   const { text, instructions } = promptDocument(prompt);
-  const fromPrompt = hasStructuredMarkdown(text);
+  const recognized = recognizeDocument(text);
+  const fromPrompt = Boolean(recognized);
   const seen = new Set<string>();
-  const documents = [...(fromPrompt ? [{ text }] : []), ...materials].filter(({ text }) => {
+  const documents = [...(fromPrompt ? [{ text }] : []), ...materials].flatMap(({ text, name }: MarkdownMaterial) => {
     const key = text.trim();
-    if (!key || seen.has(key)) return false;
+    if (!key || seen.has(key)) return [];
     seen.add(key);
-    return true;
+    const source = recognizeDocument(text, name);
+    return [{ text: source ? source.text : text, name, format: source ? source.format : undefined }];
   });
-  const primary = documents.findIndex(({ text }) => hasStructuredMarkdown(text));
+  const structured = documents.findIndex(document => document.format === 'markdown');
+  const primary = structured >= 0 ? structured : documents.findIndex(document => document.format === 'text');
   if (primary >= 0) return { documents, primary, fromPrompt, instructions: fromPrompt ? instructions : prompt };
+}
+
+export function documentIntakeSummary(source: ReturnType<typeof markdownSource>) {
+  if (!source) return;
+  const sections = source.documents.flatMap(({ text, name }) => {
+    const labels = readMarkdown(text).lines.flatMap(line => {
+      const head = heading.exec(line);
+      const title = head && documentText(head[2]);
+      return head && title ? [{ depth: head[1].length, title }] : [];
+    });
+    const sectionDepth = Math.min(...labels.filter(label => label.depth > 1).map(label => label.depth));
+    const chapters = labels.filter(label => label.depth === sectionDepth).map(label => label.title);
+    if (!chapters.length) chapters.push(...labels.filter(label => label.depth === 1).slice(1).map(label => label.title));
+    const title = labels.find(label => label.depth === 1)?.title ?? name;
+    return [{ title, chapters }];
+  });
+  return {
+    sections,
+    chapterCount: sections.reduce((total, { chapters }) => total + chapters.length, 0),
+    format: source.documents.some(document => document.format === 'text') ? 'text' as const : 'markdown' as const,
+  };
 }
 
 type MarkdownSource = NonNullable<ReturnType<typeof markdownSource>>;
@@ -96,6 +164,8 @@ export type MarkdownPage = {
   grouped?: 'adjacent' | 'subsections';
   itemOffset?: number;
   completeNotes?: MarkdownBlock[];
+  amountUnit?: string;
+  prose?: true;
 };
 
 export type MarkdownTranslationSource = { title: string; body: string; target?: 'en' | 'zh' };
@@ -258,6 +328,10 @@ function paginateItems(blocks: MarkdownBlock[], capacity: number) {
 function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount?: number, keepEmptySections = false) {
   const source = cleanPitchText(raw).text;
   const { lines, metadataTitle } = readMarkdown(source);
+  const amountUnits = new Set(lines.flatMap(line => [...line.matchAll(
+    /(?:金额|费用|租金|成本)(?:的)?(?:单位|计量单位)\s*(?:为|是|[:：=]|采用|：用)\s*(万元人民币|亿元人民币|人民币万元|人民币元|[$￥¥€£]|万元|亿元|元|美元|欧元|港元|RMB|CNY|USD|EUR|HKD)/gi,
+  )].map(([, unit]) => unit)));
+  const amountUnit = amountUnits.size === 1 ? amountUnits.values().next().value : undefined;
   const explicit = splitPages(lines);
   const manualPages = lines.some(line => pageBreak.test(line));
   const fallback = language === 'en' ? 'Presentation' : '演示文档';
@@ -274,7 +348,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   const pages: MarkdownPage[] = [];
   const timelines = new Set<string>();
   const append = (title: string, blocks: MarkdownBlock[], sectionTitle: string, divider?: true, itemOffset?: number, grouped?: MarkdownPage['grouped']) => {
-    const page = { id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped };
+    const page: MarkdownPage = { id: `markdown-${pages.length + 1}`, title, blocks, sectionTitle, divider, itemOffset, grouped, amountUnit };
     if (!divider && listCapacity(title, blocks) === 5) {
       const slide = createDocumentPage(page, sourceLanguage);
       if (slide.kind === 'timeline') {
@@ -284,11 +358,23 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
       }
     }
     pages.push(page);
+    return page;
   };
   const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
     if (divider) return append(title, blocks, sectionTitle, true);
     const tables = blocks.filter(block => block.kind === 'table');
     if (!tables.length) {
+      if (pitchRosterHeading.test(title)) {
+        const role = (block: MarkdownBlock) => block.kind === 'bullet' && pitchDocumentPair.test(block.text);
+        const roles = blocks.filter(role);
+        const instructions = blocks.filter(block => !role(block));
+        if (roles.length && instructions.length && instructions.every(block => block.kind === 'text' || block.kind === 'quote')) {
+          push(title, roles, sectionTitle);
+          const followUp = append(title + (language === 'en' ? ' · Follow-up' : ' · 执行说明'), instructions, sectionTitle);
+          if (followUp) followUp.prose = true;
+          return;
+        }
+      }
       const capacity = listCapacity(title, blocks);
       const chunks = capacity && blocks.length > capacity ? paginateItems(blocks, capacity)
         : !capacity && blocks.length > 6 && !blocks.some(block => block.kind === 'heading') ? balanced(blocks, false) : [blocks];
@@ -311,7 +397,10 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
           else push(chunk.title ?? title, chunk.blocks, sectionTitle);
         }
       } else {
-        for (const chunk of balanced(prose, false)) push(title, chunk, sectionTitle);
+        for (const chunk of balanced(prose, false)) {
+          const label = pageCount && pageCount >= 12 ? detailTitle(chunk[0], title) : title;
+          push(label, chunk, sectionTitle);
+        }
       }
     }
     const chunks: MarkdownBlock[] = [];
@@ -365,7 +454,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     if (section.introductory && (firstH1 >= 0 || metadataTitle) && blocks[0]?.kind === 'text') intro = [blocks.shift()!];
     return !blocks.length && (section.introductory || !keepEmptySections) ? [] : [{ ...section, blocks }];
   });
-  const canGroup = (item?: (typeof content)[number]) => Boolean(item && !keepEmptySections && item.depth === 2
+  const canGroup = (item?: (typeof content)[number]) => Boolean(item && !keepEmptySections && item.depth === 2 && !(pageCount && pageCount >= 12)
     && !(language === 'en' && /\p{Script=Han}/u.test([item.title, ...item.blocks.map(markdownBlockText)].join(' ')))
     && shortStandalone(item.title, item.blocks));
   for (let index = 0; index < content.length; index++) {
@@ -397,9 +486,11 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
       && grouped.every(item => proseDensity(item.blocks) <= 110) && !blocks.some(block => block.kind === 'table' || block.kind === 'quote');
     if (split) push(section.title, blocks, section.title, true);
     if (split) {
+      const containsTable = blocks.some(block => block.kind === 'table');
       for (const chunk of balanceSubsections(sub)) {
-        if (chunk.grouped) append(section.title, chunk.blocks, section.title, undefined, undefined, chunk.grouped);
-        else push(chunk.title ?? section.title, chunk.blocks, section.title);
+        const title = chunk.title ?? (containsTable && chunk.blocks.length ? detailTitle(chunk.blocks[0], section.title) : section.title);
+        if (chunk.grouped) append(title, chunk.blocks, section.title, undefined, undefined, chunk.grouped);
+        else push(title, chunk.blocks, section.title);
       }
     } else if (fitsGrid) {
       append(section.title, blocks, section.title, undefined, undefined, 'subsections');
@@ -413,12 +504,71 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   return { title, intro, pages, explicit: false };
 }
 
+function detailTitle(block: MarkdownBlock, fallback: string) {
+  if (block.kind === 'table') return fallback;
+  const label = /^([^　]{2,14})　/.exec(block.text)?.[1];
+  const pair = pitchDocumentPair.exec(block.text);
+  const readable = pair && /^[0-9]/.test(pair[1]) ? pair[3] : pair?.[1] ?? block.text;
+  const sentence = readable.split(/[。！？；;!?]/, 1)[0].trim();
+  const clause = sentence.split(/[，,]/, 1)[0].trim();
+  return label || (sentence.length <= 53 ? sentence : clause.length >= 10 && clause.length <= 48 ? clause : fallback) || fallback;
+}
+
+function distributeDocumentPages(parsed: ReturnType<typeof parseSourceMarkdownDeck>, count: number, agendas: number) {
+  const pages = [...parsed.pages];
+  const capacity = count - agendas - 2;
+  const length = (blocks: MarkdownBlock[]) => copyDensity(blocks.map(markdownBlockText).join(' '));
+  while (pages.length < capacity) {
+    const candidates = pages.flatMap((page, index) => {
+      if (page.divider || page.completeNotes || page.blocks.some(block => block.kind === 'table' || block.kind === 'heading')) return [];
+      const content = page.blocks.length > 1 ? page.blocks : page.blocks.flatMap(block => {
+        if (block.kind !== 'text' || hasDocumentRule(block.text)) return [block];
+        return (block.text.match(/[^。！？]+[。！？]*|[。！？]+/g) ?? [block.text])
+          .map(text => ({ ...block, text: text.trim() })).filter(item => item.text);
+      });
+      const boundaries = content.slice(1).flatMap((_, i) => {
+        const before = content.slice(0, i + 1), after = content.slice(i + 1);
+        const a = length(before), b = length(after);
+        return a >= 23 && b >= 23 ? [{ before, after, score: Math.min(a, b) + Math.max(a, b) / 4 }] : [];
+      });
+      const best = boundaries.sort((a, b) => b.score - a.score)[0];
+      return best ? [{ page, index, ...best }] : [];
+    });
+    const best = candidates.sort((a, b) => b.score - a.score)[0];
+    if (!best) break;
+    const { page, index, before, after } = best;
+    const continuation = `${page.id}-detail`;
+    let id = continuation;
+    for (let n = 2; pages.some(item => item.id === id); n++) id = `${continuation}-${n}`;
+    const sectionTitle = page.sectionTitle ?? page.title;
+    const title = before.every(block => block.kind === 'bullet' && pitchDocumentPair.test(block.text))
+      && pitchRosterHeading.test(sectionTitle) && before.length > 1
+      ? before.map(block => detailTitle(block, page.title)).join(' · ')
+      : detailTitle(before[0], page.title);
+    const afterTitle = after.every(block => block.kind === 'bullet' && pitchDocumentPair.test(block.text))
+      && pitchRosterHeading.test(sectionTitle) && after.length > 1
+      ? after.map(block => detailTitle(block, sectionTitle)).join(' · ')
+      : detailTitle(after[0], sectionTitle);
+    pages.splice(index, 1,
+      { ...page, title, blocks: before, sectionTitle },
+      { ...page, id, title: afterTitle === title ? sectionTitle : afterTitle, blocks: after, sectionTitle });
+  }
+  return { ...parsed, pages };
+}
+
 function honorMarkdownPageBudget(parsed: ReturnType<typeof parseSourceMarkdownDeck>, pageCount?: number) {
   if (!pageCount || parsed.explicit) return parsed;
-  const distinctSections = new Set(parsed.pages.map(page => page.sectionTitle ?? page.title));
-  const agendas = distinctSections.size < 2 ? 0 : Math.ceil(distinctSections.size / 6);
+  const topics = distinctPitchSections(parsed.pages.map(page => page.sectionTitle ?? page.title));
+  const longFormat = pageCount >= 12;
+  const hasAgenda = topics.length >= 2 && (longFormat || parsed.pages.filter(page => !page.divider).length >= 4);
+  const agendas = hasAgenda ? Math.ceil(topics.length / 6) : 0;
   const budget = Math.max(1, pageCount - 2 - agendas);
-  if (parsed.pages.length <= budget) return parsed;
+  if (parsed.pages.length <= budget) {
+    // A detailed outline has room to separate available evidence, without adding filler.
+    const expanded = longFormat ? distributeDocumentPages(parsed, pageCount, agendas) : parsed;
+    return longFormat && hasAgenda && expanded.pages.filter(page => !page.divider).length < 4
+      ? distributeDocumentPages(expanded, pageCount, 0) : expanded;
+  }
   const groups: { section: string; source: string; pages: MarkdownPage[]; compact: boolean; count: number }[] = [];
   for (const page of parsed.pages) {
     const section = page.sectionTitle ?? page.title;

@@ -17,7 +17,7 @@ import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketRequest, type PitchMarketSource } from './market-request';
 
 import { publicPitchModelText } from './model-input';
-import { documentLanguage, documentTheme, markdownSource } from './markdown-deck';
+import { documentIntakeSummary, documentLanguage, documentTheme, markdownSource } from './markdown-deck';
 
 export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal; scenario?: PitchScenario }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource };
@@ -425,12 +425,27 @@ function intakeConflictNotes(prompt: BriefMaterial, materials: BriefMaterial[], 
   ];
 }
 
+export function pitchSourcePorts(ports: PitchDataPort, enabled?: boolean): PitchDataPort {
+  if (enabled !== false) return ports;
+  return {
+    searchBuildings: async () => [],
+    getMarketTrends: async () => undefined,
+    searchBrochureHighlights: async () => [],
+    readAiReference: async () => ({ title: '', caption: '', sections: [], buildingIds: [] }),
+    readTopic: async () => ({ title: '', caption: '', sections: [], available: false }),
+  };
+}
+
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
+  ports = pitchSourcePorts(ports, input.commercialSources);
   const cleaned = cleanPitchIntake(input.intake);
   const useGuidance = Boolean(input.authoring || input.scenario || input.themeId === 'colliers-official' || input.intake || input.pageCount);
   const hasOfficeSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId || input.briefMaterial?.quotes.length);
   const scenarioText = [input.prompt, ...cleaned.intake?.materials.map(material => material.text) ?? []].join('\n');
-  const scenario = pitchIntent(scenarioText, undefined, input.scenario, useGuidance && !hasOfficeSource).scenario;
+  const document = markdownSource(cleanPitchText(input.prompt).text, cleaned.intake?.materials);
+  const explicitSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId);
+  const scenario = input.scenario ?? (useGuidance && document && input.commercialSources === false && !explicitSource ? 'general-document'
+    : pitchIntent(scenarioText, undefined, undefined, useGuidance && !hasOfficeSource).scenario);
   const internal = isNonOfficePitchScenario(scenario);
   const guided = internal || useGuidance;
   const authoring = guided ? 'guided' as const : undefined;
@@ -445,18 +460,19 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   input = { ...input, authoring, intake: cleaned.intake, handoffSummary: cleanPitchText(input.handoffSummary ?? '').text || undefined,
     prompt: prompt.text || pitchCopy(input.language, '商务演示', 'Business presentation') };
   const intakeText = pitchIntakeText(input.intake);
-  const document = scenario === 'general-document' ? markdownSource(input.prompt, input.intake?.materials) : undefined;
-  const count = input.pageCount ?? pitchIntent(document?.instructions ?? input.prompt).pageCount
+  const documentBrief = scenario === 'general-document' ? document : undefined;
+  const count = input.pageCount ?? pitchIntent(documentBrief?.instructions ?? input.prompt).pageCount
     ?? (scenario === 'general-document' ? undefined : pitchIntent(intakeText).pageCount);
-  if (scenario === 'general-document') input.language ??= documentLanguage(input.prompt, document);
+  if (scenario === 'general-document') input.language ??= documentLanguage(input.prompt, documentBrief);
   const guidedTheme = input.themeId
-    ?? (scenario === 'general-document' ? documentTheme(document?.instructions ?? input.prompt) : undefined)
+    ?? (scenario === 'general-document' ? documentTheme(documentBrief?.instructions ?? input.prompt) : undefined)
     ?? 'colliers-official';
   if (internal) {
     const documentPlan = scenario === 'general-document' ? buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count }) : undefined;
     const outline = documentPlan?.outline
       ?? buildGuidedOutline(scenario, guidedTheme, input.language, count, { prompt: input.prompt, material: intakeText });
-    const pageNote = document && count && count !== outline.slides.length
+    const coverage = documentIntakeSummary(documentBrief);
+    const pageNote = documentBrief && count && count !== outline.slides.length
       ? pitchCopy(input.language, `为保留原有章节，本稿共 ${outline.slides.length} 页，原定 ${count} 页。`,
         `The original sections need ${outline.slides.length} slides. The requested count was ${count}.`) : undefined;
     let outlineSummary: string | undefined;
@@ -482,10 +498,12 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     }
     return pitchOutlinePlanSchema.parse({
       ...outline, prompt: input.prompt, clientSummary: outlineSummary ?? outline.title, scenario, authoring, pageCount: count,
-      intake: input.intake, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
+      intake: input.intake, commercialSources: input.commercialSources, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
       privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
       candidates: [], engineMode, modelWithheld: modelWithheld ? true : undefined, generationFallback,
       dataNotes: [
+        ...(coverage ? [pitchCopy(input.language, `使用 ${coverage.sections.length} 份原始资料${coverage.chapterCount ? `，共 ${coverage.chapterCount} 章` : ''}。`,
+          `Uses ${coverage.sections.length} original documents${coverage.chapterCount ? ` with ${coverage.chapterCount} sections` : ''}.`)] : []),
         ...(pageNote ? [pageNote] : []),
         ...(documentPlan?.needsTranslation ? ['Sections from the Chinese source are marked for translation until English copy is available.'] : []),
         ...(cleaned.removedMaterial ? [pitchCopy(input.language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
@@ -679,7 +697,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   return pitchOutlinePlanSchema.parse({
     title, prompt: input.prompt, clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
     privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback, scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
-    authoring, intake: input.intake, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
+    authoring, commercialSources: input.commercialSources, intake: input.intake, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     assumptions: { areaSqm: guided ? material?.areaSqm ?? 1 : intent.areaForCost,
       termMonths: guided ? material?.termMonths ?? 1 : intent.termMonths, fitOutPerSqm: 0, depositMonths: guided ? 0 : 3 },

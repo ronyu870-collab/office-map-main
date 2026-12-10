@@ -123,16 +123,24 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (document.numPages > 40) throw new Error('PDF 最多 40 页');
     const pages: string[] = [];
+    const scanned: number[] = [];
     for (let n = 1; n <= document.numPages; n++) {
       signal?.throwIfAborted();
       const page = await document.getPage(n);
       signal?.throwIfAborted();
       const content = await page.getTextContent();
-      pages.push(content.items.flatMap(item => 'str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : []).join(''));
+      const text = content.items.flatMap(item => 'str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : []).join('');
+      if (!text.trim()) {
+        const ops = await page.getOperatorList();
+        if (ops.fnArray.some(op => op === pdf.OPS.paintImageXObject || op === pdf.OPS.paintInlineImageXObject
+          || op === pdf.OPS.paintImageMaskXObject)) scanned.push(n);
+      }
+      pages.push(text);
       if (pages.join('').length > 160000) throw new Error('PDF 文本过多');
     }
     const text = pages.join('\n');
     if (!text.trim()) throw new Error('扫描件请粘贴关键文字');
+    if (scanned.length) throw new Error(`PDF 第 ${scanned.join('、')} 页是扫描图像。请补上可搜索的文字后重新上传`);
     return text;
   } finally {
     signal?.removeEventListener('abort', abort);
@@ -144,7 +152,7 @@ const normalizedSheetHeader = (cell: string) => cell.normalize('NFKC').replace(/
 const privatePriceHeader = /^(?:保密(?:底)?价|底价|内部价(?:格)?|reservation price|confidential price|internal price)$/i;
 const privateTableHeader = (cell: string) => isPitchContactHeader(cell) || privatePriceHeader.test(cell) || cell === '内部备注';
 
-function publicSheetRows(rows: unknown[][]) {
+function publicSheetRows(rows: unknown[][], includeText: boolean) {
   const cells = rows.map(row => Array.from(row, cell => String(cell ?? '').trim()));
   const headings = cells.map(row => row.map(normalizedSheetHeader));
   const privateSection = headings.findIndex(row => row.filter(Boolean).length === 1
@@ -162,7 +170,8 @@ function publicSheetRows(rows: unknown[][]) {
       const sanitized = cleanPitchText(cell);
       removed ||= sanitized.privateMaterial;
       redactedContact ||= sanitized.redactedContact;
-      return sanitized.text.replace(/[\t\r\n]+/g, ' ').slice(0, 150);
+      const text = sanitized.text.replace(/[\t\r\n]+/g, ' ');
+      return includeText ? text : text.slice(0, 150);
     }));
   return { rows: safe, removed, redactedContact };
 }
@@ -204,6 +213,9 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     const sheets = book.SheetNames.filter((_, index) => !book.Workbook?.Sheets?.[index]?.Hidden).map(name => {
       const sheet = book.Sheets[name];
       const range = xlsx.utils.decode_range(sheet['!ref'] ?? 'A1');
+      const fullRange = sheet['!fullref'] ? xlsx.utils.decode_range(sheet['!fullref']) : range;
+      if (includeText && (fullRange.e.r - range.s.r >= 2000 || fullRange.e.c - range.s.c >= 40))
+        throw new Error('Excel 的可见工作表超过 2,000 行或 40 列，请拆分后重新上传');
       range.e.r = Math.min(range.e.r, range.s.r + 1999);
       range.e.c = Math.min(range.e.c, range.s.c + 39);
       return xlsx.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, raw: false, blankrows: false });
@@ -214,7 +226,7 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
       hasText ||= /[\p{L}\p{N}]/u.test(cell);
     }
     if (!hasText) throw new Error('文件没有可读正文');
-    const publicSheets = sheets.map(publicSheetRows);
+    const publicSheets = sheets.map(rows => publicSheetRows(rows, includeText));
     if (includeText) {
       text = publicSheets.map(({ rows }) => rows.filter(row => row.some(Boolean)).map(row => row.join('\t')).join('\n'))
         .filter(Boolean).join('\n\n');

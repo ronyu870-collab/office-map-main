@@ -230,3 +230,27 @@ describe('一句话回填', () => {
     }
   });
 });
+
+
+describe('structural refinements', () => {
+  it('moves pages and previews the resulting order without altering existing copy', async () => {
+    const next: PitchSlide = { ...brief, id: 'next', title: '团队交接' };
+    const deck = makeDeck([brief, next]);
+    const result = await refinePitchDeck(call('把第 2 页移到第 1 页前', { deck, scope: 'deck' }));
+    expect(result.deck.slides).toEqual([next, brief]);
+    expect(result.affectedSlideIds).toEqual(['next', 'operations']);
+    expect(deck.slides).toEqual([brief, next]);
+  });
+
+  it('fills missing detail from the current speaker notes while keeping the requested page count', async () => {
+    const first = { ...brief, speakerNotes: '行政应在报到前更新访客入口，并复核门禁权限和培训场地。' };
+    const next: PitchSlide = { ...brief, id: 'next', title: '团队交接' };
+    const deck = makeDeck([first, next]);
+    const result = await refinePitchDeck(call('这一页再详细些，保持页数', { deck }));
+    expect(result.appliedScope).toBe('slide');
+    expect(result.deck.slides).toHaveLength(2);
+    expect(result.deck.slides[1]).toEqual(next);
+    expect(JSON.stringify(result.deck.slides[0])).toContain('复核门禁权限和培训场地');
+    expect(result.affectedSlideIds).toEqual([brief.id]);
+  });
+});

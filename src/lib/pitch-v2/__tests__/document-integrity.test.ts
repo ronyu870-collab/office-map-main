@@ -1,9 +1,16 @@
 // @vitest-environment node
 import JSZip from 'jszip';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
+import { readPitchBriefDocument } from '../brief-files';
+import { documentIntakeSummary, markdownSource } from '../markdown-deck';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
+import { checkPitchBeforeSend } from '../executive-critic';
+import { collectPitchGaps } from '../refine-gaps';
+import { keepPitchAmountsTogether, wrapPitchParagraph } from '../text-layout';
 import { generateDeckFromOutline } from '../generator';
+import { refinePitchDeck } from '../refine';
 import { pitchInterviewRequestSchema, runPitchInterview, type PitchInterviewRequest } from '../interview';
 import { planPitchOutline, type PitchWritingPort } from '../planner';
 import type { PitchDataPort } from '../server-data';
@@ -79,7 +86,11 @@ describe('document integrity through guided generation and export', () => {
 
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
     expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
-    expect(deck.slides.find(page => page.id === rule.id)).toEqual(original.slides.find(page => page.id === rule.id));
+    const protectedOriginal = original.slides.find(page => page.id === rule.id)!;
+    const protectedAfter = deck.slides.find(page => page.id === rule.id)!;
+    expect({ ...protectedAfter, speakerNotes: undefined }).toEqual({ ...protectedOriginal, speakerNotes: undefined });
+    expect(protectedAfter.speakerNotes).toContain('禁止未经审批的报销');
+    expect(protectedAfter.speakerNotes).toContain('转场：接着看「整理审批记录」');
     expect(deck.slides.find(page => page.id === operational.id)).toMatchObject({
       title: '整理审批记录', speakerNotes: expect.stringContaining('先交代整理流程'),
     });
@@ -313,5 +324,165 @@ describe('remaining document audit cases', () => {
     expect(rendered.pdf).toContain('完整条目见演讲备注');
     expect(rendered.slides).toContain('Rule001');
     expect(rendered.notes.match(/Rule\d{3}/g)).toEqual(codes);
+  });
+});
+
+
+describe('materials confirmation and preserved drafts', () => {
+  const comparison = [
+    '北京客户团队办公点评审',
+    '', '请确认优先推进的办公点，给出应对方案。', '', '办公点对照',
+    '| 方案 | 工位 | 24 个月费用 | 最早交付 |',
+    '| --- | --- | --- | --- |',
+    '| A | 132 | 413.20 | 2027-02-22 |',
+    '| B | 148 | 406.80 | 2027-03-01 |',
+    '| C | 156 | 379.20 | 2027-03-15 |',
+    '', '分工与本次会后决策',
+    '- 财务负责人：复核 24 个月的同口径费用。',
+    '- 业务负责人：检查客户会议需求。',
+    '', '交付条件与总价均获书面确认前，不得签订租赁合同或支付押金。',
+  ].join('\n');
+
+  it('recognizes plain sections, preserves rows and follow-up notes, and never queries unselected commercial sources', async () => {
+    const fail = vi.fn(async () => { throw new Error('external source is unselected'); });
+    const external = { searchBuildings: fail, getMarketTrends: fail, readAiReference: fail, readTopic: fail,
+      searchBrochureHighlights: fail, readHandoff: fail } satisfies PitchDataPort;
+    const parsed = markdownSource(comparison);
+    expect(documentIntakeSummary(parsed)).toMatchObject({ chapterCount: 2, format: 'text',
+      sections: [{ title: '北京客户团队办公点评审', chapters: ['办公点对照', '分工与本次会后决策'] }],
+    });
+    const interview = await runPitchInterview(pitchInterviewRequestSchema.parse({
+      commercialSources: false, prompt: comparison,
+      answers: [{ questionId: 'general-focus', optionIds: ['takeaways'] }],
+    }), { ports: () => external });
+    expect(interview).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-document' } });
+    const plan = await planPitchOutline(interview.planInput, external);
+    const deck = await generateDeckFromOutline(plan, external, { write: async () => { throw new DOMException('Timeout', 'TimeoutError'); } });
+    expect(deck.generation?.fallback).toBe(true);
+    expect(deck.slides.find(slide => slide.kind === 'comparison')?.options.map(row => row.name)).toEqual(['A', 'B', 'C']);
+    expect(deck.slides.map(slide => slide.speakerNotes).join(' ')).toContain('不得签订租赁合同或支付押金');
+    expect(JSON.stringify(deck)).not.toContain('待补充');
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it('keeps questions and emphasis from producing an empty title-only presentation', async () => {
+    const interview = await runPitchInterview(pitchInterviewRequestSchema.parse({
+      commercialSources: false, scenario: 'general-document', prompt: '# 新员工首月入职',
+      skip: true, answers: [{ questionId: 'general-focus', optionIds: ['takeaways'] }],
+    }));
+    expect(interview.planInput.intake?.answers).toEqual([{ id: 'general-focus', value: '核心要点' }]);
+    await expect(planPitchOutline(interview.planInput, ports)).rejects.toThrow('PITCH_DOCUMENT_CONTENT_REQUIRED');
+  });
+
+  it('reports mixed PDF text and scanned pages instead of accepting an incomplete attachment', async () => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    pdf.addPage().drawText('Readable first page.', { font });
+    const png = await pdf.embedPng('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT2sAAAAASUVORK5CYII=');
+    pdf.addPage().drawImage(png);
+    const bytes = await pdf.save();
+    await expect(readPitchBriefDocument(new File([new Uint8Array(bytes)], 'mixed.pdf')))
+      .rejects.toThrow('PDF 第 2 页是扫描图像');
+  });
+});
+
+
+describe('detailed documents', () => {
+  const authored = [
+    '# 文件交接指南',
+    '供现场带教和主管确认交接。',
+    '## 准备登记', '带教人提醒新员工出发前确认报到地点、到场时间和工位编号。', '行政准备到场指引，逐项复核办公设备清单及权限申请状态。', '资料入库前把工位编号录入共享表格，并在报到日前通知现场行政。', '如果现场会议室预订失败，行政把替代地点发给带教人与新人，随后确认到场指引已经更新。',
+    '## 核验权限', '员工在个人账号开通后首次登录，检查内部工单和任务看板。', '未完成个人账号审批前，不得借用同事账号。', '发现账号异常时先记录工单编号、受影响任务和需要复核的权限范围。',
+    '## 跟岗记录', '带教人示范一次如何确认需求，记录事项范围和验收证据。', '新员工复述任务安排，并确认遇到阻塞时的求助渠道。', '对于提前交付的练习，由带教人现场核对事项范围，将需要下一班同事处理的疑问逐条记录。',
+    '## 交付检查', '主管查看新员工的小交付成果，提出可以立刻执行的改动。', '带教人记录更改内容并安排复核，反馈能否独立处理接下来的任务。', '交付物由主管核对存档路径，说明任务边界和后续维护需要谁接手。',
+    '## 集中培训', '行政确认投屏和无障碍通道。会务预算 18,500 元。', '培训负责人安排小组练习，并确认可用工位及会议安排。', '培训议程发出后请带教人复核自己的协作时段，按需安排伙伴陪同参与场地和设备演练。',
+    '## 异常处理', '缺席时由责任人约定补做时间，并同步更新首月交付记录。', '培训进度记录只用于安排后续支持，不得作为员工之间的公开排名。', '如果既定补做时间与业务窗口冲突，请当事人与主管重新安排，并注明可替代的观察任务。',
+  ].join('\n\n');
+
+  it('uses evidence for a detailed target and restores a legacy shell even when the writer times out', async () => {
+    const plan = await outline({ prompt: authored, pageCount: 18, commercialSources: false,
+      intake: { answers: [{ id: 'general-audience', value: '带教人和主管' }], materials: [] } });
+    const detailed = await generateDeckFromOutline(plan, ports);
+    expect(plan.slides).toHaveLength(18);
+    expect(detailed.slides).toHaveLength(18);
+    const [cover] = detailed.slides;
+    const middle = detailed.slides.find(slide => slide.kind === 'freeform')!;
+    const shell: PitchDeck = { ...detailed, slides: [cover,
+      { ...middle, speakerNotes: undefined, sections: [{ heading: '核心要点', body: '—' }] }, detailed.slides.at(-1)!] };
+    const documentWrite = vi.fn<PitchWritingPort>().mockRejectedValue(new DOMException('Timeout', 'TimeoutError'));
+    const result = await refinePitchDeck({ deck: shell, activeSlideId: middle.id, instruction: '内容太少了', scope: 'deck',
+      documentSource: { prompt: authored, pageCount: 18, intake: plan.intake } }, { documentWrite });
+    expect(result.rejected).toBeUndefined();
+    expect(result.deck.slides).toHaveLength(18);
+    expect(result.deck.generation).toMatchObject({ fallback: true, targetPageCount: 18 });
+    expect(documentWrite).toHaveBeenCalledWith(expect.objectContaining({ brief: expect.stringContaining('带教人和主管') }));
+    const notes = result.deck.slides.map(slide => slide.speakerNotes ?? '');
+    expect(notes.join(' ')).toContain('不得借用同事账号');
+    expect(notes.join(' ')).toContain('补做时间');
+    expect(shell.slides).toHaveLength(3);
+  });
+
+  it('keeps a shorter deck recoverable when the original is only a title', async () => {
+    const plan = await outline({ prompt: first, documentMode: 'faithful' });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const result = await refinePitchDeck({ deck, activeSlideId: deck.slides[0].id, scope: 'deck', instruction: '再详细些',
+      documentSource: { prompt: '# 一个标题', pageCount: 18 } });
+    expect(result).toMatchObject({ deck, rejected: true });
+    expect(result.summary).toMatch(/当前.*目标 18 页.*返回需求/);
+  });
+});
+
+
+describe('delivery craft', () => {
+  it('uses the explicit cost unit, retains native values and speaks the table by row', async () => {
+    const plan = await outline({ scenario: 'general-document', documentMode: 'faithful', prompt: [
+      '# 租赁办公点评审', '金额单位为万元人民币。', '## 同口径比较', '',
+      '月固定费包含租金和物业费；一次性投入包含基础装修和搬家费。24 个月合计 = 月固定费 × 24 + 一次性投入。可退押金、用电费及临时施工增项单列，待书面报价确认。', '',
+      '| 方案 | 固定工位 | 步行至地铁 | 月固定费 | 一次性投入 | 24 个月合计 | 最早可交付 |',
+      '| --- | --- | --- | --- | --- | --- | --- |', '| A | 132 | 6 分钟 | 14.80 | 58.00 | 413.20 | 2027-02-22 |',
+      '| B | 148 | 8 分钟 | 13.95 | 72.00 | 406.80 | 2027-03-01 |', '',
+      '影响结论的是交付日期与扩编余量。选址经办人须复核候选现场的通行条件和进场日期。', '',
+      '## 分工与决策', '- 行政负责人：核对交付时间。', '- 业务负责人：确认客户会议窗口。', '',
+      '本次会议只确认：是否先推进 B。',
+    ].join('\n') });
+    const deck = await generateDeckFromOutline(plan, ports);
+    const table = deck.slides.find(slide => slide.kind === 'comparison')!;
+    expect(table.sourceNote).toBe('金额单位：万元人民币');
+    expect(table.speakerNotes).toContain('固定工位：132，步行至地铁：6 分钟，月固定费：14.80，一次性投入：58.00，24 个月合计：413.20');
+    const tablePage = deck.slides.findIndex(page => page.id === table.id);
+    expect(deck.slides.slice(tablePage - 1, tablePage + 2).map(page => page.title)).toEqual([
+      '月固定费包含租金和物业费', '同口径比较', '影响结论的是交付日期与扩编余量',
+    ]);
+    expect(table.speakerNotes).toContain('依据：原稿「同口径比较」。');
+    expect(table.speakerNotes).toContain('转场：接着看');
+    expect(collectPitchGaps(deck)).toEqual([]);
+    expect(checkPitchBeforeSend(deck)).toEqual([]);
+    const roles = deck.slides.find(slide => slide.kind === 'team-roster')!;
+    expect(roles.members.map(member => member.name)).toEqual(['行政负责人', '业务负责人']);
+    expect(deck.slides.find(slide => slide.title.includes('执行说明'))?.kind).toBe('freeform');
+    const stripped = { ...deck, slides: deck.slides.map(page => page.id === table.id ? { ...page, speakerNotes: undefined } : page) };
+    expect(checkPitchBeforeSend(stripped)).toEqual([expect.objectContaining({ slideId: table.id, field: 'notes',
+      message: expect.stringContaining('口播、依据和到下一页的转场') })]);
+  });
+
+  it('allows an explicit suggestion while rejecting an unmarked added claim', async () => {
+    const plan = await outline({ prompt: '# 交付检查\n## 验收\n行政检查工位是否可用。' });
+    const raw = await generateDeckFromOutline(plan, ports);
+    const body = raw.slides.find(slide => slide.kind === 'freeform')!;
+    const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId: body.id, items: [
+      { heading: '交付状态', body: '该流程已在各业务线落地。' },
+      { heading: '建议复核', body: '建议在例会上复核现有执行安排。' },
+    ] }] });
+    const deck = await generateDeckFromOutline(plan, ports, { write });
+    expect(JSON.stringify(deck)).toContain('建议在例会上复核现有执行安排');
+    expect(JSON.stringify(deck)).not.toContain('该流程已在各业务线落地');
+  });
+
+  it('keeps grouped currency with its unit when the line wraps', () => {
+    const text = '初始经费 1,280,500.00 元，审批后归档。';
+    const lines = wrapPitchParagraph(text, 16.5, value => value.length);
+    expect(lines.some(line => line.includes('1,280,500.00 元'))).toBe(true);
+    expect(lines.some(line => line.startsWith('，'))).toBe(false);
+    expect(keepPitchAmountsTogether(text)).toContain('1,280,500.00\u00a0元');
   });
 });

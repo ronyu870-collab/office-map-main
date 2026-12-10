@@ -503,6 +503,21 @@ function countAffectedPages(before: PitchDeck, after: PitchDeck) {
   return count + pages.size;
 }
 
+function pageChanges(before: PitchDeck, after: PitchDeck) {
+  const positions = new Map(before.slides.map((page, index) => [page.id, { index, page }]));
+  const current = new Set(after.slides.map(page => page.id));
+  if (before.slides.length === after.slides.length && after.slides.every((page, index) => before.slides[index].id === page.id)) return [];
+  const edits = after.slides.flatMap((page, index) => {
+    const old = positions.get(page.id);
+    const caption = `第 ${index + 1} 页「${page.title}」`;
+    if (!old) return [{ id: page.id, text: `新增${caption}` }];
+    if (JSON.stringify(old.page) !== JSON.stringify(page)) return [{ id: page.id, text: `调整${caption}` }];
+    return old.index !== index ? [{ id: page.id, text: `原第 ${old.index + 1} 页移至第 ${index + 1} 页「${page.title}」` }] : [];
+  });
+  return edits.concat(before.slides.flatMap((page, index) => current.has(page.id) ? []
+    : [{ id: page.id, text: `移除原第 ${index + 1} 页「${page.title}」` }]));
+}
+
 const quickRefinePrompts = [
   ['精简文字', '精简文字'],
   ['收紧语气', '语气更克制'],
@@ -638,21 +653,24 @@ function BuildingSyncMenu({ candidates, busy, onSync }: {
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, onBack, downloadPlan, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, onNew, saveStatus, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
-  initialRefineHistory, onRefineHistoryChange, useModelRefinement,
+  initialDeck, navigation, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
+  initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
-  onBack?: () => void;
+  navigation?: ReactNode;
+  initialActiveSlideId?: string;
+  onActiveSlideChange?: (id: string) => void;
+  workspaceVisible?: boolean;
   onDeckChange?: (deck: PitchDeck) => void;
   initialRefineHistory?: PersistedRefineTurn[];
   onRefineHistoryChange?: (turns: PersistedRefineTurn[]) => void;
-  onNew?: () => void;
-  saveStatus?: string;
   intakeNotices?: PitchInterviewProgress['notices'];
   approvedProjectHref?: string;
   teamAccount?: string;
   teamProjectSource?: true;
   downloadPlan?: PitchOutlinePlan | null;
+  targetPageCount?: number;
+  onOpenBrief?: () => void;
   candidates?: OutlineBuildingCandidate[];
   onSyncBuildings?: (deck: PitchDeck, buildingIds: string[], signal: AbortSignal) => Promise<{ deck: PitchDeck; summary: string }>;
   useModelRefinement?: boolean;
@@ -676,14 +694,18 @@ export function PitchStudioV2Preview({
       instruction, summary, scope, slideId, affectedPages, undone,
     })));
   }, [onRefineHistoryChange, turns]);
-  const [activePage, setActivePage] = useState({ id: initialDeck.slides[0].id, index: 0 });
+  const [activePage, setActivePage] = useState(() => {
+    const index = Math.max(0, initialDeck.slides.findIndex(slide => slide.id === initialActiveSlideId));
+    return { id: initialDeck.slides[index].id, index };
+  });
   const [presenting, setPresenting] = useState(false);
   const presentationButton = useRef<HTMLButtonElement>(null);
   const returningFromPresentation = useRef(false);
   const [busy, setBusy] = useState<ExportFormat | 'sync' | 'refine' | null>(null);
   const [message, setMessage] = useState('');
   const [notice, setNotice] = useState('');
-  const [refineScope, setRefineScope] = useState<'slide' | 'deck'>('slide');
+  const [refineScope, setRefineScope] = useState<'slide' | 'deck'>(() =>
+    initialDeck.slides.length <= 3 && (targetPageCount ?? downloadPlan?.pageCount ?? 0) > initialDeck.slides.length ? 'deck' : 'slide');
   const [refineInput, setRefineInput] = useState('');
   const refineField = useRef<HTMLInputElement>(null);
   const refineRequest = useRef<AbortController | null>(null);
@@ -709,7 +731,9 @@ export function PitchStudioV2Preview({
   const found = deck.slides.findIndex(({ id }) => id === activePage.id);
   const activeIndex = found >= 0 ? found : Math.max(0, Math.min(activePage.index - 1, deck.slides.length - 1));
   const active = deck.slides[activeIndex];
+  useEffect(() => { onActiveSlideChange?.(active.id); }, [active.id, onActiveSlideChange]);
   const pendingRefine = refinePreview?.sourceSlideId === active.id ? refinePreview : null;
+  const structuralPreview = pendingRefine && pageChanges(deck, pendingRefine.deck);
   const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
   if (active.id !== activePage.id || activeIndex !== activePage.index) {
     setActivePage({ id: active.id, index: activeIndex });
@@ -757,6 +781,10 @@ export function PitchStudioV2Preview({
     setBusy(null);
     return true;
   }, []);
+
+  useEffect(() => {
+    if (!workspaceVisible) stopRefine();
+  }, [workspaceVisible, stopRefine]);
 
   const setActiveId = useCallback((id: string) => {
     if (id === active.id) return;
@@ -1037,7 +1065,9 @@ export function PitchStudioV2Preview({
         setHistory(current => ({ ...current, turns: [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] }));
       }
     } catch (err) {
-      if (!signal.aborted && refineRequest.current === controller) setRefineFeedback({ text: (err instanceof Error && cleanRefineHistoryText(err.message, privateNotes, text)) || '改稿未能完成，请重试。', error: true });
+      if (!signal.aborted && refineRequest.current === controller) setRefineFeedback({ text: err instanceof Error && err.name === 'TimeoutError'
+        ? `改稿超时。当前 ${deck.slides.length} 页已保留${targetPageCount ? `，目标 ${targetPageCount} 页` : ''}。可重试或返回原稿。`
+        : (err instanceof Error && cleanRefineHistoryText(err.message, privateNotes, text)) || '改稿未能完成，请重试。', error: true });
     } finally {
       if (refineRequest.current === controller) {
         refineRequest.current = null;
@@ -1078,6 +1108,26 @@ export function PitchStudioV2Preview({
     setRefineFeedback(undefined);
     setRefineScope('slide');
     setGapTarget({ ...gap });
+  }
+
+  function locateCritic(issue: CriticIssue) {
+    if (!issue.slideId) return;
+    stopRefine();
+    setCheckSource(undefined);
+    const shareMenu = studio.current?.querySelector<HTMLDetailsElement>(`details.${styles.shareMenu}[open]`);
+    if (shareMenu) shareMenu.open = false;
+    setActiveId(issue.slideId);
+    setShowOverview(false);
+    setShowDirectory(false);
+    requestAnimationFrame(() => {
+      if (issue.field === 'notes') {
+        const panel = studio.current?.querySelector<HTMLDetailsElement>(`details.${styles.speakerNotes}`);
+        if (panel) panel.open = true;
+        panel?.querySelector('textarea')?.focus();
+      } else {
+        studio.current?.querySelector('article')?.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
   }
 
   function repairCritic(issue: CriticIssue) {
@@ -1159,48 +1209,48 @@ export function PitchStudioV2Preview({
     }} />;
 
   return <main ref={studio} className={styles.studio} style={workspaceColors} data-editorial={editorial}>
-    <div className={styles.workspace}>
-      {(onBack || onNew) && <div className={styles.studioNavigation}>
-        <strong>PPT Studio</strong>
-        {onBack && <button type="button" className={styles.button} disabled={busy !== null} onClick={onBack}>← 返回大纲</button>}
-        {onNew && <button type="button" className={styles.button} disabled={busy !== null} onClick={onNew}>新建 PPT</button>}
-        {saveStatus && <span role="status">{saveStatus}</span>}
-      </div>}
+    <div className={styles.workspace} data-draft={Boolean(navigation) || undefined}>
+      <div className={styles.workspaceTools}>
+        {navigation}
+        <header className={styles.toolbar}>
+          <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
+            onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
+          <div className={styles.topActions} role="group" aria-label="排版与下载">
+            <div className={styles.historyGroup}>
+              <button type="button" className={styles.button} aria-label="撤销" title="撤销" disabled={!past.length || busy !== null} onClick={undo}>
+                <Undo2 size={16} aria-hidden="true" />
+              </button>
+              <button type="button" className={styles.button} aria-label="重做" title="重做" disabled={!future.length || busy !== null} onClick={redo}>
+                <Redo2 size={16} aria-hidden="true" />
+              </button>
+            </div>
+            {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
+            <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
+            <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
+            <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />
+            <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
+              onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
+            <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
+              checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} onJump={locateCritic} slides={deck.slides} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
+            <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
+              {busy === 'pptx' ? '生成中…' : '下载 PPT'}
+            </button>
+            <button type="button" className={styles.button} onClick={() => void download('pdf')} disabled={busy !== null}>
+              {busy === 'pdf' ? '生成中…' : '下载 PDF'}
+            </button>
+          </div>
+        </header>
+      </div>
       <InterviewNotices notices={intakeNotices} />
       {deck.generation?.fallback && <p role="status" className={styles.generationNotice}>
         {deck.language === 'bilingual' && deck.scenario === 'general-document'
           ? '部分译文暂不可用，相关页面已保留原文。'
-          : pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
-            'Some content was prepared from the supplied material because AI editing did not complete.')}
+          : deck.scenario === 'general-document'
+            ? pitchCopy(deck.language, 'AI 未能完成全部处理，相关页面已保留原稿。可回「需求」重试，也可继续编辑当前成稿。',
+              'Original content was kept wherever AI editing did not complete. Retry from the brief or continue editing this deck.')
+            : pitchCopy(deck.language, '部分内容已根据现有资料整理，AI 未能完成全部处理。',
+              'Some content was prepared from the supplied material because AI editing did not complete.')}
       </p>}
-      <header className={styles.toolbar}>
-        <input className={styles.deckTitle} aria-label="方案标题" value={plainPitchText(deck.title)} spellCheck={false}
-          onChange={event => commitDeck(current => ({ ...current, title: event.target.value }))} />
-        <div className={styles.topActions} role="group" aria-label="排版与下载">
-          <div className={styles.historyGroup}>
-            <button type="button" className={styles.button} aria-label="撤销" title="撤销" disabled={!past.length || busy !== null} onClick={undo}>
-              <Undo2 size={16} aria-hidden="true" />
-            </button>
-            <button type="button" className={styles.button} aria-label="重做" title="重做" disabled={!future.length || busy !== null} onClick={redo}>
-              <Redo2 size={16} aria-hidden="true" />
-            </button>
-          </div>
-          {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={busy !== null} onSync={handleSyncBuildings} />}
-          <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} />
-          <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
-          <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />
-          <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
-            onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
-          <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
-            checkResult={checkSource === 'share' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />} />
-          <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
-            {busy === 'pptx' ? '生成中…' : '下载 PPT'}
-          </button>
-          <button type="button" className={styles.button} onClick={() => void download('pdf')} disabled={busy !== null}>
-            {busy === 'pdf' ? '生成中…' : '下载 PDF'}
-          </button>
-        </div>
-      </header>
       {message && <p role="alert" className={styles.error}>{message}</p>}
       {notice && <p role="status" className={styles.notice}><span>{notice}</span>
         <button type="button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></p>}
@@ -1312,6 +1362,10 @@ export function PitchStudioV2Preview({
                 {staleRefine ? <strong role="status">稿件已更新，请重新生成预览</strong> : <>
                   <strong>影响 {pendingRefine.turn.affectedPages} 页</strong>
                   <p role="status">{pendingRefine.turn.summary}</p>
+                  {Boolean(structuralPreview?.length) && <details>
+                    <summary>查看页码与标题 · {deck.slides.length} → {pendingRefine.deck.slides.length} 页</summary>
+                    <ul>{structuralPreview?.map(change => <li key={change.id}>{change.text}</li>)}</ul>
+                  </details>}
                 </>}
               </div>
               <div className={styles.refinePreviewActions}>
@@ -1339,7 +1393,15 @@ export function PitchStudioV2Preview({
               </button>}
             </form>
             {busy === 'refine' && <p className={styles.refineFeedback} role="status">正在改稿…</p>}
-            {refineFeedback && <p className={styles.refineFeedback} role={refineFeedback.error ? 'alert' : 'status'}>{refineFeedback.text}</p>}
+            {refineFeedback && <div className={styles.refineFeedback}>
+              <p role={refineFeedback.error ? 'alert' : 'status'}>{refineFeedback.text}</p>
+              {refineFeedback.error && /当前\s*\d+\s*页|超时/.test(refineFeedback.text) && <>
+                {onOpenBrief && <button type="button" className={styles.textButton} onClick={onOpenBrief}>返回原稿与资料</button>}
+                <button type="button" className={styles.textButton} onClick={() => { setRefineFeedback(undefined); setRefineInput(''); }}>
+                  保留当前 {deck.slides.length} 页
+                </button>
+              </>}
+            </div>}
             {!refineFeedback && !busy && !pendingRefine && latestTurn && !latestTurn.refinedDeck && !latestTurn.affectedPages &&
               <p className={styles.refineFeedback} role="status">{latestTurn.summary}</p>}
             <div className={styles.refineChips} aria-label="常用改稿指令">
@@ -1350,7 +1412,7 @@ export function PitchStudioV2Preview({
                 发前检查{gaps.length > 0 && ` · ${gaps.length} 项待补充`}
               </button>
             </div>
-            {checkSource === 'refine' && <ExecutiveCritic issues={critic} onApply={repairCritic} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />}
+            {checkSource === 'refine' && <ExecutiveCritic issues={critic} onApply={repairCritic} onJump={locateCritic} slides={deck.slides} gaps={gaps} onFillGap={fillGap} busy={busy !== null} />}
           </section>
           </>}
         </div>

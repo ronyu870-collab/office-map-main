@@ -14,8 +14,12 @@ try {
     try {
       await page.goto(target.href);
       const main = page.getByRole('main');
+      const newDeck = main.getByRole('button', { name: '新建演示' });
+      await newDeck.waitFor();
+      assert.ok(await main.getByRole('heading', { name: '继续草稿' }).isVisible());
+      assert.ok(await main.getByRole('link', { name: '项目与旧版工作台' }).isVisible());
+      await newDeck.click();
       const field = main.getByRole('textbox', { name: '演示需求' });
-      await field.waitFor();
       await field.fill('做一份部门季度汇报');
       const swatch = main.getByRole('button', { name: '高力官方' });
       const more = main.getByText('更多风格', { exact: true });
@@ -24,8 +28,7 @@ try {
           width: window.innerWidth, documentWidth: document.documentElement.scrollWidth,
         }));
         assert.deepEqual(viewport, { width, documentWidth: width }, `Viewport overflow at ${width}px`);
-        for (const control of [main.getByRole('button', { name: '新建 PPT' }),
-          main.getByRole('link', { name: '项目与旧版工作台' }), field,
+        for (const control of [newDeck, main.getByRole('button', { name: 'PPT Studio 首页' }), field,
           main.getByRole('button', { name: '开始引导' }), swatch]) {
           const bounds = await control.boundingBox();
           assert.ok(bounds && bounds.width > 0 && bounds.x >= 0 && bounds.x + bounds.width <= width + 0.5,
@@ -41,7 +44,10 @@ try {
         .evaluate(button => getComputedStyle(button.parentElement).gridTemplateColumns.trim().split(/\s+/).length);
       assert.equal(moreTracks, columns, `Expanded theme columns at ${width}px`);
       await checkLayout();
-      console.log(`${width}px: ${columns} columns, no horizontal overflow`);
+      await main.getByRole('button', { name: 'PPT Studio 首页' }).click();
+      await main.getByRole('heading', { name: '我的演示' }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.has('draft'), false);
+      console.log(`${width}px: ${columns} columns, no horizontal overflow, one-click return home`);
     } finally {
       await page.close();
     }

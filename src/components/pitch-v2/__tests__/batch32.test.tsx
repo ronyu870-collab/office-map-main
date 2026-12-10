@@ -14,12 +14,13 @@ vi.mock('../client', async original => ({
   pitchRequest: vi.fn(),
 }));
 
-beforeEach(() => { localStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
+beforeEach(() => { window.history.replaceState(null, '', '/intelligence/pitch'); localStorage.clear(); sessionStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段和公开需求', async () => {
   vi.mocked(pitchRequest).mockRejectedValue(new Error('测试已捕获请求'));
   render(<PitchWorkbench userId="batch32" />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
   fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
   const field = await screen.findByRole('textbox', { name: '客户需求' });
   fireEvent.change(field, { target: { value: '为望京做办公选址\n内部底线 919191' } });
