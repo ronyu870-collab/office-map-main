@@ -1,3 +1,4 @@
+import { snapshotMediaPrefix } from '@/src/lib/media-library/urls';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OutlineBuildingCandidate } from '@/src/lib/pitch-v2/outline-types';
@@ -64,6 +65,7 @@ function drafted(input: RefinePitchRequest, title = '影响与建议'): RefinePi
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('PitchStudioV2Preview Stage 3 interactions', () => {
@@ -329,4 +331,29 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
       activeSlideId: 'team', scope: 'slide', gapPath: 'members.0.name', instruction: draft,
     }), expect.any(AbortSignal)));
   });
+});
+
+it('probes cloud images at their HTTPS address and reports failure only after the approved local fallback fails', () => {
+  const instances: ImageProbe[] = [];
+  class ImageProbe {
+    src = '';
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() { instances.push(this); }
+  }
+  vi.stubGlobal('Image', ImageProbe);
+  const slide = deck.slides[0];
+  if (slide.kind !== 'spotlight') throw new Error('Missing spotlight fixture');
+  const src = snapshotMediaPrefix + 'beijing-submarkets/fixture.webp';
+  const fallbackSrc = '/pitch-studio/cover-cbd-dawn.webp';
+  render(<PitchStudioV2Preview initialDeck={{ ...deck, slides: [{ ...slide, image: { src, fallbackSrc, alt: '商圈' } }] }} />);
+  const probe = instances.find(item => item.src === src)!;
+  expect(probe).toBeDefined();
+  expect(instances.some(item => item.src === '/' + src)).toBe(false);
+  act(() => probe.onerror?.());
+  expect(probe.src).toBe(fallbackSrc);
+  act(() => probe.onload?.());
+  expect(screen.queryByText(/有图片无法读取/)).toBeNull();
+  act(() => probe.onerror?.());
+  expect(screen.getByText(/有图片无法读取/)).toBeInTheDocument();
 });

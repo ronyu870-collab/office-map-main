@@ -56,8 +56,8 @@ describe('authorized comparison data split', () => {
   it('reads selected metrics and only authorized brochure IDs, preserving the original values', async () => {
     const result = await GET(request(`&scope=selected&id=${target}&id=${untracked}&id=${target}`));
     expect(result.status).toBe(200);
-    expect(await result.json()).toEqual({ buildings: [{ id: target, name: '候选楼宇', grade: 'A', submarket: 'CBD', district: '朝阳区', building_metrics: [{ record_year: 2026, record_quarter: 2, vacancy_rate: 0.1 }] }], brochures: [{ building_id: target, developer: '合成开发商' }] });
-    expect(calls.queries.map(query => [query.table, query.ids])).toEqual([['buildings', [target, untracked]], ['building_brochure_data', [target]]]);
+    expect(await result.json()).toEqual({ buildings: [{ id: target, name: '候选楼宇', grade: 'A', submarket: 'CBD', district: '朝阳区', photos: [], building_metrics: [{ record_year: 2026, record_quarter: 2, vacancy_rate: 0.1 }] }], brochures: [{ building_id: target, developer: '合成开发商' }] });
+    expect(calls.queries.map(query => [query.table, query.ids])).toEqual([['buildings', [target, untracked]], ['building_brochure_data', [target]], ['building_photos', [target]]]);
   });
 
   it('rejects malformed and oversized selections before querying, and keeps anonymous requests protected', async () => {
@@ -79,7 +79,7 @@ describe('authorized comparison data split', () => {
     expect(measured.status).toBe(200);
     expect(await measured.json()).toEqual(await normal.json());
     expect(measured.headers.get('cache-control')).toBe(normal.headers.get('cache-control'));
-    expect(measured.headers.get('server-timing')).toMatch(/^colliers-auth;dur=[\d.]+, colliers-database;dur=[\d.]+, colliers-brochures;dur=[\d.]+, colliers-json;dur=[\d.]+, colliers-handler;dur=[\d.]+$/);
+    expect(measured.headers.get('server-timing')).toMatch(/^colliers-auth;dur=[\d.]+, colliers-database;dur=[\d.]+, colliers-brochures;dur=[\d.]+, colliers-photos;dur=[\d.]+, colliers-json;dur=[\d.]+, colliers-handler;dur=[\d.]+$/);
     calls.identity.mockResolvedValueOnce({ response: NextResponse.json({}, { status: 401 }) });
     const denied = await GET(request('&scope=catalog'));
     expect(denied.status).toBe(401);

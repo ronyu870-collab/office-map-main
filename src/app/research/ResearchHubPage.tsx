@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Image from 'next/image';
+import { CatalogImage, MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import Link from 'next/link';
 import {
   ArrowLeft,
@@ -51,6 +52,7 @@ type CatalogEntry = {
   periodLabel: string;
   coverImage: string;
   coverImageAlt: string;
+  fallbackSrc?: string;
   secondaryLink?: { label: string; href: string };
   isSpotlight?: boolean;
   searchBlob: string;
@@ -73,6 +75,7 @@ export function ResearchHubPage() {
     && Boolean(session?.session.access_token)
     && !session?.user.app_metadata?.must_change_password;
   const token = allowed ? session?.session.access_token : undefined;
+  const assets = useMediaCatalog(allowed);
 
   const [payload, setPayload] = useState<ResearchHubPayload | null>(null);
   const [error, setError] = useState('');
@@ -193,13 +196,15 @@ export function ResearchHubPage() {
       ? resolveResearchCoverPhoto({
           coverImage: spotlight.heroImage,
           coverImageAlt: spotlight.heroImageAlt,
+          stockCover: spotlight.heroImage?.startsWith('/occupier-insights/'),
+          period: activeEdition?.id ?? spotlight.periodLabel,
           title: spotlight.title,
           summary: spotlight.summary,
           tag: spotlight.categoryLabel,
           category: spotlight.category,
-        })
+        }, undefined, assets)
       : null),
-    [spotlight],
+    [spotlight, activeEdition?.id, assets],
   );
 
   const allCatalogEntries: CatalogEntry[] = useMemo(() => {
@@ -218,12 +223,14 @@ export function ResearchHubPage() {
             {
               coverImage: pub.heroImage,
               coverImageAlt: pub.heroImageAlt,
+              stockCover: pub.heroImage?.startsWith('/occupier-insights/'),
+              period: pub.periodLabel,
               title: pub.title,
               summary: pub.summary,
               tag: pub.categoryLabel,
               category: pub.category,
             },
-            usedSrcs,
+            usedSrcs, assets,
           );
       entries.push({
         id: `pub-${pub.id}`,
@@ -235,6 +242,7 @@ export function ResearchHubPage() {
         periodLabel: pub.periodLabel,
         coverImage: cover.src,
         coverImageAlt: cover.alt,
+        fallbackSrc: cover.fallbackSrc,
         secondaryLink: pub.secondaryLink,
         isSpotlight,
         searchBlob: `${pub.title} ${pub.summary} ${pub.categoryLabel} ${pub.periodLabel}`,
@@ -251,7 +259,7 @@ export function ResearchHubPage() {
           composition: item.composition,
           isPersonal: isMine,
         },
-        usedSrcs,
+        usedSrcs, assets,
       );
       entries.push({
         id: item.id,
@@ -263,12 +271,13 @@ export function ResearchHubPage() {
         periodLabel: isMine ? item.updatedAt.slice(0, 10) : benchmarkPeriodLabel,
         coverImage: cover.src,
         coverImageAlt: cover.alt,
+        fallbackSrc: cover.fallbackSrc,
         searchBlob: `${item.title} ${item.question} ${item.tag} ${item.compositionLabel}`,
       });
     }
 
     return entries;
-  }, [publications, payload?.aiReports, spotlight?.id, spotlightPhoto, benchmarkPeriodLabel]);
+  }, [publications, payload?.aiReports, spotlight?.id, spotlightPhoto, benchmarkPeriodLabel, assets]);
 
   const searchedEntries = useMemo(
     () => allCatalogEntries.filter(entry => matchesSearch(entry.searchBlob, normalizedQuery)),
@@ -532,8 +541,9 @@ export function ResearchHubPage() {
 
                 {spotlightPhoto && (
                   <div className={styles.leadPhotoWrap}>
-                    <Image
+                    <MediaLibraryImage
                       src={spotlightPhoto.src}
+                      fallbackSrc={spotlightPhoto.fallbackSrc ?? spotlightPhoto.src}
                       alt={spotlightPhoto.alt}
                       loading="eager"
                       width={1200}
@@ -647,8 +657,9 @@ export function ResearchHubPage() {
                     {visibleEntries.map(entry => (
                       <article key={entry.id} className={styles.galleryItem}>
                         <div className={styles.coverFrame}>
-                          <Image
+                          <MediaLibraryImage
                             src={entry.coverImage}
+                            fallbackSrc={entry.fallbackSrc ?? entry.coverImage}
                             alt={entry.coverImageAlt}
                             width={640}
                             height={400}
@@ -726,8 +737,9 @@ export function ResearchHubPage() {
           <div className={styles.bandInner}>
             <div className={styles.atlasRow}>
               <div className={styles.atlasMediaWrap}>
-                <Image
-                  src={pitchPhotos.closing.src}
+                <CatalogImage
+                  query={{ module: 'research', category: 'urban-transit-macro', slideUse: 'banner', keywords: '北京 商务区', aspect: '21:9' }}
+                  fallbackSrc={pitchPhotos.closing.src}
                   alt="北京核心商务区城市天际线全景"
                   width={480}
                   height={300}

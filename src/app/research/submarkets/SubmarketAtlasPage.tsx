@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
+import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
+import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
 import { useSearchParams } from 'next/navigation';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
@@ -260,7 +261,8 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
           <h1>北京子市场图鉴</h1>
           <span className={styles.coverMeta}>{payload.totalSubmarkets} 个跟踪片区<span>／</span>{payload.totalBuildings.toLocaleString('zh-CN')} 栋楼宇</span>
         </div>
-        <Image src="/occupier-insights/office-cover.webp" width={950} height={560} alt="北京办公建筑外立面" loading="eager" unoptimized className={styles.coverPhoto} />
+        <CatalogImage query={{ module: 'research', category: 'cover-hero', slideUse: 'cover', submarket: selectedSubmarket, aspect: '16:9' }}
+          fallbackSrc="/occupier-insights/office-cover.webp"  width={950} height={560} alt="北京办公建筑外立面" loading="eager" unoptimized className={styles.coverPhoto} />
       </header>
 
       <section className={styles.benchmarks} aria-label="图鉴内同类市场参考">
@@ -305,7 +307,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
             </div>
           </> : <p className={styles.note}>暂无跟踪片区</p>}
         </section>
-        <section id="atlas-focus" aria-label="所选片区" className={styles.focus}>{focus}</section>
+        <section id="atlas-focus" aria-label="所选片区" className={styles.focus}>{focus}{current && <MarketReferencePhoto submarket={current.submarket} module="research" />}</section>
       </div>
 
       {current && <section id="atlas-buildings" className={styles.section}>

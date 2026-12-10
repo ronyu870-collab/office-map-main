@@ -1,3 +1,4 @@
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { z } from 'zod';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { isBusinessSlideKind } from './business-slides';
@@ -77,8 +78,14 @@ export function reusablePitchSlide(input: unknown): PitchSlide | undefined {
     if (!value || typeof value !== 'object') return value;
     const fields = value as Record<string, unknown>;
     if ('src' in fields) {
-      if (typeof fields.src !== 'string' || !publicPhotos.has(fields.src)) return undefined;
-      return { ...fields, alt: typeof fields.alt === 'string' && !sensitive(fields.alt) ? fields.alt : '楼宇照片' };
+      const { src, fallbackSrc, alt, ...framing } = fields;
+      if (typeof src !== 'string') return;
+      const cloud = isMediaImageUrl(src);
+      if (!cloud && !publicPhotos.has(src)) return;
+      return {
+        ...framing, src, alt: typeof alt === 'string' && !sensitive(alt) ? alt : '商业配图',
+        ...(cloud && { illustrative: true, ...(typeof fallbackSrc === 'string' && publicPhotos.has(fallbackSrc) && { fallbackSrc }) }),
+      };
     }
     if (typeof fields.label === 'string' && sensitiveLabel.test(fields.label)) {
       return { ...Object.fromEntries(Object.entries(fields).filter(([key]) => !privateKeys.has(key.toLowerCase())).map(([key, item]) => [key, scrub(item)])),

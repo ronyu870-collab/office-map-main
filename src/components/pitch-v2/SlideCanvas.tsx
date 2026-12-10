@@ -1,3 +1,6 @@
+import { pitchMediaIdentity, pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
+import { mediaCategories, mediaCategoryIds, mediaTermsMatch, searchMediaCatalog, type MediaCategory } from '@/src/lib/media-library/catalog';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import Image from 'next/image';
 import {
@@ -17,7 +20,7 @@ import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { CanvasDataEditor, ItemAction } from './CanvasControls';
 import type { CommercialSlide } from '@/src/lib/pitch-v2/commercial-templates';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
-import { pitchMediaCatalog, pitchMediaCategories, pitchPhotos, type PitchMediaCategory } from '@/src/lib/pitch-v2/media-catalog';
+import { pitchMediaCatalog, pitchMediaFromAsset, pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import {
   pitchChartScale, pitchCostChart, pitchCostDecimal, pitchCostWan, pitchDecisionScores, pitchGenericMatrix, pitchHeroBrand, pitchHeroShade, pitchThemes,
   isFlagshipTheme, layoutPitchPage, pitchTypography, resolveSpotlightVariant, showcasePropertyOrder, summaryStackedChart, usesSerifTitle,
@@ -33,6 +36,7 @@ export interface AuthorizedBuildingPhoto {
   dataUrl: string;
 }
 
+const CanvasPhotoUsage = createContext<readonly string[]>([]);
 const CanvasLanguage = createContext<PitchLanguage | undefined>(undefined);
 function useCanvasCopy() {
   const language = useContext(CanvasLanguage);
@@ -111,8 +115,10 @@ async function fileToPitchDataUrl(file: File): Promise<string> {
 }
 
 const pickerTabs = [
-  ['authorized', '楼宇实景照'], ...Object.entries(pitchMediaCategories), ['upload', '本地上传'],
-] as [PitchMediaCategory | 'authorized' | 'upload', string][];
+  ['authorized', '楼宇实景照'], ['cloud', '全部素材'],
+  ...mediaCategoryIds.map(category => [category, mediaCategories[category]] as const),
+  ['local', '内置图库'], ['upload', '本地上传'],
+] as const;
 
 function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos, buildingName, onSelect }: {
   images: PitchMedia[];
@@ -127,23 +133,47 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
   const fileInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<typeof pickerTabs[number][0]>();
   const [uploadError, setUploadError] = useState('');
+  const [open, setOpen] = useState(false);
+  const [keywords, setKeywords] = useState('');
+  const [search, setSearch] = useState('');
+  const composing = useRef(false);
+  const [limit, setLimit] = useState(24);
+  const assets = useMediaCatalog(open);
+  const language = useContext(CanvasLanguage);
+  const used = useContext(CanvasPhotoUsage);
+  const currentImages = new Set(images.flatMap(image => [image.src, image.fallbackSrc ?? '']).map(pitchMediaIdentity));
+  const reserved = new Set(used.map(pitchMediaIdentity));
+  const available = (src: string) => currentImages.has(pitchMediaIdentity(src)) || !reserved.has(pitchMediaIdentity(src));
   const scoped = (buildingPhotos ?? []).filter(photo => !buildingName || photo.buildingName === buildingName);
   const realPhotos = scoped.length ? scoped : (buildingPhotos ?? []);
-  const currentTab = tab ?? (realPhotos.length ? 'authorized' : pitchMediaCatalog.find(image => image.src === images[0]?.src)?.category ?? 'cover');
+  const currentTab = tab ?? (realPhotos.length ? 'authorized' : 'cloud');
+  const query = search.trim();
+  const cloudMedia = open && currentTab !== 'authorized' && currentTab !== 'local' && currentTab !== 'upload';
   const gallery: PitchMedia[] = currentTab === 'authorized'
-    ? realPhotos.map(photo => ({ src: photo.dataUrl, alt: photo.caption }))
-    : pitchMediaCatalog.filter(photo => photo.category === currentTab);
+    ? realPhotos.filter(photo => available(photo.dataUrl) && (!query || mediaTermsMatch(query, photo.caption) || mediaTermsMatch(query, photo.buildingName)))
+      .map(photo => ({ src: photo.dataUrl, alt: photo.caption }))
+    : currentTab === 'local' ? pitchMediaCatalog.filter(image => available(image.src) && (!query || mediaTermsMatch(query, image.alt)))
+      : cloudMedia ? searchMediaCatalog(assets.filter(asset => available(asset.publicUrl)), {
+        category: currentTab === 'cloud' ? undefined : currentTab as MediaCategory, keywords: query,
+        matchKeywords: true, module: 'ppt-studio', limit: limit + 1,
+      }).map(asset => pitchMediaFromAsset(asset, language)) : [];
 
   function close() {
     if (menu.current) {
+      composing.current = false;
+      setSearch(keywords);
       menu.current.open = false;
+      setOpen(false);
       menu.current.querySelector('summary')?.focus();
     }
   }
 
   function select(image?: PitchMedia) {
     setUploadError('');
-    onSelect(image);
+    const cloud = image && assets.some(asset => asset.publicUrl === image.src);
+    const fallback = cloud && (pitchMediaCatalog.find(photo => currentImages.has(pitchMediaIdentity(photo.src)))
+      ?? pitchMediaCatalog.find(photo => available(photo.src)));
+    onSelect(image && fallback ? { ...image, fallbackSrc: fallback.src } : image);
     close();
   }
 
@@ -154,22 +184,42 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
     try {
       const dataUrl = await fileToPitchDataUrl(file);
       const cleanName = file.name.replace(/\.[^.]+$/, '').trim() || '本地实拍图';
+      if (!available(dataUrl)) throw new Error('这张图片已用于其他位置。');
       select({ src: dataUrl, alt: cleanName });
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : '图片上传失败，请重试。');
     }
   }
 
-  return <details ref={menu} className={styles.photoPicker} data-pitch-layer data-preview={Boolean(preview)} onKeyDown={event => {
-    if (event.key === 'Escape' && menu.current?.open) { event.stopPropagation(); close(); }
+  function commitSearch(value: string) {
+    setSearch(value);
+    setLimit(24);
+  }
+
+  return <details ref={menu} className={styles.photoPicker} data-pitch-layer data-preview={Boolean(preview)} onToggle={event => setOpen(event.currentTarget.open)} onKeyDown={event => {
+    if (event.key === 'Escape' && menu.current?.open && !composing.current && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
   }}>
-    <summary className={preview ? styles.photoTrigger : styles.textButton} aria-label={label}>
+    <summary className={preview ? styles.photoTrigger : styles.textButton} aria-label={label}
+      onClick={event => { if (!event.defaultPrevented) setOpen(!menu.current?.open); }}>
       {preview ?? <><ImagePlus size={16} aria-hidden="true" />{images.length ? '换图片' : '加图片'}</>}
     </summary>
-    <div className={`${styles.photoOptions} ${styles.galleryOptions}`}>
+    {open && <div className={`${styles.photoOptions} ${styles.galleryOptions}`}>
+      {currentTab !== 'upload' && <input type="search" className={styles.gallerySearch}
+        aria-label="搜索图片" placeholder="搜索商圈、行业或关键词" value={keywords}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={event => {
+          composing.current = false;
+          setKeywords(event.currentTarget.value);
+          commitSearch(event.currentTarget.value);
+        }}
+        onChange={event => {
+          const value = event.currentTarget.value;
+          setKeywords(value);
+          if (!composing.current) commitSearch(value);
+        }} />}
       <div className={styles.galleryTabs} role="group" aria-label="图库分类">
         {pickerTabs.map(([value, name]) => <button type="button" key={value} aria-pressed={currentTab === value}
-          onClick={() => setTab(value)}>{name}</button>)}
+          onClick={() => { composing.current = false; setTab(value); commitSearch(keywords); }}>{name}</button>)}
       </div>
       {currentTab === 'upload' ? <div className={styles.galleryUpload}>
         <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden
@@ -179,15 +229,16 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
         </button>
         {uploadError && <p role="alert" className={styles.photoError}>{uploadError}</p>}
       </div> : gallery.length ? <div className={styles.galleryTiles}>
-        {gallery.map((image, i) => <button type="button" key={currentTab === 'authorized' ? realPhotos[i].id : image.src}
+        {gallery.slice(0, limit).map((image, index) => <button type="button" key={currentTab === 'authorized' ? index : image.src}
           aria-pressed={images.some(item => item.src === image.src)} onClick={() => select(image)}>
           <Photo media={{ ...image, alt: '' }} /><span>{image.alt}</span>
         </button>)}
-      </div> : <p className={styles.galleryEmpty}>暂无已获权的楼宇实景照</p>}
+      </div> : <p aria-live={open ? 'polite' : undefined} className={styles.galleryEmpty}>{!query && currentTab === 'authorized' ? '暂无已获权的楼宇实景照' : '没有匹配的图片'}</p>}
+      {gallery.length > limit && <button type="button" onClick={() => setLimit(value => value + 24)}>查看更多图片</button>}
       {images.length > 0 && <div className={styles.galleryFoot}>
         <button type="button" className={styles.danger} onClick={() => select()}>{multiple ? '移除全部图片' : '移除图片'}</button>
       </div>}
-    </div>
+    </div>}
   </details>;
 }
 
@@ -417,11 +468,12 @@ function FactList({ items, onChange, label, className, primary, removable = fals
 function Spotlight({ slide, onChange, buildingPhotos }: {
   slide: SlideOf<'spotlight'>; onChange: Update<SlideOf<'spotlight'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
+  const language = useContext(CanvasLanguage);
   const variant = resolveSpotlightVariant(slide);
   const image = variant !== 'data-only' ? slide.image : undefined;
   const picker = <PhotoPicker images={slide.image ? [slide.image] : []}
     buildingPhotos={buildingPhotos} buildingName={plainPitchText(slide.buildingName)}
-    preview={image && <Photo media={image} onFrame={next => onChange({ ...slide, image: next })} />} label={image ? '更换楼宇图片' : undefined}
+    preview={image && <Photo media={image} propertyReference={{ language }} onFrame={next => onChange({ ...slide, image: next })} />} label={image ? '更换楼宇图片' : undefined}
     onSelect={next => onChange({
       ...slide, image: next,
       variant: !next ? 'data-only' : slide.variant === 'data-only' ? 'photo-left' : slide.variant,
@@ -748,6 +800,7 @@ function InlineNumber({ label, value, min, max, integer, pad, onChange, onClear 
 function PropertyGallery({ slide, onChange, buildingPhotos }: {
   slide: SlideOf<'property-gallery'>; onChange: Update<SlideOf<'property-gallery'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
+  const language = useContext(CanvasLanguage);
   const { properties } = slide;
   const featured = slide.variant === 'featured-plus-two';
   const lead = Math.max(0, properties.findIndex(({ recommended }) => recommended));
@@ -765,7 +818,7 @@ function PropertyGallery({ slide, onChange, buildingPhotos }: {
         <div className={styles.propertyPhoto}>
           <PhotoPicker images={item.image ? [item.image] : []} label={`更换${plainPitchText(item.name)}图片`}
             buildingPhotos={buildingPhotos} buildingName={plainPitchText(item.name)}
-            preview={item.image && <Photo media={item.image} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
+            preview={item.image && <Photo media={item.image} propertyReference={{ language }} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
           {item.recommended && <span className={styles.recommended}>首选推荐</span>}
         </div>
         <div className={styles.propertyInfo}>
@@ -876,6 +929,7 @@ function DualShowcase({ slide, onChange, buildingPhotos }: {
   slide: SlideOf<'dual-showcase'>; onChange: Update<SlideOf<'dual-showcase'>>;
   buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
+  const language = useContext(CanvasLanguage);
   const tr = useCanvasCopy();
   return <div className={`${styles.dualShowcase} ${styles.itemGroup}`}>
     <div className={styles.showcaseProperties} style={{ '--properties': slide.properties.length } as CSSProperties}>
@@ -894,7 +948,7 @@ function DualShowcase({ slide, onChange, buildingPhotos }: {
             <PhotoPicker images={item.image ? [item.image] : []}
               label={`${item.image ? '更换' : '添加'}${plainPitchText(item.name)}图片`}
               buildingPhotos={buildingPhotos} buildingName={plainPitchText(item.name)}
-              preview={item.image && <Photo media={item.image} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
+              preview={item.image && <Photo media={item.image} propertyReference={{ language }} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
           </div>
           <div className={styles.showcaseIdentity}>
             <div><h3><InlineText label={`${label} 名称`} value={item.name} onChange={name => edit({ name })} /></h3>
@@ -1331,13 +1385,14 @@ function MepEsg({ slide, onChange }: { slide: SlideOf<'mep-esg'>; onChange: Upda
 function MonographSpread({ slide, onChange, buildingPhotos }: {
   slide: SlideOf<'monograph-spread'>; onChange: Update<SlideOf<'monograph-spread'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
+  const language = useContext(CanvasLanguage);
   const tr = useCanvasCopy();
   const image = (key: 'image' | 'detailLeft' | 'detailRight', label: string) => {
     const media = slide[key];
     const apply = (image?: PitchMedia) => onChange({ ...slide, [key]: image });
     return <div className={styles.monographPicture} data-image={Boolean(media)}>
       <PhotoPicker images={media ? [media] : []} label={label}
-        preview={media && <Photo media={media} onFrame={apply} />} buildingPhotos={buildingPhotos} buildingName={slide.title}
+        preview={media && <Photo media={media} propertyReference={{ language }} onFrame={apply} />} buildingPhotos={buildingPhotos} buildingName={slide.title}
         onSelect={apply} />
     </div>;
   };
@@ -1848,6 +1903,7 @@ function MarketOverviewView({ slide, onChange, heading }: {
 function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
   slide: SlideOf<'project-highlights'>; onChange: Update<SlideOf<'project-highlights'>>; buildingPhotos?: AuthorizedBuildingPhoto[]; heading: ReactNode;
 }) {
+  const language = useContext(CanvasLanguage);
   const updateSpec = (i: number, patch: Partial<Fact>) => onChange({
     ...slide, specs: slide.specs.map((s, idx) => idx === i ? { ...s, ...patch } : s),
   });
@@ -1866,7 +1922,7 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
         </div>
         <div className={styles.colliersHighlightsThumb}>
           <PhotoPicker images={[media]} label="更换项目配图" buildingPhotos={buildingPhotos}
-            preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+            preview={<Photo media={media} propertyReference={{ language }} onFrame={image => onChange({ ...slide, image })} />}
             onSelect={image => onChange({ ...slide, image })} />
         </div>
       </div>
@@ -1896,7 +1952,7 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
     <div className={styles.colliersCaseLeft}>
       <div className={styles.colliersCasePhoto}>
         <PhotoPicker images={[media]} label="更换项目主图" buildingPhotos={buildingPhotos}
-          preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
+          preview={<Photo media={media} propertyReference={{ language }} onFrame={image => onChange({ ...slide, image })} />}
           onSelect={image => onChange({ ...slide, image })} />
       </div>
       <div className={styles.colliersHighlightsPlinth}>
@@ -2136,7 +2192,7 @@ function ValuePropositionView({ slide, onChange, heading }: {
   </div>;
 }
 
-export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange, scenario }: {
+export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange, scenario, otherPhotoUrls = [] }: {
   slide: PitchSlide;
   language?: PitchLanguage;
   themeId: PitchThemeId;
@@ -2145,6 +2201,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
   clientLogo?: PitchDeck['clientLogo'];
   onLogoChange?: (logo?: PitchDeck['clientLogo']) => void;
   pageNumber: number;
+  otherPhotoUrls?: readonly string[];
   onChange: Update<PitchSlide>;
   buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
@@ -2485,7 +2542,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined,
   ].filter(Boolean).map(value => plainPitchText(value ?? '')).join(' ');
 
-  return <CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-document={scenario === 'general-document' || undefined} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title)}>
+  return <CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><CanvasPhotoUsage.Provider value={[...otherPhotoUrls, ...pitchSlideImageUrls(slide)]}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} style={variables} data-kind={slide.kind} data-document={scenario === 'general-document' || undefined} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title)}>
     {!colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
     {body}
     {!atelierCover && !colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>
@@ -2493,5 +2550,5 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       <div><span>{isBidKind(slide.kind) ? '' : slide.kind === 'dual-showcase' && source ? source : deckTitle}</span>
         <span>{String(pageNumber).padStart(2, '0')}</span></div>
     </footer>}
-  </article></PhotoAspectRatios.Provider></CanvasLanguage.Provider>;
+  </article></CanvasPhotoUsage.Provider></PhotoAspectRatios.Provider></CanvasLanguage.Provider>;
 }

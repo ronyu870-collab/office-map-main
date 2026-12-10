@@ -3,7 +3,11 @@ import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Image from 'next/image';
 import { z } from 'zod';
+import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
+import { photoSummaries, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
+import { loadStoredBuildingPhoto } from '@/src/services/buildingPhotosClient';
 import { Check, ChevronDown, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react';
 
 import { useIsDemo } from '@/src/components/demo';
@@ -36,6 +40,7 @@ type Row = {
   brochure: Record<string, unknown>;
   metrics: Record<string, number | null>;
   metricPeriod: string | null;
+  photos?: BuildingPhotoSummary[];
 };
 
 const FIELDS = GROUPS.flatMap(group => group.fields);
@@ -81,6 +86,7 @@ function shapeRows(payload: ReturnType<typeof useComparePayload>['value']): Row[
     return {
       id: String(item.id), name: String(item.name || '未命名楼宇'), grade: String(item.grade || ''),
       submarket: String(item.submarket || ''), district: String(item.district || ''), brochure: brochures.get(String(item.id)) ?? {}, metrics,
+      photos: Array.isArray(item.photos) ? photoSummaries(item.photos) : undefined,
       metricPeriod: latest?.record_year && latest?.record_quarter ? `${latest.record_year} Q${latest.record_quarter}` : null,
     };
   });
@@ -130,6 +136,38 @@ function suggestCompetitors(rows: Row[], target?: Row) {
   return target ? rows.filter(row => row !== target && (
     row.submarket === target.submarket || row.grade === target.grade
   )).slice(0, 3).map(row => row.id) : [];
+}
+
+function CompareBuildingPhoto({ row, photo }: { row: Row; photo: BuildingPhotoSummary }) {
+  const [picture, setPicture] = useState<{ url: string; source?: string | null; credit?: string | null; license?: string | null }>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    void loadStoredBuildingPhoto(row.id, photo.id, controller.signal, 'preview').then(access => {
+      if (controller.signal.aborted) return;
+      if (access.previewBlob) objectUrl = URL.createObjectURL(access.previewBlob);
+      const url = objectUrl ?? access.url;
+      if (url) setPicture({ url, source: access.source_url, credit: access.attribution_text || access.source_name,
+        license: access.license_url });
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [row.id, photo.id]);
+  if (!picture || failed) return null;
+  return <figure className="mt-2">
+    <Image src={picture.url} alt={photo.caption} width={320} height={180} unoptimized loading="lazy"
+      className="aspect-video w-full rounded-md object-cover" onError={() => setFailed(true)} />
+    <figcaption className="mt-1 flex flex-wrap gap-x-2 text-xs font-normal">
+      <span>{photo.caption}</span>
+      {picture.license && <>
+        {picture.source ? <a href={picture.source} target="_blank" rel="noopener noreferrer">{picture.credit || '照片来源'}</a> : picture.credit}
+        <a href={picture.license} target="_blank" rel="noopener noreferrer">许可</a>
+      </>}
+    </figcaption>
+  </figure>;
 }
 
 function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: CompareReadIdentity & { scope: string; allowPitch: boolean }) {
@@ -244,7 +282,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
     && (filters.length === 0 || (advancedById.has(row.id) && filters.every(filter => matches(advancedById.get(row.id)!, filter)))));
   const selectedRows = useMemo(() => orderedRows.filter((row) => selected.has(row.id)).map(row => {
     const detail = detailById.get(row.id);
-    return detail ? { ...row, brochure: detail.brochure, metrics: detail.metrics, metricPeriod: detail.metricPeriod } : row;
+    return detail ? { ...row, brochure: detail.brochure, metrics: detail.metrics, metricPeriod: detail.metricPeriod, photos: detail.photos } : row;
   }), [orderedRows, selected, detailById]);
   const missingDetails = selectedRows.some(row => !detailById.has(row.id));
   const lastReading=useRef('');
@@ -421,6 +459,8 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
                           {isTarget ? <span className="rounded-full bg-[var(--cd-color-surface)] px-2 py-0.5 text-xs font-normal text-[var(--cd-color-brand)]">基准</span> : null}
                         </div>
                         <div className="mt-1 font-normal text-[var(--cd-color-text-secondary)] [overflow-wrap:anywhere]">{GRADE[row.grade] || row.grade || '未分级'}{row.submarket ? ` · ${row.submarket}` : ''}</div>
+                        {row.photos?.[0] ? <CompareBuildingPhoto key={row.photos[0].id} row={row} photo={row.photos[0]} />
+                          : row.photos && <MarketReferencePhoto submarket={row.submarket} grade={row.grade} compact />}
                         {showColumnPeriods && detailById.has(row.id) ? <p className="mt-1 font-normal tabular-nums text-[var(--cd-color-text-secondary)]">数据期 {row.metricPeriod ?? '—'}</p> : null}
                       </th>
                     );

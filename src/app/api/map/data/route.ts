@@ -210,10 +210,16 @@ export async function GET(request: NextRequest) {
         const buildings = filterRowsForRole(buildingsResult.data as Row[] | null, role);
         const allowedIds = buildings.map(row => String(row.id));
         if (!allowedIds.length) return success({ buildings, brochures: [] });
-        const brochureResult = await timing.measure('brochures', () => admin.from('building_brochure_data').select('*')
-          .in('building_id', allowedIds).order('created_at', { ascending: false }).limit(3000));
+        const [brochureResult, photos] = await Promise.all([
+          timing.measure('brochures', () => admin.from('building_brochure_data').select('*')
+            .in('building_id', allowedIds).order('created_at', { ascending: false }).limit(3000)),
+          Promise.resolve(timing.measure('photos', () => readBuildingPhotoCatalog(admin, allowedIds))).catch(() => undefined),
+        ]);
         if (brochureResult.error) return noStoreJson({ error: '所选楼宇的楼书参数读取失败' }, { status: 500 });
-        return success({ buildings, brochures: brochureResult.data ?? [] });
+        return success({
+          buildings: photos ? buildings.map(row => ({ ...row, photos: photos.get(String(row.id)) ?? [] })) : buildings,
+          brochures: brochureResult.data ?? [],
+        });
       }
       if (scope !== null) return noStoreJson({ error: '不支持的对比数据范围' }, { status: 400 });
       const [buildingsResult, brochureResult] = await Promise.all([

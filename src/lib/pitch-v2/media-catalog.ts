@@ -1,3 +1,4 @@
+import { mediaAssetAlt, type MediaAsset } from '@/src/lib/media-library/catalog';
 import { colliersBrandAssets } from '@/src/lib/presentation/colliers-brand';
 import type { PitchScenario } from './outline-types';
 import type { PitchMedia } from './types';
@@ -88,4 +89,11 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   if (/医药|制药|生命科学|pharma/i.test(topic)) return pitchPhotos.lifeScience;
   if (/科技|互联网|研发|technology/i.test(topic)) return pitchPhotos.tech;
   return market ?? (scenario === 'leasing-agency' ? pitchPhotos.lobby : pitchPhotos.boardroom);
+}
+
+export function pitchMediaFromAsset(asset: MediaAsset, language?: string, fallback?: PitchMedia): PitchMedia {
+  return {
+    src: asset.publicUrl, illustrative: true, alt: mediaAssetAlt(asset, language),
+    focalX: asset.focalX, focalY: asset.focalY, ...(fallback && { fallbackSrc: fallback.src }),
+  };
 }

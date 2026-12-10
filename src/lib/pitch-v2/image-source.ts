@@ -1,4 +1,6 @@
-import type { PitchSlide } from './types';
+import type { PitchMedia, PitchSlide } from './types';
+import { pitchCopy, type PitchLanguage } from './locale';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 
 export const maxPitchImageBytes = 20 * 1024 * 1024;
 export const pitchDataImage = /^data:image\/(png|jpeg|webp);base64,([a-z\d+/]+={0,2})$/i;
@@ -16,8 +18,20 @@ export function localPitchImagePath(src: string) {
   return relative;
 }
 
+export function pitchMediaIdentity(src: string) {
+  if (isMediaImageUrl(src)) return 'media:' + src.split('/colliers-media-library/')[1].toLowerCase();
+  if (/^data:/i.test(src)) return src;
+  try { return decodeURIComponent(src).replace(/^\//, ''); } catch { return src; }
+}
+
+export function pitchMediaFallback({ src, fallbackSrc }: Pick<PitchMedia, 'src' | 'fallbackSrc'>) {
+  return isMediaImageUrl(src) && fallbackSrc && /^\/(?:[a-z\d_-]+\/)*[a-z\d_-]+\.(?:webp|jpe?g|png)(?![\s\S])/i.test(fallbackSrc)
+    ? fallbackSrc : undefined;
+}
+
 export function isPitchExportImageSource(src: string) {
   if (/^data:/i.test(src)) return allowedDataImage.test(src);
+  if (isMediaImageUrl(src)) return true;
   try { return !!localPitchImagePath(src); } catch { return false; }
 }
 
@@ -37,9 +51,30 @@ export function isPlausiblePitchImage(src: string) {
   }
 }
 
+export function pitchBrowserImageSource(src: string) {
+  return isMediaImageUrl(src) || /^data:|^\//i.test(src) ? src : `/${src}`;
+}
+
+export function pitchImageProbeKey({ src, fallbackSrc }: Pick<PitchMedia, 'src' | 'fallbackSrc'>) {
+  const fallback = pitchMediaFallback({ src, fallbackSrc });
+  return fallback ? JSON.stringify([src, fallback]) : src;
+}
+
+export function pitchPropertyReferenceLabel(media: PitchMedia, language?: PitchLanguage) {
+  return media.illustrative || isMediaImageUrl(media.src)
+    ? pitchCopy(language, '商圈环境参考', 'Area reference')
+    : undefined;
+}
+
 export function pitchSlideImages(slide: PitchSlide) {
   if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') return slide.properties.map(property => property.image);
   if (slide.kind === 'monograph-spread') return [slide.image, slide.detailLeft, slide.detailRight];
   if (slide.kind === 'freeform') return slide.images ?? [];
   return 'image' in slide ? [slide.image] : [];
+}
+
+export function pitchSlideImageUrls(slide: PitchSlide) {
+  return pitchSlideImages(slide).flatMap(image => image
+    ? image.fallbackSrc ? [image.src, image.fallbackSrc] : [image.src]
+    : []);
 }

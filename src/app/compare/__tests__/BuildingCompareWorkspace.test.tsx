@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompareReadSlice } from '@/src/lib/compareReadContract';
 
-const state = vi.hoisted(() => ({ userId: 'viewer', audit:vi.fn(),push: vi.fn(), fetch: vi.fn(), search: '', token: '', onLayout: null as null | (() => void) }));
+const state = vi.hoisted(() => ({ userId: 'viewer', audit:vi.fn(),photo:vi.fn(),push: vi.fn(), fetch: vi.fn(), search: '', token: '', onLayout: null as null | (() => void) }));
+vi.mock('@/src/services/buildingPhotosClient', () => ({ loadStoredBuildingPhoto: state.photo }));
 vi.mock('@/src/utils/audit',()=>({logAction:state.audit}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: state.push }), useSearchParams: () => new URLSearchParams(state.search) }));
 vi.mock('@/src/services/mapDataClient', () => ({ fetchComparePayload: (_identity: unknown, slice?: CompareReadSlice) => state.fetch(slice) }));
@@ -331,4 +332,28 @@ describe('comparison regressions', () => {
     expect(screen.getByRole('checkbox', { name: '隐藏空指标' })).not.toBeChecked();
     expect(screen.getByText('净有效租金')).toBeVisible();
   });
+});
+
+
+it('shows the authorized building photo attribution, source and licence with safe external links', async () => {
+  const photo = { id: 'b04ed43e-bf3a-4d63-919e-c44d60d4fe75', caption: '楼宇外观' };
+  const source = 'https://photos.example.com/original';
+  const license = 'https://photos.example.com/license';
+  state.photo.mockResolvedValueOnce({
+    url: 'https://photos.example.com/office.webp', source_url: source, source_name: '影像来源',
+    attribution_text: '摄影者署名', license_url: license,
+  });
+  state.fetch.mockImplementation(async (slice?: CompareReadSlice) => ({
+    buildings: slice?.scope === 'selected' ? buildings.filter(row => slice.ids.includes(row.id))
+      .map(row => row.id === 'target' ? { ...row, photos: [photo] } : row) : buildings,
+    brochures: [],
+  }));
+  render(<BuildingCompareWorkspace />);
+  const image = await screen.findByRole('img', { name: photo.caption });
+  const figure = within(image.closest('figure')!);
+  expect(figure.getByRole('link', { name: '摄影者署名' })).toHaveAttribute('href', source);
+  const link = figure.getByRole('link', { name: '许可' });
+  expect(link).toHaveAttribute('href', license);
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
 });

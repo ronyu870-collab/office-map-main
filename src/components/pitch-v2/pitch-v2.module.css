@@ -739,6 +739,18 @@
 .heroPicker summary { background: var(--slide-dark); color: var(--slide-on-dark); }
 .heroPicker .photoOptions { inset-inline: auto 0; }
 .photo { position: relative; min-inline-size: 0; min-block-size: 120px; overflow: hidden; border-radius: 10px; }
+.propertyReference {
+  position: absolute;
+  inset: auto auto 8px 8px;
+  border-radius: 4px;
+  padding: 3px 7px;
+  background: #202629;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
 .coverPhoto { inline-size: 100%; block-size: clamp(150px, 19cqw, 260px); }
 :is(.canvas[data-variant="editorial-split"], .canvas[data-variant="architectural-frame"]) .coverPhoto { block-size: clamp(240px, 38cqw, 525px); }
 
@@ -1332,6 +1344,17 @@ span.itemRow { display: block; }
 .closingContactImage .photoOptions { inset: auto 8px 8px auto; }
 
 .galleryOptions { width: min(450px, calc(100vw - 48px)); max-block-size: min(62dvh, 440px); overflow-y: auto; padding: 10px; }
+.gallerySearch {
+  width: 100%;
+  min-height: 44px;
+  margin-block: 6px 2px;
+  padding-inline: 10px;
+  border: 1px solid var(--work-line);
+  border-radius: 6px;
+  background: var(--work-surface);
+  color: var(--work-ink);
+  font-size: 16px;
+}
 .galleryTabs { display: flex; flex-wrap: wrap; gap: 2px 4px; }
 .galleryTabs button { min-height: 34px; padding: 3px 7px; font-size: 13px; }
 .galleryTabs button[aria-pressed="true"] { box-shadow: inset 0 -1.5px var(--brand); }
@@ -2488,4 +2511,14 @@ span.itemRow { display: block; }
 @media (max-width: 900px) {
   .directoryHeading h2 { display: none; }
   .streamingHeader { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+}
+
+@media (max-width: 740px) {
+  .photoPicker[open] .galleryOptions {
+    position: fixed;
+    inset: auto 12px max(12px, env(safe-area-inset-bottom));
+    width: auto;
+    max-block-size: 56dvh;
+  }
+  .galleryTabs button { min-block-size: 44px; }
 }

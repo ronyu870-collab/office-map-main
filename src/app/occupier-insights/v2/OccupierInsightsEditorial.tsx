@@ -2,7 +2,7 @@
 
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import Image from 'next/image';
+import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import {
@@ -266,7 +266,8 @@ export function OccupierInsightsEditorial() {
               <a className={styles.coverLink} href="#oi-playbook">查看北京看楼清单 <span aria-hidden="true">↓</span></a>
             </div>
             <figure className={styles.photoFrame}>
-              <Image src="/occupier-insights/office-workplace.webp" alt="开放式办公区与临窗协作空间"
+              <CatalogImage fallbackSrc="/occupier-insights/office-workplace.webp" alt=""
+                query={{ module: 'occupier-insights', category: 'workplace-interior', keywords: '未来办公 临窗 协作', aspect: '4:3' }}
                 width={1200} height={800} loading="eager" unoptimized className={styles.photoImg} />
             </figure>
           </div>
@@ -484,9 +485,10 @@ export function OccupierInsightsEditorial() {
           </div>
 
           <figure className={styles.panoramaFrame}>
-            <Image
-              src="/occupier-insights/office-ecosystem-panorama.webp"
-              alt="北京商务区与产业生态建筑群景"
+            <CatalogImage
+              fallbackSrc="/occupier-insights/office-ecosystem-panorama.webp"
+              alt=""
+              query={{ module: 'occupier-insights', category: 'urban-transit-macro', keywords: '商务区 产业园', aspect: '21:9' }}
               width={1600}
               height={420}
               unoptimized

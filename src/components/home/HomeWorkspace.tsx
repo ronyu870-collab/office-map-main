@@ -27,6 +27,7 @@ import { HomeIntentLink } from './HomeIntentLink';
 import { HomeQueryBoundary } from './HomeQueryBoundary';
 import { queryScopeKey } from '@/src/services/trustedQueryClient';
 import { HomeQuery } from './HomeQuery';
+import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
 import styles from './HomeWorkspace.module.css';
 import type { HomeTeamActivityProps } from './HomeTeamActivity';
 import { useAppSession, useCanStartHomeNavigation } from '@/src/components/SessionProvider';
@@ -324,6 +325,7 @@ function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceMo
   const { t } = useLanguage();
   const Icon = workspace.icon;
   const canAccess = canAccessModule(workspace.module, role);
+  const poster = workspace.module === 'pitch-studio' ? 'corporate-business' : workspace.module === 'research' ? 'cover-hero' : undefined;
   const accessibilityProps = getAccessibilityProps(workspace.module, t(workspace.title), role);
   if (!canAccess) accessibilityProps['aria-label'] = `${t(workspace.title)} - ${t('当前角色无权访问')}`;
 
@@ -336,7 +338,9 @@ function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceMo
       title={canAccess ? undefined : t('当前账号无访问权限')}
       {...accessibilityProps}
     >
-      <span className={styles.workspaceIcon}><Icon size={20} strokeWidth={1.5} aria-hidden="true" /></span>
+      {poster && canAccess ? <CatalogImage query={{ module: 'home', category: poster, slideUse: 'card', aspect: '4:3' }}
+        fallbackSrc="/pitch-studio/cover-cbd-dawn.webp" alt="" width={72} height={54} className={styles.workspacePhoto} />
+        : <span className={styles.workspaceIcon}><Icon size={20} strokeWidth={1.5} aria-hidden="true" /></span>}
       <div className={styles.workspaceText}>
         <h3>{t(workspace.title)}</h3>
       </div>

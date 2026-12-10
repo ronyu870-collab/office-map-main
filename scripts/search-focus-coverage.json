@@ -758,6 +758,16 @@
     ]
   },
   {
+    "id": "pitch-v2-media-library-search",
+    "roots": [
+      "src/components/pitch-v2/SlideCanvas.tsx"
+    ],
+    "file": "src/components/pitch-v2/__tests__/phase4-media-picker.test.tsx",
+    "cases": [
+      "keeps gallery search focus, selection and Chinese composition while results update"
+    ]
+  },
+  {
     "id": "pitch-v2-client-share-link-focus",
     "roots": [
       "src/components/pitch-v2/ClientShareMenu.tsx"

@@ -206,7 +206,8 @@ describe('方案工作台', () => {
     await user.click(photo);
     const picker = photo.closest('details')!;
     expect(picker.open).toBe(true);
-    await user.click(within(picker).getByRole('button', { name: '行业配套' }));
+    await user.click(within(picker).getByRole('button', { name: '内置图库' }));
+    await user.type(within(picker).getByRole('searchbox', { name: '搜索图片' }), '电梯');
     await user.click(within(picker).getByRole('button', { name: '电梯厅与垂直动线' }));
     const image = screen.getByRole('img', { name: '电梯厅与垂直动线' });
     Object.defineProperties(image, { naturalWidth: { value: 200 }, naturalHeight: { value: 300 },

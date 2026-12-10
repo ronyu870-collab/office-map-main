@@ -18,7 +18,8 @@ const mark = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('line'), x1: number, y1: number, x2: number, y2: number, color, thickness: number.optional(), dashed: z.boolean().optional() }),
   z.object({ kind: z.literal('polygon'), color, points: z.array(z.object({ x: number, y: number })).max(240) }),
   z.object({ kind: z.literal('image'), box, media: pitchMediaSchema.extend({ alt: z.string() }), logo: z.literal([true, 'outlined']).optional(),
-    background: color.optional(), shade: color.optional(), shadeDirection: z.literal('horizontal').optional() }),
+    background: color.optional(), shade: color.optional(), shadeDirection: z.literal('horizontal').optional(),
+    shadeStops: z.array(z.tuple([z.number().min(0).max(100), z.number().min(0).max(1)]).readonly()).max(12).readonly().optional() }),
   z.object({ kind: z.literal('table'), box, columns: z.array(z.object({ label: z.string(), width: number, numeric: z.boolean().optional() })),
     rows: z.array(z.array(z.string())), rowHeight: number, showHeader: z.boolean().optional(), highlightRows: z.array(number).optional() }),
 ]).superRefine((value, ctx) => {
