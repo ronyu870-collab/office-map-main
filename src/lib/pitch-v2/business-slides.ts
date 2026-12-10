@@ -105,7 +105,8 @@ export function distinctDocumentTimelines(slides: PitchSlide[]) {
 
 function varyPitchLayout<T extends { kind: SlideKind; variant: string }>(slide: T, earlier: T[]): T {
   // Keep the row and column axes of data tables stable across successive pages.
-  if (slide.kind === 'comparison' && slide.variant === 'matrix-table') return slide;
+  if (slide.kind === 'comparison' && slide.variant === 'matrix-table'
+    || slide.kind === 'decision-matrix') return slide;
   const prev = earlier.slice(-2);
   if (prev.length !== 2 || !prev.every(item => item.kind === slide.kind && item.variant === slide.variant)) return slide;
   const variants = slide.kind === 'freeform' && (slide.variant === 'dark-quote-split' || slide.variant === 'dark-quote-wide')

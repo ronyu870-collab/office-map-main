@@ -383,6 +383,14 @@ export function hasDocumentRule(value: string) {
   return chineseDocumentRule.test(text) || chineseRuleAction.test(text) || englishDocumentRule.test(text);
 }
 
+/** Keep the conditions and authority attached to a sourced permission or obligation. */
+export function hasUngroundedPitchRule(value: string, evidence: string, ledger: VerifiedFactLedger) {
+  if (!hasDocumentRule(value)) return false;
+  const sentences = (text: string) => text.split(/[。！？!?；;\r\n]+|\.(?=\s|$)/u).map(normalizedClause);
+  const originals = new Set(sentences(trustedCopyEvidence(evidence, ledger)));
+  return sentences(value).some(sentence => hasDocumentRule(sentence) && !originals.has(sentence));
+}
+
 /** Require the complete source clause for new measurable, attributed or normative copy. */
 export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage, { factLedger }: LedgerBoundary = {}) {
   if (factLedger) return safeModelCopy(value, { language }) && ledgerCopy(value, evidence, factLedger, true) !== undefined;

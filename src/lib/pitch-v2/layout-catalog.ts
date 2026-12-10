@@ -24,7 +24,7 @@ const guidance = {
   'stacking-plan': ['evidence', 'office', 'dense', '最多 14 楼层 · 5 规格 · 1 交付要点', 24],
   'credentials-team': ['action', 'office', 'medium', '4 方法步骤 · 最多 4 团队成员/4 案例指标', 34],
   'closing-contact': ['closing', 'all', 'light', '1 后续沟通动作 · 最多 4 业务联系项', 38],
-  'chart-insight': ['evidence', 'office', 'dense', '1 图 · 最多 8 组/4 系列 · 1–3 数据判断', 40],
+  'chart-insight': ['evidence', 'all', 'dense', '1 图 · 最多 8 组/4 系列 · 1–3 数据判断', 40],
   spotlight: ['evidence', 'office', 'medium', '1 楼宇 · 1–6 指标 · 1–3 现场核验', 38],
   comparison: ['comparison', 'office', 'dense', '2–4 楼宇 · 共享比较轴 · 最多 4 取舍', 28],
   'cost-model': ['comparison', 'office', 'dense', '统一租期/面积 · 1–6 候选成本', 28],
@@ -63,20 +63,19 @@ function inScenario(scope: LayoutScope, scenario: PitchScenario) {
   return scope === 'all' || scope === (isNonOfficePitchScenario(scenario) ? 'general' : 'office');
 }
 
-function canGenerateVariant(scenario: PitchScenario, kind: SlideKind, variant: string) {
+function canGenerateVariant(kind: SlideKind, variant: string) {
   // These studio templates need structured fields only available when the user fills the canvas.
   if (kind === 'renewal-relocation' || kind === 'mep-esg') return false;
   if (kind === 'freeform' && (variant === 'gallery-strip' || variant === 'photo-notes')) return false;
-  return !(isNonOfficePitchScenario(scenario) && kind === 'decision-matrix' && variant === 'weighted-bars');
+  return true;
 }
 
 export function compactCatalogForScenario(scenario: PitchScenario) {
   return Object.values(pitchLayoutCatalog).flatMap(layout => {
     if (!inScenario(layout.scope, scenario)) return [];
-    const variants = layout.variants.filter(variant => canGenerateVariant(scenario, layout.kind, variant));
+    const variants = layout.variants.filter(variant => canGenerateVariant(layout.kind, variant));
     return variants.length ? [{
       ...layout, variants,
-      slots: isNonOfficePitchScenario(scenario) && layout.kind === 'decision-matrix' ? '1 判断 · 3 决策依据' : layout.slots,
     }] : [];
   });
 }
@@ -85,7 +84,7 @@ export function isScenarioLayout(scenario: PitchScenario, kind: string, variant:
   if (!Object.hasOwn(pitchVariants, kind)) return false;
   const registered = kind as SlideKind;
   return inScenario(pitchLayoutCatalog[registered].scope, scenario)
-    && canGenerateVariant(scenario, registered, variant)
+    && canGenerateVariant(registered, variant)
     && (pitchVariants[registered] as readonly string[]).includes(variant);
 }
 

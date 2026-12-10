@@ -167,6 +167,31 @@ function attachmentSection(raw: string, line: string) {
   return { kind: 'detail' } as const;
 }
 
+export function nonOfficePitchTableSource(text: string) {
+  let skipped: { level?: number; hasBody: boolean } | undefined;
+  return text.split(/\r?\n/).map(line => {
+    if (!line.trim()) {
+      if (skipped?.level === undefined || skipped.hasBody) skipped = undefined;
+      return '';
+    }
+    const boundary = attachmentSection(line, line.trim());
+    if (boundary.kind === 'office') {
+      if (!skipped || boundary.level !== undefined && (skipped.level === undefined || boundary.level < skipped.level))
+        skipped = { level: boundary.level, hasBody: false };
+      return '';
+    }
+    if (skipped) {
+      if (boundary.kind !== 'topic' || boundary.level !== undefined && skipped.level !== undefined && boundary.level > skipped.level) {
+        skipped.hasBody = true;
+        return '';
+      }
+      skipped = undefined;
+    }
+    return (line.includes('|') || line.includes('\t') || markdownSection.test(line.trim()))
+      && !officePitchContent.test(line) && !officeUnit.test(line) ? line : '';
+  }).join('\n');
+}
+
 function labeled(line: string, group: PageField[]): ParsedFact | undefined {
   const match = /^([^:：=]{1,54})\s*[:：=]\s*(.+)$/u.exec(line)
     ?? /^(.{1,18}?)(?:\s+is\s+|为|是)\s*(.+)$/iu.exec(line);

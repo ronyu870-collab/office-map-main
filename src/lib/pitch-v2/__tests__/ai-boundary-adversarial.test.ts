@@ -394,7 +394,7 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     }, data);
     const write = vi.fn<PitchWritingPort>(async () => ({ pages: [] }));
     const deck = await generateDeckFromOutline(plan, data, { write });
-    expect(write.mock.calls.map(([request]) => request.stage)).toEqual(['pages', 'insights']);
+    expect(new Set(write.mock.calls.map(([request]) => request.stage))).toEqual(new Set(['pages', 'insights']));
     const model = write.mock.calls.map(([request]) => request.brief).join(' ');
     expect(model).not.toMatch(/98\.3|97\.2|77,777|44,444|Office leasing/);
     expect(model).toContain('91.4%');
@@ -410,8 +410,8 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     const outline = await planPitchOutline({ prompt: mixed, scenario: 'executive-report', pageCount: 8 }, ports());
     const write = vi.fn<PitchWritingPort>(async () => ({ pages: [{ pageId: 'outcomes', factIds: ['f999'], title: 'Phantom Tower', summary: 'three million' }] }));
     const writing = await preparePitchPageWriting({ plan: outline, buildings: [], highlights: [], write });
-    expect(write).toHaveBeenCalledOnce();
-    expectRedacted(write.mock.calls[0][0].brief);
+    expect(write).toHaveBeenCalled();
+    for (const [request] of write.mock.calls) expectRedacted(request.brief);
     expect(writing.fallback).toBe(true);
     const rendered = outline.slides.map(page => writePitchPage(page, writing));
     expect(JSON.stringify(rendered)).not.toMatch(/Phantom Tower|three million/);

@@ -10,7 +10,7 @@ import { isPitchClientLogo } from './client-logo';
 import { encodePitchRuns, plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario } from './scenarios';
-import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
+import { horizontalChartShowsValues, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
 import { normalizePitchChart } from './chart-safety';
 import { computeLeaseCostModel, YUAN_PER_WAN } from './cost-model';
 import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchTextRuns } from './text-layout';
@@ -301,14 +301,14 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   function table(box: PitchBox, columns: PitchTableColumn[], rows: string[][], rowHeight: number, showHeader = true, highlightRows?: number[]) {
     marks.push({ kind: 'table', box, columns, rows, rowHeight, showHeader, highlightRows });
   }
+  const chartUnitInset = 23;
   function chart(input: PitchChart, box: PitchBox) {
     const data = normalizePitchChart(input);
     if (data.type === 'waterfall') {
       marks.push({ kind: 'chart', chart: data, box });
     } else {
       write(data.unit, { ...box, h: 19 }, type.caption, secondary);
-      const inset = 23;
-      marks.push({ kind: 'chart', chart: data, box: { ...box, y: box.y + inset, h: box.h - inset } });
+      marks.push({ kind: 'chart', chart: data, box: { ...box, y: box.y + chartUnitInset, h: box.h - chartUnitInset } });
     }
   }
   function note(item: Note, { x, y, w, h }: PitchBox, dark = false, complete = false, minSize?: number) {
@@ -740,7 +740,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const railX = 630;
       const railW = width - margin - railX;
       const graphic = pitchLocationGraphic;
-      marks.push(...layoutCommercialGraphic(slide, graphic, { language, palette, chartColors: theme.chart, highlightSoft }));
+      if (slide.kind === 'cost-waterfall' && slide.sourcePageIds) chart(waterfallChart(slide), graphic);
+      else marks.push(...layoutCommercialGraphic(slide, graphic, { language, palette, chartColors: theme.chart, highlightSoft }));
       let y = 111;
       const projected = slide.kind === 'location-schematic' && (slide.commuteRings?.length
         || slide.properties.some(hasLocationCoordinates) || slide.routes.some(route => route.points.some(hasLocationCoordinates)));
@@ -940,12 +941,12 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         chart(slide.chart, { x: margin, y: contentTop, w: 552, h: 302 });
         notes(slide.insights, { x: 638, y: 149, w: 274, h: 256 });
       } else {
-        chart(slide.chart, { x: margin, y: 122, w: contentWidth, h: 209 });
+        chart(slide.chart, { x: margin, y: 122, w: contentWidth, h: 250 });
         const step = contentWidth / slide.insights.length;
         slide.insights.forEach((item, i) => {
           const x = margin + i * step;
-          rule(x, 344, step - 20);
-          note(item, { x, y: 354, w: step - 20, h: 89 });
+          rule(x, 382, step - 20);
+          note(item, { x, y: 392, w: step - 20, h: 86 });
         });
       }
       break;
@@ -1356,6 +1357,34 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(item.heading, { x: x + 20, y: 165, w: w - 40, h: 46 }, 22, i === 0 ? darkAccent : accent, true);
           write(item.body, { x: x + 20, y: 221, w: w - 40, h: 139 }, 16, i === 0 ? darkInk : ink);
         });
+      } else if (slide.matrix && (slide.sourcePageIds?.length || deck.generation?.pageSources?.[slide.id] === 'ai')) {
+        const { dimensions, options } = slide.matrix;
+        const { weights, totals } = pitchDecisionScores(slide.matrix);
+        write(slide.conclusion, { x: margin, y: 123, w: contentWidth, h: 39 }, type.body, ink, true);
+        const plot = { x: margin, y: 169, w: contentWidth, h: 298 };
+        if (!horizontalChartShowsValues(plot.h - chartUnitInset, dimensions.length, options.length)) {
+          const dimensionsWidth = 158;
+          const weightWidth = 88;
+          const scoreWidth = (contentWidth - dimensionsWidth - weightWidth) / options.length;
+          const columns = [
+            { label: tr('评估维度', 'Criteria'), width: dimensionsWidth },
+            { label: tr('权重', 'Weight'), width: weightWidth, numeric: true },
+            ...options.map(({ name }) => ({ label: name, width: scoreWidth, numeric: true })),
+          ];
+          const rows = dimensions.map(({ label }, i) =>
+            [label, `${decimal(weights[i] * 100, 3)}%`, ...options.map(option => String(option.scores[i]))]);
+          rows.push([tr('综合得分', 'Weighted score'), '', ...totals.map(score => decimal(score, 2))]);
+          table({ ...plot, h: 36 * (rows.length + 1) }, columns, rows, 36, true, [rows.length - 1]);
+          break;
+        }
+        chart({
+          type: 'horizontal-bar', unit: tr('维度（权重） · 得分', 'Criteria (weight) · points'),
+          categories: dimensions.map(({ label }, index) => `${label} (${decimal(weights[index] * 100)}%)`),
+          series: options.map(({ name, scores }, index) => ({
+            name: `${name} · ${tr('综合', 'Weighted score')} ${decimal(totals[index])}`, values: scores,
+          })),
+        }, plot);
+        break;
       } else if (slide.matrix) {
         const { dimensions, options } = slide.matrix;
         const { weights, totals } = pitchDecisionScores(slide.matrix);

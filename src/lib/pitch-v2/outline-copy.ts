@@ -111,6 +111,12 @@ export function resolveOutlineMarketMetric(page: Pick<OutlineSlideDraft, 'title'
   return metric && (!available || available.has(metric)) ? metric : undefined;
 }
 
+const marketChartIds = new Set(['market', 'official-market', 'rent-trend', 'vacancy-trend', 'submarket-trend']);
+
+export function isOfficialPitchChart(page: Pick<OutlineSlideDraft, 'kind' | 'marketMetric'> & { id?: string }) {
+  return page.kind === 'chart-insight' && Boolean(page.marketMetric || page.id && marketChartIds.has(page.id));
+}
+
 function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: string, checkCopy: CheckCopy, factIds: ReadonlySet<string>) {
   const sources = plan.slides.filter(slide => slide.aiEvidence || slide.handoffEvidence);
   const defaults = plan.slides.filter(slide => !slide.aiEvidence && !slide.handoffEvidence);
@@ -137,13 +143,18 @@ function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: strin
     const proposed = { ...slide, title: heading, purpose };
     const buildingId = resolveOutlineBuildingId(proposed, plan.candidates);
     if ((isSingleBuildingOutlineKind(slide.kind) || slide.buildingId) && !buildingId) return;
-    const marketMetric = slide.kind === 'chart-insight' && plan.marketSnapshot
-      ? resolveOutlineMarketMetric(proposed, plan.marketSnapshot) : undefined;
+    const officialChart = isOfficialPitchChart(proposed);
+    const marketMetric = officialChart && plan.marketSnapshot ? resolveOutlineMarketMetric(proposed, plan.marketSnapshot) : undefined;
     const reservedMetric = metricInSlideId(slide.id);
-    if (slide.kind === 'chart-insight' && (!marketMetric || reservedMetric && reservedMetric !== marketMetric)) return;
+    if (slide.kind === 'chart-insight') {
+      if (officialChart && (!plan.marketSnapshot?.series.length || reservedMetric && reservedMetric !== marketMetric
+        || (slide.marketMetric || resolveOutlineMarketMetric(proposed)) && !marketMetric)) return;
+      if (!officialChart && !slide.evidenceIds?.length && slide.visualIntent !== 'chart') return;
+    }
     const matched = !slide.id && defaults.find(page => page.kind === slide.kind && !blocked.has(page.id)
       && (!page.buildingId || page.buildingId === buildingId)
-      && (slide.kind !== 'chart-insight' || !metricInSlideId(page.id) || metricInSlideId(page.id) === marketMetric));
+      && (slide.kind !== 'chart-insight' || isOfficialPitchChart(page) === officialChart
+        && (!metricInSlideId(page.id) || metricInSlideId(page.id) === marketMetric)));
     let id = slide.id || (matched && matched.id) || `director-page-${index + 1}`;
     if (!slide.id) {
       while (blocked.has(id) || !matched && existing.has(id)) id += '-';
@@ -201,7 +212,7 @@ export function applyOutlineCopy(plan: DirectorPlan, output: unknown, checkCopy:
       const buildingId = resolveOutlineBuildingId(next, plan.candidates);
       return buildingId ? { ...next, buildingId } : slide;
     }
-    if (slide.kind === 'chart-insight' && plan.marketSnapshot) {
+    if (isOfficialPitchChart(slide) && plan.marketSnapshot) {
       const marketMetric = resolveOutlineMarketMetric(slide, plan.marketSnapshot);
       const nextMetric = resolveOutlineMarketMetric({ ...next, marketMetric }, plan.marketSnapshot);
       return nextMetric ? { ...next, marketMetric: nextMetric } : slide;

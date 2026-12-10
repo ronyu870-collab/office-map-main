@@ -686,7 +686,7 @@ export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string, options?
 }
 
 type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold' | 'complete'>;
-const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'src', 'alt', 'fit']);
+const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'chart', 'matrix', 'sourcePageIds', 'src', 'alt', 'fit']);
 const oneLine = (text: string) => plainPitchText(text).replace(/\s+/g, ' ').trim();
 const wordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
 const unbrokenUrl = /^https?:\/\/\S{24,}$/i;
