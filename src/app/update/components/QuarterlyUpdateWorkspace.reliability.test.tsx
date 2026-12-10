@@ -161,6 +161,21 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(quoteInputs()[0]).toHaveValue(321);
   });
 
+  it.each([
+    { year: 2026, quarter: 4, olderYear: 2026, olderQuarter: 2 },
+    { year: 2027, quarter: 1, olderYear: 2026, olderQuarter: 3 },
+  ])('keeps $year Q$quarter editable without showing older data as the previous quarter', async ({ year, quarter, olderYear, olderQuarter }) => {
+    state.year = year;
+    state.quarter = quarter;
+    state.metrics = [{ building_id: 'synthetic-a', record_year: olderYear, record_quarter: olderQuarter, asking_rent: 888, total_area: 999 }];
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    const table = within(document.querySelector('table')!);
+    await table.findByText('无上季数据');
+    expect(table.queryByRole('cell', { name: '888' })).not.toBeInTheDocument();
+    expect(table.getByRole('cell', { name: (1000).toLocaleString() })).toBeInTheDocument();
+    expect(quoteInputs()[0].readOnly).toBe(false);
+  });
+
   it('keeps the prior fallback to building area if the optional history read fails', async () => {
     state.metricRead.mockRejectedValue(new Error('历史读取失败'));
     render(<QuarterlyUpdateWorkspace />);
@@ -169,6 +184,22 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(quoteInputs()[0].readOnly).toBe(false);
     expect(state.metricRead).toHaveBeenCalledTimes(3);
     expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps a known project area when both the prior quarter and the catalog area are missing', async () => {
+    const buildings = state.buildings;
+    state.buildings = [{ ...buildings[0], total_area: 0 }, ...buildings.slice(1)];
+    state.metrics = [{ building_id: 'synthetic-a', record_year: 2026, record_quarter: 2, asking_rent: 888, total_area: 999 }];
+    try {
+      render(<QuarterlyUpdateWorkspace />); await ready();
+      const table = within(document.querySelector('table')!);
+      await table.findByText('无上季数据');
+      expect(table.getByRole('cell', { name: '999' })).toBeInTheDocument();
+      expect(table.queryByRole('cell', { name: '888' })).not.toBeInTheDocument();
+      expect(quoteInputs()[0].readOnly).toBe(false);
+    } finally {
+      state.buildings = buildings;
+    }
   });
 
   it('retains the quarterly entry field focus and caret as form values update', async () => {
@@ -804,8 +835,8 @@ describe('desktop reference periods', () => {
 
   it.each([
     { title: 'all rows reference the previous quarter', metrics: [current, secondBuilding], heading: '历史参考 · 2026 Q3', labels: [null, null], rents: ['444', '222'] },
-    { title: 'one building falls back', metrics: [fallback, secondBuilding], heading: '历史参考', labels: ['参考 2026 Q2', '参考 2026 Q3'], rents: ['333', '222'] },
-    { title: 'all buildings fall back to the same quarter', metrics: [fallback, { ...secondBuilding, record_quarter: 2 }], heading: '历史参考', labels: ['参考 2026 Q2', '参考 2026 Q2'], rents: ['333', '222'] },
+    { title: 'one building only has data from an older quarter', metrics: [fallback, secondBuilding], heading: '历史参考', labels: ['无上季数据', '参考 2026 Q3'], rents: ['—', '222'] },
+    { title: 'all buildings only have data from an older quarter', metrics: [fallback, { ...secondBuilding, record_quarter: 2 }], heading: '历史参考', labels: ['无上季数据', '无上季数据'], rents: ['—', '—'] },
     { title: 'one building has no history', metrics: [current], heading: '历史参考', labels: ['参考 2026 Q3', '无上季数据'], rents: ['444', '—'] },
   ])('labels the history correctly when $title', async ({ metrics, heading, labels, rents }) => {
     state.metrics = metrics;
@@ -828,14 +859,14 @@ describe('desktop reference periods', () => {
 });
 
 describe('mobile history beside current-quarter entry', () => {
-  const metric = { building_id: 'synthetic-a', record_year: 2025, record_quarter: 4, asking_rent: 300, management_fee: 30, face_rent: 285, rent_free_period: 3, vacant_area: 125, net_effective_rent: 261.25, vacancy_rate: 0.125, total_area: 1000 };
+  const metric = { building_id: 'synthetic-a', record_year: 2026, record_quarter: 3, asking_rent: 300, management_fee: 30, face_rent: 285, rent_free_period: 3, vacant_area: 125, net_effective_rent: 261.25, vacancy_rate: 0.125, total_area: 1000 };
   function mobileCard() { return within(screen.getByRole('region', { name: 'Synthetic Tower A填报' })); }
 
   it('labels the actual reference period and aligns history before current input without filling or saving it', async () => {
     state.metrics = [metric];
     render(<QuarterlyUpdateWorkspace />); await ready();
     const mobile = mobileCard();
-    expect(mobile.getByRole('columnheader', { name: /历史参考.*2025 Q4/ })).toBeInTheDocument();
+    expect(mobile.getByRole('columnheader', { name: /历史参考.*2026 Q3/ })).toBeInTheDocument();
     for (const [field, label, value] of [['qQuote', '报价', '300'], ['qProp', '物业费', '30'], ['qFace', '表面租金', '285'], ['qFree', '免租期', '3 个月'], ['qVacArea', '空置面积', '125 ㎡']]) {
       const reference = mobile.getByLabelText(new RegExp(`^${label}历史参考`));
       expect(reference).toHaveTextContent(value);
@@ -868,7 +899,7 @@ describe('mobile history beside current-quarter entry', () => {
     const area = mobile.getByText('总面积');
     expect(mobile.getByLabelText('物业', { exact: true }).compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(area.compareDocumentPosition(mobile.getByLabelText(/^报价 \*$/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(mobile.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['指标', '历史参考2025 Q4', '本季填写2026 Q4']);
+    expect(mobile.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['指标', '历史参考2026 Q3', '本季填写2026 Q4']);
   });
 
   it('preserves zero, formats area and decimals, and uses a dash for missing historical values', async () => {
@@ -972,8 +1003,8 @@ describe('mobile project navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: '下一个' }));
     expect(scroll.scrollTop).toBe(0);
     expect(card().getByLabelText(/^报价 \*$/)).toHaveValue(null);
-    expect(card().getByLabelText(/^报价历史参考/)).toHaveTextContent('200');
-    expect(card().getByRole('columnheader', { name: /历史参考.*2025 Q4/ })).toBeInTheDocument();
+    expect(card().getByLabelText(/^报价历史参考/)).toHaveTextContent('—');
+    expect(card().getByRole('columnheader', { name: /历史参考.*无上季数据/ })).toBeInTheDocument();
     fireEvent.change(card().getByLabelText(/^报价 \*$/), { target: { value: '220' } });
     fireEvent.click(screen.getByRole('button', { name: '上一个' }));
     expect(card().getByLabelText(/^报价 \*$/)).toHaveValue(310);
@@ -1022,7 +1053,7 @@ describe('mobile project navigation', () => {
 
 describe('desktop and mobile quarterly presentation parity', () => {
   it('shows the same precise reference and calculated results and suppresses invalid derivations on both layouts', async () => {
-    state.metrics = [{ building_id: 'synthetic-a', record_year: 2025, record_quarter: 4, net_effective_rent: 250.125, face_rent: 285.75, vacant_area: 125, vacancy_rate: 0.125, total_area: 1000 }];
+    state.metrics = [{ building_id: 'synthetic-a', record_year: 2026, record_quarter: 3, net_effective_rent: 250.125, face_rent: 285.75, vacant_area: 125, vacancy_rate: 0.125, total_area: 1000 }];
     render(<QuarterlyUpdateWorkspace />); await ready();
     const mobile = within(screen.getByRole('region', { name: 'Synthetic Tower A填报' }));
     fireEvent.change(mobile.getByLabelText(/^表面租金 \*$/), { target: { value: '285.75' } });

@@ -233,6 +233,8 @@ export function QuarterlyUpdateWorkspace() {
   const now = React.useMemo(() => new Date(), []);
   const [submitYear, setSubmitYear] = React.useState(now.getFullYear());
   const [submitQuarter, setSubmitQuarter] = React.useState(Math.ceil((now.getMonth() + 1) / 3));
+  const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
+  const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
 
   // Fetch only assigned projects after ownership resolves. Changing accounts or
   // preview targets must never expose a previous scope's fallback records.
@@ -260,9 +262,9 @@ export function QuarterlyUpdateWorkspace() {
       .filter((building: any) => idSet.has(building.id))
       .map((building: any) => {
         const copy: any = { ...building };
-        const reference = (metricsMap[building.id] ?? []).find((metric: any) => (
-          metric.record_year < submitYear
-          || (metric.record_year === submitYear && metric.record_quarter < submitQuarter)
+        const history = metricsMap[building.id] ?? [];
+        const reference = history.find((metric: any) => (
+          metric.record_year === lastYear && metric.record_quarter === lastQuarter
         )) ?? null;
         copy._referenceData = reference;
         if (reference) {
@@ -279,7 +281,15 @@ export function QuarterlyUpdateWorkspace() {
         copy['子市场'] = building.submarket;
         copy['业主'] = building.owner ?? building.landlord ?? '';
         copy['物业'] = building.property_management ?? '';
-        if (!copy['总面积']) copy['总面积'] = building.total_area ?? 0;
+        if (!copy['总面积']) {
+          const catalogArea = Number(building.total_area);
+          const area = catalogArea > 0 ? building.total_area : history.find((metric: any) => (
+            Number(metric.total_area) > 0 && (
+              metric.record_year < lastYear || (metric.record_year === lastYear && metric.record_quarter < lastQuarter)
+            )
+          ))?.total_area;
+          copy['总面积'] = area ?? 0;
+        }
         copy._category = categoryForGrade(building.grade);
         copy._sort_order = building.sort_order ?? 0;
         return copy;
@@ -310,7 +320,7 @@ export function QuarterlyUpdateWorkspace() {
       });
     }
     return result;
-  }, [protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, submitYear, submitQuarter]);
+  }, [protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -734,8 +744,6 @@ export function QuarterlyUpdateWorkspace() {
   const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
 
   const projectLabel = (building: any) => String(building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '未命名项目');
-  const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
-  const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
   const previousPeriod = `${lastYear} Q${lastQuarter}`;
   const referencePeriod = (reference: { record_year: number | string; record_quarter: number | string }) => `${reference.record_year} Q${reference.record_quarter}`;
   const sharedReferencePeriod = referenceStatus === 'ready' && filteredBuildings.length > 0
