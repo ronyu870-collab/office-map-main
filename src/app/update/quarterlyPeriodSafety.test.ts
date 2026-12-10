@@ -33,11 +33,10 @@ describe('quarterly period safety', () => {
     expect(workspace).toContain(".eq('is_entered_market', false)");
   });
 
-  it('uses a strictly previous-period building metric as the reference', () => {
+  it('uses only the immediately preceding period as the reference', () => {
     const workspace = source('src/app/update/components/QuarterlyUpdateWorkspace.tsx');
 
-    expect(workspace).toContain('metric.record_year < submitYear');
-    expect(workspace).toContain('metric.record_quarter < submitQuarter');
+    expect(workspace).toContain('metric.record_year === lastYear && metric.record_quarter === lastQuarter');
   });
 
   it('keeps database rollover forward-only and batch submission atomic', () => {
