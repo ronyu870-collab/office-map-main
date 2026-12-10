@@ -8,6 +8,7 @@ import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchBuilding } from './server-data';
 import type { LeaseCostCandidate } from './types';
 import type { PitchMarketUse } from './market-request';
+import type { PitchLanguage } from './locale';
 
 type FactSource = 'brief' | 'building' | 'market' | 'comparison' | 'document';
 
@@ -34,6 +35,7 @@ type LedgerInput = {
   market?: PitchMarketSnapshot;
   highlights?: readonly PitchKnowledgeHighlight[];
   sourceText?: string;
+  language?: PitchLanguage;
 };
 
 type Fact = Omit<VerifiedPitchFact, 'id'>;
@@ -52,9 +54,8 @@ function factId(key: string) {
   return `fact-${stable.slice(0, 6)}-${stable.slice(6)}`;
 }
 
-export function buildVerifiedFactLedger({ plan, buildings = [], market, highlights = [], sourceText }: LedgerInput): VerifiedFactLedger {
+export function buildVerifiedFactLedger({ plan, buildings = [], market, highlights = [], sourceText, language = plan?.language }: LedgerInput): VerifiedFactLedger {
   const office = plan ? !isNonOfficePitchScenario(plan.scenario) : Boolean(buildings.length || market);
-  const language = plan?.language;
   const clean = (value: string) => publicPitchModelText(value, office);
   const term = (zh: string, en: string) => language === 'en' ? en : zh;
   const currency = term('元', 'RMB');

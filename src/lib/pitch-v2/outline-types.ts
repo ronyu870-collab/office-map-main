@@ -4,7 +4,7 @@ import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation';
 import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from 'zod';
-import { latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
+import { latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchDeckSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 import { pitchScenarioSchema } from './scenarios';
 import { MAX_PITCH_BRIEF_LENGTH, pitchIntakeSchema } from './intake';
 import { pitchMarketRequestSchema } from './market-request';
@@ -168,6 +168,7 @@ export const planRequestSchema = z.strictObject({
 });
 
 export const generateRequestSchema = z.union([
+  z.strictObject({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, retrySlideId: id }),
   z.strictObject({ plan: pitchOutlinePlanSchema }),
   z.strictObject({ brief: planRequestSchema }),
 ]);

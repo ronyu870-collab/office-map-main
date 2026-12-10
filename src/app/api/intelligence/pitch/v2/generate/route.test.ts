@@ -1,0 +1,232 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { POST } from './route';
+import type { PitchGenerationEvent } from '@/src/lib/pitch-v2/generation-stream';
+import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import type { PitchWritingPort } from '@/src/lib/pitch-v2/planner';
+import type { PitchDataPort } from '@/src/lib/pitch-v2/server-data';
+import { readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
+
+const { write, checkAuthority, actorId, building } = vi.hoisted(() => ({
+  write: vi.fn<PitchWritingPort>(),
+  checkAuthority: vi.fn().mockResolvedValue(undefined),
+  actorId: 'test-pitch-actor',
+  building: { id: 'east', name: '启明中心', submarket: 'CBD', quarterLabel: '2026-Q2', effectiveRent: 260 },
+}));
+vi.mock('server-only', () => ({}));
+vi.mock('@/src/lib/pitch-v2/server-data', () => ({ checkPitchAuthority: checkAuthority }));
+vi.mock('@/src/lib/pitch-v2/http', async original => ({
+  ...await original<typeof import('@/src/lib/pitch-v2/http')>(),
+  withPitchRequest: (handler: (context: unknown) => Promise<Response>) => (request: Request) => handler({
+    request, actor: { actorId }, ports: (): PitchDataPort => ({
+      searchBuildings: async () => [building], getMarketTrends: async () => undefined,
+      readTopic: async () => ({ title: '', caption: '', sections: [], available: false }),
+      readAiReference: async () => ({ title: '', caption: '', sections: [], buildingIds: [] }),
+      searchBrochureHighlights: async () => [],
+    }),
+  }),
+  pitchWriting: () => write,
+}));
+
+const plan: PitchOutlinePlan = {
+  scenario: 'site-selection', authoring: 'guided', language: 'zh', engineMode: 'structured', themeId: 'warm-editorial',
+  title: '办公选址与交付安排', prompt: '办公选址。成果：完成交付并归档验收记录。',
+  clientSummary: '对照验收记录核对交付进度',
+  assumptions: { areaSqm: 1000, termMonths: 36, depositMonths: 0, fitOutPerSqm: 0 },
+  candidates: [{ ...building, matchStatus: 'pinned', matchReason: '已确认' }], dataNotes: [],
+  slides: ['first', 'second', 'third', 'fourth', 'fifth'].map(id => ({
+    id, kind: 'key-points', variant: 'structured-grid', title: '先核对交付安排', purpose: '安排交付复核',
+  })),
+};
+const contents = (id: string) => ({ pageId: id, title: id === 'second' ? '先复核交付条件' : '核对书面交付条件',
+  points: [{ heading: '交付安排', body: '对照验收记录核对交付进度' }] });
+const requestedPages = (brief: string) => (JSON.parse(brief).pages as { pageId: string }[]).map(({ pageId }) => pageId);
+
+function send(body: unknown, stream = true, signal?: AbortSignal) {
+  return POST(new Request('https://example.test/generate', { method: 'POST', signal,
+    headers: stream ? { Accept: 'application/json, text/event-stream' } : undefined, body: JSON.stringify(body) }));
+}
+function readEvents(response: Response) {
+  const reader = response.body!.getReader();
+  return {
+    cancel: () => reader.cancel(),
+    async next() {
+      const result = await reader.read();
+      if (result.done) return;
+      return JSON.parse(new TextDecoder().decode(result.value).split('\n').find(line => line.startsWith('data: '))!.slice(6)) as PitchGenerationEvent;
+    },
+  };
+}
+async function collect(response: Response) {
+  const reader = readEvents(response);
+  const events: PitchGenerationEvent[] = [];
+  for (let event = await reader.next(); event; event = await reader.next()) events.push(event);
+  return events;
+}
+
+beforeEach(() => {
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'local-test-signing-key');
+  checkAuthority.mockReset().mockResolvedValue(undefined);
+  write.mockReset().mockImplementation(async ({ stage, brief }) => stage === 'pages'
+    ? { pages: requestedPages(brief).map(contents) } : { insights: {} });
+});
+afterEach(() => vi.unstubAllEnvs());
+
+it('先发大纲，以三页并发完成即推送，带回有签名的完整成稿', async () => {
+  const releases = new Map<string, () => void>();
+  let active = 0, peak = 0;
+  write.mockImplementation(async ({ stage, brief }) => {
+    if (stage !== 'pages') return { insights: {} };
+    const [id, ...extra] = requestedPages(brief);
+    expect(extra).toEqual([]);
+    peak = Math.max(peak, ++active);
+    await new Promise<void>(resolve => releases.set(id, resolve));
+    active--;
+    return { pages: id === 'third' ? [{ pageId: id, points: 'invalid' }] : [contents(id)] };
+  });
+  const response = await send({ plan });
+  expect(response.headers.get('content-type')).toContain('text/event-stream');
+  const reader = readEvents(response);
+  expect((await reader.next())?.type).toBe('stage');
+  expect((await reader.next())?.type).toBe('evidence_ready');
+  expect(await reader.next()).toMatchObject({ type: 'outline_ready', outline: { slides: plan.slides.map(({ id, title }) => ({ id, title })) } });
+  await vi.waitFor(() => expect([...releases.keys()]).toEqual(['first', 'second', 'third']));
+  for (const id of ['second', 'third', 'fourth', 'fifth', 'first']) {
+    await vi.waitFor(() => expect(releases.has(id)).toBe(true));
+    releases.get(id)!();
+    expect(await reader.next()).toMatchObject({ type: 'slide_ready', slideId: id, index: plan.slides.findIndex(page => page.id === id),
+      total: 5, source: id === 'third' ? 'structured' : 'ai', fallback: id === 'third' });
+  }
+  const done = await reader.next();
+  expect(done).toMatchObject({ type: 'done', deck: { generation: { fallbackPageIds: ['third'] } } });
+  if (done?.type !== 'done') throw new Error('Expected a final deck');
+  expect(done.deck.slides.map(({ id }) => id)).toEqual(plan.slides.map(({ id }) => id));
+  expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
+  expect(await reader.next()).toBeUndefined();
+  expect(peak).toBe(3);
+});
+
+it('保留原 JSON 形状，重试只写目标页且重签来源回执', async () => {
+  const response = await send({ plan }, false);
+  expect(response.headers.get('content-type')).toContain('application/json');
+  const deck = pitchDeckSchema.parse(await response.json());
+  const manual = { ...deck, slides: deck.slides.map(page => page.id === 'first' ? { ...page, title: '手改页面保留' } : page) };
+  write.mockClear().mockImplementation(async ({ brief }) => ({
+    pages: requestedPages(brief).map(id => ({ ...contents(id), title: '更新交付核对顺序' })),
+  }));
+  const events = await collect(await send({ plan, deck: manual, retrySlideId: 'second' }));
+  expect(events.map(({ type }) => type)).toEqual(['stage', 'evidence_ready', 'outline_ready', 'slide_ready', 'done']);
+  expect(events[3]).toMatchObject({ slideId: 'second', index: 1, total: 5 });
+  const done = events.at(-1);
+  if (done?.type !== 'done') throw new Error('Expected a final deck');
+  expect(write).toHaveBeenCalledOnce();
+  expect(requestedPages(write.mock.calls[0][0].brief)).toEqual(['second']);
+  expect(done.deck.slides.filter(page => page.id !== 'second')).toEqual(manual.slides.filter(page => page.id !== 'second'));
+  expect(done.deck.slides[1].title).toBe('更新交付核对顺序');
+  expect(done.deck.sourceReceipt).not.toBe(manual.sourceReceipt);
+  expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
+  expect(pitchDeckSchema.safeParse(await (await send({ plan, deck: manual, retrySlideId: 'second' }, false)).json()).success).toBe(true);
+});
+
+it.each(['request', 'reader'])('客户端中止 %s 时取消在途写作且不再领取页面', async method => {
+  const controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  write.mockImplementation(async ({ stage, signal }) => {
+    if (stage !== 'pages') return { insights: {} };
+    signals.push(signal!);
+    return new Promise(resolve => signal!.addEventListener('abort', () => resolve(undefined), { once: true }));
+  });
+  const reader = readEvents(await send({ plan }, true, controller.signal));
+  for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
+  await vi.waitFor(() => expect(signals).toHaveLength(3));
+  if (method === 'request') controller.abort();
+  else await reader.cancel();
+  await vi.waitFor(() => expect(signals.every(signal => signal.aborted)).toBe(true));
+  if (method === 'request') await expect(reader.next()).rejects.toMatchObject({ name: 'AbortError' });
+  else expect(await reader.next()).toBeUndefined();
+  expect(signals).toHaveLength(3);
+});
+
+it('权限收回后发送可识别的错误，成稿与正文均不下发', async () => {
+  checkAuthority.mockRejectedValue(new Error('QUERY_DENIED'));
+  const events = await collect(await send({ plan }));
+  expect(events.map(({ type }) => type)).toEqual(['stage', 'evidence_ready', 'error']);
+  expect(events.at(-1)).toMatchObject({ status: 403, recoverable: false });
+});
+
+it('直接从 brief 生成时，默认 JSON 与 SSE 保留 plan 和 deck', async () => {
+  const input = { brief: { prompt: '复盘项目交付记录并核对验收范围', scenario: 'project-review', pageCount: 3 } };
+  const response = await send(input, false);
+  expect(response.status).toBe(200);
+  const original = await response.json();
+  expect(original).toMatchObject({ plan: { scenario: 'project-review' }, deck: { scenario: 'project-review' } });
+  const events = await collect(await send(input));
+  expect(events.slice(0, 3).map(event => event.type)).toEqual(['stage', 'evidence_ready', 'outline_ready']);
+  expect(events.at(-1)).toMatchObject({ type: 'done', plan: { scenario: 'project-review' }, deck: { scenario: 'project-review' } });
+});
+
+it('首次重试旧稿时保留其他规则页的重试入口，再次回退时保留手改页和回执', async () => {
+  const original = pitchDeckSchema.parse(await (await send({ plan }, false)).json());
+  const deck = { ...original, slides: original.slides.map(page => page.id === 'second' ? { ...page, title: '手改交接标题' } : page),
+    generation: { engineMode: 'ai', fallback: true, pageSources: { first: 'ai', second: 'structured', third: 'structured', fourth: 'ai', fifth: 'ai' } } };
+  const success = pitchDeckSchema.parse(await (await send({ plan, deck, retrySlideId: 'second' }, false)).json());
+  expect(success.generation).toMatchObject({ fallback: true, fallbackPageIds: ['third'] });
+  expect(success.slides[2]).toEqual(deck.slides[2]);
+  write.mockResolvedValue(undefined);
+  const events = await collect(await send({ plan, deck, retrySlideId: 'second' }));
+  expect(events[3]).toMatchObject({ type: 'slide_ready', fallback: true, slide: { title: '手改交接标题' } });
+  expect(events.at(-1)).toMatchObject({ type: 'done', deck: {
+    slides: deck.slides, sourceReceipt: deck.sourceReceipt, generation: { fallbackPageIds: ['third', 'second'] },
+  } });
+});
+
+it('办公洞察慢响应不阻塞后续逐页写作，依赖洞察的页仍可使用其结论', async () => {
+  const input = { ...plan, slides: [
+    { ...plan.slides[0], id: 'opening', kind: 'cover' as const, variant: 'minimal-center' },
+    ...['requirements', 'compare', 'cost'].map(id => ({ ...plan.slides[0], id })),
+    ...plan.slides,
+  ] };
+  const insights = Promise.withResolvers<unknown>();
+  const writing = vi.fn();
+  write.mockImplementation(async ({ stage, brief }) => {
+    if (stage === 'insights') return insights.promise;
+    const [id] = requestedPages(brief);
+    writing(id);
+    return ['requirements', 'compare', 'cost'].includes(id) ? undefined : { pages: [contents(id)] };
+  });
+  const reader = readEvents(await send({ plan: input }));
+  try {
+    for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
+    // Even pages already waiting to be delivered cannot hold a model-writing slot.
+    await vi.waitFor(() => expect(writing).toHaveBeenCalledWith('fifth'));
+    expect(await reader.next()).toMatchObject({ type: 'slide_ready', slideId: expect.not.stringMatching(/^opening$/) });
+    insights.resolve({ insights: { 'opening.summary': '先按交付条件筛选候选楼宇' } });
+    const delivered = [];
+    for (let event = await reader.next(); event; event = await reader.next()) delivered.push(event);
+    expect(delivered).toContainEqual(expect.objectContaining({
+      type: 'slide_ready', slideId: 'opening', slide: expect.objectContaining({ recommendation: '先按交付条件筛选候选楼宇' }),
+    }));
+  } finally {
+    insights.resolve(undefined);
+    await reader.cancel();
+  }
+});
+
+it.each(['project-review', 'site-selection'] as const)('%s 的回退沿用整套证据分配', async scenario => {
+  const achievements = ['验收手册通过区域复核', '区域培训资料完成归档'];
+  const input = { ...plan, scenario, candidates: scenario === 'site-selection' ? plan.candidates : [],
+    prompt: achievements.map(text => `成果：${text}`).join('\n'), clientSummary: '复核项目交付',
+    slides: ['outcomes', 'impact', 'summary'].map(id => ({ ...plan.slides[0], id, title: '交付成果与依据', purpose: '交付成果与依据' })) };
+  write.mockResolvedValue(undefined);
+  const original = pitchDeckSchema.parse(await (await send({ plan: input }, false)).json());
+  const events = await collect(await send({ plan: input }));
+  const done = events.at(-1);
+  expect(done?.type).toBe('done');
+  if (done?.type !== 'done') throw new Error('Expected deck');
+  expect(done.deck.slides.map(page => ({ ...page, sourceRecordId: undefined })))
+    .toEqual(original.slides.map(page => ({ ...page, sourceRecordId: undefined })));
+  for (const text of achievements) {
+    expect(original.slides.filter(slide => JSON.stringify(slide).includes(text)).map(({ id }) => id)).toEqual(['outcomes']);
+  }
+});

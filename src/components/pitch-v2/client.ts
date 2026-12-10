@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { PitchGenerationEvent } from '@/src/lib/pitch-v2/generation-stream';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { supabase } from '@/src/services/supabaseClient';
 import { getImpersonationRequestHeaders } from '@/src/services/impersonationHeaders';
@@ -50,23 +51,63 @@ export function checkClassicPitchAccess(parent: AbortSignal) {
   });
 }
 
-function request<T>(path: string, body: unknown, parent: AbortSignal | undefined, read: (response: Response) => Promise<T>, fallback: string) {
+function request<T>(path: string, body: unknown, parent: AbortSignal | undefined, read: (response: Response, signal: AbortSignal) => Promise<T>, fallback: string, accept?: string) {
   const timeout = body === undefined ? READ_TIMEOUT_MS : path === 'export' || path === 'download' ? DOWNLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS;
   return withRequestTimeout(timeout, parent, async signal => {
     const headers = await pitchHeaders();
     signal.throwIfAborted();
     const response = await fetch('/api/intelligence/pitch/v2/' + path, {
       method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal,
-      headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...headers, ...(accept && { Accept: accept }), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!response.ok) throw await pitchResponseError(response, fallback);
-    return await read(response);
+    return await read(response, signal);
   });
 }
 
-export function pitchRequest<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export function pitchRequest<T>(path: string, body?: unknown, signal?: AbortSignal,
+  onEvent?: (event: PitchGenerationEvent) => void): Promise<T> {
+  if (onEvent) return pitchStream(path, body, onEvent, signal);
   return request(path, body, signal, response => response.json(), '暂时未能读取资料，请重试。');
+}
+
+export function pitchStream<T>(path: string, body: unknown, onEvent: (event: PitchGenerationEvent) => void, signal?: AbortSignal): Promise<T> {
+  const fallback = '生成未完成，当前草稿已保留。请重试。';
+  return request(path, body, signal, async (response, streamSignal) => {
+    if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
+      return response.json();
+    }
+    if (!response.body) throw new Error(fallback);
+    const reader = response.body.getReader();
+    const cancel = () => { void reader.cancel(streamSignal.reason).catch(() => undefined); };
+    streamSignal.addEventListener('abort', cancel, { once: true });
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        streamSignal.throwIfAborted();
+        buffer += decoder.decode(value, { stream: !done });
+        let boundary: RegExpExecArray | null;
+        while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+          const frame = buffer.slice(0, boundary.index);
+          buffer = buffer.slice(boundary.index + boundary[0].length);
+          const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
+          if (!data) continue;
+          const event = JSON.parse(data) as PitchGenerationEvent;
+          if (event.type === 'error') throw new PitchRequestError(event.error, event.status, event.code);
+          onEvent(event);
+          if (event.type === 'done') return (event.plan ? { plan: event.plan, deck: event.deck } : event.deck) as T;
+        }
+        if (done) throw new Error(fallback);
+      }
+    } finally {
+      streamSignal.removeEventListener('abort', cancel);
+      cancel();
+      reader.releaseLock();
+    }
+  }, fallback, 'text/event-stream, application/json');
 }
 
 export function pitchDownload(path: 'export' | 'download', body: object, signal: AbortSignal) {

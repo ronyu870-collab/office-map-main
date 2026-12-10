@@ -23,7 +23,7 @@ export function InterviewNotices({ notices }: { notices?: PitchInterviewProgress
   </aside>;
 }
 
-export function GuidedInterview({ progress, language = 'zh', stage, locked, error, onReviewFirstRound, onAnswer, onSubmit }: {
+export function GuidedInterview({ progress, language = 'zh', stage, locked, error, onReviewFirstRound, onAnswer, onSubmit, onCancel }: {
   progress: PitchInterviewProgress;
   language?: PitchLanguage;
   stage: StudioRequestStage | null;
@@ -32,6 +32,7 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
   onReviewFirstRound: (reviewing: boolean) => void;
   onAnswer: (answer: PitchInterviewAnswer) => void;
   onSubmit: (action: InterviewAction) => void;
+  onCancel?: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const { answers, notices, prepared } = progress;
@@ -84,6 +85,7 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
       <div className={styles.interviewActions}>
         {!reviewing && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('outline')}>先看大纲</button>}
         {!reviewing && !isFinal && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('direct')}>跳过直接生成</button>}
+        {stage && onCancel && <button type="button" className={styles.textAction} onClick={onCancel}>取消生成</button>}
         <button className={styles.primary} disabled={disabled}>
           {stage ?? (reviewing ? '返回第 2 轮' : isFinal ? '生成整套 PPT' : '继续')} <ArrowRight size={18} aria-hidden="true" />
         </button>

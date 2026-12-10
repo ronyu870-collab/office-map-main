@@ -11,6 +11,7 @@ import type { PitchDeck } from './types';
 
 const schema = z.object({
   recordId: z.uuid(),
+  revision: z.uuid().optional(),
   buildingIds: z.array(z.string().min(1).max(128)).max(120),
   topics: z.array(z.enum(['transactions', 'floors'])).max(2),
   markets: z.array(pitchMarketSourceSchema).max(120),
@@ -39,7 +40,24 @@ function attach(deck: PitchDeck, source: SourceReceipt, actorId: string): PitchD
     slides: deck.slides.map(page => ({ ...page, sourceRecordId: source.recordId })) };
 }
 
-export function issuePitchSourceReceipt(deck: PitchDeck, plan: PitchOutlinePlan, actual: PitchGeneratedSources | undefined, actorId: string) {
+export function issuePitchSourceReceipt(deck: PitchDeck, plan: PitchOutlinePlan, actual: PitchGeneratedSources | undefined, actorId: string, retry?: {
+  previous: SourceReceipt | undefined; slideId: string;
+}) {
+  if (retry) {
+    const previous = retry.previous;
+    if (!previous && !actual?.buildingIds.length && !actual?.topics.length && !actual?.market) return deck;
+    const recordId = previous?.recordId ?? randomUUID();
+    const scope: SourceReceipt = {
+      handoffPageIds: [], aiEvidence: [], language: plan.language, ...previous,
+      recordId, revision: randomUUID(),
+      buildingIds: [...new Set([...(previous?.buildingIds ?? []), ...(actual?.buildingIds ?? [])])],
+      topics: [...new Set([...(previous?.topics ?? []), ...(actual?.topics ?? [])])],
+      markets: [...new Map([...(previous?.markets ?? []), ...(actual?.market ? [actual.market] : [])]
+        .map(market => [JSON.stringify(market), market])).values()],
+    };
+    return { ...deck, sourceRecordId: recordId, sourceReceipt: signedReceipt(scope, actorId),
+      slides: deck.slides.map(page => page.id === retry.slideId ? { ...page, sourceRecordId: recordId } : page) };
+  }
   if (!actual || !actual.buildingIds.length && !actual.topics.length && !actual.market && !plan.handoff && !plan.projectId
     && !plan.handoffFingerprint && !plan.slides.some(page => page.aiEvidence)) return deck;
   return attach(deck, {

@@ -245,6 +245,17 @@ describe('Phase 2 writing and grounded export', () => {
       [first.id]: 'ai', [kpi.id]: 'ai', [cost.id]: 'ai', [score.id]: 'structured', [rule.id]: 'structured',
     } });
     await expect(generateDeckFromOutline({ ...input, documentMode: 'faithful' }, ports, { write })).resolves.toEqual(faithful);
+    const onProgress = vi.fn();
+    const streamed = await generateDeckFromOutline(input, ports, { write, onProgress });
+    expect(streamed.slides).toEqual(deck.slides);
+    expect(onProgress.mock.calls.map(([event]) => event.type).slice(0, 2)).toEqual(['evidence_ready', 'outline_ready']);
+    expect(onProgress.mock.calls.map(([event]) => event)).toContainEqual(expect.objectContaining({
+      type: 'slide_ready', slideId: first.id, source: 'ai', total: deck.slides.length,
+      slide: expect.objectContaining({ sourcePageIds: [first.id, next.id] }),
+    }));
+    expect(onProgress.mock.calls.map(([event]) => event).filter(event => event.type === 'slide_ready').map(event => event.slideId))
+      .toEqual(deck.slides.map(slide => slide.id));
+    expect(streamed.generation?.fallbackPageIds).toEqual([score.id]);
     await verifyExports(deck, 2, 'document');
   });
 
