@@ -3,27 +3,28 @@ import { withDocumentSpeakerNotes } from './document-speaker-notes';
 import { buildDocumentPresentation } from './guided-outline';
 import { documentLanguage, documentText, markdownSource } from './markdown-deck';
 import { colliersDefaultMedia, isColliersBidKind, isColliersShellVariant } from '@/src/lib/presentation/colliers-brand';
-import { briefNameKey, extractBriefMaterial, modelPitchBrief } from './brief-material';
+import { briefNameKey, extractBriefMaterial, leaseCostQuote, modelPitchBrief, stripPitchOfficeBudgets } from './brief-material';
 import { createBidPage } from './bid-pages';
 import { balancePitchRhythm, businessShellMedia, createBusinessSlide, distinctDocumentTimelines, isBusinessSlideKind, orderDocumentNavigation } from './business-slides';
 import { publicPitchModelText } from './model-input';
 import { createDocumentPage } from './document-page';
 import { enrichPitchDocument } from './document-enrich';
+import { buildVerifiedFactLedger, type VerifiedFactLedger } from './fact-ledger';
 import { pitchLocationFromCandidates } from './location-catalog';
 import { assertHandoffReplay } from './source-replay';
 import { englishPitchCopy, ensureEnglishPitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
-import { outlineCopy } from './outline-copy';
+import { isSingleBuildingOutlineKind, outlineCopy, resolveOutlineBuildingId, resolveOutlineMarketMetric } from './outline-copy';
 import { cleanPitchKnowledgeHighlights } from './page-writing-evidence';
 import { pitchCopy, pitchTones } from './locale';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketHeadlineUse, pitchMarketSource, type PitchMarketUse, type RecordPitchMarketUse } from './market-request';
 import { isNonOfficePitchScenario, outlineEvidenceTopic } from './outline-types';
 import { preparePitchPageWriting, translateDocumentPages, writePitchPage } from './page-writing';
-import { computeLeaseCostModel, DAYS_PER_RENT_MONTH } from './cost-model';
+import { computeLeaseCostModel, DAYS_PER_RENT_MONTH, hasConfirmedLeaseCostAssumptions } from './cost-model';
 import { matchPitchPhoto, pitchPhotos } from './media-catalog';
 import { createCommercialTemplate } from './commercial-templates';
 import { pitchOutlinePlanSchema, type OutlineSlideDraft, type PitchKnowledgeHighlight, type PitchMarketSnapshot, type PitchOutlinePlan } from './outline-types';
-import { officePitchContent, pitchModelInstruction } from './copy-guard';
+import { advisoryCopy, officePitchContent, pitchModelInstruction, verifiedAdvisoryCopy } from './copy-guard';
 import { pitchSourcePorts, readPitchCandidates, pitchIntent, pitchMarketTargets, pitchSingleBuildingTarget, pitchTopicGuidance, type PitchEngineOptions } from './planner';
 import { pairedMarketObservation, writeScenarioInsights } from './scenario-copy';
 import { resolvePitchScenario } from './scenarios';
@@ -46,6 +47,39 @@ const quarterNote = (buildings: readonly PitchBuilding[]) => {
   return quarters.length ? `高力国际正式季度数据 · ${quarters.join('、')}`
     : undefined;
 };
+
+function withPageSources(deck: PitchDeck, aiPages: ReadonlySet<string>, generation: NonNullable<PitchDeck['generation']>,
+  originalPages = deck.slides) {
+  const originalIds = new Set(originalPages.map(({ id }) => id));
+  const isAi = (id: string) => {
+    while (!originalIds.has(id) && /-cont(?:-2)*$/.test(id)) id = id.replace(/-cont(?:-2)*$/, '');
+    return aiPages.has(id);
+  };
+  return { ...deck, generation: { ...generation, pageSources: Object.fromEntries(deck.slides.map(({ id }) =>
+    [id, isAi(id) ? 'ai' as const : 'structured' as const])) } };
+}
+
+function claimForPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, factLedger: VerifiedFactLedger) {
+  if (draft.manualPurpose || draft.aiEvidence || draft.handoffEvidence || draft.coreClaim === draft.title) return;
+  const nonOffice = isNonOfficePitchScenario(plan.scenario);
+  const copy = advisoryCopy(draft.coreClaim, 180, { language: plan.language,
+    propertyEvidence: nonOffice ? undefined : plan.prompt, factLedger, requireCalculatedCost: !nonOffice });
+  if (copy && (!nonOffice || !officePitchContent.test(copy))) return copy;
+}
+
+function displayedCopy(page: PitchSlide, copy: string | undefined) {
+  return Boolean(copy && JSON.stringify(page).includes(JSON.stringify(copy).slice(1, -1)));
+}
+
+function withCoreClaim(page: PitchSlide, claim: string | undefined): PitchSlide {
+  if (!claim || displayedCopy(page, claim)) return page;
+  switch (page.kind) {
+    case 'cover': return { ...page, recommendation: claim };
+    case 'chapter-divider': case 'executive-summary': return { ...page, verdict: claim };
+    case 'decision-matrix': case 'kpi-showcase': return { ...page, conclusion: claim };
+    default: return { ...page, subtitle: claim };
+  }
+}
 
 function notesForBuilding(building: PitchBuilding, highlights: PitchKnowledgeHighlight[]) {
   return highlights.filter(item => item.buildingId ? item.buildingId === building.id : item.buildingName === building.name);
@@ -87,14 +121,12 @@ function decisionNotes(buildings: PitchBuilding[], plan: PitchOutlinePlan): Note
   ];
 }
 
-function marketChart(market: PitchMarketSnapshot | undefined, topic: string, showHeadlines: boolean,
+function marketChart(market: PitchMarketSnapshot | undefined, expected: PitchMarketUse['metric'] | undefined, showHeadlines: boolean,
   record?: RecordPitchMarketUse): Pick<SlideOf<'chart-insight'>, 'chart' | 'metrics' | 'sourceNote'> | undefined {
   if (!market?.series.length) return;
-  const preferVacancy = /空置率|空置走势|vacancy/i.test(topic) && !/租金|rent/i.test(topic);
-  const wanted = preferVacancy ? 'vacancy' : 'rent';
-  const preferred = market.series.filter(series => (series.metric ?? 'rent') === wanted);
-  const metric = preferred.length ? wanted : market.series[0].metric ?? 'rent';
-  const group = (preferred.length ? preferred : market.series.filter(series => (series.metric ?? 'rent') === metric)).slice(0, 4);
+  const metric = expected ?? (market.series.some(series => (series.metric ?? 'rent') === 'rent') ? 'rent' : 'vacancy');
+  const group = market.series.filter(series => (series.metric ?? 'rent') === metric).slice(0, 4);
+  if (!group.length) return;
   const shared = group[0].categories.filter(category => group.every(series => series.categories.includes(category)));
   const selected = shared.length >= 2 || group.length === 1 ? group
     : [[...group].sort((a, b) => b.categories.length - a.categories.length)[0]];
@@ -135,12 +167,13 @@ function rentReference(row: PitchBuilding, market?: PitchMarketSnapshot, record?
 function costSlide(buildings: PitchBuilding[], plan: PitchOutlinePlan, market?: PitchMarketSnapshot, record?: RecordPitchMarketUse) {
   const bases = new Set<string>();
   const candidates: LeaseCostCandidate[] = buildings.map(row => {
-    const imported = plan.briefMaterial?.quotes.find(quote => briefNameKey(quote.name) === briefNameKey(row.name));
-    const reference = rentReference(row, market, row.rentPerSqmDay == null && imported?.dailyRent == null ? record : undefined);
-    if (row.rentPerSqmDay == null && imported?.dailyRent == null) bases.add(reference.basis);
+    const quote = leaseCostQuote(row, plan.briefMaterial?.quotes);
+    const reference = quote.quoteRentPerSqmDay == null ? rentReference(row, market, record) : undefined;
+    if (reference) bases.add(reference.basis);
     return {
-      buildingName: row.name, submarket: row.submarket, quoteRentPerSqmDay: imported?.dailyRent ?? row.rentPerSqmDay ?? reference.value,
-      managementFeePerSqmMonth: imported?.managementFee ?? row.managementFee ?? scenarioFee, rentFreeMonths: imported?.rentFreeMonths ?? 0, annualEscalationPct: 0,
+      ...quote, buildingName: row.name, submarket: row.submarket,
+      quoteRentPerSqmDay: quote.quoteRentPerSqmDay ?? reference?.value ?? scenarioDailyRent,
+      managementFeePerSqmMonth: quote.managementFeePerSqmMonth ?? scenarioFee,
     };
   });
   const { rows } = computeLeaseCostModel(plan.assumptions, candidates);
@@ -149,8 +182,7 @@ function costSlide(buildings: PitchBuilding[], plan: PitchOutlinePlan, market?: 
   }
   const noQuote = bases.size > 0;
   const imported = plan.briefMaterial?.quotes.some(quote => [quote.dailyRent, quote.managementFee, quote.rentFreeMonths].some(value => value !== undefined));
-  const noFee = buildings.some((row, index) => row.managementFee == null
-    && !plan.briefMaterial?.quotes.some(quote => briefNameKey(quote.name) === briefNameKey(candidates[index].buildingName) && quote.managementFee !== undefined));
+  const noFee = buildings.some(row => leaseCostQuote(row, plan.briefMaterial?.quotes).managementFeePerSqmMonth == null);
   const chinese = [
     noQuote ? `缺报价用${[...bases].join('、')}估算` : '',
     noFee ? `缺物业费按 ${scenarioFee} 元/㎡/月估算` : '',
@@ -167,7 +199,8 @@ function costSlide(buildings: PitchBuilding[], plan: PitchOutlinePlan, market?: 
   const monthly = material?.monthlyBudget;
   const budget = monthly === undefined ? undefined : material?.budgetInput?.period === 'term'
     ? material.budgetInput.amount : monthly * plan.assumptions.termMonths;
-  return { assumptions: plan.assumptions, candidates, sourceNote, ...(budget !== undefined && Number.isFinite(budget) && { budget }) };
+  return { assumptions: plan.assumptions, candidates, sourceNote,
+    ...(!plan.authoring && budget !== undefined && Number.isFinite(budget) && { budget }) };
 }
 
 function comparison(buildings: PitchBuilding[]) {
@@ -201,7 +234,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
   const insight = (slot: string) => copy?.get(`${id}.${slot}`);
   const subtitle = insight(kind === 'cover' ? 'summary' : 'subtitle') ?? (plan.authoring && title === purpose ? undefined : purpose);
   const base = { id, title, subtitle };
-  const row = buildingId ? buildings.find(item => item.id === buildingId) : buildings[0];
+  const row = buildingId ? buildings.find(item => item.id === buildingId) : isSingleBuildingOutlineKind(kind) ? undefined : buildings[0];
   const intent = pitchIntent(plan.prompt);
   const advised = contextualNotes(draft, buildings, highlights, suggestion);
   const decision = decisionNotes(buildings, plan);
@@ -231,7 +264,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
           : draft.variant === 'colliers-midnight' ? colliersDefaultMedia('cover-midnight')
             : draft.variant === 'colliers-horizon' ? colliersDefaultMedia('cover-horizon')
               : scene('cover', row),
-        recommendation: insight('summary') ?? short(intro || summaryLine, plan.language === 'bilingual' ? 88 : 80),
+        recommendation: insight('summary') ?? plan.aiSummary ?? short(intro || summaryLine, plan.language === 'bilingual' ? 88 : 80),
         meta: [
           { label: '目标面积', value: measure(plan.assumptions.areaSqm, '㎡') },
           { label: '测算租期', value: measure(plan.assumptions.termMonths, '个月') },
@@ -241,7 +274,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
       };
       return { ...base, kind, variant: draft.variant as SlideOf<'cover'>['variant'],
         image: scene('cover', row),
-        recommendation: intro ? `${intro}\n${short(summaryLine, 64)}` : short(summaryLine, 90) };
+        recommendation: plan.aiSummary ?? (intro ? `${intro}\n${short(summaryLine, 64)}` : short(summaryLine, 90)) };
     }
     case 'agenda': {
       const items = outlineAgenda(plan).slice(0, 6).map(title => ({
@@ -347,8 +380,14 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
           rows: page.rows.map(row => ({ ...row, values: selected.map(() => '—') })) };
       }
       if (page.kind === 'monograph-spread' && row) return {
-        ...page, title: row.name, positioning: row.submarket, variant: draft.variant as typeof page.variant,
-        image: picture(row) ?? page.image,
+        ...page, title: draft.manualTitle || draft.copySource === 'ai' ? title : row.name, positioning: row.submarket, variant: draft.variant as typeof page.variant,
+        ...(draft.copySource === 'ai' ? {
+          image: picture(row), detailLeft: undefined, detailRight: undefined, sourceNote: quarterNote([row]),
+          facts: [
+            { label: '楼宇名称', value: row.name }, { label: '楼宇等级', value: gradeName(row.grade) },
+            { label: '季度总面积', value: measure(row.totalArea, '㎡') }, { label: '建成年份', value: row.completionYear?.toString() ?? pending },
+          ],
+        } : { image: picture(row) ?? page.image }),
       };
       return { ...page, title, variant: draft.variant } as PitchSlide;
     }
@@ -371,8 +410,8 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
             decision[1],
           ], ...(draft.customTopic && { sourceNote: advised.sourceNote }) };
     case 'chart-insight': {
-      const topic = draft.id === 'rent-trend' ? '租金' : draft.id === 'vacancy-trend' ? '空置率' : `${title} ${draft.customTopic ?? ''}`;
-      const chart = marketChart(market, topic, draft.variant === 'kpi-band-chart', recordMarket);
+      const expected = resolveOutlineMarketMetric(draft);
+      const chart = marketChart(market, expected, draft.variant === 'kpi-band-chart', recordMarket);
       if (!chart) return unavailable('正式季度行情待补充', '当前缺少获权的市场指标，可先按楼宇条件安排带看。');
       const isVacancy = chart.chart.unit.includes('空置');
       const action = insight('action');
@@ -513,10 +552,11 @@ function pageGroups(kind: SlideKind, buildings: PitchBuilding[]) {
 const shellKinds = new Set<SlideKind>(['cover', 'agenda', 'chapter-divider', 'closing-contact']);
 const businessKinds = new Set<SlideKind>(['executive-summary', 'key-points', 'freeform', 'timeline', 'kpi-showcase', 'decision-matrix']);
 
-function pendingPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan): SlideOf<'freeform'> {
+function pendingPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, missing?: 'building'): SlideOf<'freeform'> {
   return { id: draft.id, title: draft.title, kind: 'freeform', variant: 'two-column-story', sections: [{
     heading: pitchCopy(plan.language, '待补充', 'Pending confirmation'),
-    body: pitchCopy(plan.language, '补充本页的事实、数据或确认事项', 'Add the facts, figures or decisions for this page'),
+    body: missing === 'building' ? pitchCopy(plan.language, '请确认本页对应的候选楼宇', 'Confirm which building this page covers')
+      : pitchCopy(plan.language, '补充本页的事实、数据或确认事项', 'Add the facts, figures or decisions for this page'),
   }] };
 }
 
@@ -571,7 +611,8 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
 }
 
 function authoredPage(draft: OutlineSlideDraft, writing: Awaited<ReturnType<typeof preparePitchPageWriting>>, plan: PitchOutlinePlan,
-  buildings: PitchBuilding[], chapter: number, recommendation?: string, internal = false, recordMarket?: RecordPitchMarketUse): PitchSlide {
+  buildings: PitchBuilding[], chapter: number, recommendation?: string, internal = false, recordMarket?: RecordPitchMarketUse,
+  markAi?: (id: string) => void): PitchSlide {
   const market = writing.evidence.market;
   if (draft.kind === 'cover' && plan.scenario === 'quarterly-brief' && market && !recommendation && !draft.manualPurpose) {
     const trends = plan.slides.filter(slide => slide.kind === 'chart-insight' && /^(?:rent|vacancy)-trend$/.test(slide.id));
@@ -588,7 +629,7 @@ function authoredPage(draft: OutlineSlideDraft, writing: Awaited<ReturnType<type
     }).join(' · ');
   }
   return shellPage(draft, plan, chapter, true, recommendation, internal)
-    ?? writePitchPage(draft, writing, buildings, recordMarket) ?? pendingPage(draft, plan);
+    ?? writePitchPage(draft, writing, buildings, recordMarket, markAi) ?? pendingPage(draft, plan);
 }
 
 function authoredRecommendation(plan: PitchOutlinePlan, writing: Awaited<ReturnType<typeof preparePitchPageWriting>>) {
@@ -603,14 +644,32 @@ function nonOfficeDraft(draft: OutlineSlideDraft, plan: PitchOutlinePlan): Outli
   const page = { ...draft, aiEvidence: undefined, handoffEvidence: undefined, buildingId: undefined };
   if (shellKinds.has(page.kind) || businessKinds.has(page.kind) || isColliersBidKind(page.kind)) return page;
   const title = pitchCopy(plan.language, '补充业务依据', 'Supporting business evidence');
-  if (page.manualPurpose) return { ...page, kind: 'freeform', variant: 'two-column-story' };
+  if (page.manualPurpose || page.manualTitle) return { ...page, kind: 'freeform', variant: 'two-column-story' };
   return { id: page.id, kind: 'freeform', variant: 'two-column-story', title, purpose: title, customTopic: page.customTopic };
 }
 
-function readyForGuidedOfficePage(draft: OutlineSlideDraft, buildings: PitchBuilding[], market?: PitchMarketSnapshot) {
+function readyForGuidedOfficePage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings: PitchBuilding[], market?: PitchMarketSnapshot) {
+  if (draft.copySource === 'ai') {
+    if (draft.kind === 'credentials-team') return true;
+    if (draft.kind === 'monograph-spread') return buildings.some(row => row.id === draft.buildingId && row.photoSrc);
+    if (draft.kind === 'decision-matrix' && draft.variant === 'weighted-bars') {
+      return buildings.length >= 2 && buildings.every(row => (row.effectiveRent ?? 0) > 0);
+    }
+    if (draft.kind === 'kpi-showcase') {
+      return plan.scenario === 'quarterly-brief' && Boolean(market?.headlineMetrics.length)
+        || buildings.some(row => row.id === draft.buildingId && (row.effectiveRent != null || row.vacancyRate != null || row.totalArea != null));
+    }
+    if (draft.kind === 'cost-model' || draft.kind === 'cost-waterfall') {
+      const relevant = draft.kind === 'cost-waterfall' && draft.buildingId ? buildings.filter(row => row.id === draft.buildingId) : buildings;
+      return hasConfirmedLeaseCostAssumptions(plan) && relevant.length > 0 && relevant.every(row => {
+        const quote = leaseCostQuote(row, plan.briefMaterial?.quotes);
+        return quote.quoteRentPerSqmDay != null && quote.managementFeePerSqmMonth != null;
+      });
+    }
+  }
   switch (draft.kind) {
     case 'chart-insight': {
-      const expected = draft.id === 'rent-trend' ? 'rent' : draft.id === 'vacancy-trend' ? 'vacancy' : undefined;
+      const expected = resolveOutlineMarketMetric(draft);
       return market?.series.some(series => !expected || (series.metric ?? 'rent') === expected) ?? false;
     }
     case 'comparison': case 'dual-showcase': case 'property-gallery': return buildings.length >= 2;
@@ -624,7 +683,7 @@ function readyForGuidedOfficePage(draft: OutlineSlideDraft, buildings: PitchBuil
 export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchDeck> {
   ports = pitchSourcePorts(ports, plan.commercialSources);
   const confirmed = pitchOutlinePlanSchema.parse(plan);
-  const cleaned = cleanPitchIntake(confirmed.intake);
+  const cleaned = cleanPitchIntake(confirmed.intake, confirmed.prompt);
   const intakeProvided = Boolean(cleaned.intake?.answers.length || cleaned.intake?.materials.length);
   const guided = confirmed.authoring === 'guided';
   const sourceBound = Boolean(confirmed.handoff || confirmed.projectId || confirmed.handoffFingerprint || confirmed.candidates.length
@@ -652,7 +711,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       if (draft.buildingId || draft.aiEvidence || draft.handoffEvidence) return [];
       const previous = source.get(draft.id);
       // Older outlines can use a positional identifier from a different pagination.
-      const matching = draft.id.startsWith('markdown-') && previous?.title !== draft.title
+      const matching = !draft.manualTitle && draft.id.startsWith('markdown-') && previous?.title !== draft.title
         ? byTitle.get(JSON.stringify([draft.kind, draft.title])) : undefined;
       const id = matching?.id ?? draft.id;
       if (claimed.has(id) || !isBusinessSlideKind(draft.kind) && source.get(id)?.kind !== draft.kind) return [];
@@ -684,10 +743,11 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     });
     const pages = orderDocumentNavigation(distinctDocumentTimelines(slides.length ? slides : document.slides), document.sectionTitles);
     const write = confirmed.modelWithheld ? undefined : options.write;
+    const manualTitles = new Set(allowed.filter(draft => draft.manualTitle).map(({ id }) => id));
     const written = document.translationSources.size
-      ? await translateDocumentPages(pages, document.translationSources, write)
-      : await enrichPitchDocument(pages, document, confirmed, write);
-    const translatedCover = confirmed.language === 'en' && document.translationSources.has('document-cover')
+      ? await translateDocumentPages(pages, document.translationSources, write, manualTitles)
+      : await enrichPitchDocument(pages, document, confirmed, write, manualTitles);
+    const translatedCover = !confirmed.manualTitle && confirmed.language === 'en' && document.translationSources.has('document-cover')
       && written.generation.engineMode === 'ai' && written.slides.find(slide => slide.id === 'document-cover');
     const fitted = fitGeneratedPitchDeck(pitchDeckSchema.parse({
       ...written, generation: { ...written.generation, ...(confirmed.generationFallback && { fallback: true }) }, title: (translatedCover ? translatedCover.title : safe(confirmed.title)) || fallback,
@@ -695,7 +755,9 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined, modelWithheld: confirmed.modelWithheld,
     }));
     const slidesWithNotes = withDocumentSpeakerNotes(fitted.slides, document.slides, document.sectionTitles, confirmed.language);
-    return { ...fitted, slides: balancePitchRhythm(slidesWithNotes) };
+    const aiPages = new Set(Object.entries(fitted.generation?.pageSources ?? {}).flatMap(([id, source]) => source === 'ai' ? [id] : []));
+    return withPageSources({ ...fitted, slides: balancePitchRhythm(slidesWithNotes) }, aiPages,
+      { ...written.generation, ...(confirmed.generationFallback && { fallback: true as const }) }, written.slides);
   }
   let privateFields = cleaned.privateMaterial;
   let redactedContact = cleaned.redactedContact;
@@ -731,23 +793,31 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const business = { ...confirmed, candidates: [], quarterLabel: undefined, marketSnapshot: undefined, marketRequest: undefined, knowledgeHighlights: undefined,
       briefMaterial: undefined, handoff: undefined, projectId: undefined, handoffFingerprint: undefined,
       slides: confirmed.slides.map(draft => nonOfficeDraft(draft, confirmed)) };
+    const factLedger = buildVerifiedFactLedger({ plan: business });
     const [writing, insights] = await Promise.all([
       preparePitchPageWriting({ plan: business, buildings: [], highlights: [], write: writer }),
-      writer ? writeScenarioInsights(writer, scenario, business, []) : undefined,
+      writer ? writeScenarioInsights(writer, scenario, business, [], factLedger) : undefined,
     ]);
-    const recommendation = insights?.copy.get('opening.summary') ?? authoredRecommendation(business, writing);
+    const summary = advisoryCopy(business.aiSummary, 90, { factLedger, language: business.language });
+    const recommendation = insights?.copy.get('opening.summary') ?? (summary && !officePitchContent.test(summary) ? summary : undefined)
+      ?? authoredRecommendation(business, writing);
+    const aiPages = new Set<string>();
     let chapter = 0;
     const pages = business.slides.map(draft => {
+      const claim = claimForPage(draft, business, factLedger);
       const page = authoredPage(draft, writing, business, [],
-        draft.kind === 'chapter-divider' ? ++chapter : chapter, recommendation, true);
+        draft.kind === 'chapter-divider' ? ++chapter : chapter, recommendation, true, undefined, id => aiPages.add(id));
       const subtitle = !draft.manualPurpose && insights?.copy.get(`${draft.id}.subtitle`);
-      return subtitle ? { ...page, subtitle } : page;
+      if (draft.copySource === 'ai' || subtitle || claim || displayedCopy(page, insights?.copy.get('opening.summary'))
+        || displayedCopy(page, summary)) aiPages.add(page.id);
+      return withCoreClaim(subtitle ? { ...page, subtitle } : page, claim);
     });
-    const deck: PitchDeck = { ...finish(pages, true), generation: {
-      engineMode: insights?.copy.size || writing.engineMode === 'ai' ? 'ai' : 'structured',
-      ...(writing.fallback || insights?.fallback || confirmed.generationFallback ? { fallback: true } : {}),
-    } };
-    return fitGeneratedPitchDeck(confirmed.language === 'en' ? ensureEnglishPitchContent(deck) : deck);
+    const generation = {
+      engineMode: aiPages.size || insights?.copy.size || writing.engineMode === 'ai' ? 'ai' as const : 'structured' as const,
+      ...(writing.fallback || insights?.fallback || confirmed.generationFallback ? { fallback: true as const } : {}),
+    } as const;
+    const deck = finish(pages, true);
+    return withPageSources(fitGeneratedPitchDeck(confirmed.language === 'en' ? ensureEnglishPitchContent(deck) : deck), aiPages, generation, pages);
   }
   const intent = pitchIntent(confirmed.prompt, pitchIntakeText(confirmed.intake), confirmed.scenario, guided && !sourceBound);
   confirmed.scenario ??= intent.scenario;
@@ -762,6 +832,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     if (!row) throw new Error('PITCH_BUILDING_UNAVAILABLE');
     return row;
   });
+  confirmed.slides = confirmed.slides.map(draft => draft.handoffEvidence || draft.aiEvidence || !isSingleBuildingOutlineKind(draft.kind) ? draft
+    : { ...draft, buildingId: resolveOutlineBuildingId(draft, buildings) });
   const missingMatch = buildings.length === 0;
   const missingSubject = intent.single && missingMatch ? pitchSingleBuildingTarget(confirmed, intent.named) : undefined;
   const forSubject = (name: string) => missingSubject !== undefined && briefNameKey(name) === briefNameKey(missingSubject);
@@ -778,10 +850,13 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const topics = confirmed.slides.flatMap(slide => slide.customTopic ?? []);
   const marketPeriod = confirmed.marketRequest?.period ?? handoff?.period;
   const marketTargets = confirmed.marketRequest?.submarkets ?? pitchMarketTargets(intent, buildings);
+  const hasMarketAccessContext = !missingMatch || confirmed.scenario === 'quarterly-brief' || Boolean(handoff);
+  const needsPageMarket = hasMarketAccessContext && confirmed.slides.some(slide =>
+    slide.kind === 'chart-insight' || slide.kind === 'market-overview' || !guided && (slide.kind === 'cost-model' || slide.kind === 'cost-waterfall'));
+  const needsModelMarket = confirmed.engineMode === 'ai' && Boolean(confirmed.marketSnapshot) || hasMarketAccessContext && Boolean(writer);
+  const readMarket = () => ports.getMarketTrends(marketTargets, ...(marketPeriod ? [marketPeriod] : []));
   const [marketRead, rawHighlights] = await Promise.all([
-    (!missingMatch || confirmed.scenario === 'quarterly-brief' || Boolean(handoff)) && confirmed.slides.some(slide =>
-      slide.kind === 'chart-insight' || slide.kind === 'market-overview' || !guided && (slide.kind === 'cost-model' || slide.kind === 'cost-waterfall'))
-      ? ports.getMarketTrends(marketTargets, ...(marketPeriod ? [marketPeriod] : [])) : undefined,
+    needsPageMarket ? readMarket() : needsModelMarket ? readMarket().catch(() => undefined) : undefined,
     buildings.length && !confirmed.modelWithheld ? ports.searchBrochureHighlights(
       buildings.map(row => row.name), [...topics, confirmed.prompt].map(text => publicPitchModelText(text, true)).filter(Boolean).join('；'), buildings.map(row => row.id),
     ) : [],
@@ -792,6 +867,47 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const quarters = [...new Set(buildings.flatMap(row => row.quarterLabel ?? []))];
     confirmed.quarterLabel = confirmed.marketRequest ? market?.quarterLabel : market?.quarterLabel ?? (quarters.length === 1 ? quarters[0] : undefined);
   }
+  const factLedger = buildVerifiedFactLedger({ plan: writingPlan, buildings, market, highlights });
+  const boundary = { language: confirmed.language, propertyEvidence: confirmed.prompt, factLedger, requireCalculatedCost: true };
+  const costPageLedgers = new Map(confirmed.slides.flatMap(draft => {
+    const costBuildings = draft.kind === 'cost-waterfall' && draft.buildingId ? buildings.filter(row => row.id === draft.buildingId)
+      : draft.kind === 'cost-model' && guided ? pageGroups(draft.kind, buildings)[0] : buildings;
+    return costBuildings.length < buildings.length
+      ? [[draft.id, buildVerifiedFactLedger({ plan: writingPlan, buildings: costBuildings, market, highlights })] as const] : [];
+  }));
+  const pageLedger = (draft: OutlineSlideDraft) => costPageLedgers.get(draft.id) ?? factLedger;
+  const aiCopy = (value: string, otherwise: string, pageFacts = factLedger) =>
+    advisoryCopy(value, 300, { ...boundary, factLedger: pageFacts }) ?? otherwise;
+  if (confirmed.engineMode === 'ai') {
+    if (!confirmed.manualTitle) confirmed.title = aiCopy(confirmed.title, outlineCopy('cover', confirmed.language).title);
+    if (confirmed.aiSummary && confirmed.clientSummary.endsWith(`\n${confirmed.aiSummary}`)) {
+      confirmed.clientSummary = confirmed.clientSummary.slice(0, -(confirmed.aiSummary.length + 1));
+    }
+    confirmed.aiSummary = advisoryCopy(confirmed.aiSummary, 90, boundary);
+    confirmed.slides = confirmed.slides.map(draft => {
+      if (draft.copySource !== 'ai' || draft.aiEvidence || draft.handoffEvidence) return draft;
+      const defaults = outlineCopy(draft.kind, confirmed.language, undefined, undefined, draft.id);
+      const facts = pageLedger(draft);
+      return { ...draft, title: draft.manualTitle ? draft.title : aiCopy(draft.title, defaults.title, facts),
+        purpose: draft.manualPurpose ? draft.purpose : aiCopy(draft.purpose, defaults.purpose, facts),
+        customTopic: draft.manualTitle ? draft.customTopic : draft.customTopic && advisoryCopy(draft.customTopic, 300, { ...boundary, factLedger: facts }),
+      };
+    });
+  }
+  const clientWritingPlan = guided ? {
+    ...writingPlan,
+    slides: confirmed.slides,
+    quarterLabel: confirmed.quarterLabel,
+    prompt: stripPitchOfficeBudgets(writingPlan.prompt, true).text,
+    intake: writingPlan.intake && {
+      answers: writingPlan.intake.answers.flatMap(answer => /^(?:focus:)?budget$/.test(answer.id) ? []
+        : [{ ...answer, value: stripPitchOfficeBudgets(answer.value, true).text }]),
+      materials: writingPlan.intake.materials.map(material => ({ ...material, text: stripPitchOfficeBudgets(material.text, true).text })),
+    },
+    briefMaterial: writingPlan.briefMaterial && {
+      ...writingPlan.briefMaterial, monthlyBudget: undefined, rentBudget: undefined, budgetInput: undefined,
+    },
+  } : writingPlan;
   const topicCache = new Map<string, ReturnType<PitchDataPort['readTopic']>>();
   const evidenceReads = Promise.all(confirmed.slides.map(async slide => {
     if (slide.aiEvidence) return ports.readAiReference(slide.aiEvidence);
@@ -803,7 +919,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   }));
   const stackingReads = Promise.all(confirmed.slides.filter(slide => slide.kind === 'stacking-plan' && !slide.handoffEvidence)
     .map(async slide => {
-      const buildingId = slide.buildingId && ids.includes(slide.buildingId) ? slide.buildingId : ids[0];
+      const buildingId = slide.buildingId;
       return [slide.id, buildingId && ports.readStacking ? await ports.readStacking(buildingId, confirmed.language).catch(error => {
         if (error instanceof Error && error.message === 'QUERY_DENIED') return [];
         throw error;
@@ -811,12 +927,12 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     }));
   const [evidencePages, stackedPages, model, location, writing] = await Promise.all([
     evidenceReads, stackingReads,
-    writer ? writeScenarioInsights(writer, confirmed.scenario, confirmed, buildings) : undefined,
+    writer ? writeScenarioInsights(writer, confirmed.scenario, confirmed, buildings, factLedger) : undefined,
     !missingMatch && confirmed.slides.some(slide => slide.kind === 'location-schematic') ? pitchLocationFromCandidates(buildings, confirmed.language) : undefined,
     guided || missingMatch || confirmed.slides.some(slide => isColliersBidKind(slide.kind))
-      ? preparePitchPageWriting({ plan: writingPlan, buildings, market, highlights, write: writer }) : undefined,
+      ? preparePitchPageWriting({ plan: clientWritingPlan, buildings, market, highlights, write: writer }) : undefined,
   ]);
-  const recommendation = ((guided || missingMatch) && writing ? authoredRecommendation(confirmed, writing) : undefined)
+  const recommendation = confirmed.aiSummary ?? ((guided || missingMatch) && writing ? authoredRecommendation(confirmed, writing) : undefined)
     ?? (missingMatch && confirmed.scenario !== 'quarterly-brief'
       ? missingSubject ? pitchCopy(confirmed.language, `${missingSubject}项目信息待核实`, `${missingSubject}: property details pending confirmation`)
         : pitchCopy(confirmed.language, '候选楼宇待确认', 'Shortlist pending confirmation') : undefined);
@@ -825,17 +941,52 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   let chapter = 0;
   let topicIndex = 0;
   const authored = new Set<string>();
+  const aiPages = new Set<string>();
   const fixed = new Set<string>();
   const nativeStackingPurpose = new Map<string, string>();
   const renderedTopics = new Set<'transactions' | 'floors'>();
   const marketUses: PitchMarketUse[] = [];
   const recordMarket: RecordPitchMarketUse = use => { marketUses.push(use); };
+  const recordAiMarket = (copy: string) => {
+    const matched = model?.marketUsesByCopy.get(copy) ?? verifiedAdvisoryCopy(copy, 300, boundary)?.marketUses;
+    matched?.forEach(recordMarket);
+  };
+  if (confirmed.engineMode === 'ai' && !confirmed.manualTitle) recordAiMarket(confirmed.title);
+  const draftCopy = (draft: OutlineSlideDraft) => draft.copySource === 'ai' ? [
+    ...(draft.manualTitle ? [] : [draft.title, draft.customTopic]),
+    ...(draft.manualPurpose ? [] : [draft.purpose]),
+  ] : [];
+  const recordDisplayedAiCopy = (page: PitchSlide, values: readonly (string | undefined)[]) => {
+    for (const value of values) if (value && displayedCopy(page, value)) {
+      aiPages.add(page.id);
+      recordAiMarket(value);
+    }
+    return page;
+  };
+  const appliedCopy = (page: PitchSlide, draft: OutlineSlideDraft, suggestion?: string) => {
+    const claim = claimForPage(draft, confirmed, pageLedger(draft));
+    page = withCoreClaim(page, claim);
+    const copy = [
+      ...draftCopy(draft),
+      confirmed.aiSummary, claim, suggestion, ...[...model?.copy ?? []].flatMap(([key, value]) => key.startsWith(`${draft.id}.`) ? [value] : []),
+    ];
+    if (draft.copySource === 'ai') aiPages.add(page.id);
+    return recordDisplayedAiCopy(page, copy);
+  };
   const slides = confirmed.slides.flatMap((draft, position) => {
     if (draft.handoffEvidence) {
       const page = handoffPages.get(draft.id);
       if (!page) throw new Error('PITCH_HANDOFF_CHANGED');
       fixed.add(draft.id);
       return [{ ...page, title: draft.title, ...(draft.manualPurpose && { subtitle: draft.purpose }) }];
+    }
+    const boundBuilding = isSingleBuildingOutlineKind(draft.kind) ? buildings.find(row => row.id === draft.buildingId) : undefined;
+    if (!draft.aiEvidence && isSingleBuildingOutlineKind(draft.kind) && !boundBuilding) {
+      return [recordDisplayedAiCopy(pendingPage(draft, confirmed, 'building'), draftCopy(draft))];
+    }
+    if (!draft.aiEvidence && draft.kind === 'chart-insight' && (draft.marketMetric || draft.copySource === 'ai')
+      && !resolveOutlineMarketMetric(draft, market)) {
+      return [recordDisplayedAiCopy(pendingPage(draft, confirmed), draftCopy(draft))];
     }
     if (draft.kind === 'chapter-divider') chapter++;
     const suggestion = draft.customTopic && !draft.aiEvidence && !outlineEvidenceTopic(draft)
@@ -850,7 +1001,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       }
       fixed.add(id);
       if (draft.manualPurpose) nativeStackingPurpose.set(id, draft.purpose);
-      return { ...page, id, title: draft.title, ...(draft.manualPurpose && { subtitle: draft.purpose }) };
+      const native = { ...page, id, title: draft.title, ...(draft.manualPurpose && { subtitle: draft.purpose }) };
+      return recordDisplayedAiCopy(native, draftCopy(draft));
     });
     if (source) {
       fixed.add(draft.id);
@@ -862,17 +1014,19 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
         return heading.privateMaterial || heading.redactedContact || !heading.text || !body.text || pitchModelInstruction.test(section.body)
           ? [] : [{ ...section, body: body.redactedContact || body.privateMaterial ? body.text : section.body }];
       });
-      if (!sections.length) return [pendingPage(draft, confirmed)];
-      return [{ id: draft.id, title: draft.title, subtitle: draft.purpose, kind: 'freeform' as const,
+      if (!sections.length) return [recordDisplayedAiCopy(pendingPage(draft, confirmed), draftCopy(draft))];
+      const referenced = { id: draft.id, title: draft.title, subtitle: draft.purpose, kind: 'freeform' as const,
         variant: draft.kind === 'freeform' ? draft.variant as SlideOf<'freeform'>['variant'] : 'two-column-story' as const,
-        sections, sourceNote: presentationCopy(source.caption) || undefined }];
+        sections, sourceNote: presentationCopy(source.caption) || undefined };
+      return [draft.aiEvidence ? referenced : recordDisplayedAiCopy(referenced, draftCopy(draft))];
     }
-    if (writing && (isColliersBidKind(draft.kind) || (guided || missingMatch) && !readyForGuidedOfficePage(draft, buildings, market))) {
+    if (writing && (isColliersBidKind(draft.kind) || (guided || missingMatch) && !readyForGuidedOfficePage(draft, confirmed, buildings, market))) {
       authored.add(draft.id);
-      const page = authoredPage(draft, writing, confirmed, buildings, chapter,
-        draft.kind === 'cover' ? model?.copy.get(`${draft.id}.summary`) ?? recommendation : recommendation, false, recordMarket);
+      const page = authoredPage(draft, writing, confirmed, boundBuilding ? [boundBuilding] : buildings, chapter,
+        draft.kind === 'cover' ? model?.copy.get(`${draft.id}.summary`) ?? recommendation : recommendation, false, recordMarket,
+        id => aiPages.add(id));
       const subtitle = !draft.manualPurpose && model?.copy.get(`${draft.id}.subtitle`);
-      return [subtitle ? { ...page, subtitle } : page];
+      return [appliedCopy(subtitle ? { ...page, subtitle } : page, draft)];
     }
     // Generated pages keep the agreed count. Authenticated evidence preserves its own pagination.
     if (guided) {
@@ -881,16 +1035,17 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       const page = draft.kind === 'spotlight' && !shown?.photoSrc ? { ...draft, variant: 'data-only' }
         : (draft.kind === 'dual-showcase' || draft.kind === 'property-gallery') && group.some(row => !row.photoSrc)
           ? { ...draft, kind: 'comparison' as const, variant: 'matrix-table' } : draft;
-      return [buildSlide(page, confirmed, pageGroups(page.kind, group)[0], market, highlights, chapter, model?.copy, suggestion, location, recordMarket)];
+      const built = buildSlide(page, confirmed, pageGroups(page.kind, group)[0], market, highlights, chapter, model?.copy, suggestion, location, recordMarket);
+      return [appliedCopy(built, draft, suggestion)];
     }
     const groups = pageGroups(draft.kind, buildings);
     return groups.map((group, index) => {
-      if (!index) return buildSlide(draft, confirmed, group, market, highlights, chapter, model?.copy, suggestion, location, recordMarket);
+      if (!index) return appliedCopy(buildSlide(draft, confirmed, group, market, highlights, chapter, model?.copy, suggestion, location, recordMarket), draft, suggestion);
       let id = `${draft.id}-${index + 1}`;
       while (reservedIds.has(id)) id += '-';
       reservedIds.add(id);
       const title = pitchCopy(confirmed.language, `${draft.title}（续）`, `${draft.title} — continued`);
-      return buildSlide({ ...draft, id, title }, confirmed, group, market, highlights, chapter, undefined, suggestion, undefined, recordMarket);
+      return appliedCopy(buildSlide({ ...draft, id, title }, confirmed, group, market, highlights, chapter, undefined, suggestion, undefined, recordMarket), draft, suggestion);
     });
   });
   const explanatory = slides.map(slide => !authored.has(slide.id) && (slide.kind === 'executive-summary' || slide.kind === 'cost-waterfall')
@@ -900,12 +1055,12 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const restricted = (privateBrief && guided) || intakeProvided || redactedContact || handoffPages.size > 0 || fixed.size > 0
     || confirmed.slides.some(page => page.aiEvidence || !missingMatch && outlineEvidenceTopic(page));
   const localized = localizePitchDeck(finish(explanatory, restricted, confirmed.handoffFingerprint), confirmed.language);
-  const usedModel = Boolean(model?.copy.size || model?.actions.some(Boolean) || writing?.engineMode === 'ai');
-  const generation: PitchDeck['generation'] = writing || model || confirmed.generationFallback ? {
+  const usedModel = Boolean(aiPages.size || model?.copy.size || model?.actions.some(Boolean) || writing?.engineMode === 'ai');
+  const generation = {
     engineMode: usedModel ? 'ai' : 'structured',
     ...(writing?.fallback || model?.fallback || confirmed.generationFallback ? { fallback: true as const } : {}),
-  } : undefined;
-  const assembled = { ...localized, ...(guided && { title: confirmed.title }), ...(generation && { generation }), slides: localized.slides.map((slide, index) => {
+  } as const;
+  const assembled = { ...localized, ...(guided && { title: confirmed.title }), slides: localized.slides.map((slide, index) => {
     const manualPurpose = nativeStackingPurpose.get(slide.id);
     return authored.has(slide.id) ? explanatory[index] : manualPurpose ? { ...slide, subtitle: manualPurpose } : slide;
   }) };
@@ -913,6 +1068,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const deck = confirmed.language === 'en' ? { ...assembled, slides: assembled.slides.map(slide =>
     handoffPages.has(slide.id) ? slide : ensureEnglishPitchContent(slide, officialBuildingNames)) } : assembled;
   options.captureSources?.({ buildingIds: buildings.map(({ id }) => id), topics: [...renderedTopics],
-    market: market ? pitchMarketSource(marketTargets, marketUses, marketPeriod ?? market.quarterLabel) : undefined });
-  return authored.size || guided ? fitGeneratedPitchDeck(deck, guided ? new Set(deck.slides.filter(slide => !fixed.has(slide.id)).map(({ id }) => id)) : authored) : deck;
+    market: market ? pitchMarketSource([...new Set(marketUses.map(({ name }) => name))], marketUses, marketPeriod ?? market.quarterLabel) : undefined });
+  const fitted = authored.size || guided
+    ? fitGeneratedPitchDeck(deck, guided ? new Set(deck.slides.filter(slide => !fixed.has(slide.id)).map(({ id }) => id)) : authored) : deck;
+  return withPageSources(fitted, aiPages, generation, deck.slides);
 }

@@ -344,7 +344,7 @@ describe('PPT Studio general Markdown department stress', () => {
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ stage: 'document-translation', language: 'en',
       brief: expect.stringContaining('请携带报到材料') }));
     expect(write.mock.calls[0][0].brief).not.toContain('李小花');
-    expect(deck.generation).toEqual({ engineMode: 'ai', fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', fallback: true });
     expect(deck.slides.slice(1, -1).map(page => [page.title, page.speakerNotes])).toEqual([
       ['Joining arrangements', expect.stringContaining('Bring the onboarding documents.')], ['Section 2', placeholder], ['Section 3', placeholder],
     ]);
@@ -356,7 +356,7 @@ describe('PPT Studio general Markdown department stress', () => {
     expect(rejected.deck.slides[1]).toMatchObject({ title: 'Section 1', speakerNotes: placeholder });
     const unavailable = vi.fn<PitchWritingPort>().mockRejectedValue(new Error('writer unavailable'));
     const degraded = await generate(chineseOnboarding, { write: unavailable });
-    expect(degraded.deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(degraded.deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
     expect(degraded.deck.slides.slice(1, -1).map(page => page.title)).toEqual(sectionTitles);
   });
 
@@ -454,7 +454,7 @@ describe('PPT Studio general Markdown department stress', () => {
     });
     const { deck, outline } = await generate({ prompt }, { write });
     expect(write).toHaveBeenCalledOnce();
-    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
     expect(deck.slides.slice(1, -1).map(page => page.title)).toEqual(['受众与渠道', '活动发布', '内容复盘']);
     let current = deck;
     const activeSlideId = deck.slides[1].id;

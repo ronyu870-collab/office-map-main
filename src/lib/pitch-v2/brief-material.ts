@@ -53,7 +53,7 @@ const budgetSeparator = /([。；;！？!?]|(?<![0-9０-９])[,，]|[,，](?![0-
 const budgetHeading = /^\s*(?:#{1,6}\s+|[-*•]\s+|[|｜]\s*)?(?:[\w\p{Script=Han} -]{0,32})?(?:预算(?:上限)?|上限|最高可接受|封顶|budget|price cap|ceiling)[\s:：|｜*_~`]*$/iu;
 const budgetValueLine = /^\s*(?:[-*•]\s+)?(?:[|｜*_~`\[【]\s*)*(?:(?:每[年月日天]|[年月]度|全年|全期)\s*)?(?:(?:人民币|港币|美元|欧元|RMB|CNY|USD|HKD|EUR|[¥$€£])\s*)?(?:\d|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+\s*(?:万|亿|千|元))/i;
 
-export function stripPitchOfficeBudgets(input: string, office = false) {
+export function stripPitchOfficeBudgets(input: string, office = false, redact?: (original: string) => string) {
   const lines = input.split(/\r\n?|\n/);
   let section: { depth: number; office: boolean }[] = [];
   let localOffice = false;
@@ -84,7 +84,11 @@ export function stripPitchOfficeBudgets(input: string, office = false) {
     const tableRow = line.includes('|') || line.includes('\t') || cells.length > 1 && !/[:：]/.test(line);
     if (!tableRow) budgetTable = false;
     if (tableRow && cells.some(cell => budgetHeading.test(cell) && isOfficeBudget(cell))) budgetTable = true;
-    if (budgetTable) { omit(raw); continue; }
+    if (budgetTable) {
+      omit(raw);
+      if (redact) kept.push(redact(raw));
+      continue;
+    }
     const parts = raw.split(budgetSeparator);
     const last = parts.at(-1)?.normalize('NFKC') ?? '';
     if (budgetHeading.test(last) && isOfficeBudget(last)) {
@@ -92,16 +96,18 @@ export function stripPitchOfficeBudgets(input: string, office = false) {
       while (next < lines.length && !lines[next].trim()) next++;
       const continuation = lines[next]?.split(budgetSeparator);
       if (continuation && budgetValueLine.test(continuation[0].normalize('NFKC'))) {
-        omit(parts.pop() ?? '');
+        const label = parts.pop() ?? '';
+        omit(label);
+        if (redact) parts.push(redact(`${label}\n${continuation[0]}`));
         if (parts.at(-1)?.match(/^[,，]$/)) parts.pop();
         lines[next] = continuation.slice(2).join('');
       }
     }
-    kept.push(parts.filter((part, i) => {
+    kept.push(parts.map((part, i) => {
       const normalized = parts[i - i % 2].normalize('NFKC');
-      if (!pitchBudgetText.test(normalized) || !isOfficeBudget(normalized)) return true;
+      if (!pitchBudgetText.test(normalized) || !isOfficeBudget(normalized)) return part;
       omit(part);
-      return false;
+      return i % 2 === 0 && redact ? redact(part) : '';
     }).join(''));
   }
   return { text: kept.join('\n').trim(), removed };
@@ -111,13 +117,13 @@ export function modelPitchBrief(input: string, office = true) {
   return stripPitchOfficeBudgets(publicPitchBrief(input), office).text;
 }
 
-export function splitPitchBrief(input: string) {
+export function splitPitchBrief(input: string, redact?: () => string) {
   const lines = input.split(/\r\n?|\n/);
   const labels = lines.map(line => line.normalize('NFKC').replace(/[*_`]/g, ''));
   const wholeOriginal = /(?:全篇|全文|整份(?:文档|原件|文件|材料)?|本(?:件|文档|原件|文件|材料)).{0,12}(?:绝密|机密|仅(?:供)?内部)|^(?:[#>*\s-]*)(?:绝密|机密)(?:原件|文件|资料|材料)?(?:\s*[:：]|\s*$)/i;
   if (labels.some(line => wholeOriginal.test(line))
     && !labels.some(line => /^(?:[#>*\s-]*)(?:对外(?:信息|报价|备选|口径|资料)?|公开(?:信息|报价|资料)?|可对客(?:资料|内容)?)\s*(?:[:：]|$)/.test(line))) {
-    return { text: '', review: true };
+    return { text: redact?.() ?? '', review: true };
   }
   let privateSection = false;
   let privateDepth: number | undefined;
@@ -151,7 +157,10 @@ export function splitPitchBrief(input: string) {
     const privateHeading = /^(?:内部备注|内部信息|内部条款|(?:绝密|机密|内部机密)(?:数据|原件|文件|资料|材料)?|仅内部使用|演讲备注|仅(?:供)?内部|私密|底价|客户底线|客户实名|客户真实姓名|客户联系人|客户电话|保密|internal notes|confidential|client legal name|client contact|customer full name)\s*(?::.*)?$/i.test(label);
     const publicBoundary = /^(?:对外(?:信息|报价|备选|口径|资料)?|公开(?:信息|报价|资料)?|可对客(?:资料|内容)?)\s*(?::\s*(.*))?$/.exec(label);
     if (privateHeading || heading && privatePitchPattern.test(trimmed)) {
-      if (!privateSection) privateDepth = sectionDepth;
+      if (!privateSection) {
+        privateDepth = sectionDepth;
+        if (redact) publicLines.push(redact());
+      }
       privateSection = true;
       continue;
     }
@@ -163,7 +172,7 @@ export function splitPitchBrief(input: string) {
     const start = !hiddenHeading && publicBoundary ? line.search(/[:：]/) + 1 : 0;
     const privateClause = [...line.slice(start).matchAll(/[^;；。！？!?]+[;；。！？!?]*/g)]
       .find(part => privatePitchPattern.test(part[0].normalize('NFKC')));
-    const prefix = privateClause ? line.slice(0, start + privateClause.index).trimEnd() : line;
+    const prefix = privateClause ? `${line.slice(0, start + privateClause.index).trimEnd()}${redact?.() ?? ''}` : line;
     if (prefix.trim()) publicLines.push(prefix);
     else if (!privateClause) publicLines.push(line);
   }
@@ -183,6 +192,17 @@ const readNumber = (value?: string) => value === undefined ? undefined : Number(
 const cleanName = (value: string) => value.trim().replace(/^[-*•\d.、\s]*(?:候选楼宇|候选|楼宇名称|楼宇|楼名|项目名称)?[\s:：]*[「“《]?/, '')
   .replace(/[」”》\s]+$/, '').slice(0, 100);
 export const briefNameKey = (name: string) => name.normalize('NFKC').toLowerCase().replace(/[\s·—–-]/g, '');
+
+export function leaseCostQuote(building: { name: string; rentPerSqmDay?: number | null; managementFee?: number | null },
+  quotes: readonly Quote[] = []) {
+  const imported = quotes.find(quote => briefNameKey(quote.name) === briefNameKey(building.name));
+  return {
+    quoteRentPerSqmDay: imported?.dailyRent ?? building.rentPerSqmDay ?? undefined,
+    managementFeePerSqmMonth: imported?.managementFee ?? building.managementFee ?? undefined,
+    rentFreeMonths: imported?.rentFreeMonths ?? 0,
+    annualEscalationPct: 0,
+  };
+}
 
 export function mergeBriefMaterials(materials: readonly BriefMaterial[]): BriefMaterial {
   const merged: BriefMaterial = { markets: [], quotes: [] };

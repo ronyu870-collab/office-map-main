@@ -263,8 +263,9 @@ function stripMarkdownContactColumns(input: string) {
   return safe.join('\n');
 }
 
-export function cleanPitchText(input: string, relatedText = '') {
-  const original = matchingPitchText(cleanControls(input)).replace(maskedContact);
+export function cleanPitchText(input: string, relatedText = '', placeholders?: { contact: () => string; private: () => string }) {
+  const controlled = cleanControls(input);
+  const original = matchingPitchText(controlled).replace(maskedContact);
   const originalMatch = matchingPitchText(original);
   const withoutContactColumns = stripMarkdownContactColumns(original);
   const nameText = cleanControls(relatedText).normalize('NFKC');
@@ -295,17 +296,20 @@ export function cleanPitchText(input: string, relatedText = '') {
   }
   const originals = new Set(withoutContactColumns.split('\n'));
   safe = cleanContactResidues(safe, originals);
+  const redactedContact = safe !== original;
+  const publicText = splitPitchBrief(safe, placeholders?.private).text;
   return {
-    text: splitPitchBrief(safe).text,
+    text: placeholders && (redactedContact || controlled !== original)
+      ? [publicText, placeholders.contact()].filter(Boolean).join('\n') : publicText,
     privateMaterial: privatePitchPattern.test(originalMatch.normalized) || privatePitchPattern.test(safe.normalize('NFKC')),
-    redactedContact: safe !== original,
+    redactedContact,
   };
 }
 
-export function cleanPitchIntake(intake?: PitchIntake) {
+export function cleanPitchIntake(intake?: PitchIntake, relatedText = '') {
   let privateMaterial = false;
   let redactedContact = false;
-  const related = pitchIntakeText(intake);
+  const related = [pitchIntakeText(intake), relatedText].join('\n');
   const clean = (text: string) => {
     const result = cleanPitchText(text, related);
     privateMaterial ||= result.privateMaterial;

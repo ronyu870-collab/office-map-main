@@ -49,26 +49,49 @@ export const outlineBuildingCandidateSchema = z.object({
   quarterLabel: quarterLabel.optional(),
 });
 
-export const outlineSlideDraftSchema = z.object({
+export const outlineVisualIntentSchema = z.enum(['chart', 'table', 'diagram', 'photo', 'metrics', 'cards', 'timeline', 'text']);
+const outlineMarketMetricSchema = z.enum(['rent', 'vacancy']);
+export type OutlineMarketMetric = z.infer<typeof outlineMarketMetricSchema>;
+const outlineSlideContent = z.object({
   id,
   kind: slideKindSchema,
   variant: text(60),
   title: text(160),
   purpose: text(300),
-  manualPurpose: z.literal(true).optional(),
+  coreClaim: text(180).optional(),
+  evidenceIds: z.array(id).max(12).optional(),
+  visualIntent: outlineVisualIntentSchema.optional(),
+  marketMetric: outlineMarketMetricSchema.optional(),
   customTopic: text(300).optional(),
   buildingId: id.optional(),
+});
+
+export const outlineSlideDraftSchema = outlineSlideContent.extend({
+  manualPurpose: z.literal(true).optional(),
+  manualTitle: z.literal(true).optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
   handoffEvidence: z.literal(true).optional(),
+  copySource: z.literal('ai').optional(),
 }).refine(({ kind, variant }) => (pitchVariants[kind] as readonly string[]).includes(variant), {
   path: ['variant'], message: '请选择该页面类型支持的版式。',
 });
+
+const outlineCopyBase = z.object({ title: z.string(), summary: z.string() });
+export const outlineCopySchema = z.union([
+  outlineCopyBase.extend({ titles: z.array(z.string()), slides: z.never().optional() }),
+  outlineCopyBase.extend({
+    slides: z.array(outlineSlideContent.partial({ id: true, purpose: true }).extend({
+      visualIntent: outlineVisualIntentSchema.optional().catch(undefined),
+    })).min(1).max(MAX_PITCH_OUTLINE_BODY_PAGES),
+    titles: z.never().optional(),
+  }),
+]);
 
 const marketSeriesSchema = z.object({
   name: text(120),
   categories: z.array(quarterLabel).min(1).max(8),
   values: z.array(z.number()).min(1).max(8),
-  metric: z.enum(['rent', 'vacancy']).optional(),
+  metric: outlineMarketMetricSchema.optional(),
 }).refine(({ categories, values }) => categories.length === values.length, {
   path: ['values'], message: '每个季度须与一个数值对应。',
 });
@@ -101,11 +124,14 @@ export const pitchOutlinePlanSchema = z.object({
   generationFallback: z.literal(true).optional(),
   briefMaterial: briefMaterialSchema.optional(),
   title: text(160),
+  manualTitle: z.literal(true).optional(),
   prompt: text(MAX_PITCH_BRIEF_LENGTH),
   clientSummary: text(800),
+  aiSummary: text(90).optional(),
   themeId: pitchThemeIdSchema,
   quarterLabel: quarterLabel.optional(),
   assumptions: leaseCostAssumptionsSchema,
+  confirmedCostFields: z.array(z.enum(['areaSqm', 'termMonths'])).max(2).optional(),
   candidates: z.array(outlineBuildingCandidateSchema).max(MAX_PITCH_CANDIDATES),
   slides: z.array(outlineSlideDraftSchema).min(1).max(MAX_PITCH_OUTLINE_PAGES),
   marketSnapshot: pitchMarketSnapshotSchema.optional(),

@@ -484,7 +484,7 @@ export function collectPublicPitchPageFacts(input: EvidenceInput, office: boolea
   const publicPlan = { ...plan, prompt: safe(plan.prompt), intake: plan.intake && {
     materials: plan.intake.materials.map(({ name, text }) => ({ name: safe(name), text: safe(text) })),
     answers: plan.intake.answers.map(({ id, value }) => ({
-      id, value: office && id === 'budget' ? '' : safe(value),
+      id, value: office && /^(?:focus:)?budget$/.test(id) ? '' : safe(value),
     })),
   } };
   return collectPitchPageFacts({ ...input, plan: publicPlan }, office).filter(fact => fact.field !== 'member');

@@ -110,6 +110,7 @@ describe('PPT Studio real model dispatch', () => {
     expectPro(requests.find(row => row.stage === 'pages'), 'high');
     expect(outline?.prompt).toContain('私密性');
     expect(outline?.prompt).toContain('把预算放第一点');
+    expect(outline?.body.messages.map(({ content }) => content).join('\n')).toContain('chart、table、diagram、photo、metrics、cards、timeline、text');
     expect(insights?.prompt).toContain('底价');
   });
 
@@ -244,7 +245,8 @@ describe('PPT Studio real model dispatch', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 429 })));
     const fallback = await planPitchOutline({ prompt: ordinaryPrompt, scenario: 'executive-report' }, port, { write });
     const deck = await generateDeckFromOutline(fallback, port, { write });
-    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true,
+      pageSources: Object.fromEntries(deck.slides.map(({ id }) => [id, 'structured'])) });
   });
 
   it.each([['slide', 'low'], ['deck', 'high']] as const)('refines %s after redacting the instruction', async (scope, effort) => {
@@ -286,11 +288,13 @@ describe('PPT Studio real model dispatch', () => {
   it('admits masked contact text and does not combine adjacent JSON fields into a budget', async () => {
     const { write, requests } = setup();
     await expect(write({ stage: 'interview', scenario: 'site-selection', brief: JSON.stringify({
-      passages: ['把预算放第一点', '行政预算为人民币 128 万元', '手机：138****8000', '预算维度'],
+      passages: ['把预算放第一点', '行政预算为人民币 128 万元', '手机：138****8000', '手机：{{REDACTED_CONTACT_1}}',
+        '{{REDACTED_BUDGET_2}}', '{{REDACTED_PRIVATE_3}}', '预算维度'],
       questions: [{ id: '4', prompt: '请确认交付日期' }],
     }) })).resolves.toEqual(results.interview);
     expectPro(requests[0], 'low');
     expect(requests[0].prompt).toContain('行政预算');
+    expect(requests[0].prompt).toContain('{{REDACTED_CONTACT_1}}');
   });
 
   it('withholds a whole confidential original and reports the absence of usable content', async () => {

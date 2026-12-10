@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { compactCatalogForScenario, isScenarioLayout } from '../layout-catalog';
 import type { OutlineSlideDraft, PitchMarketSnapshot, PitchOutlinePlan } from '../outline-types';
 import { preparePitchPageWriting, writePitchPage } from '../page-writing';
 import { collectPitchPageFacts } from '../page-writing-evidence';
@@ -88,6 +89,32 @@ describe('source-grounded pages', () => {
     });
   });
 
+  it('uses only the bound project and its evidence on a single-property highlights page', async () => {
+    const edited = { ...draft('project-highlights'), buildingId: building.id };
+    const another = { ...building, id: 'second', name: '远潮中心', photoSrc: 'https://photos.example/unrelated.png' };
+    const writing = await preparePitchPageWriting({
+      plan: plan([edited], { prompt: '项目：远潮中心', intake: {
+        answers: [],
+        materials: [
+          { name: '远潮楼书.md', text: '项目：远潮中心；定位：跨境贸易总部；亮点：远潮专属会务大厅' },
+          { name: '源汇楼书.md', text: '项目：源汇中心；定位：面向研发团队' },
+        ],
+      } }),
+      buildings: [another, building],
+      highlights: ['装卸区', '交通', '电梯'].map(title =>
+        ({ buildingId: building.id, buildingName: building.name, title, excerpt: `源汇的${title}可安排核验`, source: '源汇楼书.md' })),
+    });
+    const result = writePitchPage(edited, writing, [building]);
+    expect(result).toMatchObject({ kind: 'project-highlights', projectName: building.name, positioning: '面向研发团队',
+      image: { src: building.photoSrc, alt: building.name } });
+    expect(JSON.stringify(result)).not.toMatch(/远潮|跨境贸易|会务大厅/);
+
+    const sparse = await preparePitchPageWriting({ plan: writing.evidence.plan, buildings: [another, building], highlights: [] });
+    const pending = writePitchPage(edited, sparse, [building]);
+    expect(pending).toMatchObject({ kind: 'freeform' });
+    expect(JSON.stringify(pending)).not.toMatch(/远潮|跨境贸易|会务大厅/);
+  });
+
   it('assembles a team from member records', async () => {
     const slide = await page('team-roster', [
       '| 姓名 | 职务 | 分工 | 履历 | 资质 |',
@@ -138,6 +165,25 @@ describe('source-grounded pages', () => {
       facts: [{ value: '杭州' }, { value: '合规服务' }, { value: '35 家门店' }],
     });
     expect(slide).not.toHaveProperty('image');
+  });
+
+  it('renders the requested editorial variant when the source supports a full single-case story', async () => {
+    const slide = await page('case-study', [
+      '客户：晴川运营；区域：杭州；服务：合规服务；规模：35 家门店；挑战：原始台账分散；做法：按门店归档凭证；结果：收回 EUR 174,352.50',
+      '客户：清野科技；区域：苏州；服务：排期核对；结果：按期完成复盘',
+    ].join('\n'));
+    expect(slide).toMatchObject({
+      kind: 'case-study', variant: 'editorial-case', client: '晴川运营', challenge: '原始台账分散',
+      strategy: '按门店归档凭证', outcome: '收回 EUR 174,352.50', image: { src: expect.stringContaining('brand-rings') },
+    });
+    expect(slide).not.toHaveProperty('records');
+  });
+
+  it('offers the weighted decision chart only in scenarios where it can use comparable rents', () => {
+    expect(compactCatalogForScenario('executive-report').find(({ kind }) => kind === 'decision-matrix')?.variants)
+      .toEqual(['three-pillar-verdict']);
+    expect(isScenarioLayout('project-review', 'decision-matrix', 'weighted-bars')).toBe(false);
+    expect(isScenarioLayout('site-selection', 'decision-matrix', 'weighted-bars')).toBe(true);
   });
 
   it('preserves the fee units from headers and currencies as written', async () => {

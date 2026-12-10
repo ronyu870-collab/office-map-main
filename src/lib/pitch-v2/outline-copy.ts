@@ -1,5 +1,9 @@
 import type { SlideKind } from './types';
 import { pitchCopy, type PitchLanguage } from './locale';
+import { hasRepeatedPitchLayout, isScenarioLayout } from './layout-catalog';
+import { MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES, outlineCopySchema,
+  type OutlineMarketMetric, type OutlineSlideDraft, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
+import type { z } from 'zod';
 
 const copy: Record<SlideKind, [string, string | undefined, string]> = {
   cover: ['办公租赁提案', 'Beijing office proposal', 'Confirm the shortlist and the decision at hand.'],
@@ -41,4 +45,168 @@ export function outlineCopy(kind: SlideKind, language?: PitchLanguage, title?: s
   const enTitle = id === 'vacancy-trend' ? 'Vacancy trends' : id === 'rent-trend' ? 'Effective rent trends' : english ?? zh;
   return { title: pitchCopy(language, title ?? zh, enTitle),
     purpose: pitchCopy(language, purpose ?? zh, enPurpose) };
+}
+
+type DirectorInput = NonNullable<z.infer<typeof outlineCopySchema>['slides']>;
+type DirectorPlan = PitchOutlinePlan & { scenario: PitchScenario };
+type CheckCopy = (value: unknown, max: number) => string | undefined;
+
+const singleBuildingKinds = new Set<SlideKind>(['spotlight', 'monograph-spread', 'stacking-plan', 'cost-waterfall', 'project-highlights']);
+
+export function isSingleBuildingOutlineKind(kind: SlideKind) {
+  return singleBuildingKinds.has(kind);
+}
+
+type CandidateIdentity = { id: string; name: string };
+const wingSuffix = /^(?:\s*[（(]?[A-Z\d一二三四五六七八九十]{1,4}\s*(?:期|座|栋|号楼|号塔)|[东西南北]塔|附楼|副楼)/iu;
+
+function buildingNamesIn(text: string | undefined, candidates: readonly CandidateIdentity[]) {
+  const content = (text ?? '').normalize('NFKC');
+  const matches = candidates.flatMap(({ id, name }) => {
+    const normalized = name.normalize('NFKC').trim();
+    if (!normalized) return [];
+    const term = normalized.split(/[\s·—–-]+/u).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s·—–-]*');
+    if (!term || !/[\p{L}\p{N}]/u.test(normalized)) return [];
+    const left = /^[\p{Script=Latin}\p{N}]/u.test(normalized) ? '(?<![\\p{Script=Latin}\\p{N}])' : '';
+    const right = /[\p{Script=Latin}\p{N}]$/u.test(normalized) ? '(?![\\p{Script=Latin}\\p{N}])' : '';
+    return [...content.matchAll(new RegExp(left + term + right, 'giu'))].flatMap(match => {
+      const end = match.index + match[0].length;
+      return wingSuffix.test(content.slice(end)) ? [] : [{ id, start: match.index, end }];
+    });
+  });
+  return new Set(matches.filter(({ start, end }) => !matches.some(other => other.start <= start && other.end >= end
+    && (other.start < start || other.end > end))).map(({ id }) => id));
+}
+
+export function resolveOutlineBuildingId(page: Pick<OutlineSlideDraft, 'kind' | 'buildingId' | 'title'> & { purpose?: string },
+  candidates: readonly CandidateIdentity[]) {
+  if (!isSingleBuildingOutlineKind(page.kind)) return candidates.find(candidate => candidate.id === page.buildingId)?.id;
+  const inTitle = buildingNamesIn(page.title, candidates);
+  const subjects = inTitle.size ? inTitle : buildingNamesIn(page.purpose, candidates);
+  if (page.buildingId) return candidates.some(candidate => candidate.id === page.buildingId)
+    && (!subjects.size || subjects.has(page.buildingId)) ? page.buildingId : undefined;
+  return subjects.size === 1 ? subjects.values().next().value : undefined;
+}
+
+function metricIn(text?: string) {
+  const rent = /租金|\b(?:rent|rents|rental rates?)\b/i.test(text ?? '');
+  const vacancy = /空置|\b(?:vacancy|vacancies)\b/i.test(text ?? '');
+  return rent && vacancy ? 'mixed' : rent ? 'rent' : vacancy ? 'vacancy' : undefined;
+}
+
+function metricInSlideId(id?: string): OutlineMarketMetric | undefined {
+  return id === 'rent-trend' ? 'rent' : id === 'vacancy-trend' ? 'vacancy' : undefined;
+}
+
+export function resolveOutlineMarketMetric(page: Pick<OutlineSlideDraft, 'title' | 'marketMetric'> & { id?: string; purpose?: string },
+  market?: PitchMarketSnapshot): OutlineMarketMetric | undefined {
+  const fromTitle = metricIn(page.title);
+  const chosen = page.marketMetric;
+  if (chosen && fromTitle && fromTitle !== 'mixed' && chosen !== fromTitle) return;
+  if (!chosen && fromTitle === 'mixed') return;
+  const fromPurpose = metricIn(page.purpose);
+  const available = market && new Set(market.series.map(item => item.metric ?? 'rent'));
+  const metric = chosen ?? (fromTitle !== 'mixed' ? fromTitle : undefined) ?? metricInSlideId(page.id)
+    ?? (fromPurpose !== 'mixed' ? fromPurpose : undefined) ?? (available?.size === 1 ? available.values().next().value : undefined);
+  return metric && (!available || available.has(metric)) ? metric : undefined;
+}
+
+function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: string, checkCopy: CheckCopy, factIds: ReadonlySet<string>) {
+  const sources = plan.slides.filter(slide => slide.aiEvidence || slide.handoffEvidence);
+  const defaults = plan.slides.filter(slide => !slide.aiEvidence && !slide.handoffEvidence);
+  const existing = new Map(defaults.map(slide => [slide.id, slide]));
+  const blocked = new Set(sources.map(slide => slide.id));
+  for (const slide of proposals) {
+    if (!slide.id) continue;
+    if (blocked.has(slide.id) || !/^[a-z][a-z0-9_-]{0,63}$/i.test(slide.id) || Object.hasOwn(Object.prototype, slide.id)
+      || existing.has(slide.id) && existing.get(slide.id)?.kind !== slide.kind) return;
+    blocked.add(slide.id);
+  }
+
+  const candidateIds = new Set(plan.candidates.map(candidate => candidate.id));
+  const slides: OutlineSlideDraft[] = [];
+  for (const [index, slide] of proposals.entries()) {
+    if (!isScenarioLayout(plan.scenario, slide.kind, slide.variant) || slide.buildingId && !candidateIds.has(slide.buildingId)
+      || slide.evidenceIds?.some(id => !factIds.has(id))) return;
+    const heading = checkCopy(slide.title, 36);
+    const purpose = checkCopy(slide.purpose, 300);
+    const coreClaim = checkCopy(slide.coreClaim, 180);
+    const customTopic = checkCopy(slide.customTopic, 300);
+    if (!heading || slide.purpose && !purpose || slide.coreClaim && !coreClaim || slide.customTopic && !customTopic) return;
+
+    const proposed = { ...slide, title: heading, purpose };
+    const buildingId = resolveOutlineBuildingId(proposed, plan.candidates);
+    if ((isSingleBuildingOutlineKind(slide.kind) || slide.buildingId) && !buildingId) return;
+    const marketMetric = slide.kind === 'chart-insight' && plan.marketSnapshot
+      ? resolveOutlineMarketMetric(proposed, plan.marketSnapshot) : undefined;
+    const reservedMetric = metricInSlideId(slide.id);
+    if (slide.kind === 'chart-insight' && (!marketMetric || reservedMetric && reservedMetric !== marketMetric)) return;
+    const matched = !slide.id && defaults.find(page => page.kind === slide.kind && !blocked.has(page.id)
+      && (!page.buildingId || page.buildingId === buildingId)
+      && (slide.kind !== 'chart-insight' || !metricInSlideId(page.id) || metricInSlideId(page.id) === marketMetric));
+    let id = slide.id || (matched && matched.id) || `director-page-${index + 1}`;
+    if (!slide.id) {
+      while (blocked.has(id) || !matched && existing.has(id)) id += '-';
+      blocked.add(id);
+    }
+    slides.push({ ...slide, id, title: heading, purpose: purpose ?? coreClaim ?? heading, coreClaim, customTopic, copySource: 'ai', buildingId, marketMetric,
+      evidenceIds: slide.evidenceIds && [...new Set(slide.evidenceIds)] });
+  }
+
+  const covers = slides.filter(slide => slide.kind === 'cover');
+  const closings = slides.filter(slide => slide.kind === 'closing-contact');
+  if (covers.length > 1 || closings.length > 1) return;
+  const body = slides.filter(slide => slide.kind !== 'cover' && slide.kind !== 'closing-contact');
+  if (!body.some(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider')) return;
+  const shell = (kind: 'cover' | 'closing-contact'): OutlineSlideDraft => {
+    const fallback = defaults.find(slide => slide.kind === kind);
+    let id = fallback?.id ?? `director-${kind}`;
+    while (blocked.has(id)) id += '-';
+    blocked.add(id);
+    const copy = outlineCopy(kind, plan.language);
+    return { id, kind, variant: fallback?.variant ?? (plan.themeId === 'colliers-official'
+      ? kind === 'cover' ? 'colliers-editorial' : 'colliers-signature' : kind === 'cover' ? 'atelier-editorial' : 'contact'),
+    title: kind === 'cover' ? title : fallback?.title ?? copy.title, purpose: fallback?.purpose ?? copy.purpose,
+    ...(kind === 'cover' && { copySource: 'ai' }) };
+  };
+  // Compact briefs need room for content even when both shells do not fit.
+  const cover = covers[0] ?? (plan.pageCount !== 1 ? shell('cover') : undefined);
+  const close = closings[0] ?? (!plan.pageCount || plan.pageCount >= 3 ? shell('closing-contact') : undefined);
+  if (cover) body.unshift(cover);
+  if (close) body.push(close);
+  if (plan.pageCount !== undefined && body.length !== plan.pageCount || body.length > MAX_PITCH_OUTLINE_BODY_PAGES) return;
+  body.splice(close ? body.length - 1 : body.length, 0, ...sources);
+  if (body.length > MAX_PITCH_OUTLINE_PAGES || hasRepeatedPitchLayout(body)) return;
+  return body;
+}
+
+export function applyOutlineCopy(plan: DirectorPlan, output: unknown, checkCopy: CheckCopy, factIds: ReadonlySet<string>) {
+  const parsed = outlineCopySchema.safeParse(output);
+  if (!parsed.success) return;
+  const result = parsed.data;
+  const title = checkCopy(result.title, 36);
+  const summary = checkCopy(result.summary, 90);
+  if (result.slides) {
+    if (!title || !summary) return;
+    const slides = chosenSlides(plan, result.slides, title, checkCopy, factIds);
+    if (slides) return { title, summary, slides };
+    return;
+  }
+  const slides = plan.slides.map((slide, index): OutlineSlideDraft => {
+    if (slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic) return slide;
+    const heading = slide.kind === 'cover' ? title : checkCopy(result.titles[index], 36);
+    if (!heading) return slide;
+    const next = { ...slide, title: heading, copySource: 'ai' as const };
+    if (isSingleBuildingOutlineKind(slide.kind)) {
+      const buildingId = resolveOutlineBuildingId(next, plan.candidates);
+      return buildingId ? { ...next, buildingId } : slide;
+    }
+    if (slide.kind === 'chart-insight' && plan.marketSnapshot) {
+      const marketMetric = resolveOutlineMarketMetric(slide, plan.marketSnapshot);
+      const nextMetric = resolveOutlineMarketMetric({ ...next, marketMetric }, plan.marketSnapshot);
+      return nextMetric ? { ...next, marketMetric: nextMetric } : slide;
+    }
+    return next;
+  });
+  if (title || summary || slides.some(slide => slide.copySource)) return { title: title ?? plan.title, summary, slides };
 }

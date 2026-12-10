@@ -211,9 +211,9 @@ describe('四类提案的定制策略落到成稿正文', () => {
         'project-baseline.metrics.0.value': '999',
       },
     };
-    await expect(generateDeckFromOutline(plan, ports, { write: async () => invalid })).resolves.toEqual({ ...baseline, generation: { engineMode: 'structured' } });
+    await expect(generateDeckFromOutline(plan, ports, { write: async () => invalid })).resolves.toEqual({ ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured' } });
     await expect(generateDeckFromOutline(plan, ports, {
       write: async () => { throw new DOMException('timeout', 'TimeoutError'); },
-    })).resolves.toEqual({ ...baseline, generation: { engineMode: 'structured', fallback: true } });
+    })).resolves.toEqual({ ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured', fallback: true } });
   });
 });

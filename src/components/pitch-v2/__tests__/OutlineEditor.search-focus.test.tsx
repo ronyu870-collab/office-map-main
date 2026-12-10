@@ -45,6 +45,19 @@ afterEach(() => {
 });
 
 describe('OutlineEditor building search focus', () => {
+  it('retains AI provenance while marking edited deck and page titles as manual', () => {
+    const onChange = vi.fn();
+    const plan = { ...basePlan, engineMode: 'ai' as const,
+      slides: [{ ...basePlan.slides[0], copySource: 'ai' as const }] };
+    render(<OutlineEditor plan={plan} onChange={onChange} />);
+    fireEvent.change(screen.getByLabelText('方案标题'), { target: { value: '2027 年选址计划' } });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ title: '2027 年选址计划', manualTitle: true, engineMode: 'ai' }));
+    fireEvent.change(screen.getByLabelText('第 1 页标题'), { target: { value: '2027 年启动安排' } });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ slides: [
+      expect.objectContaining({ title: '2027 年启动安排', manualTitle: true, copySource: 'ai' }),
+    ] }));
+  });
+
   it('preserves explicitly edited points and counts source sheets separately from body pages', () => {
     const onChange = vi.fn();
     const evidence = Array.from({ length: 32 }, (_, index) => ({
