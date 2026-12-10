@@ -9,6 +9,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Hi
 
 import { getSessionFast } from '@/src/services/Auth';
 import { supabase } from '@/src/services/supabaseClient';
+import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
 import { logAction } from '@/src/utils/audit';
 import { canWriteBusinessData } from '@/src/utils/accessControl';
 import { useAssignedBuildings } from './useAssignedBuildings';
@@ -50,6 +51,21 @@ const historyColumns = [
   ['asking_rent', '报价'], ['management_fee', '物业费'], ['face_rent', '表面租金'],
   ['rent_free_period', '免租期'], ['vacant_area', '空置面积'], ['notes', '备注'], ['created_at', '记录时间'],
 ] as const;
+
+async function readPreviewProvenance(userId: string, year: number, quarter: number, signal: AbortSignal): Promise<Record<string, string>[]> {
+  const session = await getSessionFast();
+  signal.throwIfAborted();
+  if (!session?.session.access_token) throw new Error('提交来源暂不可用。');
+  const response = await fetch(`/api/update/preview-provenance?year=${year}&quarter=${quarter}`, {
+    headers: { Authorization: `Bearer ${session.session.access_token}`, [IMPERSONATION_REQUEST_HEADER]: userId },
+    cache: 'no-store',
+    signal,
+  });
+  if (!response.ok) throw new Error('提交来源暂不可用。');
+  const rows: Record<string, string>[] = await response.json();
+  if (!Array.isArray(rows)) throw new Error('提交来源暂不可用。');
+  return rows;
+}
 
 interface QuarterlyEntryColumn {
   key: string;
@@ -182,11 +198,13 @@ function RowField({ value, onChange, field, readOnly, issue, type = 'text', step
 export function QuarterlyUpdateWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const previewAsUserId = searchParams.get('as');
-  const { isImpersonating } = useImpersonation();
+  const { isImpersonating, targetUserId } = useImpersonation();
+  const previewAsUserId = isImpersonating ? null : searchParams.get('as');
+  const requestedScope = JSON.stringify([isImpersonating, isImpersonating ? targetUserId : previewAsUserId]);
 
   const [ready, setReady] = React.useState(false);
   const [currentUser, setCurrentUser] = React.useState<any>(null);
+  const operatorUserId = React.useRef<string | null>(null);
   const [userRole, setUserRole] = React.useState('viewer');
   const [matchName, setMatchName] = React.useState('');
   const [draftUserName, setDraftUserName] = React.useState('');
@@ -209,8 +227,8 @@ export function QuarterlyUpdateWorkspace() {
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [completionNotice, setCompletionNotice] = React.useState<CompletionNotice | null>(null);
   const [periodReady, setPeriodReady] = React.useState(false);
-  const [resolvedPreviewQuery, setResolvedPreviewQuery] = React.useState<string | null | undefined>(undefined);
-  const scopeReady = resolvedPreviewQuery === previewAsUserId;
+  const [resolvedScope, setResolvedScope] = React.useState<string | null>(null);
+  const scopeReady = resolvedScope === requestedScope;
   const [formalRows, setFormalRows] = React.useState<Array<Record<string, any>>>([]);
   const [formalError, setFormalError] = React.useState<string | null>(null);
   const [formalLoading, setFormalLoading] = React.useState(true);
@@ -326,7 +344,7 @@ export function QuarterlyUpdateWorkspace() {
     let cancelled = false;
     setAssignmentsError(null);
     setPeriodReady(false);
-    setResolvedPreviewQuery(undefined);
+    setResolvedScope(null);
     setDraftUserId('');
     setDraftUserName('');
     setIsPreview(false);
@@ -353,6 +371,11 @@ export function QuarterlyUpdateWorkspace() {
           return;
         }
         const user = session.user;
+        const realUserId = session.session.user.id;
+        if (isImpersonating ? !targetUserId || user.id !== targetUserId || realUserId === user.id : realUserId !== user.id) {
+          throw new Error('模拟身份已变化，请重新加载或退出模拟后重试。');
+        }
+        operatorUserId.current = realUserId;
         setCurrentUser(user);
         const name = (user.user_metadata?.full_name as string) || user.email?.split('@')[0] || '未知用户';
         setMatchName(name);
@@ -370,7 +393,10 @@ export function QuarterlyUpdateWorkspace() {
         setUserRole(role);
 
         let assignmentUserId = user.id;
-        if (previewAsUserId && roleRow?.role === 'admin') {
+        if (isImpersonating) {
+          setIsPreview(true);
+          setPreviewUserName(session.displayName || name);
+        } else if (previewAsUserId && role === 'admin') {
           setIsPreview(true);
           assignmentUserId = previewAsUserId;
           setDraftUserId(previewAsUserId);
@@ -448,16 +474,22 @@ export function QuarterlyUpdateWorkspace() {
         // validation has settled, as it was before separating these reads.
         void (async () => {
           try {
-            const metrics = ids.length === 0 ? [] : await retryAsync(async () => {
-              return readQuarterlyPages<Record<string, any>>((from, to) => supabase
+            const uniqueIds = [...new Set(ids)];
+            const metricsReads: Promise<Record<string, any>[]>[] = [];
+            for (let start = 0; start < uniqueIds.length; start += 100) {
+              const batchIds = uniqueIds.slice(start, start + 100);
+              metricsReads.push(retryAsync(() => readQuarterlyPages<Record<string, any>>((from, to) => supabase
                 .from('building_metrics')
                 .select('building_id,record_year,record_quarter,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
-                .in('building_id', ids)
+                .in('building_id', batchIds)
                 .order('record_year', { ascending: false })
-                .order('record_quarter', { ascending: false }).order('building_id').range(from, to));
-            }, { attempts: 3, baseDelayMs: 250 });
+                .order('record_quarter', { ascending: false }).order('building_id').range(from, to)),
+              { attempts: 3, baseDelayMs: 250 }));
+            }
             const grouped: Record<string, any[]> = {};
-            for (const row of metrics) (grouped[row.building_id] ||= []).push(row);
+            for (const rows of await Promise.all(metricsReads)) {
+              for (const row of rows) (grouped[row.building_id] ||= []).push(row);
+            }
             if (!cancelled) {
               setMetricsMap(grouped);
               setReferenceStatus('ready');
@@ -469,7 +501,7 @@ export function QuarterlyUpdateWorkspace() {
         })();
 
         if (await periodReadyPromise && !cancelled) {
-          setResolvedPreviewQuery(previewAsUserId);
+          setResolvedScope(requestedScope);
           setPeriodReady(true);
         }
       } catch (error: any) {
@@ -482,16 +514,16 @@ export function QuarterlyUpdateWorkspace() {
     })();
 
     return () => { cancelled = true; };
-  // Keep the original assignment lifecycle stable: explicit retry is the only refetch trigger.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [assignmentsRetryKey, previewAsUserId, router]);
+  }, [assignmentsRetryKey, isImpersonating, previewAsUserId, requestedScope, router, targetUserId]);
 
   React.useEffect(() => {
     const auth = supabase.auth;
     if (!auth?.onAuthStateChange) return;
     const { data: { subscription } } = auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' || (currentUser?.id && session?.user?.id && session.user.id !== currentUser.id)) {
+      if (event === 'SIGNED_OUT' || (operatorUserId.current && session?.user?.id && session.user.id !== operatorUserId.current)) {
         // Keep scoped recovery copies, but stop exposing the previous account's form.
+        operatorUserId.current = null;
+        setResolvedScope(null);
         setPeriodReady(false);
         setCurrentUser(null);
         setDraftUserId('');
@@ -502,7 +534,7 @@ export function QuarterlyUpdateWorkspace() {
       }
     });
     return () => subscription.unsubscribe();
-  }, [currentUser?.id]);
+  }, []);
 
   const storage = React.useMemo((): DraftStorage | null => {
     try { return typeof window !== 'undefined' ? window.localStorage : null; } catch { return null; }
@@ -641,8 +673,9 @@ export function QuarterlyUpdateWorkspace() {
   };
 
   React.useEffect(() => {
-    if (!draftUserId || !periodReady) return;
+    if (!draftUserId || !periodReady || !scopeReady) return;
     let cancelled = false;
+    const controller = new AbortController();
     setFormalRows([]);
     setFormalError(null);
     setFormalLoading(true);
@@ -664,14 +697,19 @@ export function QuarterlyUpdateWorkspace() {
       } catch { if (!cancelled) setFormalError('提交记录加载失败，请重试。'); }
       finally { if (!cancelled) setFormalLoading(false); }
     })();
-    void readQuarterlyPages<Record<string, string>>((from, to) => supabase.from('quarterly_submission_provenance')
-      .select('submission_id,entity_kind,source').eq('user_id', draftUserId).eq('record_year', submitYear).eq('record_quarter', submitQuarter).order('submission_id').range(from, to))
+    const provenance = isPreview && operatorUserId.current !== draftUserId
+      ? readPreviewProvenance(draftUserId, submitYear, submitQuarter, controller.signal)
+      : readQuarterlyPages<Record<string, string>>((from, to) => supabase.from('quarterly_submission_provenance')
+        .select('submission_id,entity_kind,source').eq('user_id', draftUserId).eq('record_year', submitYear).eq('record_quarter', submitQuarter).order('submission_id').range(from, to));
+    void provenance
       .then((rows) => { if (!cancelled) setFormalProvenance(Object.fromEntries(rows.map((row) => [`${row.entity_kind}:${row.submission_id}`, row.source]))); })
       .catch(() => { if (!cancelled) setProvenanceError('提交来源暂不可用。'); });
-    return () => { cancelled = true; };
-  }, [draftUserId, formalRefresh, periodReady, submitQuarter, submitYear]);
+    return () => { cancelled = true; controller.abort(); };
+  }, [draftUserId, formalRefresh, isPreview, periodReady, scopeReady, submitQuarter, submitYear]);
 
+  const canExportRecovery = scopeReady && periodReady && Boolean(draftUserId) && !isImpersonating;
   const exportRecovery = () => {
+    if (!canExportRecovery) return;
     const localVersions: Record<string, unknown> = {};
     if (!isPreview && !isImpersonating) {
       try {
@@ -809,11 +847,14 @@ export function QuarterlyUpdateWorkspace() {
     catch (error) { return { attempt: null, error: error instanceof Error ? error.message : '提交恢复副本读取失败' }; }
   }, [draftStore, isImpersonating, isPreview, storage]);
 
+  const hasPendingSubmission = Boolean(attemptState.attempt?.hasPending());
+  const canRetrySubmission = scopeReady && periodReady && currentUser?.id === draftUserId
+    && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
   const validationErrors = filteredBuildings.flatMap((building, index) =>
     rowIssuesFor(building).flatMap(issue => issue.severity === 'error' && issue.field
       ? [{ index, field: issue.field, reason: issue.message, name: projectLabel(building) }] : []));
   const revealErrors = () => {
-    if (attemptState.attempt?.hasPending() || !validationErrors.length) return false;
+    if (hasPendingSubmission || !validationErrors.length) return false;
     setValidationScope(mobileScope);
     setSubmitError(null);
     setCompletionNotice(null);
@@ -830,9 +871,26 @@ export function QuarterlyUpdateWorkspace() {
     });
   };
 
+  const prepareSubmission = async (): Promise<QuarterlyBatch> => {
+    if (!await manualSave()) throw new Error('草稿尚未获云端确认，已停止提交。请先处理保存失败或冲突。');
+    const regularRows: Record<string, unknown>[] = [];
+    const futureRows: Record<string, unknown>[] = [];
+    const snapshot = draftStore.getSnapshot().payload;
+    for (const building of filteredBuildings) {
+      const draft = building._isFutureSupply ? snapshot.future[building.id] || snapshot.future[building._assignmentId] || {} : snapshot.regular[building.id] || {};
+      if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
+      const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
+      const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
+      if (building._isFutureSupply) futureRows.push({ ...payload, future_supply_id: building.id });
+      else regularRows.push({ ...payload, building_id: building.id });
+    }
+    if (!regularRows.length && !futureRows.length) throw new Error('当前分类尚未填写数据。历史草稿仅供参考，不会自动提交。');
+    return { p_user_id: currentUser.id, p_user_name: matchName, p_year: submitYear, p_quarter: submitQuarter, p_tab: currentTab, p_regular_rows: regularRows, p_future_rows: futureRows };
+  };
+
   const executeSubmit = async () => {
-    if (readOnly || submissionLock.current) return;
-    if (revealErrors()) return;
+    const retryPending = hasPendingSubmission && canRetrySubmission;
+    if (submissionLock.current || (readOnly && !retryPending) || revealErrors()) return;
     submissionLock.current = true;
     setShowIncompleteDialog(false);
     setSubmitting(true);
@@ -841,20 +899,7 @@ export function QuarterlyUpdateWorkspace() {
     try {
       if (!currentUser?.id || currentUser.id !== draftUserId) throw new Error('当前登录身份已变化，请重新打开任务。');
       if (!attemptState.attempt) throw new Error(attemptState.error ?? '提交恢复不可用');
-      if (!await manualSave()) throw new Error('草稿尚未获云端确认，已停止提交。请先处理保存失败或冲突。');
-      const regularRows: Record<string, unknown>[] = [];
-      const futureRows: Record<string, unknown>[] = [];
-      const snapshot = draftStore.getSnapshot().payload;
-      for (const building of filteredBuildings) {
-        const draft = building._isFutureSupply ? snapshot.future[building.id] || snapshot.future[building._assignmentId] || {} : snapshot.regular[building.id] || {};
-        if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
-        const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
-        const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
-        if (building._isFutureSupply) futureRows.push({ ...payload, future_supply_id: building.id });
-        else regularRows.push({ ...payload, building_id: building.id });
-      }
-      if (!regularRows.length && !futureRows.length && !attemptState.attempt.hasPending()) throw new Error('当前分类尚未填写数据。历史草稿仅供参考，不会自动提交。');
-      const batch: QuarterlyBatch = { p_user_id: currentUser.id, p_user_name: matchName, p_year: submitYear, p_quarter: submitQuarter, p_tab: currentTab, p_regular_rows: regularRows, p_future_rows: futureRows };
+      const batch = retryPending ? null : await prepareSubmission();
       const receipt = await attemptState.attempt.submit(batch, async (pendingBatch, requestId) => {
         const { data, error } = await supabase.rpc('submit_quarterly_batch_v2', { ...pendingBatch, p_request_id: requestId });
         if (error) throw error;
@@ -874,7 +919,7 @@ export function QuarterlyUpdateWorkspace() {
     if (readOnly || submissionLock.current) return;
     if (revealErrors()) return;
     setValidationScope('');
-    if (incompleteBuildings.length > 0 && !attemptState.attempt?.hasPending()) { setShowIncompleteDialog(true); return; }
+    if (incompleteBuildings.length > 0 && !hasPendingSubmission) { setShowIncompleteDialog(true); return; }
     await executeSubmit();
   };
 
@@ -942,7 +987,7 @@ export function QuarterlyUpdateWorkspace() {
   if (assignedBuildingIds.length === 0 && futureSupplyAssignments.length === 0) {
     return (
       <QuarterlyStateShell>
-        <EmptyState title="暂无填报任务" description="目前没有分配给您的填报任务，请联系管理员。" />
+        <EmptyState title="暂无填报任务" description={isPreview ? `${previewUserName} 当前没有分配到本季度的填报任务。` : '目前没有分配给您的填报任务，请联系管理员。'} />
       </QuarterlyStateShell>
     );
   }
@@ -1020,14 +1065,17 @@ export function QuarterlyUpdateWorkspace() {
         {referencePending ? '正在读取历史参考，暂时只读。' : '历史参考暂不可用，按已有楼宇资料显示。'}
       </p>}
 
-      {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || attemptState.attempt?.hasPending()) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px]" aria-label="填报提示">
+      {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || hasPendingSubmission) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px]" aria-label="填报提示">
         {draftSnapshot.error && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.error}</div>}
         {draftSnapshot.localError && !isPreview && !isImpersonating && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.localError}</div>}
         {attemptState.error && <div role="alert" className="mt-1 text-rose-700">{attemptState.error}</div>}
-        {attemptState.attempt?.hasPending() && <div role="alert" className="mt-1 text-amber-800">有一笔提交尚未确认，请重试提交。</div>}
+        {hasPendingSubmission && <div className="mt-1 flex flex-wrap items-center gap-2 text-amber-800">
+          <span role="alert">有一笔提交尚未确认。</span>
+          {canRetrySubmission && <button type="button" className="min-h-8 rounded border border-amber-300 px-2 font-semibold disabled:opacity-50" disabled={submitting} onClick={() => { void executeSubmit(); }}>核验原提交</button>}
+        </div>}
       </section>}
 
-      <Dialog open={showRecovery} onOpenChange={setShowRecovery} title="历史记录" size="xl" footer={<><Button variant="secondary" onClick={exportRecovery}>导出备份</Button><Button onClick={() => setShowRecovery(false)}>返回填写</Button></>}>
+      <Dialog open={showRecovery} onOpenChange={setShowRecovery} title="历史记录" size="xl" footer={<>{canExportRecovery && <Button variant="secondary" onClick={exportRecovery}>导出备份</Button>}<Button onClick={() => setShowRecovery(false)}>返回填写</Button></>}>
         <section className="text-[13px]" aria-label="季度记录与恢复">
         {submitError && <p role="alert" className="mb-2 text-rose-700">{submitError}</p>}
         {legacyReference && !referenceChoice && <div className="mt-2 rounded border border-zinc-200 bg-zinc-50 p-2 text-zinc-700" role="status" aria-label="原草稿参考提示">
@@ -1104,7 +1152,7 @@ export function QuarterlyUpdateWorkspace() {
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <ValidationMessage severity="error">{submitError}</ValidationMessage>
-                  <button onClick={() => { void executeSubmit(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>
+                  {!hasPendingSubmission && !readOnly && <button onClick={() => { void submitData(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>}
                 </div>
               )}
             </div>
@@ -1248,7 +1296,7 @@ export function QuarterlyUpdateWorkspace() {
 
           <DataEntryToolbar className="shrink-0">
             {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"><Save size={13} /> 保存草稿</button>}
-            {!readOnly && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
+            {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
             {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}
             {readOnly && (!needsEditingConfirmation || referencePending) && <span className="text-[13px] font-medium text-zinc-600">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : '暂时无法编辑'}</span>}
           </DataEntryToolbar>
@@ -1261,7 +1309,7 @@ export function QuarterlyUpdateWorkspace() {
         title="草稿版本冲突"
         description="其他页面更新了草稿。请核对两份修改后选择要继续使用的版本。"
         footer={<>
-          <Button variant="secondary" onClick={exportRecovery}>导出两份版本</Button>
+          {canExportRecovery && <Button variant="secondary" onClick={exportRecovery}>导出两份版本</Button>}
           {needsEditingConfirmation && <Button onClick={confirmEditing} disabled={referencePending}>开始填写</Button>}
           {!readOnly && <Button variant="secondary" onClick={() => { void draftStore.resolveConflict('remote'); }}>使用云端版本</Button>}
           {!readOnly && <Button onClick={() => { void draftStore.resolveConflict('local'); }}>保留本地版本待保存</Button>}

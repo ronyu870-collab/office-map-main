@@ -2,7 +2,6 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { clearImpersonationCache } from '@/src/services/Auth';
-import { clearDrafts as clearColliersAiDrafts } from '@/src/features/colliers-ai/client/drafts';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { isAdminRole } from '@/src/utils/adminAccess';
 
@@ -60,16 +59,16 @@ function getStoredState(): ImpersonationStoredState | null {
 }
 
 function setStoredState(state: ImpersonationStoredState | null) {
-  if (typeof window === 'undefined') return;
-  clearColliersAiDrafts();
+  if (typeof window === 'undefined') return false;
   try {
     if (state) {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } else {
       sessionStorage.removeItem(STORAGE_KEY);
     }
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -84,7 +83,6 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   const [state, setState] = useState<ImpersonationStoredState | null>(() => getStoredState());
   const [isStopping, setIsStopping] = useState(false);
   const stopPending = useRef(false);
-  const stopImpersonationRef = useRef<() => void>(() => {});
   const { session, status } = useAppSession();
 
   useEffect(() => {
@@ -160,6 +158,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
         target_user_id: profile.user_id,
         target_email: profile.email,
       }),
+      signal,
     });
     if (!audit.ok) throw new Error('无法记录模拟操作，请重试');
     await assertCurrentCredential();
@@ -174,7 +173,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       startedAt: Date.now(),
     };
     clearImpersonationCache();
-    setStoredState(stored);
+    if (!setStoredState(stored)) throw new Error('浏览器无法保存模拟状态，请允许此网站使用会话存储后重试');
     setState(stored);
     window.location.href = `/?impersonate=${encodeURIComponent(userId)}`;
   }, []);
@@ -185,7 +184,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     setIsStopping(true);
     const currentState = getStoredState();
     try {
-      const credential = currentState ? await getCredential() : null;
+      const credential = session?.session;
       if (currentState && credential?.user.id === currentState.adminUserId && credential.user.email === currentState.adminEmail) {
         await fetch('/api/admin/impersonate', {
           method: 'POST',
@@ -198,6 +197,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
             target_user_id: currentState.targetUserId,
             target_email: currentState.targetEmail,
           }),
+          signal: AbortSignal.timeout(5_000),
         });
       }
     } catch {
@@ -207,28 +207,26 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       setStoredState(null);
       setState(null);
       clearImpersonationCache();
+      stopPending.current = false;
+      setIsStopping(false);
       window.location.href = '/admin';
     }
-  }, []);
+  }, [session]);
 
-  // Keep ref updated
-  stopImpersonationRef.current = stopImpersonation;
-
-  // Esc key listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         const currentState = getStoredState();
         if (currentState) {
           e.preventDefault();
-          stopImpersonationRef.current();
+          void stopImpersonation();
         }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [stopImpersonation]);
 
   const value: ImpersonationContextValue = {
     isImpersonating: !!state,

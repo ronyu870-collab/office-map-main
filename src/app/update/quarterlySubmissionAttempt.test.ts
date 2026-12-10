@@ -43,6 +43,27 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(retry).toHaveBeenCalledExactlyOnceWith(batch(), requestId);
   });
 
+  it('never creates a request when verifying without an unresolved attempt', async () => {
+    const { storage, values } = memoryStorage();
+    const attempt = new QuarterlySubmissionAttempt(identity, storage);
+    const send = vi.fn();
+    await expect(attempt.submit(null, send)).rejects.toThrow('没有待核验的提交');
+    expect(send).not.toHaveBeenCalled();
+    expect(values.size).toBe(0);
+  });
+
+  it('uses the matching receipt if another tab verifies the pending request first', async () => {
+    const { storage } = memoryStorage();
+    const send = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(receipt);
+    const original = new QuarterlySubmissionAttempt(identity, storage);
+    await expect(original.submit(batch(), send)).rejects.toThrow('timeout');
+    const otherTab = new QuarterlySubmissionAttempt(identity, storage);
+    await expect(otherTab.submit(null, send)).resolves.toEqual(receipt);
+    await expect(original.submit(null, send)).resolves.toEqual(receipt);
+    expect(send.mock.calls).toHaveLength(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  });
+
   it.each([{ ...identity, userId: 'synthetic-other' }, { ...identity, tab: 'BP' }, { ...identity, quarter: 3 }, { ...identity, year: 2025 }])('isolates pending attempts from %j', async (other) => {
     const { storage } = memoryStorage(); const send = vi.fn().mockRejectedValue(new Error('timeout'));
     await expect(new QuarterlySubmissionAttempt(identity, storage).submit(batch(), send)).rejects.toThrow();
