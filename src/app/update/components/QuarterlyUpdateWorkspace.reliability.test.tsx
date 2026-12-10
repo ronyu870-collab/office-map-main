@@ -3,14 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-  userId: 'synthetic-user', role: 'editor', preview: null as string | null, loggedIn: true, settingsFailure: false, missingSettings: false, supplyFailure: false,
+  userId: 'synthetic-user', operatorId: null as string | null, simulationTarget: null as string | null, role: 'editor', preview: null as string | null, loggedIn: true, settingsFailure: false, missingSettings: false, supplyFailure: false,
   impersonating: false, year: 2026, quarter: 4,
   authCallback: null as ((event: string, session: { user: { id: string } } | null) => void) | null,
   router: { replace: vi.fn() }, rpc: vi.fn(),
   draftRead: vi.fn<(tab: string) => Promise<{ data: unknown; error: unknown }>>(),
   assignmentRead: vi.fn<() => Promise<void>>(),
   metricRead: vi.fn<() => Promise<void>>(),
-  formal: [] as Record<string, unknown>[], reads: [] as Array<{ table: string; filters: Record<string, unknown> }>,
+  extraAssignments: [] as string[],
+  formal: [] as Record<string, unknown>[], reads: [] as Array<{ table: string; filters: Record<string, unknown>; from: number | undefined }>,
+  fetch: vi.fn(),
   metrics: [] as Record<string, unknown>[],
   buildings: [
     { id: 'synthetic-a', name: 'Synthetic Tower A', grade: 'A', submarket: 'CBD', total_area: 1000 },
@@ -19,9 +21,14 @@ const state = vi.hoisted(() => ({
   ],
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => state.router, useSearchParams: () => ({ get: () => state.preview }) }));
-vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => state.loggedIn ? ({ user: { id: state.userId, email: 'synthetic@example.invalid', user_metadata: { full_name: 'Synthetic Person' } } }) : null }));
+vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => state.loggedIn ? ({
+  user: { id: state.userId, email: 'synthetic@example.invalid', user_metadata: { full_name: 'Synthetic Person' } },
+  session: { access_token: 'synthetic-token', user: { id: state.operatorId ?? state.userId } },
+  role: state.role,
+  displayName: 'Synthetic Person',
+}) : null }));
 vi.mock('./useAssignedBuildings', () => ({ useAssignedBuildings: () => ({ buildings: state.buildings, error: null, mutate: vi.fn() }) }));
-vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating }) }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating, targetUserId: state.simulationTarget }) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
   auth: { onAuthStateChange: (callback: typeof state.authCallback) => { state.authCallback = callback; return { data: { subscription: { unsubscribe: vi.fn() } } }; } },
@@ -30,7 +37,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     const filters: Record<string, unknown> = {};
     let range: [number, number] | null = null;
     const resolve = async () => {
-      state.reads.push({ table, filters: { ...filters } });
+      state.reads.push({ table, filters: { ...filters }, from: range?.[0] });
       if (table === 'building_assignments') await state.assignmentRead();
       if (table === 'building_metrics') await state.metricRead();
       if (table === 'app_settings' && state.settingsFailure) return { data: null, error: new Error('synthetic settings failure') };
@@ -39,16 +46,16 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       if (table === 'update_drafts') return state.draftRead(String(filters.tab));
       let data: unknown = [];
       if (table === 'user_roles') data = filters.user_id === state.userId ? { role: state.role } : { full_name: 'Synthetic Preview' };
-      if (table === 'building_assignments') data = state.buildings.map((building) => ({ building_id: building.id }));
+      if (table === 'building_assignments') data = [...state.buildings.map((building) => building.id), ...state.extraAssignments].map(building_id => ({ building_id }));
       if (table === 'app_settings') data = [{ key: 'current_submission_year', value: String(state.year) }, { key: 'current_submission_quarter', value: String(state.quarter) }];
       if (table === 'quarterly_submissions') data = state.formal;
-      if (table === 'building_metrics') data = state.metrics;
+      if (table === 'building_metrics') data = state.metrics.filter(row => (filters.building_id as string[]).includes(String(row.building_id)));
       if (range && Array.isArray(data)) data = data.slice(range[0], range[1] + 1);
       return { data, error: null };
     };
     const query = {
       select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
-      in: () => query, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
+      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
       then: <T,>(fulfilled: (value: Awaited<ReturnType<typeof resolve>>) => T, rejected?: (reason: unknown) => T) => resolve().then(fulfilled, rejected),
     };
     return query;
@@ -80,7 +87,10 @@ function openRecovery() {
 function draft(quote: string) { return { data: { draft_data: { 'synthetic-a': { qQuote: quote }, 'synthetic-b': { qQuote: quote }, __quarterly_meta__: { version: 2, year: 2026, quarter: 4, revision: 1 } }, revision: 1, updated_at: '2026-10-08T00:00:00.000Z', record_year: 2026, record_quarter: 4 }, error: null }; }
 
 beforeEach(() => {
-  state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = [];
+  state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = [];
+  state.operatorId = null; state.simulationTarget = null;
+  state.fetch.mockReset().mockImplementation(async () => Response.json([]));
+  vi.stubGlobal('fetch', state.fetch);
   state.metrics = [{ building_id: 'synthetic-a', record_year: 2026, record_quarter: 3, asking_rent: 444, total_area: 1000 }];
   state.impersonating = false; state.year = 2026; state.quarter = 4;
   state.loggedIn = true; state.settingsFailure = false; state.missingSettings = false; state.supplyFailure = false; state.authCallback = null; state.router.replace.mockClear();
@@ -91,7 +101,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem('quarterly-client-ack:20261008-v2:synthetic-user', 'saved-closed-legacy-pages');
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
   it('only stages the latest edit after the browser writes it', async () => {
@@ -159,6 +169,39 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(table.getByRole('cell', { name: '444' })).toBeInTheDocument();
     expect(quoteInputs()[0].readOnly).toBe(false);
     expect(quoteInputs()[0]).toHaveValue(321);
+  });
+
+  it('bounds each historical-metrics request and reads every assigned building across batches', async () => {
+    state.extraAssignments = [...Array.from({ length: 150 }, (_, index) => `extra-${index}`), 'synthetic-a'];
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    await waitFor(() => expect(quoteInputs()[0]?.readOnly).toBe(false));
+    const reads = state.reads.filter(read => read.table === 'building_metrics' && read.from === 0).map(read => read.filters.building_id as string[]);
+    expect(reads.map(ids => ids.length)).toEqual([100, 53]);
+    expect(new Set(reads.flat()).size).toBe(153);
+    expect(reads[1]).toContain('extra-149');
+    expect(within(document.querySelector('table')!).getByRole('cell', { name: '444' })).toBeInTheDocument();
+  });
+
+  it('verifies a lost receipt while the draft is quarantined and historical metrics are still loading', async () => {
+    state.metricRead.mockReturnValue(new Promise<void>(() => {}));
+    state.draftRead.mockResolvedValue({ ...draft('321'), data: { ...draft('321').data, draft_data: { 'synthetic-a': null } } });
+    const batch = {
+      p_user_id: state.userId, p_user_name: 'Synthetic Person', p_year: 2026, p_quarter: 4, p_tab: 'GradeA',
+      p_regular_rows: [{ building_id: 'synthetic-a', asking_rent: 198 }], p_future_rows: [],
+    };
+    const requestId = 'original-request';
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission:request:original-request';
+    window.localStorage.setItem(key, JSON.stringify({ requestId, batch }));
+    state.rpc.mockResolvedValue({ data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-10-08T00:00:00.000Z' }], error: null });
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(quoteInputs().every(input => input.readOnly)).toBe(true);
+    expect(screen.queryByRole('button', { name: '提交当前分类' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '核验原提交' }));
+    await screen.findByText('提交成功');
+    expect(state.rpc).toHaveBeenCalledExactlyOnceWith('submit_quarterly_batch_v2', { ...batch, p_request_id: requestId });
+    expect(window.localStorage.getItem(key)).toContain('"receipt"');
   });
 
   it.each([
@@ -255,6 +298,52 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(state.rpc).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: '开始填写' })).not.toBeInTheDocument();
     expect(state.reads.filter((read) => read.table === 'update_drafts').every((read) => read.filters.user_id === 'synthetic-preview')).toBe(true);
+  });
+
+  it('keeps simulated assignments and drafts visible when Supabase reports the real administrator session', async () => {
+    state.impersonating = true;
+    state.operatorId = 'synthetic-admin';
+    state.simulationTarget = state.userId;
+    state.draftRead.mockResolvedValue(draft('321'));
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    await waitFor(() => expect(quoteInputs()[0]?.value).toBe('321'));
+    const scopeReads = state.reads.filter(read => read.table === 'building_assignments').length;
+    act(() => state.authCallback?.('INITIAL_SESSION', { user: { id: 'synthetic-admin' } }));
+    act(() => state.authCallback?.('TOKEN_REFRESHED', { user: { id: 'synthetic-admin' } }));
+    expect(quoteInputs()[0]?.value).toBe('321');
+    expect(quoteInputs()[0]).toHaveAttribute('readonly');
+    expect(state.reads.filter(read => read.table === 'building_assignments')).toHaveLength(scopeReads);
+    expect(state.fetch).toHaveBeenCalledWith('/api/update/preview-provenance?year=2026&quarter=4', expect.objectContaining({
+      headers: { Authorization: 'Bearer synthetic-token', 'X-Colliers-Impersonate-User': state.userId },
+    }));
+    openRecovery();
+    expect(screen.queryByRole('button', { name: '导出备份' })).not.toBeInTheDocument();
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it('isolates the working account when changing targets and exiting simulation', async () => {
+    state.impersonating = true; state.operatorId = 'synthetic-admin'; state.simulationTarget = state.userId;
+    state.draftRead.mockResolvedValue(draft('321'));
+    const view = render(<QuarterlyUpdateWorkspace />); await ready();
+    await waitFor(() => expect(quoteInputs()[0]?.value).toBe('321'));
+
+    state.userId = 'synthetic-second'; state.simulationTarget = state.userId;
+    state.preview = 'synthetic-unused-preview';
+    state.draftRead.mockResolvedValue(draft('654'));
+    view.rerender(<QuarterlyUpdateWorkspace />);
+    expect(quoteInputs().some(input => input.value === '321')).toBe(false);
+    await waitFor(() => expect(quoteInputs()[0]?.value).toBe('654'));
+    expect(state.reads.some(read => read.table === 'building_assignments' && read.filters.user_id === 'synthetic-second')).toBe(true);
+    expect(state.reads.some(read => read.filters.user_id === 'synthetic-unused-preview')).toBe(false);
+
+    state.impersonating = false; state.simulationTarget = null; state.preview = null;
+    state.userId = 'synthetic-admin'; state.operatorId = null; state.role = 'admin';
+    state.draftRead.mockResolvedValue({ data: null, error: null });
+    view.rerender(<QuarterlyUpdateWorkspace />);
+    expect(quoteInputs().some(input => input.value === '654')).toBe(false);
+    await screen.findByRole('button', { name: '甲级' });
+    await waitFor(() => expect(state.reads.some(read => read.table === 'update_drafts' && read.filters.user_id === 'synthetic-admin')).toBe(true));
+    expect(state.rpc).not.toHaveBeenCalled();
   });
 
   it('does not promote formal submissions or historical metrics into editable current-quarter input', async () => {
@@ -748,7 +837,11 @@ describe('legacy reference banner choices', () => {
 
   it.each(['preview', 'impersonation', 'viewer'] as const)('allows only an in-memory collapse for %s, with no preference writes or RPCs', async (mode) => {
     if (mode === 'preview') { state.role = 'admin'; state.preview = 'synthetic-preview'; }
-    if (mode === 'impersonation') state.impersonating = true;
+    if (mode === 'impersonation') {
+      state.impersonating = true;
+      state.operatorId = 'synthetic-admin';
+      state.simulationTarget = state.userId;
+    }
     if (mode === 'viewer') state.role = 'viewer';
     const view = render(<QuarterlyUpdateWorkspace />); await referenceReady();
     const before = Object.fromEntries(Object.entries(window.localStorage));

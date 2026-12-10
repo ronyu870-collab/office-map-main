@@ -184,7 +184,9 @@ describe('Preservation Property Tests - 现有功能和交互保持不变', () =
     };
     const { getSession, getSessionFast } = await import('@/src/services/Auth');
     vi.mocked(getSession).mockResolvedValue(session as any);
-    vi.mocked(getSessionFast).mockResolvedValue(session as any);
+    vi.mocked(getSessionFast).mockResolvedValue({
+      ...session, session: { user: session.user, access_token: 'test-token' }, sessionId: 'test-session',
+    } as any);
 
     supabaseMocks.getSession.mockResolvedValue({
       data: { session: { user: session.user, access_token: 'test-token' } },

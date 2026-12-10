@@ -56,13 +56,17 @@ export class QuarterlySubmissionAttempt {
   }
   hasPending() { return Boolean(this.attempt && !this.attempt.receipt && !this.attempt.rejected); }
   getPendingBatch() { return this.hasPending() ? this.attempt?.batch : null; }
-  submit(batch: QuarterlyBatch, send: (batch: QuarterlyBatch, requestId: string) => Promise<SubmissionReceipt>): Promise<SubmissionReceipt> {
+  submit(batch: QuarterlyBatch | null, send: (batch: QuarterlyBatch, requestId: string) => Promise<SubmissionReceipt>): Promise<SubmissionReceipt> {
     if (this.inFlight) return this.inFlight;
     const run = async () => {
+      const pendingId = this.hasPending() ? this.attempt?.requestId : null;
       this.refreshPending();
+      // A recovery click may race with another tab confirming the same request.
+      if (!batch && pendingId && this.attempt?.requestId === pendingId && this.attempt.receipt) return this.attempt.receipt;
       const sameBatch = this.attempt && JSON.stringify(this.attempt.batch) === JSON.stringify(batch);
       if (sameBatch && this.attempt?.receipt) return this.attempt.receipt;
       if (!this.hasPending()) {
+        if (!batch) throw new Error('当前没有待核验的提交，请查看提交记录。');
         this.attempt = { requestId: crypto.randomUUID(), batch: JSON.parse(JSON.stringify(batch)) as QuarterlyBatch };
         try { this.persist(this.attempt); }
         catch { this.attempt = null; throw new Error('无法保存提交恢复凭据。请先导出草稿并允许本机存储，再提交。'); }
