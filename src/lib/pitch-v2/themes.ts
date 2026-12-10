@@ -1,5 +1,5 @@
 import { pitchPropertyReferenceLabel } from './image-source';
-import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from './document-copy';
+import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesCompactPitchStory, usesVerticalPitchTimeline, visiblePitchCopy } from './document-copy';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_ASPECT, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
   colliersBrandColors, colliersDefaultMedia, colliersDiffIconIds, colliersHighlightIconIds, colliersHorizonShade, colliersIconMedia, colliersMarketIconIds, colliersSignatureShade, colliersThemeTokens,
@@ -1240,6 +1240,15 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           ? { x: photoX, y: contentTop, w: photoWidth, h: photoHeight }
           : { x: photoX + (index - 1) * (smallWidth + 12), y: contentTop + photoHeight + 12, w: smallWidth, h: 105 }));
         notes(slide.sections, { x: story ? margin : 525, y: 145, w: story ? 472 : 387, h: 298 });
+      } else if (usesCompactPitchStory(slide)) {
+        const top = slide.subtitle ? 150 : 128;
+        const w = Math.min(contentWidth * .8, 650);
+        slide.sections.forEach((item, i) => {
+          const y = top + i * 93;
+          const heading = visiblePitchCopy(item.heading);
+          if (heading) write(heading, { x: margin, y, w, h: 35 }, type.body, accent, true, 'left', false, true);
+          write(item.body, { x: margin, y: y + (heading ? 35 : 0), w, h: 51 }, 20, ink, false, 'left', false, true);
+        });
       } else if (slide.variant === 'two-column-story') {
         const [lead, ...rest] = slide.sections;
         const leadWidth = rest.length ? 330 : contentWidth * .83;

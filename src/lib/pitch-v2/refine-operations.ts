@@ -131,7 +131,7 @@ export function switchRefineLayout(deck: PitchDeck, slide: PitchSlide, instructi
   return candidates.reduce((selected, variant) => {
     if (selected !== slide || variant === slide.variant) return selected;
     const checked = pitchSlideSchema.safeParse({ ...slide, variant });
-    if (!checked.success) return selected;
+    if (!checked.success || !preservesRefineData(slide, checked.data)) return selected;
     const slides = deck.slides.map(page => page.id === slide.id ? checked.data : page);
     return hasPitchVisualRegression(deck, { ...deck, slides }) ? selected : checked.data;
   }, slide);

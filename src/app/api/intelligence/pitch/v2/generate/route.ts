@@ -3,13 +3,15 @@ import { pitchRetrievedEvidencePageId } from '@/src/lib/pitch-v2/retrieved-evide
 import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
 import { pitchFallbackPageIds, type PitchGenerationEvent, type PitchGenerationProgress } from '@/src/lib/pitch-v2/generation-stream';
-import { pitchFailure, pitchBriefWriting, pitchEvidenceDirection, pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { pitchFailure, pitchBriefWriting, pitchEvidenceDirection, pitchJson, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { generateRequestSchema, outlineEvidenceTopic } from '@/src/lib/pitch-v2/outline-types';
 import { planPitchOutline, type PitchGeneratedSources } from '@/src/lib/pitch-v2/planner';
-import { issuePitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { applyRegeneratedPitchOutline, canRegeneratePitchSlide, mergeRegeneratedPitchDeck } from '@/src/lib/pitch-v2/regenerate';
+import { refinePitchDeck } from '@/src/lib/pitch-v2/refine';
 import { checkPitchAuthority } from '@/src/lib/pitch-v2/server-data';
 import { isPinnedPitchSourcePage } from '@/src/lib/pitch-v2/source-replay';
-import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
+import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { hasPitchVisualRegression } from '@/src/lib/pitch-v2/visual-audit';
 
 export const runtime = 'nodejs';
@@ -19,22 +21,30 @@ export const POST = withPitchRequest(async context => {
   const input = generateRequestSchema.safeParse(await context.request.json().catch(() => null));
   if (!input.success) return pitchJson({ error: '请检查演示需求、大纲与页面版式。' }, 400);
   const data = input.data;
-  const outlineOnly = 'plan' in data;
+  const outlineOnly = !('brief' in data);
   const retry = 'retrySlideId' in data ? data : undefined;
-  const previous = retry && readPitchSourceReceipt(retry.deck, context.actor.actorId);
+  const regeneration = 'regenerateLocked' in data ? data : undefined;
+  const applyEditedOutline = 'applyEditedOutline' in data && data.applyEditedOutline;
+  const submittedPlan = 'plan' in data ? data.plan : undefined;
+  const existing = retry ?? regeneration;
+  const previous = existing && readPitchSourceReceipt(existing.deck, context.actor.actorId);
   if (retry) {
     const original = retry.deck.slides.find(page => page.id === retry.retrySlideId);
-    const draft = retry.plan.slides.find(page => page.id === retry.retrySlideId);
-    if (!original || !draft || isPinnedPitchSourcePage(original) || draft.handoffEvidence || draft.aiEvidence
-      || original.id.startsWith('handoff-reference-') || (previous?.handoffPageIds ?? []).includes(original.id)) {
+    const draft = submittedPlan?.slides.find(page => page.id === retry.retrySlideId);
+    if (!original || !canRegeneratePitchSlide(original) || draft?.handoffEvidence || draft?.aiEvidence
+      || (previous?.handoffPageIds ?? []).includes(original.id)) {
       throw new Error('PITCH_RETRY_UNAVAILABLE');
     }
-    if (retry.plan.retrievedEvidence?.some(reference => !previous?.retrievedEvidence?.some(item => item.signature === reference.signature))) {
+  }
+  if (existing && submittedPlan) {
+    const { deck } = existing;
+    const plan = submittedPlan;
+    if (plan.retrievedEvidence?.some(reference => !previous?.retrievedEvidence?.some(item => item.signature === reference.signature))) {
       throw new Error('PITCH_SOURCE_CHANGED');
     }
-    if (previous?.handoffFingerprint !== retry.plan.handoffFingerprint || retry.deck.handoffFingerprint !== retry.plan.handoffFingerprint
-      || previous?.projectId !== retry.plan.projectId || JSON.stringify(previous?.handoff) !== JSON.stringify(retry.plan.handoff)
-      || retry.deck.scenario && retry.plan.scenario && retry.deck.scenario !== retry.plan.scenario) {
+    if (previous?.handoffFingerprint !== plan.handoffFingerprint || deck.handoffFingerprint !== plan.handoffFingerprint
+      || previous?.projectId !== plan.projectId || JSON.stringify(previous?.handoff) !== JSON.stringify(plan.handoff)
+      || deck.scenario && plan.scenario && deck.scenario !== plan.scenario) {
       throw new Error('PITCH_SOURCE_CHANGED');
     }
   }
@@ -45,24 +55,58 @@ export const POST = withPitchRequest(async context => {
     const writer = pitchWriting(context);
     // Leave time to finish verified fallbacks and send the signed deck if model writing runs long.
     const modelDeadline = acceptsStream ? AbortSignal.timeout(85_000) : undefined;
+    const immutable = new Set(existing?.deck.slides.filter(page => !canRegeneratePitchSlide(page)
+      || previous?.handoffPageIds.includes(page.id)).map(page => page.id));
     const write: typeof writer = input => {
       if (modelDeadline?.aborted) return Promise.resolve(undefined);
+      if (immutable.size && input.stage === 'pages') {
+        const payload = JSON.parse(input.brief) as { pages?: { pageId: string }[] };
+        if (payload.pages) {
+          payload.pages = payload.pages.filter(page => !immutable.has(page.pageId));
+          if (!payload.pages.length) return Promise.resolve(undefined);
+          input = { ...input, brief: JSON.stringify(payload) };
+        }
+      }
       return writer({ ...input, signal: AbortSignal.any([signal, ...[modelDeadline, input.signal].filter(Boolean) as AbortSignal[]]) });
     };
-    const plan = outlineOnly ? data.plan : await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports, { write, parseBrief: pitchBriefWriting(context),
-      directEvidence: pitchEvidenceDirection(context), signal });
+    const plan = 'brief' in data ? await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports,
+      { write, parseBrief: pitchBriefWriting(context), directEvidence: pitchEvidenceDirection(context), signal }) : submittedPlan;
     signal.throwIfAborted();
     let sources: PitchGeneratedSources | undefined;
-    const protectedPlan = retry ? { ...plan,
-      ...(retry.deck.modelWithheld && { modelWithheld: true as const }),
-      ...(retry.deck.privateBrief && { privateBrief: true as const }),
+    const protectedPlan = plan && existing ? { ...plan,
+      ...(existing.deck.modelWithheld && { modelWithheld: true as const }),
+      ...(existing.deck.privateBrief && { privateBrief: true as const }),
     } : plan;
-    const references = protectedPlan.retrievedEvidence ?? [];
+    const references = protectedPlan?.retrievedEvidence ?? [];
     const replay = ports.replayEvidence;
     const checkReference = async (reference: (typeof references)[number]) => {
       if (!replay) throw new Error('PITCH_SOURCE_CHANGED');
       await replay(reference);
     };
+    if (existing) for (const reference of previous?.retrievedEvidence ?? []) await checkReference(reference);
+    if (existing && !applyEditedOutline && (existing.deck.modelWithheld || regeneration && existing.deck.slides.every(page => immutable.has(page.id))))
+      return { plan, deck: existing.deck };
+
+    // Pages added after planning still have their own draft and can be rewritten in place.
+    const planIds = new Set(protectedPlan?.slides.map(slide => slide.id));
+    const rewriteDraftPages = async (deck: PitchDeck, pages: readonly string[]) => {
+      const write = pitchRefineWriting(context);
+      for (const id of pages) {
+        const before = deck.slides.find(slide => slide.id === id);
+        if (!before || immutable.has(id)) continue;
+        const result = await refinePitchDeck({ deck, activeSlideId: id, scope: 'slide',
+          instruction: '重写当前页的叙述，先给结论再排依据。保留底表、原有事实和页面结构。' }, { write, signal });
+        if (result.rejected || result.mode !== 'ai' || !result.affectedSlideIds?.includes(id)) continue;
+        const generated = { ...result.deck, generation: { engineMode: 'ai' as const, pageSources: { [id]: 'ai' as const }, fallbackPageIds: [] } };
+        deck = mergeRegeneratedPitchDeck(deck, generated);
+      }
+      return deck;
+    };
+    if (existing && (!protectedPlan || retry && !planIds.has(retry.retrySlideId))) {
+      const targets = retry ? [retry.retrySlideId] : existing.deck.slides.map(page => page.id);
+      return { plan, deck: await rewriteDraftPages(existing.deck, targets) };
+    }
+    if (!protectedPlan) throw new Error('PITCH_RETRY_UNAVAILABLE');
     const reportProgress = onProgress && (async (event: PitchGenerationProgress) => {
       if (event.type === 'slide_ready' && event.slideId.startsWith(PITCH_EVIDENCE_PAGE_ID)) {
         const reference = references.find(item => event.slideId === pitchRetrievedEvidencePageId(item));
@@ -71,18 +115,31 @@ export const POST = withPitchRequest(async context => {
       }
       await onProgress(event);
     });
+    const visual = protectedPlan.modelWithheld ? undefined : pitchVisualWriting(context, protectedPlan.scenario, modelDeadline);
     const generated = await generateDeckFromOutline(protectedPlan, ports, {
-      write, signal, onProgress: retry ? undefined : reportProgress, onlySlideId: retry?.retrySlideId,
-      excludeMediaUrls: retry?.deck.slides.filter(slide => slide.id !== retry.retrySlideId)
+      write, signal, onProgress: existing ? undefined : reportProgress, onlySlideId: retry?.retrySlideId,
+      writeVisualCompression: visual?.compress, splitVisualPage: visual?.split, allowVisualSplit: !existing,
+      excludeMediaUrls: existing?.deck.slides.filter(slide => retry ? slide.id !== retry.retrySlideId : immutable.has(slide.id) || !planIds.has(slide.id))
         .flatMap(pitchSlideImageUrls),
       captureSources: actual => { sources = actual; },
     });
     for (const reference of references) await checkReference(reference);
-    if (!retry) return { plan, deck: issuePitchSourceReceipt(generated, plan, sources, context.actor.actorId) };
+    if (regeneration) {
+      if (applyEditedOutline) {
+        const updated = applyRegeneratedPitchOutline(regeneration.deck, generated, immutable);
+        const signed = issuePitchRegenerationReceipt(updated, protectedPlan, sources, context.actor.actorId, previous);
+        readPitchSourceReceipt(signed, context.actor.actorId);
+        return { plan, deck: signed };
+      }
+      const merged = mergeRegeneratedPitchDeck(regeneration.deck, generated);
+      const deck = await rewriteDraftPages(merged, regeneration.deck.slides.filter(page => !planIds.has(page.id)).map(page => page.id));
+      return { plan, deck: merged === regeneration.deck ? deck : issuePitchRegenerationReceipt(deck, protectedPlan, sources, context.actor.actorId, previous) };
+    }
+    if (!retry) return { plan, deck: issuePitchSourceReceipt(generated, protectedPlan, sources, context.actor.actorId) };
     const id = retry.retrySlideId;
     const page = generated.slides.find(slide => slide.id === id);
     if (!page || generated.slides.length !== 1 || isPinnedPitchSourcePage(page)
-      || outlineEvidenceTopic(plan.slides.find(slide => slide.id === id)!) && !sources?.topics.length && previous?.topics.length) {
+      || outlineEvidenceTopic(protectedPlan.slides.find(slide => slide.id === id)!) && !sources?.topics.length && previous?.topics.length) {
       throw new Error('PITCH_RETRY_UNAVAILABLE');
     }
     const generation = retry.deck.generation ?? { engineMode: 'structured' as const };
@@ -99,7 +156,10 @@ export const POST = withPitchRequest(async context => {
         engineMode: 'ai', pageSources: { ...generation.pageSources, [id]: source } },
     });
     if (hasPitchVisualRegression(retry.deck, deck)) throw new Error('PITCH_RETRY_UNAVAILABLE');
-    return { plan, deck: issuePitchSourceReceipt(deck, plan, sources, context.actor.actorId, { previous, slideId: id }) };
+    const signed = retry.deck.slides.some(slide => slide.locked)
+      ? issuePitchRegenerationReceipt(deck, protectedPlan, sources, context.actor.actorId, previous)
+      : issuePitchSourceReceipt(deck, protectedPlan, sources, context.actor.actorId, { previous, slideId: id });
+    return { plan, deck: signed };
   };
 
   if (!acceptsStream) {
@@ -132,15 +192,16 @@ export const POST = withPitchRequest(async context => {
       });
       await checkPitchAuthority(context, signal);
       signal.throwIfAborted();
-      if (retry) {
-        const index = deck.slides.findIndex(page => page.id === retry.retrySlideId);
-        const slide = deck.slides[index];
+      if (existing) {
+        const pages = deck.slides.flatMap((slide, index) => retry && slide.id !== retry.retrySlideId ? [] : [{ slide, index }]);
         const { title, themeId, language, scenario } = deck;
         await send({ type: 'evidence_ready' });
-        await send({ type: 'outline_ready', outline: { title, themeId, language, scenario, slides: [{ id: slide.id, title: slide.title }] } });
-        await send({ type: 'slide_ready', index, total: deck.slides.length, slideId: slide.id, slide,
-          source: deck.generation?.pageSources?.[slide.id] ?? 'structured',
-          fallback: deck.generation?.fallbackPageIds?.includes(slide.id) ?? false });
+        await send({ type: 'outline_ready', outline: { title, themeId, language, scenario, slides: pages.map(({ slide }) => ({ id: slide.id, title: slide.title })) } });
+        for (const { slide, index } of pages) {
+          await send({ type: 'slide_ready', index, total: deck.slides.length, slideId: slide.id, slide,
+            source: deck.generation?.pageSources?.[slide.id] ?? 'structured',
+            fallback: deck.generation?.fallbackPageIds?.includes(slide.id) ?? false });
+        }
       }
       await send({ type: 'done', deck, ...(!outlineOnly && { plan }) });
     } catch (error) {

@@ -38,11 +38,13 @@ describe('提案草稿', () => {
     const second = createPitchDraftStore('user-2');
     const deck = createSampleSiteSelectionDeck();
     deck.slides[0].title = '';
+    deck.slides[0].locked = true;
     await first.saveDraft({ ...content, deck });
     await second.saveDraft({ ...content, prompt: '另一账号的独立需求' });
     const reopened = createPitchDraftStore('user-1');
     expect(await reopened.getActiveDraftId()).toBe(content.id);
     expect((await reopened.loadDraft(content.id))?.deck?.slides[0].title).toBe('');
+    expect((await reopened.loadDraft(content.id))?.deck?.slides[0].locked).toBe(true);
     expect(await second.loadDraft(content.id)).toMatchObject({ prompt: '另一账号的独立需求' });
     const copied = await reopened.duplicateDraft(content.id);
     expect(copied).toMatchObject({ title: '北京办公室选址（副本）', deck: { title: '北京办公室选址（副本）' }, slideCount: 19 });

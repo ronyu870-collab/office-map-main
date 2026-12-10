@@ -129,17 +129,20 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
   it('supports visual audit auto-fix, undo/redo, custom column removal and one-sentence refine preview', async () => {
     render(<PitchStudioV2Preview initialDeck={deck} />);
 
-    // 1. Visual audit catches missing-photo + long-decimal on slide 1, and auto-fix cleans both
+    // 1. The preview repairs the missing-photo layout without rounding source numbers.
     fireEvent.click(screen.getByText(/处排版可优化/));
     fireEvent.click(screen.getByRole('button', { name: '一键优化' }));
-    expect(screen.queryByText(/处排版可优化/)).toBeNull();
-    expect(screen.getByDisplayValue('157.56 元/㎡/月')).toBeInTheDocument();
+    const preview = screen.getByRole('region', { name: '改稿预览' });
+    expect(screen.getByRole('textbox', { name: '页面标题' }).closest('article')).toHaveAttribute('data-variant', 'photo-left');
+    fireEvent.click(within(preview).getByRole('button', { name: '应用改动' }));
+    expect(screen.getByRole('textbox', { name: '页面标题' }).closest('article')).toHaveAttribute('data-variant', 'data-only');
+    expect(screen.getByDisplayValue('157.5555 元/㎡/月')).toBeInTheDocument();
 
     // 2. Undo restores previous state, redo reapplies
     fireEvent.click(screen.getByRole('button', { name: '撤销' }));
-    expect(screen.getByDisplayValue('157.5555 元/㎡/月')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '页面标题' }).closest('article')).toHaveAttribute('data-variant', 'photo-left');
     fireEvent.click(screen.getByRole('button', { name: '重做' }));
-    expect(screen.getByDisplayValue('157.56 元/㎡/月')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '页面标题' }).closest('article')).toHaveAttribute('data-variant', 'data-only');
 
     // 3. Bottom one-sentence refine previews adding a slide, applies cleanly, and can be undone
     fireEvent.change(screen.getByLabelText('一句话改稿要求'), { target: { value: '加一页讲周边商业配套' } });

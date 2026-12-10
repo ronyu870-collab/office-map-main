@@ -598,14 +598,17 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }
 
   async function generate(current: PitchDraftContent, plan: PitchOutlinePlan, signal: AbortSignal, guided = false) {
-    if (current.deck && !window.confirm('重新生成会替换当前成稿中的手动修改。继续生成？')) return;
+    const priorDeck = current.deck?.slides.some(page => page.locked) ? pitchDeckSchema.parse(current.deck) : undefined;
+    if (current.deck && !window.confirm(priorDeck ? '按新大纲更新未锁定页面，保留锁页和原位置。继续生成？'
+      : '重新生成会替换当前成稿中的手动修改。继续生成？')) return;
     const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
     const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : { ...plan };
     if (scenario === 'general-document') confirmed.documentMode = current.documentMode ?? plan.documentMode ?? 'enrich';
     setStage(scenario === 'general-document' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
       : guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     generatedSelection.current = undefined;
-    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed }, signal, event => {
+    const next = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed,
+      ...(priorDeck && { deck: priorDeck, regenerateLocked: true, applyEditedOutline: true }) }, signal, event => {
       if (signal.aborted) return;
       if (event.type === 'evidence_ready') setStage('正在生成整套 PPT…');
       if (event.type === 'outline_ready') setGeneratingDeck({ outline: event.outline, pages: new Map() });
@@ -615,6 +618,10 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       }
     }));
     signal.throwIfAborted();
+    if (priorDeck && (priorDeck.sourceReceipt && priorDeck.sourceReceipt !== next.sourceReceipt
+      || priorDeck.slides.some((page, index) => page.locked && JSON.stringify(page) !== JSON.stringify(next.slides[index])))) {
+      throw new Error('重新生成未能保留锁页位置、内容或来源。当前成稿已保留。');
+    }
     edit({ plan: confirmed, deck: next, generatedFrom: confirmed, language: confirmed.language, tone: confirmed.tone,
       pageCount: current.pageCount ?? confirmed.pageCount, matchesPlan: true, briefChanged: undefined, step: 'deck', activeSlideId: generatedSelection.current, refineHistory: undefined }, true);
     setEdition(value => value + 1);

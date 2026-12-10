@@ -13,7 +13,7 @@ import type { PitchDataPort } from '../server-data';
 import type { PitchSlide } from '../types';
 import type { PitchMarketSource } from '../market-request';
 import type { PitchGeneratedSources } from '../planner';
-import { extendPitchSourceReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '../server-source-receipt';
+import { extendPitchSourceReceipt, issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '../server-source-receipt';
 
 const mock = vi.hoisted(() => ({ ports: {} as PitchDataPort, audit: vi.fn(), render: vi.fn(), actorId: 'fixture-actor' }));
 vi.mock('server-only', () => ({}));
@@ -42,6 +42,31 @@ const pin = {
   origin: { type: 'stacking-snapshot' as const, buildingId, selection: { towerIds: [towerId] } },
 };
 afterEach(() => vi.unstubAllEnvs());
+
+it('锁页重做允许已签行情的一组指标和期间子集，拒绝新增季度、商圈、指标或期间', () => {
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'local-test-signing-key');
+  const { deck, plan } = createPitchPreset('law-firm');
+  const market: PitchMarketSource = { period: '2026-Q2', submarkets: ['CBD', '望京'], series: [
+    { name: 'CBD', metric: 'rent', periods: ['2026-Q1', '2026-Q2'] },
+    { name: 'CBD', metric: 'vacancy', periods: ['2026-Q2'] },
+    { name: '望京', metric: 'rent', periods: ['2026-Q1', '2026-Q2'] },
+  ] };
+  const actual: PitchGeneratedSources = { buildingIds: [], topics: [], market };
+  const signed = issuePitchSourceReceipt(deck, plan, actual, mock.actorId);
+  const previous = readPitchSourceReceipt(signed, mock.actorId);
+  const rent = { name: '望京', metric: 'rent' as const, periods: ['2026-Q2'] };
+  const subset = { ...market, submarkets: ['望京'], series: [rent] };
+  const regenerate = (market: PitchMarketSource) => issuePitchRegenerationReceipt(signed, plan, { ...actual, market }, mock.actorId, previous);
+  expect(regenerate(subset)).toBe(signed);
+  expect(regenerate({ ...market, submarkets: [...market.submarkets].reverse(), series: [...market.series].reverse() })).toBe(signed);
+  for (const outside of [
+    { ...subset, period: '2026-Q3' },
+    { ...subset, submarkets: ['中关村'] },
+    { ...subset, series: [{ ...rent, name: '中关村' }] },
+    { ...subset, series: [{ ...rent, metric: 'vacancy' as const }] },
+    { ...subset, series: [{ ...rent, periods: ['2025-Q4', '2026-Q2'] }] },
+  ]) expect(() => regenerate(outside)).toThrow('PITCH_SOURCE_CHANGED');
+});
 
 function post(plan: unknown, deck: unknown) {
   return POST(new Request('https://example.test/api/intelligence/pitch/v2/download', {

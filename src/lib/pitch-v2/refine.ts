@@ -1,7 +1,7 @@
 import { loadMediaCatalog } from '@/src/lib/media-library/catalog';
 import { configuredMediaPrefix } from '@/src/lib/media-library/urls';
 import { pitchSlideImages } from './image-source';
-import { assignDeckMedia } from './deck-media';
+import { assignDeckMedia, pitchMediaBlock } from './deck-media';
 import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from './business-slides';
 import { stripPitchOfficeBudgets } from './brief-material';
@@ -19,8 +19,9 @@ import { pitchTopicGuidance, type PitchWritingPort } from './planner';
 import { createCommercialTemplate, isCommercialKind } from './commercial-templates';
 import { ensureEnglishPitchContent, localizePitchContent, localizedTerm } from './localized-copy';
 import { inferPitchTone, pitchCopy, type PitchLanguage, type PitchTone } from './locale';
-import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
-import { autoFixPitchDeck, fitGeneratedPitchDeck, hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
+import { pitchDeckSchema, pitchSlideSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
+import { auditPitchDeck, fitGeneratedPitchDeck, hasPitchVisualRegression, healPitchDeck, preservesPitchFigures, splitPitchDeckPage,
+  type PitchVisualCompressionWriter, type PitchVisualSplitWriter } from './visual-audit';
 import { isNonOfficePitchScenario, pitchScenarioSchema, resolvePitchScenario, type PitchScenario } from './scenarios';
 import { collectPitchGaps, isRefineSourcePage } from './refine-gaps';
 import { MAX_REFINE_CONTEXT_TURNS, sanitizeRefineTurn } from './refine-history';
@@ -29,10 +30,10 @@ import { canRestructureRefineSlide, fillRefineGap, mergeRefineSlides, preservesR
 import { applyPitchDeckPatches, pitchRefinePatchPlanSchema, refinePatchEvidence, refinePatchFactLedger,
   type DeckPatch, type PitchRefinePatchContext } from './refine-patches';
 import { compactCatalogForScenario } from './layout-catalog';
-import { compactFactLedger, type VerifiedFactLedger } from './fact-ledger';
+import { buildVerifiedFactLedger, compactFactLedger, type VerifiedFactLedger } from './fact-ledger';
 import { deckEditGuideSchema, makeDeckEditGuide, runPitchRefineWorkers, type DeckEditGuide, type PitchRefineCoordinator } from './refine-coordinator';
 import type { PitchRefineProgress } from './refine-stream';
-import { permitsDataPresentation, preservesRefineData, refinePresentationOptions, requestsDataPresentation } from './refine-data';
+import { applyDataPresentation, permitsDataPresentation, preservesRefineData, refinePresentationOptions, requestsDataPresentation } from './refine-data';
 import { fetchRefineEvidence, refineEvidenceTopic, type RefineEvidenceReader, type RefineEvidenceSelection } from './refine-evidence';
 import type { PitchEvidenceReference } from './evidence-contract';
 import { isReadOnlyNotePage, notePageLedger } from './refine-notes-evidence';
@@ -56,6 +57,8 @@ export const refineRequestSchema = z.object({
   scenario: pitchScenarioSchema.optional(),
   history: z.array(refineTurnSchema).transform(history => history.slice(-MAX_REFINE_CONTEXT_TURNS)).optional(),
   gapPath: z.string().min(1).max(256).optional(),
+  visualRepair: z.literal(true).optional(),
+  block: z.strictObject({ path: z.string().min(1).max(180), action: z.enum(['concise', 'strengthen', 'relayout', 'replace-image']) }).optional(),
 });
 
 export type RefinePitchRequest = z.infer<typeof refineRequestSchema>;
@@ -77,6 +80,7 @@ export type PitchRefineWritingPort = (input: {
   noteEvidence?: string;
   noteFacts?: ReturnType<typeof compactFactLedger>;
   shortenField?: true;
+  blockEvidence?: string;
 }) => Promise<unknown>;
 
 export interface RefinePitchResult {
@@ -367,6 +371,8 @@ function addDetailFromNotes(slide: PitchSlide, language?: PitchLanguage): PitchS
 export async function refinePitchDeck(
   input: RefinePitchRequest,
   options: { write?: PitchRefineWritingPort; documentWrite?: PitchWritingPort; signal?: AbortSignal;
+    writeVisualCompression?: PitchVisualCompressionWriter; splitVisualPage?: PitchVisualSplitWriter;
+    replaceImage?: (slide: PitchSlide, path: string) => Promise<PitchSlide | undefined>;
     loadFactLedger?: (input?: { noteSlides: readonly PitchSlide[] }) => Promise<VerifiedFactLedger | undefined>; coordinate?: PitchRefineCoordinator;
     fetchEvidence?: RefineEvidenceReader; selectEvidence?: RefineEvidenceSelection;
     captureEvidence?: (reference: PitchEvidenceReference) => void;
@@ -375,7 +381,7 @@ export async function refinePitchDeck(
   const { signal } = options;
   signal?.throwIfAborted();
   const { deck, activeSlideId, instruction: rawInstruction, scope: requestedScope, scenario: requestedScenario,
-    history: submittedHistory = [], gapPath, documentSource } = refineRequestSchema.parse(input);
+    history: submittedHistory = [], gapPath, documentSource, block, visualRepair } = refineRequestSchema.parse(input);
   const cleaned = cleanPitchText(rawInstruction);
   const instruction = cleaned.text;
   const explicitSlide = /(?:这|这一|当前|本)页|\b(?:this|current) slide\b/i.test(instruction);
@@ -403,8 +409,9 @@ export async function refinePitchDeck(
   const reject = (summary: string): RefinePitchResult => ({
     deck: withFallback(deck), summary, changes: [], affectedSlideIds: [], mode: 'structured', focusSlideId: active.id, rejected: true,
   });
+  if (scope === 'slide' && active.locked) return reject(tr('本页已锁定，解锁后可调整。', 'Unlock this slide to edit it.'));
   const finish = async (proposed: PitchDeck, summary: string, focusSlideId = active.id,
-    mode: RefinePitchResult['mode'] = 'structured', appliedScope = scope): Promise<RefinePitchResult> => {
+    mode: RefinePitchResult['mode'] = 'structured', appliedScope = scope, preserveMedia = false): Promise<RefinePitchResult> => {
     await options.onProgress?.({ type: 'stage', stage: 'validation' });
     const before = new Map(deck.slides.map(slide => [slide.id, slide]));
     const keepPageIds = new Set(proposed.slides.flatMap(slide => {
@@ -412,7 +419,7 @@ export async function refinePitchDeck(
       return isRefineSourcePage(slide) || prior?.kind === slide.kind && JSON.stringify(pitchSlideImages(prior)) === JSON.stringify(pitchSlideImages(slide))
         ? [slide.id] : [];
     }));
-    if (proposed.slides.some(slide => !keepPageIds.has(slide.id))) {
+    if (!preserveMedia && proposed.slides.some(slide => !keepPageIds.has(slide.id))) {
       const assets = configuredMediaPrefix() ? await loadMediaCatalog() : [];
       proposed = assignDeckMedia(proposed, { assets, keepPageIds, title: proposed.title });
     }
@@ -423,9 +430,10 @@ export async function refinePitchDeck(
       'This edit would cause layout issues. Shorten the copy and try again.',
     ));
     const final = new Map(result.data.slides.map(slide => [slide.id, slide]));
-    if (deck.slides.some(slide => {
+    if (deck.slides.some((slide, index) => {
       const next = final.get(slide.id);
       return isRefineSourcePage(slide) ? JSON.stringify(next) !== JSON.stringify(slide)
+        || Boolean(slide.locked && result.data.slides[index]?.id !== slide.id)
         : next && (!preservesRefineData(slide, next) || !preservesRefineFunnel(slide, next)
           || refinePresentationOptions(slide) && next.sourceNote !== slide.sourceNote);
     })) return reject(tr('来源页与原有数据需保留，已恢复本次修改前的内容。', 'Source pages and underlying data must be preserved. Your draft is intact.'));
@@ -447,6 +455,85 @@ export async function refinePitchDeck(
     return !safe.privateMaterial && !safe.redactedContact && !isRefineContactLabel(safe.text) && !stripPitchOfficeBudgets(safe.text, !nonOffice).removed
       && (!nonOffice || !officePitchContent.test(safe.text)) && (allowNotes || !privateNotes.some(note => value.normalize('NFKC').includes(note)));
   };
+  const visual = async () => {
+    const hasFixedPosition = deck.slides.some(slide => slide.locked);
+    const eligible = scope === 'slide' ? new Set([active.id]) : undefined;
+    const needsWriter = options.writeVisualCompression && !deck.modelWithheld && !deck.privateBrief
+      && auditPitchDeck(deck).some(issue => issue.kind === 'text-overflow' && (!eligible || eligible.has(issue.slideId)));
+    const result = await healPitchDeck(deck, {
+      eligible,
+      allowSplit: scope === 'deck' && !hasFixedPosition,
+      write: options.writeVisualCompression, split: options.splitVisualPage,
+      ledger: needsWriter ? await options.loadFactLedger?.() : undefined, signal,
+    });
+    return finish(result.deck, result.fixes.length
+      ? tr('已优化排版，保留原有事实与数字。', 'Improved the layout and preserved source facts and figures.')
+      : tr('当前页面没有可自动调整的排版问题。', 'There are no layout issues that can be fixed automatically.'));
+  };
+  if (visualRepair) return visual();
+
+  if (block) {
+    const noChange = () => reject(tr('此内容未找到合适的调整，已保留原稿。', 'Your original was preserved. No suitable edit was found.'));
+    if (requestedScope !== 'slide' || gapPath || isRefineSourcePage(active)) return noChange();
+    const accepted = await (async () => {
+      if (block.action === 'replace-image') {
+        if (!pitchMediaBlock(active, block.path)) return;
+        return options.replaceImage?.(active, block.path);
+      }
+      if (block.action === 'relayout') {
+        if (block.path === 'chart' || block.path === 'chart.type') {
+          if (active.kind !== 'chart-insight') return;
+          const choices = ['horizontal-bar', 'bar', 'line', 'stacked-bar'] as const;
+          const current = choices.indexOf(active.chart.type as (typeof choices)[number]);
+          for (let offset = 1; offset < choices.length; offset++) {
+            const next = applyDataPresentation(active, { chartType: choices[(current + offset) % choices.length] }, () => false);
+            if (next && !hasPitchVisualRegression(deck, { ...deck, slides: deck.slides.map(slide => slide.id === active.id ? next : slide) })) return next;
+          }
+          return;
+        }
+        if (block.path !== 'variant') return;
+        for (const variant of pitchVariants[active.kind]) {
+          if (variant === active.variant) continue;
+          const next = pitchSlideSchema.safeParse({ ...active, variant });
+          if (next.success && preservesRefineData(active, next.data)
+            && !hasPitchVisualRegression(deck, { ...deck, slides: deck.slides.map(slide => slide.id === active.id ? next.data : slide) })) return next.data;
+        }
+        return;
+      }
+      const slots = collectEditableSlots(active, nonOffice);
+      const slot = slots.find(item => item.path === block.path && safeText(item.text) && item.text.trim());
+      if (!slot) return;
+      if (!options.write || deck.modelWithheld) {
+        if (block.action !== 'concise') return;
+        const value = slot.text.replace(/^(?:值得注意的是|综上所述|需要说明的是)[，,：:\s]*/u, '').replace(/[ \t]{2,}/g, ' ').trim();
+        return applySlotUpdates(active, { [slot.path]: value }, nonOffice, { language: deck.language, propertyEvidence: slot.text }).slide;
+      }
+      const evidence = (deck.privateBrief ? [slot] : slots.filter(item => safeText(item.text)))
+        .map(item => item.text).join('\n');
+      const output = await askRefineWriter(options.write, { scope: 'slide', slots: [slot], scenario, language: deck.language,
+        instruction: block.action === 'concise' ? '精简这一处，保留原判断及所有事实和限定条件。'
+          : '强化这一处的论证。先给结论，紧贴原稿已给证据，保留原判断与限定条件。',
+        ...(block.action === 'strengthen' && !deck.privateBrief && { blockEvidence: evidence.slice(0, 1800) }), signal });
+      if (!output || typeof output !== 'object' || Object.keys(output).some(key => key !== slot.path)) return;
+      const value = (output as Record<string, unknown>)[slot.path];
+      if (typeof value !== 'string' || !safeText(value)
+        || block.action === 'concise' && (value.length >= slot.text.length || !preservesPitchFigures(slot.text, value))) return;
+      const boundary = { language: deck.language, propertyEvidence: evidence };
+      const ledger = buildVerifiedFactLedger({ sourceText: evidence, language: deck.language });
+      // Prefer the original clause validator. A quantified rewrite also has to match the fact ledger and original figures.
+      if (safeRefinedText(value, slot.text, slot.maxLength, evidence, boundary)
+        || preservesPitchFigures(slot.text, value) && groundedDocumentCopy(value, evidence, deck.language, { factLedger: ledger })
+          && value.trim().length <= slot.maxLength && !/[\r\n]/.test(value)) {
+        const updated = structuredClone(active);
+        visitCopy(updated, (path, text) => path === slot.path ? value.trim() : text, nonOffice);
+        return updated;
+      }
+    })();
+    if (!accepted || JSON.stringify(accepted) === JSON.stringify(active)) return noChange();
+    return finish({ ...deck, slides: deck.slides.map(slide => slide.id === active.id ? accepted : slide) },
+      tr('已准备本处调整。', 'This edit is ready to preview.'), active.id,
+      options.write && !deck.modelWithheld && (block.action === 'concise' || block.action === 'strengthen') ? 'ai' : 'structured', 'slide', true);
+  }
   const localInstructions: string[] = [];
   const history = submittedHistory.flatMap<PitchRefineTurn>(turn => {
     const cleaned = sanitizeRefineTurn(turn, privateNotes);
@@ -807,14 +894,16 @@ export async function refinePitchDeck(
   if (recover && requestedTotal >= 1 && requestedTotal <= 30) {
     const before = deck.slides.length;
     try {
-      const sourcePlan = { ...documentSource, pageCount: requestedTotal, language: deck.language ?? 'zh',
+      const sourcePlan = { ...documentSource, ...(deck.modelWithheld && { modelWithheld: true as const }),
+        pageCount: requestedTotal, language: deck.language ?? 'zh',
         themeId: deck.themeId, tone: deck.tone };
       const original = buildDocumentPresentation(sourcePlan);
       if (original.slides.length !== requestedTotal) return reject(tr(
         `当前 ${before} 页，目标 ${requestedTotal} 页。原稿可整理为 ${original.slides.length} 页。可返回需求补充章节、例子或执行细节，或按 ${original.slides.length} 页重试。`,
         `Current: ${before} slides. Target: ${requestedTotal}. The source supports ${original.slides.length}. Add sections, examples or implementation details, or retry with ${original.slides.length}.`,
       ));
-      const write = options.documentWrite && ((input: Parameters<PitchWritingPort>[0]) => options.documentWrite!({ ...input, signal }));
+      const write = !sourcePlan.modelWithheld && options.documentWrite
+        ? (input: Parameters<PitchWritingPort>[0]) => options.documentWrite!({ ...input, signal }) : undefined;
       const result = original.translationSources.size
         ? await translateDocumentPages(original.slides, original.translationSources, write)
         : await enrichPitchDocument(original.slides, original, sourcePlan, write);
@@ -962,12 +1051,7 @@ export async function refinePitchDeck(
 
   const layoutRequested = refineLayoutIntent.test(instruction);
   if (layoutRequested && !explicitRewrite && /优化排版|视觉体检|optimi[sz]e.{0,20}layout/i.test(instruction)) {
-    const eligible = (scope === 'deck' ? deck.slides : [active]).filter(slide => !isRefineSourcePage(slide));
-    const optimized = eligible.reduce((current, slide) => {
-      const result = autoFixPitchDeck(current, slide.id, { preserveNumbers: true });
-      return result.fixes.length && !hasPitchVisualRegression(current, result.deck) ? result.deck : current;
-    }, deck);
-    if (optimized !== deck) return finish(optimized, tr('已优化排版，保留原有事实与数字。', 'Improved layout and retained the original facts and figures.'));
+    return visual();
   }
   const layoutSlide = layoutRequested ? switchRefineLayout(deck, active, instruction) : active;
   if (layoutRequested && explicitRewrite && layoutSlide === active) return reject(tr(

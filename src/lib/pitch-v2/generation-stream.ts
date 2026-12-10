@@ -9,6 +9,7 @@ export type PitchSlideReady = {
   type: 'slide_ready';
   index: number;
   slideId: string;
+  afterSlideId?: string;
   total: number;
   slide: PitchSlide;
   source: 'ai' | 'structured';

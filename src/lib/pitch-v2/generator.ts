@@ -37,7 +37,7 @@ import { pairedMarketObservation, scenarioInsightGuidance, writeScenarioInsights
 import { resolvePitchScenario } from './scenarios';
 import type { PitchBuilding, PitchDataPort } from './server-data';
 import { isConsultingDiagramKind, pitchDeckSchema, type LeaseCostCandidate, type PitchDeck, type PitchMedia, type PitchSlide, type SlideKind } from './types';
-import { fitGeneratedPitchDeck } from './visual-audit';
+import { fitGeneratedPitchDeck, healPitchDeck, type PitchVisualCompressionWriter, type PitchVisualSplitWriter } from './visual-audit';
 import type { PitchGenerationProgress } from './generation-stream';
 
 type SlideOf<K extends SlideKind> = Extract<PitchSlide, { kind: K }>;
@@ -699,6 +699,9 @@ type GenerationOptions = PitchEngineOptions & {
   signal?: AbortSignal;
   onlySlideId?: string;
   excludeMediaUrls?: Iterable<string>;
+  writeVisualCompression?: PitchVisualCompressionWriter;
+  splitVisualPage?: PitchVisualSplitWriter;
+  allowVisualSplit?: boolean;
 };
 
 async function generatePages<T, R>(items: readonly T[], signal: AbortSignal | undefined,
@@ -717,7 +720,7 @@ async function generatePages<T, R>(items: readonly T[], signal: AbortSignal | un
 }
 
 export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: PitchDataPort, options: GenerationOptions = {}): Promise<PitchDeck> {
-  const { signal, onProgress, onlySlideId } = options;
+  const { signal, onProgress, onlySlideId, allowVisualSplit = true, writeVisualCompression, splitVisualPage } = options;
   signal?.throwIfAborted();
   const originalWrite = options.write;
   const writePage: PitchEngineOptions['write'] = originalWrite && (input => {
@@ -737,11 +740,38 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       slides: slides.map(({ id, title }) => ({ id, title })) } });
   };
   const emitted = new Set<string>();
+  const fallbackIds = new Set<string>();
+  const visualParents = new Map<string, string>();
+  const visualIds = new Set(plan.slides.map(({ id }) => id));
+  const healed = new Set<string>();
+  const healGenerated = async (deck: PitchDeck, options: Pick<NonNullable<Parameters<typeof healPitchDeck>[1]>, 'eligible' | 'protectedPageIds' | 'ledger' | 'resolveLedger'> = {}) => {
+    const originals = new Set(deck.slides.map(({ id }) => id));
+    const eligible = new Set(deck.slides.filter(({ id }) => !healed.has(id) && (!options.eligible || options.eligible.has(id))).map(({ id }) => id));
+    if (!eligible.size) return deck;
+    const result = await healPitchDeck(deck, { ...options, eligible, reservedPageIds: visualIds, signal,
+      allowSplit: !onlySlideId && allowVisualSplit, write: writeVisualCompression, split: splitVisualPage });
+    let parent: string | undefined;
+    for (const { id } of result.deck.slides) {
+      healed.add(id);
+      if (originals.has(id)) parent = id;
+      else if (parent) {
+        visualIds.add(id);
+        visualParents.set(id, parent);
+        if (fallbackIds.has(parent)) fallbackIds.add(id);
+      }
+    }
+    return result.deck;
+  };
+  const sourceVisualParents = (aiPages: Set<string>) => {
+    for (const [id, parent] of visualParents) if (aiPages.has(parent)) aiPages.add(id);
+  };
   const slideReady = async (page: PitchSlide, index: number, total: number, generation: PitchDeck['generation']) => {
     if (!onProgress || emitted.has(page.id)) return;
     const slide = pitchDeckSchema.parse({ title: page.title, slides: [page] }).slides[0];
     emitted.add(page.id);
-    await publish({ type: 'slide_ready', index, total, slideId: slide.id, slide,
+    // Existing slots keep their outline indexes while added pages carry the insertion anchor.
+    const afterSlideId = visualParents.get(slide.id);
+    await publish({ type: 'slide_ready', index, total, slideId: slide.id, slide, ...(afterSlideId && { afterSlideId }),
       source: generation?.pageSources?.[slide.id] ?? 'structured',
       fallback: generation?.fallbackPageIds?.includes(slide.id) ?? false });
   };
@@ -759,13 +789,14 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     signal?.throwIfAborted();
     return deck;
   };
-  const fallbackIds = new Set<string>();
-
   ports = pitchSourcePorts(ports, plan.commercialSources);
   const confirmed = pitchOutlinePlanSchema.parse(plan);
   const cleaned = cleanPitchIntake(confirmed.intake, confirmed.prompt);
   const intakeProvided = Boolean(cleaned.intake?.answers.length || cleaned.intake?.materials.length);
   const guided = confirmed.authoring === 'guided';
+  if (cleaned.privateMaterial || (!guided && confirmed.briefMaterial) || confirmed.briefMaterial?.review?.includes('private-boundary')) {
+    confirmed.privateBrief = true;
+  }
   const sourceBound = Boolean(confirmed.handoff || confirmed.projectId || confirmed.handoffFingerprint || confirmed.candidates.length
     || confirmed.slides.some(slide => slide.aiEvidence || slide.handoffEvidence));
   const scenario = resolvePitchScenario(`${confirmed.prompt}\n${pitchIntakeText(cleaned.intake)}`, confirmed.scenario, false, guided && !sourceBound);
@@ -880,14 +911,26 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
           : document.sectionTitles.get(slide.sourcePageIds[0]) ?? source.get(slide.sourcePageIds[0])?.title ?? slide.title);
       }
     }
-    const fitted = fitGeneratedPitchDeck(pitchDeckSchema.parse({
+    const documentDeck = pitchDeckSchema.parse({
       slides: reorganized ? orderDocumentNavigation(written.slides, sections) : written.slides, generation: documentStatus, title: (translatedCover ? translatedCover.title : safe(confirmed.title)) || fallback,
       themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
       scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined, modelWithheld: confirmed.modelWithheld,
-    }));
+    });
+    // The faithful document renderer paginates timelines and keeps raw URL targets in notes.
+    const originalFormatting = new Set(documentDeck.slides.flatMap(slide => source.has(slide.id) && !slide.locked && !slide.sourcePageIds
+      && (slide.kind === 'timeline' || slide.kind === 'comparison') ? [slide.id] : []));
+    const formatted = fitGeneratedPitchDeck(documentDeck, originalFormatting, { sourceFormattingOnly: true,
+      allowPagination: !onlySlideId && allowVisualSplit });
+    const documentIds = new Set(document.slides.map(({ id }) => id));
+    const sourceFormattingIds = formatted.slides.flatMap(({ id }) => documentIds.has(id) || /-cont(?:-2)*$/.test(id) ? [id] : []);
+    const fitted = await healGenerated({ ...formatted, slides: balancePitchRhythm(formatted.slides) }, {
+      protectedPageIds: new Set([...sourceFormattingIds, ...locked]),
+      ledger: buildVerifiedFactLedger({ plan: confirmed, sourceText: document.source }),
+    });
     const slidesWithNotes = withDocumentSpeakerNotes(fitted.slides, document.slides, document.sectionTitles, confirmed.language);
     const aiPages = new Set(Object.entries(fitted.generation?.pageSources ?? {}).flatMap(([id, source]) => source === 'ai' ? [id] : []));
-    return remainingPages(withPageSources({ ...fitted, slides: balancePitchRhythm(slidesWithNotes) }, aiPages,
+    sourceVisualParents(aiPages);
+    return remainingPages(withPageSources({ ...fitted, slides: slidesWithNotes }, aiPages,
       documentStatus, written.slides));
   }
   let privateFields = cleaned.privateMaterial;
@@ -912,7 +955,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     return { ...slide, title: presentationCopy(slide.title, defaults.title), purpose: presentationCopy(slide.purpose, defaults.purpose),
       customTopic: slide.customTopic && presentationCopy(slide.customTopic) || undefined };
   });
-  const privateBrief = Boolean(confirmed.privateBrief || (!guided && confirmed.briefMaterial) || privateFields);
+  const privateBrief = Boolean(confirmed.privateBrief || privateFields);
   confirmed.intake = cleaned.intake;
   if (privateBrief && !internal) confirmed.clientSummary = modelPitchBrief(confirmed.clientSummary) || fallback;
   const writer = confirmed.modelWithheld ? undefined : writePage;
@@ -956,18 +999,25 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
         const page = assign ? assign(rendered, finish([rendered], true), index) : rendered;
         const fallback = Boolean(prepared.fallback || prepared.failedPages.has(draft.id));
         if (fallback) fallbackIds.add(page.id);
-        await slideReady(business.language === 'en' ? ensureEnglishPitchContent(page) : page, index, targets.length,
+        const localized = business.language === 'en' ? ensureEnglishPitchContent(page) : page;
+        const repaired = await healGenerated(finish([localized], true), { ledger: factLedger });
+        sourceVisualParents(aiPages);
+        await slideReady(repaired.slides[0], index, targets.length,
           { engineMode: prepared.engineMode, pageSources: { [page.id]: aiPages.has(page.id) ? 'ai' : 'structured' },
             fallbackPageIds: fallback ? [page.id] : [] });
-        return page;
-      }) : targets.map(draft => render(draft, writing));
+        return repaired.slides;
+      }).then(groups => groups.flat()) : targets.map(draft => render(draft, writing));
     const generation = {
       engineMode: aiPages.size || insights?.copy.size || writing.engineMode === 'ai' ? 'ai' as const : 'structured' as const,
       ...(writing.fallback || insights?.fallback || confirmed.generationFallback || fallbackIds.size ? { fallback: true as const } : {}),
       ...(fallbackIds.size ? { fallbackPageIds: [...fallbackIds] } : {}),
     } as const;
-    const deck = withPageSources(finish(pages, true), aiPages, generation, pages);
-    return remainingPages(withPageSources(fitGeneratedPitchDeck(confirmed.language === 'en' ? ensureEnglishPitchContent(deck) : deck), aiPages, generation, pages), streaming);
+    const deck = finish(pages, true);
+    const localized = confirmed.language === 'en' && !streaming ? ensureEnglishPitchContent(deck) : deck;
+    const illustrated = streaming ? localized : assignDeckMedia(localized, await mediaOptions());
+    const fitted = await healGenerated(illustrated, { ledger: factLedger });
+    sourceVisualParents(aiPages);
+    return remainingPages(withPageSources(fitted, aiPages, { ...generation, ...(fallbackIds.size && { fallbackPageIds: [...fallbackIds] }) }, pages), true);
   }
   const intent = pitchIntent(confirmed.prompt, pitchIntakeText(confirmed.intake), confirmed.scenario, guided && !sourceBound);
   confirmed.scenario ??= intent.scenario;
@@ -1305,6 +1355,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   ]);
   const mediaContext = { ...await mediaOptions(authorizedUrls, fixed, sourceMedia), primaryPhotoPages, authorizedAlternatives };
   const assignOfficeMedia = createDeckMediaAssigner(mediaContext);
+  const ledgersByPage = new Map(targets.map(draft => [draft.id, pageLedger(draft)]));
   const streamOfficePages = async () => {
     const written = targets.map(() => Promise.withResolvers<typeof baseWriting>());
     const insightSlots = Object.keys(scenarioInsightGuidance[confirmed.scenario ?? intent.scenario] ?? {});
@@ -1325,12 +1376,14 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       const illustrated = pages.map((page, offset) => assignOfficeMedia(page, mediaDeck, index + offset));
       const fallback = Boolean(writing?.fallback || writing?.failedPages.has(draft.id) || fallbackIds.has(draft.id));
       if (fallback) pages.forEach(({ id }) => fallbackIds.add(id));
-      const page = illustrated[0];
+      const prepared = await healGenerated(finish(illustrated.map(localizePage), false), { protectedPageIds: fixed, ledger: pageLedger(draft) });
+      sourceVisualParents(aiPages);
+      const page = prepared.slides[0];
       if (page && onProgress) {
-        await slideReady(localizePage(page), index, targets.length, { engineMode: 'structured',
+        await slideReady(page, index, targets.length, { engineMode: 'structured',
           pageSources: { [page.id]: aiPages.has(page.id) ? 'ai' : 'structured' }, fallbackPageIds: [...fallbackIds] });
       }
-      return illustrated;
+      return prepared.slides;
     });
     // An insight-dependent render must not hold a slot in the writing pool.
     const [, pages] = await Promise.all([generatePages(targets, signal, async (draft, index) => {
@@ -1342,7 +1395,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   };
   const slides = progressive ? await streamOfficePages() : targets.flatMap(draft => render(draft));
   const model = progressive ? await modelPromise : legacyModel;
-  const explanatory = slides.map(explain);
+  const explanatory = progressive ? slides : slides.map(explain);
   const restricted = retrieval.length > 0 || (privateBrief && guided) || intakeProvided || redactedContact || handoffPages.size > 0 || fixed.size > 0 || byBuilding.size > 0
     || confirmed.slides.some(page => page.aiEvidence || !missingMatch && outlineEvidenceTopic(page));
   const localized = localizePitchDeck(finish(explanatory, restricted, confirmed.handoffFingerprint), confirmed.language);
@@ -1352,18 +1405,17 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     ...(baseWriting?.fallback || model?.fallback || confirmed.generationFallback || fallbackIds.size ? { fallback: true as const } : {}),
     ...(fallbackIds.size ? { fallbackPageIds: [...fallbackIds] } : {}),
   } as const;
-  const assembled = { ...localized, ...(guided && { title: confirmed.title }), slides: localized.slides.map((slide, index) => {
+  const assembled = { ...localized, ...(guided && { title: confirmed.title }), slides: progressive ? slides : localized.slides.map((slide, index) => {
     const manualPurpose = nativeStackingPurpose.get(slide.id);
     return authored.has(slide.id) || slide.id.startsWith(PITCH_EVIDENCE_PAGE_ID) ? explanatory[index] : manualPurpose ? { ...slide, subtitle: manualPurpose } : slide;
   }) };
   const officialBuildingNames = new Set(buildings.map(row => row.name));
-  const deck = confirmed.language === 'en' ? { ...assembled, slides: assembled.slides.map(slide =>
+  const deck = confirmed.language === 'en' && !progressive ? { ...assembled, slides: assembled.slides.map(slide =>
     handoffPages.has(slide.id) || slide.id.startsWith(PITCH_EVIDENCE_PAGE_ID) ? slide : ensureEnglishPitchContent(slide, officialBuildingNames)) } : assembled;
   options.captureSources?.({ buildingIds: buildings.map(({ id }) => id), topics: [...renderedTopics], retrievedEvidence: sourceReferences,
     market: market ? pitchMarketSource([...new Set(marketUses.map(({ name }) => name))], marketUses, marketPeriod ?? market.quarterLabel) : undefined });
-  const sourced = withPageSources(deck, aiPages, generation);
-  const fitted = authored.size || guided
-    ? fitGeneratedPitchDeck(sourced, guided ? new Set(deck.slides.filter(slide => !fixed.has(slide.id)).map(({ id }) => id)) : authored) : sourced;
-  const illustrated = progressive ? fitted : assignDeckMedia(fitted, mediaContext);
-  return remainingPages(withPageSources(illustrated, aiPages, generation, deck.slides), true);
+  const illustrated = progressive ? deck : assignDeckMedia(deck, mediaContext);
+  const fitted = await healGenerated(illustrated, { protectedPageIds: fixed, ledger: factLedger, resolveLedger: slide => ledgersByPage.get(slide.id) });
+  sourceVisualParents(aiPages);
+  return remainingPages(withPageSources(fitted, aiPages, { ...generation, ...(fallbackIds.size && { fallbackPageIds: [...fallbackIds] }) }, deck.slides), true);
 }

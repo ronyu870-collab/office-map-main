@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import { snapshotMediaPrefix } from '@/src/lib/media-library/urls';
 import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
-import { assignDeckMedia } from '../deck-media';
+import { assignDeckMedia, recommendPitchBlockMedia } from '../deck-media';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx, preparePitchImageMark, readPitchImage } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
@@ -30,6 +30,19 @@ afterEach(() => {
 });
 
 describe('Phase 4 pitch media', () => {
+  it('recommends only the selected image, prefers alternate approved building photography and labels references', () => {
+    const real = { src: '/photos/checked.webp', alt: '本楼实景' };
+    const slide: PitchSlide = { id: 'property', kind: 'spotlight', title: '环贸中心展示面适合客户接待', variant: 'photo-left',
+      buildingName: '环贸中心', facts: [{ label: '商圈', value: 'CBD' }], highlights: [{ heading: '接待动线', body: '现场复核前台' }],
+      image: { ...pitchPhotos.cbd, illustrative: true } };
+    const deck: PitchDeck = { title: '接待空间比选', themeId: 'warm-editorial', slides: [slide, cover('first')] };
+    expect(recommendPitchBlockMedia(deck, slide, 'image', mediaSnapshot, [real])).toEqual({ ...slide, image: real });
+    expect(recommendPitchBlockMedia(deck, { ...slide, image: real }, 'image', mediaSnapshot, [])).toBeUndefined();
+    const reference = recommendPitchBlockMedia(deck, slide, 'image', mediaSnapshot, []);
+    expect(reference).toMatchObject({ ...slide, image: { src: expect.stringMatching(/^https:/), illustrative: true } });
+    expect(recommendPitchBlockMedia(deck, slide, 'facts.0.value', mediaSnapshot, [real])).toBeUndefined();
+  });
+
   it('uses the configured and bundled bucket only, with a canonical HTTPS object path', async () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://anotherproject.supabase.co/');
     expect(isPlausiblePitchImage(remote('canonical'))).toBe(true);

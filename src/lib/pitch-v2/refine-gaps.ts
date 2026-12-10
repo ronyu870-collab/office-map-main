@@ -1,10 +1,12 @@
 import { plainPitchText } from './emphasis';
 import { isPitchContactHeader } from './intake';
 import { pitchCopy, type PitchLanguage } from './locale';
-import { isPinnedPitchSourcePage as isRefineSourcePage } from './source-replay';
+import { isPinnedPitchSourcePage } from './source-replay';
 import type { PitchDeck, PitchSlide } from './types';
 
-export { isRefineSourcePage };
+export function isRefineSourcePage(slide: PitchSlide) {
+  return Boolean(slide.locked) || isPinnedPitchSourcePage(slide);
+}
 
 export type PitchGap = {
   id: string;

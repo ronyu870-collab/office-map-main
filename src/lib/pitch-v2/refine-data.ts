@@ -158,6 +158,8 @@ function lockedData(slide: PitchSlide) {
 }
 
 export function preservesRefineData(before: PitchSlide, after: PitchSlide) {
+  if (before.kind === 'chart-insight' && before.variant === 'kpi-band-chart' && before.metrics?.length
+    && after.variant !== 'kpi-band-chart') return false;
   const protectedData = lockedData(before);
   return !protectedData || before.kind === after.kind && JSON.stringify(protectedData) === JSON.stringify(lockedData(after));
 }

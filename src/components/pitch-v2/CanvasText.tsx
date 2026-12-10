@@ -1,6 +1,7 @@
 import { keepPitchAmountsTogether } from '@/src/lib/pitch-v2/text-layout';
 import { visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import { useEffect, useRef, useState } from 'react';
+import { CanvasBlockTrigger, useCanvasTouchSelection } from './CanvasIntelligence';
 import {
   editPlainPitchText, emphasizePitchSelection, pitchTextRuns, plainPitchText,
   replacePitchSelection, simplifyPitchSelection, slicePitchRuns, type PitchTextRun,
@@ -26,18 +27,21 @@ function selectedTop(mirror: HTMLElement, start: number, end: number) {
   }
 }
 
-export function InlineText({ label, value: source = '', placeholder, onChange, inputRef, hideEmpty }: {
+export function InlineText({ label, value: source = '', placeholder, onChange, inputRef, hideEmpty, actionPath }: {
   label: string;
   value?: string;
   placeholder?: string;
   onChange: (value: string) => void;
   hideEmpty?: boolean;
+  actionPath?: string;
   inputRef?: (element: HTMLTextAreaElement | null) => void;
 }) {
   const value = hideEmpty ? visiblePitchCopy(source) ?? '' : source;
   const empty = hideEmpty && !value;
   const hint = placeholder ?? (empty ? label : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
+  const manualTouchEdit = useRef(false);
+  const selectOnTouch = useCanvasTouchSelection();
   const mirror = useRef<HTMLSpanElement>(null);
   const simplified = useRef<{ start: number; before: PitchTextRun[]; after: string }[]>([]);
   const [selection, setSelection] = useState<{ left: number; top: number; start: number; end: number; text: string }>();
@@ -119,6 +123,13 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
   }
 
   return <span className={styles.inlineText} data-emphasized={styled || undefined} data-amount-copy={amountCopy !== plain || undefined} data-empty-copy={empty || undefined}
+    onClick={event => {
+      if (!actionPath || manualTouchEdit.current || event.target !== input.current) return;
+      selectOnTouch(event, { path: actionPath, label, kind: 'text', edit: () => {
+        manualTouchEdit.current = true;
+        input.current?.focus({ preventScroll: true });
+      } });
+    }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSelection(undefined); }}
     onKeyDown={event => {
       if (event.key !== 'Escape' || !active) return;
@@ -131,12 +142,14 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
       run.emphasis ? <strong key={index} className={styles.textEmphasis}>{keepPitchAmountsTogether(run.text)}</strong> : keepPitchAmountsTogether(run.text)) : hint}{'\u200b'}</span>
     <textarea ref={element => { input.current = element; inputRef?.(element); }} rows={1} aria-label={label}
       data-pitch-undo spellCheck={false} placeholder={hint} value={plain}
+      onBlur={() => { manualTouchEdit.current = false; }}
       onSelect={event => readSelection(event.currentTarget)}
       onChange={event => {
         setSelection(undefined);
         simplified.current = [];
         onChange(editPlainPitchText(value, event.target.value));
       }} />
+    {actionPath && !active && <CanvasBlockTrigger path={actionPath} label={label} />}
     {active && <span role="group" aria-label="文字选区" className={styles.selectionBar}
       style={{ left: active.left, top: active.top }} onPointerDown={event => event.preventDefault()}>
       <button type="button" onClick={() => apply('emphasize')}>强调</button>

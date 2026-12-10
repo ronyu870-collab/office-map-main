@@ -172,6 +172,9 @@ export const planRequestSchema = z.strictObject({
 
 export const generateRequestSchema = z.union([
   z.strictObject({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, retrySlideId: id }),
+  z.strictObject({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, regenerateLocked: z.literal(true), applyEditedOutline: z.literal(true).optional() }),
+  z.strictObject({ deck: pitchDeckSchema, retrySlideId: id }),
+  z.strictObject({ deck: pitchDeckSchema, regenerateLocked: z.literal(true) }),
   z.strictObject({ plan: pitchOutlinePlanSchema }),
   z.strictObject({ brief: planRequestSchema }),
 ]);

@@ -1,25 +1,31 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
 import { POST } from './route';
+import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import { issuePitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { layoutPitchPage } from '@/src/lib/pitch-v2/themes';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 
 vi.mock('server-only', () => ({}));
 
-const { write, coordinate, selectEvidence, getMarketTrends, readEvidence, checkPitchAuthority, searchBuildings } = vi.hoisted(() => ({
-  write: vi.fn(), coordinate: vi.fn(), selectEvidence: vi.fn(), getMarketTrends: vi.fn(), readEvidence: vi.fn(), checkPitchAuthority: vi.fn(), searchBuildings: vi.fn(),
+const { write, coordinate, selectEvidence, getMarketTrends, readEvidence, checkPitchAuthority, searchBuildings, readBuildingPhotos, loadMediaCatalog } = vi.hoisted(() => ({
+  write: vi.fn(), coordinate: vi.fn(), selectEvidence: vi.fn(), getMarketTrends: vi.fn(), readEvidence: vi.fn(),
+  checkPitchAuthority: vi.fn(), searchBuildings: vi.fn(), readBuildingPhotos: vi.fn(), loadMediaCatalog: vi.fn(),
 }));
 const permissionRevision = 'a'.repeat(64);
+vi.mock('@/src/lib/media-library/catalog', async original => ({ ...await original<typeof import('@/src/lib/media-library/catalog')>(), loadMediaCatalog }));
 vi.mock('@/src/lib/pitch-v2/server-data', () => ({ checkPitchAuthority }));
 vi.mock('@/src/lib/pitch-v2/http', () => ({
   pitchJson: (value: unknown, status = 200) => Response.json(value, { status }),
   pitchRefineWriting: () => write,
   pitchRefineCoordinating: () => coordinate,
   pitchRefineEvidenceSelection: () => selectEvidence,
+  pitchVisualWriting: () => ({}),
   pitchFailure: (error: Error) => Response.json({ error: '资料已变化', code: error.message }, { status: 409 }),
   withPitchRequest: (handler: (context: unknown) => Promise<Response>) => (request: Request) => handler({
-    request, actor: { actorId: 'fixture-actor' }, authority: { permissionRevision }, ports: () => ({ getMarketTrends, readEvidence, searchBuildings }),
+    request, actor: { actorId: 'fixture-actor' }, authority: { permissionRevision },
+    ports: () => ({ getMarketTrends, readEvidence, searchBuildings, readBuildingPhotos }),
   }),
 }));
 
@@ -34,6 +40,109 @@ const streamRequest = (body: unknown, signal?: AbortSignal) => new Request('http
   method: 'POST', signal, headers: { Accept: 'text/event-stream' }, body: JSON.stringify(body),
 });
 const events = (body: string) => body.trim().split('\n\n').map(event => JSON.parse(event.split('\n')[1].slice(6)));
+
+it('只修改选中的文案块，私密稿件仅送这一槽位', async () => {
+  const first = { ...page(), title: '先明确对外交付与验收安排', speakerNotes: '未披露的谈判底线',
+    points: [{ heading: '验收', body: '完成交付后再复核验收范围' }, { heading: '内部限制', body: '仅供内部核对的底线' }] };
+  const deck = pitchDeckSchema.parse({ ...payload([first, page('second')]).deck, privateBrief: true, scenario: 'executive-report' });
+  write.mockResolvedValue({ 'points.0.body': '交付后复核验收范围' });
+  const response = await POST(new Request('https://example.test/refine', { method: 'POST', body: JSON.stringify({
+    ...payload(), deck, block: { path: 'points.0.body', action: 'concise' }, scope: 'slide', instruction: '精简一句',
+  }) }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ mode: 'ai', affectedSlideIds: ['first'], deck: { slides: [
+    { ...first, points: [{ ...first.points[0], body: '交付后复核验收范围' }, first.points[1]] }, deck.slides[1],
+  ] } });
+  expect(write).toHaveBeenCalledOnce();
+  expect(write.mock.calls[0][0].slots).toEqual([expect.objectContaining({ path: 'points.0.body' })]);
+  expect(JSON.stringify(write.mock.calls)).not.toMatch(/未披露|仅供内部核对/);
+});
+
+it.each([{ locked: true }, { modelWithheld: true }, { path: 'speakerNotes' }])('锁定、禁用模型及非白名单字段均不送模 %j', async flags => {
+  const first = { ...page(), ...(flags.locked && { locked: true }), speakerNotes: '谈判底线' };
+  const deck = { ...payload([first]).deck, modelWithheld: flags.modelWithheld };
+  const response = await POST(new Request('https://example.test/refine', { method: 'POST', body: JSON.stringify({
+    ...payload(), deck, instruction: '精简一句', block: { path: flags.path ?? 'points.0.body', action: 'concise' },
+  }) }));
+  expect(await response.json()).toMatchObject({ rejected: true, deck: { slides: [first] } });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('更换图形保留完整原始系列，拒绝编辑数据路径', async () => {
+  const chart = { type: 'bar', unit: '%', categories: ['2025', '2026'], series: [{ name: '验收率', values: [75, 91.25] }] };
+  const first = { id: 'first', kind: 'chart-insight', variant: 'wide-chart', title: '验收率稳步提升', chart,
+    insights: [{ heading: '经营进展', body: '复核结果后锁定下期目标' }] };
+  const body = { ...payload(), deck: { ...payload().deck, slides: [first] }, instruction: '换一种呈现版式' };
+  const post = (path: string) => POST(new Request('https://example.test/refine', { method: 'POST', body: JSON.stringify({
+    ...body, block: { path, action: 'relayout' },
+  }) }));
+  const result = await (await post('chart')).json();
+  expect(result.deck.slides[0].chart).toMatchObject({ ...chart, type: 'line' });
+  expect(await (await post('chart.series.0.values.0')).json()).toMatchObject({ rejected: true, deck: { slides: [first] } });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('换版式保留已展示的独立图表指标，允许同页调整图形', async () => {
+  const first = { id: 'first', kind: 'chart-insight', variant: 'kpi-band-chart', title: '本季交付验收结果',
+    chart: { type: 'bar', unit: '%', categories: ['2025', '2026'], series: [{ name: '验收率', values: [75, 91.25] }] },
+    metrics: [{ label: '项目总数', value: '37 家' }], insights: [{ heading: '范围', body: '仅统计已验收项目' }] };
+  const body = { ...payload(), deck: { ...payload().deck, slides: [first] }, instruction: '换一种呈现版式' };
+  const post = (block?: { path: string; action: 'relayout' }) => POST(new Request('https://example.test/refine', {
+    method: 'POST', body: JSON.stringify({ ...body, block }),
+  }));
+  for (const block of [{ path: 'variant', action: 'relayout' } as const, undefined]) {
+    const response = await post(block);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ rejected: true, deck: { slides: [first] } });
+  }
+  const result = await (await post({ path: 'chart', action: 'relayout' })).json();
+  expect(result.deck.slides[0]).toMatchObject({ ...first, chart: { ...first.chart, type: 'line' } });
+  const visible = layoutPitchPage(result.deck, result.deck.slides[0], 0).marks.flatMap(mark => mark.kind === 'text' ? [mark.text] : []);
+  expect(visible).toEqual(expect.arrayContaining(['项目总数', '37 家']));
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('替换原稿未保存 image 字段的项目默认配图，并保留其他页', async () => {
+  const first = { id: 'first', kind: 'project-highlights', variant: 'spec-cards', title: '分区调度服务来访团队',
+    projectName: '云廊中心', positioning: '办公总部',
+    specs: [{ label: '面积', value: '500 ㎡' }, { label: '楼层', value: '12 层' }, { label: '朝向', value: '朝南' }],
+    highlights: [{ heading: '办公', body: '集中办公区' }, { heading: '接待', body: '设置前台空间' }, { heading: '会议', body: '预留独立空间' }] };
+  const deck = pitchDeckSchema.parse({ ...payload().deck, slides: [first, page('second')] });
+  const post = (draft = deck) => POST(new Request('https://example.test/refine', { method: 'POST', body: JSON.stringify({
+    ...payload(), deck: draft, instruction: '更换项目配图', block: { path: 'image', action: 'replace-image' },
+  }) }));
+  expect(deck.slides[0]).not.toHaveProperty('image');
+  expect(layoutPitchPage(deck, deck.slides[0], 0).marks).toContainEqual(expect.objectContaining({
+    kind: 'image', media: expect.objectContaining({ src: '/brand/colliers/arch-curved-sky.jpg' }),
+  }));
+  searchBuildings.mockResolvedValue([{ id: 'approved', name: '云廊中心' }, { id: 'unrelated', name: '云廊二期' }]);
+  const approved = { src: '/photos/approved.webp', alt: '项目实景' };
+  readBuildingPhotos.mockResolvedValue([{ buildingId: 'unrelated', dataUrl: '/photos/unrelated.webp', caption: '其他项目' },
+    { buildingId: 'approved', dataUrl: approved.src, caption: approved.alt }]);
+  loadMediaCatalog.mockResolvedValue(mediaSnapshot);
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://pitchrefine.supabase.co');
+  try {
+    const response = await post();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ affectedSlideIds: ['first'], deck: { slides: [{ ...first, image: approved }, deck.slides[1]] } });
+    expect(searchBuildings).toHaveBeenCalledWith({ keyword: '云廊中心', limit: expect.any(Number) });
+    expect(readBuildingPhotos).toHaveBeenCalledWith(['approved']);
+    expect(checkPitchAuthority).toHaveBeenCalledOnce();
+
+    readBuildingPhotos.mockResolvedValue([]);
+    expect(await (await post()).json()).toMatchObject({ affectedSlideIds: ['first'], deck: { slides: [
+      { ...first, image: { src: expect.stringMatching(/^https:/), illustrative: true } }, deck.slides[1],
+    ] } });
+    expect(loadMediaCatalog).toHaveBeenCalledTimes(2);
+
+    expect(await (await post({ ...deck, slides: [{ ...deck.slides[0], locked: true }, deck.slides[1]] })).json()).toMatchObject({ rejected: true });
+    expect(await (await post({ ...deck, slides: [deck.slides[1], { ...deck.slides[1], id: 'first' }] })).json()).toMatchObject({ rejected: true });
+    expect(loadMediaCatalog).toHaveBeenCalledTimes(2);
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it('中止 HTTP 请求时取消写作并返回原改稿失败状态', async () => {
   const controller = new AbortController();

@@ -172,6 +172,28 @@ it('大纲调整完成前阻止提交旧版，成稿使用更新后的页序', a
   expect(JSON.parse(String(request.body)).plan.slides).toEqual(slides);
 });
 
+it('从成稿返回大纲后提交当前锁页，拒绝锁页被覆盖的响应', async () => {
+  const store = createPitchDraftStore(account);
+  const locked = { ...second, locked: true, speakerNotes: '已确认的交接方式' };
+  const original = { ...deck, slides: [first, locked, third] };
+  const editedTitle = '新增交付安排后的复盘';
+  await store.saveDraft({ id: 'stream', title: original.title, step: 'deck', prompt: plan.prompt,
+    plan, generatedFrom: plan, deck: original, scenario: 'project-review', matchesPlan: true });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async () => Response.json({ ...original, title: editedTitle,
+    slides: [first, { ...locked, title: '被错误替换的页面' }, third] }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: editedTitle } });
+  fireEvent.click(screen.getByRole('button', { name: '生成方案' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('当前成稿已保留');
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toMatchObject({ plan: { title: editedTitle },
+    deck: original, regenerateLocked: true, applyEditedOutline: true });
+  expect((await store.loadDraft('stream'))?.deck?.slides[1]).toEqual(locked);
+});
+
 it('整套改稿展示流式进度，取消或中断都保留原稿，完成后等待预览确认', async () => {
   const store = createPitchDraftStore(account);
   await store.saveDraft({ id: 'stream', title: deck.title, step: 'deck', prompt: plan.prompt, plan,

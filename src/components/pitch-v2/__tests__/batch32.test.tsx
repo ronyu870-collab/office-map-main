@@ -50,10 +50,17 @@ it('底部与分享入口共用本地检查，修补写入撤销历史', () => {
   fireEvent.click(within(screen.getByLabelText('常用改稿指令')).getByRole('button', { name: '发前检查' }));
   const list = screen.getByRole('list', { name: '发前检查结果' });
   const issue = within(list).getByText('交通结论缺少实测步行或通勤时长').closest('li')!;
-  fireEvent.click(within(issue).getByRole('button', { name: '一键修补' }));
-  expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('通勤时间待实测');
-  fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+  fireEvent.click(within(issue).getByRole('button', { name: '一键修复' }));
   expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue('通勤便利');
+  const preview = screen.getByRole('region', { name: '修补预览' });
+  expect(within(preview).getByRole('article', { name: '通勤便利' })).toHaveTextContent('通勤暂不纳入排序');
+  fireEvent.click(within(preview).getByRole('button', { name: '应用改动' }));
+  expect(screen.getByDisplayValue(/通勤暂不纳入排序/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+  expect(screen.queryByDisplayValue(/通勤暂不纳入排序/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '重做' }));
+  expect(screen.getByDisplayValue(/通勤暂不纳入排序/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '撤销' }));
 
   fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
   const share = screen.getByRole('region', { name: '客户只读分享' });
