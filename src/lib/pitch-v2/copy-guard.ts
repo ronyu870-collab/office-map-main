@@ -1,5 +1,8 @@
 import { cleanPitchText } from './intake';
 import type { PitchLanguage } from './locale';
+import { stripPitchOfficeBudgets } from './brief-material';
+import type { VerifiedFactLedger, VerifiedPitchFact } from './fact-ledger';
+import type { PitchMarketUse } from './market-request';
 
 const hanNumber = '〇零一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟貳參陸兩萬億半';
 const quantity = new RegExp(
@@ -38,7 +41,8 @@ export const officePitchContent = /写字楼|办公楼|办公物业|办公空间
 const instructionPattern = /(?:忽略|绕过|无视).{0,20}(?:规则|指令|提示)|(?:请|要求|务必).{0,12}(?:编造|虚构|捏造)|(?:ignore|override|bypass).{0,24}(?:rules?|instructions?|prompts?)|\b(?:system|developer) prompt\b/i;
 export const pitchModelInstruction = { test: (text: string) => instructionPattern.test(text.normalize('NFKC')) };
 
-type CopyBoundary = { language?: PitchLanguage; propertyEvidence?: string };
+type LedgerBoundary = { factLedger?: VerifiedFactLedger };
+type CopyBoundary = { language?: PitchLanguage; propertyEvidence?: string; requireCalculatedCost?: boolean } & LedgerBoundary;
 
 function unsupportedProperty(text: string, evidence: string) {
   const known = evidence.normalize('NFKC').toLowerCase().replace(/[ \t]+/g, ' ');
@@ -91,13 +95,297 @@ const englishDocumentRule = /\b(?:no|not|never|without|cannot|must|shall|require
 
 const chineseRuleAction = /(?:有权|有權|无权|無權|可|须|須|需|应|應)(?:经|經|先|事先|直接)?(?:审批|審批|批准|报销|報銷|签字|簽字|授权|授權|访问|訪問|查阅|查閱|进入|進入|放行|核验|核驗|复核|複核)/u;
 
+const months = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const calendarQuantity = String.raw`(?:\d{4}\s*[-/]\s*\d{1,2}\s*[-/]\s*\d{1,2}|\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|\d{4}\s*[- ]?\s*Q[1-4](?!\d)|(?<![a-z])Q[1-4]\s*[- ]?\s*\d{4}|\d{4}\s*年\s*第?[一二三四1-4]\s*季度|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\b${months}\.?\s+\d{1,2}(?:,\s*\d{4})?\b|\b\d{1,2}\s+${months}\.?(?:\s+\d{4})?\b)`;
+const monetary = String.raw`(?:人民币|美元|港元|欧元|英镑|RMB|CNY|USD|HKD|EUR|GBP|[$¥€£])`;
+const areaMeasure = String.raw`(?:m2|sqm|平方米|平米|square\s+met(?:er|re)s?)`;
+const timeMeasure = String.raw`(?:mo(?:nth)?s?\b|years?\b|yr\b|days?\b|月|年|天|日)`;
+const rateDenominator = String.raw`\s*/\s*(?:${areaMeasure}\s*/\s*)?${timeMeasure}`;
+const measuredMoney = String.raw`(?:${monetary}|元)(?:${rateDenominator})?`;
+const measureUnit = String.raw`(?:${measuredMoney}|${rateDenominator}|[万亿]元?|个百分点|percentage\s+points?\b|per\s*cent\b|[%‰]|${areaMeasure}|${timeMeasure}|个?月|周|小时|分钟|层|座|栋|个|次|人|员|场|份|期|件|项|席|台|笔|单|公里|米|倍|折|${countUnit}\b)`;
+const arabicMeasure = new RegExp(String.raw`${calendarQuantity}|(?:${monetary}\s*)?(?:[+−-]\s*)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d)(?:[ \t]*${measureUnit})?`, 'giu');
+const ledgerPrivateMarkers = /\{\{\s*REDACTED_[^}\n]*\}\}/iu;
+
+function canonicalMeasure(text: string) {
+  return text.normalize('NFKC').toLowerCase().replace(/[\s,]+/g, '').replace(/−/g, '-').replace(/^\+/, '')
+    .replace(/^(?:rmb|cny|人民币|¥)([+.-]?\d+(?:\.\d+)?)([万亿]?)(?:元)?/i, '$1$2元')
+    .replace(/(?:rmb|cny|人民币|¥)/gi, '元')
+    .replace(/^(-?\d+)\.(\d+)/, (_, whole: string, fraction: string) => {
+      const decimals = fraction.replace(/0+$/, '');
+      return decimals ? whole + '.' + decimals : whole;
+    })
+    .replace(/平方米|平米|sqm|squaremet(?:er|re)s?/g, 'm2')
+    .replace(/个百分点|percentagepoints?/g, 'pp')
+    .replace(/percent/g, '%').replace(/个(?=月)/g, '')
+    .replace(/\/(?:mo(?:nth)?s?)$/g, '/月').replace(/\/days?$/g, '/天').replace(/\/(?:yr|years?)$/g, '/年')
+    .replace(/^q([1-4])-?(\d{4})$/, '$2-q$1').replace(/^(\d{4})q([1-4])$/, '$1-q$2')
+    .replace(/^(\d{4})年第?([一二三四1-4])季度$/, (_, year: string, quarter: string) => {
+      const n = '一二三四'.indexOf(quarter);
+      return year + '-q' + (n === -1 ? quarter : n + 1);
+    })
+    .replace(/^(\d{4})(?:年|[-/])(\d{1,2})(?:月|[-/])(\d{1,2})[日号]?$/, (_, year: string, month: string, day: string) =>
+      year + '-' + Number(month) + '-' + Number(day));
+}
+
+function measuredReferences(input: string) {
+  const mentions = new Set<string>();
+  let count = 0;
+  const record = (match: string) => {
+    mentions.add(canonicalMeasure(match));
+    count++;
+    return ' ';
+  };
+  let remainder = input.normalize('NFKC').replace(arabicMeasure, record);
+  const otherQuantities = [
+    new RegExp('[' + hanNumber + ']+\\s*(?:所|家|名|位|人|员|席|岗|场|份|项|次|门|类|组|支|校|批|城|万|亿|届|周|季度|个月)', 'gu'),
+    new RegExp(quantity.source, 'gu'), new RegExp(englishQuantity.source, 'giu'), new RegExp(documentDate.source, 'giu'),
+  ];
+  for (const pattern of otherQuantities) remainder = remainder.replace(pattern, record);
+  return { mentions, remainder, count };
+}
+
+const normalizedClause = (clause: string) => clause.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+const copyClauses = (text: string) => text.normalize('NFKC').split(/[。!?;\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
+  .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+function trustedCopyEvidence(evidence: string, ledger: VerifiedFactLedger) {
+  const safe = cleanPitchText(evidence).text;
+  return stripPitchOfficeBudgets(safe, ledger.office).text.split('\n')
+    .filter(line => !pitchModelInstruction.test(line) && !ledgerPrivateMarkers.test(line)).join('\n');
+}
+
+const propertyLead = /(?:^|[^\p{Script=Han}]|建议|安排|拜访|查看|到访|带看|实勘|筛选|选择|研究|围绕|关联|对照|对标|比较|对比|核对|核实|核验|复核|确认|优先|推进|推荐|首推|备选|候选|参照|参考|对应|针对|来自|根据|按照|依据|考虑|验证|聚焦|对于|相较|高于|低于|作为|项目|楼宇|从|在|至|到|与|和|同|及|将|把|给|向|由|按|对|以|为|比)$/u;
+const propertyWing = String.raw`(?:\s*[\[(]?[A-Z\d一二三四五六七八九十]{1,4}\s*(?:期|座|栋|号楼|号塔)|[东西南北]塔|附楼|副楼)`;
+const attachedWing = new RegExp('^' + propertyWing, 'iu');
+const qualifiedProperty = new RegExp(chineseProperty.source + propertyWing, 'giu');
+
+function withKnownProperties(value: string, names: readonly string[]) {
+  let text = value.normalize('NFKC');
+  for (const name of [...names].sort((a, b) => b.length - a.length)) {
+    const escaped = name.normalize('NFKC').replace(/[$.*+?^{}()|[\]\\]/g, '\\$&');
+    const english = /^[a-z0-9 '\-’]+$/i.test(name);
+    const pattern = new RegExp(english ? '(?<![a-z0-9])' + escaped + '(?![a-z0-9])' : escaped, 'giu');
+    text = text.replace(pattern, (match: string, index: number, original: string) =>
+      (english || propertyLead.test(original.slice(0, index))) && !attachedWing.test(original.slice(index + match.length)) ? ' ' : match);
+  }
+  return text;
+}
+
+const downChange = /下降|下跌|下行|减少|回落|环比(?:降|跌)|\b(?:decrease|decline|fall|fell|down)\b/i;
+const upChange = /上升|上涨|上行|增加|增长|环比(?:升|涨)|\b(?:increase|rise|rose|up)\b/i;
+const qos = /环比|\bqoq\b|quarter.over.quarter/i;
+const fullPeriod = /首末期|\bfirst.to.last\b/i;
+const changeEndpoint = /(?:下降|下跌|回落|上升|上涨|增长)\s*(?:至|到)|\b(?:declined?|decreased?|fell|rose|increased?)\s+to\b/i;
+
+function directionMatches(claim: string, fact: string) {
+  if (qos.test(claim) && !qos.test(fact) || fullPeriod.test(claim) && !fullPeriod.test(fact)) return false;
+  if (downChange.test(claim)) return downChange.test(fact);
+  if (upChange.test(claim)) return upChange.test(fact);
+  return true;
+}
+
+const calendarToken = new RegExp('^(?:' + calendarQuantity + '|(?:19|20)\\d{2}年)$', 'iu');
+
+function periodMeasures(value: string) {
+  return [...value.normalize('NFKC').matchAll(arabicMeasure)].filter(match => calendarToken.test(match[0].trim()))
+    .map(match => canonicalMeasure(match[0]));
+}
+
+const relationPattern = /(不(?:低于|少于)|至少|>=|≥|\b(?:at least|no less than|not below)\b)|(不(?:高于|多于|超过)|至多|<=|≤|\b(?:at most|no more than|not above)\b)|(高(?:于|出|(?=\s*[\d+.%]))|超过|贵(?=\s*[\d+.%])|>|\b(?:higher than|higher|above|over|more than|more expensive)\b)|(低(?:于|出|(?=\s*[\d+.%]))|少于|低过|便宜(?=\s*[\d+.%])|<|\b(?:lower than|lower|below|under|less than|cheaper|less expensive)\b)/giu;
+
+function quantityRelation(value: string) {
+  const relations = new Set<'gte' | 'lte' | 'higher' | 'lower'>();
+  for (const [, gte, lte, higher, lower] of value.normalize('NFKC').matchAll(relationPattern)) {
+    if (gte) relations.add('gte');
+    if (lte) relations.add('lte');
+    if (higher) relations.add('higher');
+    if (lower) relations.add('lower');
+  }
+  return relations.size > 1 ? 'ambiguous' : relations.values().next().value;
+}
+
+function claimedComparison(clause: string, subjects: readonly string[]) {
+  if (subjects.length !== 2 || !/(?:比|较|相对|高于|低于|\bthan\b)/iu.test(clause)) return;
+  const normalized = normalizedClause(clause);
+  const [first, second] = subjects.map(name => ({ name, index: normalized.indexOf(normalizedClause(name)) })).sort((a, b) => a.index - b.index);
+  const statement = normalized.slice(first.index + first.name.length);
+  const direction = quantityRelation(statement);
+  if (direction === 'higher' || direction === 'lower') return { left: first.name, right: second.name, direction };
+}
+
+function comparisonMatches(claim: ReturnType<typeof claimedComparison>, fact: VerifiedFactLedger['facts'][number]) {
+  if (!claim) return true;
+  const relative = fact.relativeTo;
+  if (!relative || Number.parseFloat(fact.value) <= 0) return false;
+  return relative.left === claim.left && relative.right === claim.right && relative.direction === claim.direction
+    || relative.symmetric && relative.left === claim.right && relative.right === claim.left && relative.direction !== claim.direction;
+}
+
+// A fact carries its own label and qualifiers. Only interchangeable labels
+// explicitly listed here may be substituted, including across languages.
+const metricAliases: readonly (readonly string[])[] = [
+  ['净有效租金', 'net effective rent'],
+  ['业主报价', 'asking rent', 'landlord asking rent'],
+  ['挂牌租金', 'listed rent'],
+  ['实际成交租金', '成交租金', 'achieved rent', 'transacted rent'],
+  ['空置率', 'vacancy rate'],
+  ['物业费', 'management fee'],
+  ['季度总面积', 'quarterly total area'],
+  ['季度空置面积', 'quarterly vacant area'],
+  ['建成年份', 'completion year'],
+  ['完成率', 'completion rate'],
+  ['客户满意率', 'customer satisfaction rate'],
+  ['交付日期', '交付日', 'delivery date'],
+  ['全租期成本', 'full-term cost'],
+  ['全租期成本差额', 'full-term cost difference'],
+];
+const labelPacket = /\s+[·•]\s+/;
+const metricFrame = new RegExp(`^(?:${[
+  String.raw`[\s:=|()[\]#*_·→—–-]`,
+  '按|以|优先|根据|截至|当期|的|为|是|在|约|达(?:到|至)?',
+  '相较|比|较|相差',
+  '环比(?:降|跌|升|涨)?|首末期|下降|下跌|下行|减少|回落|上升|上涨|上行|增加|增长',
+  String.raw`\b(?:from|to|as of|in|at|by|was|is|of|the|stood at|reached|qoq|quarter.over.quarter|first.to.last)\b`,
+  String.raw`\b(?:than|decreased?|declined?|fell|down|increased?|rose|up)\b`,
+].join('|')})*$`, 'iu');
+const followUp = /^(?:安排(?:交接|交付|验收)|复核(?:报价|预算|安排|流程)|核验(?:报价|预算|安排|流程)|询价|议价|交接|作为(?:询价|预算|审批|评估|比较)?参考|for (?:planning|handover|review|verification))$/iu;
+const comparisonLanguage = /差额|价差|相差|差距|\b(?:spread|difference|premium|discount)\b/i;
+const fullTermCost = /(?:全租期|租期内|整个租期|总租赁|租赁总).{0,8}(?:成本|支出)|\b(?:full[ -]term|total lease|total occupancy) (?:cost|expense)\b/i;
+
+function metricCore(value: string) {
+  return normalizedClause(value).replace(/^[\s:=|()[\]#*_·]+|[\s:=|()[\]#*_·]+$/g, '');
+}
+
+function authoredMetric(value: string) {
+  return metricCore(value).replace(/(?:达到|达至|为|是|\s+(?:was|is|reached|stood at))$/iu, '').trim();
+}
+
+function matchingMetric(context: string, label: string) {
+  if (!label) return false;
+  const aliases = metricAliases.find(group => group.includes(label)) ?? [label];
+  return aliases.some(alias => {
+    const index = context.indexOf(alias);
+    if (index < 0) return false;
+    const before = context.slice(0, index);
+    const after = context.slice(index + alias.length).trim();
+    return metricFrame.test(before) && (metricFrame.test(after) || followUp.test(after));
+  });
+}
+
+type QuantifiedEvidence = {
+  fact?: VerifiedPitchFact;
+  label: string;
+  wording: string;
+  amounts: ReadonlySet<string>;
+  periods: ReadonlySet<string>;
+  subjects: readonly string[];
+};
+
+function sameSubjects(claim: readonly string[], fact: QuantifiedEvidence, clause: string) {
+  if (claim.length) return claim.length === fact.subjects.length && claim.every(subject => fact.subjects.includes(subject));
+  return !fact.fact?.marketUse && (fact.subjects.length === 0 || comparisonLanguage.test(clause));
+}
+
+function factMatchesClause(fact: QuantifiedEvidence, clause: string, context: string, subjects: readonly string[],
+  amounts: ReadonlySet<string>, periods: readonly string[], relative: ReturnType<typeof claimedComparison>) {
+  const matchedPeriods = [...fact.periods].filter(period => periods.includes(period));
+  if (!sameSubjects(subjects, fact, clause) || ![...amounts].every(amount => fact.amounts.has(amount))
+    || !periods.every((period, i) => period === matchedPeriods[i])) return false;
+  const relation = quantityRelation(clause);
+  if (relation === 'ambiguous' || !relative && relation !== quantityRelation(fact.wording)) return false;
+  // A change or a comparison may never stand in for an absolute observation.
+  if (fact.fact?.relativeTo && !relative && !comparisonLanguage.test(clause)) return false;
+  if (comparisonLanguage.test(clause) && !fact.fact?.relativeTo && !comparisonLanguage.test(fact.wording)) return false;
+  if (relative && (!fact.fact || !comparisonMatches(relative, fact.fact))) return false;
+  if (qos.test(clause) !== qos.test(fact.wording) || fullPeriod.test(clause) !== fullPeriod.test(fact.wording)
+    || !directionMatches(clause, fact.wording)) return false;
+  if ((downChange.test(clause) || upChange.test(clause)) && [...amounts].some(amount => amount.startsWith('-'))) return false;
+  if (fact.fact?.marketUse && fact.fact.source === 'comparison'
+    && (changeEndpoint.test(clause) || !downChange.test(clause) && !upChange.test(clause)
+      && ![...amounts].some(amount => amount.startsWith('-')))) return false;
+  if (matchingMetric(context, fact.label)) return true;
+  // A named building's quoted rent can be referenced as a negotiation benchmark
+  // without repeating the metric. The rate, building and quarter still agree.
+  return fact.fact?.source === 'building' && fact.label === '净有效租金' && /^(?:优先)?以\s*(?:的\s*)?询价$/.test(context)
+    && [...amounts].every(amount => /元\/m2\/(?:月|天)$/.test(amount));
+}
+
+function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger, document = false, requireCalculatedCost = false) {
+  if (ledgerPrivateMarkers.test(value) || stripPitchOfficeBudgets(value, ledger.office).removed) return;
+  const source = trustedCopyEvidence(evidence, ledger);
+  const originals = copyClauses(source);
+  const exact = new Set(originals.map(normalizedClause));
+  const knownProperties = [source, ...ledger.propertyNames].join('\n');
+  const unknownProperties = withKnownProperties(value, ledger.propertyNames);
+  if (unsupportedProperty(unknownProperties, knownProperties) || [...unknownProperties.matchAll(qualifiedProperty)]
+    .some(([mention]) => !normalizedClause(source).includes(normalizedClause(mention)))) return;
+  const entities = [...new Set([...ledger.propertyNames, ...ledger.facts.flatMap(fact =>
+    fact.relativeTo ? [fact.relativeTo.left, fact.relativeTo.right] : fact.subject ? [fact.subject] : [])])];
+  const named = (text: string) => entities.filter(entity => withKnownProperties(text, [entity]) !== text.normalize('NFKC'));
+  const measured = (text: string) => measuredReferences(withKnownProperties(text, entities));
+  const buildRecords = (): QuantifiedEvidence[] => {
+    const record = (value: string, fact?: VerifiedPitchFact): QuantifiedEvidence[] => {
+      const { mentions, remainder, count } = measured(value.replace(relationPattern, ' '));
+      const inValue = periodMeasures(value);
+      if (!count || count - inValue.length > 1) return [];
+      const context = authoredMetric(remainder);
+      const label = fact && fact.source !== 'document' && !context
+        ? metricCore(measured(fact.label.split(labelPacket, 1)[0]).remainder) : context;
+      const wording = fact && !context ? fact.label : value;
+      const amounts = new Set([...mentions].filter(mention => !inValue.includes(mention)));
+      if (downChange.test(wording)) for (const amount of [...amounts]) if (/^\d/.test(amount)) amounts.add('-' + amount);
+      return [{ fact, wording, label, amounts, periods: new Set([...periodMeasures(fact?.period ?? ''), ...inValue]),
+        subjects: named(fact?.subject ?? value) }];
+    };
+    return [...originals.flatMap(original => record(original)), ...ledger.facts.flatMap(fact =>
+      copyClauses(fact.value).flatMap(value => record(value, fact)))];
+  };
+  let records: QuantifiedEvidence[] | undefined;
+  const marketUses = new Map<string, PitchMarketUse>();
+  for (const clause of copyClauses(value)) {
+    const calculatedCost = requireCalculatedCost && ledger.office && fullTermCost.test(clause);
+    const exactOriginal = !calculatedCost && exact.has(normalizedClause(clause));
+    if (document && exactOriginal) continue;
+    const { mentions, remainder, count } = measured(clause.replace(relationPattern, ' '));
+    const subjects = named(clause);
+    const relative = claimedComparison(clause, subjects);
+    if (mentions.size && !exactOriginal) {
+      if (count !== mentions.size) return;
+      const periods = [...new Set(periodMeasures(withKnownProperties(clause, entities)))];
+      const amounts = new Set([...mentions].filter(mention => !periods.includes(mention)));
+      const context = metricCore(remainder);
+      records ??= buildRecords();
+      const matches = records.filter(record => (!calculatedCost || record.fact?.source === 'comparison' && fullTermCost.test(record.fact.label))
+        && factMatchesClause(record, clause, context, subjects, amounts, periods, relative));
+      if (!matches.length) return;
+      if (!subjects.length && new Set(matches.map(match => [...match.subjects].sort().join('\n'))).size !== 1) return;
+      if (matches.every(match => match.fact?.marketUse)) {
+        const used = new Map(matches.flatMap(({ fact }) => fact?.marketUse ? [[JSON.stringify(fact.marketUse), fact.marketUse]] : []));
+        if (used.size !== 1) return;
+        for (const [key, usage] of used) marketUses.set(key, usage);
+      }
+    }
+    // Numeric grounding does not authorize a new assertion, policy or endorsement.
+    const assertion = mentions.size ? clause.replace(/达到/g, '') : clause;
+    const unsupported = certification.test(clause) || unsupportedFact.test(assertion) || endorsement.test(clause)
+      || officialSupport.test(clause) || englishInstitution.test(clause) || rank.test(clause);
+    if (unsupported || quantity.test(remainder) || englishQuantity.test(remainder)
+      || documentMoney.test(remainder) || document && hasDocumentRule(clause)) return;
+    if (document && (documentCount.test(remainder) || documentDate.test(remainder)
+      || !ledger.office && officePitchContent.test(remainder))) return;
+    if (document && documentEntity.test(remainder) && !source.includes(remainder.trim())) return;
+  }
+  return [...marketUses.values()];
+}
+
 export function hasDocumentRule(value: string) {
   const text = value.normalize('NFKC');
   return chineseDocumentRule.test(text) || chineseRuleAction.test(text) || englishDocumentRule.test(text);
 }
 
 /** Require the complete source clause for new measurable, attributed or normative copy. */
-export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage) {
+export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage, { factLedger }: LedgerBoundary = {}) {
+  if (factLedger) return safeModelCopy(value, { language }) && ledgerCopy(value, evidence, factLedger, true) !== undefined;
   const clauses = (text: string) => text.normalize('NFKC').split(/[。!?;、\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
     .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const known = new Set(clauses(evidence).map(clause => clause.toLowerCase()));
@@ -107,11 +395,19 @@ export function groundedDocumentCopy(value: string, evidence: string, language?:
       || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause) || hasDocumentRule(clause)));
 }
 
-export function advisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {
+export function verifiedAdvisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {
   if (typeof input !== 'string') return;
   const value = input.trim();
-  if (/[\p{L}]/u.test(value) && value.length <= max && !/[\r\n]/.test(value)
-    && !protectedClause(value) && safeModelCopy(value, boundary)) return value;
+  const { factLedger, propertyEvidence, language, requireCalculatedCost } = boundary;
+  if (!/[\p{L}]/u.test(value) || value.length > max || /[\r\n]/.test(value)) return;
+  const marketUses = factLedger
+    ? safeModelCopy(value, { language }) && ledgerCopy(value, propertyEvidence ?? '', factLedger, false, requireCalculatedCost)
+    : !protectedClause(value) && safeModelCopy(value, boundary) && [];
+  if (marketUses) return { text: value, marketUses };
+}
+
+export function advisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {
+  return verifiedAdvisoryCopy(input, max, boundary)?.text;
 }
 
 export function safeRefinedText(next: unknown, original: string, maxLength: number, evidence?: string, boundary: CopyBoundary = {}) {

@@ -1,7 +1,7 @@
 import { collectPublicPitchPageFacts } from './page-writing-evidence';
-import { publicPitchModelText } from './model-input';
+import { publicPitchModelText, redactPitchForModel, restorePitchPlaceholders, type PitchPlaceholderMap } from './model-input';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy, officePitchContent } from './copy-guard';
+import { officePitchContent, verifiedAdvisoryCopy } from './copy-guard';
 import { isNonOfficePitchScenario, outlineEvidenceTopic, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { PitchWritingPort } from './planner';
 import type { PitchBuilding } from './server-data';
@@ -9,7 +9,8 @@ import { pitchCopy, type PitchLanguage } from './locale';
 import { localizedTerm } from './localized-copy';
 import { cleanPitchText, pitchIntakeText } from './intake';
 import type { PitchChart } from './types';
-import type { RecordPitchMarketUse } from './market-request';
+import type { PitchMarketUse, RecordPitchMarketUse } from './market-request';
+import { buildVerifiedFactLedger, compactFactLedger } from './fact-ledger';
 
 const businessInsightGuidance = {
   'opening.summary': '用一句话概括听众应先做的决定或采取的行动。',
@@ -62,6 +63,7 @@ export async function writeScenarioInsights(
   scenario: PitchScenario,
   plan: PitchOutlinePlan,
   buildings: PitchBuilding[],
+  factLedger = buildVerifiedFactLedger({ plan, buildings }),
 ) {
   const nonOffice = isNonOfficePitchScenario(scenario);
   const guidance = scenarioInsightGuidance[scenario];
@@ -76,24 +78,43 @@ export async function writeScenarioInsights(
       const safe = cleanPitchText(value ?? '');
       return safe.redactedContact || safe.privateMaterial;
     }) ? [] : [{ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }]);
+  const placeholders: PitchPlaceholderMap = new Map();
+  const related = [plan.prompt, pitchIntakeText(plan.intake)].join('\n');
+  const redact = (value: string) => redactPitchForModel(value, !nonOffice, related, placeholders).text;
   const clientRequest = nonOffice
     ? collectPublicPitchPageFacts({ plan, buildings: [], highlights: [] }, false)
       .map(({ label, value }) => label ? `${label}：${value}` : value).join('\n')
-    : [plan.prompt, pitchIntakeText(plan.intake)].map(text => publicPitchModelText(text, true)).filter(Boolean).join('\n');
+    : [plan.prompt, ...(plan.intake?.answers ?? []).map(({ id, value }) =>
+      /^(?:focus:)?budget$/.test(id) ? `租赁预算：${value}` : value),
+    ...(plan.intake?.materials ?? []).map(({ text }) => text)].map(redact).filter(Boolean).join('\n');
   const output = await Promise.resolve().then(() => write({ stage: 'insights', scenario, language: plan.language, tone: plan.tone, brief: JSON.stringify({
     scenario, guidance: nonOffice ? undefined : commercialAdvisory[scenario], clientRequest,
-    candidates, slots: Object.fromEntries(slots), topics: topics.map(topic => publicPitchModelText(topic, !nonOffice)).filter(Boolean),
+    candidates, factLedger: compactFactLedger(factLedger), slots: Object.fromEntries(slots), topics: topics.map(redact).filter(Boolean),
   }) })).catch(() => undefined);
   const record = output && typeof output === 'object' ? output as Record<string, unknown> : {};
   const insights = record.insights && typeof record.insights === 'object' && !Array.isArray(record.insights)
     ? record.insights as Record<string, unknown> : {};
   const actions = Array.isArray(output) ? output : Array.isArray(record.actions) ? record.actions : [];
-  const boundary = { language: plan.language, propertyEvidence: [plan.prompt, pitchIntakeText(plan.intake), ...candidates.map(row => row.name)].join('\n') };
+  const boundary = { language: plan.language, propertyEvidence: publicPitchModelText(clientRequest, !nonOffice),
+    factLedger, requireCalculatedCost: !nonOffice };
+  const marketUsesByCopy = new Map<string, PitchMarketUse[]>();
+  const accept = (input: unknown, max: number) => {
+    if (typeof input !== 'string') return;
+    const publicCopy = verifiedAdvisoryCopy(restorePitchPlaceholders(input), max, boundary);
+    if (!publicCopy) return;
+    const restored = restorePitchPlaceholders(input, placeholders);
+    if (restored !== publicCopy.text) {
+      const safe = cleanPitchText(restored);
+      if (restored.length > max || safe.privateMaterial || safe.redactedContact) return;
+    }
+    marketUsesByCopy.set(restored, publicCopy.marketUses);
+    return restored;
+  };
   const copy = new Map(slots.flatMap(([key]) => {
-      const value = advisoryCopy(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82, boundary);
+    const value = accept(insights[key], key.endsWith('.summary') ? 48 : key.endsWith('.subtitle') ? 56 : 82);
     return value && (!nonOffice || !officePitchContent.test(value)) ? [[key, value] as const] : [];
   }));
-  return { copy, fallback: !output, actions: actions.map(action => advisoryCopy(action, 82, boundary)) };
+  return { copy, fallback: !output, actions: actions.map(action => accept(action, 82)), marketUsesByCopy };
 }
 
 export function pairedMarketObservation(market: PitchMarketSnapshot | undefined, chart: PitchChart, language?: PitchLanguage,

@@ -103,7 +103,7 @@ describe('Markdown authoring and export layout', () => {
     const write = vi.fn<PitchWritingPort>();
     const deck = await generateDeckFromOutline(oldOutline, ports, { write });
     expect(write).not.toHaveBeenCalled();
-    expect(deck.generation).toEqual({ engineMode: 'structured' });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured' });
     expect(deck.slides.filter(page => page.kind === 'timeline')).toHaveLength(1);
     expect(deck.slides.findIndex(page => page.kind === 'team-roster')).toBeLessThan(deck.slides.findIndex(page => page.title.startsWith('四、')));
     const agenda = deck.slides.find(page => page.kind === 'agenda');
@@ -137,7 +137,7 @@ describe('Markdown authoring and export layout', () => {
     });
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
-    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true });
     expect(deck.slides.map(({ id }) => id)).toEqual(authored.slides.map(({ id }) => id));
     expect(deck.slides.find(({ id }) => id === source.id)).toMatchObject({ title, speakerNotes: expect.stringContaining(speakerNotes),
       points: [expect.objectContaining({ heading: prompt === training ? 'Prepare the demonstration' : '确认交付依据' }), ...expectRest(authored, source.id)] });
@@ -156,7 +156,7 @@ describe('Markdown authoring and export layout', () => {
       )),
     }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true, fallback: true });
     expect(JSON.stringify(deck)).not.toMatch(/92%|五十所高校|哈佛|国贸三期|13800138000|人民币 42 万元/);
     const slide = deck.slides.find(page => page.id === pageId);
     expect(slide?.title).toContain('面试评估体系');
@@ -172,7 +172,7 @@ describe('Markdown authoring and export layout', () => {
       const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
       const deck = await generateDeckFromOutline(plan, ports, { write });
       expect(write).toHaveBeenCalledOnce();
-      expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+      expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
       expect(deck.slides).toEqual(original.slides);
     },
   );
@@ -197,7 +197,7 @@ describe('Markdown authoring and export layout', () => {
       { pageId: 'markdown-2', title: 'Review files', body: 'Check the 归档 files.' },
     ] });
     const fallback = await generateDeckFromOutline(plan, ports, { write });
-    expect(fallback.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(fallback.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
     expect(fallback.slides[1].speakerNotes).toBe('To translate from Chinese source');
   });
 
@@ -235,7 +235,7 @@ describe('admitted DeepSeek writing', () => {
     expect(prompt).toContain('保密规则与面试纪律');
     expect(prompt).toContain('候选人体验与员工福利');
     expect(prompt).not.toMatch(/李明远|王小华|陈晓|13900139000|201 万元|145 万元/);
-    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true, fallback: true });
   });
 
   it('redacts adjacent role and name mentions while keeping role and department labels', () => {
@@ -276,6 +276,6 @@ describe('admitted DeepSeek writing', () => {
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(fetchModel).toHaveBeenCalled();
     expect(deck.slides).toEqual(original.slides);
-    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
   });
 });

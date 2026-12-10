@@ -10,7 +10,7 @@ import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
 import { documentIntakeSummary, documentLanguage, markdownSource } from './markdown-deck';
 import { isNonOfficePitchScenario } from './scenarios';
-import { publicPitchModelText } from './model-input';
+import { redactPitchForModel, withoutPitchPlaceholders, type PitchPlaceholderMap } from './model-input';
 import type { PitchDataPort } from './server-data';
 import type { ResolvedPitchHandoff } from './server-handoff';
 
@@ -141,13 +141,14 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const { round, answers: answerChoices, askedQuestionIds, skip, ...base } = input;
   const notices = [...(options.notices ?? [])];
   const incoming = base.intake ?? { answers: [], materials: [] };
-  const related = [base.prompt, base.handoffSummary, pitchIntakeText(incoming), ...answerChoices.map(({ text }) => text)].join('\n');
+  const related = [base.prompt, base.handoffSummary, pitchIntakeText(incoming), ...incoming.materials.map(({ name }) => name),
+    ...answerChoices.map(({ text }) => text)].join('\n');
   const prompt = cleanPitchText(base.prompt ?? '', related);
   const handoffSummary = cleanPitchText(base.handoffSummary ?? '', related);
   const sanitize = (language: PitchLanguage) => {
     const cleaned = cleanPitchIntake({
       answers: [...incoming.answers, ...guidedAnswers(answerChoices, language)], materials: incoming.materials,
-    });
+    }, related);
     return { ...cleaned, intake: cleaned.intake && {
       answers: cleaned.intake.answers.slice(-16).map(answer => ({ ...answer, value: answer.value.slice(0, 1000) })),
       materials: cleaned.intake.materials.map(material => ({ name: material.name.slice(0, 160), text: material.text.slice(0, MAX_PITCH_BRIEF_LENGTH) })),
@@ -211,9 +212,21 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
     || options.materials?.some(item => item.redactedContact);
   if (hasPrivate || contactRemoved) notice('private-material', ['已移除私密信息或个人联系方式。', 'Private details or personal contact information were removed.']);
 
-  const modelInputText = [safePrompt, safeSummary, ...intake?.materials.map(material => material.text) ?? [],
-    ...(office ? [answerOfficeText(intake?.answers ?? [], language)] : intake?.answers.map(({ value }) => value) ?? [])].filter(Boolean);
-  const modelWithheld = base.modelWithheld || !modelInputText.some(value => publicPitchModelText(value, office, related));
+  const rawAnswers = new Map([...incoming.answers, ...guidedAnswers(answerChoices, language)].map(({ id, value }) => [id, value]));
+  const modelAnswers = intake?.answers.map(answer => {
+    const raw = rawAnswers.get(answer.id);
+    return raw && cleanPitchText(raw, related).text === answer.value ? { ...answer, value: raw } : answer;
+  }) ?? [];
+  const allowedMaterials = new Set(intake?.materials.map(({ text }) => text));
+  const modelMaterials = incoming.materials.flatMap(({ name, text }) => {
+    const clean = cleanPitchText(text, related).text;
+    return !cleanPitchText(name, related).privateMaterial && allowedMaterials.delete(clean) ? [text] : [];
+  });
+  const placeholders: PitchPlaceholderMap = new Map();
+  const redact = (value: string) => redactPitchForModel(value, office, related, placeholders).text;
+  const modelInputText = [base.prompt ?? '', base.handoffSummary ?? '', ...modelMaterials, ...allowedMaterials,
+    ...modelAnswers.map(answer => office ? answerOfficeText([answer], language) : answer.value)].map(redact).filter(Boolean);
+  const modelWithheld = base.modelWithheld || !modelInputText.some(value => withoutPitchPlaceholders(value).trim());
   const officeText = office ? [safePrompt, safeSummary, answerOfficeText(intake?.answers ?? [], language),
     ...intake?.materials.map(material => material.text) ?? []].filter(Boolean).join('\n') : '';
   const officeSources = office ? [
@@ -272,7 +285,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   if (reviewUnits) notice('unit-review', ['部分费用缺少明确单位或预算期间。', 'Some figures need a unit or a budget period.']);
 
   const sourceBrief = cleanPitchText(evidence.sourceText);
-  const passages = [...modelInputText, sourceBrief.text];
+  const modelFacts = [...modelInputText, redact(sourceBrief.text)].filter(Boolean);
   const facts = [safePrompt, safeSummary, ...intake?.materials.map(({ text }) => text) ?? [], sourceBrief.text].join('\n');
   const critical: InterviewQuestionId[] = [
     ...(conflicts.length ? ['source-conflict', 'conflict-basis'] as const : []),
@@ -290,7 +303,6 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   let engineMode: PitchInterviewResult['engineMode'] = 'structured';
 
   const reviewIds = missing.filter(id => !critical.includes(id));
-  const modelFacts = passages.map(text => publicPitchModelText(text, office, related)).filter(Boolean);
   if (!skip && reviewIds.length && modelFacts.length && options.write && !modelWithheld) {
     const write = options.write;
     const perSource = Math.floor(modelTextLimit / Math.max(modelFacts.length, 1));
@@ -301,12 +313,13 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
         brief: JSON.stringify({ scenario, passages: snippets, questions: reviewIds.map(id => ({ id, prompt: interviewQuestion(id, language).prompt })) }),
       }), modelLimit, options.signal));
       const provided = snippets.map(snippet => snippet.normalize('NFKC'));
-      const originalClauses = modelFacts.flatMap(value => interviewEvidenceClauses(value.normalize('NFKC')));
+      const originalClauses = modelFacts.flatMap(value => interviewEvidenceClauses(withoutPitchPlaceholders(value).normalize('NFKC')));
       const covered = new Set(output.covered.flatMap(({ id, quote }) => {
         const sanitized = cleanPitchText(quote);
         const normalized = quote.normalize('NFKC');
         return isInterviewQuestionId(id) && reviewIds.includes(id) && !sanitized.privateMaterial && !sanitized.redactedContact
-          && !placeholder.test(normalized) && provided.some(snippet => snippet.includes(normalized))
+          && !placeholder.test(normalized) && withoutPitchPlaceholders(normalized) === normalized
+          && provided.some(snippet => snippet.includes(normalized))
           && supportsInterviewModelEvidence(id, normalized, originalClauses) ? [id] : [];
       }));
       const order = output.order.filter((id): id is InterviewQuestionId => isInterviewQuestionId(id) && reviewIds.includes(id));

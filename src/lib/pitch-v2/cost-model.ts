@@ -2,9 +2,26 @@ import {
   leaseCostAssumptionsSchema, leaseCostCandidateSchema,
   type LeaseCostAssumptions, type LeaseCostCandidate, type LeaseCostModel,
 } from './types';
+import type { PitchOutlinePlan } from './outline-types';
 
 export const DAYS_PER_RENT_MONTH = 365 / 12;
 export const YUAN_PER_WAN = 10_000;
+export const UNCONFIRMED_GUIDED_COST_INPUT = 1;
+export const ESTIMATED_LEASE_AREA = 1000;
+export const ESTIMATED_LEASE_TERM = 36;
+
+export function hasConfirmedLeaseCostAssumptions(plan: Pick<PitchOutlinePlan,
+  'assumptions' | 'authoring' | 'briefMaterial' | 'confirmedCostFields'>) {
+  const assumptions = leaseCostAssumptionsSchema.safeParse(plan.assumptions);
+  if (!assumptions.success) return false;
+  const defaultArea = plan.authoring ? UNCONFIRMED_GUIDED_COST_INPUT : ESTIMATED_LEASE_AREA;
+  const defaultTerm = plan.authoring ? UNCONFIRMED_GUIDED_COST_INPUT : ESTIMATED_LEASE_TERM;
+  const hasArea = plan.confirmedCostFields?.includes('areaSqm') || plan.briefMaterial?.areaSqm !== undefined
+    || assumptions.data.areaSqm !== defaultArea;
+  const hasTerm = plan.confirmedCostFields?.includes('termMonths') || plan.briefMaterial?.termMonths !== undefined
+    || assumptions.data.termMonths !== defaultTerm;
+  return hasArea && hasTerm;
+}
 
 // Historic map edits could be entered per day. Only the submitted monthly value
 // matching the locked quarterly quote can be converted without guessing its unit.

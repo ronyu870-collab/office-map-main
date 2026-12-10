@@ -1,6 +1,6 @@
 import { briefNameKey, extractBriefMaterial, hasBriefMaterial, mergeBriefMaterials, privatePitchPattern, splitPitchBrief, type BriefMaterial } from './brief-material';
 import { inferPitchTone, pitchCopy, pitchTones, type PitchLanguage, type PitchTone } from './locale';
-import { outlineCopy } from './outline-copy';
+import { applyOutlineCopy, isSingleBuildingOutlineKind, outlineCopy } from './outline-copy';
 import { englishPitchCopy, localizedTerm } from './localized-copy';
 import { cleanPitchKnowledgeHighlights } from './page-writing-evidence';
 import type { PitchBuilding, PitchDataPort } from './server-data';
@@ -16,8 +16,10 @@ import { buildDocumentOutline, buildGuidedOutline } from './guided-outline';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
 import { matchesPitchMarketPeriod, pitchMarketRequest, type PitchMarketSource } from './market-request';
 
-import { publicPitchModelText } from './model-input';
+import { publicPitchModelText, redactPitchForModel, restorePitchPlaceholders, withoutPitchPlaceholders, type PitchPlaceholderMap } from './model-input';
 import { documentIntakeSummary, documentLanguage, documentTheme, markdownSource } from './markdown-deck';
+import { compactCatalogForScenario } from './layout-catalog';
+import { buildVerifiedFactLedger, compactFactLedger } from './fact-ledger';
 
 export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal; scenario?: PitchScenario }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource };
@@ -436,9 +438,52 @@ export function pitchSourcePorts(ports: PitchDataPort, enabled?: boolean): Pitch
   };
 }
 
+async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScenario }, options: PitchEngineOptions, input: {
+  format: string; clientRequest: string; focus?: string[];
+}) {
+  const { write } = options;
+  // Document-mode pagination follows the original sections and authenticated material.
+  if (!write || plan.modelWithheld || plan.scenario === 'general-document') return plan;
+  const { scenario, language, tone } = plan;
+  const office = !isNonOfficePitchScenario(scenario);
+  const sourceText = office ? withoutPitchPlaceholders(input.clientRequest) : undefined;
+  const factLedger = buildVerifiedFactLedger({ plan, buildings: plan.candidates, market: plan.marketSnapshot,
+    highlights: plan.knowledgeHighlights, sourceText });
+  const facts = compactFactLedger(factLedger);
+  const output = await Promise.resolve().then(() => write({ stage: 'outline', scenario, language, tone,
+    brief: JSON.stringify({
+      scenario, format: publicPitchModelText(input.format, office) || pitchCopy(language, '商务演示', 'Business presentation'),
+      guidance: office ? commercialAdvisory[scenario] : undefined,
+      clientRequest: input.clientRequest, focus: input.focus,
+      pageCount: plan.pageCount, draftPageCount: plan.slides.filter(page => !page.aiEvidence && !page.handoffEvidence).length,
+      layoutCatalog: compactCatalogForScenario(scenario), factLedger: facts,
+      marketMetrics: plan.marketSnapshot && [...new Set(plan.marketSnapshot.series.map(series => series.metric ?? 'rent'))],
+      candidates: office ? plan.candidates.filter(({ id, name }) => publicPitchModelText(id, true) === id
+        && publicPitchModelText(name, true) === name).map(({ id, name }) => ({ id, name })) : undefined,
+      slides: plan.slides.map(slide => slide.handoffEvidence || slide.aiEvidence ? { kind: slide.kind }
+        : { kind: slide.kind, role: publicPitchModelText(slide.purpose, office), defaultTitle: publicPitchModelText(slide.title, office) }),
+    }),
+  })).catch(() => undefined);
+  const boundary = { language, factLedger,
+    propertyEvidence: office ? [sourceText, ...plan.candidates.map(row => row.name)].join('\n') : undefined };
+  const copy = (value: unknown, limit: number) => {
+    if (typeof value !== 'string' || /[\r\n]/.test(value)) return;
+    // The outline is reused by later model stages, so it only carries public copy.
+    const checked = advisoryCopy(restorePitchPlaceholders(value), limit, boundary);
+    return checked && (office || !officePitchContent.test(checked)) ? checked : undefined;
+  };
+  const applied = applyOutlineCopy(plan, output, copy, new Set(facts.map(fact => fact.id)));
+  if (!applied) return { ...plan, generationFallback: true as const };
+  return { ...plan, title: applied.title, slides: applied.slides, engineMode: 'ai' as const,
+    aiSummary: applied.summary,
+    clientSummary: applied.summary ? office ? `${plan.clientSummary}\n${applied.summary}` : applied.summary : plan.clientSummary };
+}
+
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
   ports = pitchSourcePorts(ports, input.commercialSources);
-  const cleaned = cleanPitchIntake(input.intake);
+  const relatedText = [input.prompt, pitchIntakeText(input.intake), input.handoffSummary, ...(input.intake?.materials ?? []).map(item => item.name)]
+    .filter(Boolean).join('\n');
+  const cleaned = cleanPitchIntake(input.intake, relatedText);
   const useGuidance = Boolean(input.authoring || input.scenario || input.themeId === 'colliers-official' || input.intake || input.pageCount);
   const hasOfficeSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId || input.briefMaterial?.quotes.length);
   const scenarioText = [input.prompt, ...cleaned.intake?.materials.map(material => material.text) ?? []].join('\n');
@@ -452,12 +497,17 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const privateBrief = Boolean(input.privateBrief || !guided && input.briefMaterial || input.briefMaterial?.review?.includes('private-boundary')
     || cleaned.privateMaterial || privatePitchPattern.test(input.prompt));
   const visibility = privatePitchPattern.test(input.prompt) ? splitPitchBrief(input.prompt) : undefined;
-  const prompt = cleanPitchText(input.prompt, pitchIntakeText(input.intake));
-  const publicRequest = [prompt.text, pitchIntakeText(cleaned.intake), cleanPitchText(input.handoffSummary ?? '').text]
-    .map(value => publicPitchModelText(value, !internal)).filter(Boolean).join('\n');
-  const modelWithheld = input.modelWithheld || !publicRequest;
-  let generationFallback = input.generationFallback;
-  input = { ...input, authoring, intake: cleaned.intake, handoffSummary: cleanPitchText(input.handoffSummary ?? '').text || undefined,
+  const prompt = cleanPitchText(input.prompt, relatedText);
+  const placeholders: PitchPlaceholderMap = new Map();
+  const publicRequest = [input.prompt, ...(input.intake?.answers ?? []).flatMap(({ id, value }) => {
+    const label = cleanPitchText(id, relatedText);
+    if (!label.text || label.privateMaterial || label.redactedContact) return [];
+    return !internal && /^(?:focus:)?budget$/.test(id) ? `租赁预算：${value}` : value;
+  }), ...(input.intake?.materials ?? []).map(item => cleanPitchText(item.name, relatedText).privateMaterial ? '# 绝密原件' : item.text),
+  input.handoffSummary ?? '']
+    .map(value => redactPitchForModel(value, !internal, relatedText, placeholders).text).filter(Boolean).join('\n');
+  const modelWithheld = input.modelWithheld || !/[\p{L}\p{N}]/u.test(withoutPitchPlaceholders(publicRequest));
+  input = { ...input, authoring, intake: cleaned.intake, handoffSummary: cleanPitchText(input.handoffSummary ?? '', relatedText).text || undefined,
     prompt: prompt.text || pitchCopy(input.language, '商务演示', 'Business presentation') };
   const intakeText = pitchIntakeText(input.intake);
   const documentBrief = scenario === 'general-document' ? document : undefined;
@@ -475,32 +525,11 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     const pageNote = documentBrief && count && count !== outline.slides.length
       ? pitchCopy(input.language, `为保留原有章节，本稿共 ${outline.slides.length} 页，原定 ${count} 页。`,
         `The original sections need ${outline.slides.length} slides. The requested count was ${count}.`) : undefined;
-    let outlineSummary: string | undefined;
-    let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
-    if (options.write && !modelWithheld && scenario !== 'general-document') {
-      const result = await options.write({ stage: 'outline', scenario, language: input.language, tone: input.tone,
-        brief: JSON.stringify({ scenario, format: outline.title, clientRequest: publicRequest,
-          slides: outline.slides.map(({ kind, title, purpose }) => ({ kind, defaultTitle: title, role: purpose })) }),
-      }).catch(() => undefined) as { title?: unknown; summary?: unknown; titles?: unknown[] } | undefined;
-      const boundary = { language: input.language, propertyEvidence: publicRequest };
-      const copy = (value: unknown, max: number) => {
-        const text = advisoryCopy(value, max, boundary);
-        return text && !officePitchContent.test(text) ? text : undefined;
-      };
-      const title = copy(result?.title, 36);
-      const summary = copy(result?.summary, 90);
-      const titles = outline.slides.map((slide, i) => slide.kind === 'cover' ? title : copy(result?.titles?.[i], 36));
-      if (title) outline.title = title;
-      outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: titles[i] ?? slide.title }));
-      if (title || summary || titles.some(Boolean)) engineMode = 'ai';
-      else generationFallback = true;
-      if (summary) outlineSummary = summary;
-    }
-    return pitchOutlinePlanSchema.parse({
-      ...outline, prompt: input.prompt, clientSummary: outlineSummary ?? outline.title, scenario, authoring, pageCount: count,
+    const plan = await writePitchOutline({
+      ...outline, prompt: input.prompt, clientSummary: outline.title, scenario, authoring, pageCount: count,
       intake: input.intake, commercialSources: input.commercialSources, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
       privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
-      candidates: [], engineMode, modelWithheld: modelWithheld ? true : undefined, generationFallback,
+      candidates: [], engineMode: 'structured', modelWithheld: modelWithheld ? true : undefined, generationFallback: input.generationFallback,
       dataNotes: [
         ...(coverage ? [pitchCopy(input.language, `使用 ${coverage.sections.length} 份原始资料${coverage.chapterCount ? `，共 ${coverage.chapterCount} 章` : ''}。`,
           `Uses ${coverage.sections.length} original documents${coverage.chapterCount ? ` with ${coverage.chapterCount} sections` : ''}.`)] : []),
@@ -508,7 +537,8 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
         ...(documentPlan?.needsTranslation ? ['Sections from the Chinese source are marked for translation until English copy is available.'] : []),
         ...(cleaned.removedMaterial ? [pitchCopy(input.language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
       ],
-    });
+    }, options, { format: outline.title, clientRequest: publicRequest });
+    return pitchOutlinePlanSchema.parse(plan);
   }
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
   const source = input.aiEvidence ? await ports.readAiReference(input.aiEvidence) : undefined;
@@ -583,6 +613,9 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     marketMetrics: marketSnapshot?.series.map(series => series.metric ?? 'rent'),
     marketFocus: input.intake?.answers.find(answer => /^(?:focus:)?market-metrics$/.test(answer.id))?.value,
   }) : buildSlides(intent, candidates, marketSnapshot);
+  const subjects = intent.named ? exactPitchBuildings(candidates, intent.named) : candidates;
+  if (subjects.length === 1) outline.slides = outline.slides.map(slide => isSingleBuildingOutlineKind(slide.kind) && !slide.buildingId
+    ? { ...slide, buildingId: subjects[0].id } : slide);
   const basePages = outline.slides.length;
   if (source && input.aiEvidence) {
     const slide = { ...draft('ai-reference', 'freeform', source.title, source.caption), aiEvidence: input.aiEvidence };
@@ -613,35 +646,12 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       tone ? pitchTones[tone].focus : undefined].filter(Boolean).join(' · '));
   if (!guided && language && language !== 'zh') outline.slides = outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
     ? slide : { ...slide, ...outlineCopy(slide.kind, language, slide.title, slide.purpose, slide.id) });
-  let engineMode: PitchOutlinePlan['engineMode'] = 'structured';
   const formatLabel = {
     'site-selection': intent.quick ? '办公选址简报' : '办公选址方案',
     'single-building': '单楼推介',
     'leasing-agency': '招商代理提案',
     'quarterly-brief': '季度市场简报',
   };
-  if (options.write && !modelWithheld) {
-    const result = await options.write({ stage: 'outline', scenario, language, tone,
-      brief: JSON.stringify({ scenario, format: formatLabel[scenario], guidance: commercialAdvisory[scenario],
-        clientRequest: publicRequest, focus: publicIntent.topics.map(topic => publicPitchModelText(topic, true)).filter(Boolean),
-        slides: outline.slides.map(slide => slide.handoffEvidence || slide.aiEvidence
-          ? { kind: slide.kind } : { kind: slide.kind, role: publicPitchModelText(slide.purpose, true), defaultTitle: publicPitchModelText(slide.title, true) }) }),
-    }).catch(() => undefined);
-    if (result && typeof result === 'object') {
-      const copy = result as { title?: unknown; summary?: unknown; titles?: unknown };
-      const boundary = { language, propertyEvidence: [input.prompt, intakeText, ...candidates.map(row => row.name)].join('\n') };
-      const nextTitle = advisoryCopy(copy.title, 36, boundary);
-      const summary = advisoryCopy(copy.summary, 90, boundary);
-      if (nextTitle) title = nextTitle;
-      if (summary) clientSummary = `${clientSummary}\n${summary}`;
-      const titles = Array.isArray(copy.titles) ? copy.titles : [];
-      const proposed = outline.slides.map((slide, i) =>
-        slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic || slide.kind === 'cover' ? undefined : advisoryCopy(titles[i], 36, boundary));
-      outline.slides = outline.slides.map((slide, i) => ({ ...slide, title: proposed[i] ?? slide.title }));
-      if (nextTitle || summary || proposed.some(Boolean)) engineMode = 'ai';
-    }
-    if (engineMode === 'structured') generationFallback = true;
-  }
   if (outline.slides[0].kind === 'cover') outline.slides[0].title = title;
   outline.slides = outline.slides.map(slide => {
     const fallback = outlineCopy(slide.kind, language, undefined, undefined, slide.id);
@@ -665,9 +675,6 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const reviews = new Set([...((material ?? promptMaterial).review ?? []), ...(visibility?.review ? ['private-boundary' as const] : [])]);
   const conflictNotes = guided ? intakeConflictNotes(promptMaterial, importedMaterials, candidates, language) : [];
   const dataNotes = [
-    ...(outline.slides.length > basePages ? [pitchCopy(language,
-      `保留全部交接原件，现为 ${outline.slides.length} 页，超出原大纲 ${outline.slides.length - basePages} 页。`,
-      `All handed-off pages are preserved. The outline is now ${outline.slides.length} pages, ${outline.slides.length - basePages} over the original count.`)] : []),
     ...conflictNotes,
     ...(cleaned.removedMaterial ? [pitchCopy(language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
     ...[...reviews].map(item => {
@@ -688,19 +695,27 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     ...(!guided && !intent.minAreaSqm ? [pitchCopy(language, '测算暂按 1,000 ㎡，可在确认大纲时修改。', 'The estimate uses 1,000 m², which can be changed in the outline.')] : []),
     ...(!marketSnapshot ? [pitchCopy(language, '当前无足够正式季度市场样本可绘制趋势。', 'Available quarterly data is insufficient to plot a market trend.')] : []),
   ];
-  const defaultTheme: Partial<Record<PitchScenario, PitchThemeId>> = {
+  const defaultTheme: Record<typeof scenario, PitchThemeId> = {
     'site-selection': 'warm-atelier',
     'single-building': 'architectural-stone',
     'leasing-agency': 'executive-navy',
     'quarterly-brief': 'colliers-ink',
   };
-  return pitchOutlinePlanSchema.parse({
+  const plan = await writePitchOutline({
     title, prompt: input.prompt, clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
-    privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback, scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
+    privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback: input.generationFallback,
+    scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
     authoring, commercialSources: input.commercialSources, intake: input.intake, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     assumptions: { areaSqm: guided ? material?.areaSqm ?? 1 : intent.areaForCost,
       termMonths: guided ? material?.termMonths ?? 1 : intent.termMonths, fitOutPerSqm: 0, depositMonths: guided ? 0 : 3 },
-    slides: outline.slides, marketSnapshot, marketRequest, knowledgeHighlights: cleanPitchKnowledgeHighlights(knowledgeHighlights), dataNotes, engineMode,
-  });
+    slides: outline.slides, marketSnapshot, marketRequest, knowledgeHighlights: cleanPitchKnowledgeHighlights(knowledgeHighlights), dataNotes, engineMode: 'structured',
+  }, options, { format: formatLabel[scenario], clientRequest: publicRequest,
+    focus: publicIntent.topics.map(topic => publicPitchModelText(topic, true)).filter(Boolean) });
+  const sourcePages = plan.slides.length === outline.slides.length ? outline.slides.length - basePages
+    : plan.slides.filter(slide => slide.aiEvidence || slide.handoffEvidence).length;
+  if (sourcePages > 0) plan.dataNotes.unshift(pitchCopy(language,
+    `保留全部交接原件，现为 ${plan.slides.length} 页，超出原大纲 ${sourcePages} 页。`,
+    `All handed-off pages are preserved. The outline is now ${plan.slides.length} pages, ${sourcePages} over the original count.`));
+  return pitchOutlinePlanSchema.parse(plan);
 }

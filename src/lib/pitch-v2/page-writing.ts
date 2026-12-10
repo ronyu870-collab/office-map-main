@@ -6,8 +6,8 @@ import { pitchCopy } from './locale';
 import { cleanPitchText } from './intake';
 import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
 import { hasDocumentRule, officePitchContent, safeRefinedText } from './copy-guard';
-import { officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
-import { publicPitchModelText } from './model-input';
+import { briefNameKey, officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
+import { redactPitchForModel, withoutPitchPlaceholders } from './model-input';
 import type { MarkdownTranslationSource } from './markdown-deck';
 import type { RecordPitchMarketUse } from './market-request';
 import { MAX_PITCH_OUTLINE_PAGES, type OutlineSlideDraft } from './outline-types';
@@ -72,7 +72,8 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
     return writing;
   };
   if (!slides.length || !write || plan.modelWithheld || !facts.length) return finalize();
-  const safe = (value: string) => publicPitchModelText(value, !nonOffice);
+  const { placeholders } = redactPitchForModel('', !nonOffice);
+  const safe = (value: string) => redactPitchForModel(value, !nonOffice, '', placeholders).text;
   const factKey = (fact: PageFact) => JSON.stringify([fact.field, fact.label, fact.value, fact.source.id ?? fact.source.kind, fact.source.name, fact.buildingId]);
   const localFacts = new Map(facts.map(fact => [`${factKey(fact)}:${fact.record}`, fact]));
   const byValue = Map.groupBy(facts, factKey);
@@ -259,7 +260,7 @@ const confirmationItems: Partial<Record<PageField, ReadonlyArray<readonly [strin
 };
 
 function specificPageTitle(draft: OutlineSlideDraft, slide: PitchSlide, language?: Parameters<typeof pitchCopy>[0]) {
-  if (draft.customTopic || draft.manualPurpose || draft.title !== draft.purpose) return;
+  if (draft.manualTitle || draft.customTopic || draft.manualPurpose || draft.title !== draft.purpose) return;
   if (!openHeadings.some(([zh, en]) => [zh, en, `${zh} / ${en}`].includes(draft.title))) return;
   const generic = new Set<PageField>(['decision', 'outcome', 'metric', 'blocker', 'lesson', 'response', 'action', 'evidence', 'impact']);
   const labels = new Set([...generic].map(field => pageFieldLabel(field, language)).concat(pitchCopy(language, '详见', 'See also')));
@@ -355,7 +356,15 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
     && (language !== 'en' || Boolean(englishPitchCopy(fact.value)));
   const optionRecords = new Set(writing.facts.filter(fact => fact.field === 'option').map(fact => fact.record));
   const considersOptions = draft.kind === 'scenario-options' || draft.kind === 'decision-matrix' || Boolean(draft.customTopic);
-  const considered = orderedFacts(draft, writing, buildings).filter(fact => compatible(fact) && (considersOptions || !optionRecords.has(fact.record)));
+  const boundProject = draft.kind === 'project-highlights' && draft.buildingId
+    ? buildings.find(row => row.id === draft.buildingId) : undefined;
+  if (draft.kind === 'project-highlights' && draft.buildingId && !boundProject) return;
+  const projectRecords = new Set(boundProject ? writing.facts.filter(fact =>
+    fact.field === 'project' && !fact.buildingId && briefNameKey(fact.value) === briefNameKey(boundProject.name),
+  ).map(fact => fact.record) : []);
+  const considered = orderedFacts(draft, writing, buildings).filter(fact => compatible(fact)
+    && (considersOptions || !optionRecords.has(fact.record))
+    && (!boundProject || fact.buildingId === boundProject.id || !fact.buildingId && projectRecords.has(fact.record)));
   const allocated = writing.allocations.get(draft.id);
   const primarySummary = writing.evidence.plan.slides.find(page => page.kind === 'executive-summary');
   const ownDecision = !primarySummary || primarySummary.id === draft.id;
@@ -497,7 +506,8 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         if (extendedInternal && selected.length === 1) selected.push(...openItems(preferredPageFields(draft)[0]));
         if (kind === 'freeform' && !paired.length
           && (selected.length > 1 || !isNonOfficePitchScenario(writing.evidence.plan.scenario))) {
-          return { ...base, kind, variant: 'two-column-story', sections: selected };
+          return { ...base, kind, variant: draft.copySource === 'ai' ? draft.variant as SlideOf<'freeform'>['variant'] : 'two-column-story',
+            sections: selected };
         }
         if (kind === 'freeform') return { ...base, kind: 'key-points', variant: 'numbered-brief', points: selected };
         return { ...base, kind, variant: draft.variant as SlideOf<'key-points'>['variant'], points: selected };
@@ -612,9 +622,15 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
             : [];
         });
         if (!records.length) return;
-        const [featured] = records;
-        return { ...base, kind, variant: 'track-record',
-          ...(records.length > 1 && { records: records.map(({ client, highlight, location, service, scale }) => ({ client, highlight, location, service, scale })) }),
+        const editorial = draft.variant === 'editorial-case' && records.find(({ row }) => {
+          const challenge = first(row, 'challenge');
+          const strategy = first(row, 'strategy');
+          return challenge && strategy && compatible(challenge) && compatible(strategy);
+        });
+        const featured = editorial || records[0];
+        return { ...base, kind, variant: editorial ? 'editorial-case' : 'track-record',
+          ...(editorial ? { image: colliersDefaultMedia('brand-rings') }
+            : records.length > 1 && { records: records.map(({ client, highlight, location, service, scale }) => ({ client, highlight, location, service, scale })) }),
           client: featured.client, outcome: featured.highlight,
           facts: [{ label: label('location'), value: featured.location }, { label: label('scope'), value: featured.service },
             { label: label('area'), value: featured.scale }],
@@ -669,11 +685,11 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
           takeaway: take(first(facts, 'decision'), 94) ?? pending };
       }
       case 'project-highlights': {
-        const trustedRows = buildings.filter(row => !draft.buildingId || row.id === draft.buildingId);
-        const mentioned = facts.find(fact => fact.field === 'project' && fact.source.kind !== 'building');
-        const row = mentioned ? trustedRows.find(row => row.name === mentioned.value) : trustedRows[0];
+        const namedRecords = facts.filter(fact => fact.field === 'project' && fact.source.kind !== 'building');
+        const [mentioned] = namedRecords;
+        const row = boundProject ?? (mentioned ? buildings.find(row => briefNameKey(row.name) === briefNameKey(mentioned.value)) : buildings[0]);
         const projectName = take(mentioned ?? facts.find(fact => fact.field === 'project' && fact.buildingId === row?.id), 65);
-        const hasSeveralProjects = new Set(facts.filter(fact => fact.field === 'project' && !fact.buildingId).map(fact => fact.value)).size > 1;
+        const hasSeveralProjects = new Set(namedRecords.map(fact => briefNameKey(fact.value))).size > 1;
         const sourceFacts = facts.filter(fact => fact.buildingId ? fact.buildingId === row?.id
           : !hasSeveralProjects || fact.record === mentioned?.record);
         const positioning = take(first(sourceFacts, 'positioning', 'context'), 90);
@@ -727,21 +743,24 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
 
 export function writePitchPage(
   draft: OutlineSlideDraft, writing: PitchPageWriting, buildings?: readonly PitchBuilding[], recordMarket?: RecordPitchMarketUse,
+  markAi?: (pageId: string) => void,
 ): PitchSlide | undefined {
   if (draft.handoffEvidence || draft.aiEvidence || !isWrittenKind(draft.kind)) return;
   const eligible = isNonOfficePitchScenario(writing.evidence.plan.scenario) ? [] : buildings ?? writing.evidence.buildings;
   const result = pageFromEvidence(draft, writing, eligible);
   if (!result) return;
   const page = pitchSlideSchema.parse(writing.evidence.plan.language === 'en' ? ensureEnglishPitchContent(result.page) : result.page);
-  if (recordMarket) {
+  if (recordMarket || markAi) {
     for (const fact of shownFacts(page, result.used)) {
-      if (fact.marketUse) recordMarket(fact.marketUse);
+      if (fact.marketUse) recordMarket?.(fact.marketUse);
+      if (writing.selection.get(page.id)?.has(fact.id)) markAi?.(page.id);
     }
   }
   return page;
 }
 
-export async function translateDocumentPages(slides: PitchSlide[], sources: ReadonlyMap<string, MarkdownTranslationSource>, write?: PitchEngineOptions['write']) {
+export async function translateDocumentPages(slides: PitchSlide[], sources: ReadonlyMap<string, MarkdownTranslationSource>,
+  write?: PitchEngineOptions['write'], manualTitles?: ReadonlySet<string>) {
   const bilingual = [...sources.values()].some(source => source.target);
   if (!write) return { slides, generation: { engineMode: 'structured' as const, ...(bilingual && { fallback: true as const }) } };
   const translatable = (slide: PitchSlide) => bilingual || slide.kind === 'cover' || slide.kind === 'freeform' || slide.kind === 'key-points';
@@ -756,9 +775,9 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
     if (bilingual && hasDocumentRule(source.title + '\n' + source.body)) continue;
     const office = officeBudgetContext.test(source.title.normalize('NFKC'));
     if (stripPitchOfficeBudgets(`${source.title}\n${source.body}`, office).removed && !stripPitchOfficeBudgets(source.body, office).removed) continue;
-    const title = publicPitchModelText(source.title, office, source.body);
-    const body = publicPitchModelText(source.body, office, source.title);
-    if (!title || !body) continue;
+    const { text: title, placeholders } = redactPitchForModel(source.title, office, source.body);
+    const body = redactPitchForModel(source.body, office, source.title, placeholders).text;
+    if (!withoutPitchPlaceholders(title).trim() || !withoutPitchPlaceholders(body).trim()) continue;
     const page = { pageId: slide.id, title, body, target: source.target };
     const length = JSON.stringify(page).length;
     if (length > 12_000) continue;
@@ -798,39 +817,43 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
         ? safeRefinedText(value, '', max, source, boundary)
         : safeRefinedText(value, source, max, undefined, boundary);
     };
-    let translated = 0;
+    const translatedPages = new Set<string>();
     let addedPages = 0;
     const result = slides.flatMap((slide): PitchSlide[] => {
       const source = requested.get(slide.id);
       const copy = translations.get(slide.id);
       if (!source || !copy || !translatable(slide)) return [slide];
       const target = source.target ?? 'en';
-      const title = translatedCopy(copy.title, source.title, 100, target);
-      const body = translatedCopy(copy.body, source.body, 240, target);
+      const keepTitle = manualTitles?.has(slide.id) && (!bilingual || slide.kind === 'cover');
+      const title = keepTitle ? slide.title : translatedCopy(withoutPitchPlaceholders(copy.title), withoutPitchPlaceholders(source.title), 100, target);
+      const body = translatedCopy(withoutPitchPlaceholders(copy.body), withoutPitchPlaceholders(source.body), 240, target);
       if (!title || !body) return [slide];
       if (bilingual) {
         if (slide.kind === 'cover') {
-          translated++;
+          if (keepTitle && source.title === source.body) return [slide];
+          translatedPages.add(slide.id);
           const merge = (original?: string) => [original, body].filter(Boolean).join('\n');
-          return [{ ...slide, title: slide.title + ' / ' + title,
+          return [{ ...slide, title: keepTitle ? slide.title : slide.title + ' / ' + title,
             ...(source.title !== source.body && { subtitle: merge(slide.subtitle), speakerNotes: merge(slide.speakerNotes) }) }];
         }
         if (slides.length + addedPages >= MAX_PITCH_OUTLINE_PAGES) return [slide];
         addedPages++;
-        translated++;
-        return [slide, { id: `${slide.id}-${target}`, title, speakerNotes: body, kind: 'freeform',
+        const id = `${slide.id}-${target}`;
+        translatedPages.add(id);
+        return [slide, { id, title, speakerNotes: body, kind: 'freeform',
           variant: 'two-column-story', sections: [{ heading: dash, body }] }];
       }
-      translated++;
+      translatedPages.add(slide.id);
       if (slide.kind === 'cover') return [{ ...slide, title, ...(source.title !== source.body && { subtitle: body, speakerNotes: body }) }];
       const notes = [{ heading: dash, body }];
       const base = { title, speakerNotes: body };
       return [slide.kind === 'freeform' ? { ...slide, ...base, sections: notes }
         : slide.kind === 'key-points' ? { ...slide, ...base, points: notes } : slide];
     });
-    if (!translated) return fallback;
+    if (!translatedPages.size) return fallback;
     return { slides: result, generation: { engineMode: 'ai' as const,
-      ...(translated < sources.size && { fallback: true as const }) } };
+      pageSources: Object.fromEntries([...translatedPages].map(id => [id, 'ai' as const])),
+      ...(translatedPages.size < sources.size && { fallback: true as const }) } };
   } catch {
     return fallback;
   }

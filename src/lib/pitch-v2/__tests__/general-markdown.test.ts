@@ -313,7 +313,7 @@ describe('general Markdown decks', () => {
     const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId: 'markdown-1', factIds: ['f9999'] }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(write).toHaveBeenCalledOnce();
-    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
     expect(JSON.stringify(deck)).toContain('4 场练习');
     expect(JSON.stringify(deck)).not.toContain('9999');
   });

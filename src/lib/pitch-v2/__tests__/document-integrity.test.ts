@@ -85,7 +85,7 @@ describe('document integrity through guided generation and export', () => {
     const deck = await generateDeckFromOutline(plan, ports, { write });
 
     expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
-    expect(deck.generation).toEqual({ engineMode: 'ai', enriched: true, fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true, fallback: true });
     const protectedOriginal = original.slides.find(page => page.id === rule.id)!;
     const protectedAfter = deck.slides.find(page => page.id === rule.id)!;
     expect({ ...protectedAfter, speakerNotes: undefined }).toEqual({ ...protectedOriginal, speakerNotes: undefined });
@@ -120,7 +120,7 @@ describe('document integrity through guided generation and export', () => {
       items: [{ sourceIndex: 0, heading: changes[0], body: changes[1] }, { heading: 'Reminder', body: changes[2] }],
     }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true });
+    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
     expect(deck.slides).toEqual(original.slides);
   });
 

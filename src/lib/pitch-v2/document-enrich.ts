@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isEventVenueRental, officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
-import { publicPitchModelText } from './model-input';
+import { publicPitchModelText, redactPitchForModel, restorePitchPlaceholders, type PitchPlaceholderMap } from './model-input';
 import { groundedDocumentCopy, hasDocumentRule } from './copy-guard';
 import { pitchSectionTitle } from './document-copy';
 import { cleanPitchText } from './intake';
@@ -10,6 +10,7 @@ import { heading as markdownHeading, readMarkdown } from './markdown-structure';
 import type { PitchOutlinePlan } from './outline-types';
 import type { PitchWritingPort } from './planner';
 import { slideKindSchema, type PitchDeck, type PitchSlide } from './types';
+import { buildVerifiedFactLedger } from './fact-ledger';
 
 const copy = (max: number) => z.string().trim().min(1).max(max);
 const itemCopy = z.strictObject({
@@ -36,7 +37,7 @@ export const documentEnrichmentInstructions = [
   'focus 仅用来调整强调和讲述顺序，原文章节、事实和表格仍为内容依据。',
   '用 insight 写封面导语、表格顶层洞察或收束句。表格、指标和引用内容由原稿保留，无需复写。分工项沿用原责任方，写清职责与协同。排期项沿用原日期（无需返回日期），写短标题和动作与交付物。按 sourceIndex 改写原条目；仅在普通要点或正文页确有依据时，可省略 sourceIndex 补充建议模块。新增模块在标题或正文开头明确写「建议」或「可」，只写供选择的动作。',
   '带禁止、许可、义务、例外或未生效条件的页面由系统保留原稿，跳过其标题、导语、正文和讲稿改写。其他页面也不得增加原稿没有的许可或义务。',
-  '原始数字、日期、比例、金额及其口径保持原样。需要在文案里引用时逐字引用原分句。禁止编造事实、人名、机构背书、楼宇、业绩或承诺，禁止输出私密内容与联系方式。把新增动作写成建议。',
+  '可将该页原稿中的真实数字、日期、比例和金额写入结论，保持原口径和归属。禁止新增原稿之外的数字、人名、机构背书、楼宇、业绩或承诺。占位符标记被遮盖的信息，不猜测或补写。把新增动作写成建议。',
 ].join('\n');
 
 const officeContext = (text: string) => officeBudgetContext.test(text.normalize('NFKC')) && !isEventVenueRental(text);
@@ -94,12 +95,20 @@ const modelBriefSchema = z.strictObject({
 });
 type ModelPage = z.infer<typeof modelBriefSchema>['pages'][number];
 
-export function sanitizeDocumentEnrichmentBrief(input: string) {
+export function sanitizeDocumentEnrichmentBrief(input: string, placeholders?: PitchPlaceholderMap) {
   try {
     const brief = modelBriefSchema.safeParse(JSON.parse(input));
     if (!brief.success) return;
     const { markdown, audience, focus, tone, language, pages } = brief.data;
-    const clean = (text: string) => publicDocumentText(text, markdown);
+    const clean = (text: string) => {
+      const source = withoutOfficeSections(text).text;
+      if (placeholders) return redactPitchForModel(source, false, markdown, placeholders).text;
+      // HTTP reapplies the public projection before dispatch. Preserve only the
+      // marker syntax, which carries no value without the caller's local map.
+      const visible = publicPitchModelText(source, false, markdown);
+      const markers = source.match(/\{\{REDACTED_(?:BUDGET|PRIVATE|CONTACT)_[1-9]\d{0,8}\}\}/g) ?? [];
+      return [visible, ...new Set(markers)].filter(Boolean).join('\n');
+    };
     const safeMarkdown = clean(markdown);
     if (!safeMarkdown) return;
     const withheld = withoutOfficeSections(markdown).withheld
@@ -136,8 +145,9 @@ function rulePage(slide: PitchSlide, evidence: string) {
 }
 
 function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPage,
-  language: PitchOutlinePlan['language']) {
-  const evidence = pageEvidence(original);
+  language: PitchOutlinePlan['language'], placeholders: PitchPlaceholderMap) {
+  const evidence = restorePitchPlaceholders(pageEvidence(original));
+  const factLedger = buildVerifiedFactLedger({ sourceText: evidence });
   const { items = [], insight, title, speakerNotes } = proposed;
   // Wording checks alone cannot tell whether free paraphrases retain a rule's
   // subject, condition or polarity. Keep every field from the authored page.
@@ -147,13 +157,18 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
   let rejected = false;
   function accept(value: string | undefined, source = evidence, multiline = false) {
     if (!value) return;
-    const clean = cleanPitchText(value);
-    if (clean.redactedContact || clean.privateMaterial || publicDocumentText(value) !== value
-      || !multiline && /[\r\n]/.test(value) || !groundedDocumentCopy(value, source, language)) {
+    const masked = restorePitchPlaceholders(value);
+    const clean = cleanPitchText(masked);
+    const scopedLedger = source === evidence ? factLedger : buildVerifiedFactLedger({ sourceText: source });
+    if (!masked || clean.redactedContact || clean.privateMaterial || publicDocumentText(masked) !== masked
+      || !multiline && /[\r\n]/.test(masked) || !groundedDocumentCopy(masked, source, language, { factLedger: scopedLedger })) {
       rejected = true;
       return;
     }
-    return value;
+    const restored = restorePitchPlaceholders(value, placeholders);
+    const restoredClean = cleanPitchText(restored);
+    if (!restoredClean.redactedContact && !restoredClean.privateMaterial) return restored;
+    rejected = true;
   }
   function fragment(value: string | undefined, source?: string, heading = false) {
     const safe = accept(value, source);
@@ -182,7 +197,7 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
       continue;
     }
     if (sourceIndex !== undefined) seen.add(sourceIndex);
-    const itemEvidence = originalItem ? [originalItem.heading, originalItem.body].join('\n') : evidence;
+    const itemEvidence = originalItem ? restorePitchPlaceholders([originalItem.heading, originalItem.body].join('\n')) : evidence;
     const headingCopy = slide.kind === 'team-roster' ? current?.heading : fragment(pitchSectionTitle(heading), itemEvidence, true);
     const bodyCopy = fragment(body, itemEvidence);
     const priorHeading = current && (slide.kind === 'key-points' ? pitchSectionTitle(current.heading) : current.heading);
@@ -230,7 +245,8 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
 }
 
 export async function enrichPitchDocument(slides: PitchSlide[], document: { source: string; slides: PitchSlide[] },
-  plan: Pick<PitchOutlinePlan, 'language' | 'tone' | 'intake' | 'documentMode' | 'modelWithheld'>, write?: PitchWritingPort):
+  plan: Pick<PitchOutlinePlan, 'language' | 'tone' | 'intake' | 'documentMode' | 'modelWithheld'>, write?: PitchWritingPort,
+  manualTitles?: ReadonlySet<string>):
   Promise<{ slides: PitchSlide[]; generation: NonNullable<PitchDeck['generation']> }> {
   const structured = { slides, generation: { engineMode: 'structured' as const } };
   if (plan.modelWithheld || plan.documentMode === 'faithful') return structured;
@@ -244,11 +260,12 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
       : slide.speakerNotes ?? slide.subtitle ?? '',
     items: documentItems(slide).map((item, sourceIndex) => ({ ...item, sourceIndex })),
   }));
+  const placeholders: PitchPlaceholderMap = new Map();
   const brief = sanitizeDocumentEnrichmentBrief(JSON.stringify({
     markdown: document.source, language: plan.language ?? 'zh', tone: plan.tone,
     audience: plan.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value,
     focus: plan.intake?.answers.find(answer => answer.id === 'general-focus')?.value, pages,
-  }));
+  }), placeholders);
   if (!brief) return fallback;
   const source = modelBriefSchema.parse(JSON.parse(brief));
   try {
@@ -261,6 +278,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
     if (proposals.size !== result.data.pages.length) return fallback;
     let accepted = false;
     let rejected = [...proposals.keys()].some(id => !originals.has(id));
+    const pageSources: NonNullable<PitchDeck['generation']>['pageSources'] = {};
     const enriched = slides.map(slide => {
       const original = originals.get(slide.id);
       const proposal = proposals.get(slide.id);
@@ -269,12 +287,14 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
         rejected ||= !rulePage(slide, pageEvidence(original));
         return slide;
       }
-      const result = applyPageCopy(slide, proposal, original, plan.language);
+      const result = applyPageCopy(slide, manualTitles?.has(slide.id) ? { ...proposal, title: undefined } : proposal,
+        original, plan.language, placeholders);
       accepted ||= result.page !== slide;
+      if (result.page !== slide) pageSources[slide.id] = 'ai';
       rejected ||= result.rejected;
       return result.page;
     });
-    return accepted ? { slides: enriched, generation: { engineMode: 'ai', enriched: true, ...(rejected && { fallback: true }) } } : fallback;
+    return accepted ? { slides: enriched, generation: { engineMode: 'ai', enriched: true, pageSources, ...(rejected && { fallback: true }) } } : fallback;
   } catch {
     return fallback;
   }
