@@ -1,9 +1,24 @@
 import { plainPitchText } from './emphasis';
 import type { MarkdownBlock } from './markdown-deck';
+import { estimatePitchTextWidth } from './text-layout';
+import type { PitchSlide } from './types';
 
 export function visiblePitchCopy(value?: string) {
   const text = plainPitchText(value ?? '').trim();
   return text && !/^[-‐‑‒–—―－]+$/u.test(text) ? value : undefined;
+}
+
+export function hasSparsePitchBody(items: readonly { body: string }[]) {
+  if (!items.length || items.length > 2) return false;
+  const bodies = items.map(({ body }) => plainPitchText(body));
+  if (bodies.some(body => !visiblePitchCopy(body) || /^(?:待补充|待核实|资料待|待确认|Evidence pending|To be confirmed)/i.test(body))) return false;
+  const width = bodies.reduce((total, body) => total + estimatePitchTextWidth(body, 1), 0);
+  return width < (items.length === 1 ? 18.5 : 14);
+}
+
+export function usesCompactPitchStory(slide: Extract<PitchSlide, { kind: 'freeform' }>) {
+  return slide.variant === 'open-story' && !slide.images?.length && !slide.sourcePageIds?.length
+    && !slide.sourceNote && hasSparsePitchBody(slide.sections);
 }
 
 const ordinal = /^(?:第[一二三四五六七八九十百零〇两\d０-９]+[章节部分](?:[\s、.．:：)）-]+|(?=[\p{Script=Han}\d０-９]))|[（(][一二三四五六七八九十百零〇两\d０-９]+[)）]\s*|[一二三四五六七八九十百零〇两]+[、.．:：)）]\s*|[\d０-９]+(?:[、)）]|[.．:：](?![\d０-９]))\s*|[0０][\d０-９]\s+|(?:Part|Chapter)\s+[\d０-９]+\s*[:：.．–—-]\s*)/iu;

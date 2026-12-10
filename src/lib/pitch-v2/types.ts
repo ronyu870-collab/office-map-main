@@ -167,6 +167,7 @@ export const pitchChartSchema = z.object({
 
 const baseSlide = z.object({
   id: text,
+  locked: z.boolean().optional(),
   sourceRecordId: z.uuid().optional(),
   sourcePageIds: z.array(text).min(1).max(4).optional(),
   title: text,

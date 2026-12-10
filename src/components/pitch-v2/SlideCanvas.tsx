@@ -1,7 +1,7 @@
 import { pitchMediaIdentity, pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import { mediaCategories, mediaCategoryIds, mediaTermsMatch, searchMediaCatalog, type MediaCategory } from '@/src/lib/media-library/catalog';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
-import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesVerticalPitchTimeline, visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
+import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesCompactPitchStory, usesVerticalPitchTimeline, visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import Image from 'next/image';
 import {
   COLLIERS_BRAND_EN, COLLIERS_BRAND_ZH, COLLIERS_LOGO_PATH, COLLIERS_TAGLINE, COLLIERS_WEBSITE,
@@ -10,13 +10,14 @@ import {
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
-import { ImagePlus, Plus, Upload, X } from 'lucide-react';
+import { ImagePlus, Plus, Sparkles, Upload, X } from 'lucide-react';
 import { createContext, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, pitchBarSeriesColor, pitchChartPointColor, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
 import { CommercialFigure } from './CommercialFigure';
 import { ConsultingDiagramCanvas } from './ConsultingDiagramCanvas';
 import { CoverBrand, Photo, PhotoAspectRatios } from './CanvasMedia';
 import { InlineText } from './CanvasText';
+import { CanvasBlockTrigger, CanvasIntelligence, useCanvasTouchSelection } from './CanvasIntelligence';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { CanvasDataEditor, ItemAction } from './CanvasControls';
 import type { CommercialSlide } from '@/src/lib/pitch-v2/commercial-templates';
@@ -56,7 +57,7 @@ const maxChartValue = Number.MAX_SAFE_INTEGER;
 const removeAt = <T,>(items: T[], index: number) => items.filter((_, i) => i !== index);
 const newNote = () => ({ heading: '待确认事项', body: '补充依据与跟进安排' });
 
-function Notes({ items, onChange, className, numbered, label = '要点', bounds, columns, layout }: {
+function Notes({ items, onChange, className, numbered, label = '要点', bounds, columns, layout, actionRoot, actionOffset = 0 }: {
   items: Note[];
   onChange: (items: Note[]) => void;
   className?: string;
@@ -65,6 +66,8 @@ function Notes({ items, onChange, className, numbered, label = '要点', bounds,
   bounds?: readonly [min: number, max: number];
   columns?: number;
   layout?: string;
+  actionRoot?: string;
+  actionOffset?: number;
 }) {
   return <div className={`${className ?? ''} ${bounds ? styles.itemGroup : ''}`} data-points-layout={layout} style={columns ? { '--point-columns': columns } as CSSProperties : undefined}>{items.map((item, index) => {
     const edit = (patch: Partial<Note>) => onChange(items.map((note, i) => i === index ? { ...note, ...patch } : note));
@@ -72,9 +75,9 @@ function Notes({ items, onChange, className, numbered, label = '要点', bounds,
       {bounds && items.length > bounds[0] && <ItemAction label={`删除${label} ${index + 1}`} onClick={() => onChange(removeAt(items, index))} />}
       {numbered && <span className={styles.noteNumber}>{String(index + 1).padStart(2, '0')}</span>}
       <div>
-        <h3><InlineText hideEmpty label={`${label} ${index + 1} 标题`} value={numbered ? pitchSectionTitle(item.heading) : item.heading}
+        <h3><InlineText hideEmpty actionPath={actionRoot && `${actionRoot}.${index + actionOffset}.heading`} label={`${label} ${index + 1} 标题`} value={numbered ? pitchSectionTitle(item.heading) : item.heading}
           onChange={heading => edit({ heading })} /></h3>
-        <p><InlineText hideEmpty label={`${label} ${index + 1} 正文`} value={item.body} onChange={body => edit({ body })} /></p>
+        <p><InlineText hideEmpty actionPath={actionRoot && `${actionRoot}.${index + actionOffset}.body`} label={`${label} ${index + 1} 正文`} value={item.body} onChange={body => edit({ body })} /></p>
       </div>
     </section>;
   })}{bounds && items.length < bounds[1] && <ItemAction add label={`添加${label}`} onClick={() => onChange([...items, newNote()])} />}</div>;
@@ -121,7 +124,7 @@ const pickerTabs = [
   ['local', '内置图库'], ['upload', '本地上传'],
 ] as const;
 
-function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos, buildingName, onSelect }: {
+function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos, buildingName, onSelect, actionPath }: {
   images: PitchMedia[];
   multiple?: boolean;
   preview?: ReactNode;
@@ -129,6 +132,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
   buildingPhotos?: AuthorizedBuildingPhoto[];
   buildingName?: string;
   onSelect: (image?: PitchMedia) => void;
+  actionPath?: string;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -141,6 +145,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
   const [limit, setLimit] = useState(24);
   const assets = useMediaCatalog(open);
   const language = useContext(CanvasLanguage);
+  const intelligence = useContext(CanvasIntelligence);
   const used = useContext(CanvasPhotoUsage);
   const currentImages = new Set(images.flatMap(image => [image.src, image.fallbackSrc ?? '']).map(pitchMediaIdentity));
   const reserved = new Set(used.map(pitchMediaIdentity));
@@ -236,6 +241,15 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
         </button>)}
       </div> : <p aria-live={open ? 'polite' : undefined} className={styles.galleryEmpty}>{!query && currentTab === 'authorized' ? '暂无已获权的楼宇实景照' : '没有匹配的图片'}</p>}
       {gallery.length > limit && <button type="button" onClick={() => setLimit(value => value + 24)}>查看更多图片</button>}
+      {actionPath && intelligence && images.length > 0 && <div className={styles.galleryFoot}>
+        {images.map((image, index) => <button type="button" className={styles.photoAiAction} key={index}
+          disabled={intelligence.disabled} aria-label={`AI 换图 · ${image.alt}`} onClick={() => {
+            close();
+            intelligence.replace(multiple ? `${actionPath}.${index}` : actionPath);
+          }}>
+          <Sparkles size={15} aria-hidden="true" />{multiple && images.length > 1 ? `AI 更换第 ${index + 1} 张图` : 'AI 换图'}
+        </button>)}
+      </div>}
       {images.length > 0 && <div className={styles.galleryFoot}>
         <button type="button" className={styles.danger} onClick={() => select()}>{multiple ? '移除全部图片' : '移除图片'}</button>
       </div>}
@@ -473,7 +487,7 @@ function Spotlight({ slide, onChange, buildingPhotos }: {
   const language = useContext(CanvasLanguage);
   const variant = resolveSpotlightVariant(slide);
   const image = variant !== 'data-only' ? slide.image : undefined;
-  const picker = <PhotoPicker images={slide.image ? [slide.image] : []}
+  const picker = <PhotoPicker actionPath="image" images={slide.image ? [slide.image] : []}
     buildingPhotos={buildingPhotos} buildingName={plainPitchText(slide.buildingName)}
     preview={image && <Photo media={image} propertyReference={{ language }} onFrame={next => onChange({ ...slide, image: next })} />} label={image ? '更换楼宇图片' : undefined}
     onSelect={next => onChange({
@@ -491,7 +505,7 @@ function Spotlight({ slide, onChange, buildingPhotos }: {
         <FactList items={slide.facts} label="楼宇" primary={!image} onChange={facts => onChange({ ...slide, facts })} />
         {!image && picker}
       </section>
-      <Notes items={slide.highlights} onChange={highlights => onChange({ ...slide, highlights })} className={styles.notesStack} />
+      <Notes actionRoot="highlights" items={slide.highlights} onChange={highlights => onChange({ ...slide, highlights })} className={styles.notesStack} />
     </div>
   </div>;
 }
@@ -695,8 +709,8 @@ function Timeline({ slide, onChange, nonOffice }: { slide: SlideOf<'timeline'>; 
       });
       return <li key={index} className={styles.itemRow} data-no-title={!visiblePitchCopy(item.heading) || undefined}>
         <div className={styles.period}><InlineText label={`第 ${index + 1} 项时间`} value={item.period} onChange={period => edit({ period })} /></div>
-        <h3><InlineText hideEmpty label={`第 ${index + 1} 项标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
-        <p><InlineText hideEmpty label={`第 ${index + 1} 项正文`} value={item.body} onChange={body => edit({ body })} /></p>
+        <h3><InlineText hideEmpty actionPath={`milestones.${index}.heading`} label={`第 ${index + 1} 项标题`} value={item.heading} onChange={heading => edit({ heading })} /></h3>
+        <p><InlineText hideEmpty actionPath={`milestones.${index}.body`} label={`第 ${index + 1} 项正文`} value={item.body} onChange={body => edit({ body })} /></p>
         {slide.milestones.length > 1 && <ItemAction label={`删除里程碑 ${index + 1}`} onClick={() =>
           onChange({ ...slide, milestones: removeAt(slide.milestones, index) })} />}
       </li>;
@@ -719,35 +733,36 @@ function Freeform({ slide, onChange, buildingPhotos }: {
       {images.map((image, index) => <Photo key={index} media={image}
         onFrame={next => onChange({ ...slide, images: images.map((item, i) => i === index ? next : item) })} />)}
     </div>
-    <PhotoPicker images={images} multiple buildingPhotos={buildingPhotos} onSelect={image => {
+    <PhotoPicker actionPath="images" images={images} multiple buildingPhotos={buildingPhotos} onSelect={image => {
       const next = !image ? [] : images.some(item => item.src === image.src)
         ? images.filter(item => item.src !== image.src) : [...images.slice(-2), image];
       onChange({ ...slide, images: next });
     }} />
   </div>;
 
-  return <div className={styles.freeform} data-layout={slide.variant} data-photos={images.length} data-aside={Boolean(images.length || rest.length)}>
+  return <div className={styles.freeform} data-layout={slide.variant} data-photos={images.length} data-aside={Boolean(images.length || rest.length)}
+    data-compact={usesCompactPitchStory(slide) || undefined}>
     {gallery && photos}
     {quote ? <>
       <blockquote className={`${styles.darkPanel} ${styles.quote}`}>
         <span aria-hidden="true">“</span>
-        <p><InlineText label="金句正文" value={lead.body} onChange={body => onChange({ ...slide, sections: [{ ...lead, body }, ...rest] })} /></p>
-        <div><InlineText hideEmpty label="金句标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></div>
+        <p><InlineText actionPath="sections.0.body" label="金句正文" value={lead.body} onChange={body => onChange({ ...slide, sections: [{ ...lead, body }, ...rest] })} /></p>
+        <div><InlineText hideEmpty actionPath="sections.0.heading" label="金句标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></div>
       </blockquote>
       <div className={styles.quoteAside}>
         {photos}
-        <Notes items={rest} bounds={[0, 3]} onChange={items => onChange({ ...slide, sections: [lead, ...items] })} className={styles.freeformNotes} />
+        <Notes actionRoot="sections" actionOffset={1} items={rest} bounds={[0, 3]} onChange={items => onChange({ ...slide, sections: [lead, ...items] })} className={styles.freeformNotes} />
       </div>
     </> : story ? <>
       <section className={styles.storyLead} data-aside={Boolean(rest.length)}>
-        <h3><InlineText hideEmpty label="主旨标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></h3>
-        <p><InlineText hideEmpty label="主旨正文" value={lead.body} onChange={body => onChange({ ...slide, sections: [{ ...lead, body }, ...rest] })} /></p>
+        <h3><InlineText hideEmpty actionPath="sections.0.heading" label="主旨标题" value={lead.heading} onChange={heading => onChange({ ...slide, sections: [{ ...lead, heading }, ...rest] })} /></h3>
+        <p><InlineText hideEmpty actionPath="sections.0.body" label="主旨正文" value={lead.body} onChange={body => onChange({ ...slide, sections: [{ ...lead, body }, ...rest] })} /></p>
       </section>
       <div className={styles.storyAside}>
-        <Notes items={rest} bounds={[0, 3]} onChange={items => onChange({ ...slide, sections: [lead, ...items] })} className={styles.freeformNotes} />
+        <Notes actionRoot="sections" actionOffset={1} items={rest} bounds={[0, 3]} onChange={items => onChange({ ...slide, sections: [lead, ...items] })} className={styles.freeformNotes} />
         {photos}
       </div>
-    </> : <Notes items={slide.sections} bounds={[1, 4]} onChange={sections => onChange({ ...slide, sections })} className={styles.freeformNotes} />}
+    </> : <Notes actionRoot="sections" items={slide.sections} bounds={[1, 4]} onChange={sections => onChange({ ...slide, sections })} className={styles.freeformNotes} />}
     {!gallery && !quote && !story && photos}
   </div>;
 }
@@ -779,7 +794,7 @@ function Metrics({ items, onChange, layout, limit = 4 }: {
 
 function Conclusion({ value, onChange, open }: { value: string; onChange: (value: string) => void; open?: boolean }) {
   return <p className={`${open ? styles.kpiConclusion : styles.darkPanel} ${styles.conclusion}`} data-empty-annotation={!visiblePitchCopy(value) || undefined}>
-    <InlineText hideEmpty label="页面结论" value={value} onChange={onChange} />
+    <InlineText hideEmpty actionPath="conclusion" label="页面结论" value={value} onChange={onChange} />
   </p>;
 }
 
@@ -819,7 +834,7 @@ function PropertyGallery({ slide, onChange, buildingPhotos }: {
       ) });
       return <section key={index} className={`${styles.property} ${styles.itemRow}`} data-recommended={item.recommended}>
         <div className={styles.propertyPhoto}>
-          <PhotoPicker images={item.image ? [item.image] : []} label={`更换${plainPitchText(item.name)}图片`}
+          <PhotoPicker actionPath={`properties.${index}.image`} images={item.image ? [item.image] : []} label={`更换${plainPitchText(item.name)}图片`}
             buildingPhotos={buildingPhotos} buildingName={plainPitchText(item.name)}
             preview={item.image && <Photo media={item.image} propertyReference={{ language }} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
           {item.recommended && <span className={styles.recommended}>首选推荐</span>}
@@ -894,11 +909,11 @@ function ExecutiveSummary({ slide, onChange, buildingPhotos, colors, heading, no
       </div>)}</dl>
       {slide.bars?.length ? <SummaryChart slide={slide} onChange={onChange} colors={colors} /> : <section className={styles.executiveRationale}>
         <div className={styles.executivePhoto}>
-          <PhotoPicker images={image ? [image] : []} label={image ? '更换推荐理由配图' : '添加推荐理由配图'}
+          <PhotoPicker actionPath="image" images={image ? [image] : []} label={image ? '更换推荐理由配图' : '添加推荐理由配图'}
             buildingPhotos={buildingPhotos} preview={image && <Photo media={image} onFrame={next => onChange({ ...slide, image: next })} />}
             onSelect={next => onChange({ ...slide, image: next })} />
         </div>
-        <Notes label="推荐理由" bounds={[2, 3]} items={slide.rationale} onChange={rationale => onChange({ ...slide, rationale })} />
+        <Notes actionRoot="rationale" label="推荐理由" bounds={[2, 3]} items={slide.rationale} onChange={rationale => onChange({ ...slide, rationale })} />
         <button type="button" className={styles.graphSwitch} onClick={() => onChange({
           ...slide, bars: [{ name: '方案名称', primary: 0, totalLabel: '—' }],
         })}>使用对比图</button>
@@ -907,14 +922,14 @@ function ExecutiveSummary({ slide, onChange, buildingPhotos, colors, heading, no
     </div>
     <aside className={styles.executiveActions}>
       <h3>{tr('推进路线', 'Next steps')}</h3>
-      <p className={styles.executiveVerdict}><InlineText label="总体判断" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} /></p>
+      <p className={styles.executiveVerdict}><InlineText actionPath="verdict" label="总体判断" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} /></p>
       <div className={`${styles.executiveSteps} ${styles.itemGroup}`}>{slide.actions.map((item, i) => {
         const update = (patch: Partial<typeof item>) => onChange({ ...slide, actions: slide.actions.map((action, j) => i === j ? { ...action, ...patch } : action) });
         return <section key={i} className={`${styles.note} ${styles.itemRow}`}>
           <span className={styles.actionTag}><InlineText label={`行动 ${i + 1} 阶段`} value={item.tag ?? String(i + 1).padStart(2, '0')}
             onChange={tag => update({ tag: tag || undefined })} /></span>
-          <div><h3><InlineText label={`行动 ${i + 1} 标题`} value={item.heading} onChange={heading => update({ heading })} /></h3>
-            <p><InlineText label={`行动 ${i + 1} 正文`} value={item.body} onChange={body => update({ body })} /></p></div>
+          <div><h3><InlineText actionPath={`actions.${i}.heading`} label={`行动 ${i + 1} 标题`} value={item.heading} onChange={heading => update({ heading })} /></h3>
+            <p><InlineText actionPath={`actions.${i}.body`} label={`行动 ${i + 1} 正文`} value={item.body} onChange={body => update({ body })} /></p></div>
           {slide.actions.length > 1 && <ItemAction label={`删除推进步骤 ${i + 1}`} onClick={() =>
             onChange({ ...slide, actions: removeAt(slide.actions, i) })} />}
         </section>;
@@ -948,7 +963,7 @@ function DualShowcase({ slide, onChange, buildingPhotos }: {
         const propertySpec = item.specs ?? item.submarket;
         return <section className={`${styles.showcaseProperty} ${styles.itemRow}`} key={index} data-preferred={Boolean(item.recommended)}>
           <div className={styles.showcasePhoto} data-image={Boolean(item.image)}>
-            <PhotoPicker images={item.image ? [item.image] : []}
+            <PhotoPicker actionPath={`properties.${index}.image`} images={item.image ? [item.image] : []}
               label={`${item.image ? '更换' : '添加'}${plainPitchText(item.name)}图片`}
               buildingPhotos={buildingPhotos} buildingName={plainPitchText(item.name)}
               preview={item.image && <Photo media={item.image} propertyReference={{ language }} onFrame={image => edit({ image })} />} onSelect={image => edit({ image })} />
@@ -1057,7 +1072,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
           </div>
         </div>
         <div className={styles.heroPicker}>
-          <PhotoPicker images={slide.image ? [slide.image] : []} label="更换封底图片" buildingPhotos={buildingPhotos}
+          <PhotoPicker actionPath="image" images={slide.image ? [slide.image] : []} label="更换封底图片" buildingPhotos={buildingPhotos}
             onSelect={image => onChange({ ...slide, image })} />
         </div>
       </div>;
@@ -1084,7 +1099,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
           </div>
         </div>
         <div className={styles.colliersSplitMedia}>
-          <PhotoPicker images={[media]} label="更换封底图片" buildingPhotos={buildingPhotos}
+          <PhotoPicker actionPath="image" images={[media]} label="更换封底图片" buildingPhotos={buildingPhotos}
             preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
             onSelect={image => onChange({ ...slide, image })} />
         </div>
@@ -1097,7 +1112,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
         <CommercialFacts items={slide.contacts} label="联系方式" onChange={contacts => onChange({ ...slide, contacts })} />
         {!slide.image && <PhotoPicker images={[]} label="添加封底图片" buildingPhotos={buildingPhotos} onSelect={image => onChange({ ...slide, image })} />}
       </div>
-      {slide.image && <div className={styles.closingContactImage}><PhotoPicker images={[slide.image]} label="更换封底图片"
+      {slide.image && <div className={styles.closingContactImage}><PhotoPicker actionPath="image" images={[slide.image]} label="更换封底图片"
         buildingPhotos={buildingPhotos} preview={<Photo media={slide.image} onFrame={image => onChange({ ...slide, image })} />} onSelect={image => onChange({ ...slide, image })} /></div>}
     </div>;
   }
@@ -1105,7 +1120,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
     return <div className={styles.credentialsPage}>
       <div className={styles.credentialsMain}>
         {heading}
-        <Notes label="服务方法" items={slide.method} className={styles.commercialMethod} onChange={method => onChange({ ...slide, method })} />
+        <Notes actionRoot="method" label="服务方法" items={slide.method} className={styles.commercialMethod} onChange={method => onChange({ ...slide, method })} />
         {slide.sourceNote && <p className={styles.executiveSource}>{slide.sourceNote}</p>}
       </div>
       <aside className={styles.credentialsRail}>
@@ -1160,7 +1175,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
       })}>添加变动项</button>}
     </>;
     analysis = <>
-      <Notes items={slide.actions} label="降本行动" bounds={[1, 4]} onChange={actions => onChange({ ...slide, actions })} />
+      <Notes actionRoot="actions" items={slide.actions} label="降本行动" bounds={[1, 4]} onChange={actions => onChange({ ...slide, actions })} />
       <div className={styles.commercialAnchor}><span>{tr('合计变动', 'Net change')}</span><strong>{signedChartNumber(end - slide.start.value)} {slide.unit}</strong></div>
     </>;
   } else if (slide.kind === 'positioning-matrix' || slide.kind === 'location-schematic') {
@@ -1218,7 +1233,7 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
       </>}
     </>;
     analysis = <>
-      <Notes label="现场核验" bounds={[1, 3]} items={slide.insights} onChange={insights => onChange({ ...slide, insights })} />
+      <Notes actionRoot="insights" label="现场核验" bounds={[1, 3]} items={slide.insights} onChange={insights => onChange({ ...slide, insights })} />
       {slide.kind === 'location-schematic' && <div className={styles.commercialRailEnd}>
         <CommercialFacts label="通勤时长" items={slide.commutes} onChange={commutes => onChange({ ...slide, commutes })} />
       </div>}
@@ -1394,7 +1409,7 @@ function MonographSpread({ slide, onChange, buildingPhotos }: {
     const media = slide[key];
     const apply = (image?: PitchMedia) => onChange({ ...slide, [key]: image });
     return <div className={styles.monographPicture} data-image={Boolean(media)}>
-      <PhotoPicker images={media ? [media] : []} label={label}
+      <PhotoPicker actionPath={key} images={media ? [media] : []} label={label}
         preview={media && <Photo media={media} propertyReference={{ language }} onFrame={apply} />} buildingPhotos={buildingPhotos} buildingName={slide.title}
         onSelect={apply} />
     </div>;
@@ -1634,7 +1649,7 @@ function CaseStudyView({ slide, onChange, buildingPhotos, heading }: {
   return <div className={styles.colliersCaseSpread}>
     <div className={styles.colliersCaseLeft}>
       <div className={styles.colliersCasePhoto}>
-        <PhotoPicker images={[media]} label="更换案例图片" buildingPhotos={buildingPhotos}
+        <PhotoPicker actionPath="image" images={[media]} label="更换案例图片" buildingPhotos={buildingPhotos}
           preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
           onSelect={image => onChange({ ...slide, image })} />
       </div>
@@ -1653,7 +1668,7 @@ function CaseStudyView({ slide, onChange, buildingPhotos, heading }: {
       <p className={styles.colliersCaseClient}>
         <InlineText label="案例客户名称" value={slide.client} onChange={client => onChange({ ...slide, client })} />
       </p>
-      <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+      <h2><InlineText actionPath="title" label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
       <div className={styles.colliersCaseSteps}>
         <section>
           <ColliersIcon id="checklist" tone="ink" size={24} />
@@ -1846,7 +1861,7 @@ function MarketOverviewView({ slide, onChange, heading }: {
             <span className={styles.colliersIconTitle}>
               <ColliersIcon id="accelerate-up" tone="cobalt" size={18} />
               <strong>{takeawayLabel}</strong>
-              <InlineText label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
+              <InlineText actionPath="takeaway" label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
             </span>
           </div>
         </div>
@@ -1897,7 +1912,7 @@ function MarketOverviewView({ slide, onChange, heading }: {
       <span className={styles.colliersIconTitle}>
         <ColliersIcon id="market-trend" tone="cobalt" size={18} />
         <strong>{takeawayLabel}</strong>
-        <InlineText label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
+        <InlineText actionPath="takeaway" label="核心市场研判" value={slide.takeaway} onChange={takeaway => onChange({ ...slide, takeaway })} />
       </span>
     </div>
   </div>;
@@ -1924,7 +1939,7 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
           </p>
         </div>
         <div className={styles.colliersHighlightsThumb}>
-          <PhotoPicker images={[media]} label="更换项目配图" buildingPhotos={buildingPhotos}
+          <PhotoPicker actionPath="image" images={[media]} label="更换项目配图" buildingPhotos={buildingPhotos}
             preview={<Photo media={media} propertyReference={{ language }} onFrame={image => onChange({ ...slide, image })} />}
             onSelect={image => onChange({ ...slide, image })} />
         </div>
@@ -1954,7 +1969,7 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
   return <div className={styles.colliersCaseSpread}>
     <div className={styles.colliersCaseLeft}>
       <div className={styles.colliersCasePhoto}>
-        <PhotoPicker images={[media]} label="更换项目主图" buildingPhotos={buildingPhotos}
+        <PhotoPicker actionPath="image" images={[media]} label="更换项目主图" buildingPhotos={buildingPhotos}
           preview={<Photo media={media} propertyReference={{ language }} onFrame={image => onChange({ ...slide, image })} />}
           onSelect={image => onChange({ ...slide, image })} />
       </div>
@@ -1974,7 +1989,7 @@ function ProjectHighlightsView({ slide, onChange, buildingPhotos, heading }: {
       <p className={styles.colliersCaseClient}>
         <InlineText label="项目定位" value={slide.positioning} onChange={positioning => onChange({ ...slide, positioning })} />
       </p>
-      <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+      <h2><InlineText actionPath="title" label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
       <div className={styles.colliersHighlightList}>
         {slide.highlights.slice(0, 4).map((hl, i) => <section key={i} className={styles.colliersHighlightListItem} data-primary={i === 0}>
           <div className={styles.colliersHighlightCardHead}>
@@ -2210,6 +2225,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
 }) {
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[themeId];
+  const selectOnTouch = useCanvasTouchSelection();
   const nonOffice = isNonOfficePitchScenario(scenario);
   const page = useMemo(() => {
     return layoutPitchPage({ title: deckTitle, themeId, language, scenario, slides: [slide] }, slide, pageNumber - 1);
@@ -2248,10 +2264,10 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
     '--hero-shade': `linear-gradient(${pitchHeroShade.map(([stop, opacity]) => `${theme.darkSurface}${Math.round(opacity * 255).toString(16).padStart(2, '0')} ${stop}%`).join(', ')})`,
   } as CSSProperties;
   const heading = <header className={styles.slideHeading}>
-    <h2><InlineText label="页面标题" value={slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+    <h2><InlineText actionPath="title" label="页面标题" value={slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
     {slide.subtitle && !isBidKind(slide.kind) && slide.kind !== 'executive-summary' && slide.kind !== 'dual-showcase'
       && !(slide.kind === 'stacking-plan' && slide.stackingReference) ? <div className={styles.subtitle}>
-      <InlineText hideEmpty label="页面副标题" value={slide.subtitle}
+      <InlineText hideEmpty actionPath="subtitle" label="页面副标题" value={slide.subtitle}
         onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
     </div> : null}
   </header>;
@@ -2283,22 +2299,22 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
               {brand}
               <div className={styles.colliersCoverBody}>
                 <span className={styles.colliersAnchorBarDark} aria-hidden="true" />
-                <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+                <h2><InlineText actionPath="title" label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
                 <p className={styles.colliersCoverSubDark}>
-                  <InlineText hideEmpty label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
+                  <InlineText hideEmpty actionPath="recommendation" label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />
                 </p>
               </div>
               <div className={styles.colliersDarkFoot}>
                 <div className={styles.colliersMetaStack}>
                   <strong>{footPrimary}</strong>
-                  <span><InlineText hideEmpty label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                  <span><InlineText hideEmpty actionPath="subtitle" label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
                     onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>
                 </div>
                 <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
               </div>
             </div>
             <div className={styles.heroPicker}>
-              <PhotoPicker images={image ? [image] : []} label="更换封面图片" buildingPhotos={buildingPhotos}
+              <PhotoPicker actionPath="image" images={image ? [image] : []} label="更换封面图片" buildingPhotos={buildingPhotos}
                 onSelect={next => onChange({ ...slide, image: next })} />
             </div>
           </div>;
@@ -2309,24 +2325,24 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
             {brand}
             <div className={styles.colliersCoverBody}>
               <span className={useMidnight ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
-              <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+              <h2><InlineText actionPath="title" label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
               <p className={useMidnight ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
-                {document ? <InlineText hideEmpty label="页面副标题" value={slide.subtitle} placeholder={tr('补充导语', 'Add introduction')}
+                {document ? <InlineText hideEmpty actionPath="subtitle" label="页面副标题" value={slide.subtitle} placeholder={tr('补充导语', 'Add introduction')}
                   onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />
-                  : <InlineText hideEmpty label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />}
+                  : <InlineText hideEmpty actionPath="recommendation" label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} />}
               </p>
             </div>
             <div className={useMidnight ? styles.colliersDarkFoot : styles.colliersLightFoot}>
               <div className={styles.colliersMetaStack}>
                 <strong>{footPrimary}</strong>
-                {!document && <span><InlineText hideEmpty label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
+                {!document && <span><InlineText hideEmpty actionPath="subtitle" label="页面副标题" value={slide.subtitle} placeholder={tr('补充呈报日期或期次', 'Add date or edition')}
                   onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></span>}
               </div>
               <span className={styles.colliersTagline}>{COLLIERS_TAGLINE}</span>
             </div>
           </div>
           <div className={styles.colliersSplitMedia}>
-            <PhotoPicker images={[media]} label="更换封面图片" buildingPhotos={buildingPhotos}
+            <PhotoPicker actionPath="image" images={[media]} label="更换封面图片" buildingPhotos={buildingPhotos}
               preview={<Photo media={media} onFrame={frameCover} />}
               onSelect={next => onChange({ ...slide, image: next })} />
           </div>
@@ -2339,8 +2355,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
           <div className={styles.atelierContent}>
             {brand}
             <div className={styles.atelierHeading}>
-              <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-              <p><InlineText hideEmpty label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} /></p>
+              <h2><InlineText actionPath="title" label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+              <p><InlineText hideEmpty actionPath="recommendation" label="方案建议" value={slide.recommendation} onChange={recommendation => onChange({ ...slide, recommendation })} /></p>
               <dl className={styles.atelierMeta}>
                 {meta.map((item, i) => {
                   const edit = (field: 'label' | 'value', value: string) => onChange({
@@ -2352,12 +2368,12 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
                   </div>;
                 })}
               </dl>
-              {slide.subtitle && <InlineText hideEmpty label="页面副标题" value={slide.subtitle}
+              {slide.subtitle && <InlineText hideEmpty actionPath="subtitle" label="页面副标题" value={slide.subtitle}
                 onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} />}
             </div>
           </div>
           <div className={styles.atelierPicker} data-image={Boolean(image)}>
-            <PhotoPicker images={image ? [image] : []} label={image ? '更换封面图片' : '添加封面图片'}
+            <PhotoPicker actionPath="image" images={image ? [image] : []} label={image ? '更换封面图片' : '添加封面图片'}
               preview={image && <Photo media={image} onFrame={frameCover} />} buildingPhotos={buildingPhotos}
               onSelect={next => onChange({ ...slide, image: next })} />
           </div>
@@ -2371,12 +2387,12 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         <div className={styles.coverCopy}>
           {heading}
           <p className={styles.recommendation}>
-            <InlineText hideEmpty label="方案建议" value={slide.recommendation}
+            <InlineText hideEmpty actionPath="recommendation" label="方案建议" value={slide.recommendation}
               onChange={recommendation => onChange({ ...slide, recommendation })} />
           </p>
         </div>
         <div className={hero ? styles.heroPicker : styles.coverMedia}>
-          <PhotoPicker images={image ? [image] : []} label={image ? '更换封面图片' : undefined}
+          <PhotoPicker actionPath="image" images={image ? [image] : []} label={image ? '更换封面图片' : undefined}
             buildingPhotos={buildingPhotos}
             preview={!hero && image ? <Photo media={image} className={styles.coverPhoto} onFrame={frameCover} /> : undefined}
             onSelect={next => onChange({ ...slide, image: next })} />
@@ -2390,7 +2406,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       const activeIdx = slide.activeIndex ?? 0;
       body = <div className={styles.colliersAgenda} data-layout={slide.variant}>
         {hasPhoto && <div className={styles.colliersAgendaMedia}>
-          <PhotoPicker images={[media]} label="更换目录配图" buildingPhotos={buildingPhotos}
+          <PhotoPicker actionPath="image" images={[media]} label="更换目录配图" buildingPhotos={buildingPhotos}
             preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
             onSelect={image => onChange({ ...slide, image })} />
           <div className={styles.colliersAgendaOverlayTop}>
@@ -2401,8 +2417,8 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         <div className={styles.colliersAgendaRight}>
           {!hasPhoto && <Image className={styles.colliersBadgeSm} src={COLLIERS_LOGO_PATH} alt={COLLIERS_BRAND_EN} width={296} height={169} unoptimized />}
           <header className={styles.colliersAgendaHeader}>
-            <h2><InlineText label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
-            <p><InlineText hideEmpty label="目录副标题" value={slide.subtitle} placeholder={tr('补充方案主题', 'Add proposal title')}
+            <h2><InlineText actionPath="title" label="页面标题" value={slide.title} onChange={title => onChange({ ...slide, title })} /></h2>
+            <p><InlineText hideEmpty actionPath="subtitle" label="目录副标题" value={slide.subtitle} placeholder={tr('补充方案主题', 'Add proposal title')}
               onChange={subtitle => onChange({ ...slide, subtitle: subtitle || undefined })} /></p>
           </header>
           <ol className={`${styles.colliersAgendaList} ${styles.itemGroup}`}>
@@ -2456,7 +2472,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
       break;
     case 'key-points': {
       const layout = pitchPointLayout(slide.points.length, slide.variant);
-      body = <Notes items={slide.points} bounds={[1, 6]} layout={layout} columns={slide.points.length}
+      body = <Notes actionRoot="points" items={slide.points} bounds={[1, 6]} layout={layout} columns={slide.points.length}
         onChange={points => onChange({ ...slide, points })} className={styles.pointsComposition}
         numbered={slide.points.length >= 4 || slide.variant === 'numbered-brief'} />;
       break;
@@ -2467,9 +2483,12 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
           label: name, value: numberText(values[values.length - 1]),
         }))} onChange={metrics => onChange({ ...slide, metrics })} />}
         <div className={styles.insight} data-layout={slide.variant}>
-          <div><Chart chart={slide.chart} colors={theme.chart} /><ChartSettings chart={slide.chart}
+          <div className={styles.chartCommandAnchor} onClick={event => {
+            if (event.target instanceof Element && event.target.closest('button, input, a, select, summary, label')) return;
+            selectOnTouch(event, { path: 'chart', label: '图表', kind: 'chart' });
+          }}><Chart chart={slide.chart} colors={theme.chart} /><CanvasBlockTrigger path="chart" label="图表" kind="chart" /><ChartSettings chart={slide.chart}
             onChange={chart => onChange({ ...slide, chart })} /></div>
-          <Notes items={slide.insights} bounds={[1, 3]} onChange={insights => onChange({ ...slide, insights })}
+          <Notes actionRoot="insights" items={slide.insights} bounds={[1, 3]} onChange={insights => onChange({ ...slide, insights })}
             className={styles.insightNotes} />
         </div>
       </>;
@@ -2492,9 +2511,9 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
                   onChange={chapter => onChange({ ...slide, chapter })} />
               </div>
               <span className={dark ? styles.colliersAnchorBarDark : styles.colliersAnchorBar} aria-hidden="true" />
-              <h2><InlineText label="章节标题" value={pitchSectionTitle(slide.title)} onChange={title => onChange({ ...slide, title })} /></h2>
+              <h2><InlineText actionPath="title" label="章节标题" value={pitchSectionTitle(slide.title)} onChange={title => onChange({ ...slide, title })} /></h2>
               <p className={dark ? styles.colliersCoverSubDark : styles.colliersCoverSub}>
-                <InlineText hideEmpty label="章节导语" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} />
+                <InlineText hideEmpty actionPath="verdict" label="章节导语" value={slide.verdict} onChange={verdict => onChange({ ...slide, verdict })} />
               </p>
             </div>
             <div className={dark ? styles.colliersDarkFoot : styles.colliersLightFoot}>
@@ -2503,7 +2522,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
             </div>
           </div>
           <div className={styles.colliersSplitMedia}>
-            <PhotoPicker images={[media]} label="更换章节配图" buildingPhotos={buildingPhotos}
+            <PhotoPicker actionPath="image" images={[media]} label="更换章节配图" buildingPhotos={buildingPhotos}
               preview={<Photo media={media} onFrame={image => onChange({ ...slide, image })} />}
               onSelect={image => onChange({ ...slide, image })} />
           </div>
@@ -2517,7 +2536,7 @@ export function SlideCanvas({ slide, themeId, deckTitle, pageNumber, onChange, b
         </div>
         <div className={styles.chapterCopy}>
           {heading}
-          <p className={styles.chapterVerdict}><InlineText hideEmpty label="章节主判断" value={slide.verdict}
+          <p className={styles.chapterVerdict}><InlineText hideEmpty actionPath="verdict" label="章节主判断" value={slide.verdict}
             onChange={verdict => onChange({ ...slide, verdict })} /></p>
           <ul>{slide.agenda.map((value, index) => visiblePitchCopy(value) && <li key={index}>
             <InlineText label={`章节要点 ${index + 1}`} value={value} onChange={next => onChange({

@@ -124,7 +124,7 @@ describe('发前检查', () => {
     expect(ids).toEqual(['budget', 'cost', 'recommendation', 'commute', 'next-step']);
     expect(checkPitchBeforeSend(deck)).toEqual([]);
     expect(deck.slides.find(item => item.id === 'waterfall')).toMatchObject({ budget: 900, start: { value: 1000 } });
-    expect(deck.slides.find(item => item.id === 'location')).toMatchObject({ commutes: [] });
+    expect(deck.slides.find(item => item.id === 'location')).toMatchObject({ commutes: location.commutes });
     expect(original.slides[0].title).toBe('建议首选甲楼');
   });
 

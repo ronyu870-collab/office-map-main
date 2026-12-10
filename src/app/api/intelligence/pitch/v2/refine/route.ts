@@ -1,4 +1,7 @@
-import { pitchFailure, pitchJson, pitchRefineCoordinating, pitchRefineEvidenceSelection, pitchRefineWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { pitchFailure, pitchJson, pitchRefineCoordinating, pitchRefineEvidenceSelection, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { loadMediaCatalog } from '@/src/lib/media-library/catalog';
+import { configuredMediaPrefix } from '@/src/lib/media-library/urls';
+import { pitchMediaBlock, recommendPitchBlockMedia } from '@/src/lib/pitch-v2/deck-media';
 import { buildVerifiedFactLedger } from '@/src/lib/pitch-v2/fact-ledger';
 import { matchesPitchMarketSource } from '@/src/lib/pitch-v2/market-request';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
@@ -20,7 +23,7 @@ export const POST = withPitchRequest(async context => {
   const input = refineRequestSchema.safeParse(await request.json().catch(() => null));
   if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
   if (!input.success) return pitchJson({ error: '请填写具体的调整要求，并检查当前方案内容。' }, 400);
-  const { deck } = input.data;
+  const { deck, block, visualRepair } = input.data;
   const source = readPitchSourceReceipt(deck, context.actor.actorId);
   const run = async (signal: AbortSignal, onProgress?: (event: PitchRefineProgress) => Promise<void>) => {
     const references: PitchEvidenceReference[] = [];
@@ -71,9 +74,30 @@ export const POST = withPitchRequest(async context => {
       return { office: true, propertyNames: [...new Set(ledgers.flatMap(ledger => ledger.propertyNames))],
         facts: [...new Map(ledgers.flatMap(ledger => ledger.facts.map(fact => [fact.id, fact] as const))).values()] };
     };
-    const evidencePorts = refineEvidenceTopic(input.data.instruction) ? context.ports(signal) : undefined;
+    const evidencePorts = !block && !visualRepair && refineEvidenceTopic(input.data.instruction) ? context.ports(signal) : undefined;
+    const visual = deck.modelWithheld ? undefined : pitchVisualWriting(context, deck.scenario);
     const result = await refinePitchDeck(input.data, {
       write: pitchRefineWriting(context), documentWrite: input => pitchWriting(context)(input),
+      writeVisualCompression: visual?.compress, splitVisualPage: visual?.split,
+      replaceImage: async (slide, path) => {
+        const target = pitchMediaBlock(slide, path);
+        if (!target) return;
+        const assets = configuredMediaPrefix() ? loadMediaCatalog() : Promise.resolve([]);
+        const photos = !target.building ? [] : await (async () => {
+          const ports = context.ports(signal);
+          if (!ports.readBuildingPhotos) return [];
+          const name = target.building!.normalize('NFKC').trim().toLowerCase();
+          const rows = await ports.searchBuildings({ keyword: target.building, limit: MAX_PITCH_CANDIDATES });
+          const ids = rows.filter(row => row.name.normalize('NFKC').trim().toLowerCase() === name
+            && (!source?.buildingIds.length || source.buildingIds.includes(row.id))).map(row => row.id);
+          if (ids.length !== 1) return [];
+          return (await ports.readBuildingPhotos(ids)).filter(photo => ids.includes(photo.buildingId))
+            .map(photo => ({ src: photo.dataUrl, alt: photo.caption }));
+        })();
+        signal.throwIfAborted();
+        await checkPitchAuthority(context, signal);
+        return recommendPitchBlockMedia(deck, slide, path, await assets, photos);
+      },
       coordinate: pitchRefineCoordinating(context), signal, loadFactLedger, onProgress,
       selectEvidence: pitchRefineEvidenceSelection(context), fetchEvidence: evidencePorts?.readEvidence,
       captureEvidence: reference => { references.push(reference); },

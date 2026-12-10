@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
-import { pitchBriefWriting, pitchEvidenceDirection, pitchRefineWriting, pitchWriting } from '../http';
+import { pitchBriefWriting, pitchEvidenceDirection, pitchExecutiveCriticWriting, pitchRefineWriting, pitchWriting } from '../http';
+import { reviewPitchBeforeSend } from '../executive-critic';
 
 vi.mock('server-only', () => ({}));
 
@@ -41,6 +42,21 @@ function completion(text: string) {
     usage: { prompt_tokens: 25, completion_tokens: 12, total_tokens: 37 },
   });
 }
+
+it('uses the controlled Pitch budget for a single critic call with metadata-only private projection', async () => {
+  const { response, bodies, context, db } = setup();
+  response.mockImplementationOnce(completion('{"findings":[]}'));
+  const result = await reviewPitchBeforeSend({ title: 'Private Deck Title', themeId: 'warm-editorial', scenario: 'project-review', privateBrief: true,
+    slides: [{ id: 'private-identifier', kind: 'key-points', variant: 'structured-grid', title: 'Private Page Title',
+      points: [{ heading: 'Private Heading', body: 'Private Body' }], speakerNotes: 'Private Notes' }] },
+  (brief, scenario) => pitchExecutiveCriticWriting(context, brief, scenario));
+  expect(result.aiStatus).toBe('complete');
+  expect(bodies).toHaveLength(1);
+  const payload = bodies[0].messages.at(-1)?.content;
+  expect(payload).toContain('structured-grid');
+  expect(payload).not.toMatch(/Private|private-identifier/);
+  expect(db.calls.filter(call => call.name === 'pitch_model_budget').map(call => call.args.p_action)).toEqual(['reserve', 'settle']);
+});
 
 it('纠正一次不完整 JSON，接受单个有围栏的对象，每次发送独立结算', async () => {
   const { db, response, bodies, context } = setup();

@@ -6,6 +6,7 @@ import { isPitchClientLogo, MAX_CLIENT_LOGO_BYTES } from '@/src/lib/pitch-v2/cli
 import { dragPitchPhoto, nudgePitchPhoto, pitchPhotoFocus, pitchPhotoPosition, pitchPhotoSize } from '@/src/lib/pitch-v2/photo-framing';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import type { PitchDeck, PitchMedia } from '@/src/lib/pitch-v2/types';
+import { CanvasBlockTrigger, CanvasIntelligence, useCanvasTouchSelection } from './CanvasIntelligence';
 import styles from './pitch-v2.module.css';
 
 export const PhotoAspectRatios = createContext<ReadonlyMap<PitchMedia, number>>(new Map());
@@ -21,6 +22,8 @@ export function Photo({ media, className, aspectRatio, onFrame, propertyReferenc
   onFrame?: (media: PitchMedia) => void;
 }) {
   const ratio = useContext(PhotoAspectRatios).get(media) ?? aspectRatio;
+  const actionPath = useContext(CanvasIntelligence)?.imagePaths?.get(media);
+  const selectOnTouch = useCanvasTouchSelection();
   const image = useRef<HTMLImageElement>(null);
   const drag = useRef<Drag>(undefined);
   const suppressClick = useRef(false);
@@ -33,6 +36,7 @@ export function Photo({ media, className, aspectRatio, onFrame, propertyReferenc
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
     const img = image.current;
+    if (event.target instanceof Element && event.target.closest('button')) return;
     if (!onFrame || !img?.naturalWidth || !event.isPrimary || event.button !== 0) return;
     const frame = { width: img.clientWidth, height: img.clientHeight };
     const rendered = pitchPhotoSize({ width: img.naturalWidth, height: img.naturalHeight }, frame, media.fit ?? 'cover');
@@ -85,15 +89,20 @@ export function Photo({ media, className, aspectRatio, onFrame, propertyReferenc
     onPointerDown={startDrag} onPointerMove={move} onPointerUp={event => finish(event, true)}
     onPointerCancel={event => finish(event, false)} onLostPointerCapture={event => finish(event, false)}
     onClick={event => {
-      if (!suppressClick.current) return;
-      suppressClick.current = false;
-      event.preventDefault();
-      event.stopPropagation();
+      if (suppressClick.current) {
+        suppressClick.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      } else if (actionPath && selectOnTouch(event, { path: actionPath, label: '配图', kind: 'image' })) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }}>
     <Image ref={image} src={src} alt={media.alt} fill unoptimized draggable={false}
       onError={() => { if (fallback) setFailed(media.src); }}
       sizes="(max-width: 740px) 90vw, 650px" style={{ objectFit: media.fit ?? 'cover', objectPosition: percent }} />
     {reference && <span className={styles.propertyReference}>{reference}</span>}
+    {actionPath && <CanvasBlockTrigger path={actionPath} label="配图" kind="image" />}
   </div>;
 }
 

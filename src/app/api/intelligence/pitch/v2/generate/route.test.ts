@@ -4,12 +4,14 @@ import { POST } from './route';
 import type { PitchGenerationEvent } from '@/src/lib/pitch-v2/generation-stream';
 import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import type { PitchWritingPort } from '@/src/lib/pitch-v2/planner';
+import type { PitchRefineWritingPort } from '@/src/lib/pitch-v2/refine';
 import type { PitchDataPort } from '@/src/lib/pitch-v2/server-data';
 import { readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 
-const { write, checkAuthority, actorId, building } = vi.hoisted(() => ({
+const { write, rewrite, checkAuthority, actorId, building } = vi.hoisted(() => ({
   write: vi.fn<PitchWritingPort>(),
+  rewrite: vi.fn<PitchRefineWritingPort>(),
   checkAuthority: vi.fn().mockResolvedValue(undefined),
   actorId: 'test-pitch-actor',
   building: { id: 'east', name: '启明中心', submarket: 'CBD', quarterLabel: '2026-Q2', effectiveRent: 260 },
@@ -27,6 +29,7 @@ vi.mock('@/src/lib/pitch-v2/http', async original => ({
     }),
   }),
   pitchWriting: () => write,
+  pitchRefineWriting: () => rewrite,
 }));
 
 const plan: PitchOutlinePlan = {
@@ -70,6 +73,7 @@ beforeEach(() => {
   checkAuthority.mockReset().mockResolvedValue(undefined);
   write.mockReset().mockImplementation(async ({ stage, brief }) => stage === 'pages'
     ? { pages: requestedPages(brief).map(contents) } : { insights: {} });
+  rewrite.mockReset();
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -127,6 +131,73 @@ it('保留原 JSON 形状，重试只写目标页且重签来源回执', async (
   expect(done.deck.sourceReceipt).not.toBe(manual.sourceReceipt);
   expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
   expect(pitchDeckSchema.safeParse(await (await send({ plan, deck: manual, retrySlideId: 'second' }, false)).json()).success).toBe(true);
+});
+
+it('整稿重生成保留锁页的具体位置、内容与签名，普通页也能重做', async () => {
+  const deck = pitchDeckSchema.parse(await (await send({ plan }, false)).json());
+  const locked = { ...deck.slides[2], locked: true, title: '顾问确认过的原始结论', speakerNotes: '已经确认的现场安排' };
+  const submitted = { ...deck, slides: deck.slides.map(page => page.id === locked.id ? locked : page) };
+  write.mockClear().mockImplementation(async ({ stage, brief }) => stage === 'pages' ? {
+    pages: requestedPages(brief).map(id => ({ ...contents(id), title: '按验收条件确定后续安排' })),
+  } : { insights: {} });
+  const events = await collect(await send({ plan, deck: submitted, regenerateLocked: true }));
+  const done = events.at(-1);
+  expect(done?.type).toBe('done');
+  if (done?.type !== 'done') throw new Error('Expected regenerated deck');
+  expect(events.filter(event => event.type === 'slide_ready').map(event => event.slideId)).toEqual(deck.slides.map(page => page.id));
+  expect(done.deck.slides[2]).toEqual(locked);
+  expect(done.deck.slides[0]?.title).toBe('按验收条件确定后续安排');
+  expect(done.deck.sourceReceipt).toBe(submitted.sourceReceipt);
+  expect(readPitchSourceReceipt(done.deck, actorId)).toEqual(readPitchSourceReceipt(submitted, actorId));
+  expect(write.mock.calls.filter(([call]) => call.stage === 'pages').flatMap(([call]) => requestedPages(call.brief))).not.toContain(locked.id);
+  const redone = pitchDeckSchema.parse(await (await send({ plan, deck: submitted, retrySlideId: 'second' }, false)).json());
+  expect(redone.slides[1].title).toBe('按验收条件确定后续安排');
+  expect(redone.slides[2]).toEqual(locked);
+  expect(redone.sourceReceipt).toBe(submitted.sourceReceipt);
+});
+
+it('从改过的大纲生成时使用新增、删减和重排，同时保留锁页原位与签章', async () => {
+  const deck = pitchDeckSchema.parse(await (await send({ plan }, false)).json());
+  const locked = { ...deck.slides[2], locked: true, title: '预先核定的验收结果', speakerNotes: '已确认的交付依据' };
+  const draft = { ...deck, slides: deck.slides.map(page => page.id === locked.id ? locked : page) };
+  const edited = { ...plan, title: '更新后的交付大纲', slides: [
+    { ...plan.slides[4], id: 'added' }, plan.slides[1], plan.slides[0], plan.slides[3],
+  ] };
+  const event = (await collect(await send({ plan: edited, deck: draft, regenerateLocked: true, applyEditedOutline: true }))).at(-1);
+  if (event?.type !== 'done') throw new Error('Expected the edited outline to generate');
+  expect(event.deck.title).toBe(edited.title);
+  expect(event.deck.slides.map(({ id }) => id)).toEqual(['added', 'second', locked.id, 'first', 'fourth']);
+  expect(event.deck.slides[2]).toEqual(locked);
+  expect(event.deck.sourceReceipt).toBe(deck.sourceReceipt);
+  expect(readPitchSourceReceipt(event.deck, actorId)).toEqual(readPitchSourceReceipt(deck, actorId));
+  await expect(send({ plan: { ...edited, slides: [edited.slides[0]] }, deck: draft, regenerateLocked: true, applyEditedOutline: true }, false))
+    .rejects.toThrow('PITCH_LOCKED_PAGE_POSITION');
+});
+
+it('单页重做拒绝锁页，禁止整稿重新调用被禁用的模型', async () => {
+  const deck = pitchDeckSchema.parse(await (await send({ plan }, false)).json());
+  const locked = { ...deck.slides[1], locked: true };
+  const submitted = { ...deck, slides: deck.slides.map(page => page.id === locked.id ? locked : page) };
+  write.mockClear();
+  await expect(send({ plan, deck: submitted, retrySlideId: locked.id }, false)).rejects.toThrow('PITCH_RETRY_UNAVAILABLE');
+  const withheld = { ...submitted, modelWithheld: true };
+  const result = await send({ plan, deck: withheld, regenerateLocked: true }, false);
+  expect(await result.json()).toEqual(JSON.parse(JSON.stringify(withheld)));
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('后加的普通页即使没有大纲条目也可以在原位置重新生成', async () => {
+  const deck = pitchDeckSchema.parse(await (await send({ plan }, false)).json());
+  const added = { ...deck.slides[1], id: 'added', title: '补充复核安排' };
+  const submitted = { ...deck, slides: [...deck.slides, added] };
+  write.mockClear();
+  rewrite.mockResolvedValue({ title: '先完成交付条件复核' });
+  const result = pitchDeckSchema.parse(await (await send({ plan, deck: submitted, retrySlideId: added.id }, false)).json());
+  expect(result.slides.slice(0, -1)).toEqual(deck.slides);
+  expect(result.slides.at(-1)).toMatchObject({ id: added.id, title: '先完成交付条件复核', sourceRecordId: added.sourceRecordId });
+  expect(result.sourceReceipt).toBe(deck.sourceReceipt);
+  expect(write).not.toHaveBeenCalled();
+  expect(rewrite).toHaveBeenCalledOnce();
 });
 
 it.each(['request', 'reader'])('客户端中止 %s 时取消在途写作且不再领取页面', async method => {

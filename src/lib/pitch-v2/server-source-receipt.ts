@@ -48,7 +48,7 @@ function signedReceipt(source: SourceReceipt, actorId: string) {
 
 function attach(deck: PitchDeck, source: SourceReceipt, actorId: string): PitchDeck {
   return { ...deck, sourceRecordId: source.recordId, sourceReceipt: signedReceipt(source, actorId),
-    slides: deck.slides.map(page => ({ ...page, sourceRecordId: source.recordId })) };
+    slides: deck.slides.map(page => page.locked ? page : { ...page, sourceRecordId: source.recordId }) };
 }
 
 export function issuePitchSourceReceipt(deck: PitchDeck, plan: PitchOutlinePlan, actual: PitchGeneratedSources | undefined, actorId: string, retry?: {
@@ -82,6 +82,30 @@ export function issuePitchSourceReceipt(deck: PitchDeck, plan: PitchOutlinePlan,
   }, actorId);
 }
 
+export function issuePitchRegenerationReceipt(deck: PitchDeck, plan: PitchOutlinePlan, actual: PitchGeneratedSources | undefined,
+  actorId: string, previous: SourceReceipt | undefined) {
+  if (!previous) return issuePitchSourceReceipt(deck, plan, actual, actorId);
+  const covered = <T>(values: readonly T[] = [], known: readonly T[] = []) => {
+    const available = new Set(known.map(value => JSON.stringify(value)));
+    return values.every(value => available.has(JSON.stringify(value)));
+  };
+  if (!covered(actual?.buildingIds, previous.buildingIds) || !covered(actual?.topics, previous.topics)
+    || !covered(actual?.retrievedEvidence?.map(reference => reference.signature), previous.retrievedEvidence?.map(reference => reference.signature))
+    || actual?.market && !coversMarketUse(actual.market, previous.markets)
+    || !covered(plan.slides.flatMap(page => page.aiEvidence ?? []), previous.aiEvidence)) throw new Error('PITCH_SOURCE_CHANGED');
+  return deck;
+}
+
+function coversMarketUse(request: PitchMarketSource, signed: readonly PitchMarketSource[]) {
+  const matchingQuarter = signed.filter(source => source.period === request.period);
+  const names = new Set(matchingQuarter.flatMap(source => source.submarkets.length ? source.submarkets : source.series.map(series => series.name)));
+  return request.submarkets.every(name => names.has(name)) && request.series.every(series => {
+    const periods = new Set(matchingQuarter.flatMap(source => source.series.filter(known => known.name === series.name
+      && known.metric === series.metric).flatMap(known => known.periods)));
+    return series.periods.every(period => periods.has(period));
+  });
+}
+
 export function readPitchSourceReceipt(deck: PitchDeck, actorId: string) {
   const receipt = deck.sourceReceipt;
   if (receipt === undefined) {
@@ -113,7 +137,8 @@ export function extendPitchSourceReceipt(deck: PitchDeck, previous: SourceReceip
   buildingIds: string[], market?: PitchMarketSource) {
   const markets = [...new Map([...previous?.markets ?? [], ...market ? [market] : []]
     .map(item => [JSON.stringify(item), item])).values()];
-  return attach(deck, { topics: [], handoffPageIds: [], aiEvidence: [], ...previous, recordId: randomUUID(), markets,
+  return attach(deck, { topics: [], handoffPageIds: [], aiEvidence: [], ...previous,
+    recordId: deck.slides.some(page => page.locked) ? previous?.recordId ?? randomUUID() : randomUUID(), markets,
     buildingIds: [...new Set([...(previous?.buildingIds ?? []), ...buildingIds])] }, actorId);
 }
 
@@ -137,6 +162,7 @@ export function extendPitchEvidenceReceipt(deck: PitchDeck, previous: SourceRece
   const merged = new Map([...previous?.evidencePages ?? [], ...visible].map(page => [page.id, page]));
   return attach({ ...deck, restrictedSource: true }, {
     buildingIds: [], topics: [], markets: [], handoffPageIds: [], aiEvidence: [], language: deck.language, ...previous,
-    recordId: randomUUID(), retrievedEvidence: mergeRetrievedEvidence(previous?.retrievedEvidence, references), evidencePages: [...merged.values()],
+    recordId: deck.slides.some(page => page.locked) ? previous?.recordId ?? randomUUID() : randomUUID(),
+    retrievedEvidence: mergeRetrievedEvidence(previous?.retrievedEvidence, references), evidencePages: [...merged.values()],
   }, actorId);
 }

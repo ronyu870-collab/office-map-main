@@ -1688,6 +1688,85 @@ span.itemRow { display: block; }
 .criticList li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 7px; border-block-start: 1px solid var(--work-line, var(--share-line)); }
 .criticList li > .button { flex: none; }
 .criticClear { margin: 5px 0; }
+.criticPanel { display: grid; gap: 8px; color: var(--work-ink, var(--share-ink)); }
+.criticHeader { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.criticHeader:empty { display: none; }
+.criticList p { margin: 0; }
+.criticList li > div { min-inline-size: 0; display: grid; gap: 2px; }
+.criticIssueMeta { color: var(--work-muted); font-size: 13px; }
+.criticIssueMeta[data-severity="blocker"] { color: var(--danger); }
+
+.pageSheetTools { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-block-end: 6px; }
+.pageSheetTools .toolbarMenu > summary { border-color: transparent; background: transparent; min-block-size: 34px; }
+.pageSheetTools .toolbarMenu > summary:is(:hover, :focus-visible) { background: var(--selected); color: var(--brand); }
+.pageSheetTools .toolbarOptions button { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.pageSheetTools .toolbarOptions button svg { margin-inline-start: 0; }
+.pageSheetTools .toolbarOptions button:disabled { opacity: .48; cursor: default; }
+.directoryLock { margin-inline-end: 5px; vertical-align: -2px; }
+
+.chartCommandAnchor { position: relative; min-inline-size: 0; }
+.canvasBlockTrigger, .blockCommandClose {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--work-surface);
+  color: var(--brand);
+  cursor: pointer;
+}
+.canvasBlockTrigger {
+  position: absolute;
+  z-index: 2;
+  inset: -9px -7px auto auto;
+  inline-size: 34px;
+  block-size: 34px;
+  opacity: 0;
+  pointer-events: none;
+}
+.inlineText:focus-within > .canvasBlockTrigger,
+.chartCommandAnchor:focus-within > .canvasBlockTrigger,
+.photo:focus-within > .canvasBlockTrigger,
+.canvasBlockTrigger:is(:focus-visible, [aria-expanded="true"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  :is(.inlineText, .chartCommandAnchor, .photo):hover > .canvasBlockTrigger:enabled { opacity: 1; pointer-events: auto; }
+}
+.photo > .canvasBlockTrigger { inset: 8px 8px auto auto; }
+.canvasBlockTrigger:disabled { visibility: hidden; }
+.canvasBlockTrigger:is(:hover, :focus-visible), .blockCommandClose:is(:hover, :focus-visible) { background: var(--selected); }
+.blockCommandPanel {
+  position: fixed;
+  inset: var(--command-top) auto auto var(--command-left);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-inline-size: calc(100vw - 16px);
+  padding: 6px 7px 6px 12px;
+  border: 1px solid var(--work-line);
+  border-radius: 10px;
+  color: var(--work-ink);
+  background: var(--work-surface);
+  box-shadow: 0 8px 18px #17252f1a;
+}
+.blockCommandPanel > strong { min-inline-size: 0; overflow-wrap: anywhere; font-size: 14px; }
+.blockCommandPanel > .button { flex: none; min-block-size: 34px; padding-inline: 9px; }
+.blockCommandClose { min-inline-size: 34px; min-block-size: 34px; }
+.photoAiAction { display: flex; align-items: center; gap: 7px; }
+@media (max-width: 900px) {
+  .pageSheetTools { justify-content: space-between; }
+  .pageSheetTools .toolbarMenu > summary { min-block-size: 44px; padding-inline: 7px; }
+  .blockCommandPanel { inset: auto 8px max(8px, env(safe-area-inset-bottom)); flex-wrap: wrap; }
+  .blockCommandPanel > strong { margin-inline-end: auto; }
+  .blockCommandPanel > .button { min-block-size: 44px; }
+  .blockCommandClose { min-inline-size: 44px; min-block-size: 44px; }
+}
+@media (pointer: coarse) {
+  .canvasBlockTrigger { inline-size: 44px; block-size: 44px; }
+}
 @media (max-width: 740px) {
   .teamDelete { min-inline-size: 44px; min-block-size: 44px; }
   .teamTile:has(.teamDelete) .templateTile > span { padding-inline-end: 44px; }
@@ -2419,6 +2498,17 @@ span.itemRow { display: block; }
 .freeform[data-layout="open-story"][data-photos="0"] .note {
   border-block-start: 1px solid var(--slide-line);
   padding-block: clamp(12px, 1.7cqw, 26px);
+}
+.freeform[data-compact][data-layout="open-story"] .freeformNotes {
+  align-content: start;
+  gap: clamp(16px, 2.7cqw, 34px);
+  inline-size: min(100%, 70cqw);
+}
+.freeform[data-compact][data-layout="open-story"] .note { border-block-start: 0; padding-block: 0; }
+.freeform[data-compact] .note h3 { color: var(--slide-accent); }
+.freeform[data-compact] .note p { color: var(--slide-ink); font-size: clamp(16px, 2.08cqw, 28px); }
+@media (max-width: 740px) {
+  .freeform[data-compact][data-layout="open-story"] .freeformNotes { inline-size: 100%; }
 }
 
 .comparison[data-generic="true"] { flex: 1; display: flex; flex-direction: column; justify-content: center; }
