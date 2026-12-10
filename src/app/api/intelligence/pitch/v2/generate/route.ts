@@ -1,7 +1,9 @@
+import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
+import { pitchRetrievedEvidencePageId } from '@/src/lib/pitch-v2/retrieved-evidence-page';
 import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
 import { pitchFallbackPageIds, type PitchGenerationEvent, type PitchGenerationProgress } from '@/src/lib/pitch-v2/generation-stream';
-import { pitchFailure, pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { pitchFailure, pitchBriefWriting, pitchEvidenceDirection, pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { generateRequestSchema, outlineEvidenceTopic } from '@/src/lib/pitch-v2/outline-types';
 import { planPitchOutline, type PitchGeneratedSources } from '@/src/lib/pitch-v2/planner';
 import { issuePitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
@@ -27,6 +29,9 @@ export const POST = withPitchRequest(async context => {
       || original.id.startsWith('handoff-reference-') || (previous?.handoffPageIds ?? []).includes(original.id)) {
       throw new Error('PITCH_RETRY_UNAVAILABLE');
     }
+    if (retry.plan.retrievedEvidence?.some(reference => !previous?.retrievedEvidence?.some(item => item.signature === reference.signature))) {
+      throw new Error('PITCH_SOURCE_CHANGED');
+    }
     if (previous?.handoffFingerprint !== retry.plan.handoffFingerprint || retry.deck.handoffFingerprint !== retry.plan.handoffFingerprint
       || previous?.projectId !== retry.plan.projectId || JSON.stringify(previous?.handoff) !== JSON.stringify(retry.plan.handoff)
       || retry.deck.scenario && retry.plan.scenario && retry.deck.scenario !== retry.plan.scenario) {
@@ -44,19 +49,35 @@ export const POST = withPitchRequest(async context => {
       if (modelDeadline?.aborted) return Promise.resolve(undefined);
       return writer({ ...input, signal: AbortSignal.any([signal, ...[modelDeadline, input.signal].filter(Boolean) as AbortSignal[]]) });
     };
-    const plan = outlineOnly ? data.plan : await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports, { write });
+    const plan = outlineOnly ? data.plan : await planPitchOutline({ ...data.brief, authoring: 'guided' }, ports, { write, parseBrief: pitchBriefWriting(context),
+      directEvidence: pitchEvidenceDirection(context), signal });
     signal.throwIfAborted();
     let sources: PitchGeneratedSources | undefined;
     const protectedPlan = retry ? { ...plan,
       ...(retry.deck.modelWithheld && { modelWithheld: true as const }),
       ...(retry.deck.privateBrief && { privateBrief: true as const }),
     } : plan;
+    const references = protectedPlan.retrievedEvidence ?? [];
+    const replay = ports.replayEvidence;
+    const checkReference = async (reference: (typeof references)[number]) => {
+      if (!replay) throw new Error('PITCH_SOURCE_CHANGED');
+      await replay(reference);
+    };
+    const reportProgress = onProgress && (async (event: PitchGenerationProgress) => {
+      if (event.type === 'slide_ready' && event.slideId.startsWith(PITCH_EVIDENCE_PAGE_ID)) {
+        const reference = references.find(item => event.slideId === pitchRetrievedEvidencePageId(item));
+        if (!reference) throw new Error('PITCH_SOURCE_CHANGED');
+        await checkReference(reference);
+      }
+      await onProgress(event);
+    });
     const generated = await generateDeckFromOutline(protectedPlan, ports, {
-      write, signal, onProgress: retry ? undefined : onProgress, onlySlideId: retry?.retrySlideId,
+      write, signal, onProgress: retry ? undefined : reportProgress, onlySlideId: retry?.retrySlideId,
       excludeMediaUrls: retry?.deck.slides.filter(slide => slide.id !== retry.retrySlideId)
         .flatMap(pitchSlideImageUrls),
       captureSources: actual => { sources = actual; },
     });
+    for (const reference of references) await checkReference(reference);
     if (!retry) return { plan, deck: issuePitchSourceReceipt(generated, plan, sources, context.actor.actorId) };
     const id = retry.retrySlideId;
     const page = generated.slides.find(slide => slide.id === id);

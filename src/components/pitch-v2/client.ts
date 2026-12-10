@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { PitchGenerationEvent } from '@/src/lib/pitch-v2/generation-stream';
+import type { RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import type { PitchRefineEvent, PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { supabase } from '@/src/services/supabaseClient';
 import { getImpersonationRequestHeaders } from '@/src/services/impersonationHeaders';
@@ -74,6 +76,24 @@ export function pitchRequest<T>(path: string, body?: unknown, signal?: AbortSign
 
 export function pitchStream<T>(path: string, body: unknown, onEvent: (event: PitchGenerationEvent) => void, signal?: AbortSignal): Promise<T> {
   const fallback = '生成未完成，当前草稿已保留。请重试。';
+  return readPitchStream<PitchGenerationEvent, T>(path, body, signal, fallback, event => {
+    onEvent(event);
+    if (event.type === 'done') return (event.plan ? { plan: event.plan, deck: event.deck } : event.deck) as T;
+  });
+}
+
+export function pitchRefineStream(body: unknown, onProgress: (event: PitchRefineProgress) => void, signal: AbortSignal) {
+  return readPitchStream<PitchRefineEvent, RefinePitchResult>('refine', body, signal,
+    '改稿未完成，原稿已保留。请重试。', event => {
+      if (event.type === 'done') return event.result;
+      if (event.type === 'stage' || event.type === 'progress') onProgress(event);
+    });
+}
+
+type StreamError = { type: 'error'; error: string; status: number; code?: string };
+
+function readPitchStream<Event extends { type: string }, T>(path: string, body: unknown, signal: AbortSignal | undefined,
+  fallback: string, receive: (event: Exclude<Event, { type: 'error' }>) => T | undefined): Promise<T> {
   return request(path, body, signal, async (response, streamSignal) => {
     if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
       return response.json();
@@ -95,10 +115,13 @@ export function pitchStream<T>(path: string, body: unknown, onEvent: (event: Pit
           buffer = buffer.slice(boundary.index + boundary[0].length);
           const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
           if (!data) continue;
-          const event = JSON.parse(data) as PitchGenerationEvent;
-          if (event.type === 'error') throw new PitchRequestError(event.error, event.status, event.code);
-          onEvent(event);
-          if (event.type === 'done') return (event.plan ? { plan: event.plan, deck: event.deck } : event.deck) as T;
+          const event = JSON.parse(data) as Exclude<Event, { type: 'error' }> | StreamError;
+          if (event.type === 'error') {
+            const failure = event as StreamError;
+            throw new PitchRequestError(failure.error, failure.status, failure.code);
+          }
+          const result = receive(event as Exclude<Event, { type: 'error' }>);
+          if (result !== undefined) return result;
         }
         if (done) throw new Error(fallback);
       }

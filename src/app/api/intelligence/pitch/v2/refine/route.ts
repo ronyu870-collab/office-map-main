@@ -1,10 +1,16 @@
-import { pitchJson, pitchRefineWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { pitchFailure, pitchJson, pitchRefineCoordinating, pitchRefineEvidenceSelection, pitchRefineWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { buildVerifiedFactLedger } from '@/src/lib/pitch-v2/fact-ledger';
 import { matchesPitchMarketSource } from '@/src/lib/pitch-v2/market-request';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
 import { readPitchCandidates } from '@/src/lib/pitch-v2/planner';
-import { readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { extendPitchEvidenceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
 import { refinePitchDeck, refineRequestSchema } from '@/src/lib/pitch-v2/refine';
+import { checkPitchAuthority, type PitchBuilding } from '@/src/lib/pitch-v2/server-data';
+import type { PitchRefineEvent, PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
+import type { PitchEvidenceReference } from '@/src/lib/pitch-v2/evidence-contract';
+import { refineEvidenceTopic } from '@/src/lib/pitch-v2/refine-evidence';
+import { noteBuildingNameKey, noteBuildingPeriods } from '@/src/lib/pitch-v2/refine-notes-evidence';
+import type { PitchSlide } from '@/src/lib/pitch-v2/types';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -14,18 +20,37 @@ export const POST = withPitchRequest(async context => {
   const input = refineRequestSchema.safeParse(await request.json().catch(() => null));
   if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
   if (!input.success) return pitchJson({ error: '请填写具体的调整要求，并检查当前方案内容。' }, 400);
-  const signal = request.signal;
-  try {
-    const { deck } = input.data;
-    const loadFactLedger = async () => {
-      const source = readPitchSourceReceipt(deck, context.actor.actorId);
+  const { deck } = input.data;
+  const source = readPitchSourceReceipt(deck, context.actor.actorId);
+  const run = async (signal: AbortSignal, onProgress?: (event: PitchRefineProgress) => Promise<void>) => {
+    const references: PitchEvidenceReference[] = [];
+    const loadFactLedger = async (options?: { noteSlides: readonly PitchSlide[] }) => {
       if (!source) return;
-      const ports = context.ports();
+      const ports = context.ports(signal);
+      const confirmedBuildings: PitchBuilding[] = [];
+      if (options) await checkPitchAuthority(context, signal);
       for (let offset = 0; offset < source.buildingIds.length; offset += MAX_PITCH_CANDIDATES) {
         const batch = source.buildingIds.slice(offset, offset + MAX_PITCH_CANDIDATES);
         const rows = await readPitchCandidates(ports, batch);
         if (batch.some(id => !rows.some(row => row.id.toLowerCase() === id.toLowerCase()))) throw new Error('PITCH_SOURCE_CHANGED');
-        // The receipt does not identify a building snapshot, so numeric building facts come from the original deck.
+        if (options) confirmedBuildings.push(...rows);
+      }
+      if (options && confirmedBuildings.length) {
+        const requested = noteBuildingPeriods(options.noteSlides);
+        const historical = new Map<string, string[]>();
+        for (const row of confirmedBuildings) {
+          const periods = requested.get(noteBuildingNameKey(row.name, deck.language));
+          for (const period of periods ?? []) {
+            if (period === row.quarterLabel) continue;
+            historical.set(period, [...historical.get(period) ?? [], row.id]);
+          }
+        }
+        for (const [period, ids] of [...historical].slice(0, 8)) {
+          for (let offset = 0; offset < ids.length; offset += MAX_PITCH_CANDIDATES) {
+            const rows = await readPitchCandidates(ports, ids.slice(offset, offset + MAX_PITCH_CANDIDATES), period);
+            confirmedBuildings.push(...rows.filter(row => row.quarterLabel === period));
+          }
+        }
       }
       const markets = await Promise.all(source.markets.map(async market => {
         const current = await ports.getMarketTrends(market.submarkets, ...(market.period ? [market.period] : []));
@@ -35,17 +60,76 @@ export const POST = withPitchRequest(async context => {
           return { ...series, categories: used.periods, values: used.periods.map(period => series.values[series.categories.indexOf(period)]) };
         }) };
       }));
+      const retrievedFacts = (await Promise.all((source.retrievedEvidence ?? []).map(reference => {
+        if (!ports.replayEvidence) throw new Error('PITCH_SOURCE_CHANGED');
+        return ports.replayEvidence(reference);
+      }))).flat().filter(fact => fact.modelAllowed);
       const ledgers = markets.map(market => buildVerifiedFactLedger({ market, language: deck.language }));
+      for (const building of confirmedBuildings) ledgers.push(buildVerifiedFactLedger({ buildings: [building], language: deck.language }));
+      if (retrievedFacts.length) ledgers.push(buildVerifiedFactLedger({ retrievedFacts, language: deck.language }));
+      if (options) await checkPitchAuthority(context, signal);
       return { office: true, propertyNames: [...new Set(ledgers.flatMap(ledger => ledger.propertyNames))],
         facts: [...new Map(ledgers.flatMap(ledger => ledger.facts.map(fact => [fact.id, fact] as const))).values()] };
     };
+    const evidencePorts = refineEvidenceTopic(input.data.instruction) ? context.ports(signal) : undefined;
     const result = await refinePitchDeck(input.data, {
-      write: pitchRefineWriting(context), documentWrite: input => pitchWriting(context)(input), signal, loadFactLedger,
+      write: pitchRefineWriting(context), documentWrite: input => pitchWriting(context)(input),
+      coordinate: pitchRefineCoordinating(context), signal, loadFactLedger, onProgress,
+      selectEvidence: pitchRefineEvidenceSelection(context), fetchEvidence: evidencePorts?.readEvidence,
+      captureEvidence: reference => { references.push(reference); },
     });
-    if (result.rejected && !result.focusSlideId) return pitchJson({ error: result.summary }, 400);
-    return pitchJson(result);
-  } catch (error) {
-    if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
-    throw error;
+    signal.throwIfAborted();
+    if (!references.length || result.rejected) return result;
+    if (references.some(reference => reference.permissionRevision !== context.authority.permissionRevision)) throw new Error('PITCH_SOURCE_CHANGED');
+    return { ...result, deck: extendPitchEvidenceReceipt(result.deck, source, context.actor.actorId, references) };
+  };
+
+  const acceptsStream = request.headers.get('accept')?.split(',').some(value =>
+    value.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream');
+  if (!acceptsStream) {
+    try {
+      const result = await run(request.signal);
+      if (result.rejected && !result.focusSlideId) return pitchJson({ error: result.summary }, 400);
+      return pitchJson(result);
+    } catch (error) {
+      if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
+      throw error;
+    }
   }
+
+  const disconnected = new AbortController();
+  const signal = AbortSignal.any([request.signal, disconnected.signal, AbortSignal.timeout(110_000)]);
+  const { readable, writable } = new TransformStream<Uint8Array>();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  const send = async (event: PitchRefineEvent) => {
+    await writer.write(encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`));
+  };
+  void writer.closed.catch(error => disconnected.abort(error));
+  const disconnect = () => { void writer.abort(request.signal.reason).catch(() => undefined); };
+  request.signal.addEventListener('abort', disconnect, { once: true });
+
+  void (async () => {
+    try {
+      signal.throwIfAborted();
+      const result = await run(signal, send);
+      await checkPitchAuthority(context, signal);
+      signal.throwIfAborted();
+      if (result.rejected && !result.focusSlideId) await send({ type: 'error', error: result.summary, status: 400 });
+      else await send({ type: 'done', result });
+    } catch (error) {
+      if (!request.signal.aborted && !disconnected.signal.aborted) {
+        const failure = pitchFailure(error);
+        const body = await failure.json();
+        await send({ type: 'error', ...body, status: failure.status }).catch(() => undefined);
+      }
+    } finally {
+      request.signal.removeEventListener('abort', disconnect);
+      await writer.close().catch(() => undefined);
+    }
+  })();
+  return new Response(readable, { headers: {
+    'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store, no-transform',
+    'X-Accel-Buffering': 'no', Vary: 'Authorization, X-Colliers-Impersonate-User, Accept',
+  } });
 });

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OutlineBuildingCandidate, PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { OutlineEditor } from '../OutlineEditor';
@@ -80,6 +80,72 @@ describe('OutlineEditor building search focus', () => {
     expect(screen.queryByLabelText('租赁面积（㎡）')).not.toBeInTheDocument();
     expect(screen.queryByText('目标商圈')).not.toBeInTheDocument();
     expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it('marks the headcount estimate and lets the reviewer confirm the displayed area', () => {
+    const onChange = vi.fn();
+    render(<OutlineEditor plan={{ ...basePlan, areaEstimate: { headcount: 150, sqmPerPerson: 10 } }} onChange={onChange} />);
+    expect(screen.getByText('估算面积')).toBeVisible();
+    fireEvent.click(screen.getByText('配色与测算条件'));
+    fireEvent.click(screen.getByRole('button', { name: '确认估算面积' }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ confirmedCostFields: ['areaSqm'], assumptions: basePlan.assumptions }));
+  });
+
+  it('keeps outline instructions focused through Chinese composition, pending edits, and failed revisions', async () => {
+    let fail!: (error: Error) => void;
+    requestMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    render(<Harness />);
+    const input = screen.getByRole('textbox', { name: '一句话 AI 调大纲' }) as HTMLInputElement;
+    input.focus();
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: '把案例提前' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(requestMock).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    input.setSelectionRange(1, 3);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(requestMock).toHaveBeenCalledWith('outline-edit', expect.objectContaining({ instruction: '把案例提前' }), expect.any(AbortSignal));
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(1);
+    expect(input.selectionEnd).toBe(3);
+    await act(async () => fail(new Error('offline')));
+    expect(screen.getByRole('alert')).toHaveTextContent('原大纲已保留');
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(1);
+    expect(input.selectionEnd).toBe(3);
+    expect(screen.getByLabelText('第 1 页标题')).toHaveValue('北京办公选址方案');
+  });
+
+  it('shows a visual blueprint and applies the revised order while keeping source rows protected', async () => {
+    const source = { ...basePlan.slides[0], id: 'source', title: '正式季报原页', handoffEvidence: true as const };
+    function Outline() {
+      const [plan, onChange] = useState({ ...basePlan, slides: [...basePlan.slides, source] });
+      return <OutlineEditor plan={plan} onChange={onChange} />;
+    }
+    requestMock.mockResolvedValueOnce({ slides: [{ id: 'flow', kind: 'process-flow', variant: 'stage-sequence',
+      title: '先访谈再评估', purpose: '把风险筛查放在方案前', coreClaim: '先确认执行约束' }, source] });
+    render(<Outline />);
+    expect(screen.getByRole('img', { name: '第 1 页版式预览' }).querySelector('svg')).not.toBeNull();
+    expect(screen.getByRole('button', { name: '删除第 2 页' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox', { name: '一句话 AI 调大纲' }), { target: { value: '把首张换成流程图' } });
+    fireEvent.click(screen.getByRole('button', { name: '调整大纲' }));
+    await waitFor(() => expect(screen.getByLabelText('第 1 页标题')).toHaveValue('先访谈再评估'));
+    expect(screen.getByText('先确认执行约束')).toBeVisible();
+    expect(screen.getByLabelText('第 2 页标题')).toHaveValue(source.title);
+    expect(screen.getByRole('img', { name: '第 1 页版式预览' }).querySelectorAll('rect').length).toBeGreaterThan(4);
+  });
+
+  it('keeps a manual change when an older AI revision arrives', async () => {
+    let deliver!: (result: { slides: PitchOutlinePlan['slides'] }) => void;
+    requestMock.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    render(<Harness />);
+    fireEvent.change(screen.getByRole('textbox', { name: '一句话 AI 调大纲' }), { target: { value: '改写首张标题' } });
+    fireEvent.click(screen.getByRole('button', { name: '调整大纲' }));
+    const heading = screen.getByRole('textbox', { name: '第 1 页标题' });
+    fireEvent.change(heading, { target: { value: '手改的选址方案' } });
+    await act(async () => deliver({ slides: [{ ...basePlan.slides[0], title: '已过期版本' }] }));
+    expect(heading).toHaveValue('手改的选址方案');
+    expect(screen.getByRole('alert')).toHaveTextContent('按当前版本重试');
   });
 
   it('preserves building search focus, caret and Chinese composition across delayed, empty and added results', async () => {

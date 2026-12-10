@@ -1,4 +1,4 @@
-import { computeLeaseCostModel } from './cost-model';
+import { computeLeaseCostModel, currentLeaseCostAssumptions } from './cost-model';
 import { pitchSlideSchema } from './types';
 import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
@@ -78,7 +78,7 @@ export function checkPitchBeforeSend(deck: PitchDeck): CriticIssue[] {
         && !slide.actions.some(item => mitigation.test(item.heading + item.body));
     }
     if (!pitchSlideSchema.safeParse(slide).success) return false;
-    const { highestTotalCost } = computeLeaseCostModel(slide.assumptions, slide.candidates).summary;
+    const { highestTotalCost } = computeLeaseCostModel(currentLeaseCostAssumptions(slide), slide.candidates).summary;
     return highestTotalCost !== null && Number.isFinite(highestTotalCost) && highestTotalCost > slide.budget + 1e-8;
   };
   const budgetPage = pages.find(exceedsBudget);

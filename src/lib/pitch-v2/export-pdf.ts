@@ -10,7 +10,7 @@ import {
 } from 'pdf-lib';
 import { createPitchRemoteImageBudget, preparePitchImageMark } from './export-pptx';
 import { preparePitchExportDeck } from './export-content';
-import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
+import { isAdvancedChart, layoutChartGraphic, pitchBarSeriesColor, pitchChartPointColor } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import { fitCompletePitchText, pitchTextLeading, wrapPitchParagraph, wrapPitchTitle } from './text-layout';
 import type { PitchDeck } from './types';
@@ -167,8 +167,9 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
     });
   }
 
-  function chart(mark: Extract<PitchMark, { kind: 'chart' }>, { palette, chartColors }: PitchPage) {
+  function chart(mark: Extract<PitchMark, { kind: 'chart' }>, layout: PitchPage) {
     const { chart, box } = mark;
+    const { palette, chartColors } = layout;
     const { min, max, unit } = pitchChartScale(chart);
     const plot = { x: box.x + 48, y: box.y + 9, w: box.w - 57, h: box.h - 73 };
     const bottom = plot.y + plot.h;
@@ -201,7 +202,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
           const start = chart.stacked ? (value < 0 ? negative : positive) : 0;
           const end = start + value;
           const x = position(i) - groupWidth / 2 + (chart.stacked ? 0 : barWidth * j);
-          if (value !== 0) fill({ x, y: Math.min(y(start), y(end)), w: barWidth, h: Math.abs(y(end) - y(start)) }, chartColors[j]);
+          if (value !== 0) fill({ x, y: Math.min(y(start), y(end)), w: barWidth, h: Math.abs(y(end) - y(start)) }, pitchChartPointColor(chart, layout, i, j));
           if (value < 0) negative += value;
           else positive += value;
         });
@@ -227,7 +228,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       const w = Math.min(legendStep - 26, measure(name, labelSize));
       const x = box.x + legendStep * (i + .5) - (w + 18) / 2;
       const top = box.y + box.h - 23;
-      fill({ x, y: top + 4, w: 10, h: 7 }, chartColors[i]);
+      fill({ x, y: top + 4, w: 10, h: 7 }, chart.type === 'bar' ? pitchBarSeriesColor(chart, layout, i) : chartColors[i]);
       write(name, { x: x + 17, y: top, w: legendStep - 20, h: 28 }, palette.ink, labelSize);
     });
   }

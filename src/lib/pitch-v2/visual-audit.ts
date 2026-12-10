@@ -5,9 +5,11 @@ import { pitchCopy } from './locale';
 import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph } from './text-layout';
 import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
-import { pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
+import { isConsultingDiagramKind, pitchDeckSchema, type PitchDeck, type PitchSlide } from './types';
+import type { PitchLanguage } from './locale';
 import { isPlausiblePitchImage, pitchImageProbeKey, pitchSlideImages } from './image-source';
 import { isNonOfficePitchScenario } from './scenarios';
+import { PITCH_EVIDENCE_PAGE_ID } from './evidence-contract';
 
 export interface VisualAuditIssue {
   id: string;
@@ -62,6 +64,18 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?:
   if (slide.kind === 'location-schematic') {
     add('location-labels', layoutProjectedLocation(slide, pitchLocationGraphic, page)?.unresolved ?? 0);
   }
+  if (page.diagram) {
+    const { box } = page.diagram;
+    const outside = (x: number, y: number) => !Number.isFinite(x) || !Number.isFinite(y)
+      || x < box.x || y < box.y || x > box.x + box.w || y > box.y + box.h;
+    page.diagram.marks.forEach((mark, index) => {
+      const invalid = mark.kind === 'line' ? outside(mark.x1, mark.y1) || outside(mark.x2, mark.y2)
+        : mark.kind === 'polygon' ? mark.points.some(({ x, y }) => outside(x, y))
+          : mark.box.w <= 0 || mark.box.h <= 0 || outside(mark.box.x, mark.box.y)
+            || outside(mark.box.x + mark.box.w, mark.box.y + mark.box.h);
+      add(`diagram:${index}`, Number(invalid));
+    });
+  }
   for (const [markIndex, mark] of marks.entries()) {
     if (mark.kind === 'text') {
       const minSize = mark.minSize ?? Math.min(mark.size, 12);
@@ -85,6 +99,12 @@ function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?:
   return overflow;
 }
 
+export function hasConsultingDiagramOverflow(slide: PitchSlide, language?: PitchLanguage) {
+  return isConsultingDiagramKind(slide.kind) && pageOverflow({
+    title: slide.title, themeId: 'colliers-official', slides: [slide], language,
+  }, slide, 0) > 0;
+}
+
 function roundLongDecimals(value: string): string {
   return value.replace(longDecimalPattern, match => {
     const num = Number(match);
@@ -95,6 +115,9 @@ function roundLongDecimals(value: string): string {
 function slideHasLongDecimal(slide: PitchSlide): boolean {
   const texts: string[] = [slide.title, slide.subtitle ?? '', slide.sourceNote ?? ''];
   switch (slide.kind) {
+    case 'process-flow': case 'funnel-stages': case 'matrix-2x2': case 'layered-architecture': case 'pros-cons-split':
+      slide.diagram.nodes.forEach(item => texts.push(item.body));
+      break;
     case 'cover':
       texts.push(slide.recommendation);
       slide.meta?.forEach(item => texts.push(item.label, item.value));
@@ -221,6 +244,8 @@ function cleanSlideDecimals(slide: PitchSlide): PitchSlide {
     ...(slide.sourceNote !== undefined && { sourceNote: cleanText(slide.sourceNote) }),
   };
   switch (base.kind) {
+    case 'process-flow': case 'funnel-stages': case 'matrix-2x2': case 'layered-architecture': case 'pros-cons-split':
+      return { ...base, diagram: { ...base.diagram, nodes: base.diagram.nodes.map(item => ({ ...item, body: roundLongDecimals(item.body) })) } } as PitchSlide;
     case 'cover': return { ...base, recommendation: roundLongDecimals(base.recommendation),
       meta: base.meta?.map(item => ({ label: roundLongDecimals(item.label), value: roundLongDecimals(item.value) })) };
     case 'agenda': return { ...base, items: base.items.map(item => ({
@@ -627,7 +652,7 @@ export function splitPitchDeckPage(deck: PitchDeck, slideId: string, allowFittin
 
 export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string, options?: { preserveNumbers?: boolean }): { deck: PitchDeck; fixes: string[] } {
   const issues = auditPitchDeck(deck).filter(item => (!onlySlideId || item.slideId === onlySlideId)
-    && (!options?.preserveNumbers || item.kind !== 'long-decimal'));
+    && !item.slideId.startsWith(PITCH_EVIDENCE_PAGE_ID) && (!options?.preserveNumbers || item.kind !== 'long-decimal'));
   const bySlide = new Map<string, Set<VisualAuditIssue['kind']>>();
   for (const issue of issues) {
     const set = bySlide.get(issue.slideId) ?? new Set();

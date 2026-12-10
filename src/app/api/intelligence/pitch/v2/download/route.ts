@@ -1,3 +1,5 @@
+import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
+import { matchesRetrievedEvidencePage, pitchRetrievedEvidencePage } from '@/src/lib/pitch-v2/retrieved-evidence-page';
 import { assertHandoffReplay, hasPitchMarketEvidence, pitchBuildingEvidenceNames, pitchDisplayedEvidenceTopics } from '@/src/lib/pitch-v2/source-replay';
 import { briefNameKey } from '@/src/lib/pitch-v2/brief-material';
 import { localizedTerm } from '@/src/lib/pitch-v2/localized-copy';
@@ -20,7 +22,11 @@ export const POST = withPitchRequest(async context => {
   if (!input.success) return pitchJson({ error: '请检查提案内容后重试。' }, 400);
   const { plan, deck, format } = input.data;
   const receipt = readPitchSourceReceipt(deck, context.actor.actorId);
-  if (hasPitchMarketEvidence(deck) && !receipt?.markets.length) throw new Error('PITCH_SOURCE_CHANGED');
+  const retrievedPages = deck.slides.filter(page => page.id.startsWith(PITCH_EVIDENCE_PAGE_ID));
+  if (retrievedPages.length && !receipt?.retrievedEvidence?.length) throw new Error('PITCH_SOURCE_CHANGED');
+  // Retrieved pages are verified against their own signed request and exact contents below.
+  const legacyDeck = { ...deck, slides: deck.slides.filter(page => !page.id.startsWith(PITCH_EVIDENCE_PAGE_ID)) };
+  if (hasPitchMarketEvidence(legacyDeck) && !receipt?.markets.length) throw new Error('PITCH_SOURCE_CHANGED');
   const handoffPageIds = deck.slides.filter(page => page.id.startsWith('handoff-reference-')).map(page => page.id);
   const pins = deck.slides.flatMap(page => page.kind === 'stacking-plan' && page.stackingReference ? [page.stackingReference] : []);
   if (deck.slides.some(page => page.kind === 'stacking-plan' && !page.stackingReference
@@ -29,24 +35,40 @@ export const POST = withPitchRequest(async context => {
   const aiEvidence = [...new Map([...receipt?.aiEvidence ?? [], ...plannedSource].map(source => [JSON.stringify(source), source])).values()];
   if (deck.slides.some(page => page.id === 'ai-reference') && !aiEvidence.length) throw new Error('PITCH_SOURCE_CHANGED');
   const binding = receipt?.handoff || receipt?.projectId ? receipt : plan;
-  const topics = new Set([...receipt?.topics ?? [], ...pitchDisplayedEvidenceTopics(deck)]);
+  const topics = new Set([...receipt?.topics ?? [], ...pitchDisplayedEvidenceTopics(legacyDeck)]);
   for (const draft of plan.slides) {
     const topic = outlineEvidenceTopic(draft);
-    const page = deck.slides.find(item => item.id === draft.id);
+    const page = legacyDeck.slides.find(item => item.id === draft.id);
     if (topic && (plan.candidates.length || draft.buildingId) && page?.kind === 'freeform'
       && page.sections.some(section => !/^(?:待补充依据|Evidence pending)/i.test(section.heading))) topics.add(topic);
   }
   const ids = [...new Set([...receipt?.buildingIds ?? [], ...plan.candidates.map(row => row.id),
     ...plan.slides.flatMap(page => page.buildingId ?? []), ...pins.flatMap(pin => pin.buildingIds)])];
-  const visibleBuildings = pitchBuildingEvidenceNames(deck);
+  const visibleBuildings = pitchBuildingEvidenceNames(legacyDeck);
   const fingerprint = receipt?.handoffFingerprint ?? plan.handoffFingerprint;
   if (handoffPageIds.length && !fingerprint) throw new Error('PITCH_HANDOFF_CHANGED');
   if (!ids.length && !visibleBuildings.length && !topics.size && !aiEvidence.length && !binding.handoff && !binding.projectId
-    && !fingerprint && !deck.handoffFingerprint && !receipt?.markets.length && !plan.slides.some(page => page.handoffEvidence)) {
+    && !fingerprint && !deck.handoffFingerprint && !receipt?.markets.length && !receipt?.retrievedEvidence?.length && !plan.slides.some(page => page.handoffEvidence)) {
     return renderDownload(deck, format);
   }
 
   const ports = context.ports();
+  if (receipt?.retrievedEvidence?.length) {
+    const replay = ports.replayEvidence;
+    if (!replay) throw new Error('PITCH_SOURCE_CHANGED');
+    const sources = new Map<string, NonNullable<ReturnType<typeof pitchRetrievedEvidencePage>>>();
+    for (const reference of receipt.retrievedEvidence) {
+      const facts = await replay(reference);
+      const bindings = receipt.evidencePages?.filter(page => page.signature === reference.signature) ?? [
+        { refined: false, language: receipt.language ?? deck.language }, { refined: true, language: receipt.language ?? deck.language },
+      ];
+      for (const binding of bindings) {
+        const page = pitchRetrievedEvidencePage(reference, facts, binding.language, binding.refined);
+        if (page) sources.set(page.id, page);
+      }
+    }
+    if (retrievedPages.some(page => !matchesRetrievedEvidencePage(page, sources.get(page.id)))) throw new Error('PITCH_SOURCE_CHANGED');
+  }
   const handoff = binding.handoff || binding.projectId ? await ports.readHandoff?.(binding) : undefined;
   const replayPlan = { ...plan, handoffFingerprint: fingerprint };
   assertHandoffReplay(replayPlan, handoff, deck);

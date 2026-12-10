@@ -8,6 +8,15 @@ import type { PitchOutlinePlan } from './outline-types';
 import { pitchMarketSourceSchema, type PitchMarketSource } from './market-request';
 import type { PitchGeneratedSources } from './planner';
 import type { PitchDeck } from './types';
+import { PITCH_EVIDENCE_PAGE_ID, pitchEvidenceReferenceSchema, type PitchEvidenceReference } from './evidence-contract';
+
+import { pitchRetrievedEvidencePageId } from './retrieved-evidence-page';
+
+const evidencePageBindingSchema = z.strictObject({
+  id: z.string().min(1).max(128), signature: pitchEvidenceReferenceSchema.shape.signature,
+  refined: z.boolean(), language: pitchLanguageSchema.optional(),
+});
+type EvidencePageBinding = z.infer<typeof evidencePageBindingSchema>;
 
 const schema = z.object({
   recordId: z.uuid(),
@@ -21,6 +30,8 @@ const schema = z.object({
   handoffPageIds: z.array(z.string()).max(120),
   language: pitchLanguageSchema.optional(),
   aiEvidence: z.array(aiEvidenceSourceSchema).max(30),
+  retrievedEvidence: z.array(pitchEvidenceReferenceSchema).max(80).optional(),
+  evidencePages: z.array(evidencePageBindingSchema).max(80).optional(),
 });
 type SourceReceipt = z.infer<typeof schema>;
 
@@ -45,13 +56,14 @@ export function issuePitchSourceReceipt(deck: PitchDeck, plan: PitchOutlinePlan,
 }) {
   if (retry) {
     const previous = retry.previous;
-    if (!previous && !actual?.buildingIds.length && !actual?.topics.length && !actual?.market) return deck;
+    if (!previous && !actual?.buildingIds.length && !actual?.topics.length && !actual?.market && !actual?.retrievedEvidence?.length) return deck;
     const recordId = previous?.recordId ?? randomUUID();
     const scope: SourceReceipt = {
       handoffPageIds: [], aiEvidence: [], language: plan.language, ...previous,
       recordId, revision: randomUUID(),
       buildingIds: [...new Set([...(previous?.buildingIds ?? []), ...(actual?.buildingIds ?? [])])],
       topics: [...new Set([...(previous?.topics ?? []), ...(actual?.topics ?? [])])],
+      retrievedEvidence: mergeRetrievedEvidence(previous?.retrievedEvidence, actual?.retrievedEvidence),
       markets: [...new Map([...(previous?.markets ?? []), ...(actual?.market ? [actual.market] : [])]
         .map(market => [JSON.stringify(market), market])).values()],
     };
@@ -59,12 +71,14 @@ export function issuePitchSourceReceipt(deck: PitchDeck, plan: PitchOutlinePlan,
       slides: deck.slides.map(page => page.id === retry.slideId ? { ...page, sourceRecordId: recordId } : page) };
   }
   if (!actual || !actual.buildingIds.length && !actual.topics.length && !actual.market && !plan.handoff && !plan.projectId
-    && !plan.handoffFingerprint && !plan.slides.some(page => page.aiEvidence)) return deck;
+    && !plan.handoffFingerprint && !plan.slides.some(page => page.aiEvidence) && !actual.retrievedEvidence?.length) return deck;
   return attach(deck, {
     recordId: randomUUID(), buildingIds: actual.buildingIds, topics: actual.topics, markets: actual.market ? [actual.market] : [],
     handoff: plan.handoff, projectId: plan.projectId, handoffFingerprint: plan.handoffFingerprint,
     handoffPageIds: plan.slides.filter(item => item.handoffEvidence).map(item => item.id),
     aiEvidence: plan.slides.flatMap(item => item.aiEvidence ?? []), language: plan.language,
+    retrievedEvidence: actual.retrievedEvidence?.length ? actual.retrievedEvidence : undefined,
+    evidencePages: actual.retrievedEvidence?.length ? evidencePages(deck, actual.retrievedEvidence, false) : undefined,
   }, actorId);
 }
 
@@ -84,6 +98,12 @@ export function readPitchSourceReceipt(deck: PitchDeck, actorId: string) {
     const verified = schema.parse(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as unknown);
     if (deck.sourceRecordId !== verified.recordId
       || deck.slides.some(page => page.sourceRecordId && page.sourceRecordId !== verified.recordId)) throw new Error('PITCH_SOURCE_CHANGED');
+    if (verified.evidencePages) {
+      const present = new Set(deck.slides.filter(page => page.id.startsWith(PITCH_EVIDENCE_PAGE_ID)).map(page => page.id));
+      if (present.size !== verified.evidencePages.length || verified.evidencePages.some(page => !present.has(page.id))) {
+        throw new Error('PITCH_SOURCE_CHANGED');
+      }
+    }
     return verified;
   }
   catch { throw new Error('PITCH_SOURCE_CHANGED'); }
@@ -95,4 +115,28 @@ export function extendPitchSourceReceipt(deck: PitchDeck, previous: SourceReceip
     .map(item => [JSON.stringify(item), item])).values()];
   return attach(deck, { topics: [], handoffPageIds: [], aiEvidence: [], ...previous, recordId: randomUUID(), markets,
     buildingIds: [...new Set([...(previous?.buildingIds ?? []), ...buildingIds])] }, actorId);
+}
+
+function mergeRetrievedEvidence(previous: PitchEvidenceReference[] = [], incoming: PitchEvidenceReference[] = []) {
+  const references = [...new Map([...previous, ...incoming].map(reference => [reference.signature, reference])).values()];
+  return references.length ? references : undefined;
+}
+
+function evidencePages(deck: PitchDeck, references: PitchEvidenceReference[], refined: boolean): EvidencePageBinding[] {
+  const visible = new Set(deck.slides.map(page => page.id));
+  return references.flatMap(reference => {
+    const id = pitchRetrievedEvidencePageId(reference, refined);
+    return visible.has(id) ? [{ id, signature: reference.signature, refined, language: deck.language }] : [];
+  });
+}
+
+export function extendPitchEvidenceReceipt(deck: PitchDeck, previous: SourceReceipt | undefined, actorId: string,
+  references: PitchEvidenceReference[]) {
+  if (!references.length) return deck;
+  const visible = evidencePages(deck, references, true);
+  const merged = new Map([...previous?.evidencePages ?? [], ...visible].map(page => [page.id, page]));
+  return attach({ ...deck, restrictedSource: true }, {
+    buildingIds: [], topics: [], markets: [], handoffPageIds: [], aiEvidence: [], language: deck.language, ...previous,
+    recordId: randomUUID(), retrievedEvidence: mergeRetrievedEvidence(previous?.retrievedEvidence, references), evidencePages: [...merged.values()],
+  }, actorId);
 }

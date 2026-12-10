@@ -1,3 +1,4 @@
+import type { PitchRetrievedFact } from './evidence-contract';
 import { buildVerifiedFactLedger, compactFactLedger, type VerifiedFactLedger } from './fact-ledger';
 import { isScenarioLayout, pitchLayoutCatalog } from './layout-catalog';
 import { outlineEvidenceTopic, type PitchOutlinePlan } from './outline-types';
@@ -23,7 +24,8 @@ import {
 import type { PitchEngineOptions } from './planner';
 import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchBuilding } from './server-data';
-import { pitchSlideSchema, type PitchSlide } from './types';
+import { isConsultingDiagramKind, pitchSlideSchema, type PitchSlide } from './types';
+import { consultingDiagramGuidance } from './consulting-diagram';
 
 const pageCopySchema = z.strictObject({
   pageId: z.string().min(1).max(128),
@@ -67,7 +69,7 @@ const isWrittenKind = (kind: PitchSlide['kind']): kind is keyof typeof gaps => O
 const dash = '—';
 const worthComparing: PageField[] = ['budget', 'fee', 'total', 'lease', 'asking', 'rent', 'availability', 'period', 'goal', 'outcome'];
 
-export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string; allocationBase?: PitchPageWriting }): Promise<PitchPageWriting> {
+export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string; allocationBase?: PitchPageWriting; retrievedFacts?: readonly PitchRetrievedFact[] }): Promise<PitchPageWriting> {
   const { plan, buildings, write } = input;
   const nonOffice = isNonOfficePitchScenario(plan.scenario);
   const facts = input.allocationBase ? [...input.allocationBase.facts] : collectPitchPageFacts(input, !nonOffice);
@@ -155,7 +157,7 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
         const boundLedger = (page: OutlineSlideDraft) => {
           const building = input.buildings.find(row => row.id === page.buildingId);
           const authorizedIds = page.evidenceIds?.length ? new Set(page.evidenceIds) : undefined;
-          return { ...ledger, facts: ledger.facts.filter(fact => (!authorizedIds || authorizedIds.has(fact.id))
+          return { ...ledger, facts: ledger.facts.filter(fact => fact.modelAllowed !== false && (!authorizedIds || authorizedIds.has(fact.id))
             && (!building || fact.source === 'brief' || fact.source === 'document' || fact.subject === building.name)) };
         };
         const authorized = new Set(group.flatMap(page => boundLedger(page).facts.map(fact => fact.id)));
@@ -167,7 +169,8 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
               const layout = pitchLayoutCatalog[kind];
               return { pageId: id, kind, variant, title: safe(title), purpose: safe(purpose), coreClaim: coreClaim && safe(coreClaim),
                 evidenceIds, manualTitle, manualPurpose, customTopic: customTopic && safe(customTopic),
-                capacity: { slots: layout.slots, charsPerSlot: layout.charsPerSlot } };
+                capacity: { slots: layout.slots, charsPerSlot: layout.charsPerSlot,
+                  ...(isConsultingDiagramKind(kind) && { diagram: consultingDiagramGuidance[kind] }) } };
             }),
             facts: batchFacts,
             factLedger: compactFactLedger({ ...ledger, facts: ledger.facts.filter(fact => authorized.has(fact.id)) }),

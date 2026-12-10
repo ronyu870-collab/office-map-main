@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
-import { pitchRefineWriting, pitchWriting } from '../http';
+import { pitchBriefWriting, pitchEvidenceDirection, pitchRefineWriting, pitchWriting } from '../http';
 
 vi.mock('server-only', () => ({}));
 
@@ -183,4 +183,30 @@ it('精修协议允许不同 Patch 使用同名键，并拒绝同一 Patch 的�
   response.mockImplementation(completion('{"patches":[{"op":"delete_slides","o\\u0070":"delete_slides","slideIds":["third"]}]}'));
   await expect(pitchRefineWriting(context)(request)).resolves.toBeNull();
   expect(bodies).toHaveLength(3);
+});
+
+
+it('结构化提取用单次小模型请求，读取层用原生工具协议并在第三步停止', async () => {
+  const { response, bodies, context, db } = setup();
+  response.mockImplementationOnce(completion('{"audience":"财务委员会","coreIssues":["交付条件"]}'));
+  await expect(pitchBriefWriting(context)('面向财务委员会，重点说明交付条件')).resolves.toMatchObject({ audience: '财务委员会' });
+  const toolCompletion = (id: string, name: string) => () => Response.json({
+    id, model: 'fixture', created: 1, object: 'chat.completion',
+    choices: [{ index: 0, message: { role: 'assistant', content: null, reasoning_content: 'fixture', tool_calls: [
+      { id, type: 'function', function: { name, arguments: '{}' } },
+    ] }, finish_reason: 'tool_calls' }],
+    usage: { prompt_tokens: 25, completion_tokens: 12, total_tokens: 37 },
+  });
+  response.mockImplementationOnce(toolCompletion('call-market', 'quarterly_market'))
+    .mockImplementationOnce(toolCompletion('call-research', 'search_research'))
+    .mockImplementationOnce(toolCompletion('call-transaction', 'same_building_transactions'));
+  const execute = vi.fn(async () => ({ status: 'ok' as const, facts: [{ id: 'private', label: '仅本地',
+    value: '内部研究摘录', source: '研究报告', modelAllowed: false }] }));
+  await pitchEvidenceDirection(context)({ brief: '办公市场行情及租赁证据', tools: ['quarterly_market', 'search_research', 'same_building_transactions'], execute });
+  expect(execute.mock.calls).toEqual([['quarterly_market'], ['search_research'], ['same_building_transactions']]);
+  expect(bodies).toHaveLength(4);
+  expect(JSON.stringify(bodies)).not.toContain('内部研究摘录');
+  expect(db.calls.filter(call => call.name === 'pitch_model_budget').map(call => call.args.p_action)).toEqual([
+    'reserve', 'settle', 'reserve', 'settle', 'reserve', 'settle', 'reserve', 'settle',
+  ]);
 });

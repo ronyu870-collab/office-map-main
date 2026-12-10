@@ -4,10 +4,11 @@ import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation';
 import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
 import { z } from 'zod';
-import { latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchDeckSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
+import { isConsultingDiagramKind, latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchDeckSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 import { pitchScenarioSchema } from './scenarios';
 import { MAX_PITCH_BRIEF_LENGTH, pitchIntakeSchema } from './intake';
 import { pitchMarketRequestSchema } from './market-request';
+import { PITCH_EVIDENCE_MAX_REFERENCES, PITCH_EVIDENCE_PAGE_ID, pitchEvidenceReferenceSchema } from './evidence-contract';
 
 export const MAX_PITCH_CANDIDATES = 20;
 export const MAX_PITCH_OUTLINE_BODY_PAGES = 30;
@@ -131,16 +132,18 @@ export const pitchOutlinePlanSchema = z.object({
   themeId: pitchThemeIdSchema,
   quarterLabel: quarterLabel.optional(),
   assumptions: leaseCostAssumptionsSchema,
+  areaEstimate: z.strictObject({ headcount: z.number().int().positive().max(10_000), sqmPerPerson: z.number().min(1).max(100) }).optional(),
   confirmedCostFields: z.array(z.enum(['areaSqm', 'termMonths'])).max(2).optional(),
   candidates: z.array(outlineBuildingCandidateSchema).max(MAX_PITCH_CANDIDATES),
   slides: z.array(outlineSlideDraftSchema).min(1).max(MAX_PITCH_OUTLINE_PAGES),
   marketSnapshot: pitchMarketSnapshotSchema.optional(),
   marketRequest: pitchMarketRequestSchema.optional(),
   knowledgeHighlights: z.array(pitchKnowledgeHighlightSchema).max(24).optional(),
+  retrievedEvidence: z.array(pitchEvidenceReferenceSchema).max(PITCH_EVIDENCE_MAX_REFERENCES).optional(),
   dataNotes: z.array(text(400)).max(20),
   engineMode: z.enum(['ai', 'structured']),
 }).superRefine(({ slides, candidates, scenario }, ctx) => {
-  if (scenario !== 'general-document' && slides.filter(page => !page.handoffEvidence && !page.aiEvidence).length > MAX_PITCH_OUTLINE_BODY_PAGES)
+  if (scenario !== 'general-document' && slides.filter(page => !isOutlineSourcePage(page)).length > MAX_PITCH_OUTLINE_BODY_PAGES)
     ctx.addIssue({ code: 'custom', path: ['slides'], message: '正文最多 30 页，来源页单独计数。' });
   for (const [key, values] of [['slides', slides], ['candidates', candidates]] as const) {
     if (new Set(values.map(({ id }) => id)).size !== values.length) {
@@ -178,6 +181,14 @@ export type OutlineBuildingCandidate = z.infer<typeof outlineBuildingCandidateSc
 export type OutlineSlideDraft = z.infer<typeof outlineSlideDraftSchema>;
 export type PitchMarketSnapshot = z.infer<typeof pitchMarketSnapshotSchema>;
 export type PitchKnowledgeHighlight = z.infer<typeof pitchKnowledgeHighlightSchema>;
+
+export function outlineVisualIntent(slide: Pick<OutlineSlideDraft, 'kind' | 'visualIntent'>) {
+  return isConsultingDiagramKind(slide.kind) ? 'diagram' as const : slide.visualIntent;
+}
+
+export function isOutlineSourcePage(slide: OutlineSlideDraft) {
+  return Boolean(slide.aiEvidence || slide.handoffEvidence || slide.id.startsWith(PITCH_EVIDENCE_PAGE_ID));
+}
 
 export function outlineEvidenceTopic(slide: OutlineSlideDraft) {
   if (slide.kind !== 'freeform') return;

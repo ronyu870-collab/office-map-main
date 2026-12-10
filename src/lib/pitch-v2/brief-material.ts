@@ -26,11 +26,11 @@ type Quote = z.infer<typeof quoteSchema>;
 
 export const privatePitchPattern = /(?:私密(?!性|空间|需求|要求|设计|动线|座位)|底线|不外传|不对外|不对客|仅(?:供)?内部|内部机密|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线|规则|制度|培训|规范)|经理备注|内部备注|内部使用|绝密|机密|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
 
-const budgetLabel = /预算(?:上限)?|上限|不超过|最高可接受|封顶|控制在|budget|price cap|ceiling/i;
+const budgetLabel = /预算(?:上限)?|总包(?:预算|金额|价)?|上限|不超过|最高可接受|封顶|控制在|budget|price cap|ceiling/i;
 const currency = /(?:人民币|港币|美元|欧元|[¥$€£]|\b(?:RMB|CNY|USD|HKD|EUR)\b)/i;
 const amount = /(?:\d+(?:[,，.]\d+)*|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+)\s*(?:万(?:元)?|亿(?:元)?|千(?:元)?|元|块|[kmb]\b)|\d[\d,.]*\s*(?:人民币|港币|美元|欧元|(?:RMB|CNY|USD|HKD|EUR)\b)/i;
 const digits = /\d|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+(?=\s*$)/;
-const labelValue = /(?:预算(?:上限)?|上限|最高可接受|封顶|budget|price cap|ceiling)\s*(?:[:=是为]|约|不超过|控制在)\s*(?:\p{Sc}|人民币|RMB|CNY|USD)?\s*\d/iu;
+const labelValue = /(?:预算(?:上限)?|总包(?:预算|金额|价)?|上限|最高可接受|封顶|budget|price cap|ceiling)\s*(?:[:=是为]|约|不超过|控制在)\s*(?:\p{Sc}|人民币|RMB|CNY|USD)?\s*\d/iu;
 export const officeBudgetContext = /商办|写字楼|办公(?:选址|租赁|用房)|办公室(?:选址|租赁)|租户|租金|租约|物业费|免租|承租|\b(?:tenant|leas(?:e|ing)|rent|occupancy cost|office (?:space|search|site selection|buildings?))\b/i;
 const officeLeaseSubject = /商办|写字楼|办公(?:楼|空间|用房|选址|租赁)|办公室|租户|物业费|免租|承租|\b(?:tenant|landlord|office (?:space|lease|rent|search)|occupancy cost)\b/i;
 const shortEventVenue = /(?:会务|会议|宴会|培训|活动|校招|路演|展会|宣讲).{0,16}(?:场地|会场|礼堂|会议室|场馆)|酒店.{0,8}(?:会议室|宴会厅)|\b(?:(?:event|conference|meeting|training|recruitment) (?:venue|room|space)|ballroom)\b/i;
@@ -40,17 +40,17 @@ export function isEventVenueRental(text: string) {
   return shortEventVenue.test(copy) && !officeLeaseSubject.test(copy);
 }
 
-const explicitOfficeBudget = /(?:租户|租赁|租金|承租|办公(?:选址|租赁|用房))[^\n。；;]{0,18}(?:预算|上限|封顶|最高可接受|不超过)|\b(?:tenant|lease|rent|occupancy)\s+(?:budget|cap|ceiling)\b|(?:预算|上限).{0,12}(?:元\s*[/每]\s*(?:平|㎡|m²|m2)|租金|租赁)/i;
+const explicitOfficeBudget = /(?:租户|租赁|租金|承租|办公(?:选址|租赁|用房))[^\n。；;]{0,18}(?:预算|总包|上限|封顶|最高可接受|不超过)|\b(?:tenant|lease|rent|occupancy)\s+(?:budget|cap|ceiling)\b|(?:预算|上限).{0,12}(?:元\s*[/每]\s*(?:平|㎡|m²|m2)|租金|租赁)/i;
 const generalBudget = /校招|社招|招聘|人力资源|人事|培训|行政|营销|市场推广|广告|研发|公益|活动|差旅|采购|\b(?:HR|recruit(?:ing|ment)|hiring|administration|administrative|marketing|training|advertising|travel|procurement|R&D)\b/i;
 
 export const pitchBudgetText = { test(input: string) {
   const value = input.normalize('NFKC');
   return budgetLabel.test(value) && (amount.test(value) || currency.test(value) && digits.test(value) || labelValue.test(value)
-    || /(?:预算|上限|不超过|最高可接受|封顶|budget|ceiling)\s*\d+(?:[,.]\d+)*(?=$|\s*(?:[。；;,，!?！？]|[/每]))/i.test(value));
+    || /(?:预算|总包(?:预算|金额|价)?|上限|不超过|最高可接受|封顶|budget|ceiling)\s*\d+(?:[,.]\d+)*(?=$|\s*(?:[。；;,，!?！？]|[/每]))/i.test(value));
 } };
 
 const budgetSeparator = /([。；;！？!?]|(?<![0-9０-９])[,，]|[,，](?![0-9０-９]))/u;
-const budgetHeading = /^\s*(?:#{1,6}\s+|[-*•]\s+|[|｜]\s*)?(?:[\w\p{Script=Han} -]{0,32})?(?:预算(?:上限)?|上限|最高可接受|封顶|budget|price cap|ceiling)[\s:：|｜*_~`]*$/iu;
+const budgetHeading = /^\s*(?:#{1,6}\s+|[-*•]\s+|[|｜]\s*)?(?:[\w\p{Script=Han} -]{0,32})?(?:预算(?:上限)?|总包(?:预算|金额|价)?|上限|最高可接受|封顶|budget|price cap|ceiling)[\s:：|｜*_~`]*$/iu;
 const budgetValueLine = /^\s*(?:[-*•]\s+)?(?:[|｜*_~`\[【]\s*)*(?:(?:每[年月日天]|[年月]度|全年|全期)\s*)?(?:(?:人民币|港币|美元|欧元|RMB|CNY|USD|HKD|EUR|[¥$€£])\s*)?(?:\d|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+\s*(?:万|亿|千|元))/i;
 
 export function stripPitchOfficeBudgets(input: string, office = false, redact?: (original: string) => string) {
@@ -275,20 +275,27 @@ function extractQuoteTerms(name: string, terms: string, review: NonNullable<Brie
     managementFee: importMonthly(fee?.[1], undefined, 'fee', review) };
 }
 
+export function withoutPerPersonArea(text: string) {
+  const unit = '(?:平方米|平米|m2|sqm|平)';
+  const measure = `${number}\\s*${unit}`;
+  return text.replace(new RegExp(`(?:人均|per person)\\s*${measure}|${measure}\\s*[/每]\\s*(?:人|person)`, 'gi'), '');
+}
+
 export function extractBriefMaterial(text: string): BriefMaterial {
   const segment = splitPitchBrief(text.slice(0, 160_000));
   const clean = segment.text.normalize('NFKC');
   const review: NonNullable<BriefMaterial['review']> = segment.review ? ['private-boundary'] : [];
-  const area = new RegExp(`(?:面积|办公|需求|约)[^\\d\\n]{0,12}${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(clean)
-    ?? new RegExp(`${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(clean);
+  const areaContext = withoutPerPersonArea(clean);
+  const area = new RegExp(`(?:面积|办公|需求|约)[^\\d\\n]{0,12}${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(areaContext)
+    ?? new RegExp(`${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(areaContext);
   const term = /(?:(?<!免)租(?:赁)?期|\blease term)\s*[:=：为]?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(个?月|年|months?|years?)/i.exec(clean);
   const termDigit = '零一二三四五六七八九'.indexOf(term?.[1] === '两' ? '二' : term?.[1] ?? ' ');
   const months = term ? (termDigit > 0 ? termDigit : term[1] === '十' ? 10 : Number(term[1])) * (/年|year/i.test(term[2]) ? 12 : 1) : undefined;
-  const budget = new RegExp(`(?:((?:每月|月度|月|每年|年度|年|全年|全期|合同期|租期内|总))?预算(?:上限)?|预算(每月|每年|全期))\\s*[:=：为约不超过]*\\s*${number}\\s*(万)?\\s*(?:元|人民币)?\\s*(?:[/每]\\s*)?(?:(平米|平方米|m2|平)\\s*[/每]?\\s*)?(月度|年度|月|天|日|年|全期|合同期)?`, 'i').exec(clean);
+  const budget = new RegExp(`(?:((?:每月|月度|月|每年|年度|年|全年|全期|合同期|租期内|总))?预算(?:上限)?|预算(每月|每年|全期)|(?:全期|租赁|租期|项目)?总包(?:预算|金额|价)?)\\s*(?:[:=：为约]|不超过|不能超过|控制在)*\\s*${number}\\s*(万)?\\s*(?:元|人民币)?\\s*(?:[/每]\\s*)?(?:(平米|平方米|m2|平)\\s*[/每]?\\s*)?(月度|年度|月|天|日|年|全期|合同期)?`, 'i').exec(clean);
   const amount = readNumber(budget?.[3]);
   const periodText = budget?.[6] ?? budget?.[2] ?? budget?.[1];
   const period = /月/.test(periodText ?? '') ? 'month' : /年/.test(periodText ?? '') ? 'year'
-    : /总|全期|合同期|租期内/.test(periodText ?? '') ? 'term' : 'unknown';
+    : /总|全期|合同期|租期内/.test(periodText ?? '') || /总包/.test(budget?.[0] ?? '') ? 'term' : 'unknown';
   const quotes: Quote[] = [];
   for (const line of segment.text.split(/\r?\n/)) {
     const explicit = /(?:候选楼宇|候选楼|备选楼|候选|楼宇名称|楼名|项目名称)\s*[:：=]\s*([^\n]+)/.exec(line)?.[1];

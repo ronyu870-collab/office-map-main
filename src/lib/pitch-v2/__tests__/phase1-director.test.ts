@@ -9,7 +9,7 @@ import { redactPitchForModel, restorePitchPlaceholders } from '../model-input';
 import { outlineCopySchema, type PitchMarketSnapshot } from '../outline-types';
 import { planPitchOutline, type PitchGeneratedSources, type PitchWritingPort } from '../planner';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
-import { pitchDeckSchema, pitchVariants } from '../types';
+import { consultingDiagramVariants, pitchDeckSchema, pitchVariants } from '../types';
 
 const buildings: PitchBuilding[] = [
   { id: 'east', name: '华宁大厦', submarket: 'CBD', effectiveRent: 200, rentPerSqmDay: 6, managementFee: 30, quarterLabel: '2026-Q2' },
@@ -47,8 +47,9 @@ const proposal = {
 
 describe('PPT Studio Phase 1', () => {
   it('covers every slide kind, separates office layouts, and detects a third consecutive layout', () => {
-    expect(Object.keys(pitchLayoutCatalog)).toHaveLength(32);
     expect(Object.keys(pitchLayoutCatalog).sort()).toEqual(Object.keys(pitchVariants).sort());
+    expect(compactCatalogForScenario('executive-report').map(({ kind }) => kind))
+      .toEqual(expect.arrayContaining(Object.keys(consultingDiagramVariants)));
     expect(compactCatalogForScenario('executive-report').map(({ kind }) => kind)).not.toContain('cost-waterfall');
     expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind)).toContain('cost-waterfall');
     expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind)).not.toContain('renewal-relocation');

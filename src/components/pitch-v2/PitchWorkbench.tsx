@@ -10,6 +10,7 @@ import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlin
 import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
 import type { PitchGenerationOutline, PitchSlideReady } from '@/src/lib/pitch-v2/generation-stream';
 import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/refine';
+import type { PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import type { PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
 import { createPitchDraftStore, type PitchDraft, type PitchDraftRecovery, type PitchDraftContent, type PitchDraftStep } from '@/src/lib/pitch-v2/draft-store';
@@ -30,7 +31,7 @@ import { PitchGenerationPreview, PitchStudioV2Preview } from './PitchStudioV2Pre
 import { PitchStudioHome } from './PitchStudioHome';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
-import { pitchRequest } from './client';
+import { pitchRefineStream, pitchRequest } from './client';
 import styles from './workbench.module.css';
 
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
@@ -177,6 +178,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const generatedSelection = useRef<string | undefined>(undefined);
   const [generatingDeck, setGeneratingDeck] = useState<{ outline: PitchGenerationOutline; pages: Map<string, PitchSlideReady> }>();
   const [stage, setStage] = useState<StudioRequestStage | null>(null);
+  const [adjustingOutline, setAdjustingOutline] = useState(false);
   const [changing, setChanging] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
@@ -547,7 +549,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     return { deck: parsedDeck, summary: result.summary };
   }, [edit]);
 
-  const handleRefine = useCallback(async (input: RefinePitchRequest, signal: AbortSignal) => {
+  const handleRefine = useCallback(async (input: RefinePitchRequest, signal: AbortSignal, onProgress?: (event: PitchRefineProgress) => void) => {
     const current = draftRef.current;
     const origin = current.generatedFrom ?? current.plan;
     const scenario = input.deck.scenario ?? origin?.scenario ?? briefScenario(current, true);
@@ -564,7 +566,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       documentMode: current.documentMode ?? origin?.documentMode,
       modelWithheld: origin?.modelWithheld,
     } : undefined;
-    const result = await pitchRequest<RefinePitchResult>('refine', { ...input, scenario, documentSource }, signal);
+    const payload = { ...input, scenario, documentSource };
+    const result = onProgress ? await pitchRefineStream(payload, onProgress, signal)
+      : await pitchRequest<RefinePitchResult>('refine', payload, signal);
     signal.throwIfAborted();
     return { ...result, deck: pitchDeckSchema.parse(result.deck) };
   }, []);
@@ -672,7 +676,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }
 
   async function submit(action: InterviewAction = 'continue') {
-    if (request.current || switching.current || reading) return;
+    if (request.current || switching.current || reading || adjustingOutline) return;
     const previous = draftRef.current;
     const current = clearStaleInternalSource(previous);
     if (current !== previous) edit(current, true);
@@ -829,11 +833,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         <InterviewNotices notices={interview?.notices} />
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
           <fieldset className={styles.fieldset} disabled={busy || changing}>
-            <OutlineEditor plan={plan} onChange={plan => edit({ plan, matchesPlan: false })} />
+            <OutlineEditor plan={plan} onAdjusting={setAdjustingOutline} onChange={updated => edit({ plan: updated, matchesPlan: false,
+              ...(updated.pageCount !== plan.pageCount && { pageCount: updated.pageCount }) })} />
           </fieldset>
           <div className={styles.footer}>{error && <p role="alert">{error}</p>}
             {stage && <button type="button" className={styles.textAction} onClick={cancelRequest}>取消生成</button>}
-            <button className={styles.primary} disabled={busy || changing}>{stage ?? (canResumeDeck ? '返回成稿' : '生成方案')} <ArrowRight size={18}/></button></div>
+            <button className={styles.primary} disabled={busy || changing || adjustingOutline}>{stage ?? (canResumeDeck ? '返回成稿' : '生成方案')} <ArrowRight size={18}/></button></div>
         </form></>}
     </section>
     {step !== 'outline' && <div className={styles.modeWrap}>

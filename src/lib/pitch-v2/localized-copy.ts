@@ -309,6 +309,12 @@ function englishTerm(value: string): string {
   const matchBasis = /^按 (.+) ㎡及 (\d+) 个月比较。$/.exec(value);
   if (matchBasis) return `Comparison basis: ${matchBasis[1]} m² and ${matchBasis[2]} months.`;
   if (value.startsWith('高力国际正式季度数据 · ')) return value.replace('高力国际正式季度数据', 'Colliers quarterly data').replaceAll('、', ', ');
+  const partialMarket = /^高力正式季度统计 · (.+)部分楼宇，按获准样本面积加权。$/.exec(value);
+  if (partialMarket) {
+    const areas = partialMarket[1].split('、').map(name => englishPitchCopy(name));
+    const scope = areas.every(Boolean) ? areas.join(', ') : `${areas.length} selected submarkets`;
+    return `Colliers market statistics · Partial sample in ${scope}, area weighted.`;
+  }
   if (value.startsWith('楼书 · ')) return value.replace('楼书', 'Building brochures');
   if (value.includes('、') && value.split('、').every(term => terms.has(term))) return value.split('、').map(term => englishTerm(term)).join(', ');
   const amount = /^([\d,.–−-]+) 万元$/.exec(value);
@@ -328,7 +334,7 @@ export function localizedTerm(value: string, language?: PitchLanguage, field?: s
     return `¥${(amount / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}m`;
   }
   const english = englishTerm(value).replace(/(?<=[A-Za-z])[‘’](?=[A-Za-z])/g, "'").replace(/\s{2,}/g, ' ');
-  if (language === 'en' || !terms.has(value) || ['name', 'buildingName', 'submarket', 'station', 'unit', 'secondaryUnit'].includes(field ?? '')) return english;
+  if (language === 'en' || !terms.has(value) || ['name', 'buildingName', 'recommendedBuilding', 'submarket', 'station', 'unit', 'secondaryUnit'].includes(field ?? '')) return english;
   const concise = shortBilingual.get(value);
   if (concise) return concise;
   if (field === 'specs' && (value.startsWith('CBD') || value.startsWith('望京 ·'))) {
@@ -410,7 +416,7 @@ export function ensureEnglishPitchContent<T>(data: T, buildingNames?: ReadonlySe
     if (typeof value === 'string') {
       if (field && structural.has(field) && field !== 'alt') return value;
       const fallback = field === 'title' ? 'Supporting information' : field === 'alt' ? 'Presentation image' : 'Pending confirmation';
-      if (field && ['name', 'buildingName', 'projectName'].includes(field) && buildingNames?.has(value)) {
+      if (field && ['name', 'buildingName', 'recommendedBuilding', 'projectName'].includes(field) && buildingNames?.has(value)) {
         return englishPitchCopy(value, value);
       }
       if (field === 'sourceNote') return englishPitchCopy(value)

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { syncDeckWithCandidates } from '../deck-sync';
+import { localizePitchDeck } from '../localized-copy';
 import { refinePitchDeck, type PitchRefineWritingPort } from '../refine';
 import { createPitchPreset, createSampleSiteSelectionDeck } from '../sample-deck';
 import type { PitchBuilding } from '../server-data';
@@ -157,6 +158,24 @@ describe('Stage 3 顶部换楼全文联动', () => {
     const baosteelCost = cost.kind === 'cost-model' ? cost.candidates.find(c => c.buildingName === '宝钢大厦') : undefined;
     expect(baosteelCost?.rentFreeMonths).toBe(5);
     expect(baosteelCost?.annualEscalationPct).toBe(3);
+  });
+
+  it('保留同步后仍在测算范围内的首选，移除首选楼宇时清除引用', async () => {
+    const sample = createSampleSiteSelectionDeck();
+    const cost = sample.slides.find(slide => slide.kind === 'cost-model')!;
+    const cp = { ...b1, name: '正大中心' };
+    const deck = localizePitchDeck({ ...sample, slides: [{ ...cost, recommendedBuilding: cp.name }] }, 'bilingual');
+    expect(pitchDeckSchema.parse(deck).slides[0]).toMatchObject({ recommendedBuilding: 'CP Center' });
+
+    const { deck: retained } = await syncDeckWithCandidates(deck, [b2, cp]);
+    expect(pitchDeckSchema.parse(retained).slides[0]).toMatchObject({ recommendedBuilding: cp.name,
+      candidates: expect.arrayContaining([expect.objectContaining({ buildingName: cp.name, rentFreeMonths: cost.candidates[0].rentFreeMonths })]),
+    });
+    const { deck: removed } = await syncDeckWithCandidates(retained, [b2, b3]);
+    const synced = pitchDeckSchema.parse(removed).slides[0];
+    expect(synced).toMatchObject({ kind: 'cost-model', candidates: [expect.objectContaining({ buildingName: b2.name }),
+      expect.objectContaining({ buildingName: b3.name })] });
+    expect(synced).not.toHaveProperty('recommendedBuilding', expect.any(String));
   });
 });
 

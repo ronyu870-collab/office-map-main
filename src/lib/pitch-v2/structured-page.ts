@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import { groundPitchChart, groundPitchMatrix, groundPitchMetric, groundPitchTextFact, pitchGroundingTables, pitchTableFacts } from './chart-grounding';
 import { groundedDocumentCopy, hasUngroundedPitchRule, officePitchContent, verifiedAdvisoryCopy } from './copy-guard';
-import type { VerifiedFactLedger } from './fact-ledger';
+import { groundPitchFunnel, type VerifiedFactLedger } from './fact-ledger';
 import { cleanPitchText } from './intake';
 import { pitchLayoutCatalog } from './layout-catalog';
 import { pitchCopy, type PitchLanguage } from './locale';
 import type { PitchMarketUse } from './market-request';
 import { publicPitchModelText } from './model-input';
-import { pitchChartSchema, pitchSlideSchema, slideKindSchema, type PitchChart, type PitchSlide, type SlideKind } from './types';
+import { consultingDiagramInputSchema, isConsultingDiagramKind, pitchChartSchema, pitchSlideSchema, slideKindSchema, type PitchChart, type PitchSlide, type SlideKind } from './types';
+import { hasConsultingDiagramOverflow } from './visual-audit';
 
 const copy = (max: number) => z.string().trim().min(1).max(max);
 const short = copy(64);
@@ -24,6 +25,7 @@ export const structuredPageFields = {
   metrics: list(metric, 4), points: list(note, 6), sections: list(note, 4), insights: list(note, 3),
   rationale: list(note, 3), actions: list(note.extend({ tag: short.optional() }), 4),
   chart: pitchChartSchema.optional(),
+  diagram: consultingDiagramInputSchema.optional(),
   pillars: list(note.extend({ stat: short.optional() }), 3),
   matrix: z.strictObject({
     dimensions: z.array(z.strictObject({ label: short, weight: z.number() })).max(5),
@@ -59,7 +61,7 @@ type Boundary = {
 const freeCopyKinds = new Set<SlideKind>(['cover', 'executive-summary', 'key-points', 'freeform', 'timeline', 'kpi-showcase',
   'chart-insight', 'decision-matrix', 'scenario-options', 'workstream-roadmap', 'cost-waterfall',
   'team-roster', 'case-study', 'project-highlights', 'value-proposition', 'fee-structure']);
-export const acceptsStructuredPage = (kind: SlideKind) => freeCopyKinds.has(kind);
+export const acceptsStructuredPage = (kind: SlideKind) => freeCopyKinds.has(kind) || isConsultingDiagramKind(kind);
 
 const numericCopy = /\p{N}|[¥$€£]|[零一二两三四五六七八九十百千万亿]+\s*(?:万|亿|元|人|项|份)/u;
 const placeholderCopy = /^(?:[-–—]+|待补充|待核验|待确认|to confirm|tbd|n\/?a)$/iu;
@@ -175,6 +177,12 @@ export function buildStructuredPage(copy: StructuredCopy, base: { id: string; ki
     if (!textEntries(page.matrix).every(safe) || !groundPitchMatrix(page.matrix, tables, ledger)) return;
     delete fields.matrix;
   }
+  if (kind === 'funnel-stages') {
+    const matched = groundPitchFunnel(page.diagram, ledger, tables);
+    if (!matched) return;
+    market(matched);
+  }
+  if (isConsultingDiagramKind(kind) && hasConsultingDiagramOverflow(page, language)) return;
   if (kind === 'workstream-roadmap') {
     if (!textEntries(page.streams).concat(page.periods).every(safe) || !checkedRoadmap(page, tables, sources)) return;
     delete fields.streams;

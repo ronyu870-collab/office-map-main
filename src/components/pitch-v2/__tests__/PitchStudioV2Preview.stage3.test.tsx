@@ -6,6 +6,16 @@ import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/r
 import type { PitchDeck } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 
+it('ensures retrieved evidence pages stay read-only and cannot be duplicated or removed', () => {
+  const source = { id: 'pitch-evidence-refine-bbbbbbbbbbbb', kind: 'freeform', variant: 'open-story', title: '楼宇季度数据',
+    sections: [{ heading: '测试中心', body: '2026-Q3 · 空置率 17.5%' }] } as const;
+  render(<PitchStudioV2Preview initialDeck={{ ...deck, slides: [{ ...source, sections: [...source.sections] }, ...deck.slides] }} />);
+  expect(screen.getByRole('article', { name: source.title })).toHaveTextContent('空置率 17.5%');
+  expect(screen.queryByRole('textbox', { name: '页面标题' })).not.toBeInTheDocument();
+  screen.getAllByRole('button', { name: '复制第 1 页' }).forEach(button => expect(button).toBeDisabled());
+  screen.getAllByRole('button', { name: '删除第 1 页' }).forEach(button => expect(button).toBeDisabled());
+});
+
 const requestMock = vi.hoisted(() => vi.fn());
 vi.mock('../client', async original => ({
   ...await original<typeof import('../client')>(),

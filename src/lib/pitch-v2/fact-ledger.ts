@@ -1,3 +1,4 @@
+import type { PitchRetrievedFact } from './evidence-contract';
 import { leaseCostQuote } from './brief-material';
 import { computeLeaseCostModel, hasConfirmedLeaseCostAssumptions } from './cost-model';
 import { localizedTerm } from './localized-copy';
@@ -9,8 +10,10 @@ import type { PitchBuilding } from './server-data';
 import type { LeaseCostCandidate } from './types';
 import type { PitchMarketUse } from './market-request';
 import type { PitchLanguage } from './locale';
+import { groundPitchChart, pitchGroundingTables } from './chart-grounding';
+import type { ConsultingDiagramSlide } from './types';
 
-type FactSource = 'brief' | 'building' | 'market' | 'comparison' | 'document';
+type FactSource = 'brief' | 'building' | 'market' | 'comparison' | 'document' | 'retrieved';
 
 export type VerifiedPitchFact = {
   id: string;
@@ -19,6 +22,9 @@ export type VerifiedPitchFact = {
   value: string;
   subject?: string;
   period?: string;
+  reference?: string;
+  citation?: string;
+  modelAllowed?: boolean;
   marketUse?: PitchMarketUse;
   relativeTo?: { left: string; right: string; direction: 'higher' | 'lower'; symmetric: boolean };
 };
@@ -35,10 +41,21 @@ type LedgerInput = {
   market?: PitchMarketSnapshot;
   highlights?: readonly PitchKnowledgeHighlight[];
   sourceText?: string;
+  retrievedFacts?: readonly PitchRetrievedFact[];
   language?: PitchLanguage;
 };
 
 type Fact = Omit<VerifiedPitchFact, 'id'>;
+
+/** Verify the complete ordered series against one authorized dataset. */
+export function groundPitchFunnel(diagram: Extract<ConsultingDiagramSlide, { kind: 'funnel-stages' }>['diagram'],
+  ledger: VerifiedFactLedger, tables: ReturnType<typeof pitchGroundingTables>) {
+  const { measure, nodes } = diagram;
+  return measure ? groundPitchChart({
+    type: 'horizontal-bar', categories: nodes.map(node => node.heading), unit: measure.unit,
+    series: [{ name: measure.label, values: measure.values }],
+  }, ledger, tables) : [];
+}
 
 const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 8, useGrouping: false });
 const derivedNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false });
@@ -54,8 +71,8 @@ function factId(key: string) {
   return `fact-${stable.slice(0, 6)}-${stable.slice(6)}`;
 }
 
-export function buildVerifiedFactLedger({ plan, buildings = [], market, highlights = [], sourceText, language = plan?.language }: LedgerInput): VerifiedFactLedger {
-  const office = plan ? !isNonOfficePitchScenario(plan.scenario) : Boolean(buildings.length || market);
+export function buildVerifiedFactLedger({ plan, buildings = [], market, highlights = [], sourceText, retrievedFacts = [], language = plan?.language }: LedgerInput): VerifiedFactLedger {
+  const office = plan ? !isNonOfficePitchScenario(plan.scenario) : Boolean(buildings.length || market || retrievedFacts.length);
   const clean = (value: string) => publicPitchModelText(value, office);
   const term = (zh: string, en: string) => language === 'en' ? en : zh;
   const currency = term('元', 'RMB');
@@ -184,6 +201,11 @@ export function buildVerifiedFactLedger({ plan, buildings = [], market, highligh
     }
   }
 
+  if (office) for (const fact of retrievedFacts) {
+    add({ source: 'retrieved', label: fact.label, value: fact.value, subject: fact.subject, period: fact.period,
+      reference: fact.id, citation: fact.source, modelAllowed: fact.modelAllowed });
+  }
+
   if (plan) {
     for (const fact of collectPublicPitchPageFacts({ plan, buildings: office ? buildings : [], market: office ? market : undefined, highlights }, office)) {
       // The public page fact extractor still serves local cost pages, where
@@ -199,12 +221,12 @@ export function buildVerifiedFactLedger({ plan, buildings = [], market, highligh
   for (const value of clean(sourceText ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
     add({ source: 'document', label: term('原稿', 'Source document'), value });
   }
-  const limits = { comparison: 55, market: 45, building: 65, brief: 45, document: 120 };
+  const limits = { comparison: 55, market: 45, building: 65, brief: 45, document: 120, retrieved: 36 };
   return { facts: (Object.keys(limits) as FactSource[]).flatMap(source =>
     facts.filter(fact => fact.source === source).slice(0, limits[source])), propertyNames: [...names], office };
 }
 
 export function compactFactLedger(ledger: VerifiedFactLedger) {
   // Publish the same bounded fact set used by the model response guard.
-  return ledger.facts.map(({ id, source, label, value, subject, period }) => ({ id, source, label, value, subject, period }));
+  return ledger.facts.filter(fact => fact.modelAllowed !== false).map(({ id, source, label, value, subject, period }) => ({ id, source, label, value, subject, period }));
 }

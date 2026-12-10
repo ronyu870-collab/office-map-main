@@ -1,7 +1,9 @@
+import { isOutlineSourcePage } from './outline-types';
 import type { SlideKind } from './types';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { hasRepeatedPitchLayout, isScenarioLayout } from './layout-catalog';
 import { MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES, outlineCopySchema,
+  outlineVisualIntent,
   type OutlineMarketMetric, type OutlineSlideDraft, type PitchMarketSnapshot, type PitchOutlinePlan, type PitchScenario } from './outline-types';
 import type { z } from 'zod';
 
@@ -37,6 +39,11 @@ const copy: Record<SlideKind, [string, string | undefined, string]> = {
   'project-highlights': ['项目与楼宇亮点', 'Project highlights', 'Showcase architectural positioning, core building specs and value pillars.'],
   'team-roster': ['专属服务团队', 'Dedicated project team', 'Present SPOC leadership governance and specialist credentials.'],
   'value-proposition': ['项目理解与高力优势', 'Project understanding & Colliers advantage', 'Align client priorities with tailored execution and Colliers platform strengths.'],
+  'process-flow': ['实施步骤', 'Process steps', 'Show the order and purpose of each step.'],
+  'funnel-stages': ['分层筛选', 'Screening funnel', 'Show how candidates progress through each stage.'],
+  'matrix-2x2': ['双维策略取舍', 'Strategy quadrants', 'Compare decisions along two independent dimensions.'],
+  'layered-architecture': ['分层职责', 'Governance layers', 'Align responsibilities from oversight to delivery.'],
+  'pros-cons-split': ['收益与代价', 'Benefits and trade-offs', 'Compare the gains and costs of a decision.'],
   freeform: ['专题核验', 'Focused due diligence', 'Review the evidence and open items.'],
 };
 
@@ -118,8 +125,8 @@ export function isOfficialPitchChart(page: Pick<OutlineSlideDraft, 'kind' | 'mar
 }
 
 function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: string, checkCopy: CheckCopy, factIds: ReadonlySet<string>) {
-  const sources = plan.slides.filter(slide => slide.aiEvidence || slide.handoffEvidence);
-  const defaults = plan.slides.filter(slide => !slide.aiEvidence && !slide.handoffEvidence);
+  const sources = plan.slides.filter(isOutlineSourcePage);
+  const defaults = plan.slides.filter(slide => !isOutlineSourcePage(slide));
   const existing = new Map(defaults.map(slide => [slide.id, slide]));
   const blocked = new Set(sources.map(slide => slide.id));
   for (const slide of proposals) {
@@ -161,6 +168,7 @@ function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: strin
       blocked.add(id);
     }
     slides.push({ ...slide, id, title: heading, purpose: purpose ?? coreClaim ?? heading, coreClaim, customTopic, copySource: 'ai', buildingId, marketMetric,
+      visualIntent: outlineVisualIntent(slide),
       evidenceIds: slide.evidenceIds && [...new Set(slide.evidenceIds)] });
   }
 
@@ -204,7 +212,7 @@ export function applyOutlineCopy(plan: DirectorPlan, output: unknown, checkCopy:
     return;
   }
   const slides = plan.slides.map((slide, index): OutlineSlideDraft => {
-    if (slide.aiEvidence || slide.handoffEvidence || slide.buildingId || slide.customTopic) return slide;
+    if (isOutlineSourcePage(slide) || slide.buildingId || slide.customTopic) return slide;
     const heading = slide.kind === 'cover' ? title : checkCopy(result.titles[index], 36);
     if (!heading) return slide;
     const next = { ...slide, title: heading, copySource: 'ai' as const };

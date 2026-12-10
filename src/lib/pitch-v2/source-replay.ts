@@ -1,3 +1,4 @@
+import { PITCH_EVIDENCE_PAGE_ID } from './evidence-contract';
 import type { PitchOutlinePlan } from './outline-types';
 import type { ResolvedPitchHandoff } from './server-handoff';
 import type { PitchDeck, PitchSlide } from './types';
@@ -13,7 +14,7 @@ export function assertHandoffReplay(plan: PitchOutlinePlan, current: ResolvedPit
 }
 
 export function isPinnedPitchSourcePage(page: PitchSlide) {
-  return Boolean(page.id.startsWith('handoff-reference-') || page.id === 'ai-reference' || (page.kind === 'stacking-plan' &&
+  return Boolean(page.id.startsWith('handoff-reference-') || page.id.startsWith(PITCH_EVIDENCE_PAGE_ID) || page.id === 'ai-reference' || (page.kind === 'stacking-plan' &&
     (page.stackingReference || /楼层销控来源快照|floor availability snapshot/i.test(page.sourceNote ?? ''))));
 }
 

@@ -154,13 +154,13 @@ describe('画布连续精修', () => {
 
   it('取消会中止正在写作的请求，而且不处理后续批次', async () => {
     const controller = new AbortController();
-    const deck = makeDeck(Array.from({ length: 8 }, (_, i) => ({ ...brief, id: 'page-' + i })));
+    const deck = makeDeck(Array.from({ length: 20 }, (_, i) => ({ ...brief, id: 'page-' + i })));
     let start: () => void = () => {};
     const writing = new Promise<void>(resolve => { start = resolve; });
-    let writingSignal: AbortSignal | undefined;
+    const signals: AbortSignal[] = [];
     const write = vi.fn<PitchRefineWritingPort>(async ({ signal }) => {
-      writingSignal = signal;
-      start();
+      signals.push(signal!);
+      if (signals.length === 3) start();
       return new Promise(() => {});
     });
     const result = refinePitchDeck(call('按管理层口吻重写整套', { deck, scope: 'deck', activeSlideId: 'page-0' }), { write, signal: controller.signal });
@@ -168,8 +168,8 @@ describe('画布连续精修', () => {
     const aborted = expect(result).rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();
     await aborted;
-    expect(writingSignal?.aborted).toBe(true);
-    expect(write).toHaveBeenCalledOnce();
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    expect(write).toHaveBeenCalledTimes(3);
   });
 });
 

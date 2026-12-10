@@ -6,6 +6,7 @@ import { collectPitchGaps, isPitchGapMarker, isRefineSourcePage, type PitchGap }
 import { pitchDisplayedEvidenceTopics } from './source-replay';
 import { pitchSlideSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
 import type { DeckPatch } from './refine-patches';
+import { preservesRefineData } from './refine-data';
 import { hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
 
 const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保持|保留|页数[至到为：:=]?)[ ]*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
@@ -31,6 +32,13 @@ function isEssentialPage(slide: PitchSlide) {
 }
 
 const publishedMarketEvidence = /高力(?:国际)?[^。\n]{0,24}(?:季报|季度(?:数据|统计|报告|行情))|\bColliers (?:Beijing office data|(?:Beijing )?(?:office )?(?:quarterly (?:data|report)|market (?:statistics|report)))\b/i;
+export function preservesRefineFunnel(before: PitchSlide, after: PitchSlide) {
+  if (before.kind !== 'funnel-stages' || !before.diagram.measure) return true;
+  return after.kind === 'funnel-stages' && JSON.stringify(after.diagram.measure) === JSON.stringify(before.diagram.measure)
+    && after.diagram.nodes.length === before.diagram.nodes.length
+    && after.diagram.nodes.every((node, index) => node.heading === before.diagram.nodes[index].heading);
+}
+
 export function canRestructureRefineSlide(slide: PitchSlide, deck: PitchDeck, variantOnly = false) {
   return !isRefineSourcePage(slide) && (variantOnly || !['cover', 'closing-contact'].includes(slide.kind)
     && !publishedMarketEvidence.test(slide.sourceNote ?? '')
@@ -209,7 +217,7 @@ function setGapValue(slide: PitchSlide, gap: PitchGap, value: string, english: b
   if (gap.completionHeading && typeof fields.heading === 'string') {
     fields.heading = english ? englishPitchCopy(gap.completionHeading, 'Evidence') : gap.completionHeading;
   }
-  return next;
+  return preservesRefineData(slide, next) && preservesRefineFunnel(slide, next) ? next : undefined;
 }
 
 export function fillRefineGap(deck: PitchDeck, active: PitchSlide, cleaned: ReturnType<typeof cleanPitchText>, scope: 'deck' | 'slide', gapPath?: string) {

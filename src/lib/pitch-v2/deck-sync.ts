@@ -303,10 +303,15 @@ export async function syncDeckWithCandidates(
       }
 
       case 'cost-model': {
-        const prevByName = new Map(slide.candidates.map(c => [c.buildingName, c]));
+        const prevByBuilding = new Map(slide.candidates.flatMap(candidate => {
+          const row = byName.get(candidate.buildingName) ?? matchDisplayName(candidate.buildingName);
+          return row ? [[row, candidate] as const] : [];
+        }));
+        const recommended = slide.recommendedBuilding
+          ? byName.get(slide.recommendedBuilding) ?? matchDisplayName(slide.recommendedBuilding) : undefined;
         const bases = new Set<string>();
         const nextCandidates: LeaseCostCandidate[] = candidates.slice(0, 6).map(row => {
-          const prev = prevByName.get(row.name);
+          const prev = prevByBuilding.get(row);
           const fromReference = !prev && row.rentPerSqmDay == null;
           const ref = rentRef(row, market, fromReference ? recordMarket : undefined);
           if (fromReference) bases.add(ref.basis);
@@ -326,7 +331,8 @@ export async function syncDeckWithCandidates(
           candidates.slice(0, 6).some(r => r.managementFee == null) ? `缺物业费按 ${scenarioFee} 元/㎡/月估算` : null,
         ].filter(Boolean).join('；') + '。';
         updatedAreas.add('成本测算');
-        return { ...slide, candidates: nextCandidates, sourceNote };
+        const recommendedBuilding = nextCandidates.find(candidate => candidate.buildingName === recommended?.name)?.buildingName;
+        return { ...slide, candidates: nextCandidates, recommendedBuilding, sourceNote };
       }
 
       default:

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { pitchCostWan } from '@/src/lib/pitch-v2/themes';
+import { checkPitchBeforeSend } from '@/src/lib/pitch-v2/executive-critic';
+import { presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 import { PitchWorkbench } from '../PitchWorkbench';
@@ -270,6 +272,60 @@ describe('方案工作台', () => {
       assumptions: { areaSqm: area },
       candidates: expect.arrayContaining([expect.objectContaining({ buildingName: '正大中心', rentFreeMonths: 36, fitOutPerSqm: 2000 })]),
     });
+  });
+
+  it('手动修改首选楼宇名称后保留指向并能提交下载', async () => {
+    const initial = createSampleSiteSelectionDeck();
+    const model = initial.slides.find(slide => slide.kind === 'cost-model')!;
+    const preferred = model.candidates[0].buildingName;
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: '稍后重试' }, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<PitchStudioV2Preview initialDeck={{ ...initial, slides: [{ ...model, recommendedBuilding: preferred }] }} />);
+    await userEvent.click(screen.getByText('调整楼宇条款', { selector: 'summary' }));
+    change('测算楼宇 1 名称', ' 正大中心办公楼 ');
+    await userEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('稍后重试');
+    const { deck } = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(pitchDeckSchema.parse(deck).slides[0]).toMatchObject({ recommendedBuilding: '正大中心办公楼',
+      candidates: [expect.objectContaining({ buildingName: '正大中心办公楼' }), ...model.candidates.slice(1)],
+    });
+  });
+
+  it('可分别核对与编辑当前情景和基准，并让画布与下载使用同一口径', async () => {
+    const initial = createSampleSiteSelectionDeck();
+    const model = initial.slides.find(slide => slide.kind === 'cost-model')!;
+    const budget = computeLeaseCostModel(model.assumptions, model.candidates).summary.highestTotalCost! * 1.1;
+    const start = { ...model, budget, scenarioAssumptions: { areaSqm: 1200, depositMonths: 0 } };
+    const onDeckChange = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: '稍后重试' }, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<PitchStudioV2Preview initialDeck={{ ...initial, slides: [start] }} onDeckChange={onDeckChange} />);
+
+    const scenario = within(screen.getByRole('group', { name: '当前情景参数' }));
+    expect(scenario.getByRole('spinbutton', { name: '面积 ㎡' })).toHaveValue(1200);
+    expect(scenario.getByRole('spinbutton', { name: '押金 月' })).toHaveValue(0);
+    await userEvent.click(screen.getByText('基准参数', { selector: 'summary' }));
+    const basis = within(screen.getByRole('group', { name: '基准参数' }));
+    expect(basis.getByRole('spinbutton', { name: '面积 ㎡' })).toHaveValue(model.assumptions.areaSqm);
+    change('面积 ㎡', '1900', scenario);
+    change('面积 ㎡', '1400', basis);
+    expect(scenario.getByRole('spinbutton', { name: '面积 ㎡' })).toHaveValue(1900);
+    const canvas = screen.getByRole('region', { name: '第 1 页' });
+    expect(canvas).toHaveTextContent('情景假设');
+    expect(canvas).toHaveTextContent('1,900 ㎡');
+    await userEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('稍后重试');
+    const edited = pitchDeckSchema.parse(JSON.parse(fetchMock.mock.calls[0][1].body).deck);
+    expect(edited.slides[0]).toMatchObject({ assumptions: { areaSqm: 1400 }, scenarioAssumptions: { areaSqm: 1900, depositMonths: 0 } });
+    const exported = presentationPageFromSlide(edited, 0);
+    expect(exported.marks.some(mark => mark.kind === 'text' && /1,900 ㎡/.test(mark.text))).toBe(true);
+    expect(checkPitchBeforeSend(edited).some(issue => /超预算/.test(issue.message))).toBe(true);
+
+    await userEvent.click(screen.getByRole('button', { name: '恢复基准' }));
+    expect(screen.getByRole('spinbutton', { name: '面积 ㎡' })).toHaveValue(1400);
+    const reset = pitchDeckSchema.parse(onDeckChange.mock.lastCall?.[0]);
+    expect(reset.slides[0]).not.toHaveProperty('scenarioAssumptions', expect.any(Object));
+    expect(checkPitchBeforeSend(reset).some(issue => /超预算/.test(issue.message))).toBe(false);
   });
 
   it('面积输入框随撤销重做同步，输入过程中可暂时清空', () => {

@@ -12,6 +12,18 @@ export const pitchThemeIds = [
   'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate',
   'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
 ] as const;
+export const consultingDiagramVariants = {
+  'process-flow': ['stage-sequence'],
+  'funnel-stages': ['stage-taper'],
+  'matrix-2x2': ['strategy-quadrants'],
+  'layered-architecture': ['layer-stack'],
+  'pros-cons-split': ['paired-columns'],
+} as const;
+export type ConsultingDiagramKind = keyof typeof consultingDiagramVariants;
+export function isConsultingDiagramKind(kind: string): kind is ConsultingDiagramKind {
+  return Object.hasOwn(consultingDiagramVariants, kind);
+}
+
 export const pitchVariants = {
   // Keep the original variant IDs valid for saved decks.
   cover: ['colliers-editorial', 'colliers-midnight', 'colliers-horizon', 'atelier-editorial', 'editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
@@ -46,6 +58,7 @@ export const pitchVariants = {
   'project-highlights': ['hero-pillars', 'spec-cards'],
   'team-roster': ['advisory-grid', 'governance-split'],
   'value-proposition': ['brief-alignment', 'colliers-difference'],
+  ...consultingDiagramVariants,
 } as const;
 
 export const pitchThemeIdSchema = z.enum(pitchThemeIds);
@@ -91,6 +104,7 @@ const summaryBar = z.object({
 });
 
 export const MAX_LEASE_TERM_MONTHS = 1200;
+export const MAX_LEASE_COST_SCENARIO = { areaSqm: 10_000_000, termMonths: MAX_LEASE_TERM_MONTHS, fitOutPerSqm: 1_000_000, depositMonths: 120 } as const;
 
 export const leaseCostAssumptionsSchema = z.object({
   areaSqm: z.number().positive(),
@@ -98,6 +112,13 @@ export const leaseCostAssumptionsSchema = z.object({
   fitOutPerSqm: amount,
   depositMonths: amount,
 });
+
+export const leaseCostScenarioSchema = z.strictObject({
+  areaSqm: z.number().positive().max(MAX_LEASE_COST_SCENARIO.areaSqm).optional(),
+  termMonths: z.number().positive().max(MAX_LEASE_COST_SCENARIO.termMonths).optional(),
+  fitOutPerSqm: z.number().nonnegative().max(MAX_LEASE_COST_SCENARIO.fitOutPerSqm).optional(),
+  depositMonths: z.number().nonnegative().max(MAX_LEASE_COST_SCENARIO.depositMonths).optional(),
+}).refine(values => Object.keys(values).length > 0);
 
 export const leaseCostCandidateSchema = z.object({
   buildingName: text,
@@ -154,7 +175,44 @@ const baseSlide = z.object({
   speakerNotes: z.string().optional(),
 });
 
+const diagramLabel = text.max(62);
+const diagramNode = z.strictObject({ heading: diagramLabel, body: text.max(132) });
+const diagramNodes = z.strictObject({
+  nodes: z.array(diagramNode).min(2).max(4),
+  focusIndex: z.number().int().nonnegative().optional(),
+});
+const diagramFocus = ({ nodes, focusIndex }: z.infer<typeof diagramNodes>) =>
+  focusIndex === undefined || focusIndex < nodes.length;
+const matrixAxes = z.strictObject({ x: diagramLabel, y: diagramLabel });
+const funnelMeasure = z.strictObject({
+  label: diagramLabel, unit: text.max(20), values: z.array(z.number().min(0).max(Number.MAX_SAFE_INTEGER)).min(2).max(4),
+});
+const diagramSides = diagramNodes.extend({ nodes: diagramNodes.shape.nodes.length(2) }).refine(diagramFocus);
+const diagramMatrix = diagramNodes.extend({ nodes: diagramNodes.shape.nodes.length(4), axes: matrixAxes }).refine(diagramFocus);
+const diagramFunnel = diagramNodes.extend({ measure: funnelMeasure.optional() }).refine(diagramFocus).refine(({ nodes, measure }) =>
+  !measure || measure.values.length === nodes.length && measure.values[0] > 0
+  && measure.values.every((value, index) => !index || value <= measure.values[index - 1]),
+{ path: ['measure'], message: '各阶段须有同口径且逐层递减或持平的数值' });
+export const consultingDiagramInputSchema = z.union([
+  diagramFunnel, diagramMatrix, diagramNodes.refine(diagramFocus),
+]);
+
 export const pitchSlideSchema = z.discriminatedUnion('kind', [
+  baseSlide.extend({
+    kind: z.literal('process-flow'), variant: z.literal('stage-sequence'), diagram: diagramNodes.refine(diagramFocus),
+  }),
+  baseSlide.extend({
+    kind: z.literal('funnel-stages'), variant: z.literal('stage-taper'), diagram: diagramFunnel,
+  }),
+  baseSlide.extend({
+    kind: z.literal('matrix-2x2'), variant: z.literal('strategy-quadrants'), diagram: diagramMatrix,
+  }),
+  baseSlide.extend({
+    kind: z.literal('layered-architecture'), variant: z.literal('layer-stack'), diagram: diagramNodes.refine(diagramFocus),
+  }),
+  baseSlide.extend({
+    kind: z.literal('pros-cons-split'), variant: z.literal('paired-columns'), diagram: diagramSides,
+  }),
   baseSlide.extend({
     kind: z.literal('cover'),
     variant: z.enum(pitchVariants.cover),
@@ -293,6 +351,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       key: text,
       label: text,
       numeric: z.boolean().optional(),
+      commentary: z.literal(true).optional(),
     })).min(1).max(MAX_PITCH_COMPARISON_COLUMNS),
     options: z.array(z.object({
       name: text,
@@ -304,6 +363,10 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     const columnKeys = new Set(columns.map(({ key }) => key));
     if (columnKeys.size !== columns.length) {
       ctx.addIssue({ code: 'custom', path: ['columns'], message: '对比列名称须唯一' });
+    }
+    const commentary = columns.filter(column => column.commentary);
+    if (commentary.length > 1 || commentary.some(column => column.numeric)) {
+      ctx.addIssue({ code: 'custom', path: ['columns'], message: '顾问备注只使用一列文本' });
     }
     options.forEach(({ values }, index) => {
       for (const key of Object.keys(values)) {
@@ -317,9 +380,12 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('cost-model'),
     variant: z.enum(pitchVariants['cost-model']),
     assumptions: leaseCostAssumptionsSchema,
+    scenarioAssumptions: leaseCostScenarioSchema.optional(),
+    recommendedBuilding: text.optional(),
     budget: amount.optional(),
     candidates: z.array(leaseCostCandidateSchema).min(1).max(6),
-  }),
+  }).refine(slide => !slide.recommendedBuilding || slide.candidates.some(candidate => candidate.buildingName === slide.recommendedBuilding),
+    { path: ['recommendedBuilding'], message: '首选须为当前测算的楼宇' }),
   baseSlide.extend({
     kind: z.literal('timeline'),
     variant: z.enum(pitchVariants.timeline),
@@ -541,6 +607,7 @@ export const pitchDeckSchema = z.object({
 export type PitchThemeId = z.infer<typeof pitchThemeIdSchema>;
 export type SlideKind = z.infer<typeof slideKindSchema>;
 export type PitchSlide = z.infer<typeof pitchSlideSchema>;
+export type ConsultingDiagramSlide = Extract<PitchSlide, { kind: ConsultingDiagramKind }>;
 export type PitchDeck = z.infer<typeof pitchDeckSchema>;
 export type PitchChart = z.infer<typeof pitchChartSchema>;
 export type PitchMedia = z.infer<typeof pitchMediaSchema>;

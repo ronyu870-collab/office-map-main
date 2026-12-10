@@ -10,14 +10,20 @@ export const UNCONFIRMED_GUIDED_COST_INPUT = 1;
 export const ESTIMATED_LEASE_AREA = 1000;
 export const ESTIMATED_LEASE_TERM = 36;
 
+export function currentLeaseCostAssumptions({ assumptions, scenarioAssumptions }: {
+  assumptions: LeaseCostAssumptions; scenarioAssumptions?: Partial<LeaseCostAssumptions>;
+}): LeaseCostAssumptions {
+  return scenarioAssumptions ? { ...assumptions, ...scenarioAssumptions } : assumptions;
+}
+
 export function hasConfirmedLeaseCostAssumptions(plan: Pick<PitchOutlinePlan,
-  'assumptions' | 'authoring' | 'briefMaterial' | 'confirmedCostFields'>) {
+  'assumptions' | 'authoring' | 'briefMaterial' | 'confirmedCostFields' | 'areaEstimate'>) {
   const assumptions = leaseCostAssumptionsSchema.safeParse(plan.assumptions);
   if (!assumptions.success) return false;
   const defaultArea = plan.authoring ? UNCONFIRMED_GUIDED_COST_INPUT : ESTIMATED_LEASE_AREA;
   const defaultTerm = plan.authoring ? UNCONFIRMED_GUIDED_COST_INPUT : ESTIMATED_LEASE_TERM;
-  const hasArea = plan.confirmedCostFields?.includes('areaSqm') || plan.briefMaterial?.areaSqm !== undefined
-    || assumptions.data.areaSqm !== defaultArea;
+  const hasArea = plan.confirmedCostFields?.includes('areaSqm') || !plan.areaEstimate
+    && (plan.briefMaterial?.areaSqm !== undefined || assumptions.data.areaSqm !== defaultArea);
   const hasTerm = plan.confirmedCostFields?.includes('termMonths') || plan.briefMaterial?.termMonths !== undefined
     || assumptions.data.termMonths !== defaultTerm;
   return hasArea && hasTerm;
