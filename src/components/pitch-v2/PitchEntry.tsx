@@ -54,7 +54,7 @@ function AuthenticatedEntry({ userId, role, studioEnabled, classicEnabled }: { u
     return () => controller.abort();
   }, [attempt, role, studioEnabled, classicEnabled]);
   if (issue) return <PitchAccessNotice issue={issue}
-    classicHref={issue === 'disabled' && classicEnabled ? classicPitchHref(entry?.projectId) : undefined} retry={() => { setIssue(undefined); setAttempt(value => value + 1); }} />;
+    classicHref={issue === 'disabled' && classicEnabled ? classicPitchHref(entry?.projectId, entry?.handoff) : undefined} retry={() => { setIssue(undefined); setAttempt(value => value + 1); }} />;
   if (mode === 'classic') {
     return <>
       {canSwitchToStudio && <div style={{

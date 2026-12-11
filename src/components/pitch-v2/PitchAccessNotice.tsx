@@ -15,7 +15,7 @@ export function PitchAccessNotice({ issue, retry, className, classicHref }: { is
     <p role="alert">{messages[issue]}</p>
     <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 8 }}>
       <Link href="/" prefetch={false} style={{ textDecoration: 'underline', textUnderlineOffset: 4 }}>返回首页</Link>
-      {classicHref && <Link href={classicHref} prefetch={false} style={{ textDecoration: 'underline', textUnderlineOffset: 4 }}>打开旧版工作台</Link>}
+      {classicHref && <a href={classicHref} style={{ textDecoration: 'underline', textUnderlineOffset: 4 }}>打开旧版工作台</a>}
       {issue === 'session' && <Link href="/login" prefetch={false} style={{ textDecoration: 'underline', textUnderlineOffset: 4 }}>重新登录</Link>}
       {issue === 'unavailable' && retry && <Button variant="ghost" onClick={retry}>重试</Button>}
     </div>

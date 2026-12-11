@@ -2,6 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { readPitchHandoff } from '@/src/lib/pitch/handoff-navigation';
 import { PitchEntry } from '../PitchEntry';
 
 const mocks = vi.hoisted(() => ({ impersonating: false, loggedIn: true, token: true, role: 'admin', fetch: vi.fn() }));
@@ -53,6 +54,22 @@ it('区分部署关闭与账号无权', async () => {
   mocks.role = 'editor';
   render(<PitchEntry studioEnabled={false} />);
   expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有使用 PPT Studio 的权限');
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it('选择旧版继续时保留原提案资料及指定项目', async () => {
+  const handoff = {
+    source: { kind: 'submarket', key: '金融街' },
+    period: '2026-Q2',
+    caseProject: '33333333-3333-4333-8333-333333333333',
+  };
+  window.history.replaceState(null, '', '/intelligence/pitch#add-to-pitch=' + encodeURIComponent(JSON.stringify(handoff)));
+  render(<PitchEntry studioEnabled={false} />);
+  const link = await screen.findByRole<HTMLAnchorElement>('link', { name: '打开旧版工作台' });
+  const destination = new URL(link.href);
+  expect(destination.searchParams.get('classic')).toBe('1');
+  expect(destination.searchParams.get('project')).toBe(handoff.caseProject);
+  expect(readPitchHandoff(destination.hash)).toEqual(handoff);
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
