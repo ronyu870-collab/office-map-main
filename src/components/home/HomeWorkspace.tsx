@@ -13,12 +13,11 @@ import {
   ClipboardList,
   Database,
   FileSearch,
-  FileText,
   Handshake,
   LogOut,
-  Map,
   Lock,
   ChartNoAxesCombined,
+  Presentation,
   UserRound,
 } from 'lucide-react';
 
@@ -54,7 +53,7 @@ const MAP_WORKSPACE: WorkspaceModule = {
   href: '/map',
   module: 'map',
   title: '北京办公楼市场地图',
-  icon: Map,
+  icon: ArrowRight,
 };
 
 const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
@@ -64,7 +63,7 @@ const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
   icon: ChartNoAxesCombined,
 };
 
-const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: FileText };
+const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: Presentation };
 
 const BUSINESS_WORKSPACES: WorkspaceModule[] = [
   {
@@ -336,12 +335,11 @@ function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceMo
       title={canAccess ? undefined : t('当前账号无访问权限')}
       {...accessibilityProps}
     >
-      <span className={styles.workspaceIcon}><Icon size={20} strokeWidth={1.5} aria-hidden="true" /></span>
+      <span className={styles.workspaceIcon}><Icon size={18} strokeWidth={1.55} aria-hidden="true" /></span>
       <div className={styles.workspaceText}>
         <h3>{t(workspace.title)}</h3>
       </div>
-      {canAccess ? <ArrowRight size={16} strokeWidth={1.5} className={styles.linkArrow} aria-hidden="true" />
-        : <span>{t('无访问权限')}</span>}
+      {!canAccess ? <span className={styles.restrictedLabel}>{t('无访问权限')}</span> : null}
     </HomeIntentLink>
   );
 }
@@ -448,7 +446,10 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     }
   }
 
-  const MapIcon = MAP_WORKSPACE.icon;
+  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId);
+  const businessLinkCount = activeSession
+    ? (canSeeIntelligence ? 1 : 0) + (showPitchWorkspace ? 1 : 0) + visibleBusinessWorkspaces.length
+    : 4;
   const mapAccessibilityProps = getAccessibilityProps(MAP_WORKSPACE.module, t(MAP_WORKSPACE.title), activeRole);
 
   return (
@@ -484,15 +485,14 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
                   aria-label={t(MAP_WORKSPACE.title)}
                   {...mapAccessibilityProps}
                 >
-                  <span className={styles.mapIcon}><MapIcon size={32} strokeWidth={1.5} aria-hidden="true" /></span>
                   <div className={styles.mapTitle}>
                     <h2 id="home-heading">{t(MAP_WORKSPACE.title)}</h2>
-                    <ArrowRight size={18} strokeWidth={1.5} aria-hidden="true" />
+                    <ArrowRight size={18} strokeWidth={1.75} aria-hidden="true" />
                   </div>
                 </HomeIntentLink> : <div className={styles.mapSkeleton} aria-hidden="true" />}
-                <div className={styles.businessLinks}>
+                <div className={styles.businessLinks} data-count={businessLinkCount}>
                   {canSeeIntelligence && <WorkspaceCard workspace={INTELLIGENCE_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
-                  {pitchStudioVisible && activeSession && !isImpersonating && !targetUserId && <WorkspaceCard workspace={PITCH_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
+                  {showPitchWorkspace && <WorkspaceCard workspace={PITCH_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
                   {activeSession ? visibleBusinessWorkspaces.map((workspace) => <WorkspaceCard key={workspace.href} workspace={workspace} role={activeRole} onActivate={handleWorkspaceActivation} />)
                     : [0, 1, 2, 3].map(item => <div key={item} className={styles.linkSkeleton} aria-hidden="true" />)}
                 </div>
@@ -500,7 +500,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
             </div>
           </section>
           {activeSession ? <aside className={styles.activity} aria-label={t("团队动态")}>
-            <h2 className={styles.activityHeading}>{t("团队动态")}</h2>
+            <h2 className="sr-only">{t("团队动态")}</h2>
             <DeferredHomeActivity
               key={activeSession.user.id}
               userId={activeSession.user.id}

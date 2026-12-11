@@ -1,121 +1,406 @@
+.shell {
+  --home-canvas: #f6f5f1;
+  --home-sheet: #ffffff;
+  --home-band: #ece9e1;
+  --home-band-hover: #e5e1d6;
+  --home-cell-hover: #f9f8f5;
+  --home-ink: #14171c;
+  --home-ink-secondary: #5a606b;
+  --home-brand: #0d3b66;
+  --home-rule: rgba(23, 26, 31, 0.075);
+  --cd-color-workspace: #f6f5f1;
+  --cd-color-surface-alt: #ece9e1;
+  --cd-color-border: rgba(23, 26, 31, 0.08);
+  background: var(--home-canvas);
+  color: var(--home-ink);
+}
+.shell > header {
+  padding-top: env(safe-area-inset-top);
+  background: var(--home-canvas);
+  border-bottom-color: transparent;
+}
 .scrollArea {
   height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--cd-color-workspace);
+  background: var(--home-canvas);
+}
+.headerContent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--cd-header-height);
+  width: 100%;
+  max-width: 1080px;
+  margin-inline: auto;
+  padding-inline: 32px;
 }
 .page {
-  max-width: 1240px;
+  max-width: 1080px;
   margin-inline: auto;
-  padding: 24px 24px 40px;
+  padding: 28px 32px 48px;
   font-size: 14px;
   line-height: 1.5;
 }
-.primary, .activity { min-width: 0; }
-.headerContent { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: var(--cd-header-height); width: 100%; max-width: 1240px; margin-inline: auto; padding-inline: 24px; }
-.workSurface { display: grid; gap: 20px; min-width: 0; }
-.queryArea { min-width: 0; }
-.activityHeading { font-size: 14px; font-weight: 500; }
-.navigation { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 2fr); gap: 24px; padding: 20px; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-xl); background: var(--cd-color-surface); }
-.mapLink { display: flex; align-items: center; gap: 12px; padding: 16px; color: var(--cd-color-brand); border-right: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-md) 0 0 var(--cd-radius-md); transition: background-color var(--cd-motion-fast); }
-.mapIcon { display: grid; place-items: center; flex-shrink: 0; width: 40px; height: 44px; }
-.mapTitle { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.mapTitle h2 { font-size: 20px; font-weight: 500; line-height: 1.5; text-wrap: balance; color: var(--cd-color-brand); }
-.mapTitle svg { flex-shrink: 0; }
-.businessLinks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
-.workspaceLink { position: relative; display: flex; min-height: 60px; align-items: center; gap: 12px; padding: 12px 8px; border-radius: 8px; transition: background-color 150ms; }
-.workspaceLink:nth-child(odd):not(:last-child)::before { content: ''; position: absolute; right: -12px; top: 16px; bottom: 16px; width: 1px; background: var(--cd-color-border); pointer-events: none; }
-.workspaceLink::after { content: ''; position: absolute; bottom: 0; left: 12px; right: 12px; height: 1px; background: var(--cd-color-border); }
-.workspaceLink:nth-last-child(-n + 2):nth-child(odd)::after, .workspaceLink:last-child::after { display: none; }
-.workspaceLink:last-child:nth-child(odd) { grid-column: 1 / -1; }
-.workspaceText { display: grid; flex: 1; min-width: 0; gap: 2px; }
-.workspaceText h3 { font-size: 14px; font-weight: 500; text-wrap: balance; }
-.workspaceIcon { display: grid; place-items: center; width: 28px; height: 32px; flex-shrink: 0; color: var(--cd-color-brand); }
-.linkArrow { flex-shrink: 0; color: var(--cd-color-text-secondary); }
-.workspaceLink:hover, .workspaceLink:focus-visible { background: var(--cd-color-surface-alt); }
-.mapLink:hover, .mapLink:focus-visible { background: var(--cd-color-brand-soft); }
-.workspaceLink:hover .linkArrow { color: var(--cd-color-brand); }
-.workspaceLink:focus-visible, .mapLink:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: 2px; }
-.workspaceLink:active, .mapLink:active { background: var(--cd-color-brand-soft); }
-.unavailable { opacity: .65; cursor: not-allowed; }
-.activity { margin-top: 24px; padding: 20px 24px 12px; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-xl); background: var(--cd-color-surface-alt); }
-.activityHeading { margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--cd-color-border); }
-.activityGrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 24px; }
-.activityGrid > :only-child { grid-column: 1 / -1; border-left: 0; padding-left: 0; }
-.communication { min-width: 0; align-self: stretch; overflow: visible; padding-left: 24px; border-left: 1px solid var(--cd-color-border); }
-.communication > section { height: auto; max-height: none; }
-.communication > section > div:nth-child(2) { flex: 0 1 auto; min-height: 54px; max-height: 188px; }
-.communication > section > div:nth-child(2) > div { height: auto; max-height: 188px; }
-.communication > section > div:last-child { background: transparent; }
+.primary,
+.activity {
+  min-width: 0;
+}
+.workSurface {
+  display: grid;
+  gap: 28px;
+  min-width: 0;
+}
+.queryArea {
+  min-width: 0;
+}
+
+/* C2: Monocle / Swiss Architectural Sheet */
+.navigation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--home-rule);
+  border-radius: 16px;
+  background: var(--home-sheet);
+  box-shadow: 0 2px 10px rgba(20, 24, 31, 0.03);
+}
+.mapLink {
+  display: flex;
+  align-items: center;
+  min-height: 68px;
+  padding: 22px 26px;
+  color: var(--home-ink);
+  background: var(--home-band);
+  border-bottom: 1px solid var(--home-rule);
+  transition: background-color 150ms ease;
+}
+.mapLink:hover {
+  background: var(--home-band-hover);
+}
+.mapLink:active {
+  background: #dedad0;
+}
+.mapLink:focus-visible {
+  outline: 2px solid var(--home-brand);
+  outline-offset: -2px;
+}
+.mapTitle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mapTitle h2 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+  color: var(--home-ink);
+}
+.mapTitle svg {
+  flex-shrink: 0;
+  color: var(--home-ink);
+  transition: transform 160ms ease;
+}
+.mapLink:hover .mapTitle svg {
+  transform: translateX(2px);
+}
+
+/* Adaptive gap-1px hairline matrix across 4 / 5 / 6 accessible entries */
+.businessLinks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--home-rule);
+}
+.businessLinks[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.businessLinks[data-count="5"] {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.businessLinks[data-count="5"] > * {
+  grid-column: span 2;
+}
+.businessLinks[data-count="5"] > :nth-child(4),
+.businessLinks[data-count="5"] > :nth-child(5) {
+  grid-column: span 3;
+}
+
+.workspaceLink {
+  position: relative;
+  display: flex;
+  min-height: 64px;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 24px;
+  background: var(--home-sheet);
+  color: var(--home-ink);
+  transition: background-color 140ms ease;
+}
+.workspaceLink:hover {
+  background: var(--home-cell-hover);
+}
+.workspaceLink:active {
+  background: #f2f0ea;
+}
+.workspaceLink:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--home-brand);
+  outline-offset: -2px;
+}
+.workspaceText {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+.workspaceText h3 {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--home-ink);
+  text-wrap: balance;
+}
+.workspaceIcon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--home-brand);
+}
+.restrictedLabel {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--home-ink-secondary);
+}
+.unavailable {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Unboxed quiet editorial team activity directly on warm stone paper */
+.activity {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--home-rule);
+  background: transparent;
+}
+.activityGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+}
+.activityGrid > :only-child {
+  grid-column: 1 / -1;
+}
+.communication {
+  min-width: 0;
+  align-self: stretch;
+  overflow: visible;
+}
+.communication > section {
+  height: auto;
+  max-height: none;
+}
+.communication > section > div:nth-child(2) {
+  flex: 0 1 auto;
+  min-height: 54px;
+  max-height: 188px;
+}
+.communication > section > div:nth-child(2) > div {
+  height: auto;
+  max-height: 188px;
+}
+.communication > section > div:last-child {
+  background: transparent;
+}
 /* Only the embedded summary is adapted; full-screen conversation stays unchanged. */
-.communication > section, .communication > section > div, .communication > section > div > div { background: transparent; }
-.communication > section > div:first-child { min-height: 36px; padding: 0; border-bottom: 0; }
-.communication > section > div:first-child h2, .communication > section > div:first-child button,
-.communication > section > div:nth-child(2) span, .communication > section > div:nth-child(2) p { font-size: 14px; }
-.feedback { display: flex; justify-content: flex-end; margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--cd-color-border); }
-.feedback > button { width: auto; min-width: 0; min-height: 44px; gap: 8px; margin-top: 0; padding: 4px 8px; border: 0; background: transparent; }
-.feedback > button > span { font-size: 14px; }
-.querySkeleton { min-height: 212px; border: 1px solid var(--cd-color-ai-border); border-radius: var(--cd-radius-ai-surface); background: var(--cd-color-ai-surface); }
-.mapSkeleton, .linkSkeleton { min-height: 80px; background: var(--cd-color-surface-alt); }
-@media (min-width: 640px) and (max-width: 959px) {
-  .navigation { grid-template-columns: minmax(0, .85fr) minmax(0, 2fr); gap: 16px; }
-  .mapLink { flex-direction: column; align-items: flex-start; justify-content: center; padding: 20px; gap: 12px; }
-  .mapTitle { flex: none; width: 100%; gap: 8px; }
-  .mapTitle h2 { font-size: 14px; }
-  .businessLinks { column-gap: 12px; }
-  .workspaceLink { padding: 16px 8px; gap: 8px; }
-  .workspaceLink .linkArrow { display: none; }
-  .workspaceLink::after { left: 8px; right: 8px; }
-  .workspaceLink:nth-child(odd):not(:last-child)::before { right: -6px; }
+.communication > section,
+.communication > section > div,
+.communication > section > div > div {
+  background: transparent;
 }
-@media (max-width: 639px) {
-  .page { padding: 16px 16px 32px; }
-  .headerContent { padding-inline: 16px; }
-  .workSurface { gap: 16px; }
-  .navigation { grid-template-columns: 1fr; gap: 8px; padding: 12px; }
-  .workspaceLink:nth-child(odd):not(:last-child)::before { display: none; }
-  .mapLink { min-height: 64px; padding: 12px 8px; gap: 12px; border-right: 0; border-bottom: 1px solid var(--cd-color-border); border-radius: 0; }
-  .mapIcon { width: 36px; height: 36px; }
-  .mapIcon svg { width: 24px; height: 24px; }
-  .mapTitle { gap: 12px; }
-  .mapTitle h2 { font-size: 14px; text-wrap: wrap; }
-  .businessLinks { grid-template-columns: 1fr; }
-  .workspaceLink { min-height: 56px; padding: 8px; }
-  .workspaceLink:nth-last-child(-n + 2):nth-child(odd):not(:last-child)::after { display: block; }
-  .activity { margin-top: 20px; padding: 16px 16px 8px; }
-  .activityGrid { grid-template-columns: 1fr; gap: 20px; }
-  .communication { border-left: 0; padding-left: 0; border-top: 1px solid var(--cd-color-border); padding-top: 12px; }
-  .communication > section > div:first-child button { min-height: 44px; }
-  .feedback { justify-content: flex-start; margin-top: 12px; }
+.communication > section > div:first-child {
+  min-height: 36px;
+  padding: 0;
+  border-bottom: 0;
 }
-@media (prefers-reduced-motion: reduce) {
-  .workspaceLink, .mapLink { transition: none; }
+.communication > section > div:first-child h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--home-ink);
 }
-
-.communication > section > div:nth-child(2) > div > div { background: transparent; padding: 4px 0 12px; }
-
-.shell > header { padding-top: env(safe-area-inset-top); }
 .communication > section > div:first-child button,
-.communication > section > div:nth-child(2) span { color: var(--cd-color-text-secondary); }
-@media (max-width: 639px) {
-  .shell > header > div { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
-  .page { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+.communication > section > div:nth-child(2) span,
+.communication > section > div:nth-child(2) p {
+  font-size: 14px;
+}
+.communication > section > div:nth-child(2) > div > div {
+  background: transparent;
+  padding: 4px 0 12px;
+}
+.communication > section > div:first-child button {
+  color: var(--home-brand);
+}
+.communication > section > div:nth-child(2) span {
+  color: var(--home-ink-secondary);
+}
+.feedback {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--home-rule);
+}
+.feedback > button {
+  width: auto;
+  min-width: 0;
+  min-height: 44px;
+  gap: 8px;
+  margin-top: 0;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+}
+.feedback > button > span {
+  font-size: 14px;
 }
 
-@media (min-width: 640px) and (max-width: 1023px) {
-  .page { padding-inline: 24px; }
+.querySkeleton {
+  min-height: 112px;
+  border: 1px solid var(--home-rule);
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.72);
+}
+.mapSkeleton {
+  min-height: 68px;
+  background: var(--home-band);
+  border-bottom: 1px solid var(--home-rule);
+}
+.linkSkeleton {
+  min-height: 64px;
+  background: var(--home-sheet);
+}
+
+@media (min-width: 640px) and (max-width: 959px) {
+  .headerContent {
+    padding-inline: 24px;
+  }
+  .page {
+    padding: 24px 24px 40px;
+  }
+  .mapLink {
+    padding: 20px 22px;
+  }
+  .workspaceLink {
+    padding: 18px 18px;
+  }
+  .activityGrid {
+    gap: 24px;
+  }
+}
+
+@media (max-width: 639px) {
+  .shell > header > div {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .headerContent {
+    padding-inline: 16px;
+  }
+  .page {
+    padding: 16px 16px 32px;
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+    padding-bottom: calc(32px + env(safe-area-inset-bottom));
+  }
+  .workSurface {
+    gap: 20px;
+  }
+  .navigation {
+    border-radius: 14px;
+  }
+  .mapLink {
+    min-height: 60px;
+    padding: 18px 18px;
+  }
+  .mapTitle h2 {
+    font-size: 16px;
+  }
+  .businessLinks,
+  .businessLinks[data-count="4"],
+  .businessLinks[data-count="5"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .businessLinks[data-count="5"] > *,
+  .businessLinks[data-count="5"] > :nth-child(4),
+  .businessLinks[data-count="5"] > :nth-child(5) {
+    grid-column: span 1;
+  }
+  .businessLinks[data-count="5"] > :last-child {
+    grid-column: 1 / -1;
+  }
+  .workspaceLink {
+    min-height: 56px;
+    padding: 14px 14px;
+    gap: 10px;
+  }
+  .activity {
+    margin-top: 22px;
+    padding-top: 16px;
+  }
+  .activityGrid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .communication {
+    border-top: 1px solid var(--home-rule);
+    padding-top: 14px;
+  }
+  .communication > section > div:first-child button {
+    min-height: 44px;
+  }
+  .feedback {
+    justify-content: flex-start;
+    margin-top: 12px;
+  }
+}
+
+@media (max-width: 399px) {
+  .businessLinks,
+  .businessLinks[data-count="4"],
+  .businessLinks[data-count="5"] {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (min-width: 1536px) {
-  .page, .headerContent { max-width: 1360px; }
+  .page,
+  .headerContent {
+    max-width: 1140px;
+  }
 }
 
-
 @media (min-width: 1680px) {
-  .page, .headerContent { width: 88%; max-width: 2080px; }
-  .page { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(350px, 1fr); gap: clamp(24px, 2vw, 48px); align-items: start; }
-  .primary:only-child { grid-column: 1 / -1; }
-  .activity { margin-top: 0; }
-  .activityGrid { grid-template-columns: 1fr; gap: 18px; }
-  .communication { border-left: 0; padding-left: 0; }
+  .page,
+  .headerContent {
+    max-width: 1180px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspaceLink,
+  .mapLink,
+  .mapTitle svg {
+    transition: none;
+  }
+  .mapLink:hover .mapTitle svg {
+    transform: none;
+  }
 }

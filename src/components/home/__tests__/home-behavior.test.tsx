@@ -228,7 +228,7 @@ describe('Home workspace behavior', () => {
 
     for (const link of links) {
       expect(link.querySelector('img')).toBeNull();
-      expect(link.querySelectorAll('svg').length).toBeGreaterThanOrEqual(2);
+      expect(link.querySelectorAll('svg').length).toBe(1);
     }
   });
 
