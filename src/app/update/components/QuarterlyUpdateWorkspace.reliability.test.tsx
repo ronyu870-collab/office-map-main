@@ -1229,3 +1229,56 @@ it('counts and restores only submitted projects of the current category', async 
   fireEvent.click(dialog.getByRole('button', { name: '载入已提交数据' }));
   expect(quoteInputs()[0]).toHaveValue(75);
 });
+
+it('shows a non-duplicate notice instead of green success when repeating an identical submission', async () => {
+  state.rpc.mockImplementation(async (name: string) => {
+    if (name === 'save_quarterly_draft_v2') return { data: [{ revision: 1, updated_at: '2026-12-10T05:00:00.000Z' }], error: null };
+    if (name === 'submit_quarterly_batch_v2') return { data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-10-09T06:54:31.000Z' }], error: null };
+    return { data: null, error: null };
+  });
+  render(<QuarterlyUpdateWorkspace />); await ready();
+  fireEvent.change(quoteInputs()[0], { target: { value: '120' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+  fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+  await screen.findByText('提交成功');
+  expect(state.rpc.mock.calls.filter(([name]) => name === 'submit_quarterly_batch_v2')).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+  fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+  await screen.findByText('未重复写入');
+  expect(screen.queryByText('提交成功')).not.toBeInTheDocument();
+  expect(state.rpc.mock.calls.filter(([name]) => name === 'submit_quarterly_batch_v2')).toHaveLength(1);
+});
+
+it('surfaces an empty-draft restore banner when current-quarter formal submissions already exist and distinguishes unsent drafts', async () => {
+  state.formal = [{ id: 'r1', building_id: 'synthetic-b', asking_rent: 88 }];
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<QuarterlyUpdateWorkspace />); await ready();
+
+  fireEvent.change(quoteInputs()[0], { target: { value: '120' } });
+  expect(screen.getByText('草稿已填 1 个项目，尚未提交')).toBeInTheDocument();
+  expect(screen.getAllByText('待提交').length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+  await screen.findByRole('region', { name: 'Synthetic Tower B填报' });
+  const banner = await screen.findByRole('status', { name: '本季度已提交数据提示' });
+  expect(banner).toHaveTextContent('已有 1 个项目正式提交记录');
+  fireEvent.click(within(banner).getByRole('button', { name: '载入已提交数据' }));
+  expect(quoteInputs()[0]).toHaveValue(88);
+  expect(screen.queryByRole('status', { name: '本季度已提交数据提示' })).not.toBeInTheDocument();
+});
+
+it('warns when the configured submission quarter lags behind the current calendar collection window', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.setSystemTime(new Date('2026-12-10T05:00:00Z'));
+    state.year = 2026;
+    state.quarter = 3;
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    const lagBanner = screen.getByRole('status', { name: '季度未切换提醒' });
+    expect(lagBanner).toHaveTextContent('当前已进入 2026 Q4 填报窗口');
+    expect(lagBanner).toHaveTextContent('系统仍停留在 2026 Q3');
+  } finally {
+    vi.useRealTimers();
+  }
+});

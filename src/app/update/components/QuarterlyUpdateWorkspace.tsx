@@ -34,6 +34,7 @@ import { inspectAccountRecovery } from '../quarterlyRecoveryCleanup';
 import { legacyReferencePreferenceKey, readLegacyReferencePreference, writeLegacyReferencePreference, type LegacyReferenceDisposition } from '../quarterlyLegacyReferencePreference';
 import { readQuarterlyPages } from '../quarterlyReadPages';
 import { QuarterlySubmissionAttempt, type QuarterlyBatch, type SubmissionReceipt } from '../quarterlySubmissionAttempt';
+import { assessSubmissionPeriodLag, formatShanghaiDateTime } from '../quarterlyPeriodStatus';
 
 const SUBMARKET_ORDER: Record<string, string[]> = {
   GradeA: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽', '其他', '通州'],
@@ -134,6 +135,10 @@ interface CompletionNotice {
   total: number;
   regular: number;
   future: number;
+  year: number;
+  quarter: number;
+  reused?: boolean;
+  submittedAt?: string;
 }
 
 interface RowFieldProps {
@@ -776,10 +781,17 @@ export function QuarterlyUpdateWorkspace() {
   const rowIssuesFor = (building: any) => rowNeedsReference(building)
     ? [] : getQuarterlyRowIssues(rowState(building), totalAreaFor(building));
 
+  const filledDraftCount = filteredBuildings.filter((building) =>
+    Object.values(rowState(building)).some((value) => value !== '' && value !== null && value !== undefined),
+  ).length;
+  const submittedCount = categoryFormalRows.length;
   const completedCount = filteredBuildings.filter((building: any) => isQuarterlyRowComplete(rowState(building))).length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
   const incompleteBuildings = filteredBuildings.filter((building: any) => !isQuarterlyRowComplete(rowState(building)));
   const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
+  const periodLag = React.useMemo(() => assessSubmissionPeriodLag(submitYear, submitQuarter, now), [now, submitQuarter, submitYear]);
+  const hasUnsentDraft = !formalLoading && !formalError && filledDraftCount > 0 && submittedCount === 0;
+  const showFormalRestoreBanner = draftSnapshot.loaded && !formalLoading && !formalError && submittedCount > 0 && filledDraftCount === 0 && !draftSnapshot.conflict && !draftSnapshot.remoteMissing && !draftSnapshot.quarantined;
 
   const projectLabel = (building: any) => String(building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '未命名项目');
   const previousPeriod = `${lastYear} Q${lastQuarter}`;
@@ -900,15 +912,33 @@ export function QuarterlyUpdateWorkspace() {
       if (!currentUser?.id || currentUser.id !== draftUserId) throw new Error('当前登录身份已变化，请重新打开任务。');
       if (!attemptState.attempt) throw new Error(attemptState.error ?? '提交恢复不可用');
       const batch = retryPending ? null : await prepareSubmission();
-      const receipt = await attemptState.attempt.submit(batch, async (pendingBatch, requestId) => {
+      const { receipt, reused } = await attemptState.attempt.submitWithOutcome(batch, async (pendingBatch, requestId) => {
         const { data, error } = await supabase.rpc('submit_quarterly_batch_v2', { ...pendingBatch, p_request_id: requestId });
         if (error) throw error;
         return (Array.isArray(data) ? data[0] : data) as SubmissionReceipt;
       });
       const total = receipt.regular_count + receipt.future_count;
-      logAction(currentUser.email, 'SUBMIT_QUARTERLY_DATA', { count: total, regular: receipt.regular_count, future: receipt.future_count, tab: currentTab, year: submitYear, quarter: submitQuarter, record_count: total, target_name: `${submitYear} Q${submitQuarter} · ${currentTab} 季度填报` });
-      setCompletionNotice({ total, regular: receipt.regular_count, future: receipt.future_count });
-      setFormalRefresh((value) => value + 1);
+      logAction(currentUser.email, 'SUBMIT_QUARTERLY_DATA', {
+        count: total,
+        regular: receipt.regular_count,
+        future: receipt.future_count,
+        tab: currentTab,
+        year: submitYear,
+        quarter: submitQuarter,
+        record_count: total,
+        reused_receipt: reused,
+        target_name: `${submitYear} Q${submitQuarter} · ${currentTab} 季度填报`,
+      });
+      setCompletionNotice({
+        total,
+        regular: receipt.regular_count,
+        future: receipt.future_count,
+        year: submitYear,
+        quarter: submitQuarter,
+        reused,
+        submittedAt: receipt.submitted_at,
+      });
+      if (!reused) setFormalRefresh((value) => value + 1);
     } catch (error) {
       const message = error instanceof Error ? error.message : String((error as { message?: string })?.message ?? '未知错误');
       setSubmitError(attemptState.attempt?.hasPending() ? `提交未确认：${message}。草稿已保留；重试会核验原请求，避免重复写入。` : `提交未完成：${message}。草稿已保留，请修正后重新提交。`);
@@ -1002,6 +1032,12 @@ export function QuarterlyUpdateWorkspace() {
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
+        {periodLag.isLagging && (
+          <div role="status" aria-label="季度未切换提醒" className="flex flex-wrap items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-900">
+            <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-amber-700" />
+            <span>当前已进入 {periodLag.calendarYear} Q{periodLag.calendarQuarter} 填报窗口，系统仍停留在 {submitYear} Q{submitQuarter}，请先联系管理员切换季度再填报。</span>
+          </div>
+        )}
       </header>
 
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
@@ -1040,7 +1076,8 @@ export function QuarterlyUpdateWorkspace() {
         ))}
         <div className="ml-auto hidden items-center divide-x divide-zinc-200 text-[13px] text-zinc-500 md:flex">
           <span className="px-2">项目 <strong className="tabular-nums text-zinc-800">{filteredBuildings.length}</strong></span>
-          <span className="px-2">草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}</strong></span>
+          <span className="px-2">已提交 <strong className={`tabular-nums ${submittedCount > 0 ? 'text-emerald-700' : 'text-zinc-700'}`}>{formalLoading ? '…' : formalError ? '—' : `${submittedCount}/${filteredBuildings.length}`}</strong></span>
+          <span className="px-2">草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}</strong>{hasUnsentDraft && <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">待提交</span>}</span>
           <span className="pl-2">待检查 <strong className="tabular-nums text-amber-700">{referencePending ? '—' : exceptionCount}</strong></span>
         </div>
       {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
@@ -1140,15 +1177,40 @@ export function QuarterlyUpdateWorkspace() {
               </button>
             </li>)}</ul>
           </div>}
+          {showFormalRestoreBanner && (
+            <div role="status" aria-label="本季度已提交数据提示" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#003e7e]/20 bg-[#003e7e]/5 px-3 py-2 text-[13px] text-[#003e7e]">
+              <CheckCircle2 size={15} aria-hidden="true" className="shrink-0" />
+              <span>{submitYear} Q{submitQuarter} {TAB_LABELS[currentTab]}已有 {submittedCount} 个项目正式提交记录，当前编辑区尚未载入草稿。</span>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {!readOnly && (
+                  <button type="button" onClick={restoreFormalRows} className="min-h-8 rounded border border-[#003e7e]/30 bg-white px-2.5 py-1 font-semibold text-[#003e7e] hover:bg-slate-50">
+                    载入已提交数据
+                  </button>
+                )}
+                <button type="button" onClick={() => setShowRecovery(true)} className="min-h-8 px-1.5 font-semibold underline underline-offset-2">
+                  查看记录
+                </button>
+              </div>
+            </div>
+          )}
           {(completionNotice || (!showRecovery && submitError)) && (
             <div className="shrink-0 border-b border-zinc-200 p-2.5">
               {completionNotice ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-800">
-                  <CheckCircle2 size={15} />
-                  <strong>提交成功</strong>
-                  <span>{completionNotice.total} 条 · 普通楼宇 {completionNotice.regular} 条 / 未来供应 {completionNotice.future} 条</span>
-                  <button onClick={() => setCompletionNotice(null)} className="ml-auto font-semibold underline underline-offset-2">继续录入</button>
-                </div>
+                completionNotice.reused ? (
+                  <div role="status" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
+                    <AlertTriangle size={15} aria-hidden="true" className="shrink-0 text-amber-700" />
+                    <strong>未重复写入</strong>
+                    <span>当前内容与 {formatShanghaiDateTime(completionNotice.submittedAt)} 已提交的 {completionNotice.year} Q{completionNotice.quarter} 记录完全一致，未生成新提交。</span>
+                    <button type="button" onClick={() => setCompletionNotice(null)} className="ml-auto font-semibold underline underline-offset-2">知道了</button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-800">
+                    <CheckCircle2 size={15} />
+                    <strong>提交成功</strong>
+                    <span>{completionNotice.year} Q{completionNotice.quarter} · {completionNotice.total} 条 · 普通楼宇 {completionNotice.regular} 条 / 未来供应 {completionNotice.future} 条</span>
+                    <button type="button" onClick={() => setCompletionNotice(null)} className="ml-auto font-semibold underline underline-offset-2">继续录入</button>
+                  </div>
+                )
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <ValidationMessage severity="error">{submitError}</ValidationMessage>
@@ -1215,6 +1277,13 @@ export function QuarterlyUpdateWorkspace() {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col md:hidden">
+            {filteredBuildings.length > 0 && (
+              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[13px] text-zinc-600">
+                <span>已提交 <strong className={`tabular-nums ${submittedCount > 0 ? 'text-emerald-700' : 'text-zinc-800'}`}>{formalLoading ? '…' : formalError ? '—' : `${submittedCount}/${filteredBuildings.length}`}</strong></span>
+                <span>草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}/{filteredBuildings.length}</strong></span>
+                {hasUnsentDraft && <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">待提交</span>}
+              </div>
+            )}
             {mobileBuilding && <nav className="shrink-0 border-b border-slate-200 bg-white px-3 pt-2" aria-label="手机项目切换">
               <div className="relative">
                 <label htmlFor="mobile-project-picker" className="sr-only">选择项目</label>
@@ -1294,7 +1363,20 @@ export function QuarterlyUpdateWorkspace() {
             </div>
           </div>
 
-          <DataEntryToolbar className="shrink-0">
+          <DataEntryToolbar
+            className="shrink-0"
+            leading={
+              !formalLoading && !formalError && filteredBuildings.length > 0 ? (
+                hasUnsentDraft ? (
+                  <span className="text-[13px] font-medium text-amber-800">草稿已填 {filledDraftCount} 个项目，尚未提交</span>
+                ) : submittedCount > 0 ? (
+                  <span className={`text-[13px] font-medium ${submittedCount >= filteredBuildings.length && !draftSnapshot.dirty ? 'text-emerald-700' : 'text-zinc-600'}`}>
+                    {TAB_LABELS[currentTab]}已提交 {submittedCount}/{filteredBuildings.length}{draftSnapshot.dirty ? ' · 有新修改待提交' : ''}
+                  </span>
+                ) : null
+              ) : null
+            }
+          >
             {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"><Save size={13} /> 保存草稿</button>}
             {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
             {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}

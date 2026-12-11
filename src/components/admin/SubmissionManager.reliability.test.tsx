@@ -291,3 +291,20 @@ it('opens upload history before the building directory and exports once the real
   await waitFor(() => expect(mock.export).toHaveBeenCalledTimes(1));
   expect(mock.export.mock.calls[0][1]).toMatch(/^2026Q3_.*_Synthetic User_.*_含甲级\.xlsx$/);
 });
+
+it('warns admins when configured quarter lags behind the calendar window and offers quick selection plus draft reminder', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.setSystemTime(new Date('2026-12-10T05:00:00Z'));
+    render(<SubmissionManager />);
+    fireEvent.click(screen.getByText('填报进度'));
+    const lagBanner = await screen.findByRole('status', { name: '季度切换提醒' });
+    expect(lagBanner).toHaveTextContent('当前已进入 2026 Q4 填报窗口');
+    expect(lagBanner).toHaveTextContent('系统仍停留在 2026 Q3');
+    fireEvent.click(await screen.findByRole('button', { name: '选为 2026 Q4' }));
+    expect((screen.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('4');
+    expect(screen.getByText(/切换至 2026 Q4 后，旧季度草稿将转入历史记录/)).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
