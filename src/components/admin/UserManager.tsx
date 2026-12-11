@@ -4,6 +4,8 @@ import * as React from 'react'
 import { Plus, Search } from 'lucide-react'
 
 import { useAdminEditProtection } from './AdminEditProtection'
+import { UserProfileHeader } from './UserProfileHeader'
+import { ProfileSection, UserActivityOverview } from './UserActivityOverview'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
@@ -98,11 +100,13 @@ function formatDateTime(value: string | null) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
   return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    timeZone: 'Asia/Shanghai',
   }).format(date)
 }
 
@@ -238,6 +242,11 @@ export function UserManager() {
   const [showCreatePassword, setShowCreatePassword] = React.useState(false)
   const [oneTimeCredential, setOneTimeCredential] = React.useState<OneTimeCredential | null>(null)
   const [selected, setSelected] = React.useState<UserRow | null>(null)
+  const [expandProfileOnOpen, setExpandProfileOnOpen] = React.useState(true)
+  const [auditRevision, setAuditRevision] = React.useState(0)
+  const profile = React.useRef<HTMLElement>(null)
+  const directorySearch = React.useRef<HTMLLabelElement>(null)
+  const selectedId = selected?.user_id
   const [editForm, setEditForm] = React.useState<UserForm>(EMPTY_FORM)
   const [busy, setBusy] = React.useState('')
   const [notice, setNotice] = React.useState<{ text: string; success: boolean } | null>(null)
@@ -314,7 +323,16 @@ export function UserManager() {
     ].some((value) => value?.toLowerCase().includes(keyword)))
   }, [rows, search])
 
+  React.useEffect(() => {
+    if (!selectedId || !profile.current) return
+    profile.current.scrollTop = 0
+    profile.current.focus({ preventScroll: true })
+  }, [selectedId])
+
   const openManager = (row: UserRow) => {
+    if (row.user_id === selectedId || busy) return
+    if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并切换用户？')) return
+    setExpandProfileOnOpen(window.innerWidth >= 768)
     setSelected(row)
     setEditForm(toForm(row))
     setTransferTarget('')
@@ -336,7 +354,7 @@ export function UserManager() {
   const profileDirty = selected !== null && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
   const { register } = useAdminEditProtection()
   React.useEffect(() => {
-    if (!createDirty && !profileDirty) return
+    if (!createDirty && !profileDirty && !busy) return
     return register(Symbol('user-profile'), async () => !busy && window.confirm('用户资料尚未保存，放弃修改并离开？'))
   }, [createDirty, profileDirty, register, busy])
   const closeCreate = () => {
@@ -349,6 +367,7 @@ export function UserManager() {
       && !window.confirm('用户资料尚未保存，放弃修改并关闭？')) return
     setSelected(null)
     setTransferPreview(null)
+    requestAnimationFrame(() => directorySearch.current?.querySelector('input')?.focus({ preventScroll: true }))
   }
 
   const handleCreate = async (event: React.FormEvent) => {
@@ -418,6 +437,7 @@ export function UserManager() {
         throw new Error(`保存未生效，当前角色仍为「${actualRole}」；请刷新后重试`)
       }
       showNotice('用户资料和角色已更新', true)
+      setAuditRevision(value => value + 1)
       setSelected(savedUser)
       setEditForm(toForm(savedUser))
     } catch (saveError) {
@@ -443,8 +463,10 @@ export function UserManager() {
         body: JSON.stringify({ action: 'set_status', userId: selected.user_id, disabled: nextDisabled }),
       })
       showNotice(result.message, true)
-      setSelected((current) => current ? { ...current, disabled: nextDisabled } : current)
-      await fetchUsers()
+      setAuditRevision(value => value + 1)
+      const refreshedUsers = await fetchUsers()
+      const savedUser = refreshedUsers.find(row => row.user_id === selected.user_id)
+      setSelected(savedUser ?? { ...selected, disabled: nextDisabled })
     } catch (statusError) {
       showNotice(statusError instanceof Error ? statusError.message : `${actionText}失败`, false)
     } finally {
@@ -459,6 +481,7 @@ export function UserManager() {
     setBusy('password')
     try {
       await resetUserPassword(selected.user_id, temporaryPassword)
+      setAuditRevision(value => value + 1)
       setOneTimeCredential({
         email: selected.email ?? '',
         phone: selected.phone ?? '',
@@ -515,6 +538,7 @@ export function UserManager() {
         }),
       })
       showNotice(result.message, true)
+      setAuditRevision(value => value + 1)
       setTransferPreview(null)
       await fetchUsers()
       setTransferTarget('')
@@ -525,11 +549,14 @@ export function UserManager() {
     }
   }
 
+  const selectedCounts = selected && assignmentState.status === 'ready'
+    ? assignmentState.byUser.get(selected.user_id) : undefined
+
   return (
-    <div className="flex h-full min-h-0 w-full flex-col gap-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex h-full min-h-0 w-full flex-col gap-3 p-4">
+      <div className={`flex flex-wrap items-center justify-between gap-3 ${selected ? 'max-md:hidden' : ''}`}>
         <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
-          <label className="relative min-w-0 flex-1 sm:w-80 sm:flex-none">
+          <label ref={directorySearch} className="relative min-w-0 flex-1 sm:w-80 sm:flex-none">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cd-color-text-muted)]" />
             <Input
               value={search}
@@ -541,10 +568,10 @@ export function UserManager() {
           {!loading && !error && <Badge className="shrink-0 whitespace-nowrap">{visibleRows.length} 名用户</Badge>}
         </div>
         <div className="flex items-center gap-2">
-          <Button type="button" variant="secondary" onClick={() => void fetchUsers()} disabled={loading}>
+          <Button type="button" variant="secondary" onClick={() => void fetchUsers()} disabled={loading || Boolean(busy)}>
             {loading ? '加载中…' : '刷新'}
           </Button>
-          <Button type="button" onClick={openCreate}><Plus size={15} />新增用户</Button>
+          <Button type="button" disabled={Boolean(busy)} onClick={openCreate}><Plus size={15} />新增用户</Button>
         </div>
       </div>
 
@@ -561,13 +588,24 @@ export function UserManager() {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
+      <div className="flex min-h-0 min-w-0 flex-1 gap-4">
+      <div className={`min-h-0 overflow-auto rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] ${selected ? 'w-56 shrink-0 max-md:hidden lg:w-72 xl:w-80' : 'w-full'}`}>
         {loading ? (
           <div className="p-6"><LoadingState label="正在加载用户列表" /></div>
         ) : error ? (
           <div className="p-4"><ErrorState title="用户列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void fetchUsers()}>重试</Button>} /></div>
         ) : visibleRows.length === 0 ? (
           <div className="p-4"><EmptyState title="没有找到匹配的用户" /></div>
+        ) : selected ? (
+          <ul aria-label="切换用户" className="divide-y divide-slate-200">
+            {visibleRows.map(row => <li key={row.user_id}>
+              <button type="button" aria-current={row.user_id === selectedId || undefined} disabled={Boolean(busy)}
+                onClick={() => openManager(row)} className="block min-h-14 w-full px-4 py-3 text-left text-sm hover:bg-slate-50 aria-current:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]">
+                <span className="block break-words font-semibold text-slate-900">{displayName(row)}</span>
+                <span className="mt-1 block break-words text-slate-700">{getUserRoleLabel(row.role)}{row.disabled ? ' · 已停用' : ''}</span>
+              </button>
+            </li>)}
+          </ul>
         ) : (
           <table className="block w-full md:table md:min-w-[1080px] border-collapse text-left text-sm">
             <thead className="sticky top-0 z-10 hidden md:table-header-group bg-slate-50 text-xs font-semibold text-slate-500">
@@ -614,7 +652,7 @@ export function UserManager() {
                     </td>
                     <td className="hidden px-4 py-3.5 md:table-cell text-slate-500">{formatDateTime(row.last_sign_in_at)}</td>
                     <td className="col-start-3 row-start-1 row-span-2 text-right md:px-5 md:py-3.5">
-                      <Button type="button" variant="secondary" size="sm" onClick={() => openManager(row)}>管理</Button>
+                      <Button type="button" variant="secondary" size="sm" className="min-h-11 md:min-h-0" onClick={() => openManager(row)}>管理</Button>
                     </td>
                   </tr>
                 )
@@ -622,6 +660,105 @@ export function UserManager() {
             </tbody>
           </table>
         )}
+      </div>
+
+      {selected && <article ref={profile} tabIndex={-1} aria-labelledby="selected-user-name"
+        onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) closeManager() }}
+        className="min-w-0 flex-1 overflow-y-auto rounded-[var(--cd-radius-lg)] bg-[var(--cd-color-surface)] px-4 py-3 outline-none sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-[88rem]" key={selected.user_id}>
+          <UserProfileHeader id={selected.user_id} name={displayName(selected)} email={selected.email} role={selected.role}
+            disabled={selected.disabled} lastLogin={formatDateTime(selected.last_sign_in_at)} operatorId={operator?.userId}
+            busy={Boolean(busy)} onClose={closeManager} />
+            <ProfileSection title="基本资料与角色" initialOpen={expandProfileOnOpen}>
+              <form onSubmit={(event) => void saveProfile(event)}>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                  <Field label="中文名" field="chinese_name" form={editForm} setForm={setEditForm} />
+                  <Field label="英文名" field="full_name" form={editForm} setForm={setEditForm} />
+                  <Field label="邮箱 *" field="email" form={editForm} setForm={setEditForm} required type="email" />
+                  <Field label="手机号 *" field="phone" form={editForm} setForm={setEditForm} required type="tel" />
+                  <Field label="性别" field="gender" form={editForm} setForm={setEditForm} />
+                  <Field label="职位" field="title" form={editForm} setForm={setEditForm} />
+                  <Field label="分机号" field="internal_number" form={editForm} setForm={setEditForm} />
+                  <RoleField form={editForm} setForm={setEditForm} />
+                </div>
+                <div className="mt-5 flex justify-end">
+                  <Button type="submit" disabled={Boolean(busy)}>
+                    {busy === 'profile'
+                      ? '保存中…'
+                      : selected.role !== editForm.role
+                        ? `保存并设为${getUserRoleLabel(editForm.role)}`
+                        : '保存资料'}
+                  </Button>
+                </div>
+              </form>
+            </ProfileSection>
+
+            <ProfileSection title="账号安全">
+              <div className="flex flex-wrap gap-3">
+                <Button type="button" variant="secondary" onClick={() => void handleResetPassword()} disabled={Boolean(busy)}>
+                  {busy === 'password' ? '生成中…' : '生成临时密码'}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void toggleStatus()}
+                  disabled={Boolean(busy)}
+                  variant={selected.disabled ? 'secondary' : 'danger'}
+                >
+                  {busy === 'status' ? '处理中…' : selected.disabled ? '重新启用账号' : '停用账号'}
+                </Button>
+              </div>
+            </ProfileSection>
+
+            <ProfileSection title="转移当前及未来任务">
+              {selectedCounts && <p className="mb-4 text-sm text-slate-700">
+                负责楼宇 · <span>{selectedCounts.stock_assignment_count} 个存量</span> · {selectedCounts.future_assignment_count} 个未来
+              </p>}
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700">
+                    接收人
+                    <select
+                      value={transferTarget}
+                      onChange={(event) => {
+                        setTransferTarget(event.target.value)
+                        setTransferPreview(null)
+                      }}
+                      className="mt-1.5 h-[var(--cd-control-height-md)] w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-sm outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                    >
+                      <option value="">请选择接收人</option>
+                      {rows.filter((row) => row.user_id !== selected.user_id && !row.disabled).map((row) => (
+                        <option key={row.user_id} value={row.user_id}>{displayName(row)} · {getUserRoleLabel(row.role)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="mt-3 flex flex-wrap gap-5 text-sm text-slate-600">
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={includeStock} onChange={(event) => { setIncludeStock(event.target.checked); setTransferPreview(null) }} />存量楼宇任务</label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={includeFuture} onChange={(event) => { setIncludeFuture(event.target.checked); setTransferPreview(null) }} />当前及未来供应任务</label>
+                  </div>
+                </div>
+                <div className="flex items-end">
+                  <Button type="button" variant="secondary" onClick={() => void previewTransfer()} disabled={!transferTarget || (!includeStock && !includeFuture) || Boolean(busy)}>
+                    {busy === 'preview' ? '统计中…' : '核对任务'}
+                  </Button>
+                </div>
+              </div>
+
+              {transferPreview && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] px-4 py-3">
+                  <div className="text-sm text-[var(--cd-color-text-primary)]">
+                    将转移 <strong>{transferPreview.totalCount}</strong> 项任务
+                    <span className="ml-2 text-blue-700">存量 {transferPreview.stockCount} · 未来供应 {transferPreview.futureCount}</span>
+                  </div>
+                  <Button type="button" onClick={() => void executeTransfer()} disabled={transferPreview.totalCount === 0 || Boolean(busy)}>
+                    {busy === 'transfer' ? '转移中…' : '确认转移'}
+                  </Button>
+                </div>
+              )}
+            </ProfileSection>
+          {operator && <UserActivityOverview userId={selected.user_id} role={selected.role} email={selected.email}
+            operatorId={operator.userId} sessionId={operator.sessionId} revision={auditRevision} />}
+        </div>
+      </article>}
       </div>
 
       <Dialog
@@ -669,106 +806,6 @@ export function UserManager() {
               </label>
           </form>
       </Dialog>
-
-      {selected && (
-        <Dialog
-          open
-          onOpenChange={(open) => { if (!open && !busy) closeManager() }}
-          title={<span className="flex items-center gap-2">{displayName(selected)}<Badge tone={selected.disabled ? 'neutral' : 'success'}>{selected.disabled ? '已停用' : '正常'}</Badge></span>}
-          description="编辑资料、账号状态和楼宇任务归属。"
-          size="lg"
-          dismissible={!busy}
-        >
-          <div className="-mx-5 -my-4">
-            <form onSubmit={(event) => void saveProfile(event)} className="border-b border-slate-100 p-6">
-              <h3 className="text-sm font-semibold text-slate-900">基本资料与角色</h3>
-              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field label="中文名" field="chinese_name" form={editForm} setForm={setEditForm} />
-                <Field label="英文名" field="full_name" form={editForm} setForm={setEditForm} />
-                <Field label="邮箱 *" field="email" form={editForm} setForm={setEditForm} required type="email" />
-                <Field label="手机号 *" field="phone" form={editForm} setForm={setEditForm} required type="tel" />
-                <Field label="性别" field="gender" form={editForm} setForm={setEditForm} />
-                <Field label="职位" field="title" form={editForm} setForm={setEditForm} />
-                <Field label="分机号" field="internal_number" form={editForm} setForm={setEditForm} />
-                <RoleField form={editForm} setForm={setEditForm} />
-              </div>
-              <div className="mt-5 flex justify-end">
-                <Button type="submit" disabled={Boolean(busy)}>
-                  {busy === 'profile'
-                    ? '保存中…'
-                    : selected.role !== editForm.role
-                      ? `保存并设为${getUserRoleLabel(editForm.role)}`
-                      : '保存资料'}
-                </Button>
-              </div>
-            </form>
-
-            <section className="border-b border-slate-100 p-6">
-              <h3 className="text-sm font-semibold text-slate-900">账号安全</h3>
-              <p className="mt-1 text-sm text-slate-500">停用不会删除历史填报、审计记录或楼宇任务。</p>
-              <div className="mt-4 flex flex-wrap gap-3">
-                <Button type="button" variant="secondary" onClick={() => void handleResetPassword()} disabled={Boolean(busy)}>
-                  {busy === 'password' ? '生成中…' : '生成临时密码'}
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => void toggleStatus()}
-                  disabled={Boolean(busy)}
-                  variant={selected.disabled ? 'secondary' : 'danger'}
-                >
-                  {busy === 'status' ? '处理中…' : selected.disabled ? '重新启用账号' : '停用账号'}
-                </Button>
-              </div>
-            </section>
-
-            <section className="p-6">
-              <h3 className="text-sm font-semibold text-slate-900">转移当前及未来任务</h3>
-              <p className="mt-1 text-sm text-slate-500">只调整任务负责人，不修改已经提交的历史季度数据。</p>
-              <div className="mt-4 grid gap-4 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] p-4 sm:grid-cols-[1fr_auto]">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700">
-                    接收人
-                    <select
-                      value={transferTarget}
-                      onChange={(event) => {
-                        setTransferTarget(event.target.value)
-                        setTransferPreview(null)
-                      }}
-                      className="mt-1.5 h-[var(--cd-control-height-md)] w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-sm outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
-                    >
-                      <option value="">请选择接收人</option>
-                      {rows.filter((row) => row.user_id !== selected.user_id && !row.disabled).map((row) => (
-                        <option key={row.user_id} value={row.user_id}>{displayName(row)} · {getUserRoleLabel(row.role)}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="mt-3 flex flex-wrap gap-5 text-sm text-slate-600">
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={includeStock} onChange={(event) => { setIncludeStock(event.target.checked); setTransferPreview(null) }} />存量楼宇任务</label>
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={includeFuture} onChange={(event) => { setIncludeFuture(event.target.checked); setTransferPreview(null) }} />当前及未来供应任务</label>
-                  </div>
-                </div>
-                <div className="flex items-end">
-                  <Button type="button" variant="secondary" onClick={() => void previewTransfer()} disabled={!transferTarget || (!includeStock && !includeFuture) || Boolean(busy)}>
-                    {busy === 'preview' ? '统计中…' : '核对任务'}
-                  </Button>
-                </div>
-              </div>
-
-              {transferPreview && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] px-4 py-3">
-                  <div className="text-sm text-[var(--cd-color-text-primary)]">
-                    将转移 <strong>{transferPreview.totalCount}</strong> 项任务
-                    <span className="ml-2 text-blue-700">存量 {transferPreview.stockCount} · 未来供应 {transferPreview.futureCount}</span>
-                  </div>
-                  <Button type="button" onClick={() => void executeTransfer()} disabled={transferPreview.totalCount === 0 || Boolean(busy)}>
-                    {busy === 'transfer' ? '转移中…' : '确认转移'}
-                  </Button>
-                </div>
-              )}
-            </section>
-          </div>
-        </Dialog>
-      )}
 
       {oneTimeCredential && (
         <Dialog

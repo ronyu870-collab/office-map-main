@@ -33,6 +33,8 @@ export type RoadmapProject = {
   summary: string;
   detail: string;
   blocker?: string;
+  phaseFocus?: string;
+  overrideRevision?: string;
   links: ReadonlyArray<{ label: string; href: string }>;
   outputs: readonly ProjectId[];
   steps: readonly ProjectStep[];
@@ -44,7 +46,16 @@ export type RoadmapStation = {
   projects: readonly ProjectId[];
 };
 
+export type RoadmapPlanCounts = { readyCount: number; inProgressCount: number; doneCount: number };
+
+export type RoadmapOverride = {
+  project_id: ProjectId; status: string; progress: number; focus: string | null; revision: string;
+};
+
+export type RoadmapOverrideInput = Omit<RoadmapOverride, 'revision'> & { expected_revision: string | null };
+
 export type ProjectRoadmapPayload = {
   stations: readonly RoadmapStation[];
+  planCounts?: Partial<Record<ProjectId, RoadmapPlanCounts>>;
   projects: Readonly<Record<ProjectId, RoadmapProject>>;
 };

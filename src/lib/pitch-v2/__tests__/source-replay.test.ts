@@ -19,8 +19,8 @@ const mock = vi.hoisted(() => ({ ports: {} as PitchDataPort, audit: vi.fn(), ren
 vi.mock('server-only', () => ({}));
 vi.mock('@/src/lib/pitch-v2/http', () => ({
   pitchJson: (body: unknown, status = 200) => Response.json(body, { status }),
-  withPitchRequest: (handler: (context: unknown) => Promise<Response>) => (request: Request) =>
-    handler({ request, client: {}, actor: { actorId: mock.actorId }, ports: () => mock.ports }),
+  withPitchRequest: (handler: (context: unknown, summarize: () => void) => Promise<Response>) => (request: Request) =>
+    handler({ request, client: {}, actor: { actorId: mock.actorId }, ports: () => mock.ports }, () => {}),
 }));
 vi.mock('@/src/lib/pitch/visual-data/stacking-delivery', () => ({ withAuditedStackingDelivery: mock.audit }));
 vi.mock('../download', () => ({ renderDownload: mock.render }));

@@ -8,10 +8,10 @@ import { DAYS_PER_RENT_MONTH, YUAN_PER_WAN } from '../cost-model';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 
 const mock = vi.hoisted(() => ({
-  rpc: vi.fn(), verifyIdentity: vi.fn(), authority: vi.fn(), verifyAuthority: vi.fn(), classic: vi.fn(),
+  rpc: vi.fn(), verifyIdentity: vi.fn(), authority: vi.fn(), verifyAuthority: vi.fn(), classic: vi.fn(), audit: vi.fn(),
 }));
 vi.mock('server-only', () => ({}));
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc: mock.rpc }) }));
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc: mock.rpc, from: () => ({ insert: mock.audit }) }) }));
 vi.mock('@/src/lib/business-core', () => ({ verifyQueryIdentity: mock.verifyIdentity, loadDataAuthority: mock.authority }));
 vi.mock('../server-data', () => ({ checkPitchAuthority: mock.verifyAuthority }));
 vi.mock('@/src/lib/pitch/workspace/http', () => ({ handleWorkspaceRequest: mock.classic }));
@@ -57,17 +57,23 @@ beforeEach(() => {
   mock.verifyIdentity.mockResolvedValue({ actorId: uuid, effectiveUserId: uuid, sessionId: session, expiresAt: Date.now() + 60_000 });
   mock.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'] });
   mock.verifyAuthority.mockResolvedValue(undefined);
+  mock.audit.mockResolvedValue({ error: null });
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks(); });
 
 describe('V2 对客分享', () => {
-  it('拒绝浏览器草稿和伪造的标记，不调用任何写入', async () => {
+  it('拒绝浏览器草稿和伪造的标记，只记录已核验账号的拒绝结果', async () => {
     expect((await POST(request({}, { auth: false }))).status).toBe(401);
     expect((await POST(request({}, { origin: 'https://unrelated.example' }))).status).toBe(403);
     expect((await POST(request({ clientApproved: false }))).status).toBe(403);
     const deck = { ...createSampleSiteSelectionDeck(), restrictedSource: undefined };
     expect((await POST(request({ deck }))).status).toBe(403);
     expect(mock.rpc).not.toHaveBeenCalled();
+    expect(mock.audit).toHaveBeenCalledTimes(3);
+    expect(mock.audit).toHaveBeenCalledWith(expect.objectContaining({ user_id: uuid, auth_session_id: session,
+      action_type: 'PITCH_SHARE_CREATE', module: 'pitch', target_name: '客户分享链接',
+      details: expect.objectContaining({ outcome: 'denied' }) }));
+    expect(JSON.stringify(mock.audit.mock.calls)).not.toContain('sourceProject');
   });
 
   it.each(['内部 Colliers AI 成交', '普通销控', '测试素材'])('拒绝含 %s 的已保存项目', async source => {
@@ -108,6 +114,7 @@ describe('V2 对客分享', () => {
     expect(await result.json()).toEqual(receipt);
     expect(await (await POST(request())).json()).toEqual(receipt);
     expect(receipts.size).toBe(1);
+    expect(mock.audit).not.toHaveBeenCalled();
     const write = mock.rpc.mock.calls.find(([name]) => name === 'pitch_workspace_v2_share_create')![1];
     expect(write.p_snapshot.slides[0].marks[0].media.src).toMatch(/^data:image\/webp;base64,/);
     expect(JSON.stringify(write.p_snapshot)).not.toContain('speakerNotes');

@@ -1,3 +1,4 @@
+import { writeCoreAudit } from '@/src/lib/audit/coreEvents';
 import { bindRankingIntent, rankResultFromArchive, readRankingIntent } from './rankingIntent';
 import { attachSemanticExecution, prepareSemanticExecution } from '../query/semanticExecution';
 import { buildingRentAndHeightTarget, buildingLocationTarget } from '../query/buildingIntent';
@@ -1255,6 +1256,11 @@ export async function handleAgentSubmission(request: Request, dependencies: Depe
       await audit.append(requestId, 'correction', { reason: 'authorization_changed_before_response',
         failureCode: 'access_denied', delivery: 'not_sent' });
       return json({ status: 'denied', requestId, failureCode: 'access_denied', error: '查询权限已变化，结果未交付。' }, 403);
+    }
+    if (researchTouched && researchAnswer) {
+      await writeCoreAudit(client, { action: 'RESEARCH_AI_GENERATE', module: 'research', target: 'AI 研究报告',
+        actorId: actor.actorId, sessionId: actor.sessionId, targetId: execution.result?.resultId, attemptId: requestId,
+        operation: 'generate' }, 'success', 200);
     }
     return response;
   } catch (error) {

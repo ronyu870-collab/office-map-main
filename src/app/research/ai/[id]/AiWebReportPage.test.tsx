@@ -56,13 +56,13 @@ it('prioritizes the brochure matrix and reuses authorized report Excel and PNG a
   expect(screen.getByRole('table', { name: '楼书条款对比' })).toHaveTextContent('合成大厦');
   fireEvent.click(screen.getByRole('button', { name: '客户版 Excel' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有导出权限');
-  expect(api.excel).toHaveBeenCalledWith(base.id, reference, expect.any(AbortSignal), 'client');
+  expect(api.excel).toHaveBeenCalledWith(base.id, reference, expect.any(AbortSignal), 'client', true);
   fireEvent.click(reportTabs.getByRole('tab', { name: '季度行情' }));
   expect(screen.queryByRole('button', { name: '客户版 Excel' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('来源数据已变化');
   fireEvent.click(screen.getByRole('button', { name: '下载图片' }));
-  expect(api.png).toHaveBeenCalledWith(base.id, reference, 1, expect.any(AbortSignal));
+  expect(api.png).toHaveBeenCalledWith(base.id, reference, 1, expect.any(AbortSignal), true);
 });
 
 it('retains the citation figure for older saved conversations', async () => {

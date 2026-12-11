@@ -8,6 +8,7 @@
  * In CI, --operations --skip-promptfoo runs local delivery and rollout regressions.
  */
 import assert from 'node:assert/strict';
+import { installCoreAuditFixture } from './core-audit-fixture.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, link, mkdtemp, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -306,6 +307,7 @@ async function seed(db) {
   for (const { id, sessionId } of [denied, aggregateOnly]) {
     await sql.query('insert into auth.sessions(id,user_id) values($1,$2)', [sessionId, id]);
   }
+  await installCoreAuditFixture(sql);
   await loadAuditPrerequisites(db);
   await applyAdminOnly(db);
   await addSnapshotFixture(db);
@@ -1049,6 +1051,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
   await scenario(6, async () => {
     const data = await download(page, floor.answer, '楼层与单元分布', ['E2E-PRIVATE-1002', 713.29], directory);
     assert.equal(data.conversationId, floor.submitted.conversationId);
+    const { rows: [audit] } = await sql.query(`select exists(select from public.audit_logs
+      where user_id=$1 and action_type='AI_ARTIFACT_DOWNLOAD' and request_source='server'
+      and auth_session_id is not null and module='ai' and target_name='AI 产物文件'
+      and details @> '{"operation":"export","format":"xlsx","outcome":"success"}'::jsonb) as recorded`, [OWNER]);
+    assert.ok(audit.recorded, 'The Excel download must leave a server audit record');
     assert.match(data.evidence.digest, /^[0-9a-f]{64}$/);
     const digest = (data.evidence.digest[0] === '0' ? '1' : '0') + data.evidence.digest.slice(1);
     await rejected(apiRequest(app, owner, '/export', 'POST', { ...data, evidence: { ...data.evidence, digest } }),

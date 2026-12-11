@@ -69,3 +69,29 @@ describe('audit translator business semantics', () => {
     }
   });
 });
+
+describe('core module events in plain Chinese', () => {
+  it.each([
+    'PPT_STUDIO_EXPORT', 'PITCH_EXPORT', 'PITCH_SHARE_CREATE', 'PITCH_SHARE_UPDATE', 'PITCH_SHARE_REVOKE',
+    'PPT_TEAM_SLIDE_MUTATION', 'PPT_TEAM_SLIDE_DELETE', 'PITCH_WORKSPACE_MUTATION', 'PITCH_WORKSPACE_DELETE',
+    'RESEARCH_REPORT_EXPORT', 'RESEARCH_AI_GENERATE', 'AI_CONFIG_UPDATE', 'AI_GRANT_UPDATE', 'AI_ARTIFACT_DOWNLOAD',
+    'AI_KNOWLEDGE_MUTATION',
+  ])('describes %s in Chinese with and without summary fields', action => {
+    for (const outcome of ['success', 'failed', 'denied']) {
+      const wording = parseAuditLog(action, { outcome });
+      expect(wording).toMatch(/\p{Script=Han}/u);
+      expect(wording).not.toMatch(/undefined|[A-Z]+_[A-Z_]+/);
+      if (outcome === 'failed') expect(wording).toContain('失败');
+      if (outcome === 'denied') expect(wording).toContain('被拒绝');
+    }
+  });
+
+  it('shows the title, pages, grant recipient and safe operation result', () => {
+    expect(parseAuditLog('PPT_STUDIO_EXPORT', { format: 'pptx', page_count: 12, target_name: '国贸三期选址建议' }))
+      .toBe('导出了 PPT《国贸三期选址建议》（12 页）');
+    expect(parseAuditLog('AI_GRANT_UPDATE', { target_name: '张三', grant_enabled: false }))
+      .toBe('撤销了张三的 AI 访问权限');
+    expect(parseAuditLog('AI_ARTIFACT_DOWNLOAD', { operation: 'original', format: 'pdf' }))
+      .toBe('下载了 PDF AI 参考资料原件');
+  });
+});

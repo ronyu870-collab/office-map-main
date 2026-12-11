@@ -43,3 +43,17 @@
 .ai-control-center .cc-tool-actions { margin: 8px 0 12px; }
 .ai-control-center .cc-tool { min-height: 44px; overflow-wrap: anywhere; }
 .ai-control-center .cc-tool small { display: block; color: var(--cd-color-text-secondary); font-size: 12px; }
+
+.ai-control-center .cc-navigation { margin-block: 4px 12px; }
+.ai-control-center .cc-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-control-center .cc-tabs > button, .ai-control-center .cc-subtabs > button { min-height: 44px; white-space: normal; }
+.ai-control-center .cc-more { margin-inline-start: auto; }
+.ai-control-center .cc-subtabs:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 0; }
+.ai-control-center .cc-subtabs [aria-pressed="true"], .ai-control-center .cc-more[data-current] {
+  background: var(--cd-color-brand-soft);
+  color: var(--cd-color-brand);
+  border-color: var(--cd-color-brand);
+}
+@media (max-width: 639px) {
+  .ai-control-center .cc-more { margin-inline-start: 0; }
+}

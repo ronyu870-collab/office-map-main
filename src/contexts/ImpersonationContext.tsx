@@ -160,7 +160,10 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       }),
       signal,
     });
-    if (!audit.ok) throw new Error('无法记录模拟操作，请重试');
+    if (!audit.ok) {
+      const body = audit.status === 403 ? await audit.json().catch(() => ({})) : {};
+      throw new Error(typeof body.error === 'string' ? body.error : '无法记录模拟操作，请重试');
+    }
     await assertCurrentCredential();
 
     const stored: ImpersonationStoredState = {

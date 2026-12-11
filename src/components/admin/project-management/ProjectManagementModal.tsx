@@ -1,11 +1,14 @@
 'use client';
 
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Check, X } from 'lucide-react';
 
+import { useAdminEditProtection } from '@/src/components/admin/AdminEditProtection';
+import { Button, Input } from '@/src/components/ui';
+import { devPlanHref } from '@/src/lib/admin/dev-plans/model';
 import { useBodyScrollLock } from '@/src/hooks/useBodyScrollLock';
-import type { ProjectId, ProjectRoadmapPayload, RoadmapStation, StepStatus } from '@/src/types/projectRoadmap';
+import type { ProjectId, ProjectRoadmapPayload, RoadmapStation, RoadmapOverride, RoadmapOverrideInput, StepStatus } from '@/src/types/projectRoadmap';
 
 import styles from './ProjectManagementWorkspace.module.css';
 
@@ -40,7 +43,7 @@ function RelationshipGroup({ direction, ids, projects, onSelect }: {
   );
 }
 
-export function ProjectManagementModal({ id, projects, station, inputs, opener, onSelect, onClose }: {
+export function ProjectManagementModal({ id, projects, station, inputs, opener, onSelect, onClose, showPlans, onSave }: {
   id: ProjectId;
   projects: ProjectRoadmapPayload['projects'];
   station: RoadmapStation;
@@ -48,6 +51,8 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
   opener: HTMLButtonElement;
   onSelect: (id: ProjectId) => void;
   onClose: () => void;
+  showPlans?: boolean;
+  onSave?: (input: RoadmapOverrideInput, signal: AbortSignal) => Promise<RoadmapOverride>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -55,6 +60,54 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
   const backdropPressed = useRef(false);
   const headingId = useId();
   const project = projects[id];
+
+  const { register } = useAdminEditProtection();
+  const [draft, setDraft] = useState<{ status: string; progress: string; focus: string } | null>(null);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const dirty = draft !== null && (draft.status.trim() !== project.status
+    || draft.progress !== String(project.progress) || draft.focus.trim() !== (project.phaseFocus ?? ''));
+
+  useEffect(() => {
+    if (!dirty && !saving) return;
+    return register(Symbol('roadmap-progress'), async () => !saving && window.confirm('项目状态尚未保存，放弃修改并离开？'));
+  }, [dirty, register, saving]);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  function discard(action: () => void) {
+    if (request.current || (dirty && !window.confirm('项目状态尚未保存，放弃修改？'))) return;
+    setDraft(null);
+    setError('');
+    setMessage('');
+    action();
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!draft || !dirty || !onSave || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      await onSave({
+        project_id: id, status: draft.status.trim(), progress: Number(draft.progress),
+        focus: draft.focus.trim() || null, expected_revision: project.overrideRevision ?? null,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      setDraft(null);
+      setMessage('项目状态已保存');
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '暂时无法保存项目状态');
+    } finally {
+      if (!controller.signal.aborted) setSaving(false);
+      request.current = null;
+    }
+  }
 
   useBodyScrollLock(true);
 
@@ -80,11 +133,11 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
       aria-labelledby={headingId}
       onCancel={event => {
         event.preventDefault();
-        onClose();
+        discard(onClose);
       }}
       onPointerDown={event => { backdropPressed.current = event.target === event.currentTarget; }}
       onClick={event => {
-        if (backdropPressed.current && event.target === event.currentTarget) onClose();
+        if (backdropPressed.current && event.target === event.currentTarget) discard(onClose);
         backdropPressed.current = false;
       }}
     >
@@ -97,8 +150,9 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
               <span className={styles.dialogStatus}>{project.status}</span>
             </div>
           </div>
-          {project.links.length > 0 && (
+          {(project.links.length > 0 || showPlans) && (
             <div className={styles.directLinks}>
+              {showPlans && <Link href={devPlanHref(undefined, id)} prefetch={false}>查看关联开发计划<ArrowRight aria-hidden="true" size={15} /></Link>}
               {project.links.map(link => (
                 <Link key={link.href} href={link.href} prefetch={false}>
                   {link.label}<ArrowUpRight aria-hidden="true" size={15} />
@@ -106,16 +160,41 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
               ))}
             </div>
           )}
-          <button className={styles.dialogClose} type="button" aria-label="关闭详情" onClick={onClose}>
+          <button className={styles.dialogClose} type="button" aria-label="关闭详情" onClick={() => discard(onClose)}>
             <X aria-hidden="true" size={21} />
           </button>
         </header>
 
         <div ref={contentRef} className={styles.dialogScroll}>
+          <section className={styles.currentState} aria-label="项目状态">
+            <div className={styles.stateHeader}>
+              <div><h3>当前状态</h3><p>估计进度 {project.progress}%</p></div>
+              {onSave && !draft && <Button variant="secondary" type="button" className="min-h-11"
+                onClick={() => {
+                  setMessage('');
+                  setDraft({ status: project.status, progress: String(project.progress), focus: project.phaseFocus ?? '' });
+                }}>编辑状态</Button>}
+            </div>
+            {!draft && <p><strong>阶段重点</strong> · {project.phaseFocus ?? project.steps.find(step => step.status === 'current' || step.status === 'repair')?.detail ?? project.summary}</p>}
+            {draft && <form className={styles.editState} onSubmit={event => void submit(event)}>
+              <label>状态<Input required maxLength={60} value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })} /></label>
+              <label>估计进度（%）<Input required type="number" min={0} max={100} step={1} value={draft.progress} onChange={event => setDraft({ ...draft, progress: event.target.value })} /></label>
+              <div className={styles.editFocus}>
+                <label htmlFor={`${headingId}-focus`}>阶段重点</label>
+                <textarea id={`${headingId}-focus`} maxLength={600} rows={3} value={draft.focus} onChange={event => setDraft({ ...draft, focus: event.target.value })} />
+              </div>
+              <div className={styles.editActions}>
+                <Button variant="secondary" type="button" className="min-h-11" disabled={saving} onClick={() => discard(() => {})}>取消</Button>
+                <Button type="submit" className="min-h-11" disabled={saving || !dirty || !draft.status.trim() || !draft.progress}>{saving ? '正在保存…' : '保存状态'}</Button>
+              </div>
+            </form>}
+            {error && <p role="alert" className={styles.stateError}>{error}</p>}
+            {message && <p role="status">{message}</p>}
+          </section>
           <section className={styles.flow} aria-label="板块流向">
             {inputs.length > 0 && (
               <>
-                <RelationshipGroup direction="upstream" ids={inputs} projects={projects} onSelect={onSelect} />
+                <RelationshipGroup direction="upstream" ids={inputs} projects={projects} onSelect={next => discard(() => onSelect(next))} />
                 <ArrowRight className={styles.flowArrow} aria-hidden="true" size={18} />
               </>
             )}
@@ -130,7 +209,7 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
             {project.outputs.length > 0 && (
               <>
                 <ArrowRight className={styles.flowArrow} aria-hidden="true" size={18} />
-                <RelationshipGroup direction="downstream" ids={project.outputs} projects={projects} onSelect={onSelect} />
+                <RelationshipGroup direction="downstream" ids={project.outputs} projects={projects} onSelect={next => discard(() => onSelect(next))} />
               </>
             )}
           </section>

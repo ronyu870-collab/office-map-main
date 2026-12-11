@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { supabase } from '@/src/services/supabaseClient';
-import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { useStartUserSimulation } from './useStartUserSimulation';
 import { Button, LoadingState } from '@/src/components/ui';
-import type { UserRole } from '@/src/types/auth';
+import { getUserRoleLabel, type UserRole } from '@/src/types/auth';
 
 interface UserEntry {
   user_id: string;
@@ -46,9 +46,7 @@ export function ImpersonationPanel({ operatorUserId }: { operatorUserId: string 
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(DISPLAY_BATCH_SIZE);
-  const [transition, setTransition] = useState<{ targetId: string } | { error: string } | null>(null);
-  const pending = useRef<AbortController | null>(null);
-  const { startImpersonation } = useImpersonation();
+  const { simulate, entering, error } = useStartUserSimulation(operatorUserId);
 
   useEffect(() => {
     const request = new AbortController();
@@ -59,8 +57,6 @@ export function ImpersonationPanel({ operatorUserId }: { operatorUserId: string 
     return () => request.abort();
   }, [operatorUserId, retry]);
 
-  useEffect(() => () => pending.current?.abort(), []);
-
   const filtered = useMemo(() => {
     if (directory.status !== 'ready') return [];
     const query = search.trim().toLowerCase();
@@ -68,23 +64,6 @@ export function ImpersonationPanel({ operatorUserId }: { operatorUserId: string 
       !query || [user.chinese_name, user.full_name, user.email].some(value => value?.toLowerCase().includes(query))
     ));
   }, [directory, operatorUserId, search]);
-
-  async function handleSelect(user: UserEntry) {
-    if (pending.current || user.user_id === operatorUserId) return;
-    if (!window.confirm(`确定要模拟 ${user.chinese_name || user.full_name || user.email} 吗？\n\n模拟期间将以该用户身份浏览，所有操作为只读。`)) return;
-    const request = new AbortController();
-    pending.current = request;
-    setTransition({ targetId: user.user_id });
-    try {
-      await startImpersonation(user.user_id, operatorUserId, request.signal);
-    } catch (error) {
-      if (!request.signal.aborted) setTransition({ error: error instanceof Error ? error.message : '进入模拟失败，请重试' });
-    } finally {
-      if (pending.current === request) pending.current = null;
-    }
-  }
-
-  const entering = transition && 'targetId' in transition ? transition.targetId : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 p-4 sm:p-6">
@@ -107,7 +86,7 @@ export function ImpersonationPanel({ operatorUserId }: { operatorUserId: string 
         />
       </div>
 
-      {transition && 'error' in transition && <p role="alert" className="shrink-0 text-sm text-[var(--cd-color-danger)]">{transition.error}</p>}
+      {error && <p role="alert" className="shrink-0 text-sm text-[var(--cd-color-danger)]">{error}</p>}
       {directory.status === 'loading' ? (
         <LoadingState label="正在读取用户目录" rows={0} className="py-10" />
       ) : directory.status === 'error' ? (
@@ -125,11 +104,11 @@ export function ImpersonationPanel({ operatorUserId }: { operatorUserId: string 
                     <div className="min-w-0 text-sm">
                       <p className="break-words font-medium">{user.chinese_name || user.full_name || '—'}</p>
                       <p className="break-words text-[var(--cd-color-text-secondary)] sm:hidden">{user.email}</p>
-                      <p className="text-[var(--cd-color-text-secondary)] sm:hidden">{user.role}</p>
+                      <p className="text-[var(--cd-color-text-secondary)] sm:hidden">{getUserRoleLabel(user.role)}</p>
                     </div>
                     <p className="hidden break-words text-sm text-[var(--cd-color-text-secondary)] sm:block">{user.email}</p>
-                    <p className="hidden text-sm text-[var(--cd-color-text-secondary)] sm:block">{user.role}</p>
-                    <Button variant="secondary" size="sm" className="min-h-11 whitespace-nowrap sm:min-h-0" disabled={Boolean(entering)} onClick={() => void handleSelect(user)}>
+                    <p className="hidden text-sm text-[var(--cd-color-text-secondary)] sm:block">{getUserRoleLabel(user.role)}</p>
+                    <Button variant="secondary" size="sm" className="min-h-11 whitespace-nowrap sm:min-h-0" disabled={Boolean(entering)} onClick={() => void simulate({ id: user.user_id, name: user.chinese_name || user.full_name || user.email })}>
                       {entering === user.user_id ? '正在进入…' : '模拟此用户'}
                     </Button>
                   </li>

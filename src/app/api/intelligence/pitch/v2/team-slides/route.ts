@@ -55,7 +55,7 @@ export const POST = withPitchTeamSession(async ({ client, request, userId, sessi
   const receipt = saveReceipt.safeParse(data);
   if (!receipt.success || receipt.data.id !== input.data.id) return failed();
   return pitchJson({ id: receipt.data.id, slide, canDelete: true, referenceProfile: reference }, receipt.data.created ? 201 : 200);
-});
+}, { action: 'PPT_TEAM_SLIDE_MUTATION', module: 'ppt-studio', target: '团队范例', transactionAudited: true });
 
 export const DELETE = withPitchTeamSession(async ({ client, request, userId, sessionId }) => {
   const id = z.uuid().safeParse(new URL(request.url).searchParams.get('id'));
@@ -68,4 +68,4 @@ export const DELETE = withPitchTeamSession(async ({ client, request, userId, ses
   const receipt = removeReceipt.safeParse(data);
   if (!receipt.success || receipt.data.id !== id.data) return failed();
   return pitchJson({ id: receipt.data.id });
-});
+}, { action: 'PPT_TEAM_SLIDE_DELETE', module: 'ppt-studio', target: '团队范例', transactionAudited: true });

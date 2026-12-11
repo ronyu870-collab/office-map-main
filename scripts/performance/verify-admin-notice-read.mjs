@@ -111,7 +111,7 @@ try {
       }, { origin: base.origin, session });
       const page = await context.newPage();
       page.setDefaultTimeout(9000);
-      const adminUrl = new URL('/admin?section=notice', base).href;
+      const adminUrl = new URL('/admin?section=operations&tab=notice', base).href;
       const homeUrl = new URL('/', base).href;
       await page.goto(adminUrl);
       if (mode === 'viewer') {
@@ -187,7 +187,7 @@ try {
       let sameSectionPrompted = false;
       const dismissSameSectionPrompt = async dialog => { sameSectionPrompted = true; await dialog.dismiss(); };
       page.on('dialog', dismissSameSectionPrompt);
-      await selectSection('系统公告');
+      await selectSection('运营与反馈');
       page.off('dialog', dismissSameSectionPrompt);
       assert.equal(sameSectionPrompted, false, 'selecting the current section is not leaving');
       assert.equal(await draft.inputValue(), pendingDraft);
@@ -211,13 +211,15 @@ try {
       await selectSection('用户管理');
       await page.waitForURL(usersUrl);
       assert.equal((await discardAccepted).type, 'confirm');
-      await selectSection('系统公告');
+      await selectSection('运营与反馈');
+      const noticeTab = page.getByRole('tab', { name: '首页公告', exact: true });
+      await (width === 390 ? noticeTab.tap() : noticeTab.click());
       await page.waitForURL(adminUrl);
       assert.equal(await draft.inputValue(), '', 'discarding must remove the recoverable draft');
 
       await draft.fill(pendingDraft);
       await page.goBack();
-      await page.waitForURL(usersUrl);
+      await page.waitForURL(new URL('/admin?section=operations', base).href);
       await page.goForward();
       await page.waitForURL(adminUrl);
       assert.equal(await draft.inputValue(), pendingDraft, 'same-document browser back and forward must preserve the draft');

@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackPanel } from '../FeedbackPanel';
 import IssueManager from '../admin/IssueManager';
 
-const fixture = vi.hoisted(() => ({ list: vi.fn(), open: vi.fn(), reply: vi.fn(), adminReply: vi.fn(), log: vi.fn() }));
+const fixture = vi.hoisted(() => ({ list: vi.fn(), open: vi.fn(), reply: vi.fn(), adminReply: vi.fn(), convert: vi.fn(), log: vi.fn() }));
 vi.mock('@/src/services/feedbackThread', async importOriginal => ({ ...await importOriginal<object>(), openFeedbackThread: fixture.open }));
 vi.mock('@/src/services/feedbackApi', () => ({ getMyFeedback: fixture.list, addFeedbackComment: fixture.reply, createFeedback: vi.fn(), reopenFeedback: vi.fn(), uploadFeedbackImage: vi.fn() }));
 vi.mock('@/src/services/feedbackAdminApi', () => ({ getAdminFeedbackIssues: fixture.list, adminReplyToFeedback: fixture.adminReply, createAdminFeedback: vi.fn(), deleteAdminFeedback: vi.fn(), updateAdminFeedbackPriority: vi.fn(), updateAdminFeedbackStatus: vi.fn() }));
+vi.mock('@/src/services/devPlanApi', () => ({ convertFeedbackToDevPlan: fixture.convert }));
 vi.mock('@/src/services/adminApi', () => ({ uploadIssueImage: vi.fn() }));
 vi.mock('@/src/utils/audit', () => ({ logAction: fixture.log }));
 
@@ -65,8 +66,18 @@ describe('反馈写入回执与沟通记录回读', () => {
     fireEvent.change(screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。'), { target: { value: '管理员回复' } });
     fireEvent.click(screen.getByRole('button', { name: '回复并开始处理' }));
     expect(await screen.findByText(comment.content)).toBeVisible();
-    expect(within(screen.getByRole('main')).getByLabelText('状态')).toHaveValue('in_progress');
+    expect(within(screen.getByRole('region', { name: '反馈详情' })).getByLabelText('状态')).toHaveValue('in_progress');
     expect(fixture.adminReply).toHaveBeenCalledExactlyOnceWith({ issueId: issue.id, content: '管理员回复', images: [], nextStatus: 'in_progress' });
     expect(fixture.log).toHaveBeenCalledWith('admin@example.test', 'FEEDBACK_STATUS_CHANGED', { issue_id: issue.id, old_status: 'open', new_status: 'in_progress' });
   });
+});
+
+it('opens a converted development plan from the feedback details', async () => {
+  fixture.convert.mockResolvedValue({ id: 'plan-42' });
+  render(<IssueManager adminEmail="admin@example.test" />);
+  fireEvent.click(await screen.findByRole('button', { name: /隔离反馈/ }));
+  fireEvent.click(screen.getByRole('button', { name: '转为开发计划' }));
+  const link = await screen.findByRole('link', { name: '已转入开发计划，去查看' });
+  expect(link).toHaveAttribute('href', '/admin?section=pm&tab=plans&plan=plan-42');
+  expect(fixture.convert).toHaveBeenCalledExactlyOnceWith(issue.id);
 });

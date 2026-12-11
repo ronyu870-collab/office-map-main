@@ -13,8 +13,8 @@ const overview=()=>({allowed:true,asOf:now,from:now,to:now,bucket:'hour',metrics
 beforeEach(()=>{Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});});
 afterEach(()=>{cleanup();vi.useRealTimers();vi.clearAllMocks();Object.defineProperty(navigator,'locks',{value:undefined,configurable:true});});
 describe('AI management workspace lifecycle and safe states',()=>{
- it('uses nine real tabs, shows unknown usage without fake model health, and reads operations only after authority',async()=>{
-  render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');expect(screen.getByRole('navigation',{name:'AI 管理标签'}).querySelectorAll('button')).toHaveLength(9);
+ it('shows five primary views and a separate more control, shows unknown usage without fake model health, and reads operations only after authority',async()=>{
+  render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');expect(screen.getByRole('navigation',{name:'AI 管理标签'}).querySelector('.cc-tabs')?.querySelectorAll('button')).toHaveLength(6);
   expect(request.mock.calls.map(c=>c[1].action)).toEqual(['read','overview','budget']);expect(screen.getAllByText(/未配置/).length).toBeGreaterThan(0);expect(screen.queryByText('正常')).toBeNull();
  });
  it('does not fetch operational statistics for a model-only operator',async()=>{
@@ -40,7 +40,10 @@ describe('AI management workspace lifecycle and safe states',()=>{
  });
  it('a secondary tab reads once, retries only the lock, takes over polling and releases it when hidden',async()=>{
   vi.useFakeTimers();let available=false,released=false;
-  const lock=vi.fn(async(_name:string,_options:unknown,callback:(lock:object|null)=>Promise<void>)=>{await callback(available?{}:null);if(available)released=true;});
+  const lock=vi.fn(async(_name:string,options:LockOptions,callback:(lock:object|null)=>Promise<void>)=>{
+   if(options.ifAvailable&&options.signal)throw new DOMException('Incompatible lock options','NotSupportedError');
+   await callback(available?{}:null);if(available)released=true;
+  });
   Object.defineProperty(navigator,'locks',{value:{request:lock},configurable:true});
   render(<ManagementConsole scope={scope}/>);await act(async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();});
   const initial=request.mock.calls.length;expect(initial).toBe(3);
@@ -67,4 +70,52 @@ describe('AI management workspace lifecycle and safe states',()=>{
   fireEvent.change(input,{target:{value:''}});expect(input).toHaveFocus();expect(input).toHaveValue('');
  });
 
+});
+
+it('preselects only the linked account after the grants permission is verified', async () => {
+ const target='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ request.mockImplementation(async (_scope,input) => input.action==='read' ? {...read(),capabilities:['operations:read','grants:write']} : {
+  allowed:true,users:[{id:target,name:'合成同事',role:'editor',management:null,query:null,audit_read:null,audit_export:null,lease:null,business:null,knowledge:null}],
+ });
+ render(<ManagementConsole scope={scope} initialGrantsSearch={target}/>);
+ await screen.findByRole('group',{name:'合成同事 的独立资格'});
+ expect(screen.getByRole('button',{name:'权限管理'})).toHaveAttribute('aria-current','page');
+ expect(screen.getByLabelText('姓名或完整用户 ID')).toHaveValue(target);
+ expect(screen.queryByLabelText('统计范围')).toBeNull();
+ expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'},{action:'grants',search:target}]);
+});
+
+it('does not send the linked-account query without grants permission', async () => {
+ request.mockResolvedValue({...read(),capabilities:['operations:read']});
+ render(<ManagementConsole scope={scope} initialGrantsSearch={scope.actorId}/>);
+ await screen.findByText('无权限管理 AI 授权。');
+ expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'}]);
+});
+
+it('keeps both model tools and all three advanced tools reachable without adding primary tabs', async () => {
+ request.mockImplementation(async(_scope,input)=>{
+  if(input.action==='read')return read();
+  if(input.action==='registry')return {allowed:true,models:[],tests:[]};
+  if(input.action==='diagnostics')return {allowed:true,asOf:now,rules:[],alerts:[]};
+  if(input.action==='evaluations')return {allowed:true,runs:[]};
+  if(input.action==='history')return {allowed:true,versions:[]};
+  return input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0};
+ });
+ render(<ManagementConsole scope={scope}/>);
+ await screen.findByText('AI 请求');
+ expect(screen.queryByRole('button',{name:'故障诊断'})).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'模型与路由'}));
+ expect(screen.getByRole('button',{name:'模型管理'})).toHaveAttribute('aria-pressed','true');
+ await waitFor(()=>expect(request.mock.calls.some(([,input])=>input.action==='registry')).toBe(true));
+ fireEvent.click(screen.getByRole('button',{name:'路由策略'}));
+ expect(screen.getByRole('button',{name:'路由策略'})).toHaveAttribute('aria-pressed','true');
+ fireEvent.click(screen.getByRole('button',{name:'更多设置'}));
+ for(const [label,action] of [['故障诊断','diagnostics'],['评估测试','evaluations'],['配置记录','history']]){
+  const tool=screen.getByRole('button',{name:label});
+  fireEvent.click(tool);
+  expect(tool).toHaveAttribute('aria-pressed','true');
+  expect(screen.getByRole('button',{name:`更多设置 · ${label}`})).toHaveAttribute('aria-expanded','true');
+  await waitFor(()=>expect(request.mock.calls.some(([,input])=>input.action===action)).toBe(true));
+  await waitFor(()=>expect(screen.getByRole('button',{name:'刷新'})).toBeEnabled());
+ }
 });

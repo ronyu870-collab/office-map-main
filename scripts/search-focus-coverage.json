@@ -266,7 +266,8 @@
   {
     "id": "admin-display-rule-search",
     "roots": [
-      "src/app/admin/display-overrides/page.tsx"
+      "src/app/admin/display-overrides/page.tsx",
+      "src/components/admin/DisplayOverridesPanel.tsx"
     ],
     "file": "src/components/admin/__tests__/administrative-filters.focus.test.tsx",
     "cases": [
@@ -422,7 +423,8 @@
   {
     "id": "admin-display-overrides-focus",
     "roots": [
-      "src/app/admin/display-overrides/page.tsx"
+      "src/app/admin/display-overrides/page.tsx",
+      "src/components/admin/DisplayOverridesPanel.tsx"
     ],
     "file": "src/components/admin/__tests__/dialog-search-continuity.test.tsx",
     "cases": [
@@ -797,6 +799,16 @@
     "file": "src/app/research/aiWebReport.test.tsx",
     "cases": [
       "keeps the hub search input focused with caret and IME across filtering, empty results, and clear"
+    ]
+  },
+  {
+    "id": "admin-development-plan-search",
+    "roots": [
+      "src/components/admin/project-management/dev-plans/DevPlansWorkspace.tsx"
+    ],
+    "file": "src/components/admin/project-management/dev-plans/DevPlansWorkspace.focus.test.tsx",
+    "cases": [
+      "keeps the development plan search focused while results and status change"
     ]
   }
 ]

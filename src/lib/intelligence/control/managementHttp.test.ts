@@ -7,8 +7,9 @@ const actorId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sessionId='bbbbbbbb-bbbb-4b
 const state={version:null,revision:crypto.randomUUID(),paused:false,disabled_providers:[],disabled_models:[],changed_at:new Date().toISOString()};
 const current=(capabilities=['operations:read'])=>({allowed:true,capabilities,state,config:null,models:[],drafts:[]});
 const request=(input:unknown,headers:Record<string,string>={})=>new Request('https://example.invalid/api/intelligence/management',{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(input)});
-const dependencies=(answer:(name:string,args:Record<string,unknown>)=>unknown)=>({client:{rpc:vi.fn((name,args)=>({abortSignal:async()=>({data:answer(name,args),error:null})}))} as unknown as SupabaseClient,digestKey:new Uint8Array(32).fill(2)});
-beforeEach(()=>{identity.mockResolvedValue({actorId,effectiveUserId:actorId,sessionId,expiresAt:Date.now()+3600000});});
+const insert = vi.fn<(row: unknown) => Promise<{ error: null }>>();
+const dependencies=(answer:(name:string,args:Record<string,unknown>)=>unknown)=>({client:{from: () => ({ insert }), rpc:vi.fn((name,args)=>({abortSignal:async()=>({data:answer(name,args),error:null})}))} as unknown as SupabaseClient,digestKey:new Uint8Array(32).fill(2)});
+beforeEach(()=>{insert.mockReset().mockResolvedValue({ error: null });identity.mockResolvedValue({actorId,effectiveUserId:actorId,sessionId,expiresAt:Date.now()+3600000});});
 afterEach(()=>vi.restoreAllMocks());
 describe('management HTTP trusted boundary',()=>{
  it('never accepts a client operator, raw model endpoint, arbitrary SQL or unconfirmed paid test',async()=>{
@@ -48,4 +49,14 @@ describe('management HTTP trusted boundary',()=>{
   const body=await response.json();expect(body.data.run.summary.paidCalls).toBe(0);expect(body.data.run.summary.results.every((r:{state:string})=>r.state==='offline_passed')).toBe(true);
   expect(vi.mocked(deps.client.rpc).mock.calls.map(c=>c[0])).toEqual(['ai_control_manage','ai_control_admin','ai_control_manage']);
  });
+});
+
+it('records a verified but unauthorized AI configuration attempt without logging its reason', async () => {
+ const response = await handleManagement(request({ action: 'emergency', expectedRevision: state.revision,
+   paused: true, disabledProviders: [], disabledModels: [], reason: 'synthetic internal explanation' }), dependencies(() => current()));
+ expect(response.status).toBe(403);
+ expect(insert).toHaveBeenCalledWith(expect.objectContaining({ user_id: actorId, auth_session_id: sessionId,
+   module: 'ai', action_type: 'AI_CONFIG_UPDATE', target_name: 'AI 运行配置',
+   details: expect.objectContaining({ operation: 'emergency', outcome: 'denied' }) }));
+ expect(JSON.stringify(insert.mock.calls)).not.toContain('synthetic internal explanation');
 });

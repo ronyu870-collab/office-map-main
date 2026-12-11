@@ -8,6 +8,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 import sharp from "sharp";
+import { installCoreAuditFixture } from "./core-audit-fixture.mjs";
 import { grantQuery } from "../../supabase/tests/ai-query-authority/database.mjs";
 import { BUILDINGS } from "../../supabase/tests/ai-query-authority/snapshot-fixture.mjs";
 import { grantBusiness, installBusinessFixture } from "../../supabase/tests/ai-business-research/fixture.mjs";
@@ -87,8 +88,7 @@ async function seed() {
   const auditTable = baseSchema.match(/create table public\.audit_logs \([\s\S]*?\n\);/)?.[0];
   assert.ok(auditTable);
   await db.query(auditTable);
-  await db.query('grant insert on public.audit_logs to service_role');
-  await db.query('grant usage on sequence public.audit_logs_id_seq to service_role');
+  await installCoreAuditFixture(db);
   const auditGovernance = await readFile(new URL('20261121105118_audit_2_query_and_session_governance.sql', directory), 'utf8');
   const auditReceipt = auditGovernance.match(/create table public\.audit_operation_receipts [\s\S]*?(?=create function public\.audit_complete_operation)/)?.[0];
   assert.ok(auditReceipt);
@@ -262,6 +262,11 @@ try {
     const audit = await db.query(`select distinct details->>'stage' as stage from public.audit_operation_receipts
       where action_type='STACKING_PLAN_EXPORT' and state='success' order by stage`);
     assert.deepEqual(audit.rows.map(row => row.stage), ['download', 'export']);
+    const { rows: [downloads] } = await db.query(`select count(distinct target_id)::integer as projects
+      from public.audit_logs where user_id=$1 and action_type='PITCH_EXPORT' and request_source='server'
+      and auth_session_id is not null and module='pitch' and target_table='pitch_projects' and target_name='提案文件'
+      and details @> '{"operation":"download","format":"pptx","outcome":"success"}'::jsonb`, [who.id]);
+    assert.ok(downloads.projects >= 4, 'Each flagship PPTX download must leave a server audit record');
   }
 } finally {
   if (server?.exitCode === null) {

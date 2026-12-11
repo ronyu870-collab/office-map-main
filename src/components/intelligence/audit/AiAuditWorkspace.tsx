@@ -69,8 +69,8 @@ function RecordDetails({ selected, directoryAsOf, loadStream, busy, exportRecord
 }
 
 /** Search is explicit: draft edits are not submitted or stored as audit questions. */
-export function AiAuditSearch({ scope }: { scope: AuditScope }) {
-  const [draft, setDraft] = React.useState(initialDraft);
+export function AiAuditSearch({ scope, initialActorId }: { scope: AuditScope; initialActorId?: string }) {
+  const [draft, setDraft] = React.useState(() => ({ ...initialDraft(), actorId: initialActorId && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(initialActorId) ? initialActorId : '' }));
   const [page, setPage] = React.useState<AuditList | null>(null);
   const [applied, setApplied] = React.useState<AuditFilter | null>(null);
   const [selected, setSelected] = React.useState<Selected | null>(null);
@@ -227,17 +227,18 @@ export function AiAuditSearch({ scope }: { scope: AuditScope }) {
   </>;
 }
 
-export function AiAuditWorkspace() {
+export function AiAuditWorkspace({ embedded = false, initialActorId }: { embedded?: boolean; initialActorId?: string } = {}) {
   const { session, status } = useAppSession();
   const { isImpersonating, targetUserId } = useImpersonation();
   const actorId = session?.session.user.id, sessionId = session?.sessionId;
   const allowedIdentity = status === 'authenticated' && isIntelligencePreviewEnabled(session?.role) && actorId && sessionId && session?.user.id === actorId && !isImpersonating && !targetUserId;
   const scope = React.useMemo(() => ({ actorId: actorId ?? '', sessionId: sessionId ?? '' }), [actorId, sessionId]);
-  return <main className={styles.workspace}>
-    <header className={styles.header}><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch?panel=admin">Pitch 模型与素材处理</Link><Link href="/">返回主页</Link></nav></header>
+  const Container = embedded ? 'section' : 'main';
+  return <Container className={embedded ? `${styles.workspace} ${styles.embedded}` : styles.workspace} aria-label={embedded ? 'AI 使用审计' : undefined}>
+    {!embedded && <header className={styles.header}><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch?panel=admin">Pitch 模型与素材处理</Link><Link href="/">返回主页</Link></nav></header>}
     <div className={styles.body}>
-      {allowedIdentity ? <AiAuditSearch key={`${actorId}:${sessionId}`} scope={scope} />
-        : <p role="status">{status === 'loading' ? '正在核对登录状态…' : isImpersonating || targetUserId ? '模拟身份下不能查看提问审计，请退出模拟后再进入。' : 'AI 功能仅供 admin 使用，请使用获准审计的管理员本人账号进入。'}</p>}
+      {allowedIdentity ? <AiAuditSearch key={`${actorId}:${sessionId}`} scope={scope} initialActorId={initialActorId} />
+        : <p role="status">{status === 'loading' ? '正在核对登录状态…' : isImpersonating || targetUserId ? '模拟身份下不能查看提问审计，请退出模拟后再进入。' : embedded ? '请使用具有 AI 审计权限的管理员本人账号进入。' : 'AI 功能仅供 admin 使用，请使用获准审计的管理员本人账号进入。'}</p>}
     </div>
-  </main>;
+  </Container>;
 }

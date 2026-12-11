@@ -1,5 +1,14 @@
-const SERVER_AUDIT_CALL = /\b(?:withCriticalAudit|writeAuditBestEffort|writeAuditStackingSpace)\s*\(/gi;
+const SERVER_AUDIT_CALL = /\b(?:withCriticalAudit|writeAuditBestEffort|writeAuditStackingSpace|writeCoreAudit)\s*\(/gi;
 export const RELIABLE_ROUTES = new Map([
+  // The service-only save function commits the override and its audit row together.
+  ['src/app/api/admin/project-roadmap/route.ts',[
+    "await dependencies.client.rpc('admin_project_roadmap_save'", "p_actor: identity.caller.id",
+    "p_expected_revision: value.expected_revision", "roadmapOverride.parse(saved.data)",
+  ]],
+  ['src/app/api/admin/dev-plans/[[...path]]/route.ts',[
+    'handleDevPlanRequest(', "await actor.client.rpc('admin_dev_plan_action'", "'create', input.id, input",
+    "section ? 'delete_image' : 'delete'", "await adminAction(actor, 'export'",
+  ]],
   ['src/app/api/intelligence/pitch/ai/route.ts',['handleAiRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/workspace/route.ts',['handleWorkspaceRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/business/route.ts',['handleBusinessRequest(', 'pitch_studio_access']],
@@ -17,6 +26,13 @@ export const RELIABLE_ROUTES = new Map([
     "await client.rpc('pitch_v2_draft_save'", "await client.rpc('pitch_v2_draft_remove'",
     'draftReceiptSchema.safeParse(data)', 'receipt.data.revision === input.revision + 1',
   ]],
+  ['src/app/api/intelligence/pitch/v2/export/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'"]],
+  ['src/app/api/intelligence/pitch/v2/download/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'"]],
+  ['src/app/api/intelligence/query/artifact/route.ts',["handleResultRecovery(", "'artifact'"]],
+  ['src/app/api/intelligence/query/document/route.ts',["handleResultRecovery(", "'document'"]],
+  ['src/app/api/v2/ai/export/route.ts',['exportEvidence']],
+  ['src/app/api/v2/ai/export/research/route.ts',['exportResearchEvidence']],
+  ['src/app/api/v2/ai/knowledge/document/route.ts',['knowledgeDocument']],
   ['src/app/api/intelligence/pitch/route.ts',['handlePitchRequest(', 'pitch_studio_access']],
   // Atomic ai_management_events and mandatory encrypted protocol-test audit are
   // enforced in the delegated handler/RPCs; PostgreSQL and real Auth tests cover failures.
@@ -42,3 +58,22 @@ export function unawaitedServerAuditCalls(text) {
 }
 
 export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)||[]).filter(marker=>!text.includes(marker));}
+
+
+export const CORE_AUDIT_SOURCES = new Map([
+  ['src/lib/audit/coreEvents.ts', ["await client.from('audit_logs').insert(", 'await writeCoreAudit(', 'return auditUnavailable()']],
+  ['src/lib/pitch-v2/http.ts', ['await checkPitchAuthority(', 'return auditCoreResponse(', 'return finish(response)']],
+  ['src/lib/pitch/http.ts', ['await downloadArtifact(', 'return auditCoreResponse(']],
+  ['src/lib/pitch/library/http.ts', ['await sourceFile(', 'return finish(response)']],
+  ['src/lib/pitch/workspace/sharing-v2.ts', ["await client.rpc('pitch_workspace_v2_share_create'", 'transactionAudited: true']],
+  ['src/lib/pitch/workspace/http.ts', ['auditCoreResponse(', 'return finish(workspaceFailure(error))']],
+  ['src/lib/intelligence/control/managementHttp.ts', ['auditCoreResponse(', "'AI_CONFIG_UPDATE'", "'AI_GRANT_UPDATE'"]],
+  ['src/lib/intelligence/query/recoveryHttp.ts', ['auditCoreResponse(', 'return finish(response)', "'RESEARCH_REPORT_EXPORT'"]],
+  ['src/features/colliers-ai/server/http.ts', ['auditCoreResponse(', "auditFile: 'original'", "auditFile: 'artifact'", "auditFile: 'research'"]],
+  ['src/app/api/research/ai/[id]/route.ts', ["'RESEARCH_AI_GENERATE'", 'await writeCoreAudit(']],
+  ['src/lib/intelligence/agent/agentHttp.ts', ["'RESEARCH_AI_GENERATE'", 'await writeCoreAudit(']],
+  ['supabase/migrations/20261211031859_core_module_audit_projection.sql', [
+    'after insert on private.pitch_events', 'after insert on private.ai_management_events',
+    'public.ai_knowledge_upsert_chunk_embeddings(', 'insert into public.audit_logs',
+  ]],
+]);

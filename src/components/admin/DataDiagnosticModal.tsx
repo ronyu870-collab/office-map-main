@@ -174,7 +174,7 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
       open
       onOpenChange={(open) => { if (!open) onClose() }}
       title={`数据库说明 — ${config.label}`}
-      description={<span>表名：<code className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px]">{config.table}</code> · 当前加载 <strong>{rows.length}</strong> 条记录</span>}
+      description={<span>表名：<code className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs">{config.table}</code> · 当前加载 <strong>{rows.length}</strong> 条记录</span>}
       size="xl"
       footer={<Button variant="secondary" onClick={onClose}>关闭</Button>}
     >
@@ -212,14 +212,14 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
                     if (d.col.decimals != null) notes.push(`${d.col.decimals}位小数`)
                     return (
                       <tr key={d.col.key + (d.col.sourceKey || '')} className="hover:bg-zinc-50">
-                        <td className="px-3 py-1.5 font-mono text-[11px] text-zinc-700">{d.col.key}</td>
+                        <td className="px-3 py-1.5 font-mono text-xs text-zinc-700">{d.col.key}</td>
                         <td className="px-3 py-1.5 font-medium text-zinc-800">{d.col.label}</td>
                         <td className="px-3 py-1.5 text-zinc-500">{d.col.type}</td>
                         <td className="px-3 py-1.5">
                           {d.col.hidden ? (
-                            <span className="inline-block rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-500">隐藏</span>
+                            <span className="inline-block rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-500">隐藏</span>
                           ) : (
-                            <span className="inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-600">显示</span>
+                            <span className="inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-600">显示</span>
                           )}
                         </td>
                         <td className="px-3 py-1.5 text-zinc-400">{notes.join('、') || '-'}</td>
@@ -270,13 +270,13 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
                         </td>
                         <td className="px-3 py-1.5">
                           {isHighNull && (
-                            <span className="inline-block rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-medium text-red-600">空值率高</span>
+                            <span className="inline-block rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-600">空值率高</span>
                           )}
                           {d.hasExtremeWarning && (
-                            <span className="ml-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-600">疑似极端值</span>
+                            <span className="ml-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-600">疑似极端值</span>
                           )}
                           {!isHighNull && !d.hasExtremeWarning && (
-                            <span className="inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-600">正常</span>
+                            <span className="inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-600">正常</span>
                           )}
                         </td>
                       </tr>

@@ -58,3 +58,28 @@ it('distinguishes a failed page from no matches and recovers the complete direct
   expect(loadUsers.mock.calls.map(([offset, self]) => [offset, self])).toEqual([[0, 'self'], [1, 'self'], [0, 'self'], [1, 'self']]);
   expect(readAuth).not.toHaveBeenCalled();
 });
+
+it('asks for consent before starting a read-only simulation and aborts it when leaving the panel', async () => {
+  loadUsers.mockResolvedValue({ data: [user('a', '陈明')], count: 1, error: null });
+  start.mockImplementation((_target, _operator, signal: AbortSignal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    const { unmount } = render(<ImpersonationPanel operatorUserId="self" />);
+    const entry = await screen.findByRole('button', { name: '模拟此用户' });
+    fireEvent.click(entry);
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/陈明[\s\S]*所有操作为只读/));
+    expect(start).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(entry);
+    expect(start).toHaveBeenCalledWith('a', 'self', expect.any(AbortSignal));
+    const signal = start.mock.calls[0][2] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
+  } finally {
+    confirm.mockRestore();
+  }
+});

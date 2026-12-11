@@ -193,10 +193,10 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
       {/* 标题栏 */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-zinc-800">系统公告管理</h2>
-          <p className="mt-0.5 text-xs text-zinc-500">最多同时发布 3 条公告，显示在所有用户主页底部</p>
+          <h2 className="text-sm font-semibold text-zinc-800">首页公告</h2>
+          <p className="mt-0.5 text-sm text-zinc-600">最多同时发布 3 条公告，显示在所有用户主页底部</p>
         </div>
-        {notices && <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+        {notices && <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium ${
           notices.length > 0
             ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
             : 'border-zinc-200 bg-zinc-100 text-zinc-500'
@@ -254,7 +254,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                     {opened ? '收起正文' : '查看全文'}
                   </Button>
                 )}
-                <p className="mt-2 text-[11px] text-zinc-400">
+                <p className="mt-2 text-xs text-zinc-600">
                   由 <MaskedText>{notice.updated_by}</MaskedText> 发布于 {new Date(notice.updated_at).toLocaleString('zh-CN', { hour12: false })}
                 </p>
               </div>
@@ -286,7 +286,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                   >
                     {saving === draft.id ? '发布中...' : '发布公告'}
                   </Button>
-                  <span className="ml-auto text-[11px] text-zinc-400">{draft.text.length} 字</span>
+                  <span className="ml-auto text-xs text-zinc-600">{draft.text.length} 字</span>
                 </div>
               </div>
             );

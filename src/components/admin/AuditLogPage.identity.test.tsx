@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AuditLogPage } from './AuditLogPage';
 
 const fixture = vi.hoisted(() => ({ directoryError: false, withAdmin: false, filters: [] as string[] }));
@@ -35,11 +35,12 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string
         : {data: head ? null : rows, count: rows.length, error: null}).then(resolve);
     },
   };
-  for (const method of ['gte','order','range','ilike','abortSignal','limit']) query[method] = () => query;
+  for (const method of ['gte','lte','not','order','range','ilike','abortSignal','limit']) query[method] = () => query;
   return query;
 } } }));
 
 beforeEach(() => { fixture.directoryError = false; fixture.withAdmin = false; fixture.filters = []; });
+afterEach(() => sessionStorage.removeItem('__impersonation_state'));
 
 test('legacy Codex imports show executor, business action and raw evidence', async () => {
   render(<AuditLogPage/>);
@@ -48,8 +49,10 @@ test('legacy Codex imports show executor, business action and raw evidence', asy
   expect(screen.getAllByText('资料导入').length).toBeGreaterThan(0);
   expect(screen.getByText('导入了项目资料（2 份资料、8 条参数与说明）')).toBeInTheDocument();
   expect(screen.queryByText('未匹配用户')).not.toBeInTheDocument();
-  fireEvent.click(actor.closest('button')!);
+  expect(actor).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '导入了项目资料（2 份资料、8 条参数与说明）' }));
   expect(await screen.findByText('导入批次')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('原始记录'));
   expect(screen.getByText(/"user_id": "codex"/)).toBeInTheDocument();
 });
 
@@ -59,7 +62,7 @@ test('missing directory is explicit and persisted identity remains readable', as
   expect(await screen.findByRole('alert')).toHaveTextContent('用户目录暂时无法加载');
   expect(await screen.findByText('历史操作人')).toBeInTheDocument();
   expect(screen.getByText('身份待核验')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('tab', {name:'需关注'}));
+  fireEvent.click(screen.getByRole('button', {name:'仅看高风险'}));
   await waitFor(() => expect(fixture.filters.some(filter => filter.includes('actor_kind.eq.unknown'))).toBe(true));
 });
 
@@ -78,7 +81,7 @@ test('Codex is excluded by default while admin exclusion is opt-in, and clearing
   expect(screen.getByText('系统任务')).toBeInTheDocument();
   expect(screen.getByText('身份待核验')).toBeInTheDocument();
   expect(screen.getByText('测试管理员')).toBeInTheDocument();
-  expect(screen.getByRole('tab', {name: '业务活动'})).toBeInTheDocument();
+  expect(screen.getByRole('tab', {name: '重要业务操作'})).toBeInTheDocument();
 
 
   fireEvent.click(codex);
@@ -106,4 +109,35 @@ test('Codex is excluded by default while admin exclusion is opt-in, and clearing
   expect(admins).toHaveAttribute('aria-pressed', 'false');
   expect(screen.queryByText('Codex（工具执行）')).not.toBeInTheDocument();
   expect(screen.getByText('测试管理员')).toBeInTheDocument();
+});
+
+
+test('uses the person from the URL and supports opening a timeline from the operator name', async () => {
+  fixture.withAdmin = true;
+  const params = new URLSearchParams('/admin?section=logs&userId=admin-uuid'.split('?')[1]);
+  render(<AuditLogPage initialView={params.get('view')} initialUserId={params.get('userId')} />);
+  await screen.findByText('1 条');
+  expect(screen.getByRole('combobox', { name: '操作人' })).toHaveValue('admin-uuid');
+  expect(screen.queryByText('历史操作人')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+  await screen.findByText('4 条');
+  fireEvent.click(screen.getByRole('button', { name: '只看 历史操作人 的操作' }));
+  await screen.findByText('1 条');
+  expect(screen.getByRole('combobox', { name: '操作人' })).toHaveValue('removed-user');
+  expect(screen.queryByText('系统任务')).not.toBeInTheDocument();
+});
+
+
+test('keeps historical attribution and record payloads masked while in demo mode', async () => {
+  fixture.withAdmin = true;
+  sessionStorage.setItem('__impersonation_state', '{}');
+  render(<AuditLogPage />);
+  await screen.findByText('4 条');
+  expect(screen.queryByText('历史操作人')).not.toBeInTheDocument();
+  expect(screen.queryByText('测试管理员')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('高级筛选与导出'));
+  expect(screen.getByRole('button', { name: /导出当前筛选/ })).toBeDisabled();
+  fireEvent.click(screen.getByRole('tab', { name: 'AI 使用审计' }));
+  expect(screen.getByRole('status')).toHaveTextContent('退出模拟后可查看 AI 使用审计');
 });

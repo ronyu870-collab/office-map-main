@@ -25,8 +25,8 @@ vi.mock('server-only', () => ({}));
 const { downloadContext } = vi.hoisted(() => ({ downloadContext: vi.fn() }));
 vi.mock('@/src/lib/pitch-v2/http', async original => {
   const actual = await original<typeof import('@/src/lib/pitch-v2/http')>();
-  return { ...actual, withPitchRequest: (handler: (context: unknown) => Promise<Response>) => async (request: Request) => {
-    try { return await handler({ request, ...downloadContext() }); }
+  return { ...actual, withPitchRequest: (handler: (context: unknown, summarize: () => void) => Promise<Response>) => async (request: Request) => {
+    try { return await handler({ request, ...downloadContext() }, () => {}); }
     catch (error) { return actual.pitchFailure(error); }
   } };
 });

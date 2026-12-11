@@ -51,7 +51,7 @@ export function HistoryModal({ buildingId, year, quarter, dicts, onClose }: Hist
                 <div key={record.id} className={`border rounded-lg p-4 ${index === 0 ? 'border-emerald-300 bg-emerald-50/30' : 'border-zinc-200 bg-white'}`}>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      {index === 0 && <span className="px-2 py-0.5 text-[10px] font-medium text-emerald-700 bg-emerald-100 rounded">最新版本</span>}
+                      {index === 0 && <span className="px-2 py-0.5 text-xs font-medium text-emerald-700 bg-emerald-100 rounded">最新版本</span>}
                       <span className="text-xs text-zinc-500">版本 #{data.length - index}</span>
                     </div>
                     <div className="text-xs text-zinc-400">

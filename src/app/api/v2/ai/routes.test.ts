@@ -25,6 +25,7 @@ import { GET as list, POST as create } from './conversations/route';
 import { GET as open, DELETE as remove, PATCH as rename } from './conversations/[id]/route';
 import { POST as documentProxy } from './knowledge/document/route';
 import { POST as download } from './export/route';
+import { POST as downloadResearch } from './export/research/route';
 import { POST as feedback } from './feedback/route';
 import { POST as briefImage } from './brief-image/route';
 
@@ -157,6 +158,8 @@ describe('整轮 ZIP 导出', () => {
     } finally { render.mockRestore(); }
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/zip');
+    expect(db.coreAudit.at(-1)).toMatchObject({ action_type: 'AI_ARTIFACT_DOWNLOAD', user_id: buildingId,
+      module: 'ai', target_name: 'AI 产物文件', details: { outcome: 'success', format: 'zip' } });
     expect(response.headers.get('content-disposition')).toMatch(new RegExp(`colliers-ai-bundle${variant ? '-client' : ''}-\\d{4}-\\d{2}-\\d{2}\\.zip`));
     const zip = await JSZip.loadAsync(await response.arrayBuffer());
     const table = 'tables/02-query_market_metrics.xlsx';
@@ -468,6 +471,8 @@ describe('V2 authenticated routes', () => {
     const input = { documentId, expectedSourceSha256: sourceSha256, ...(withChunk ? { chunkId } : {}) };
     expect((await documentProxy(requestFor(endpoint, input, { signed: false }))).status).toBe(401);
     const response = await documentProxy(requestFor(endpoint + '/knowledge/document', input));
+    expect(db.coreAudit.at(-1)).toMatchObject({ action_type: 'AI_ARTIFACT_DOWNLOAD', user_id: buildingId,
+      module: 'ai', target_name: '知识库文档原件', details: { outcome: 'success', format: 'pdf' } });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(response.headers.get('vary')).toBe('Authorization');
@@ -1291,12 +1296,25 @@ describe('V2 authenticated routes', () => {
       { kind: 'ai-evidence', conversationId, ...reference })).rejects.toThrow('QUERY_DENIED');
     expect((await exportResult()).status).toBe(200);
     expect((await exportResult({ format: 'png' })).headers.get('content-type')).toBe('image/png');
+    const researchRequest = () => requestFor(endpoint + '/export/research', { conversationId, evidence: reference });
+    expect((await downloadResearch(researchRequest())).status).toBe(200);
+    expect(db.coreAudit.at(-1)).toMatchObject({ action_type: 'RESEARCH_REPORT_EXPORT', user_id: buildingId,
+      module: 'research', target_name: '研究报告底稿', details: { outcome: 'success', format: 'xlsx' } });
+    expect(JSON.stringify(db.coreAudit)).not.toContain('CONTROLLED-CBD-UNIT');
 
     db.settings.stackingDenied = true;
     expect((await exportResult()).status).toBe(403);
+    expect((await downloadResearch(researchRequest())).status).toBe(403);
+    expect(db.coreAudit.at(-1)).toMatchObject({ action_type: 'RESEARCH_REPORT_EXPORT', user_id: buildingId,
+      module: 'research', target_name: '研究报告底稿', details: { outcome: 'denied' } });
     const revoked = await (await open(requestFor(endpoint), routes(conversationId))).text();
     expect(revoked).toContain('原空置单元资料已变化或不可访问');
     expect(revoked).not.toMatch(/CONTROLLED-CBD-UNIT|321\.75|2026-08-17/);
+    db.settings.stackingDenied = false;
+    db.disableCoreAudit();
+    const unaudited = await downloadResearch(researchRequest());
+    expect(unaudited.status).toBe(503);
+    expect(unaudited.headers.has('Content-Disposition')).toBe(false);
   });
 
   it('inherits vacancy flags through SDK tool validation and resets only the selected flag', async () => {

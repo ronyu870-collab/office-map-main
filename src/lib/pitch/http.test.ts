@@ -42,10 +42,15 @@ function fixture(format: 'pptx' | 'pdf') {
   const path = `exports/${actorId}/${childId}/${exportId}.${format}`;
   const artifact = { state: 'pending', stage: 'queued', format, audience: 'client', storage_path: path, render_options: {} };
   const operations: string[] = [];
+  const audits: Record<string, unknown>[] = [];
   let slides: unknown[] = [], bytes = new ArrayBuffer(0), workerToken: unknown;
   const client = createClient('http://supabase.local', 'test-service-role', {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: async (input, init) => {
+      if (String(input).endsWith('/rest/v1/audit_logs')) {
+        audits.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 201 });
+      }
       if (String(input).includes('/storage/v1/object/')) {
         if (init?.method === 'POST') {
           bytes = await new Response(init.body).arrayBuffer();
@@ -95,14 +100,14 @@ function fixture(format: 'pptx' | 'pdf') {
   vi.mocked(after).mockImplementation(task => { if (typeof task === 'function') tasks.push(async () => { await task(); }); });
   vi.mocked(pitchDependencies).mockReturnValue({ client, enabled: true });
   vi.mocked(verifyQueryIdentity).mockResolvedValue({ actorId, effectiveUserId: actorId, sessionId, expiresAt: Date.now() + 60_000 });
-  return { parentId, childId, exportId, pin, title, tasks, operations };
+  return { parentId, childId, exportId, pin, title, tasks, operations, actorId, sessionId, audits };
 }
 
 afterEach(() => vi.resetAllMocks());
 
 describe('client copy export HTTP handlers', () => {
   it.each([['pptx', false], ['pdf', true]] as const)('delivers a generated client copy as %s', async (format, recover) => {
-    const { parentId, childId, exportId, pin, title, tasks, operations } = fixture(format);
+    const { parentId, childId, exportId, pin, title, tasks, operations, actorId, sessionId, audits } = fixture(format);
     const generated = await businessPost(post(url + '/business', {
       action: 'client_generate', projectId: parentId, childId, expectedVersion: 1, materials: [pin],
     }));
@@ -131,7 +136,8 @@ describe('client copy export HTTP handlers', () => {
     const finished = await GET(new Request(statusUrl));
     expect(finished.status).toBe(200);
     expect(await finished.json()).toMatchObject({ id: exportId, state: 'ready', format });
-    const file = await GET(new Request(url + '?' + new URLSearchParams({ action: 'download', ...receipt, audience: 'client' })));
+    const downloadUrl = url + '?' + new URLSearchParams({ action: 'download', ...receipt, audience: 'client' });
+    const file = await GET(new Request(downloadUrl));
     expect(file.status).toBe(200);
     expect(file.headers.get('content-type')).toBe(MIME[format]);
     const bytes = await file.arrayBuffer();
@@ -142,5 +148,19 @@ describe('client copy export HTTP handlers', () => {
       expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
     }
     expect(operations.filter(action => action === 'export_claim')).toHaveLength(1);
+    expect(audits).toEqual([expect.objectContaining({
+      action_type: 'PITCH_EXPORT', user_id: actorId, auth_session_id: sessionId, module: 'pitch',
+      target_id: childId, target_name: '提案文件',
+      details: expect.objectContaining({ operation: 'download', outcome: 'success', format }),
+    })]);
+    vi.mocked(verifyQueryIdentity).mockResolvedValueOnce({ actorId, effectiveUserId: actorId, sessionId, expiresAt: Date.now() - 1 });
+    const denied = await GET(new Request(downloadUrl));
+    expect(denied.status).toBe(403);
+    expect(denied.headers.has('Content-Disposition')).toBe(false);
+    expect(audits.at(-1)).toMatchObject({
+      action_type: 'PITCH_EXPORT', user_id: actorId, auth_session_id: sessionId, module: 'pitch',
+      target_name: '提案文件', details: { operation: 'download', outcome: 'denied' },
+    });
+    expect(audits.at(-1)).not.toHaveProperty('target_id');
   });
 });

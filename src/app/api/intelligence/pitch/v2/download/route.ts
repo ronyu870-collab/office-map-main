@@ -17,10 +17,11 @@ const inputSchema = z.object({ plan: pitchOutlinePlanSchema, deck: pitchDeckSche
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withPitchRequest(async (context, summarize) => {
   const input = inputSchema.safeParse(await context.request.json().catch(() => null));
   if (!input.success) return pitchJson({ error: '请检查提案内容后重试。' }, 400);
   const { plan, deck, format } = input.data;
+  summarize({ title: deck.title, pageCount: deck.slides.length, format });
   const receipt = readPitchSourceReceipt(deck, context.actor.actorId);
   const retrievedPages = deck.slides.filter(page => page.id.startsWith(PITCH_EVIDENCE_PAGE_ID));
   if (retrievedPages.length && !receipt?.retrievedEvidence?.length) throw new Error('PITCH_SOURCE_CHANGED');
@@ -91,6 +92,7 @@ export const POST = withPitchRequest(async context => {
     if (exact.length !== 1) throw new Error('PITCH_BUILDING_UNAVAILABLE');
     if (!sourceIds.includes(exact[0].id)) sourceIds.push(exact[0].id);
   }
+  summarize({ buildingCount: sourceIds.length });
   await Promise.all(aiEvidence.map(source => ports.readAiReference(source)));
   for (const source of receipt?.markets ?? []) {
     const { submarkets, period } = source;
@@ -108,4 +110,4 @@ export const POST = withPitchRequest(async context => {
       if (fingerprint) assertHandoffReplay(replayPlan, await ports.readHandoff?.(binding), deck);
       return response;
     });
-});
+}, { action: 'PPT_STUDIO_EXPORT', module: 'ppt-studio', target: '提案文件', operation: 'download' });

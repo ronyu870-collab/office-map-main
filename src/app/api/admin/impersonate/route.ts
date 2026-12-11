@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 
 export const dynamic = 'force-dynamic';
 
 /** 验证调用方是 admin，返回 supabaseAdmin 和 caller 信息 */
-async function verifyAdmin(req: NextRequest) {
+async function verifyAdmin(req: NextRequest): Promise<{ error: NextResponse } | { supabaseAdmin: SupabaseClient; caller: User }> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SECRET_KEY;
 
@@ -42,6 +42,24 @@ async function verifyAdmin(req: NextRequest) {
   return { supabaseAdmin, caller };
 }
 
+async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId: string) {
+  if (typeof targetId !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(targetId)) {
+    return NextResponse.json({ error: '模拟操作参数无效' }, { status: 400 });
+  }
+  if (targetId.toLowerCase() === callerId.toLowerCase()) {
+    return NextResponse.json({ error: '不能模拟自己' }, { status: 400 });
+  }
+  const { data, error } = await client.auth.admin.getUserById(targetId);
+  if (error && error.status !== 404) {
+    return NextResponse.json({ error: '模拟用户校验失败，请重试' }, { status: 500 });
+  }
+  if (!data?.user) return NextResponse.json({ error: '被模拟用户不存在' }, { status: 404 });
+  if (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now()) {
+    return NextResponse.json({ error: '不能模拟已停用的账号' }, { status: 403 });
+  }
+  return data.user;
+}
+
 /**
  * GET /api/admin/impersonate?user_id=xxx
  * 获取目标用户的 profile 信息
@@ -57,10 +75,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: '缺少 user_id 参数' }, { status: 400 });
     }
 
-    // 禁止模拟自己
-    if (userId === caller.id) {
-      return NextResponse.json({ error: '不能模拟自己' }, { status: 400 });
-    }
+    const target = await verifyTarget(supabaseAdmin, userId, caller.id);
+    if (target instanceof NextResponse) return target;
 
     const { data: profile, error: profileError } = await supabaseAdmin
       .from('user_roles')
@@ -104,7 +120,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: '模拟操作参数无效' }, { status: 400 });
     }
 
+    let verifiedTargetEmail = target_email;
     if (action === 'impersonate_start') {
+      const target = await verifyTarget(supabaseAdmin, target_user_id, caller.id);
+      if (target instanceof NextResponse) return target;
+      verifiedTargetEmail = target.email;
       const { data: targetProfile, error: targetError } = await supabaseAdmin
         .from('user_roles')
         .select('user_id')
@@ -129,7 +149,7 @@ export async function POST(req: NextRequest) {
           admin_user_id: caller.id,
           admin_email: caller.email,
           target_user_id,
-          target_email,
+          target_email: verifiedTargetEmail,
           timestamp: new Date().toISOString(),
         },
       });
