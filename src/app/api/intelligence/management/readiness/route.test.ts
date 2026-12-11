@@ -12,10 +12,6 @@ let db: ReturnType<typeof fixture>;
 
 beforeEach(() => {
   db = fixture();
-  const fixtureRpc = vi.mocked(db.client.rpc).getMockImplementation()!;
-  vi.mocked(db.client.rpc).mockImplementation((name, args, options) => name === 'pitch_v2_team_has_access'
-    ? { abortSignal: async () => ({ data: true, error: null }) } as ReturnType<typeof db.client.rpc>
-    : fixtureRpc(name, args, options));
   create.mockReset().mockReturnValue(db.client);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-service-key');
