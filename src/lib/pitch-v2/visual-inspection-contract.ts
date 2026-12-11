@@ -1,3 +1,4 @@
+import { visionReadinessValues } from '@/src/lib/intelligence/control/visionReadiness';
 import { z } from 'zod';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { pitchSlideSchema } from './types';
@@ -14,6 +15,7 @@ const findingSchema = z.strictObject({
 
 export const pitchVisualInspectionResultSchema = z.strictObject({
   status: z.enum(['reviewed', 'withheld', 'unavailable', 'no-eligible-slides', 'failed']),
+  reason: z.enum(visionReadinessValues).exclude(['ready']).optional(),
   inspectedSlideIds: z.array(slideId).max(4),
   findings: z.array(findingSchema).max(12),
 });

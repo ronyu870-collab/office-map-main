@@ -4,7 +4,7 @@ import { generateText } from 'ai';
 import { z } from 'zod';
 import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
 import { ColliersError } from '@/src/features/colliers-ai/server/errors';
-import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai/server/modelControl';
+import { briefImageModelStatus, controlledSdkModel, readModelControl } from '@/src/features/colliers-ai/server/modelControl';
 import { parseModelJson } from '@/src/lib/intelligence/modelJson.mjs';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
 import { pitchAuditKeys } from './audit';
@@ -95,7 +95,7 @@ export async function inspectPitchVisuals(context: InspectionContext, deck: Pitc
   const samples = selectPitchVisualInspectionSlides(deck);
   if (!samples.length) return { status: 'no-eligible-slides', ...empty };
   const keys = pitchAuditKeys();
-  if (!keys) return { status: 'unavailable', ...empty };
+  if (!keys) return { status: 'unavailable', reason: 'unknown', ...empty };
   const { request, client, actor, authority } = context;
   const requestId = randomUUID();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(28_000)]);
@@ -105,6 +105,8 @@ export async function inspectPitchVisuals(context: InspectionContext, deck: Pitc
   let started = false;
   try {
     const control = await readModelControl(client, actor, signal);
+    const readiness = briefImageModelStatus(control, actor.actorId);
+    if (readiness !== 'ready') return { status: 'unavailable', reason: readiness, ...empty };
     const model = controlledSdkModel({ client, identity: actor, control, requestId, signal, checkAuthority,
       classification: 'internal', visionOnly: true, workload: 'pitch-writing', pitchPermissionRevision: authority.permissionRevision });
     const { image, maskedPhotos } = await buildPitchVisualInspectionMosaic(deck, samples);

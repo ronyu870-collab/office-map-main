@@ -1,5 +1,7 @@
 'use client';
 
+import { visionReadinessMessage, visionSetupMessage } from '@/src/lib/intelligence/control/visionReadiness';
+
 import { isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { bidPageNames, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
@@ -44,7 +46,7 @@ import { SlideFrame } from './SlideFrame';
 import { useTeamSlides } from './useTeamSlides';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
-import { pitchDownload, pitchRefineStream, pitchRequest, pitchStream, usePitchRequestLifetime } from './client';
+import { pitchDownload, pitchRefineStream, pitchRequest, PitchRequestError, pitchStream, usePitchRequestLifetime } from './client';
 import type { PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { InterviewNotices } from './GuidedInterview';
 import styles from './pitch-v2.module.css';
@@ -61,7 +63,7 @@ const slideGroups = [
 
 const isRetrievedPage = (id: string) => id.startsWith(PITCH_EVIDENCE_PAGE_ID);
 const visualStatus: Record<Exclude<PitchVisualInspectionResult['status'], 'reviewed'>, string> = {
-  unavailable: '视觉体检暂未开放。',
+  unavailable: visionSetupMessage,
   withheld: '这份稿件的资料范围不支持视觉体检。',
   'no-eligible-slides': '当前没有可供视觉体检的页面。',
   failed: '视觉体检未完成，可以重试。',
@@ -1450,8 +1452,14 @@ export function PitchStudioV2Preview({
     try {
       const result = pitchVisualInspectionResultSchema.parse(await pitchRequest('visual-inspect', { deck }, signal));
       if (!signal.aborted) setVisualInspection({ deck, result });
-    } catch {
-      if (!signal.aborted) setVisualInspection({ deck, result: { status: 'failed', findings: [], inspectedSlideIds: [] } });
+    } catch (error) {
+      if (!signal.aborted) {
+        if (error instanceof PitchRequestError && error.status === 403) {
+          setVisualInspection({ deck, result: { status: 'unavailable', reason: 'restricted', findings: [], inspectedSlideIds: [] } });
+        } else {
+          setVisualInspection({ deck, result: { status: 'failed', findings: [], inspectedSlideIds: [] } });
+        }
+      }
     } finally {
       if (visualRequest.current === controller) {
         visualRequest.current = null;
@@ -1533,7 +1541,7 @@ export function PitchStudioV2Preview({
       {inspectingDeck === deck ? '正在检查代表页…' : '深度视觉体检'}
     </button>}
     visualResult={visuals && (visuals.status !== 'reviewed'
-      ? <p role="status" className={styles.criticClear}>{visualStatus[visuals.status]}</p>
+      ? <p role="status" className={styles.criticClear}>{visuals.status === 'unavailable' && visuals.reason ? visionReadinessMessage[visuals.reason] : visualStatus[visuals.status]}</p>
       : !visuals.findings.length
         ? <p role="status" className={styles.criticClear}>已检查 {visuals.inspectedSlideIds.length} 张代表页，未发现明显排版问题。</p>
         : <ul className={styles.criticList} aria-label="视觉体检结果">{visuals.findings.map(finding => {

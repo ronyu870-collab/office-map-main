@@ -4,23 +4,23 @@ import dynamic from 'next/dynamic';
 import { useAppSession } from '../SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { useEffect, useState } from 'react';
-import { pitchEntryInput } from '@/src/lib/pitch-v2/handoff';
+import { classicPitchHref, pitchEntryInput } from '@/src/lib/pitch-v2/handoff';
 import { checkClassicPitchAccess, pitchAccessIssue, pitchRequest, type PitchAccessIssue } from './client';
 import { PitchAccessNotice } from './PitchAccessNotice';
 import { PitchWorkbench } from './PitchWorkbench';
 
 const Classic = dynamic(() => import('../pitch/PitchWorkspace').then(m => m.PitchWorkspace));
 
-export function PitchEntry() {
+export function PitchEntry({ studioEnabled = true, classicEnabled = true }: { studioEnabled?: boolean; classicEnabled?: boolean } = {}) {
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
   if (status === 'loading') return <p role="status">正在打开 PPT Studio…</p>;
   if (isImpersonating) return <PitchAccessNotice issue="impersonation" />;
   if (!session) return <PitchAccessNotice issue="session" />;
-  return <AuthenticatedEntry key={session.user.id + ':' + session.sessionId + ':' + session.role} userId={session.user.id} />;
+  return <AuthenticatedEntry key={session.user.id + ':' + session.sessionId + ':' + session.role} userId={session.user.id} role={session.role} studioEnabled={studioEnabled} classicEnabled={classicEnabled} />;
 }
 
-function AuthenticatedEntry({ userId }: { userId: string }) {
+function AuthenticatedEntry({ userId, role, studioEnabled, classicEnabled }: { userId: string; role: string; studioEnabled: boolean; classicEnabled: boolean }) {
   const [mode, setMode] = useState<'loading' | 'classic' | 'studio'>('loading');
   const [issue, setIssue] = useState<PitchAccessIssue>();
   const [attempt, setAttempt] = useState(0);
@@ -33,30 +33,28 @@ function AuthenticatedEntry({ userId }: { userId: string }) {
       setEntry(input);
       try {
         if (input.classic) {
+          if (!classicEnabled) { setIssue('disabled'); return; }
           await checkClassicPitchAccess(controller.signal);
           if (controller.signal.aborted) return;
           setMode('classic');
-          void pitchRequest('access', undefined, controller.signal).then(() => {
+          if (studioEnabled) void pitchRequest('access', undefined, controller.signal).then(() => {
             if (!controller.signal.aborted) setCanSwitchToStudio(true);
           }).catch(() => { /* The legacy catalog has already authorized this visit. */ });
           return;
         }
-        try {
-          await pitchRequest('access', undefined, controller.signal);
-          if (!controller.signal.aborted) setMode('studio');
-        } catch (error) {
-          if (controller.signal.aborted || pitchAccessIssue(error) !== 'denied') throw error;
-          await checkClassicPitchAccess(controller.signal);
-          if (!controller.signal.aborted) setMode('classic');
-        }
+        if (role !== 'admin') { setIssue('denied'); return; }
+        if (!studioEnabled) { setIssue('disabled'); return; }
+        await pitchRequest('access', undefined, controller.signal);
+        if (!controller.signal.aborted) setMode('studio');
       } catch (error) {
         if (!controller.signal.aborted) setIssue(pitchAccessIssue(error));
       }
     };
     void choose();
     return () => controller.abort();
-  }, [attempt]);
-  if (issue) return <PitchAccessNotice issue={issue} retry={() => { setIssue(undefined); setAttempt(value => value + 1); }} />;
+  }, [attempt, role, studioEnabled, classicEnabled]);
+  if (issue) return <PitchAccessNotice issue={issue}
+    classicHref={issue === 'disabled' && classicEnabled ? classicPitchHref(entry?.projectId) : undefined} retry={() => { setIssue(undefined); setAttempt(value => value + 1); }} />;
   if (mode === 'classic') {
     return <>
       {canSwitchToStudio && <div style={{

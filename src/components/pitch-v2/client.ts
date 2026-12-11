@@ -27,10 +27,11 @@ export async function pitchResponseError(response: Response, fallback: string) {
     typeof payload?.code === 'string' ? payload.code : undefined);
 }
 
-export type PitchAccessIssue = 'denied' | 'impersonation' | 'session' | 'unavailable';
+export type PitchAccessIssue = 'denied' | 'impersonation' | 'session' | 'disabled' | 'unavailable';
 export function pitchAccessIssue(error: unknown): PitchAccessIssue {
   if (typeof error === 'object' && error !== null) {
     if ('code' in error && error.code === 'PITCH_IMPERSONATION') return 'impersonation';
+    if ('code' in error && error.code === 'PITCH_DISABLED') return 'disabled';
     if ('status' in error && error.status === 401) return 'session';
     if ('status' in error && error.status === 403) return 'denied';
   }

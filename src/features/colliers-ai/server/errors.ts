@@ -1,3 +1,4 @@
+import { visionSetupMessage } from '@/src/lib/intelligence/control/visionReadiness';
 import { APICallError } from 'ai';
 import { ZodError } from 'zod';
 
@@ -19,6 +20,7 @@ const errors = {
   RATE_LIMITED: [429, '模型服务繁忙，请稍后重试。'],
   TIMEOUT: [504, '本次查询超时，请稍后重试。'],
   ABORTED: [499, '本次查询已取消。'],
+  VISION_NOT_CONFIGURED: [503, visionSetupMessage],
   SERVICE_UNAVAILABLE: [503, '查询服务暂不可用，请稍后重试。'],
   TURN_CONFIRMATION_PENDING: [409, '回答已保存，正在等待提交确认。可重试核实。'],
 } as const;

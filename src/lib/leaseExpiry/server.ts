@@ -1,3 +1,4 @@
+import { leaseExpiryReviewEnabled } from '@/src/config/runtimeModuleFlags';
 import { NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
@@ -7,7 +8,6 @@ export function reviewJson(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization, x-colliers-impersonate-user' } });
 }
 export async function requireLeaseReviewAdmin(request: Request) {
-  if (process.env.LEASE_EXPIRY_REVIEW_ENABLED !== 'true') return reviewJson({ error: '管理员核实试点尚未开放' }, 403);
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) return reviewJson({ error: '核实服务配置未就绪' }, 503);
@@ -20,6 +20,7 @@ export async function requireLeaseReviewAdmin(request: Request) {
   if (result.identity.callerRole !== 'admin' || result.identity.isImpersonating) {
     return reviewJson({ error: '仅真实管理员账号可访问核实清单，请退出用户模拟' }, 403);
   }
+  if (!leaseExpiryReviewEnabled()) return reviewJson({ error: '租约到期工作台尚未开放' }, 403);
   // DB RPC checks current role and auth.users state again in its transaction.
   return { client, actorId: result.identity.caller.id };
 }

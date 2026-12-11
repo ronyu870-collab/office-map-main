@@ -2085,6 +2085,15 @@ describe('截图导入需求', () => {
   const image = () => new File(['fixture'], '租赁需求截图.png', { type: 'image/png' });
   const composer = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: '输入问题' });
   const confirmation = () => screen.getByRole('region', { name: '截图识别确认' });
+  function previewUrl() {
+    return confirmation().querySelector('img')?.getAttribute('src');
+  }
+  function revocations(url: string | null | undefined) {
+    expect(url).toMatch(/^blob:fixture-/);
+    return mocks.revokeUrl.mock.calls.filter(([value]) => value === url);
+  }
+  let nextPreview = 0;
+  beforeEach(() => { mocks.createUrl.mockImplementation(() => `blob:fixture-${++nextPreview}`); });
   const confirm = () => within(confirmation()).getByRole('button', { name: '确认识别并填入草稿' });
   const selectImage = (file: File) => fireEvent.change(screen.getByLabelText('导入需求文件'), { target: { files: [file] } });
   const pasteImage = (target: HTMLTextAreaElement, file = image()) => fireEvent.paste(target, { clipboardData: { files: [file] } });
@@ -2107,7 +2116,7 @@ describe('截图导入需求', () => {
     expect(confirmation()).toHaveTextContent(file.name);
     expect(confirmation()).toHaveTextContent('1 KB');
     expect(confirmation()).toHaveTextContent('原图仅用于本次识别，不会保存');
-    expect(confirmation().querySelector('img')).toHaveAttribute('src', 'blob:fixture');
+    const url = previewUrl();
     expect(recognize).not.toHaveBeenCalled();
     expect(input).toHaveValue(prior);
     await waitFor(() => expect(confirm()).toBeEnabled());
@@ -2125,7 +2134,7 @@ describe('截图导入需求', () => {
     expect(input).toHaveValue(latest + '\n\n' + prompt);
     expect(input).toHaveFocus();
     expect(screen.queryByRole('region', { name: '截图识别确认' })).not.toBeInTheDocument();
-    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(revocations(url)).toHaveLength(1);
     expect(screen.getByText('已从截图整理需求草稿，请核对面积、预算和报价口径后再发送')).toBeInTheDocument();
     expect(chatCalls()).toHaveLength(0);
   });
@@ -2138,14 +2147,16 @@ describe('截图导入需求', () => {
     expect(fireEvent.paste(input, { clipboardData: { files: [], getData: () => '普通文本' } })).toBe(true);
     expect(mocks.createUrl).not.toHaveBeenCalled();
     pasteImage(input);
+    const url = previewUrl();
     fireEvent.click(within(confirmation()).getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('region', { name: '截图识别确认' })).not.toBeInTheDocument();
-    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(revocations(url)).toHaveLength(1);
     expect(input).toHaveFocus();
     expect(recognize).not.toHaveBeenCalled();
     pasteImage(input);
+    const nextUrl = previewUrl();
     unmount();
-    expect(mocks.revokeUrl).toHaveBeenCalledTimes(2);
+    expect(revocations(nextUrl)).toHaveLength(1);
   });
 
   it('切换会话中止识别且忽略迟到的结果', async () => {
@@ -2156,13 +2167,14 @@ describe('截图导入需求', () => {
     const input = await composer();
     fireEvent.change(input, { target: { value: '原会话草稿' } });
     selectImage(image());
+    const url = previewUrl();
     await waitFor(() => expect(confirm()).toBeEnabled());
     fireEvent.click(confirm());
     await waitFor(() => expect(recognize).toHaveBeenCalledOnce());
     const requestSignal = recognize.mock.calls[0][0]?.signal;
     await openHistory();
     expect(requestSignal?.aborted).toBe(true);
-    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(revocations(url)).toHaveLength(1);
     await act(async () => finish(recognized()));
     expect(await composer()).toHaveValue('');
     expect(persistedDrafts()).toContain('原会话草稿');
@@ -2200,7 +2212,7 @@ describe('截图导入需求', () => {
     render(<AiPage />);
     pasteImage(await composer());
     expect(confirm()).toBeDisabled();
-    await waitFor(() => expect(confirmation()).toHaveTextContent('截图识别暂不可用。'));
+    await waitFor(() => expect(confirmation()).toHaveTextContent('当前未配置可用的视觉识图模型，请联系管理员在 AI 管理台启用。'));
     expect(recognize).not.toHaveBeenCalled();
   });
 
@@ -2217,10 +2229,11 @@ describe('截图导入需求', () => {
     const input = await composer();
     const file = image();
     pasteImage(input, file);
+    const url = previewUrl();
     await waitFor(() => expect(confirm()).toBeEnabled());
     fireEvent.click(confirm());
     await screen.findByText(/未收到截图识别结果/);
-    expect(mocks.revokeUrl).not.toHaveBeenCalled();
+    expect(revocations(url)).toHaveLength(0);
     expect(confirm()).toBeEnabled();
     fireEvent.click(confirm());
     await screen.findByText(duplicate);
@@ -2228,10 +2241,12 @@ describe('截图导入需求', () => {
     expect(ids()).toEqual([expect.any(String), ids()[0]]);
     fireEvent.click(within(confirmation()).getByRole('button', { name: '取消' }));
     pasteImage(input, file);
+    const newUrl = previewUrl();
     fireEvent.click(confirm());
     await waitFor(() => expect(input).toHaveValue(prompt));
     expect(ids()[2]).not.toBe(ids()[0]);
-    expect(mocks.revokeUrl).toHaveBeenCalledTimes(2);
+    expect(revocations(url)).toHaveLength(1);
+    expect(revocations(newUrl)).toHaveLength(1);
   });
 
   it.each([
@@ -2254,11 +2269,12 @@ describe('截图导入需求', () => {
     const before = persistedDrafts();
     expect(before).toContain(pendingId);
     pasteImage(await composer());
+    const url = previewUrl();
     fireEvent.click(confirm());
     await screen.findByText(message);
     expect(await composer()).toHaveValue(prior);
     expect(persistedDrafts()).toBe(before);
-    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(revocations(url)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await screen.findByText('已续接原问题。');
     expect(chatBody(chat.mock.calls[1][0]).message.id).toBe(pendingId);
@@ -2271,10 +2287,11 @@ describe('截图导入需求', () => {
     const prior = '原'.repeat(7999);
     fireEvent.change(input, { target: { value: prior } });
     pasteImage(input);
+    const url = previewUrl();
     await waitFor(() => expect(confirm()).toBeEnabled());
     fireEvent.click(confirm());
     await screen.findByText(/追加截图内容会超过 8000 字/);
     expect(input).toHaveValue(prior);
-    expect(mocks.revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    expect(revocations(url)).toHaveLength(1);
   });
 });

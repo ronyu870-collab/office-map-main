@@ -14,7 +14,7 @@ export type DataAuthority = QueryAuthority & Readonly<{
   buildingIds: readonly string[];
 }>;
 
-export async function verifyQueryIdentity(request: Request, client: SupabaseClient): Promise<VerifiedQueryIdentity> {
+export async function verifyQueryIdentity(request: Request, client: SupabaseClient, options: { requireAdmin?: boolean } = {}): Promise<VerifiedQueryIdentity> {
   // AI is only available in the current admin's own identity. Also refuse a
   // self-targeted simulation header; actor/effective equality alone cannot detect it.
   if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new Error('QUERY_UNAUTHENTICATED');
@@ -22,6 +22,8 @@ export async function verifyQueryIdentity(request: Request, client: SupabaseClie
   if (!/^Bearer\s+\S+$/i.test(authorization) || authorization.length > 16384) throw new Error('QUERY_UNAUTHENTICATED');
   const resolved = await resolveEffectiveRequestIdentity(request, client);
   if ('response' in resolved) throw new Error(resolved.response.status >= 500 ? 'QUERY_AUTHORITY_UNAVAILABLE' : 'QUERY_UNAUTHENTICATED');
+  if (options.requireAdmin && (resolved.identity.callerRole !== 'admin' || resolved.identity.effectiveRole !== 'admin'
+    || resolved.identity.caller.app_metadata?.must_change_password)) throw new Error('QUERY_DENIED');
   // Claims are decoded only after the existing resolver verified this token with Auth.
   const token = authorization.replace(/^Bearer\s+/i, '');
   const sessionId = getSessionIdFromAccessToken(token);

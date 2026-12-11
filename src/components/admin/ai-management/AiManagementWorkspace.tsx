@@ -1,4 +1,6 @@
 'use client';
+
+import { AiReadinessOverview } from './AiReadinessOverview';
 import * as React from 'react';
 import { z } from 'zod';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -59,6 +61,7 @@ function Usage({overview,budget,config}:{config:ManagementRead['config'];overvie
  </section>;
 }
 export function ManagementConsole({scope}:{scope:ManagementScope}){
+ const [readinessRevision, refreshReadiness] = React.useReducer(value => value + 1, 0);
  const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>('运行总览'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
  const [usageFilters,setUsageFilters]=React.useState<Record<string,string>>({}),[usageDraft,setUsageDraft]=React.useState<Record<string,string>>({}),[period,setPeriod]=React.useState('24h'),[from,setFrom]=React.useState(()=>dateInput(Date.now()-86400000)),[to,setTo]=React.useState(()=>dateInput(Date.now())),[auto,setAuto]=React.useState(true),[busy,setBusy]=React.useState(false),[message,setMessage]=React.useState('正在检查访问权限…'),[dirty,setDirty]=React.useState(false),[filters,setFilters]=React.useState<Record<string,string>>({}),[draftFilters,setDraftFilters]=React.useState<Record<string,string>>({}),[reason,setReason]=React.useState(''),[emergency,setEmergency]=React.useState(false),[confirmed,setConfirmed]=React.useState(false),[rollback,setRollback]=React.useState('');
  const running=React.useRef(false),controller=React.useRef<AbortController|null>(null),stopped=React.useRef(false),lastFocus=React.useRef<HTMLElement|null>(null),detailRef=React.useRef<HTMLDivElement>(null);
@@ -103,14 +106,15 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
  },[refresh,auto,scope.actorId,clear]);
  const act:ControlAction=async input=>{
   if(running.current)throw new ManagementError('unavailable');running.current=true;setBusy(true);const c=new AbortController();controller.current=c;
-  try{const value=await call(input,c.signal);setMessage('操作已完成。');await load(c.signal);return value;}
+  try{const value=await call(input,c.signal);refreshReadiness();setMessage('操作已完成。');await load(c.signal);return value;}
   catch(error){if(!c.signal.aborted)failure(error);throw error;}finally{running.current=false;if(!c.signal.aborted)setBusy(false);}
  };
  // Child event handlers receive a rejecting promise for control flow; catch at the
  // event boundary as well so failed actions never become unhandled rejections.
  const safeAct:ControlAction=input=>act(input);
  const caps=read?.capabilities??[],ops=caps.includes('operations:read');
- return <div className="ai-control-center" ><header><div><h1>AI 管理</h1></div><div className="cc-row"><span>{read?read.globalControl?.enabled===false?'AI 全局停用':read.state.paused?'新增付费调用已暂停':'付费入口未暂停':'资格待核对'}</span><button disabled={busy} onClick={()=>{stopped.current=false;void refresh();}}>刷新</button>{caps.includes('emergency:write')&&<button onClick={()=>{setEmergency(!emergency);setConfirmed(false);}}>紧急控制</button>}</div></header>
+ return <div className="ai-control-center" ><header><div><h1>AI 管理</h1></div><div className="cc-row"><span>{read?read.globalControl?.enabled===false?'AI 全局停用':read.state.paused?'新增付费调用已暂停':'付费入口未暂停':'资格待核对'}</span><button disabled={busy} onClick={()=>{stopped.current=false;refreshReadiness();void refresh();}}>刷新</button>{caps.includes('emergency:write')&&<button onClick={()=>{setEmergency(!emergency);setConfirmed(false);}}>紧急控制</button>}</div></header>
+  <AiReadinessOverview scope={scope} revision={readinessRevision} />
   <div className="cc-toolbar"><label>统计范围<select value={period} onChange={e=>setPeriod(e.target.value)}>{[['15m','最近 15 分钟'],['1h','最近 1 小时'],['24h','最近 24 小时'],['7d','最近 7 天'],['30d','最近 30 天'],['today','今日'],['yesterday','昨日'],['week','本周'],['month','本月'],['custom','自定义']].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>{period==='custom'&&<><label>开始（北京时间）<input type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>结束（北京时间）<input type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label></>}<label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>可见时自动刷新（30 秒）</label><span>配置 {read?.state.version??'继承服务端环境'} · 状态更新 {time(read?.state.changed_at)}</span></div>
   <p className="cc-status" role="status">{busy?'正在处理… ':''}{message}</p>
   {read?.environment.invalid&&<p role="alert">付费限制配置异常，请核对部署设置。</p>}

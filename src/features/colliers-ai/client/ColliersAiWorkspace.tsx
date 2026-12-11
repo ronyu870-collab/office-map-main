@@ -9,6 +9,7 @@ import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { runAbortable } from '@/src/lib/requestTimeout';
+import { visionReadinessMessage, type VisionReadiness } from '@/src/lib/intelligence/control/visionReadiness';
 import {
   ColliersAiClientError, createConversation, createConversationChat, deleteConversationById, errorCode,
   fetchAiStatus, fetchMapSelection, fetchConversationDetail, fetchConversations, friendlyError, parseBriefImage, renameConversationById, retryMessageIdFromConflict,
@@ -72,7 +73,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
   const [access, setAccess] = useState<Access>('loading');
   const [attempt, setAttempt] = useState(0);
   const [modelAvailable, setModelAvailable] = useState(false);
-  const [briefImageAvailable, setBriefImageAvailable] = useState(false);
+  const [briefImageStatus, setBriefImageStatus] = useState<VisionReadiness>('unknown');
   const [checkingModel, setCheckingModel] = useState(false);
   const checkSession = useCallback((error: unknown, workspaceAccess = false) => {
     const code = errorCode(error);
@@ -88,7 +89,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
       if (controller.signal.aborted) return;
       setAccess(result.enabled ? 'available' : 'disabled');
       setModelAvailable(result.model.available);
-      setBriefImageAvailable(result.briefImageAvailable);
+      setBriefImageStatus(result.briefImageStatus ?? (result.briefImageAvailable ? 'ready' : 'not-configured'));
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (!checkSession(error, true)) setAccess(current => current === 'available' ? current : 'unavailable');
@@ -99,15 +100,15 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
   switch (access) {
     case 'loading': return <WorkspaceState title="正在检查访问权限" loading />;
     case 'login': return <WorkspaceState title="请登录后使用 Colliers AI" action={<Link href="/login">前往登录</Link>} />;
-    case 'forbidden': return <WorkspaceState title="暂未开通 AI 助手权限" />;
-    case 'disabled': return <WorkspaceState homeQuery title="AI 助手暂未开放"
+    case 'forbidden': return <WorkspaceState title="暂未开通 AI 助手权限" description="请联系管理员核对账号及业务数据权限。" />;
+    case 'disabled': return <WorkspaceState homeQuery title="AI 助手暂未开放" description="当前账号未纳入新版开放范围，或新版已暂停。"
       action={<button type="button" onClick={() => { setAccess('loading'); setAttempt(value => value + 1); }}>重新检查</button>} />;
     case 'unavailable': return <WorkspaceState title="暂时无法检查访问权限" action={<button onClick={() => {
       setAccess('loading');
       setAttempt(value => value + 1);
     }}>重新检查</button>} />;
     case 'available': return <Workspace onAccessError={checkSession} draftScope={draftScope} identity={identity} modelAvailable={modelAvailable}
-      briefImageAvailable={briefImageAvailable} checkingModel={checkingModel}
+      briefImageStatus={briefImageStatus} checkingModel={checkingModel}
       onCheckModel={() => { setCheckingModel(true); setAttempt(value => value + 1); }} />;
   }
 }
@@ -118,9 +119,9 @@ type UnconfirmedTurn = { conversationId: string; assistant: UIMessage; stopped: 
 type WorkspaceOperation = 'chat' | 'history' | 'rename';
 type BriefImagePreview = { file: File; url: string; slotKey: string; clientRequestId: string };
 
-function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefImageAvailable, checkingModel, onCheckModel }: {
+function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefImageStatus, checkingModel, onCheckModel }: {
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean; draftScope: string | null; modelAvailable: boolean;
-  identity: HandoffIdentity | null; briefImageAvailable: boolean; checkingModel: boolean; onCheckModel: () => void;
+  identity: HandoffIdentity | null; briefImageStatus: VisionReadiness; checkingModel: boolean; onCheckModel: () => void;
 }) {
   const wide = useSyncExternalStore(subscribeWide, isWide, serverIsWide);
   const [sidebar, setSidebar] = useState(true);
@@ -182,7 +183,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const imageUnavailable = busy || listState === 'loading' ? '请等当前会话操作完成后再识别。'
     : importingBrief ? '请等需求文件解析完成后再识别。'
       : checkingModel ? '正在检查截图识别是否可用…'
-        : !briefImageAvailable ? '截图识别暂不可用。' : '';
+        : briefImageStatus !== 'ready' ? visionReadinessMessage[briefImageStatus] : '';
   useLayoutEffect(() => () => releaseImagePreview(), [draftKey, releaseImagePreview]);
   useEffect(() => {
     currentDraftKey.current = draftKey;
@@ -677,6 +678,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
         : code === 'DISCONNECTED' || code === 'TIMEOUT' ? '未收到截图识别结果，可再次确认同一张截图。重复确认不会再次计费。'
           : friendlyError(error);
       setNotice({ message, stopped: true });
+      if (code === 'VISION_NOT_CONFIGURED') onCheckModel();
     } finally {
       if (imageImport.current === current) {
         current.controller = undefined;
@@ -835,6 +837,8 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                       onClick={() => void confirmBriefImage()}>确认识别并填入草稿</button>
                   </div>
                 </div>}
+                {!preview && !checkingModel && briefImageStatus !== 'ready' &&
+                  <p role="status" className={styles.visionNote}>{visionReadinessMessage[briefImageStatus]}</p>}
                 <div className={styles.composerActions}>
                   <div className={styles.composerToolbar}>
                     <div className={styles.modeSwitch} role="group" aria-label="思考深度">

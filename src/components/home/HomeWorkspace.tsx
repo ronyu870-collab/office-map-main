@@ -446,7 +446,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     }
   }
 
-  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId);
+  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && activeRole === 'admin' && !isImpersonating && !targetUserId);
   const businessLinkCount = activeSession
     ? (canSeeIntelligence ? 1 : 0) + (showPitchWorkspace ? 1 : 0) + visibleBusinessWorkspaces.length
     : 4;

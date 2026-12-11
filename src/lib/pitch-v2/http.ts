@@ -1,4 +1,5 @@
 import 'server-only';
+import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { generateText, stepCountIs, tool } from 'ai';
@@ -56,7 +57,7 @@ async function verifiedPitchSession(request: Request) {
   const client = createClient(url, secret, { auth, global: { fetch: noStoreFetch } });
   const actor = await verifyQueryIdentity(request, client);
   if (actor.actorId !== actor.effectiveUserId) throw new Error('PITCH_IMPERSONATION');
-  if (process.env.PITCH_STUDIO_V2_ENABLED !== 'true') throw new Error('QUERY_DENIED');
+  if (!pitchStudioEnabled()) throw new Error('PITCH_DISABLED');
   const getUserClient = () => {
     const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
     if (!key) throw new Error('QUERY_READ_UNAVAILABLE');
@@ -106,6 +107,7 @@ export function pitchFailure(error: unknown) {
   const code = error instanceof Error ? error.message : '';
   if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
   if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再打开 PPT Studio。', code }, 403);
+  if (code === 'PITCH_DISABLED') return pitchJson({ error: '新版 PPT Studio 尚未开放。', code }, 403);
   if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用 PPT Studio 的权限。' }, 403);
   if (code === 'PITCH_HANDOFF_CHANGED' || code === 'PITCH_SOURCE_CHANGED') return pitchJson({ error: '引用资料已发生变化，请返回来源重新审阅。' }, 409);
   if (code === 'PITCH_DOCUMENT_CONTENT_REQUIRED') return pitchJson({ error: '目前只有标题或重点偏好。请粘贴正文、上传资料，或补写需要讲述的具体内容后重试。', code }, 422);
@@ -130,6 +132,7 @@ export function withPitchTeamSession(handler: (context: {
       const code = error instanceof Error ? error.message : '';
       if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再使用团队收藏。', code }, 403);
       if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '登录已失效，请重新登录。' }, 401);
+      if (code === 'PITCH_DISABLED') return pitchJson({ error: '新版 PPT Studio 尚未开放。', code }, 403);
       if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用团队收藏的权限。' }, 403);
       return pitchJson({ error: '团队收藏暂时无法打开，请重试。' }, 503);
     }

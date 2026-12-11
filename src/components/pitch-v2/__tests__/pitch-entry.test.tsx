@@ -4,10 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PitchEntry } from '../PitchEntry';
 
-const mocks = vi.hoisted(() => ({ impersonating: false, loggedIn: true, token: true, fetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ impersonating: false, loggedIn: true, token: true, role: 'admin', fetch: vi.fn() }));
 vi.mock('@/src/components/SessionProvider', () => ({
   useAppSession: () => mocks.loggedIn
-    ? { status: 'authenticated', session: { user: { id: 'staff' }, role: 'editor' } }
+    ? { status: 'authenticated', session: { user: { id: 'staff' }, role: mocks.role } }
     : { status: 'unauthenticated', session: null },
 }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: mocks.impersonating }) }));
@@ -19,7 +19,7 @@ vi.mock('@/src/components/pitch/PitchWorkspace', () => ({ PitchWorkspace: () => 
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/intelligence/pitch');
-  Object.assign(mocks, { impersonating: false, loggedIn: true, token: true });
+  Object.assign(mocks, { impersonating: false, loggedIn: true, token: true, role: 'admin' });
   mocks.fetch.mockReset();
   vi.stubGlobal('fetch', mocks.fetch);
 });
@@ -28,12 +28,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('新版无权时，只有通过旧版目录授权才打开旧版', async () => {
-  mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 403 }))
-    .mockResolvedValueOnce(Response.json({ scopes: [{ organizationId: 'colliers-china' }] }));
+it('新版无权时保留权限提示，不请求旧版目录', async () => {
+  mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
   render(<PitchEntry />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有使用 PPT Studio 的权限。');
+  expect(screen.queryByText('旧版编辑区')).not.toBeInTheDocument();
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('仅显式旧版入口继续检查并打开旧版', async () => {
+  window.history.replaceState(null, '', '/intelligence/pitch?classic=1');
+  mocks.fetch.mockResolvedValueOnce(Response.json({ scopes: [{ organizationId: 'colliers-china' }] }));
+  render(<PitchEntry studioEnabled={false} />);
   expect(await screen.findByText('旧版编辑区')).toBeVisible();
-  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});
+
+it('区分部署关闭与账号无权', async () => {
+  const view = render(<PitchEntry studioEnabled={false} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('新版 PPT Studio 尚未开放');
+  expect(screen.getByRole('link', { name: '打开旧版工作台' })).toHaveAttribute('href', '/intelligence/pitch?classic=1');
+  view.unmount();
+
+  mocks.role = 'editor';
+  render(<PitchEntry studioEnabled={false} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有使用 PPT Studio 的权限');
+  expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
 it('两个工作台都没有权限时，只显示权限提示和返回首页', async () => {

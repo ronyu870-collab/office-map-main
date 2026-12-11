@@ -631,3 +631,9 @@
   .chartTools { display: none; }
   .chart { break-inside: avoid; }
 }
+
+.visionNote {
+  margin: 0 0 .5rem;
+  color: var(--cd-color-text-secondary);
+  font-size: .8125rem;
+}
