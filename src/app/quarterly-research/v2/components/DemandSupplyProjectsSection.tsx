@@ -278,7 +278,7 @@ export function DemandSupplyProjectsSection({
         {activeZone === 'canal' && payload.projects.canal.stock !== null && (
           <div className={styles.chartReadout}>
             <span>
-              <strong>运河商务区（截至 {payload.projects.canal.observationPeriod || '2026Q2末'}）</strong>：在管体量{' '}
+              <strong>运河商务区{payload.projects.canal.observationPeriod && `（截至 ${payload.projects.canal.observationPeriod}）`}</strong>：在管体量{' '}
               {payload.projects.canal.stock} 万㎡ · 平均租金 {payload.projects.canal.rentDaily} 元/㎡/天 · 空置率{' '}
               {payload.projects.canal.vacancy}%
             </span>

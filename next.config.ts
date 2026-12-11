@@ -2,9 +2,9 @@ import type { NextConfig } from "next";
 
 const reportAssets = [
   './private/quarterly-research/*.html',
-  './private/quarterly-research/source/2026Q3/季度内容包/q3.json',
-  './private/quarterly-research/source/2026Q3/季度内容包/demo.js',
-  './private/quarterly-research/source/2026Q3/季度内容包/maps.js',
+  './private/quarterly-research/source/*/季度内容包/*.json',
+  './private/quarterly-research/source/*/季度内容包/demo.js',
+  './private/quarterly-research/source/*/季度内容包/maps.js',
 ];
 
 const nextConfig: NextConfig = {
@@ -17,6 +17,8 @@ const nextConfig: NextConfig = {
     '/api/intelligence/pitch/business': reportAssets,
     '/api/quarterly-research': ['./private/quarterly-research/*.html'],
     '/api/quarterly-research/v2': reportAssets,
+    '/api/research/ai': reportAssets,
+    '/api/v2/ai/chat': reportAssets,
   },
   poweredByHeader: false,
   typescript: {

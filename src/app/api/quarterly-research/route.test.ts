@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
 import { GET, HEAD } from './route';
 
 const mock = vi.hoisted(() => ({ getUser: vi.fn(), role: vi.fn(), read: vi.fn() }));
@@ -9,11 +10,11 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({
   from: (table: string) => ({ select: () => ({ eq: (_: string, id: string) => ({ maybeSingle: () => mock.role(table, id) }) }) }),
 }) }));
 const content = '<!doctype html><title>Synthetic private research</title><p>Fixture only</p>';
-function request(token: string | null = 'admin', edition = '2026Q3', target?: string) {
+function request(token: string | null = 'admin', edition?: string, target?: string) {
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (target) headers.set('x-colliers-impersonate-user', target);
-  return new NextRequest(`https://synthetic.invalid/api/quarterly-research?edition=${encodeURIComponent(edition)}`, { headers });
+  return new NextRequest(`https://synthetic.invalid/api/quarterly-research${edition === undefined ? '' : `?edition=${encodeURIComponent(edition)}`}`, { headers });
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -28,6 +29,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('private research endpoint: real identity resolver + server-only file read', () => {
+  it('uses the latest published edition when no edition is supplied', async () => {
+    const response = await GET(request());
+    expect(response.status).toBe(200);
+    expect(mock.read).toHaveBeenCalledWith(expect.stringContaining(`/${LATEST_RESEARCH_EDITION}.html`), 'utf8');
+  });
+
   it.each([GET, HEAD])('rejects missing or expired authentication before reading content', async handler => {
     for (const token of [null, 'invalid']) {
       const res = await handler(request(token));

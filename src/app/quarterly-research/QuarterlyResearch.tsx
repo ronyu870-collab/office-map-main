@@ -8,7 +8,7 @@ import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import { canReadQuarterlyResearch, isResearchEdition, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import { canReadQuarterlyResearch, isResearchEdition, LATEST_RESEARCH_EDITION, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import styles from './research.module.css';
 import { cleanResearchFilters, researchView } from '@/src/lib/quarterly-research/readingView';
@@ -24,7 +24,7 @@ const denied = (response: Response) => response.status === 401 || response.statu
 
 function readEdition(): ResearchEdition {
   const edition = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('edition');
-  return isResearchEdition(edition) ? edition : researchEditions[0];
+  return isResearchEdition(edition) ? edition : LATEST_RESEARCH_EDITION;
 }
 
 export function useLegacyResearchFrame(token: string, edition: ResearchEdition) {

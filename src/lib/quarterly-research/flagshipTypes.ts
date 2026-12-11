@@ -1,4 +1,4 @@
-import type { ResearchEdition } from '@/src/config/quarterlyResearch';
+import type { ResearchEdition, ResearchEditionId } from '@/src/config/quarterlyResearch';
 
 export type ResearchDataStatus = 'reported' | 'illustrative' | 'forecast_total';
 
@@ -100,8 +100,9 @@ export type FlagshipEvidenceSummary = {
   permissionRevision: string;
 };
 
-export type QuarterlyFlagshipPayload = {
-  edition: ResearchEdition;
+export type QuarterlyFlagshipPayload<Edition extends ResearchEditionId = ResearchEdition> = {
+  edition: Edition;
+  sectionTitles: { history: string; spatial: string };
   title: string;
   shortTitle: string;
   previousId: string;

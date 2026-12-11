@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
-import { canReadQuarterlyResearch, isResearchEdition, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import { canReadQuarterlyResearch, isResearchEdition, LATEST_RESEARCH_EDITION, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import { cleanResearchFilters, quarterlyReadingHref, validSection, type ResearchView } from '@/src/lib/quarterly-research/readingView';
@@ -49,7 +49,7 @@ export function QuarterlyResearchCompare() {
 
 function CompareReader({ token }: { token: string }) {
   const origin = useWorkspaceOrigin();
-  const [edition, setEdition] = useReadingParam<ResearchEdition>('edition', researchEditions[0], researchEditions);
+  const [edition, setEdition] = useReadingParam<ResearchEdition>('edition', LATEST_RESEARCH_EDITION, researchEditions);
   const { frame, error, offline, blocked, revoke, retry } = useLegacyResearchFrame(token, edition);
   const desktop = useSyncExternalStore(subscribeToWidth, isDesktop, isServerDesktop);
   const [view, setView] = useState<'both' | 'new' | 'legacy'>('both');

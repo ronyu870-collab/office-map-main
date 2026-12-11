@@ -1,4 +1,4 @@
-import { researchEditions } from '@/src/config/quarterlyResearch';
+import { LATEST_RESEARCH_EDITION, researchEditions } from '@/src/config/quarterlyResearch';
 import type {
   QuarterlyEditionSummary,
   ResearchPublicationItem,
@@ -9,7 +9,7 @@ function formatEditionShort(edition: string) {
 }
 
 function buildQuarterlyHref(edition: string) {
-  return edition === researchEditions[0]
+  return edition === LATEST_RESEARCH_EDITION
     ? '/quarterly-research/v2'
     : `/quarterly-research/v2?edition=${encodeURIComponent(edition)}`;
 }
@@ -28,7 +28,7 @@ export function buildResearchPublications(options: {
 
   if (canAccessQuarterly) {
     const editionMap = new Map(quarterlyEditions.map(item => [item.edition, item]));
-    const latestId = researchEditions[0];
+    const latestId = LATEST_RESEARCH_EDITION;
     const latest = editionMap.get(latestId);
 
     items.push({

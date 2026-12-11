@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
 
 vi.mock('server-only', () => ({}));
 
@@ -38,12 +39,12 @@ vi.mock('@supabase/supabase-js', () => ({
   }),
 }));
 
-function makeRequest(token: string | null = 'admin', edition = '2026Q3', target?: string) {
+function makeRequest(token: string | null = 'admin', edition?: string, target?: string) {
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (target) headers.set('x-colliers-impersonate-user', target);
   return new NextRequest(
-    `https://synthetic.invalid/api/quarterly-research/v2?edition=${encodeURIComponent(edition)}`,
+    `https://synthetic.invalid/api/quarterly-research/v2${edition === undefined ? '' : `?edition=${encodeURIComponent(edition)}`}`,
     { headers },
   );
 }
@@ -74,6 +75,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('quarterly research v2 endpoint security and payload contract', () => {
+  it('uses the latest published edition when no edition is supplied', async () => {
+    const response = await GET(makeRequest());
+    expect(response.status).toBe(200);
+    expect((await response.json()).payload.edition).toBe(LATEST_RESEARCH_EDITION);
+  });
+
   it.each([GET, HEAD])('rejects missing or expired auth with private no-store headers', async handler => {
     for (const token of [null, 'invalid']) {
       const res = await handler(makeRequest(token));

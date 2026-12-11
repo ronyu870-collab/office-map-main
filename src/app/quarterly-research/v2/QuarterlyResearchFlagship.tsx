@@ -12,7 +12,7 @@ import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import { canReadQuarterlyResearch, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import { canReadQuarterlyResearch, LATEST_RESEARCH_EDITION, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import {
@@ -119,7 +119,7 @@ function FlagshipReader({
   const tokenRef = useRef(token);
   useLayoutEffect(() => { tokenRef.current = token; }, [token]);
 
-  const [urlEdition, setEdition] = useReadingParam<ResearchEdition>('edition', researchEditions[0], researchEditions);
+  const [urlEdition, setEdition] = useReadingParam<ResearchEdition>('edition', LATEST_RESEARCH_EDITION, researchEditions);
   const edition = controlledEdition ?? urlEdition;
   const legacyHref = `/quarterly-research?edition=${edition}`;
   const compareHref = `/quarterly-research/compare?edition=${edition}`;
@@ -136,7 +136,7 @@ function FlagshipReader({
   const [selectedArea, setSelectedArea] = useReadingParam<string>('area','CBD',quadrantAreas);
   const [compareArea, setCompareArea] = useReadingParam<string>('peer','全市',quadrantAreas);
   const [activeMetric, setActiveMetric] = useReadingParam<SpatialMetricKey>('metric','vacancy',spatialMetrics);
-  const [compareQ2, setCompareQ2] = useReadingParam<boolean>('prior', false);
+  const [comparePrevious, setComparePrevious] = useReadingParam<boolean>('prior', false);
   const [activeScene, setActiveScene] = useReadingParam<string>('section','scene-overview',flagshipSections);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -459,14 +459,14 @@ function FlagshipReader({
                 {payload.priorDisclosed.length > 0 && (
                   <button
                     type="button"
-                    aria-pressed={compareQ2}
-                    className={`${styles.toggleButton} ${compareQ2 ? styles.toggleButtonActive : ''}`}
+                    aria-pressed={comparePrevious}
+                    className={`${styles.toggleButton} ${comparePrevious ? styles.toggleButtonActive : ''}`}
                     onClick={() => {
-                      setCompareQ2(prev => !prev);
+                      setComparePrevious(prev => !prev);
                       trackControl('scene-overview', 'toggle_compare_prior');
                     }}
                   >
-                    {compareQ2 ? `已叠加 ${payload.previousShortTitle} 对照` : `对比 ${payload.previousShortTitle}`}
+                    {comparePrevious ? `已叠加 ${payload.previousShortTitle} 对照` : `对比 ${payload.previousShortTitle}`}
                   </button>
                 )}
                 {pitchEnabled && (
@@ -505,7 +505,7 @@ function FlagshipReader({
               <span className={styles.kpiDelta}>
                 环比 {payload.citySummary.rentQoqReported} · 同比 {payload.citySummary.rentYoyReported}
               </span>
-              {compareQ2 && payload.citySummary.priorRentDisplay && (
+              {comparePrevious && payload.citySummary.priorRentDisplay && (
                 <span className={styles.kpiPrior}>
                   {payload.previousShortTitle}：{payload.citySummary.priorRentDisplay} 元/㎡/月
                 </span>
@@ -528,7 +528,7 @@ function FlagshipReader({
                 {' · '}
                 <span className={styles.changePart}>同比 {formatVacancyChange(payload.citySummary.vacancyYoyReported)}</span>
               </span>
-              {compareQ2 && payload.citySummary.priorVacancyDisplay && (
+              {comparePrevious && payload.citySummary.priorVacancyDisplay && (
                 <span className={styles.kpiPrior}>
                   {payload.previousShortTitle}：{payload.citySummary.priorVacancyDisplay}
                 </span>
@@ -584,13 +584,13 @@ function FlagshipReader({
           payload={payload}
           selectedArea={selectedArea}
           activeMetric={activeMetric}
-          compareQ2={compareQ2}
+          comparePrevious={comparePrevious}
           onSelectArea={handleSelectArea}
           onMetricChange={setActiveMetric}
           onReset={() => {
             setSelectedArea('CBD');
             setActiveMetric('vacancy');
-            setCompareQ2(false);
+            setComparePrevious(false);
           }}
           onTrackControl={control => trackControl('scene-spatial', control)}
         />
