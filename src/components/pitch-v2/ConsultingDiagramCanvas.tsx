@@ -29,7 +29,7 @@ export function ConsultingDiagramCanvas({ slide, layout, onChange, language }: {
       if (slide.kind !== 'matrix-2x2' || value.length > 62) return;
       onChange({ ...slide, diagram: { ...slide.diagram, axes: { ...slide.diagram.axes, [field.axis]: value } } });
     } else {
-      if (value.length > (field.field === 'heading' ? 62 : 132)) return;
+      if (value.length > (field.field === 'heading' ? 62 : slide.kind === 'pros-cons-split' ? 240 : 132)) return;
       const next = nodes.map((node, index) => index === field.index ? { ...node, [field.field]: value } : node);
       onChange({ ...slide, diagram: { ...slide.diagram, nodes: next } } as ConsultingDiagramSlide);
     }

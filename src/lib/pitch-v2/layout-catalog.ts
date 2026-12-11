@@ -10,7 +10,7 @@ type LayoutGuide = readonly [NarrativeRole, LayoutScope, VisualWeight, string, n
 // Body capacities are editorial targets per text slot. The slide schema owns structural limits.
 const guidance = {
   cover: ['opening', 'all', 'light', '1 主张 · 0–4 元信息 · 0–1 主图', 45],
-  agenda: ['navigation', 'all', 'light', '2–6 章节', 20],
+  agenda: ['navigation', 'all', 'light', '2–12 章节', 20],
   'chapter-divider': ['navigation', 'all', 'light', '1 章节主张 · 1–3 小节', 28],
   'executive-summary': ['answer', 'all', 'medium', '1 决策 · 2–4 指标 · 2–3 依据 · 1–4 动作', 42],
   'key-points': ['evidence', 'all', 'medium', '1–6 并列要点', 48],
@@ -41,8 +41,8 @@ const guidance = {
   'project-highlights': ['evidence', 'office', 'medium', '1 项目 · 3–4 规格 · 3–4 亮点', 34],
   'team-roster': ['action', 'all', 'medium', '1–4 团队职责与对接分工', 35],
   'value-proposition': ['answer', 'office', 'medium', '3–4 需求/响应 · 3 服务依据 · 1 承诺', 36],
-  'process-flow': ['action', 'all', 'light', '2–4 个有先后顺序的步骤 · 每步一项行动', 24],
-  'funnel-stages': ['evidence', 'all', 'medium', '2–4 层 · 从总体到子集 · 有数据时用同口径原值', 22],
+  'process-flow': ['action', 'all', 'light', '2–5 个有先后顺序的步骤 · 每步一项行动', 24],
+  'funnel-stages': ['evidence', 'all', 'medium', '2–5 层 · 从总体到子集 · 有数据时用同口径原值', 22],
   'matrix-2x2': ['comparison', 'all', 'medium', '两个独立判断维度 · 每象限一项建议', 30],
   'layered-architecture': ['action', 'all', 'medium', '2–4 层 · 按决策到执行排列 · 每层一项职责', 30],
   'pros-cons-split': ['comparison', 'all', 'light', '两面取舍 · 每侧一项主张和简短依据', 35],

@@ -67,6 +67,7 @@ function documentTable(page: MarkdownPage, table: Extract<MarkdownBlock, { kind:
 type DocumentSlideBase = { id: string; title: string; speakerNotes?: string };
 export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage): PitchSlide {
   const { id, title, blocks } = page;
+  if (page.visual) return { ...page.visual, id, title };
   const shortTitle = title.replace(/https?:\/\/\S{50,}/gi, value => compactDocumentText(value, 46));
   const base: DocumentSlideBase & { subtitle?: string } = { id, title: shortTitle,
     subtitle: page.completeNotes ? pitchCopy(language, '完整条目见演讲备注', 'See speaker notes for all items') : undefined,
@@ -158,14 +159,24 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     const variant = named.length === 4 ? 'structured-grid' : page.grouped === 'adjacent' ? 'numbered-cards' : 'anchor-split';
     return { ...base, kind: 'key-points', variant, points: named.map(documentNote), subtitle: introduction || undefined };
   }
-  if (named.length >= 2 && is(/方案|对比|优劣|备选|option|alternative|comparison|trade.off/i)
-    && (named.every(item => /^(?:方案|option|alternative)/i.test(item.name)) || !is(/校招方案|招聘方案|training plan/i))) return {
+  const options = named.map(({ name, body }) => {
+    const lines = body.split('\n');
+    const benefits = lines.flatMap(line => /^(?:核心)?(?:优势|优点|benefits?|pros?)[：:]/i.test(line)
+      ? [line.replace(detailPair, '$3')] : []);
+    const considerations = lines.flatMap(line => /^(?:主要|核心)?(?:限制|劣势|缺点|风险|局限|取舍|cons?|risks?|considerations?)[^：:]*[：:]/i.test(line)
+      ? [line.replace(detailPair, '$3')] : []);
+    return { name, headline: lines.find(line => !line.includes('：') && !line.includes(':')) ?? '—', metric: '—', benefits, considerations };
+  });
+  const explicitOptions = options.every(option => /^(?:方案|option|alternative)/i.test(option.name));
+  const detailedOptions = options.every(option => option.benefits.length && option.benefits.length <= 2
+    && option.considerations.length && option.considerations.length <= 2);
+  if (items.length === named.length && options.length >= 2 && options.length <= 3
+    && is(/方案|情景|备选|option|alternative|scenario/i)
+    && (detailedOptions || explicitOptions && named.every(item => !item.body.includes('\n')))) return {
     ...base, kind: 'scenario-options', variant: 'three-columns',
-    scenarios: named.slice(0, 3).map(({ name, body }) => ({
-      name: compactDocumentText(name, 56), headline: compactDocumentText(body.split('\n')[0], 110), metric: '—',
-      benefits: body.split('\n').filter(line => /^(?:优势|优点|benefits?|pros?)[：:]/i.test(line)).map(line => compactDocumentText(line.replace(detailPair, '$3'), 110)).slice(0, 3),
-      considerations: body.split('\n').filter(line => /^(?:限制|劣势|缺点|取舍|cons?|risks?|considerations?)[：:]/i.test(line)).map(line => compactDocumentText(line.replace(detailPair, '$3'), 110)).slice(0, 3),
-    })).map(item => ({ ...item, benefits: item.benefits.length ? item.benefits : ['—'], considerations: item.considerations.length ? item.considerations : ['—'] })),
+    scenarios: detailedOptions ? options : named.map(({ name, body }) => ({
+      name, headline: body, metric: '—', benefits: ['—'], considerations: ['—'],
+    })),
   };
   if (named.length >= 3 && named.length <= 4 && is(/亮点|支柱|原则|pillars|principles|highlights/i)) return {
     ...base, kind: 'project-highlights', variant: 'hero-pillars', projectName: base.title, positioning: '—',
