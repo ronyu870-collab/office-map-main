@@ -10,6 +10,7 @@ export interface QuarterlyBatch {
   p_future_rows: Record<string, unknown>[];
 }
 export interface SubmissionReceipt { regular_count: number; future_count: number; submitted_at: string }
+export interface SubmissionOutcome { receipt: SubmissionReceipt; reused: boolean }
 interface Attempt { requestId: string; batch: QuarterlyBatch; receipt?: SubmissionReceipt; rejected?: { code: string; message: string } }
 
 export function isDefiniteSubmissionRejection(error: unknown): error is { code: string; message: string } {
@@ -20,7 +21,8 @@ export function isDefiniteSubmissionRejection(error: unknown): error is { code: 
 
 /** Retains the exact request across retries/restarts, including ambiguous timeouts. */
 export class QuarterlySubmissionAttempt {
-  private inFlight: Promise<SubmissionReceipt> | null = null;
+  private inFlight: Promise<SubmissionOutcome> | null = null;
+  private inFlightReceipt: Promise<SubmissionReceipt> | null = null;
   private attempt: Attempt | null = null;
   private key: string;
   constructor(private identity: DraftIdentity, private storage: DraftStorage | null) {
@@ -57,14 +59,21 @@ export class QuarterlySubmissionAttempt {
   hasPending() { return Boolean(this.attempt && !this.attempt.receipt && !this.attempt.rejected); }
   getPendingBatch() { return this.hasPending() ? this.attempt?.batch : null; }
   submit(batch: QuarterlyBatch | null, send: (batch: QuarterlyBatch, requestId: string) => Promise<SubmissionReceipt>): Promise<SubmissionReceipt> {
+    if (this.inFlightReceipt) return this.inFlightReceipt;
+    this.inFlightReceipt = this.submitWithOutcome(batch, send)
+      .then((outcome) => outcome.receipt)
+      .finally(() => { this.inFlightReceipt = null; });
+    return this.inFlightReceipt;
+  }
+  submitWithOutcome(batch: QuarterlyBatch | null, send: (batch: QuarterlyBatch, requestId: string) => Promise<SubmissionReceipt>): Promise<SubmissionOutcome> {
     if (this.inFlight) return this.inFlight;
-    const run = async () => {
+    const run = async (): Promise<SubmissionOutcome> => {
       const pendingId = this.hasPending() ? this.attempt?.requestId : null;
       this.refreshPending();
       // A recovery click may race with another tab confirming the same request.
-      if (!batch && pendingId && this.attempt?.requestId === pendingId && this.attempt.receipt) return this.attempt.receipt;
+      if (!batch && pendingId && this.attempt?.requestId === pendingId && this.attempt.receipt) return { receipt: this.attempt.receipt, reused: false };
       const sameBatch = this.attempt && JSON.stringify(this.attempt.batch) === JSON.stringify(batch);
-      if (sameBatch && this.attempt?.receipt) return this.attempt.receipt;
+      if (sameBatch && this.attempt?.receipt) return { receipt: this.attempt.receipt, reused: true };
       if (!this.hasPending()) {
         if (!batch) throw new Error('当前没有待核验的提交，请查看提交记录。');
         this.attempt = { requestId: crypto.randomUUID(), batch: JSON.parse(JSON.stringify(batch)) as QuarterlyBatch };
@@ -77,7 +86,7 @@ export class QuarterlySubmissionAttempt {
         if (!receipt || receipt.regular_count !== attempt.batch.p_regular_rows.length || receipt.future_count !== attempt.batch.p_future_rows.length || !Number.isFinite(Date.parse(receipt.submitted_at))) throw new Error('提交回执校验失败；请使用相同请求重试核验，勿创建新提交。');
         attempt.receipt = receipt;
         try { this.persist(attempt); } catch { /* durable pending record still retries the same server key */ }
-        return receipt;
+        return { receipt, reused: false };
       } catch (error) {
         // Only an explicit known SQL validation error proves this transaction
         // rolled back. Timeouts, malformed receipts and authorization errors
@@ -92,7 +101,7 @@ export class QuarterlySubmissionAttempt {
     // Browser-wide lock coordinates distinct windows. The immutable per-request
     // records still protect recovery on browsers without the Web Locks API.
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-    const withLock = async (): Promise<SubmissionReceipt> => locks ? await locks.request(this.key, run) : await run();
+    const withLock = async (): Promise<SubmissionOutcome> => locks ? await locks.request(this.key, run) : await run();
     this.inFlight = withLock().finally(() => { this.inFlight = null; });
     return this.inFlight;
   }
