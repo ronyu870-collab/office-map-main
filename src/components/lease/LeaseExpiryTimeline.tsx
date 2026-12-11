@@ -25,7 +25,7 @@ export function LeaseExpiryTimeline() {
   return <div className={styles.workspace}>
     <header className={styles.header}><AppHeader title="租约到期" actions={<Link href="/lease-submission" aria-label="返回租赁成交" className={styles.back}><ChevronLeft size={16} aria-hidden="true" />租赁成交</Link>} /></header>
     <main className={styles.main}>
-      <LeaseExpiryTimelinePanel key={`${session.user.id}:${session.session.access_token}`} token={session.session.access_token} />
+      <LeaseExpiryTimelinePanel key={session.user.id} token={session.session.access_token} />
     </main>
   </div>;
 }
@@ -36,11 +36,13 @@ export function LeaseExpiryTimelinePanel({ token }: { token: string }) {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [reload, setReload] = React.useState(0);
+  const readPage = React.useEffectEvent((requestedPage: number, signal: AbortSignal) =>
+    listLeaseExpiries(token, requestedPage, signal));
   React.useEffect(() => {
     const controller = new AbortController();
     let active = true;
     setLoading(true); setError(''); setData(null);
-    void listLeaseExpiries(token, page, controller.signal).then(result => {
+    void readPage(page, controller.signal).then(result => {
       if (!active) return;
       const last = Math.max(1, Math.ceil(result.total / result.page_size));
       if (page > last) { setPage(last); return; }
@@ -48,7 +50,7 @@ export function LeaseExpiryTimelinePanel({ token }: { token: string }) {
     }).catch(reason => { if (active) { setData(null); setError(reason instanceof LeaseReviewError ? reason.message : '到期记录读取失败，请检查网络后重试'); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [token, page, reload]);
+  }, [page, reload]);
   React.useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible') setReload(value => value + 1); };
     const timer = window.setInterval(refresh, 60_000);

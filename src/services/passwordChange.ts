@@ -1,5 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { clearSessionCache } from './Auth';
+import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { withImpersonationHeaders } from './impersonationHeaders';
 import { supabase } from './supabaseClient';
 import { setPasswordChangeNotice } from './passwordChangeNotice';
@@ -14,6 +15,7 @@ export class PasswordChangedSessionError extends Error {
 /** Discard authentication only; preserve business drafts and device preferences. */
 export async function discardPasswordChangeSession(): Promise<void> {
   setPasswordChangeNotice(true);
+  clearBrowserSessionResidue();
   clearSessionCache();
   try {
     // The old session may already have been revoked by the password update.
@@ -44,6 +46,7 @@ export async function completePasswordChange(password: string): Promise<Session>
 
   // Admin password updates revoke the previous refresh token. Establish a new
   // session with the saved password instead of refreshing the revoked session.
+  clearBrowserSessionResidue();
   clearSessionCache();
   try {
     const { data, error: signInError } = await supabase.auth.signInWithPassword({

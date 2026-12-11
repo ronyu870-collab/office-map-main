@@ -217,18 +217,22 @@ describe('Home workspace behavior', () => {
     expect(navigation.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();
   });
 
-  it('renders uniform line icons instead of raster thumbnails across all business entries including PPT Studio and Research Hub', () => {
+  it.each(['admin', 'editor', 'viewer'] as const)('keeps line icons and consolidated report destinations for %s', role => {
+    setSession(role);
     render(<HomeWorkspace pitchStudioVisible />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
-    const links = navigation.getAllByRole('link');
-    expect(links.map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/intelligence', '/intelligence/pitch', '/lease-submission', '/update', '/oss', '/research',
-    ]);
+    expect(navigation.getByRole('link', { name: 'PPT Studio' })).toHaveAttribute('href', '/intelligence/pitch');
+    expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
+    expect(navigation.queryByRole('link', { name: /北京写字楼季度研究|企业选址洞察报告/ })).not.toBeInTheDocument();
 
-    for (const link of links) {
-      expect(link.querySelector('img')).toBeNull();
-      expect(link.querySelectorAll('svg').length).toBe(1);
+    for (const link of navigation.getAllByRole('link')) {
+      expect(link.getAttribute('href')).not.toMatch(/^\/(quarterly-research|occupier-insights)(?:[/?]|$)/);
+      expect(link.querySelector('img, picture, svg image')).toBeNull();
+      const icons = link.querySelectorAll('svg');
+      expect(icons).toHaveLength(1);
+      expect(icons[0]).toHaveAttribute('stroke', 'currentColor');
+      expect(icons[0]).toHaveAttribute('fill', 'none');
     }
   });
 

@@ -79,6 +79,24 @@ describe('lease close protection', () => {
     expect(screen.getByLabelText(/代他人填报/)).not.toBeChecked();
   });
 
+  it('reads recent buildings only from the active account namespace', async () => {
+    localStorage.setItem('lease-recent-buildings', JSON.stringify(['Synthetic Tower']));
+    localStorage.setItem('lease-recent-buildings:owner', JSON.stringify(['Remote Plaza']));
+    const form = (userId: string) => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId={userId} userName="Test" />;
+    const view = render(form('owner'));
+    await ready();
+    expect(screen.getByRole('button', { name: 'Remote Plaza' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Synthetic Tower' })).not.toBeInTheDocument();
+
+    view.rerender(form('another'));
+    await ready();
+    expect(screen.queryByText('最近使用')).not.toBeInTheDocument();
+
+    view.rerender(form('owner'));
+    await ready();
+    expect(screen.getByRole('button', { name: 'Remote Plaza' })).toBeVisible();
+  });
+
   it('keeps a clean local copy for offline recovery but prefers a newer cloud draft', async () => {
     openForm(); await ready();
     fireEvent.change(company(), { target: { value: '已保存的版本' } });
