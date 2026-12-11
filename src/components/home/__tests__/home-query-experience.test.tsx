@@ -7,6 +7,7 @@ const push = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client, queryScopeKey: (s: { actorId: string }) => s.actorId }));
 vi.mock('@/src/services/trustedQueryHistoryClient', () => ({ trustedQueryHistoryClient: historyClient }));
+import { readQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
 import { HomeQuery } from '../HomeQuery';
 const scope = { actorId: 'experience-user', effectiveId: 'experience-user', sessionId: 'session', targetId: null };
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -61,9 +62,8 @@ describe('首页 Colliers AI 工作台入口', () => {
     expect(href).toMatch(/^\/ai\?new=1&handoff=[a-f0-9-]{36}$/);
     expect(decodeURIComponent(href)).not.toContain(question);
     const id = new URL(href, window.location.origin).searchParams.get('handoff');
-    expect(JSON.parse(sessionStorage.getItem(`colliers-ai-v2:handoff:${id}`)!)).toEqual({
-      text: question, actorId: scope.actorId, effectiveId: scope.effectiveId, createdAt: expect.any(Number),
-    });
+    expect(readQuestionHandoff(id, scope)).toBe(question);
+    expect(readQuestionHandoff(id, { ...scope, actorId: 'other-user' })).toBeNull();
   });
 
   it('通过旧版地址直接打开历史并保留旧查询工具栏', async () => {

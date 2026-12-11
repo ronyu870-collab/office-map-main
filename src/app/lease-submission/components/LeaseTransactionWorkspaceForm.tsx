@@ -297,13 +297,18 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     };
   }, [isOpen, requestClose]);
 
+  const recentBuildingsKey = userId ? `lease-recent-buildings:${encodeURIComponent(userId)}` : null;
+  React.useEffect(() => {
+    if (!isOpen || !recentBuildingsKey) return;
+    try {
+      const stored: unknown = JSON.parse(window.localStorage.getItem(recentBuildingsKey) ?? '[]');
+      setRecentBuildings(Array.isArray(stored)
+        ? stored.filter((value): value is string => typeof value === 'string').slice(0, 5) : []);
+    } catch { setRecentBuildings([]); }
+  }, [isOpen, recentBuildingsKey]);
+
   React.useEffect(() => {
     if (!isOpen) return;
-    try {
-      const stored = JSON.parse(window.localStorage.getItem('lease-recent-buildings') || '[]');
-      if (Array.isArray(stored)) setRecentBuildings(stored.filter((value): value is string => typeof value === 'string').slice(0, 5));
-    } catch { setRecentBuildings([]); }
-
     void supabase.from('industry_classification').select('industry_level1,sub_industry').then(({ data }) => {
       if (!data) return;
       const map: Record<string, Set<string>> = {};
@@ -700,10 +705,10 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   };
 
   const persistRecentBuilding = (buildingName: string) => {
-    if (!buildingName) return;
+    if (!buildingName || !recentBuildingsKey) return;
     const next = [buildingName, ...recentBuildings.filter((value) => value !== buildingName)].slice(0, 5);
     setRecentBuildings(next);
-    try { window.localStorage.setItem('lease-recent-buildings', JSON.stringify(next)); } catch { /* non-critical */ }
+    try { window.localStorage.setItem(recentBuildingsKey, JSON.stringify(next)); } catch { /* non-critical */ }
   };
 
   const buildPayload = (data: LeaseTransactionFormData): LeaseTransaction => {

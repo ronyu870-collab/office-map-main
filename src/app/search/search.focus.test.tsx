@@ -3,18 +3,19 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, it, vi } from 'vitest';
 import SearchPage from './page';
 
-const mock = vi.hoisted(() => ({ companies: vi.fn(), buildings: vi.fn(), future: vi.fn(), status: 'authenticated' }));
+const mock = vi.hoisted(() => ({ companies: vi.fn(), buildings: vi.fn(), future: vi.fn(), status: 'authenticated', token: 'token-1' }));
 vi.mock('@/src/services/apiClient', () => ({ getBuildings: mock.buildings }));
 vi.mock('@/src/services/mapDataClient', () => ({ fetchFutureSupplyPayload: mock.future }));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({ searchLeaseCompanies: mock.companies }));
 vi.mock('@/src/components/SessionProvider', () => ({
-  useAppSession: () => ({ status: mock.status, session: { role: 'editor', user: { id: 'test', app_metadata: {} }, session: { access_token: 'fixture' } } }),
+  useAppSession: () => ({ status: mock.status, session: { role: 'editor', user: { id: 'test', app_metadata: {} }, session: { access_token: mock.token } } }),
 }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ targetUserId: null, targetRole: null }) }));
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/search');
   mock.status = 'authenticated';
+  mock.token = 'token-1';
   mock.companies.mockReset().mockResolvedValue({ suggestions: [] });
   mock.buildings.mockReset().mockResolvedValue([{ id: '11111111-1111-4111-8111-111111111111', name: '示范中心东座', former_names: ['合成老楼'], lng: 116, lat: 39 }]);
   mock.future.mockReset().mockResolvedValue([{ id: '22222222-2222-4222-8222-222222222222', name: '合成项目', location_lng: 116, location_lat: 39 }]);
@@ -77,6 +78,33 @@ it('ranks both catalogs before paging and opens an unlocated stock building by i
   expect(region.getAllByRole('listitem')).toHaveLength(25);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '北京' } });
   expect(region.getAllByRole('listitem')).toHaveLength(20);
+});
+
+it('keeps the active search and expanded results mounted across token renewal', async () => {
+  mock.buildings.mockResolvedValue(Array.from({ length: 22 }, (_, index) => ({
+    id: `fixture-${index}`, name: `国贸 ${index}`,
+  })));
+  const view = render(<SearchPage />);
+  const input = screen.getByRole('textbox') as HTMLInputElement;
+  fireEvent.change(input, { target: { value: '国贸' } });
+  fireEvent.click(await screen.findByRole('button', { name: /查看更多/ }));
+  await screen.findByText('可查看的成交库中没有匹配企业。');
+  input.focus();
+  input.setSelectionRange(1, 1);
+  const region = screen.getByRole('region', { name: '楼宇与项目' });
+
+  mock.token = 'token-2';
+  view.rerender(<SearchPage />);
+
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('国贸');
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(1);
+  expect(screen.getByRole('region', { name: '楼宇与项目' })).toBe(region);
+  expect(within(region).getAllByRole('listitem')).toHaveLength(22);
+  expect(mock.buildings).toHaveBeenCalledOnce();
+  expect(mock.future).toHaveBeenCalledOnce();
+  expect(mock.companies).toHaveBeenCalledOnce();
 });
 
 it('renders stock while future supply is pending and retries only the failed source', async () => {

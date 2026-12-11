@@ -86,6 +86,28 @@ describe('read-only expiry under leasing', () => {
     expect(screen.getByText('共 26 条成交记录')).toBeVisible();
     expect(state.list).toHaveBeenLastCalledWith('synthetic-token', 2, expect.any(AbortSignal));
   });
+  it('keeps page two and its DOM mounted during token renewal, then uses the fresh credential', async () => {
+    state.token = 'token-1';
+    state.list.mockImplementation((_token, page) => Promise.resolve({ ...data, total: 76, page }));
+    const view = render(<LeaseExpiryTimeline />);
+    fireEvent.click(await screen.findByRole('button', { name: '下一页' }));
+    const pageTwo = await screen.findByText('2 / 4');
+    const table = screen.getByRole('table');
+    const next = screen.getByRole('button', { name: '下一页' });
+    next.focus();
+
+    state.token = 'token-2';
+    view.rerender(<LeaseExpiryTimeline />);
+
+    expect(screen.getByText('2 / 4')).toBe(pageTwo);
+    expect(screen.getByRole('table')).toBe(table);
+    expect(screen.getByRole('button', { name: '下一页' })).toBe(next);
+    expect(next).toHaveFocus();
+    expect(state.list).toHaveBeenCalledTimes(2);
+    fireEvent.click(next);
+    expect(await screen.findByText('3 / 4')).toBeVisible();
+    expect(state.list).toHaveBeenLastCalledWith('token-2', 3, expect.any(AbortSignal));
+  });
   it('removes displayed data immediately when the active role changes', async () => {
     const view = render(<LeaseExpiryTimeline />); await screen.findByText('合成验证企业');
     state.role = 'broker'; view.rerender(<LeaseExpiryTimeline />);

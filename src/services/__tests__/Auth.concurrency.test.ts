@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ getSession: vi.fn(), profile: vi.fn() }));
-vi.mock('../supabaseClient', () => ({ supabase: {
+const sdkKey = 'sb-test-auth-token';
+vi.mock('../supabaseClient', () => ({ authStorageKey: 'sb-test-auth-token', supabase: {
   auth: { getSession: mocks.getSession },
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle: mocks.profile }) }) }),
 } }));
@@ -20,6 +21,7 @@ function deferred<T>() {
 }
 beforeEach(() => {
   sessionStorage.clear(); clearSessionCache();
+  sessionStorage.setItem(sdkKey, JSON.stringify(session()));
   mocks.getSession.mockReset().mockResolvedValue(response());
   mocks.profile.mockReset().mockResolvedValue({ data: { role: 'editor', full_name: 'Synthetic', session_id: 'device-a' }, error: null });
 });
@@ -32,6 +34,24 @@ describe('browser session request coalescing', () => {
     await getSessionFast();
     expect(mocks.getSession).toHaveBeenCalledTimes(1);
     expect(mocks.profile).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a warm application session if the underlying browser credential belongs to another account', async () => {
+    expect((await getSessionFast())?.user.id).toBe('user-a');
+    sessionStorage.setItem(sdkKey, JSON.stringify(session('user-b')));
+    mocks.getSession.mockResolvedValue(response('user-b'));
+
+    expect((await getSessionFast())?.user.id).toBe('user-b');
+    expect(mocks.profile).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a warm application session after the browser credential is removed', async () => {
+    expect((await getSessionFast())?.user.id).toBe('user-a');
+    sessionStorage.removeItem(sdkKey);
+    mocks.getSession.mockResolvedValue({ data: { session: null }, error: null });
+
+    expect(await getSessionFast()).toBeNull();
+    expect(sessionStorage.getItem('__auth_session_cache')).toBeNull();
   });
 
   it('shares the delayed profile during same-credential SDK recovery without sharing it across accounts', async () => {
@@ -84,6 +104,7 @@ describe('browser session request coalescing', () => {
     const pending = getSessionFast();
     await vi.waitFor(() => expect(mocks.profile).toHaveBeenCalledTimes(1));
     const next = { user: session('user-b').user, session: session('user-b'), role: 'admin', displayName: 'Next', sessionId: 'device-b' } as AuthSessionResult;
+    sessionStorage.setItem(sdkKey, JSON.stringify(next.session));
     prewarmSessionCache(next);
     old.resolve({ data: { role: 'viewer' }, error: null });
     expect((await pending)?.user.id).toBe('user-b');

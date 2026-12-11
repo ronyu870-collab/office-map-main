@@ -230,7 +230,12 @@ try {
           assert.equal(secondProfileStarted, true, 'the second profile is intentionally held');
           await page.getByText('正在读取客户方案').waitFor();
           assert.equal(await name.count(), 0, 'old client is hidden while the new profile is pending');
-          assert.equal(await page.evaluate(() => sessionStorage.getItem('colliers:intelligence-proposal-draft:v2')), null, 'the old draft must be removed during the credential change');
+          const previousDraft = await page.evaluate(id => {
+            const scope = JSON.stringify([id, id, 'admin', id]);
+            return sessionStorage.getItem('colliers:intelligence-proposal-draft:v3:' + encodeURIComponent(scope));
+          }, user.id);
+          assert.ok(previousDraft?.includes('合成客户'), 'the previous draft remains in its own account and login scope');
+          assert.equal(await page.evaluate(() => sessionStorage.getItem('colliers:intelligence-proposal-draft:v2')), null, 'the old single-slot key has been migrated');
           releaseSecondProfile();
           await page.getByText('还没有客户方案草稿').waitFor();
           assert.equal(await name.count(), 0);

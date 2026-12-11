@@ -65,7 +65,7 @@ try {
   let documentRequests = 0;
   const publicRoutes = new Set(['/', '/map', '/compare', '/oss', '/update', '/lease-submission',
     '/lease-submission/history', '/lease-submission/monitoring', '/admin', '/admin/display-overrides',
-    '/settings', '/intelligence', '/intelligence/proposal', '/login', '/occupier-insights', '/md-20260928/map']);
+    '/settings', '/intelligence', '/intelligence/proposal', '/login', '/occupier-insights']);
   const apiFamilies = new Set(['admin', 'audit-events', 'auth', 'brokers', 'health', 'intelligence',
     'lease-submission', 'lease-transactions', 'map', 'oss', 'submissions']);
   page.on('request', (request) => {

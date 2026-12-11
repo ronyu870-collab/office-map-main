@@ -61,7 +61,7 @@ export function SubmarketAtlasPage() {
   const { session, status } = useAppSession();
   const { targetRole, targetUserId, isImpersonating } = useImpersonation();
   const query = useSearchParams().get('submarket');
-  const reader = [status, session?.user.id, session?.role, session?.session.access_token, targetUserId, targetRole].join('|');
+  const reader = [status, session?.user.id, session?.role, targetUserId, targetRole].join('|');
   return <AtlasReader key={reader} initialParam={query} canReadQuarterly={canReadQuarterlyResearch(session?.role, isImpersonating) && canReadQuarterlyResearch(targetRole || session?.role)} />;
 }
 

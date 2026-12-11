@@ -75,7 +75,7 @@ function PhotoReader({ buildingId, photo }: { buildingId: string; photo: Photo }
 export function BuildingAssetDossier({ buildingId }: { buildingId: string }) {
   const { session, status } = useAppSession();
   const { targetUserId, targetRole } = useImpersonation();
-  const reader = [buildingId, status, session?.user.id, session?.role, session?.session.access_token, targetUserId, targetRole].join('|');
+  const reader = [buildingId, status, session?.user.id, session?.role, targetUserId, targetRole].join('|');
   return <DossierReader key={reader} buildingId={buildingId} />;
 }
 

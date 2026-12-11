@@ -1,6 +1,6 @@
 import type { AuthSessionResult } from '@/src/services/Auth';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
-import { clearUnownedProposalDraft, getProposalDraftStorage, PROPOSAL_DRAFT_STORAGE_KEY } from './proposalDraftStorage';
+import { getProposalDraftStorage, migrateLegacyProposalDraft, proposalDraftStorageKey } from './proposalDraftStorage';
 import type {
   ParsedRequirement,
   RequirementCapability,
@@ -85,7 +85,7 @@ function writeProposalDraft(scope: ProposalDraftScope, draft: ProposalDraft): Pr
   const target = getProposalDraftStorage();
   if (!target) return null;
   try {
-    target.setItem(PROPOSAL_DRAFT_STORAGE_KEY, JSON.stringify({ scope, draft }));
+    target.setItem(proposalDraftStorageKey(scope), JSON.stringify({ scope, draft }));
     window.dispatchEvent(new Event(PROPOSAL_DRAFT_EVENT));
     return draft;
   } catch {
@@ -121,12 +121,13 @@ export function readProposalDraft(scope: ProposalDraftScope): ProposalDraft | nu
   const target = getProposalDraftStorage();
   if (!target) return null;
   try {
-    clearUnownedProposalDraft(target);
-    const raw = target.getItem(PROPOSAL_DRAFT_STORAGE_KEY);
+    migrateLegacyProposalDraft(target);
+    const key = proposalDraftStorageKey(scope);
+    const raw = target.getItem(key);
     if (!raw) return null;
     const record = JSON.parse(raw) as { scope?: unknown; draft?: unknown } | null;
     if (record?.scope === scope && isDraft(record.draft)) return normalizeDraft(record.draft);
-    target.removeItem(PROPOSAL_DRAFT_STORAGE_KEY);
+    target.removeItem(key);
     return null;
   } catch {
     return null;
