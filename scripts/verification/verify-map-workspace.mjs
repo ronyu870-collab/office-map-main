@@ -202,7 +202,9 @@ try {
       if (width > 1100) assert.ok(metricBounds.width <= 520, `content-sized metrics width ${metricBounds.width}`);
       const modeGroup = await page.locator('.map-toolbar-mode-group').boundingBox();
       const toolbarActions = await page.locator('.map-toolbar-actions').boundingBox();
-      assert.ok(modeGroup.x + modeGroup.width + 6 <= toolbarActions.x, 'mode/legend and project actions remain separate without overlapping');
+      const toolbarGap = toolbarActions.x - (modeGroup.x + modeGroup.width);
+      assert.ok(toolbarGap >= 6, `${width}px: mode/legend and project actions have ${toolbarGap}px of separation`);
+      assert.ok(toolbarActions.x + toolbarActions.width <= width, `${width}px: project actions fit the viewport`);
       const searchBox = await page.locator('.map-toolbar-search').boundingBox();
       assert.ok(searchBox.width >= 200, 'project search retains useful reading width');
       if (width === 900) assert.ok(Math.abs(searchBox.y + searchBox.height / 2 - modeGroup.y - modeGroup.height / 2) <= 1, '900px toolbar fits one row');

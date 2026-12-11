@@ -221,7 +221,7 @@ body:has(#map-container) #map-container [data-building-id][style*="width:26px"]:
 .map-header-navigation { display: flex; gap: 4px; align-items: center; margin-left: auto; flex-shrink: 0; }
 .map-header-navigation-mobile { display: none; margin-left: auto; }
 .workspace-header-link { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px; color: var(--cd-color-brand); border-radius: 6px; }
-.map-workspace-toolbar { position: relative; z-index: 400; display: grid; grid-template-columns: auto minmax(200px,360px) auto minmax(0,1fr); align-items: center; gap: 12px; flex-shrink: 0; padding: 6px 12px; background: var(--cd-color-surface-alt); border-bottom: 1px solid var(--cd-color-border); }
+.map-workspace-toolbar { position: relative; z-index: 400; display: grid; grid-template-columns: auto minmax(200px,360px) auto minmax(max-content,1fr); align-items: center; gap: 12px; flex-shrink: 0; padding: 6px 12px; background: var(--cd-color-surface-alt); border-bottom: 1px solid var(--cd-color-border); }
 .map-toolbar-primary, .map-toolbar-actions, .map-toolbar-mode-group { display: flex; align-items: center; min-width: 0; }
 .map-toolbar-primary { gap: 2px; }
 .map-toolbar-actions { justify-self: end; gap: 2px; padding-left: 8px; border-left: 1px solid var(--cd-color-border); }
