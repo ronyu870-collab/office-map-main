@@ -5,8 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
+import { exerciseRollover } from './rollover.mjs';
 
-if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('Run only in the disposable GitHub Actions PostgreSQL service');
+if (process.env.GITHUB_ACTIONS !== 'true' && process.env.LEASE_TEST_ALLOW_LOCAL !== 'disposable') {
+  throw new Error('Run only against a disposable PostgreSQL service');
+}
 const port = Number(process.env.QUARTERLY_TEST_PG_PORT);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Missing disposable service port');
 const connection = { host: '127.0.0.1', port, user: 'postgres', password: 'synthetic_ci_only', connectionTimeoutMillis: 5_000 };
@@ -315,6 +318,16 @@ try {
     await blocker.query('COMMIT'); assert.ifError((await inFlight).error);
     assert.equal((await setup.query("SELECT value FROM public.app_settings WHERE key='current_submission_quarter'")).rows[0].value, '4');
     console.log('SAFETY: Demonstrated the documented in-flight legacy setter hazard; a green suite does not waive the drain prerequisite.');
+  });
+
+  await test('rollover reviews, publishes and opens the next quarter with atomic audit and permission boundaries', async ({ setup, connect }) => {
+    await setup.query(expansion);
+    await exerciseRollover({
+      setup, connect, waitUntil, waiting,
+      migration: await sqlFile('../../migrations/20261211041936_quarterly_rollover_wizard.sql'),
+      baseSchema: await sqlFile('../../migrations/20260730043721_create_colliers_lite_schema.sql'),
+      auditSchema: await sqlFile('../../migrations/20261121105118_audit_2_query_and_session_governance.sql'),
+    });
   });
 
   console.log(JSON.stringify({ postgres_major: 17, cases: reports, scope: 'schema-reconciled synthetic fixture, real concurrent PostgreSQL connections; not full production migration-chain replay', remaining_gate: 'operator-confirmed old-client and pre-freeze setter drain; no production actions' }, null, 2));

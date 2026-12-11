@@ -13,10 +13,11 @@ const READ_ONLY_RPCS = new Set([
   'verify_backup_password',
   'admin_get_auth_audit_logs',
   'get_quarterly_submission_summary',
+  'get_quarterly_rollover_preview',
 ]);
 // Explicit managed lifecycle is allowed only through the runtime-guarded B-class helper.
 const MANAGED_AUDIT_CALL = /\bscheduleAuditBestEffort\s*\(/;
-const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'lease_expiry_review_save', 'admin_rename_building']);
+const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'lease_expiry_review_save', 'admin_rename_building', 'publish_quarterly_rollover', 'open_next_quarterly_rollover']);
 
 const SERVER_MUTATION_AUDIT_EXEMPTIONS = new Map([
   [

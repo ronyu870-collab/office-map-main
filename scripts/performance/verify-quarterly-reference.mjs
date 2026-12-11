@@ -60,8 +60,11 @@ try {
           data = buildings;
         } else if (table === 'building_metrics' && offset === 0) {
           await gate;
-          data = [{ building_id: building.id, record_year: 2026, record_quarter: 3, asking_rent: 444, total_area: 1100 }];
-          if (mixedReferencePeriods) data.push({ building_id: fallbackBuilding.id, record_year: 2026, record_quarter: 2, asking_rent: 333, total_area: 1000 });
+          data = [{ building_id: building.id, record_year: 2026, record_quarter: 3, asking_rent: 444, total_area: 1100, is_locked: true, is_draft: false }];
+          if (mixedReferencePeriods) data.push(
+            { building_id: fallbackBuilding.id, record_year: 2026, record_quarter: 3, asking_rent: 222, total_area: 1100, is_locked: false, is_draft: true },
+            { building_id: fallbackBuilding.id, record_year: 2026, record_quarter: 2, asking_rent: 333, total_area: 1000, is_locked: true, is_draft: false },
+          );
         } else if (table === 'update_drafts') {
           draftReads++;
           if (url.searchParams.get('user_id') !== `eq.${user.id}`) violations.push('draft owner');
@@ -116,8 +119,8 @@ try {
         if (mixedReferencePeriods) {
           await quoteRow.getByText('参考 2026 Q3', { exact: true }).waitFor();
           const fallbackRow = buildingRow(fallbackBuilding.name);
-          await fallbackRow.getByText('参考 2026 Q2', { exact: true }).waitFor();
-          await fallbackRow.getByRole('cell', { name: '333', exact: true }).waitFor();
+          await fallbackRow.getByText('无上季数据', { exact: true }).waitFor();
+          assert.equal(await fallbackRow.getByRole('cell', { name: /^(222|333)$/ }).count(), 0);
         }
         await page.getByRole('button', { name: '批量填写 / 复制' }).click();
         const pasted = page.getByLabel('粘贴表格内容');

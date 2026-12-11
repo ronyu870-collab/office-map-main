@@ -5,6 +5,8 @@ import { join } from 'node:path';
 const base = new URL(process.argv[2]);
 assert.ok(['127.0.0.1', 'localhost'].includes(base.hostname), 'isolated loopback builds only');
 const baseline = process.argv.includes('--baseline');
+const rollover = process.argv.includes('--rollover');
+assert.ok(!(baseline && rollover));
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PERF_PLAYWRIGHT_MODULE || 'playwright-core');
 const XLSX = require('xlsx');
@@ -35,6 +37,21 @@ const batch = [
 const settings = [{ key: 'current_submission_year', value: String(year) }, { key: 'current_submission_quarter', value: String(quarter) }];
 const snapshot = process.env.PERF_SUBMISSION_SCREENSHOT_DIR;
 const results = [];
+const gapId = '99999999-1111-4111-8111-111111111111';
+const initialPlan = {
+  year: 2026, quarter: 4, nextYear: 2027, nextQuarter: 1,
+  assigned: 594, submitted: 592, locked: 591, inserts: 1, updates: 1,
+  readyToOpen: false, version: 'a'.repeat(32),
+  gaps: [
+    { buildingId: gapId, buildingName: '合成缺口项目大厦东座', owners: ['隔离负责人甲', '隔离负责人乙'], hasComparison: false },
+    { buildingId: '99999999-2222-4222-8222-222222222222', buildingName: '合成缺口项目大厦西座', owners: ['隔离负责人乙'], hasComparison: false },
+  ],
+  samples: [{ buildingId: '99999999-3333-4333-8333-333333333333', buildingName: '合成商务中心南塔', operation: 'update',
+    metrics: { total_area: 120_000, vacancy_rate: 0.137, asking_rent: 260 },
+    previous: { total_area: 120_000, vacancy_rate: 0.159, asking_rent: 278 } }],
+};
+const publishedPlan = { ...initialPlan, locked: 592, inserts: 0, updates: 0, samples: [],
+  readyToOpen: true, version: 'b'.repeat(32) };
 
 function gate() {
   let release;
@@ -51,17 +68,28 @@ async function until(page, condition, label) {
 }
 
 try {
-  for (const [width, role] of [[1280, 'admin'], [390, 'admin'], ...baseline ? [] : [[390, 'viewer']]]) {
+  const viewports = rollover ? [2560, 1920, 1440, 390].map(width => [width, 'admin'])
+    : [[1280, 'admin'], [390, 'admin'], ...baseline ? [] : [[390, 'viewer']]];
+  for (const [width, role] of viewports) {
     const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: width === 390, timezoneId: 'UTC', serviceWorkers: 'block' });
     const waits = { settings: gate(), names: gate(), buildings: gate() };
     const requests = { settings: 0, names: [], buildingNames: 0, futureNames: 0, assignments: [], summary: [], history: [], workbook: [], authorizations: [] };
     const violations = [];
+    const rolloverWrites = [];
     try {
       await context.routeWebSocket(/.*/, socket => socket.close());
       await context.route('**/*', async route => {
         const req = route.request();
         const url = new URL(req.url());
         if (url.origin === base.origin) {
+          if (rollover && url.pathname === '/api/admin/quarterly-rollover') {
+            assert.equal(req.headers().authorization, `Bearer ${token}`);
+            if (req.method() === 'GET') return route.fulfill({ json: initialPlan });
+            const body = req.postDataJSON();
+            rolloverWrites.push(body);
+            if (body.action === 'publish') return route.fulfill({ json: publishedPlan });
+            return route.fulfill({ json: { year: 2027, quarter: 1, futureAssignmentsCreated: 8 } });
+          }
           if (url.pathname === '/api/audit-events/critical') {
             assert.equal(role, 'admin');
             assert.equal(req.headers().authorization, `Bearer ${token}`);
@@ -133,7 +161,56 @@ try {
 
       const page = await context.newPage();
       page.setDefaultTimeout(9000);
+      if (rollover && snapshot) {
+        page.on('pageerror', error => console.error(error.message));
+        page.on('console', message => { if (message.type() === 'error') console.error(message.text()); });
+      }
       await page.goto(new URL('/admin?section=submissions', base).href, { waitUntil: 'domcontentloaded' });
+      if (rollover) {
+        Object.values(waits).forEach(wait => wait.release());
+        const check = async (stage, locator) => {
+          await locator.waitFor();
+          await locator.scrollIntoViewIfNeeded();
+          assert.equal(await locator.evaluate(element => {
+            const bounds = element.getBoundingClientRect();
+            return bounds.left >= 0 && bounds.right <= innerWidth + 1 &&
+              element.scrollWidth <= element.clientWidth + 1;
+          }), true, `${width}px ${stage} horizontal overflow`);
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+          if (snapshot) await page.screenshot({ path: join(snapshot, `quarterly-rollover-${width}-${stage}.png`) });
+        };
+        try {
+          await page.getByRole('button', { name: '季度结转', exact: true }).click();
+        } catch (error) {
+          if (snapshot) await page.screenshot({ path: join(snapshot, `quarterly-rollover-${width}-error.png`) });
+          throw error;
+        }
+        const surface = page.getByRole('region', { name: '季度收数结转与切季' });
+        await surface.getByRole('heading', { name: '本季收数体检' }).waitFor();
+        await surface.getByText('尚未提交的楼宇（2 栋）').click();
+        await surface.getByText('隔离负责人甲、隔离负责人乙').waitFor();
+        await check('preflight', surface);
+        await surface.getByRole('button', { name: '查看待写入指标' }).click();
+        await check('review', surface);
+        await surface.getByRole('button', { name: '核定写入并锁定' }).click();
+        const confirmPublish = page.getByRole('dialog', { name: '确认结转本季指标' });
+        await check('confirm', confirmPublish);
+        await confirmPublish.getByRole('button', { name: '确认写入' }).click();
+        await surface.getByText('592 / 594', { exact: true }).waitFor();
+        const open = surface.getByRole('button', { name: '开启 2027 Q1' });
+        assert.equal(await open.isDisabled(), true);
+        await surface.getByRole('checkbox', { name: /2 栋楼宇的对照缺口/ }).check();
+        await check('coverage', surface);
+        await open.click();
+        await page.getByRole('dialog', { name: '确认开启下一季度' }).getByRole('button', { name: '确认开启' }).click();
+        await page.getByRole('heading', { name: '已开启2027 年第 1 季度' }).waitFor();
+        assert.deepEqual(rolloverWrites, [
+          { year: 2026, quarter: 4, version: initialPlan.version, action: 'publish' },
+          { year: 2026, quarter: 4, version: publishedPlan.version, action: 'open', confirmGaps: true },
+        ]);
+        results.push({ width, role, rollover: 'pass' });
+        continue;
+      }
       const progress = page.getByRole('button', { name: '填报进度', exact: true });
       if (role === 'viewer') {
         await page.waitForURL(new URL('/', base).href);

@@ -289,6 +289,7 @@ export function QuarterlyUpdateWorkspace() {
         const history = metricsMap[building.id] ?? [];
         const reference = history.find((metric: any) => (
           metric.record_year === lastYear && metric.record_quarter === lastQuarter
+          && metric.is_locked === true && metric.is_draft !== true
         )) ?? null;
         copy._referenceData = reference;
         if (reference) {
@@ -487,7 +488,7 @@ export function QuarterlyUpdateWorkspace() {
               const batchIds = uniqueIds.slice(start, start + 100);
               metricsReads.push(retryAsync(() => readQuarterlyPages<Record<string, any>>((from, to) => supabase
                 .from('building_metrics')
-                .select('building_id,record_year,record_quarter,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
+                .select('building_id,record_year,record_quarter,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area,is_locked,is_draft')
                 .in('building_id', batchIds)
                 .order('record_year', { ascending: false })
                 .order('record_quarter', { ascending: false }).order('building_id').range(from, to)),
