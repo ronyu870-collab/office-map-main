@@ -241,7 +241,7 @@ export function installMapVisualContinuityV2(controller: MapController, containe
     const baseRanks = new Map<string, number>();
     const submarkets: any[] = [];
     for (const { name, center, summary } of buildSubmarketBubbleEntries(buildings, overviewBuildings ?? buildings, c._allBuildingsCache ?? buildings, showAreaPlaceholders)) {
-      const el = createSubmarketBubble({ name, summary, mode, selected: c.getWorkspaceSubmarket?.() === name });
+      const el = createSubmarketBubble({ name, summary, mode, selected: c.getWorkspaceSubmarkets?.()?.has(name) });
       const openBrief = () => { if (activeTier === 'submarket') window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name } })); };
       el.addEventListener('click', event => { event.stopPropagation(); openBrief(); });
       const marker = new Marker({ position: center, content: el, anchor: 'center', zooms: [3, 20], zIndex: 92, topWhenClick: true, opacity: 0 });

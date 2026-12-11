@@ -13,7 +13,7 @@ export async function verifyLeedFilters(page,{width,base}) {
   };
   const count=async expected=>{
     await page.waitForFunction(value=>document.querySelectorAll('.map-live-stats .map-metric-number')[2]?.textContent===String(value),expected);
-    await page.waitForFunction(value=>document.querySelector('#map-container')?.textContent?.includes(`甲乙级 ${value} 个`),expected);
+    await page.waitForFunction(value=>document.querySelector('#map-container [data-submarket="CBD"] .map-submarket-bubble__count')?.textContent===`甲级 ${value} 个`,expected);
   };
   const open=async()=>{
     const toggle=page.getByRole('button',{name:'筛选',exact:true});

@@ -30,6 +30,8 @@ import { retryAsync } from '@/src/utils/retryAsync';
 import { isPendingFutureSupply } from '@/src/lib/future-supply-status';
 import {
   MAP_DISTRICTS as MOCK_DISTRICTS,
+  MAP_SUBMARKETS,
+  MAP_SUBMARKETS_SECONDARY,
   buildActiveFilterChips,
   buildDistrictLeedStats,
   buildFutureSupplyCalendar,
@@ -48,6 +50,7 @@ import { normalizeMapSubmarket } from './model/mapDomain';
 import { aggregateFutureSupply } from './model/marketStatistics';
 import { submarketSummary } from './model/submarketOverview';
 import { useMapRuntime } from './runtime/useMapRuntime';
+import { MAP_BUILDING_TIER_MIN_ZOOM } from './runtime/mapMarkerZoom';
 import { recordMapStartup } from '@/src/utils/mapStartupProbe';
 import { useMapWorkspaceView } from './runtime/useMapWorkspaceView';
 import { hasBuildingLocation, type FullListBuilding } from './model/fullBuildingList';
@@ -67,6 +70,8 @@ const BuildingMetricsEditModal = dynamic(
   () => import('@/src/components/map/BuildingMetricsEditModal').then(module => module.BuildingMetricsEditModal),
   { ssr: false },
 );
+
+const ALL_SUBMARKETS = [...MAP_SUBMARKETS, ...MAP_SUBMARKETS_SECONDARY];
 
 export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingFocus, resume, queryContext = null }: { initialIntelligenceHandoff: IntelligenceMapRouteState | null; buildingFocus?: BuildingFocus | null; resume?: string | null; queryContext?: QueryMapContext | null }) {
   const { session: appSession, status: appSessionStatus } = useAppSession();
@@ -92,6 +97,11 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const restoredReturn = React.useRef(false);
   const [restoredReturnFocusReady, setRestoredReturnFocusReady] = React.useState(false);
   const canvasCoordinator = React.useRef<ReturnType<typeof observeMapCanvas> | null>(null);
+  const closedSubmarket = React.useRef<string | null>(null);
+  const cancelClosedSubmarketFit = React.useCallback(() => {
+    closedSubmarket.current = null;
+    canvasCoordinator.current?.cancel('closed-submarket');
+  }, []);
   const buildingReadingStates = React.useMemo(() => new Map<string, BuildingReadingState>(Object.entries((readingStore.buildings ?? {}) as Record<string, BuildingReadingState>)), [readingScope, readingStore]);
   userRoleRef.current = userRole;
 
@@ -204,13 +214,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const setIsFilterPanelOpen = React.useCallback((open: boolean) => dispatchWorkspace({ type: 'left', open }), []);
   const researchView = [workspace.right, ...workspace.history.slice().reverse()].find(view => view?.kind === 'submarket');
   const selectedSubmarket = researchView?.kind === 'submarket' ? researchView.name : null;
-  const scopedSubmarket = filterState?.submarkets.length === 1 ? filterState.submarkets[0] : null;
-  const researchSubmarket = workspace.research?.submarket ?? selectedSubmarket;
-  const previousSubmarkets = workspace.research?.filters.submarkets;
-  const overviewFilters = React.useMemo(() => filterState && scopedSubmarket && scopedSubmarket === researchSubmarket
-    && previousSubmarkets?.includes(scopedSubmarket) && previousSubmarkets.length > 1 && !queryContext && !initialIntelligenceHandoff
-    ? { ...filterState, submarkets: previousSubmarkets } : undefined,
-  [filterState, scopedSubmarket, researchSubmarket, previousSubmarkets, queryContext, initialIntelligenceHandoff]);
+  const hasSubmarketFilter = filterState != null && filterState.submarkets.length < ALL_SUBMARKETS.length;
+  const overviewFilters = React.useMemo(() => hasSubmarketFilter && filterState?.submarkets.length && !queryContext && !initialIntelligenceHandoff
+    ? { ...filterState, submarkets: ALL_SUBMARKETS } : undefined, [filterState, hasSubmarketFilter, queryContext, initialIntelligenceHandoff]);
 
   const selectedSummary = React.useMemo(() => selectedSubmarket
     ? submarketSummary(filteredBuildings, selectedSubmarket) : null, [filteredBuildings, selectedSubmarket]);
@@ -221,10 +227,11 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const activeFilterChips = React.useMemo(() => buildActiveFilterChips(filterState), [filterState]);
 
   const issueFilterCommand = React.useCallback((type: SidebarFilterCommand['type'], patch?: Partial<SidebarFilterState>) => {
+    cancelClosedSubmarketFit();
     setFilterState(previous => type === 'reset' ? createDefaultFilterState() : { ...(previous ?? createDefaultFilterState()), ...patch });
     if (type === 'reset') setCompareGroups([]);
     setFilterCommand(previous => ({ id: (previous?.id ?? 0) + 1, type, patch }));
-  }, []);
+  }, [cancelClosedSubmarketFit]);
   
   const [searchInput, setSearchInput] = React.useState(returnState?.input ?? savedPreferences?.input ?? '');
   React.useEffect(() => {
@@ -255,6 +262,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const [searchSubmitRevision, setSearchSubmitRevision] = React.useState(0);
   const searchCameraRevision = React.useRef(0);
   const previousSearchSubmitRef = React.useRef(0);
+  const hadSubmarketFilter = React.useRef(false);
   const hadActiveFiltersRef = React.useRef(false);
   
   const [currentSubwayStations, setCurrentSubwayStations] = React.useState<any[]>([]);
@@ -435,7 +443,13 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   React.useEffect(() => {
     const view = workspace.right;
     const controller = controllerRef.current;
-    if (!view || workspace.focus) { lastCameraTarget.current = ''; canvasCoordinator.current?.cancel(); return; }
+    if (!view || workspace.focus) {
+      lastCameraTarget.current = '';
+      if (!view && closedSubmarket.current) canvasCoordinator.current?.claim('closed-submarket');
+      else canvasCoordinator.current?.cancel();
+      return;
+    }
+    closedSubmarket.current = null;
     if (!mapReady || !controller || !canvasCoordinator.current) return;
     const key = view.kind === 'building' && hasBuildingLocation(view.building) ? `building:${view.building._dataType}:${view.building.id}` : view.kind === 'submarket' ? `submarket:${view.name}` : '';
     if (!key) {
@@ -462,6 +476,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const registerResearchExitGuard = React.useCallback((guard: (() => boolean) | null) => { researchExitGuard.current = guard; }, []);
   const closeWorkspace = React.useCallback(() => {
     if (researchExitGuard.current && !researchExitGuard.current()) return;
+    const view = workspaceRef.current.right;
+    closedSubmarket.current = view?.kind === 'submarket' ? view.name : null;
     canvasCoordinator.current?.cancel();
     controllerRef.current?.closeWorkspaceBuilding?.();
     dispatchWorkspace({ type: 'close' });
@@ -494,7 +510,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       const center = map?.getCenter?.();
       if (window.innerWidth < 1000) dispatchWorkspace({ type: 'left', open: false });
       dispatchWorkspace({ type: 'research', name, snapshot: {
-        filters: overviewFilters ?? filterState ?? createDefaultFilterState(), input: searchInput,
+        filters: filterState ?? createDefaultFilterState(), input: searchInput,
         center: center ? [center.getLng?.() ?? center.lng, center.getLat?.() ?? center.lat] : undefined,
         zoom: map?.getZoom?.(), retained: false,
       } });
@@ -508,7 +524,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     };
     window.addEventListener('map-submarket-open', open);
     return () => window.removeEventListener('map-submarket-open', open);
-  }, [controllerRef, filterState, overviewFilters, searchInput, issueFilterCommand, cancelPendingBuildingNavigation]);
+  }, [controllerRef, filterState, searchInput, issueFilterCommand, cancelPendingBuildingNavigation]);
 
   React.useEffect(() => {
     return () => filterFrameSchedulerRef.current?.cancel();
@@ -529,8 +545,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   ), [filterState, futureSupplies]);
   const futureSupplyCalendar = React.useMemo(() => buildFutureSupplyCalendar(scopedFutureSupplies), [scopedFutureSupplies]);
   React.useEffect(() => {
-    if (mapReady) controllerRef.current?.setWorkspaceSubmarket?.(scopedSubmarket);
-  }, [controllerRef, mapReady, scopedSubmarket]);
+    if (mapReady) controllerRef.current?.setWorkspaceSubmarkets?.(hasSubmarketFilter ? filterState?.submarkets ?? [] : []);
+  }, [controllerRef, mapReady, filterState?.submarkets, hasSubmarketFilter]);
   
   // 新增：地图标记渲染模式状态
   const [renderMode, setRenderMode] = React.useState<RenderMode>(returnState?.mode ?? 'default');
@@ -669,7 +685,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     // 竞品分析模式下跳过地图标记渲染，避免覆盖竞品标记
     if (!competitorModeRef.current) {
       if (filtered.length > 0) recordMapStartup('stock_render_start');
-      // Research retains the project's region filter. The low-zoom overview still uses the prior region scope.
+      // The overview keeps geographic context while project markers obey the selected regions.
       renderStock(ctrl, filtered, overviewBuildings);
       if (filtered.length > 0) recordMapStartup('stock_render_returned');
     }
@@ -731,13 +747,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setFilteredFutureState(null);
     }
 
-    // 筛选只改变显示内容，不应移动用户正在查看的地图视野。
-    // 当用户从任意筛选状态恢复为默认条件时，才回到初始大气泡总览。
+    // 清除区域筛选或恢复默认存量条件时，回到全市视角。
     const hasActiveFilters = !isDefaultStockFilterState(activeFilterState);
-    if (!restoringResearchRef.current && !hasActiveFilters && hadActiveFiltersRef.current && !keyword) {
+    const clearedSubmarkets = hadSubmarketFilter.current && !hasSubmarketFilter;
+    if (!restoringResearchRef.current && (clearedSubmarkets || !hasActiveFilters && hadActiveFiltersRef.current && !keyword)) {
       ctrl.resetToDefaultView?.();
     }
     hadActiveFiltersRef.current = hasActiveFilters;
+    hadSubmarketFilter.current = hasSubmarketFilter;
     restoringResearchRef.current = false;
 
     if (!loadFuture) fitSubmittedSearch(filtered);
@@ -745,9 +762,10 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, selectStock, renderStock, candidateIds, initialIntelligenceHandoff, intelligenceCandidatesResolved]);
+  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, hasSubmarketFilter, selectStock, renderStock, candidateIds, initialIntelligenceHandoff, intelligenceCandidatesResolved]);
 
   const handleFilterChange = React.useCallback((state: SidebarFilterState) => {
+    if (JSON.stringify(state) !== JSON.stringify(filterState)) cancelClosedSubmarketFit();
     cancelPendingBuildingNavigation();
     if (competitorModeRef.current && state.subwayStation && (state.subwayStation.name !== filterState?.subwayStation?.name
       || state.subwayDistance !== filterState?.subwayDistance || state.subwayLine !== filterState?.subwayLine)) {
@@ -766,9 +784,10 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
     if (isDefault && !hasOtherWorkspaceState) setIsListVisible(false);
     queueSettledFilterAudit(state);
-  }, [activeCompareGroups.length, keyword, queueSettledFilterAudit, cancelPendingBuildingNavigation, controllerRef, filterState]);
+  }, [activeCompareGroups.length, keyword, queueSettledFilterAudit, cancelPendingBuildingNavigation, cancelClosedSubmarketFit, controllerRef, filterState]);
 
   const handleCompareGroupsChange = React.useCallback((groups: CompareGroup[]) => {
+    cancelClosedSubmarketFit();
     cancelPendingBuildingNavigation();
     setCompareGroups(groups);
     const hasCompareGroups = getConfiguredCompareGroups(groups).length > 0;
@@ -776,7 +795,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     const hasSearch = Boolean(keyword);
     setUserHasInteracted(hasCompareGroups || hasGlobalFilters || hasSearch);
     if (!hasCompareGroups && !hasGlobalFilters && !hasSearch) setIsListVisible(false);
-  }, [filterState, keyword, cancelPendingBuildingNavigation]);
+  }, [filterState, keyword, cancelPendingBuildingNavigation, cancelClosedSubmarketFit]);
 
   // 🌟 CL-013: 悬停联动 — 卡片悬停时地图 marker 弹跳
   const handleBuildingHover = React.useCallback((buildingId: string | null, type: 'existing' | 'future' = 'existing') => {
@@ -810,13 +829,30 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     ? benchmarkStock.buildings : undefined;
   React.useEffect(() => {
     const view = workspace.right;
-    if (view?.kind !== 'submarket' || workspace.focus || fullListBusy || !mapReady) return;
-    const name = view.name;
-    if (filterState?.submarkets.length !== 1 || normalizeMapSubmarket(filterState.submarkets[0]) !== name) return;
-    const matches = combinedBuildingList.filter(building => normalizeMapSubmarket(building.submarket) === name && hasBuildingLocation(building));
+    if (workspace.focus || workspaceView !== 'map' || !mapReady || !stockLoaded || competitorBuildings) return;
+    const name = !view ? closedSubmarket.current : view.kind === 'submarket' ? view.name : null;
+    if (!name) return;
+    if (filterState?.submarkets.length !== 1 || normalizeMapSubmarket(filterState.submarkets[0]) !== name) {
+      if (!view) cancelClosedSubmarketFit();
+      return;
+    }
+    const controller = controllerRef.current;
+    if (!controller || (view && fullListBusy)) return;
+    // Stock is already authorized and can be fitted while the independent
+    // future supply read settles. Use that read as a fallback if stock has no coordinates.
+    const projects = fullListBusy ? selectStock(filterState, controller) : combinedBuildingList;
+    const matches = projects.filter(building => normalizeMapSubmarket(building.submarket) === name && hasBuildingLocation(building));
+    if (!matches.length) {
+      if (!view && !fullListBusy) closedSubmarket.current = null;
+      return;
+    }
     const extentKey = JSON.stringify([...new Set(matches.map(building => `${building.location_lng},${building.location_lat}`))].sort());
-    canvasCoordinator.current?.update(`submarket:${name}`, { extentKey, fit: immediately => controllerRef.current?.fitToBuildings(matches, true, immediately) });
-  }, [workspace.right, workspace.focus, fullListBusy, combinedBuildingList, filterState, controllerRef, mapReady]);
+    if (!view) closedSubmarket.current = null;
+    canvasCoordinator.current?.update(view ? `submarket:${name}` : 'closed-submarket', {
+      extentKey,
+      fit: immediately => controller.fitToBuildings(matches, true, immediately, false, view ? undefined : MAP_BUILDING_TIER_MIN_ZOOM),
+    });
+  }, [workspace.right, workspace.focus, workspaceView, fullListBusy, stockLoaded, competitorBuildings, combinedBuildingList, filterState, controllerRef, mapReady, selectStock, cancelClosedSubmarketFit]);
   const handleFullListBuildingClick = React.useCallback((building: FullListBuilding) => {
     if (workspaceViewRef.current !== 'list' || fullListBusy) return;
     cancelPendingBuildingNavigation();
@@ -889,7 +925,10 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     const trimmed = val.trim();
     // The input already applied this keyword. A late debounce must not cancel
     // a project detail selected from the search results in the meantime.
-    if (trimmed !== keyword) cancelPendingBuildingNavigation();
+    if (trimmed !== keyword) {
+      cancelClosedSubmarketFit();
+      cancelPendingBuildingNavigation();
+    }
     // Submitting the current query must not rewrite the draft or move its caret.
     setSearchInput(current => current.trim() === trimmed ? current : val);
     const hasGlobalFilters = Boolean(filterState && !isDefaultFilterState(filterState));
@@ -903,6 +942,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   };
 
   const handleSearchSubmit = (val: string) => {
+    cancelClosedSubmarketFit();
     cancelPendingBuildingNavigation();
     handleSearch(val);
     if (val.trim()) {
@@ -1038,7 +1078,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
           getResearchBuildings={() => mapDataStoreRef.current.getRoleVisible('admin')} futureState={researchFutureState}
           futureCount={selectedFuture.count} futureArea={selectedFuture.area}
           futureAreaSamples={selectedFuture.areaSamples} researchScopeKey={researchScopeKey} beijingBenchmarkBuildings={beijingBenchmarkBuildings}
-          mapLocationNotice={fullListBusy ? '正在更新当前筛选的地图项目…' : !combinedBuildingList.some(item => normalizeMapSubmarket(item.submarket) === selectedSubmarket && hasBuildingLocation(item)) ? '当前筛选下暂无可定位项目，地图未移动。可调整或清除筛选。' : undefined}
+          mapLocationNotice={!fullListBusy && !combinedBuildingList.some(item => normalizeMapSubmarket(item.submarket) === selectedSubmarket && hasBuildingLocation(item)) ? '当前筛选下暂无可定位项目。' : undefined}
           canEdit={userRole === 'admin' && !impersonationTarget} suspended={workspace.right?.kind !== 'submarket' || workspace.focus || workspaceView !== 'map'}
           onExitGuardChange={registerResearchExitGuard}
           onClose={closeWorkspace} onShowAll={showSubmarketBuildings}
@@ -1101,6 +1141,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         onFilterChange={handleFilterChange}
         onCompareGroupsChange={handleCompareGroupsChange}
         onKeywordChange={value => {
+          if (value.trim() !== keyword) cancelClosedSubmarketFit();
           cancelPendingBuildingNavigation(); setSearchInput(value);
           if (!value.trim() && workspaceRef.current.right?.kind === 'search') {
             if (workspaceRef.current.history.length) dispatchWorkspace({ type: 'back' });
@@ -1113,10 +1154,12 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         onResetFilters={handleResetAllFilters}
         onRenderModeChange={handleRenderModeChange}
         onZoom={step => {
+          cancelClosedSubmarketFit();
           canvasCoordinator.current?.cancel();
           controllerRef.current?.zoomBy(step);
         }}
         onResetCamera={() => {
+          cancelClosedSubmarketFit();
           canvasCoordinator.current?.cancel();
           controllerRef.current?.resetToDefaultView(true);
         }}

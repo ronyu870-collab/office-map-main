@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { ComponentProps, ReactNode } from 'react';
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +40,7 @@ vi.mock('@/src/components/SidebarFilter', () => ({
 }));
 
 import { MapWorkbenchView } from '@/src/app/map/components/MapWorkbenchView';
+import { WorkspacePanelHeader } from '../components/WorkspacePanelHeader';
 import * as workspaceMotion from '@/src/app/map/runtime/workspaceMotion';
 
 const emptyCalendar = {
@@ -640,4 +642,49 @@ it('keeps already read supply projects while announcing a local update', () => {
   expect(within(supply).getByRole('status')).toHaveTextContent('正在更新未来供应');
   expect(within(supply).getByRole('button',{name:'保留的未来供应'})).toBeVisible();
   expect(supply).toHaveAttribute('aria-busy','true');
+});
+
+it.each([2560, 1920, 1440, 390])('opens research as a fullscreen reading surface with hidden map tools at %spx', width => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, 800));
+  const style = document.createElement('style');
+  style.textContent = readFileSync('src/app/map/map-workbench.css', 'utf8');
+  document.head.append(style);
+  const onClose = vi.fn();
+  const research = {
+    rightView: { kind: 'submarket', name: 'CBD' } as const,
+    rightKind: 'submarket' as const,
+    submarketDetailPanel: <WorkspacePanelHeader title="CBD" closeLabel="关闭子市场介绍" onClose={onClose}
+      expandLabel="展开全屏" directModeToggle />,
+  };
+  try {
+    const { update } = renderWorkbench();
+    expect(screen.getByRole('button', { name: '筛选' })).toHaveTextContent('筛选');
+    const tools = document.querySelector<HTMLElement>('.map-workbench-tools')!;
+    const canvas = document.querySelector('main.map-workspace-canvas');
+    expect(getComputedStyle(tools).display).not.toBe('none');
+
+    update(research);
+    expect(canvas).toHaveAttribute('inert');
+    expect(getComputedStyle(tools).display).toBe('none');
+    expect(screen.queryByRole('button', { name: '筛选' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '主页' })).not.toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: '地图业务工作区' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: '返回地图分屏' }));
+    expect(canvas).not.toHaveAttribute('inert');
+    expect(getComputedStyle(tools).display).not.toBe('none');
+    fireEvent.click(screen.getByRole('button', { name: '展开全屏' }));
+    expect(canvas).toHaveAttribute('inert');
+    fireEvent.click(screen.getByRole('button', { name: '返回地图分屏' }));
+    update({ ...research, rightView: { ...research.rightView } });
+    expect(canvas).toHaveAttribute('inert');
+    fireEvent.click(screen.getByRole('button', { name: '关闭子市场介绍' }));
+    expect(onClose).toHaveBeenCalledOnce();
+
+    update({});
+    expect(canvas).not.toHaveAttribute('inert');
+    expect(getComputedStyle(tools).display).not.toBe('none');
+    update(research);
+    expect(canvas).toHaveAttribute('inert');
+  } finally { style.remove(); bounds.mockRestore(); }
 });

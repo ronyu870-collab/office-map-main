@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { openResearchSplit } from './workspace-actions.mjs';
 
 // The full workspace fixture owns the SDK and business transport. Observe the
 // actual chart host after application ResizeObservers, before the same paint.
@@ -88,7 +89,7 @@ export async function verifyDragReading(page, { base, reducedMotion = false }) {
   await projectPanel.getByRole('button', { name: '季度趋势', exact: true }).click();
   await projectPanel.locator('#info-chart-container canvas').waitFor();
   await measure('project-trend');
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
+  await openResearchSplit(page, 'CBD');
   const research = page.getByRole('region', { name: 'CBD', exact: true });
   await research.getByRole('region', { name: '市场核心指标' }).waitFor();
   assert.equal(await research.locator('canvas').count(), 0, 'the drawer does not duplicate full-screen charts');

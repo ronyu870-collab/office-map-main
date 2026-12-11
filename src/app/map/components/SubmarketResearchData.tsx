@@ -1,11 +1,11 @@
 'use client';
 
 import { useMemo } from 'react';
-import type { SubmarketTrendPoint } from '../model/submarketMarketTrend';
+import { MIN_RESEARCH_MARKET_SAMPLES, type SubmarketTrendPoint } from '../model/submarketMarketTrend';
 import type { MarketBuilding, SubmarketSummary } from '../model/submarketOverview';
 import { describeCurrentResearchMarket, researchNumber } from '../model/submarketResearch';
 import { representativeResearchMetric } from '../model/submarketProductResearch';
-import { summarizeSubmarketTrend, trendSamples, type MarketTrendMetric } from '../model/submarketTrendDigest';
+import { summarizeSubmarketTrend, type MarketTrendMetric } from '../model/submarketTrendDigest';
 import { marketTrendLabels, type MarketTrendRange } from '../model/marketTrendPresentation';
 import { MarketComposition } from './MarketComposition';
 import { SubmarketTrendChart } from './SubmarketTrendChart';
@@ -46,28 +46,23 @@ export function SubmarketMarketKpis({ summary, buildings, benchmark, parkTrend, 
   const current = useMemo(() => describeCurrentResearchMarket(summary.name, buildings, benchmark), [summary.name, buildings, benchmark]);
   // Locate the latest observation before applying the sample threshold.
   const { latestRent, latestVacancy } = useMemo(() => summarizeSubmarketTrend(parkTrend), [parkTrend]);
-  const rent = parkOnly ? representativeResearchMetric(latestRent ?? undefined, 'rent') : summary.rent;
-  const vacancy = parkOnly ? representativeResearchMetric(latestVacancy ?? undefined, 'vacancyPct') : summary.vacancyPct;
+  const rent = parkOnly ? representativeResearchMetric(latestRent ?? undefined, 'rent')
+    : summary.rentSampleCount >= MIN_RESEARCH_MARKET_SAMPLES ? summary.rent : null;
+  const vacancy = parkOnly ? representativeResearchMetric(latestVacancy ?? undefined, 'vacancyPct')
+    : summary.vacancySampleCount >= MIN_RESEARCH_MARKET_SAMPLES ? summary.vacancyPct : null;
   const context = (metric: MarketTrendMetric) => {
     const isRent = metric === 'rent';
-    if (parkOnly) {
-      const latest = isRent ? latestRent : latestVacancy;
-      if (!latest) return null;
-      const value = isRent ? rent : vacancy;
-      return [`${latest.period} 园区季度`, '完整子市场',
-        value == null && `样本不足（${trendSamples(latest, metric)} 个有效样本）`].filter(Boolean).join(' · ');
-    }
+    if ((isRent ? rent : vacancy) == null) return null;
+    if (parkOnly) return `${(isRent ? latestRent : latestVacancy)?.period} · 全区`;
     const local = current[metric];
-    const samples = isRent ? summary.rentSampleCount : summary.vacancySampleCount;
-    const observation = samples === 1 ? '单项目观测' : '';
-    const period = local.periods.length > 1 ? '跨季度' : local.periods[0];
-    if (layout === 'quick') return [period, observation].filter(Boolean).join(' ');
+    const period = local.periods.length === 1 ? local.periods[0] : null;
+    if (layout === 'quick') return period;
 
     const comparison = local.benchmark?.difference;
     const vacancyUnit = marketTrendLabels.vacancyPct.changeUnit;
     const city = comparison == null ? '' : Math.abs(comparison) < 0.05 ? '与北京持平'
       : `${comparison > 0 ? '高于' : '低于'}北京 ${researchNumber(Math.abs(comparison))} ${isRent ? '元' : vacancyUnit}`;
-    const notes = [period, observation, city].filter(Boolean);
+    const notes = [period, city].filter(Boolean);
     return notes.length ? <span className="submarket-kpi-context">
       {notes.map(note => <span key={note}>{note}{' '}</span>)}
     </span> : null;
@@ -77,20 +72,23 @@ export function SubmarketMarketKpis({ summary, buildings, benchmark, parkTrend, 
   const area = inventory.areaSamples > 0 ? inventory.stockArea : null;
   const future = supplyArea(supply);
   const stockArea = expanded && area != null && inventory.areaSamples === stock;
+  const filteredContext = (areaContext?: string) => parkOnly
+    ? ['当前筛选', areaContext].filter(Boolean).join(' · ') : areaContext;
   const items: ResearchCoreMetric[] = [
     { key: 'rent', label: '平均净有效租金', value: rent, unit: '元/㎡/月', context: context('rent') },
     { key: 'vacancy', label: '平均空置率', value: vacancy, unit: '%', context: context('vacancyPct') },
     { key: 'stock', label: parkOnly ? '园区存量' : '在统存量', value: stockArea ? area / 10000 : stock,
       precision: stockArea && area < 100000 ? 1 : 0, unit: stockArea ? '万㎡' : '栋', approximate: stockArea,
-      context: stockArea && !parkOnly ? gradeComposition(summary).filter(item => item.label !== '产业园').map(item => `${item.label} ${item.count}`).join(' · ')
+      context: filteredContext(stockArea && !parkOnly ? gradeComposition(summary).filter(item => item.label !== '产业园').map(item => `${item.label} ${item.count}`).join(' · ')
         : area != null && !stockArea && (layout !== 'quick' || inventory.areaSamples < stock)
-          ? coveredArea(area, inventory.areaSamples, stock) : undefined },
+          ? coveredArea(area, inventory.areaSamples, stock) : undefined) },
   ];
   if ((expanded || (layout === 'standard' && withCover)) && supply.futureState === 'ready' && supply.futureCount > 0) {
     items.push({ key: 'future', label: '未来供应', value: supply.futureCount, precision: 0, unit: '栋',
-      context: future != null ? coveredArea(future, supply.futureAreaSamples!, supply.futureCount) : undefined });
+      context: filteredContext(future != null ? coveredArea(future, supply.futureAreaSamples!, supply.futureCount) : undefined) });
   }
-  return <ResearchCoreMetrics items={items} scope={parkOnly ? undefined : '当前地图筛选'} />;
+  const acrossQuarters = (rent != null && current.rent.periods.length > 1) || (vacancy != null && current.vacancyPct.periods.length > 1);
+  return <ResearchCoreMetrics items={items} scope={parkOnly ? undefined : acrossQuarters ? '当前地图筛选 · 跨季度' : '当前地图筛选'} />;
 }
 
 export function SubmarketStockStructure({ summary, inventory, supply }: { summary: SubmarketSummary; inventory: Inventory; supply: Supply }) {

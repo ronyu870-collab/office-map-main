@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { expectFullscreenResearch } from './workspace-actions.mjs';
 
 export function assertSingleRegionCamera(result,width){
-  assert.equal(result.commands.length,1,`settled region opening must use one camera target at ${width}: ${JSON.stringify(result.commands)}`);
+  assert.equal(result.commands.length,1,`settled region close must use one camera target at ${width}: ${JSON.stringify(result.commands)}`);
 }
 
 // Observe public camera commands without replacing SDK behavior. Data and
@@ -16,37 +17,45 @@ export async function verifyRegionCamera(page, { width, base }) {
   let delayedProfile = false;
   if (holdProfile) {
     await page.route('**/api/map/submarket?*', async route => {
-      // Consume the profile after the initial compact sheet has been measured.
+      // Exercise a profile that settles after the initial fullscreen render.
       await page.waitForTimeout(220);
       delayedProfile = true;
       await route.fallback();
     });
   }
-  const result = await page.evaluate(async () => {
+  const probe = await page.evaluateHandle(() => {
     const map = window.__workspaceMap, original = map.setZoomAndCenter;
     const commands = [];
-    const start = performance.now();
     map.setZoomAndCenter = function (...args) {
       const box = map.getContainer().getBoundingClientRect();
-      const layout=map.getContainer().closest('.map-workspace-layout'),pane=layout.querySelector(':scope > aside[data-open]:not([inert])');
-      commands.push({ layoutReady:layout.dataset.mapLayoutReady,sheet:layout.style.getPropertyValue('--workspace-sheet-height'),pane:pane?{height:pane.offsetHeight,top:pane.offsetTop}:null, at: performance.now() - start, zoom: args[0], center: [...args[1]], immediately: args[2], duration: args[3], width: box.width, height: box.height });
+      const layout = map.getContainer().closest('.map-workspace-layout');
+      commands.push({ layoutReady: layout.dataset.mapLayoutReady, expanded: layout.hasAttribute('data-expanded'),
+        zoom: args[0], center: [...args[1]], immediately: args[2], duration: args[3], width: box.width, height: box.height });
       return original.apply(this, args);
     };
-    try {
-      window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } }));
-      await new Promise(done => {
-        function frame(now) { if (now - start < 800) requestAnimationFrame(frame); else done(); }
-        requestAnimationFrame(frame);
-      });
-      const center = map.getCenter();
-      return { commands, center: [center.lng ?? center[0], center.lat ?? center[1]], zoom: map.getZoom() };
-    } finally { map.setZoomAndCenter = original; }
+    return { commands, restore: () => { map.setZoomAndCenter = original; } };
   });
-  await page.getByRole('region', { name: 'CBD', exact: true }).waitFor();
-  if (holdProfile) {
-    assert.ok(delayedProfile, 'the compact camera check exercises a delayed profile response');
-    await page.locator('[data-map-submarket-panel] .submarket-headline').waitFor();
+  let result;
+  try {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
+    await expectFullscreenResearch(page, 'CBD');
+    if (holdProfile) {
+      await page.locator('[data-map-submarket-panel] .submarket-lead').waitFor();
+      assert.ok(delayedProfile, 'the fullscreen camera check exercises a delayed profile response');
+    }
+    assert.equal(await probe.evaluate(state => state.commands.length), 0, 'the hidden map does not move');
+    await page.getByRole('button', { name: '关闭子市场介绍', exact: true }).click();
+    await page.waitForFunction(state => state.commands.length > 0, probe);
+    await page.locator('.map-workspace-right[data-exiting]').waitFor({ state: 'detached' });
+    result = await probe.evaluate(state => {
+      const map = window.__workspaceMap, center = map.getCenter();
+      return { commands: state.commands, center: [center.lng ?? center[0], center.lat ?? center[1]], zoom: map.getZoom() };
+    });
+  } finally {
+    await probe.evaluate(state => state.restore());
+    await probe.dispose();
   }
+  assert.ok(result.commands.every(command => !command.expanded && command.layoutReady === 'true'), 'region close fits only once the map is usable');
   assert.ok(result.commands.length, 'the region actually issued a camera command');
   const keys = result.commands.map(command => JSON.stringify([
     ...command.center.map(value => Number(value.toFixed(6))), Number(command.zoom.toFixed(6)),
@@ -54,5 +63,5 @@ export async function verifyRegionCamera(page, { width, base }) {
   ]));
   assert.equal(new Set(keys).size, keys.length, `restarted identical region camera at ${width}: ${JSON.stringify(result.commands)}`);
   assertSingleRegionCamera(result,width);
-  return { width, observationMs: 800, regionCameraHasNoDuplicateTarget: true, ...result };
+  return { width, regionCameraHasNoDuplicateTarget: true, ...result };
 }
