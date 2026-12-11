@@ -38,6 +38,10 @@ export async function returnResearchToSplit(page) {
   await page.locator('.map-workspace-layout:not([data-expanded]) > main:not([inert])').waitFor();
   await page.locator('.map-workbench-tools > header').waitFor();
   await page.locator('.map-workspace-toolbar').waitFor();
+  await page.waitForFunction(() => {
+    const pane = document.querySelector('.map-workspace-layout[data-map-layout-ready="true"] > .map-workspace-right[data-open]');
+    return pane && !pane.getAnimations().some(animation => animation.pending || animation.playState === 'running');
+  });
 }
 
 export async function openResearchSplit(page, name) {
