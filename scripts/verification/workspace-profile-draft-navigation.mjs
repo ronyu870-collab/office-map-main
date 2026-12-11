@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clickWorkspaceAction, openResearchSplit } from './workspace-actions.mjs';
+import { clickWorkspaceAction, openResearchSplit, returnResearchToSplit } from './workspace-actions.mjs';
 
 // Real browser dialogs and history against the production editor. Transport and
 // administrator identity are isolated; this never writes a production profile.
@@ -18,12 +18,24 @@ export async function verifyProfileDraftNavigation(page, { width, base, userId }
     catch (error) { if (!/ERR_ABORTED|Timeout|interrupted|canceled/i.test(error.message)) throw error; }
   };
   const openEditor = async () => {
-    await page.waitForFunction(() => window.__workspaceMap?.getCenter());
+    await page.waitForFunction(() => window.__workspaceMap?.getCenter()
+      && document.querySelector('#map-market-metrics')?.getAttribute('aria-busy') === 'false');
     await openResearchSplit(page, 'CBD');
     const panel = page.getByRole('region', { name: 'CBD', exact: true });
     await panel.getByText('国际商务集聚区', { exact: true }).waitFor();
     await clickWorkspaceAction(page, '维护资料');
     return panel.getByLabel('一句话定位', { exact: true });
+  };
+  const leaveByHomeLink = async () => {
+    const home = page.locator('a[href="/"]:visible');
+    const homeMenu = page.locator('.map-header-navigation-mobile summary:visible');
+    const returnToSplit = page.getByRole('button', { name: '返回地图分屏', exact: true });
+    await home.or(homeMenu).or(returnToSplit).first().waitFor();
+    if (await returnToSplit.isVisible()) await returnResearchToSplit(page);
+    const compactNavigation = await homeMenu.isVisible();
+    if (compactNavigation) await homeMenu.click();
+    await home.first().click();
+    return compactNavigation;
   };
   try {
     await page.goto(new URL('/map?draftNavigation=prior', base).href);
@@ -49,10 +61,7 @@ export async function verifyProfileDraftNavigation(page, { width, base, userId }
     assert.equal(page.url(), currentURL);
     assert.equal(await input.inputValue(), '未保存的导航保护回归');
 
-    const home = page.locator('a[href="/"]:visible');
-    const compactNavigation = !await home.count();
-    if (compactNavigation) await page.locator('.map-header-navigation-mobile summary').click();
-    await home.first().click();
+    const compactNavigation = await leaveByHomeLink();
     assert.deepEqual(dialogs, ['beforeunload', 'beforeunload', 'confirm', 'confirm'], 'actual home link prompts once');
     assert.equal(page.url(), currentURL);
     assert.equal(await input.inputValue(), '未保存的导航保护回归');
@@ -74,8 +83,7 @@ export async function verifyProfileDraftNavigation(page, { width, base, userId }
     assert.equal(dialogs.length, afterDiscard, 'restoring the original value removes the guard');
     const leavingInput = await openEditor();
     await leavingInput.fill('确认离开的未保存修改');
-    if (!await home.count()) await page.locator('.map-header-navigation-mobile summary').click();
-    await home.first().click();
+    await leaveByHomeLink();
     await page.waitForURL(address => address.pathname === '/');
     assert.equal(dialogs.length, afterDiscard + 1, 'accepting the real link does not prompt a second time');
     assert.equal(dialogs.at(-1), 'confirm');

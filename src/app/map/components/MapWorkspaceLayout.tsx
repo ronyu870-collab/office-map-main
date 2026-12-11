@@ -187,8 +187,11 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
     workbench?.querySelectorAll<HTMLDetailsElement>(hiddenDisclosures)
       .forEach(details => { details.open = false; });
     const aside = accessibleRight ? rightRef.current : leftRef.current;
-    if (aside && !aside.contains(document.activeElement)) aside.focus({ preventScroll: true });
-  }, [expanded, accessibleRight, contentKey, fullscreenReading]);
+    if (!aside || aside.contains(document.activeElement)) return;
+    // Leave focus available for the restored building title while its detail is loading.
+    const target = kind === 'building' ? aside.querySelector<HTMLElement>('.workspace-building .workspace-panel-header h2') : aside;
+    target?.focus({ preventScroll: true });
+  }, [expanded, accessibleRight, contentKey, fullscreenReading, kind]);
   const blurPanel = (side: 'left' | 'right', event: React.FocusEvent<HTMLElement>) => {
     if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) panelFocused.current[side] = false;
   };
