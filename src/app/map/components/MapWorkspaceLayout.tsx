@@ -1,18 +1,20 @@
 'use client';
 import * as React from 'react';
-import { PANEL_SIZES, mapCanvasMinimum, workspaceColumns, workspaceSheetHeight, type SheetMode, type WorkspaceKind } from '../workspace/workspaceState';
+import { PANEL_SIZES, mapCanvasMinimum, workspaceColumns, workspaceSheetHeight, type SheetMode, type WorkspaceKind, type WorkspaceView } from '../workspace/workspaceState';
 import { WorkspacePanelContext } from './WorkspacePanelHeader';
 import { useMapReadingState } from '../workspace/continuity';
 import { hasMapEscapeDialog } from '../workspace/escape';
 import { useSurfaceMotion, useSurfacePresence } from '../runtime/workspaceMotion';
 
+type ResearchView = Extract<WorkspaceView, { kind: 'submarket' }>;
+
 type Props = {
   left: React.ReactNode; right: React.ReactNode; children: React.ReactNode;
   leftOpen: boolean; rightOpen: boolean; focus: boolean; width?: number; kind?: WorkspaceKind;
   onWidthChange: (width: number) => void; backLabel?: string | null; onBack?: () => void;
-  contentKey?: string; contentPending?: boolean;
+  contentKey?: string; contentPending?: boolean; researchView?: ResearchView;
 };
-export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen, focus, width, kind = 'list', onWidthChange, backLabel, onBack, contentKey = kind, contentPending = false }: Props) {
+export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen, focus, width, kind = 'list', onWidthChange, backLabel, onBack, contentKey = kind, contentPending = false, researchView }: Props) {
   const root = React.useRef<HTMLDivElement>(null);
   const rightRef = React.useRef<HTMLElement>(null);
   const leftRef = React.useRef<HTMLElement>(null);
@@ -43,21 +45,37 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
     if (rightOpen && (!previous.rightOpen || previous.kind !== kind)) setLeftPriority(false);
     navigation.current = { leftOpen, rightOpen, kind };
   }, [leftOpen, rightOpen, kind]);
+  const researchKey = rightOpen && kind === 'submarket' ? researchView ?? contentKey : null;
+  const [researchMode, setResearchMode] = React.useState<{ key: ResearchView | string | null; mode: SheetMode; previous: SheetMode }>({
+    key: researchKey, mode: 'full', previous: 'compact',
+  });
+  // Explicit reopens get a new view. Returning from a project keeps the
+  // original view and its reading mode.
+  const nextResearchKey = rightOpen ? researchKey ?? researchMode.key : null;
+  if (nextResearchKey !== researchMode.key) setResearchMode({ key: nextResearchKey, mode: 'full', previous: 'compact' });
+  const submarketMode = researchMode.key === researchKey ? researchMode.mode : 'full';
+  const fullResearch = researchKey !== null && !focus && submarketMode === 'full';
   const desired = workspaceColumns(available.width, leftOpen && !focus, rightOpen && !focus, width, kind, available.height);
-  const showLeftFirst = leftOpen && !focus && (!rightOpen || leftPriority);
+  const showLeftFirst = !fullResearch && leftOpen && !focus && (!rightOpen || leftPriority);
   const columns = leftPriority && desired.leftCollapsed ? workspaceColumns(available.width, leftOpen && !focus, false, width, kind, available.height) : desired;
   const leftVisible = leftOpen && !focus && (columns.compact ? showLeftFirst : columns.left > 0);
-  const rightVisible = rightOpen && !focus && (!columns.compact || !showLeftFirst) && !(leftPriority && desired.leftCollapsed);
+  const rightVisible = fullResearch || (rightOpen && !focus && (!columns.compact || !showLeftFirst) && !(leftPriority && desired.leftCollapsed));
   const modeKey = leftVisible && (columns.compact || !rightVisible) ? 'filters' : kind;
-  const mode = modes[modeKey] ?? 'compact';
+  const mode = modeKey === 'submarket' ? submarketMode : modes[modeKey] ?? 'compact';
+  const previousMode = modeKey === 'submarket' ? researchMode.previous : previousModes[modeKey] ?? 'compact';
   // Compact research/full research render different reading surfaces. Don't
   // issue a camera target against the previous surface's mobile measurement.
   const summaryKey = `${leftVisible ? 'left' : 'right'}:${contentKey}${modeKey === 'submarket' ? `:${mode}` : ''}`;
   const setMode = React.useCallback((next: SheetMode) => {
+    if (modeKey === 'submarket') {
+      setResearchMode(current => ({ ...current, mode: next, previous: next === 'full' && current.mode !== 'full' ? current.mode : current.previous }));
+      if (next === 'full') setLeftPriority(false);
+      return;
+    }
     if (next === 'full' && mode !== 'full') setPreviousModes(old => ({ ...old, [modeKey]: mode }));
     setModes(previous => ({ ...previous, [modeKey]: next }));
   }, [mode, modeKey, setModes, setPreviousModes]);
-  const restoreMode = () => setMode(previousModes[modeKey] ?? 'compact');
+  const restoreMode = React.useCallback(() => setMode(previousMode), [setMode, previousMode]);
 
   React.useLayoutEffect(() => {
     const aside = leftVisible ? leftRef.current : rightRef.current;
@@ -130,11 +148,11 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
     if (!expanded) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || hasMapEscapeDialog() || document.querySelector('.map-disclosure[open], [data-map-related-leases], [data-building-metrics-edit], #__colliers_contact_modal_overlay')) return;
-      event.preventDefault(); event.stopPropagation(); setMode(previousModes[modeKey] ?? 'compact');
+      event.preventDefault(); event.stopPropagation(); restoreMode();
     };
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
-  }, [expanded, modeKey, setMode, previousModes]);
+  }, [expanded, restoreMode]);
   const focusState = React.useRef({ left: false, right: false, leftOrigin: null as HTMLElement | null, rightOrigin: null as HTMLElement | null });
   const panelFocused = React.useRef({ left: false, right: false });
   React.useLayoutEffect(() => {
@@ -149,13 +167,31 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
       if (!open && state[side] && (aside?.contains(active) || panelFocused.current[side] && active === document.body)) {
         const origin = state[originKey];
         const fallback = side === 'left' ? '.workspace-restore-filter, [aria-label="筛选"]' : '[aria-label="项目列表"], input[type="search"]';
-        const target = origin?.isConnected && !origin.closest('[inert], [aria-hidden="true"]') ? origin : scope?.querySelector<HTMLElement>(fallback);
+        // Research closes into a different zoom tier, where its original bubble disappears.
+        const returnable = origin?.isConnected && !origin.closest('[inert], [aria-hidden="true"], [hidden], .map-submarket-bubble');
+        const target = returnable ? origin : scope?.querySelector<HTMLElement>(fallback);
         target?.focus({ preventScroll: true });
         panelFocused.current[side] = false;
       }
       state[side] = open;
     }
   }, [accessibleLeft, accessibleRight]);
+  const fullscreenReading = expanded && accessibleRight && (kind === 'submarket' || kind === 'building');
+  React.useLayoutEffect(() => {
+    if (!expanded) return;
+    const workbench = root.current?.closest('.map-workbench-page');
+    // Disclosure content is portalled, so hiding the toolbar alone cannot dismiss it.
+    const hiddenDisclosures = fullscreenReading
+      ? '.map-workbench-tools .map-disclosure[open], aside[inert] .map-disclosure[open]'
+      : 'aside[inert] .map-disclosure[open]';
+    workbench?.querySelectorAll<HTMLDetailsElement>(hiddenDisclosures)
+      .forEach(details => { details.open = false; });
+    const aside = accessibleRight ? rightRef.current : leftRef.current;
+    if (!aside || aside.contains(document.activeElement)) return;
+    // Leave focus available for the restored building title while its detail is loading.
+    const target = kind === 'building' ? aside.querySelector<HTMLElement>('.workspace-building .workspace-panel-header h2') : aside;
+    target?.focus({ preventScroll: true });
+  }, [expanded, accessibleRight, contentKey, fullscreenReading, kind]);
   const blurPanel = (side: 'left' | 'right', event: React.FocusEvent<HTMLElement>) => {
     if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) panelFocused.current[side] = false;
   };
@@ -163,11 +199,12 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
   return <div ref={root} className="map-workspace-layout" data-compact={columns.compact || undefined}
     data-header-only={columns.compact && mode === 'compact' && (modeKey === 'submarket' || modeKey === 'building') && available.height > 0 && sheetHeight <= 52 || undefined}
     data-short-stage={columns.compact && available.height > 0 && available.height < 320 || undefined}
-    data-expanded={expanded || undefined} data-dragging={dragging || undefined} data-left-priority={showLeftFirst || undefined}
+    data-expanded={expanded || undefined} data-fullscreen-reading={fullscreenReading || undefined}
+    data-dragging={dragging || undefined} data-left-priority={showLeftFirst || undefined}
     data-map-layout-ready={!columns.compact || (!leftVisible && !rightVisible) || !contentPending && measuredKey === summaryKey ? 'true' : 'false'}
     style={{ '--workspace-left': `${columns.left}px`, '--workspace-right': `${columns.right}px`, '--workspace-sheet-height': `${sheetHeight}px`, '--workspace-exit-right': `${lastGeometry.current.right}px`, '--workspace-exit-left': `${lastGeometry.current.left}px`, '--workspace-exit-height': `${lastGeometry.current.height}px`, '--workspace-map-left': `${!columns.compact && accessibleLeft ? columns.left : 0}px`, '--workspace-map-right': `${!columns.compact && accessibleRight ? displayWidth : 0}px`, '--workspace-map-bottom': `calc(${columns.compact && (accessibleLeft || accessibleRight) ? sheetHeight : 0}px + var(--workspace-attribution-height))` } as React.CSSProperties}>
     <WorkspacePanelContext.Provider value={columns.compact ? { compact: true, mode: modes.filters ?? 'compact', setMode, restore: restoreMode } : null}>
-      <aside ref={leftRef} className="map-workspace-left" data-open={accessibleLeft || undefined}
+      <aside ref={leftRef} tabIndex={-1} className="map-workspace-left" data-open={accessibleLeft || undefined}
         data-map-focus-left={!columns.compact || undefined} data-map-focus-bottom={columns.compact || undefined}
         onFocusCapture={() => { panelFocused.current.left = true; }} onBlurCapture={event => blurPanel('left', event)}
         data-exiting={leftPresence.exiting || undefined} inert={!accessibleLeft || undefined} aria-hidden={!accessibleLeft}>
@@ -176,8 +213,8 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
       </aside>
     </WorkspacePanelContext.Provider>
     {React.isValidElement(children) ? React.cloneElement(children as React.ReactElement<{ inert?: boolean; 'aria-hidden'?: boolean }>, { inert: expanded || undefined, 'aria-hidden': expanded || undefined }) : children}
-    <WorkspacePanelContext.Provider value={{ compact: columns.compact, mode: modes[kind] ?? 'compact', setMode, restore: restoreMode, active: accessibleRight, backLabel, onBack }}>
-      <aside ref={rightRef} className="map-workspace-right" data-open={accessibleRight || undefined}
+    <WorkspacePanelContext.Provider value={{ compact: columns.compact, mode: kind === 'submarket' ? submarketMode : modes[kind] ?? 'compact', setMode, restore: restoreMode, active: accessibleRight, backLabel, onBack }}>
+      <aside ref={rightRef} tabIndex={-1} className="map-workspace-right" data-open={accessibleRight || undefined}
         data-map-focus-right={!columns.compact || undefined} data-map-focus-bottom={columns.compact || undefined}
         onFocusCapture={() => { panelFocused.current.right = true; }} onBlurCapture={event => blurPanel('right', event)}
         data-exiting={rightPresence.exiting || undefined}
@@ -197,6 +234,6 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
         {rightPresence.children}
       </aside>
     </WorkspacePanelContext.Provider>
-    {!focus && (desired.leftCollapsed || (columns.compact && leftOpen && rightOpen)) ? <button type="button" className="workspace-restore-filter" onClick={() => setLeftPriority(current => !current)}>{leftPriority ? '返回业务工作区' : '恢复筛选'}</button> : null}
+    {!focus && !expanded && (desired.leftCollapsed || (columns.compact && leftOpen && rightOpen)) ? <button type="button" className="workspace-restore-filter" onClick={() => setLeftPriority(current => !current)}>{leftPriority ? '返回业务工作区' : '恢复筛选'}</button> : null}
   </div>;
 }

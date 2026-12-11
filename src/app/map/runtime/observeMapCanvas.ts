@@ -77,9 +77,15 @@ export function observeMapCanvas(container: HTMLElement, map: MapCanvas) {
   const panes = layout?.querySelectorAll(':scope > aside') ?? [];
   if (layout) observer?.observe(layout);
   panes.forEach(pane => observer?.observe(pane));
-  const mutations = layout && typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null;
-  if (layout) mutations?.observe(layout, {attributes:true,attributeFilter:['style','data-expanded','data-compact','data-map-layout-ready']});
+  const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule);
+  if (layout) mutations?.observe(layout, {attributes:true,attributeFilter:['style','data-expanded','data-compact','data-map-layout-ready','inert']});
   panes.forEach(pane => mutations?.observe(pane,{attributes:true,attributeFilter:['inert','data-open','data-exiting']}));
+  // A pending camera survives fullscreen or a hidden map workspace until the
+  // canvas becomes interactive again, even when its dimensions did not change.
+  const workbench = container.closest('.map-workbench');
+  for (let parent = container.parentElement; mutations && parent && parent !== workbench; parent = parent.parentElement) {
+    if (parent !== layout) mutations.observe(parent, { attributes: true, attributeFilter: ['inert'] });
+  }
   const stop = () => {
     if (!moving) return;
     moving = false;
@@ -87,7 +93,13 @@ export function observeMapCanvas(container: HTMLElement, map: MapCanvas) {
     const center = point && [point.getLng?.() ?? point.lng ?? point[0], point.getLat?.() ?? point.lat ?? point[1]];
     if (center?.every(Number.isFinite) && Number.isFinite(zoom)) map.setZoomAndCenter?.(zoom!, center as [number, number], true, 0);
   };
-  const cancel = () => { pending = null; retained = null; owner = null; stop(); };
+  const cancel = (key?: string) => {
+    if (key !== undefined && owner !== key) return;
+    pending = null;
+    retained = null;
+    owner = null;
+    stop();
+  };
   const takeOver = () => { userOwned = true; pending = null; stop(); };
   container.addEventListener('pointerdown', takeOver, true);
   container.addEventListener('wheel', takeOver, { passive: true });

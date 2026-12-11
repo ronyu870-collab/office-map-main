@@ -1,5 +1,5 @@
 import { waitForVisibleProject } from './workspace-visible-map.mjs';
-import { clickWorkspaceAction, openMapDrawingTools } from './workspace-actions.mjs';
+import { clickWorkspaceAction, expectFullscreenResearch, openMapDrawingTools } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { installSyntheticMap } from '../performance/fixtures/map-adapter.mjs';
@@ -243,7 +243,9 @@ try {
   // material -> Stacking -> return -> close run, rather than isolated entrances.
   console.log('keyboard complete task chain',width,reduced);
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('map-submarket-open',{detail:{name:'CBD'}})));
-  await page.getByRole('region',{name:'CBD',exact:true}).waitFor();
+  await expectFullscreenResearch(page, 'CBD');
+  const research = page.getByRole('region', { name: 'CBD', exact: true });
+  await keyboardActivate(page, research.getByRole('button', { name: '关闭子市场介绍', exact: true }));
   const search=page.getByRole('searchbox',{name:'搜索楼宇、子市场、业主或物业'});
   await keyboardReach(page,search); await page.keyboard.type('CBD甲楼');
   const candidates=page.getByRole('region',{name:'项目搜索候选'});

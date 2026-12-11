@@ -27,7 +27,7 @@ import { verifySupplyMarkers } from './workspace-supply-markers.mjs';
 import { verifyFutureConditions } from './workspace-future-filters.mjs';
 import { verifyWorkspaceFilters } from './workspace-filters.mjs';
 import { verifyTransitFilters, transitMapData } from './workspace-transit-filters.mjs';
-import { clickWorkspaceAction, openMapDrawingTools } from './workspace-actions.mjs';
+import { clickWorkspaceAction, expectFullscreenResearch, openMapDrawingTools, openResearchSplit, returnResearchToSplit } from './workspace-actions.mjs';
 import { verifyFullListReading } from './workspace-full-list-reading.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -84,8 +84,10 @@ const observations = [];
 const aestheticsOnly = process.env.MAP_WORKSPACE_AESTHETICS_ONLY === '1';
 const shots = process.env.MAP_AESTHETICS_SHOTS ?? (aestheticsOnly ? '/tmp/map-aesthetics-shots' : undefined);
 if (shots) fs.mkdirSync(shots, { recursive: true });
-const widths = process.env.MAP_WORKSPACE_WIDTHS ? process.env.MAP_WORKSPACE_WIDTHS.split(',').map(Number) : aestheticsOnly ? [1536,390] : [1536,1280,1024,900,820,768,844,390,320];
-assert.ok(widths.length && widths.every(width=>[1536,1280,1024,900,820,768,844,390,320].includes(width)));
+const functionalWidths = [1536,1280,1024,900,820,768,844,390,320];
+const visualWidths = [2560,1920,1440,390];
+const widths = process.env.MAP_WORKSPACE_WIDTHS ? process.env.MAP_WORKSPACE_WIDTHS.split(',').map(Number) : aestheticsOnly ? visualWidths : functionalWidths;
+assert.ok(widths.length && widths.every(width => functionalWidths.includes(width) || aestheticsOnly && visualWidths.includes(width)));
 try {
   for (const width of widths) {
     const height = width === 844 ? 390 : width === 1280 ? 720 : width === 768 ? 640 : width < 640 ? 844 : 1000;
@@ -97,7 +99,10 @@ try {
     let auditFailures = 0;
     let page;
     try {
-      await context.routeWebSocket(/.*/, socket => socket.close());
+      await context.routeWebSocket(/.*/, socket => {
+        if (new URL(socket.url()).host === base.host) socket.connectToServer();
+        else socket.close();
+      });
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
         if (url.origin === base.origin) {
@@ -197,7 +202,9 @@ try {
       if (width > 1100) assert.ok(metricBounds.width <= 520, `content-sized metrics width ${metricBounds.width}`);
       const modeGroup = await page.locator('.map-toolbar-mode-group').boundingBox();
       const toolbarActions = await page.locator('.map-toolbar-actions').boundingBox();
-      assert.ok(modeGroup.x + modeGroup.width + 6 <= toolbarActions.x, 'mode/legend and project actions remain separate without overlapping');
+      const toolbarGap = toolbarActions.x - (modeGroup.x + modeGroup.width);
+      assert.ok(toolbarGap >= 6, `${width}px: mode/legend and project actions have ${toolbarGap}px of separation`);
+      assert.ok(toolbarActions.x + toolbarActions.width <= width, `${width}px: project actions fit the viewport`);
       const searchBox = await page.locator('.map-toolbar-search').boundingBox();
       assert.ok(searchBox.width >= 200, 'project search retains useful reading width');
       if (width === 900) assert.ok(Math.abs(searchBox.y + searchBox.height / 2 - modeGroup.y - modeGroup.height / 2) <= 1, '900px toolbar fits one row');
@@ -489,10 +496,10 @@ try {
       await page.getByRole('region', { name: '未定位楼楼宇详情' }).getByText('此项目未提供有效坐标，可继续查看资料。', { exact: true }).waitFor();
       assert.equal(await page.locator('.map-selected-marker').count(), 0);
       await page.getByRole('button', { name: '关闭楼宇详情' }).click();
-      // Trigger the exact event emitted by SDK area bubbles; the production reducer,
-      // filters, controller renderers and sidebar synchronization all remain real.
-      await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
-      await page.getByRole('region', { name: 'CBD', exact: true }).waitFor();
+      await page.getByRole('button', { name: '复位视角', exact: true }).click();
+      await page.locator('#map-container .map-submarket-bubble[data-submarket="CBD"]').click();
+      await expectFullscreenResearch(page, 'CBD');
+      await returnResearchToSplit(page);
       let resizedResearchWidth;
       if (width === 1536) {
         const separator = page.getByRole('separator', { name: '调整业务工作区宽度' });
@@ -546,16 +553,15 @@ try {
       await page.getByRole('button', { name: '项目列表', exact: true }).click();
       await list.getByRole('button', { name: /^CBD甲楼/ }).waitFor();
       assert.equal(await list.getByRole('button', { name: /^中关村楼/ }).count(), 0, 'close retains CBD results');
-      await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
-      await page.getByRole('region', { name: 'CBD', exact: true }).waitFor();
+      await openResearchSplit(page, 'CBD');
       await page.getByRole('button', { name: '未来供应', exact: true }).click();
       await page.getByRole('button', { name: '未来供应', exact: true }).click();
       assert.equal(await page.locator('.map-workspace-right').getAttribute('aria-hidden'), 'true');
       await page.getByRole('button', { name: '项目列表', exact: true }).click();
       await list.getByRole('button', { name: /^CBD甲楼/ }).waitFor();
       if (width === 1024) {
-        await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
-        await page.getByRole('button', { name: '维护资料', exact: true }).click();
+        await openResearchSplit(page, 'CBD');
+        await clickWorkspaceAction(page, '维护资料');
         await page.getByRole('textbox', { name: '一句话定位', exact: true }).fill('尚未保存的资料');
         let confirmations = 0;
         const rejectExit = dialog => { confirmations++; void dialog.dismiss(); };
@@ -812,10 +818,7 @@ try {
         try {
           await markerPage.goto(new URL('/map',base).href);
           await markerPage.waitForFunction(()=>window.__workspaceMap?.getCenter());
-          observations.push(await verifySupplyMarkers(markerPage,{width,supplies:future,evidencePrefix:'map-marker-fixture',openRegion:async name=>{
-            await markerPage.evaluate(name=>window.dispatchEvent(new CustomEvent('map-submarket-open',{detail:{name}})),name);
-            await markerPage.getByRole('region',{name,exact:true}).waitFor();
-          }}));
+          observations.push(await verifySupplyMarkers(markerPage,{width,supplies:future,evidencePrefix:'map-marker-fixture',openRegion: name => openResearchSplit(markerPage, name)}));
           observations.push(await verifyBaseMapPlaces(markerPage,{width,evidencePrefix:'map-base-places-fixture'}));
           observations.push(await verifyPerformanceListeners(markerPage,width));
         } finally {await markerPage.close();}

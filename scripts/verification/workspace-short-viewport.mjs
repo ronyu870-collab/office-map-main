@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clickWorkspaceAction } from './workspace-actions.mjs';
+import { clickWorkspaceAction, openResearchSplit } from './workspace-actions.mjs';
 
 // CSS viewport equivalents protect the layout found with real Chrome zoom.
 // This does not simulate browser zoom, a phone keyboard, or system gestures.
@@ -14,12 +14,15 @@ export async function verifyShortViewport(page, { base }) {
     const cameraBefore = await page.evaluate(() => {
       const c = window.__workspaceMap.getCenter(); return [c.getLng?.() ?? c.lng, c.getLat?.() ?? c.lat];
     });
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
-    await page.getByRole('region', { name: 'CBD', exact: true }).waitFor();
+    await openResearchSplit(page, 'CBD');
     await page.waitForFunction(before => {
       const c = window.__workspaceMap.getCenter(), lng = c.getLng?.() ?? c.lng, lat = c.getLat?.() ?? c.lat;
       return Math.abs(lng - before[0]) > .000001 || Math.abs(lat - before[1]) > .000001;
     }, cameraBefore);
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.map-workspace-layout[data-map-layout-ready="true"] > .map-workspace-right[data-open]');
+      return pane && pane.getAnimations().every(animation => animation.playState === 'finished');
+    });
     const mapStrip = await page.evaluate(() => document.querySelector('.map-workspace-right[data-open]').getBoundingClientRect().top - document.querySelector('#map-container').getBoundingClientRect().top);
     assert.ok(mapStrip >= 82, `region keeps real map room below short tools: ${mapStrip}`);
     await page.screenshot({ path: `/tmp/map-short-region-${viewport.width}.png`, animations: 'disabled' });

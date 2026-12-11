@@ -145,7 +145,8 @@ describe('initial AMap tiles through the map runtime', () => {
     const { complete, instance } = installAmapFixture('early');
     const { result, onError } = startMap();
 
-    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(complete).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(result.current.mapReady).toBe(true));
     expect(instance).toHaveBeenCalledWith(expect.objectContaining({ WebGLParams: { preserveDrawingBuffer: true } }));
     expect(onError.mock.calls).toEqual([[null]]);

@@ -115,10 +115,24 @@ function SubmarketWorkspace({
   }, [name, auditGrade, suspended, payload, editing, detail.error, detail.loading]);
 
   const scrollRef = React.useRef<HTMLDivElement>(null);
+  const mastheadRef = React.useRef<HTMLParagraphElement>(null);
+  const [mastheadAbove, setMastheadAbove] = React.useState(false);
   const projectsRef = React.useRef<HTMLHeadingElement>(null);
   const jumpToProjects = React.useRef(false);
   const surface = editing ? 'editor' : layout;
   const resetScroll = useMapReadingScroll(scrollRef, JSON.stringify([identity, surface]), !suspended, 0, 'submarketScrolls');
+  React.useLayoutEffect(() => {
+    const title = mastheadRef.current;
+    const scroller = scrollRef.current;
+    if (!expanded || suspended || editing || !title || !scroller) return;
+    const update = () => setMastheadAbove(title.getBoundingClientRect().bottom < scroller.getBoundingClientRect().top);
+    update();
+    scroller.addEventListener('scroll', update, { passive: true });
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    resize?.observe(scroller);
+    resize?.observe(title);
+    return () => { scroller.removeEventListener('scroll', update); resize?.disconnect(); };
+  }, [expanded, suspended, editing]);
   React.useLayoutEffect(() => {
     if (!expanded || editing || suspended || !jumpToProjects.current) return;
     const heading = projectsRef.current;
@@ -141,7 +155,7 @@ function SubmarketWorkspace({
   const displayedTrend = React.useMemo(() => representativeProductTrend(selectedTrend, sparseOffice),
     [selectedTrend, sparseOffice]);
   const hasRegionalTrend = displayedTrend.some(point => point.rent != null || point.vacancyPct != null);
-  const showSparseNotice = sparseOffice && trendState === 'ready' && displayedTrend.some((point, index) =>
+  const maskedSparseTrend = sparseOffice && trendState === 'ready' && displayedTrend.some((point, index) =>
     (point.rent == null && selectedTrend[index].rent != null) || (point.vacancyPct == null && selectedTrend[index].vacancyPct != null));
   const parkTrend = payload?.trends.park ?? emptyTrend;
   const inventory = React.useMemo(() => parkOnly
@@ -167,7 +181,7 @@ function SubmarketWorkspace({
     layout={layout} withCover={showCover && Boolean(profile?.hasCover)} supply={supply} />;
   const intro = <div className="submarket-intro">
     {expanded && <>
-      <p className="submarket-masthead-title" aria-hidden="true">{name}</p>
+      <p ref={mastheadRef} className="submarket-masthead-title" aria-hidden="true">{name}</p>
       {positioning && <p className="submarket-lead">{positioning}</p>}
     </>}
     {guide && presentation && <>
@@ -193,7 +207,7 @@ function SubmarketWorkspace({
       data-submarket-market-type={marketType} aria-labelledby="submarket-dialog-heading"
       className="map-submarket-workspace-panel submarket-research-panel">
       <WorkspacePanelHeader title={name} titleId="submarket-dialog-heading" onClose={closePanel} closeLabel="关闭子市场介绍"
-        expandLabel="展开全屏"
+        expandLabel="展开全屏" directModeToggle titleHidden={expanded && !editing && !mastheadAbove}
         metadata={!editing && quick
           ? <div className="submarket-header-context">{positioning ? <p className="submarket-headline" title={positioning}>{positioning}</p> : null}</div>
           : !editing && !expanded && positioning ? <p className="submarket-headline">{positioning}</p> : null}
@@ -204,10 +218,10 @@ function SubmarketWorkspace({
             if (quick) workspace?.setMode('reading');
           }}><Pencil size={16} aria-hidden="true" /></button> : null} />
 
-      {mapLocationNotice && <p role="status" className="workspace-note">{mapLocationNotice}</p>}
       <div ref={scrollRef} tabIndex={0} role="region" aria-label={editing ? '编辑子市场资料' : '商圈概况'}
         className="workspace-scroll submarket-research-scroll">
         <div className="submarket-research-content">
+          {mapLocationNotice && <p role="status" className="workspace-note">{mapLocationNotice}</p>}
           {editing && detail.editor ? <div className="submarket-editor-surface">
             <div className="submarket-chapter-heading"><h3>维护区域资料</h3>
               {workspace && !expanded && <button type="button" className="submarket-quiet-action" onClick={() => workspace.setMode('full')}>展开编辑</button>}
@@ -254,12 +268,9 @@ function SubmarketWorkspace({
                     </div>}
                   </div>
                   <p className="submarket-muted">完整子市场季度行情 · 不随地图筛选变化</p>
-                  {!showSparseNotice && trendState === 'ready' && selectedTrend.some(point => point.rentSamples === 1 || point.vacancySamples === 1)
-                    && <p className="submarket-muted">单项目观测不构成区域行情。</p>}
-                  {showSparseNotice && <p className="submarket-muted">{hasRegionalTrend
-                    ? '部分指标或季度样本不足，请参考具体项目的正式行情。'
-                    : '有效季度样本不足以形成区域趋势，请参考具体项目的正式行情。'}</p>}
-                  {(!showSparseNotice || hasRegionalTrend) && <SubmarketResearchTrend data={displayedTrend} state={trendState} onRetry={detail.error ? undefined : retry}
+                  {maskedSparseTrend && !hasRegionalTrend
+                    ? <p className="submarket-muted">暂无连续区域趋势，请查看下方具体项目行情。</p>
+                    : <SubmarketResearchTrend data={displayedTrend} state={trendState} onRetry={detail.error ? undefined : retry}
                       active={!suspended} range={reading.trendRange ?? 'default'}
                       onRangeChange={trendRange => setReading(previous => ({ ...previous, trendRange }))} />}
                   <div className="submarket-research-pair">

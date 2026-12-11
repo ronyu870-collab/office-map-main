@@ -1,18 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MAP_BUILDING_TIER_MIN_ZOOM, MAP_PROJECT_ZOOM } from '../runtime/mapMarkerZoom';
 
 const root = process.cwd();
 const read = (file: string) => readFileSync(resolve(root, file), 'utf8');
 
 describe('map marker visual continuity', () => {
-  it('uses 108px overview circles and circular markers at closer zooms', () => {
+  it('uses readable overview circles and circular markers at closer zooms', () => {
     const renderer = read('src/app/map/runtime/mapNativeMarkerRenderer.ts');
     const css = read('src/app/map/map-native-overlays.css');
     const activeRenderer = read('src/app/map/runtime/mapVisualHierarchyV3.ts');
 
     const bubble = css.match(/\.map-submarket-bubble \{([^}]+)\}/)?.[1];
-    expect(bubble).toContain('--sm-size: 108px');
+    expect(bubble).toContain('--sm-size: 116px');
     expect(bubble).toContain('width: var(--sm-size)');
     expect(bubble).toContain('height: var(--sm-size)');
     expect(bubble).toContain('border-radius: 50%');
@@ -45,11 +46,12 @@ describe('map marker visual continuity', () => {
 
     expect(renderer).toContain('submarketMax: 11.58');
     expect(renderer).toContain('dotMin: 11.05');
-    expect(renderer).toContain('dotMax: 13.35');
-    expect(renderer).toContain('detailMin: 12.72');
-    expect(renderer).toContain('nameMin: 14.05');
+    expect(MAP_BUILDING_TIER_MIN_ZOOM).toBeLessThan(12.5);
+    expect(MAP_PROJECT_ZOOM.detailMin).toBeLessThan(MAP_BUILDING_TIER_MIN_ZOOM);
+    expect(MAP_PROJECT_ZOOM.dotMax).toBeGreaterThan(MAP_BUILDING_TIER_MIN_ZOOM);
+    expect(MAP_PROJECT_ZOOM.nameFull).toBeLessThan(13.1);
     expect(renderer).toContain('function stableMode');
-    expect(renderer).toContain("active === 'dot' && zoom >= 11.14 && zoom < 13.18");
+    expect(renderer).toContain("active === 'dot' && zoom >= 11.14 && zoom < MAP_BUILDING_TIER_MIN_ZOOM");
     expect(renderer).toContain("marker.setOpacity?.(activeTier === 'submarket' ? 1 : 0)");
     expect(renderer).toContain('smoothStep(11.08, 11.34, zoom)');
     expect(renderer).toContain("map.on?.('zoomchange', onZoomChange)");

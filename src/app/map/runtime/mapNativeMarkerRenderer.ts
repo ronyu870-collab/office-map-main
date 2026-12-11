@@ -1,4 +1,5 @@
 'use client';
+import { MAP_BUILDING_TIER_MIN_ZOOM, MAP_PROJECT_ZOOM } from './mapMarkerZoom';
 import { createSubmarketBubble } from './mapSubmarketPresentation';
 import { leedFallbackBadge } from '@/src/lib/leed-display';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
@@ -84,7 +85,7 @@ export type ControllerInternals = {
   renderFutureMarkers?: (...args: any[]) => void;
   clearFutureMarkers?: () => void;
   isWorkspaceActive?: () => boolean;
-  getWorkspaceSubmarket?: () => string | null;
+  getWorkspaceSubmarkets?: () => ReadonlySet<string>;
   setWorkspaceSelectionRenderer?: (renderer: ((building: any) => string) | null) => void;
   refreshWorkspaceSelection?: () => void;
   openBuildingInfoWindow?: (buildingId: string) => void;
@@ -109,9 +110,7 @@ type BuildingVisual = {
 const MARKER_ZOOM = {
   submarketMax: 11.58,
   dotMin: 11.05,
-  dotMax: 13.35,
-  detailMin: 12.72,
-  nameMin: 14.05,
+  ...MAP_PROJECT_ZOOM,
 } as const;
 
 const PALETTE = {
@@ -314,13 +313,13 @@ function detailBubbleImage(visual: BuildingVisual): string {
 }
 
 function currentMode(zoom: number): MarkerMode {
-  return zoom < 11.32 ? 'submarket' : zoom < 13 ? 'dot' : 'building';
+  return zoom < 11.32 ? 'submarket' : zoom < MAP_BUILDING_TIER_MIN_ZOOM - .12 ? 'dot' : 'building';
 }
 
 function stableMode(zoom: number, active: MarkerMode | null): MarkerMode {
   if (active === 'submarket' && zoom < 11.5) return 'submarket';
-  if (active === 'dot' && zoom >= 11.14 && zoom < 13.18) return 'dot';
-  if (active === 'building' && zoom >= 12.82) return 'building';
+  if (active === 'dot' && zoom >= 11.14 && zoom < MAP_BUILDING_TIER_MIN_ZOOM) return 'dot';
+  if (active === 'building' && zoom >= MAP_BUILDING_TIER_MIN_ZOOM - .1) return 'building';
   return currentMode(zoom);
 }
 
@@ -510,10 +509,10 @@ export function installNativeMarkerRenderer(
   const applyLayerOpacity = () => {
     const zoom = map.getZoom?.() ?? 14;
     const dotIn = smoothStep(11.08, 11.34, zoom);
-    const dotOut = 1 - smoothStep(12.84, 13.2, zoom);
+    const dotOut = 1 - smoothStep(MARKER_ZOOM.detailMin, MARKER_ZOOM.dotMax, zoom);
     const dotOpacity = clamp(dotIn * dotOut, 0.16, 0.9);
-    const detailOpacity = smoothStep(MARKER_ZOOM.detailMin, 13.16, zoom);
-    const nameOpacity = smoothStep(MARKER_ZOOM.nameMin, 14.42, zoom);
+    const detailOpacity = smoothStep(MARKER_ZOOM.detailMin, MAP_BUILDING_TIER_MIN_ZOOM, zoom);
+    const nameOpacity = smoothStep(MARKER_ZOOM.nameMin, MARKER_ZOOM.nameFull, zoom);
 
     for (const marker of submarketMarkers) marker.setOpacity?.(activeTier === 'submarket' ? 1 : 0);
     massMarks?.setOpacity?.(dotOpacity);
@@ -551,7 +550,7 @@ export function installNativeMarkerRenderer(
   const buildSubmarkets = (buildings: any[], mode: RenderMode, showAreaPlaceholders: boolean, overviewBuildings?: any[]): MarkerLike[] => {
     const result: MarkerLike[] = [];
     for (const { name, center, summary } of buildSubmarketBubbleEntries(buildings, overviewBuildings ?? buildings, controller._allBuildingsCache ?? buildings, showAreaPlaceholders)) {
-      const element = createSubmarketBubble({ name, summary, mode, selected: controller.getWorkspaceSubmarket?.() === name });
+      const element = createSubmarketBubble({ name, summary, mode, selected: controller.getWorkspaceSubmarkets?.()?.has(name) });
       const openBrief = () => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name } }));
       element.addEventListener('click', event => { event.stopPropagation(); openBrief(); });
       const marker = new Marker({ position: center, content: element, anchor: 'center', zooms: [3, MARKER_ZOOM.submarketMax], zIndex: 92, topWhenClick: true });
