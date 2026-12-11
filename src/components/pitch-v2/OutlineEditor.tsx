@@ -186,7 +186,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
   }, [internal, scenario, plan.prompt, plan.authoring, plan.areaEstimate, plan.briefMaterial?.areaSqm, plan.assumptions.areaSqm, plan.confirmedCostFields, plan.quarterLabel]);
 
   return <>
-    <h1>确认提案大纲</h1>
+    <h1>演示蓝图</h1>
     {plan.pageCount !== undefined && plan.pageCount !== currentBodyCount
       && <p role="status">目标 {plan.pageCount} 页</p>}
     {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>

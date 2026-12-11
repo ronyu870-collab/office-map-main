@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { isRestrictedTeamSlide, readTeamSlide, reusablePitchSlide, teamSourceError, teamSlidesSchema, type TeamSlide, type TeamSlideSource } from '@/src/lib/pitch-v2/team-slides';
-import type { PitchSlide } from '@/src/lib/pitch-v2/types';
+import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
 
@@ -56,21 +56,21 @@ export function useTeamSlides(account?: string) {
     if (sequence.current === request) setRemote(value?.success ? value.data.items : []);
   }
 
-  async function save(source: PitchSlide, provenance?: TeamSlideSource) {
+  async function save(source: PitchSlide, provenance?: TeamSlideSource, context?: Pick<PitchDeck, 'scenario' | 'themeId'>) {
     if (operation.current) return;
     if (isRestrictedTeamSlide(source, provenance)) return teamSourceError;
     const slide = reusablePitchSlide(source);
     if (!slide) return '请补全页面';
     const current = [...new Map([...localSlides(account), ...local].map(item => [item.id, item])).values()];
     if ([...remote, ...current].some(item => JSON.stringify(item.slide) === JSON.stringify(slide))) return '已收藏';
-    const key = JSON.stringify([account, slide]);
+    const key = JSON.stringify([account, slide, context]);
     if (saveAttempt.current?.key !== key) saveAttempt.current = { key, id: crypto.randomUUID() };
     const { id } = saveAttempt.current;
     operation.current = true;
     setBusy(true);
     sequence.current++;
     try {
-      const response = await teamFetch(account, { method: 'POST', body: JSON.stringify({ id, slide, source: provenance }) });
+      const response = await teamFetch(account, { method: 'POST', body: JSON.stringify({ id, slide, source: provenance, ...context }) });
       if (!response) {
         saveAttempt.current = null;
         if (current.length >= 60) return '本机收藏已满';

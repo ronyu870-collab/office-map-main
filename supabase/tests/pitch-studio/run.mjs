@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { createPitchDatabase, OWNER, OTHER, ADMIN, VIEWER, sessionFor } from './database.mjs';
+import { verifyCloudDrafts, verifyCloudDraftWriteAuthority } from './drafts.mjs';
 const require=createRequire(import.meta.url);
 const {DEFAULT_THEME}=require('../../../src/lib/pitch/design/theme.ts');
 const {composeProject,previewPage,prepareRenderExport,runRenderExport,downloadArtifact}=require('../../../src/lib/pitch/data/renderWorkflow.ts');
@@ -29,9 +30,10 @@ function ctx(uid) {
 }
 const owner=ctx(OWNER);let assetId,projectId,artifact;
 try {
- await check('migration has RLS and denies direct authenticated inserts on all 26 exposed tables',async()=>{
+ await check('migration has RLS and denies direct authenticated inserts on all 27 exposed tables',async()=>{
   const rows=(await db.setup.query("select relname,relrowsecurity from pg_class where relnamespace='public'::regnamespace and relname like 'pitch_%' and relkind='r'")).rows;
-  assert.equal(rows.length,26);assert.ok(rows.some(r=>r.relname==='pitch_v2_team_slides'));assert.ok(rows.every(r=>r.relrowsecurity));
+  assert.equal(rows.length,27);assert.ok(rows.some(r=>r.relname==='pitch_v2_team_slides'));
+  assert.ok(rows.some(r=>r.relname==='pitch_v2_drafts'));assert.ok(rows.every(r=>r.relrowsecurity));
   for(const r of rows)assert.equal((await db.setup.query("select has_table_privilege('authenticated',$1,'INSERT') allowed",[r.relname])).rows[0].allowed,false);
  });
  await check('only the server role can enter the public Pitch RPC',async()=>{
@@ -52,6 +54,8 @@ try {
   assert.equal((await db.asUser(OWNER,'select * from pitch_templates')).rowCount,0);
  });
  await db.grant(OWNER);await db.grant(OTHER,'other-region');await db.grant(ADMIN,'test-region',{maintainer:true,client:true,ai:true});await db.grant(VIEWER);
+ await verifyCloudDrafts(db, check);
+ await verifyCloudDraftWriteAuthority(db, check);
  await check('registered theme/template match reviewed TypeScript protocol',async()=>{
   const reg=await db.rpc(OWNER,{action:'registry',templateId:BASIC_TEMPLATE.id,templateVersion:1,themeId:DEFAULT_THEME.id,themeVersion:1});
   assert.deepEqual(reg.template.config,BASIC_TEMPLATE);assert.deepEqual(reg.theme.definition,DEFAULT_THEME);

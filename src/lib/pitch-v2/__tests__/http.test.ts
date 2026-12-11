@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
 import { pitchBriefWriting, pitchEvidenceDirection, pitchExecutiveCriticWriting, pitchRefineWriting, pitchWriting } from '../http';
 import { reviewPitchBeforeSend } from '../executive-critic';
+import { extractPitchReference, pitchReferenceHints } from '../team-slides';
 
 vi.mock('server-only', () => ({}));
 
@@ -42,6 +43,27 @@ function completion(text: string) {
     usage: { prompt_tokens: 25, completion_tokens: 12, total_tokens: 37 },
   });
 }
+
+it.each(['outline', 'pages'] as const)('仅允许固定结构范例进入 %s 模型请求', async stage => {
+  const { response, bodies, context } = setup();
+  const scenario = 'executive-report' as const;
+  const reference = extractPitchReference({ kind: 'cover', variant: 'minimal-center', id: 'historical-page',
+    title: '青屿资本入驻栖湖中心', recommendation: '按上次报价 739.12 元' }, scenario, 100)!;
+  const styleReferences = pitchReferenceHints([reference], scenario, '管理层汇报');
+  const payload = (references: unknown) => ({
+    stage, scenario,
+    brief: JSON.stringify(stage === 'outline' ? { styleReferences: references, factLedger: [] }
+      : { pages: [{ pageId: 'current-page', styleReferences: references }], factLedger: [] }),
+  });
+  const result = stage === 'outline' ? { title: '经营汇报', summary: '确定分工', titles: ['通报进展'] } : { pages: [] };
+  response.mockImplementation(completion(JSON.stringify(result)));
+  await expect(pitchWriting(context)(payload(styleReferences))).resolves.toEqual(result);
+  expect(bodies).toHaveLength(1);
+  expect(JSON.stringify(bodies[0].messages)).toContain('minimal-center');
+  expect(JSON.stringify(bodies[0].messages)).not.toMatch(/青屿资本|栖湖中心|739\.12|historical-page/);
+  await expect(pitchWriting(context)(payload([{ ...styleReferences[0], summary: '青屿资本入驻栖湖中心' }]))).resolves.toBeUndefined();
+  expect(bodies).toHaveLength(1);
+});
 
 it('uses the controlled Pitch budget for a single critic call with metadata-only private projection', async () => {
   const { response, bodies, context, db } = setup();

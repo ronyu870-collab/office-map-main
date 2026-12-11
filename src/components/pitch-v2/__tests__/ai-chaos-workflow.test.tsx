@@ -74,7 +74,7 @@ it.each([
     expect(saved?.interview).toBeUndefined();
     expect(saved?.projectId).toBeUndefined();
   });
-  click('开始引导');
+  click('查看蓝图');
   await screen.findByText('第 1 轮 · 最多 2 轮');
   expect(api).toHaveBeenCalledOnce();
   expect(api.mock.calls[0][1]).toMatchObject({
@@ -93,7 +93,7 @@ it('drops a legacy internal draft’s inherited office sources before resuming i
     planInput: { prompt: '部门汇报', scenario: 'executive-report' } });
   render(<PitchWorkbench userId={account} />);
   fireEvent.click(await screen.findByRole('button', { name: '内部会' }));
-  fireEvent.click(await screen.findByRole('button', { name: '开始引导' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看蓝图' }));
   await screen.findByText('第 1 轮 · 最多 2 轮');
   expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'executive-report', projectId: undefined, pinnedBuildingIds: undefined });
 });
@@ -117,7 +117,7 @@ it.each(['executive-report', 'project-review'] as const)('never reads handoff wh
 
   render(<PitchWorkbench userId={account} />);
   fireEvent.click(await screen.findByRole('button', { name: '经营情况' }));
-  fireEvent.click(await screen.findByRole('button', { name: '生成方案' }));
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
   await waitFor(async () => {
     const saved = await store.loadDraft('outline-only');
     expect(saved?.step).toBe('deck');
@@ -201,7 +201,7 @@ it('rejects garbled attachments, retries only failed reads, and keeps exactly on
   expect(screen.getAllByRole('button', { name: /^移除资料/ })).toHaveLength(2);
   api.mockResolvedValueOnce({ status: 'questions', round: 1, questions: [oldQuestion], notices: [],
     planInput: { prompt: '根据资料', scenario: 'project-review' } });
-  click('开始引导');
+  click('查看蓝图');
   await screen.findByText('第 1 轮 · 最多 2 轮');
   expect(api.mock.calls[0][1]).toMatchObject({ intake: { materials: [
     { name: legal.name, text: details }, { name: temporarilyUnavailable.name, text: '交付条件须经业主确认' },

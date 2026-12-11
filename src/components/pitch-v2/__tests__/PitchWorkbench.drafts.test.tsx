@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPitchDraftStore } from '@/src/lib/pitch-v2/draft-store';
+import { createPitchDraftCloud, type PitchDraftCloud } from '@/src/lib/pitch-v2/draft-cloud';
 import { createPitchPreset, createSampleSiteSelectionDeck, pitchPresets } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchWorkbench } from '../PitchWorkbench';
 import { interviewQuestion } from '@/src/lib/pitch-v2/interview-questions';
@@ -10,8 +11,12 @@ vi.mock('../client', async original => ({
   ...await original<typeof import('../client')>(),
   pitchRequest: vi.fn(),
 }));
+vi.mock('@/src/lib/pitch-v2/draft-cloud', async original => ({
+  ...await original<typeof import('@/src/lib/pitch-v2/draft-cloud')>(),
+  createPitchDraftCloud: vi.fn(),
+}));
 
-beforeEach(() => { vi.mocked(pitchRequest).mockReset(); window.history.replaceState(null, '', '/intelligence/pitch'); localStorage.clear(); sessionStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
+beforeEach(() => { vi.mocked(pitchRequest).mockReset(); vi.mocked(createPitchDraftCloud).mockReset(); window.history.replaceState(null, '', '/intelligence/pitch'); localStorage.clear(); sessionStorage.clear(); vi.stubGlobal('indexedDB', undefined); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 async function choosePreset(scenario: typeof pitchPresets[number]['scenario'], title: string) {
@@ -23,6 +28,197 @@ async function choosePreset(scenario: typeof pitchPresets[number]['scenario'], t
   fireEvent.change(screen.getByRole('combobox', { name: '场景' }), { target: { value: scenario } });
   fireEvent.click(screen.getByRole('button', { name: new RegExp(title) }));
 }
+
+it('先打开本地首页，再恢复跨设备链接中的较早草稿', async () => {
+  const id = 'shared-device-older';
+  const updated_at = new Date(0).toISOString();
+  const metadata = { draft_id: id, revision: 1, updated_at };
+  const index = { organizationId: 'org-test',
+    items: [...Array.from({ length: 20 }, (_, index) => ({ draft_id: `recent-${index}`, revision: 1, updated_at })), metadata] };
+  let finishList!: (result: typeof index) => void;
+  const cloud: PitchDraftCloud = {
+    list: () => new Promise(resolve => { finishList = resolve; }),
+    read: vi.fn<PitchDraftCloud['read']>(async draftId => draftId === id ? { ...metadata,
+      payload: { id, title: '另一设备的演示', prompt: '跨设备恢复的原始想法', step: 'brief',
+        scenario: 'project-review', slideCount: 0, updatedAt: 0 } } : null),
+    write: vi.fn(),
+  };
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  window.history.replaceState(null, '', '/intelligence/pitch?draft=' + id);
+  render(<PitchWorkbench userId="owner" />);
+  await screen.findByRole('heading', { name: '我的演示' });
+  expect(new URLSearchParams(location.search).get('draft')).toBe(id);
+  await act(async () => finishList(index));
+  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('跨设备恢复的原始想法');
+  expect(cloud.read).toHaveBeenCalledWith(id, 'org-test');
+  expect(cloud.write).not.toHaveBeenCalled();
+});
+
+type CloudItem = NonNullable<Awaited<ReturnType<PitchDraftCloud['read']>>>;
+const cloudOrg = 'org-test';
+const cloudDraft: CloudItem = {
+  draft_id: 'linked-cloud-draft', revision: 1, updated_at: new Date(1).toISOString(),
+  payload: { id: 'linked-cloud-draft', title: '云端初稿', prompt: '本机缓存内容', step: 'brief',
+    scenario: 'project-review', slideCount: 0, updatedAt: 1 },
+};
+
+function cloudFixture(initial: CloudItem[] = [cloudDraft]) {
+  return {
+    list: vi.fn<PitchDraftCloud['list']>().mockResolvedValue({ organizationId: cloudOrg, items: initial }),
+    read: vi.fn<PitchDraftCloud['read']>(async id => initial.find(item => item.draft_id === id) ?? null),
+    write: vi.fn<PitchDraftCloud['write']>(async ({ id, revision }) => ({ id, revision: revision + 1 })),
+  };
+}
+
+async function cacheCloudVersion(previous: CloudItem, latest: CloudItem) {
+  const cloud = cloudFixture([previous]);
+  const store = createPitchDraftStore('owner', cloud);
+  await store.syncCloud();
+  const response = Promise.withResolvers<CloudItem>();
+  cloud.list.mockResolvedValue({ organizationId: cloudOrg, items: [latest] });
+  cloud.read.mockImplementation(() => response.promise);
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  window.history.replaceState(null, '', '/intelligence/pitch?draft=' + previous.draft_id);
+  return { cloud, response };
+}
+
+it('旧成稿先读缓存，未编辑时应用云端新版，后续写入使用新版基准', async () => {
+  const { plan, deck } = createPitchPreset('law-firm');
+  const previous: CloudItem = { ...cloudDraft, payload: { ...cloudDraft.payload, step: 'deck',
+    plan, generatedFrom: plan, deck: { ...deck, scenario: undefined, title: '本机成稿' }, slideCount: deck.slides.length } };
+  const latest = { ...previous, revision: 2, payload: { ...previous.payload, deck: { ...deck, title: '另一台设备的新成稿' } } };
+  const { cloud, response } = await cacheCloudVersion(previous, latest);
+  render(<PitchWorkbench userId="owner" />);
+  const cachedTitle = await screen.findByRole('textbox', { name: '方案标题' });
+  expect(cachedTitle).toHaveValue('本机成稿');
+  fireEvent.click(cachedTitle);
+  expect(cloud.write).not.toHaveBeenCalled();
+  await act(async () => response.resolve(latest));
+  const headline = await screen.findByRole('textbox', { name: '方案标题' });
+  expect(headline).toHaveValue('另一台设备的新成稿');
+  fireEvent.change(headline, { target: { value: '基于新成稿微调' } });
+  await waitFor(() => expect(cloud.write).toHaveBeenCalledWith(expect.objectContaining({ revision: 2,
+    draft: expect.objectContaining({ title: '基于新成稿微调' }) })), { timeout: 2000 });
+});
+
+it('云回读晚于本机动笔时保留输入和原版基准，避免覆盖另一台设备', async () => {
+  const latest = { ...cloudDraft, revision: 2, payload: { ...cloudDraft.payload, prompt: '另一台设备的新内容' } };
+  const { cloud, response } = await cacheCloudVersion(cloudDraft, latest);
+  render(<PitchWorkbench userId="owner" />);
+  const input = await screen.findByRole('textbox', { name: '演示需求' });
+  expect(input).toHaveValue('本机缓存内容');
+  fireEvent.change(input, { target: { value: '本机开始编辑' } });
+  await act(async () => response.resolve(latest));
+  expect(input).toHaveValue('本机开始编辑');
+  expect(await screen.findByText(/草稿在另一设备已更新/, undefined, { timeout: 2000 })).toBeVisible();
+  expect(cloud.write).not.toHaveBeenCalled();
+  expect((await createPitchDraftStore('owner').loadDraft(cloudDraft.draft_id))?.prompt).toBe('本机开始编辑');
+});
+
+it('云端新版晚到时保留成稿内尚未发送的一句话改稿要求', async () => {
+  const { plan, deck } = createPitchPreset('law-firm');
+  const previous: CloudItem = { ...cloudDraft, payload: { ...cloudDraft.payload, step: 'deck',
+    plan, generatedFrom: plan, deck: { ...deck, title: '编辑中的成稿' }, slideCount: deck.slides.length } };
+  const latest = { ...previous, revision: 2, payload: { ...previous.payload, deck: { ...deck, title: '云端新版' } } };
+  const { cloud, response } = await cacheCloudVersion(previous, latest);
+  render(<PitchWorkbench userId="owner" />);
+  const refine = await screen.findByRole('textbox', { name: '一句话改稿要求' });
+  fireEvent.change(refine, { target: { value: '尚未发送的构思' } });
+  await act(async () => response.resolve(latest));
+  await waitFor(async () => expect((await createPitchDraftStore('owner').loadDraft(previous.draft_id))?.deck?.title).toBe('云端新版'));
+  expect(screen.getByRole('textbox', { name: '一句话改稿要求' })).toHaveValue('尚未发送的构思');
+  expect(screen.getByRole('textbox', { name: '方案标题' })).toHaveValue('编辑中的成稿');
+  expect(cloud.write).not.toHaveBeenCalled();
+});
+
+it('云详情晚到后不抢占用户已打开的新演示', async () => {
+  const cloud = cloudFixture([]);
+  const response = Promise.withResolvers<CloudItem>();
+  cloud.read.mockImplementation(() => response.promise);
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  window.history.replaceState(null, '', '/intelligence/pitch?draft=' + cloudDraft.draft_id);
+  render(<PitchWorkbench userId="owner" />);
+  await waitFor(() => expect(cloud.read).toHaveBeenCalledWith(cloudDraft.draft_id, cloudOrg));
+  fireEvent.click(screen.getByRole('button', { name: '新建演示' }));
+  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('');
+  await act(async () => response.resolve(cloudDraft));
+  expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue('');
+  expect(new URLSearchParams(location.search).get('draft')).not.toBe(cloudDraft.draft_id);
+});
+
+it.each(['direct', 'history'] as const)('云详情暂不可读时保留 %s 草稿链接，聚焦后恢复', async source => {
+  const cloud = cloudFixture([]);
+  cloud.read.mockRejectedValue(Object.assign(new Error('503'), { status: 503 }));
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  const href = '/intelligence/pitch?draft=' + cloudDraft.draft_id;
+  if (source === 'direct') window.history.replaceState(null, '', href);
+  render(<PitchWorkbench userId="owner" />);
+  if (source === 'history') {
+    await screen.findByRole('heading', { name: '我的演示' });
+    await act(async () => {
+      window.history.pushState(null, '', href);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+  }
+  expect(await screen.findByText('暂时无法读取云端草稿。')).toBeVisible();
+  expect(new URLSearchParams(location.search).get('draft')).toBe(cloudDraft.draft_id);
+  expect(screen.queryByText('未找到这份草稿')).not.toBeInTheDocument();
+  cloud.read.mockResolvedValue(cloudDraft);
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue(cloudDraft.payload.prompt);
+  expect(new URLSearchParams(location.search).get('draft')).toBe(cloudDraft.draft_id);
+});
+
+it('云端确认空详情后才清理草稿链接', async () => {
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloudFixture([]));
+  window.history.replaceState(null, '', '/intelligence/pitch?draft=' + cloudDraft.draft_id);
+  render(<PitchWorkbench userId="owner" />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('未找到这份草稿');
+  expect(new URLSearchParams(location.search).has('draft')).toBe(false);
+});
+
+it('本机保存后在写入途中和失败后提示待同步，重试使用同一操作编号', async () => {
+  const cloud = cloudFixture([]);
+  const response = Promise.withResolvers<Awaited<ReturnType<PitchDraftCloud['write']>>>();
+  cloud.write.mockImplementationOnce(() => response.promise);
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  render(<PitchWorkbench userId="owner" />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
+  fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '需要同步的本机草稿' } });
+  expect(await screen.findByText('已存本机，待同步云端', undefined, { timeout: 2000 })).toBeVisible();
+  expect(screen.queryByText('已自动保存')).not.toBeInTheDocument();
+  await waitFor(() => expect(cloud.write).toHaveBeenCalledTimes(1));
+  await act(async () => response.reject(Object.assign(new Error('503'), { status: 503 })));
+  const id = new URLSearchParams(location.search).get('draft')!;
+  expect((await createPitchDraftStore('owner').loadDraft(id))?.prompt).toBe('需要同步的本机草稿');
+  expect(await screen.findByText('已存本机，待同步云端')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '重试同步' }));
+  expect(await screen.findByText('已自动保存')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '重试同步' })).not.toBeInTheDocument();
+  expect(cloud.write.mock.calls[1]).toEqual(cloud.write.mock.calls[0]);
+});
+
+it('刷新后即使云端列表未返回，仍显示上次未确认的本机草稿', async () => {
+  const cloud = cloudFixture([]);
+  const store = createPitchDraftStore('owner', cloud);
+  await store.syncCloud();
+  cloud.write.mockRejectedValueOnce(new Error('503'));
+  await store.saveDraft(cloudDraft.payload);
+  expect((await store.pushPendingCloud())?.pending).toEqual([cloudDraft.draft_id]);
+
+  const delayedIndex = Promise.withResolvers<Awaited<ReturnType<PitchDraftCloud['list']>>>();
+  cloud.list.mockImplementation(() => delayedIndex.promise);
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  window.history.replaceState(null, '', '/intelligence/pitch?draft=' + cloudDraft.draft_id);
+  render(<PitchWorkbench userId="owner" />);
+  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue(cloudDraft.payload.prompt);
+  expect(screen.getByText('已存本机，待同步云端')).toBeVisible();
+  expect(screen.queryByText('已自动保存')).not.toBeInTheDocument();
+  expect(cloud.write).toHaveBeenCalledTimes(1);
+  await act(async () => delayedIndex.resolve({ organizationId: cloudOrg, items: [] }));
+  expect(await screen.findByText('已自动保存')).toBeVisible();
+  expect(cloud.write.mock.calls[1]).toEqual(cloud.write.mock.calls[0]);
+});
 
 it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
   const store = createPitchDraftStore('owner');
@@ -136,7 +332,7 @@ it.each(['brief', 'interview', 'outline', 'deck'] as const)('从 %s 一步回首
   const home = screen.findByRole('heading', { name: '我的演示' });
   expect(await home).toBeVisible();
   const open = async () => fireEvent.click(await screen.findByRole('button', { name: '恢复位置的演示' }));
-  const label = step === 'outline' ? '大纲' : step === 'deck' ? '成稿' : '需求';
+  const label = step === 'outline' ? '蓝图' : step === 'deck' ? '成稿' : '需求';
   const check = async () => {
     const steps = within(await screen.findByRole('navigation', { name: '制作步骤' }));
     expect(steps.getByRole('button', { name: label, current: 'step' })).toBeVisible();
@@ -176,7 +372,7 @@ it('直接切换、返回主页再打开与刷新均保留选中页、原始材�
   fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '需求' }));
   expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(source.prompt);
   expect(screen.getByRole('button', { name: '移除资料 复勘.md' })).toBeVisible();
-  fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '大纲' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '蓝图' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(plan.title);
   fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '成稿' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('手工定稿');

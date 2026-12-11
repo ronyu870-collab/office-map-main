@@ -4,10 +4,18 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/intelligence/pitch/workspace/route.ts',['handleWorkspaceRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/business/route.ts',['handleBusinessRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/library/route.ts',['handleLibraryRequest(', 'pitch_studio_access']],
+  // inspectPitchVisuals requires an encrypted audit receipt before the model budget can be reserved.
+  ['src/app/api/intelligence/pitch/v2/visual-inspect/route.ts',[
+    'withPitchRequest(', 'readPitchSourceReceipt(', 'await inspectPitchVisuals(context, input.data.deck)',
+  ]],
   // Both service-only team RPCs write private.pitch_events in the mutation transaction.
   ['src/app/api/intelligence/pitch/v2/team-slides/route.ts',[
     "await client.rpc('pitch_v2_team_save'", "await client.rpc('pitch_v2_team_remove'",
-    'saveReceipt.safeParse(data)', 'removeReceipt.safeParse(data)',
+    'p_reference: reference', 'saveReceipt.safeParse(data)', 'removeReceipt.safeParse(data)',
+  ]],
+  ['src/app/api/intelligence/pitch/v2/drafts/route.ts',[
+    "await client.rpc('pitch_v2_draft_save'", "await client.rpc('pitch_v2_draft_remove'",
+    'draftReceiptSchema.safeParse(data)', 'receipt.data.revision === input.revision + 1',
   ]],
   ['src/app/api/intelligence/pitch/route.ts',['handlePitchRequest(', 'pitch_studio_access']],
   // Atomic ai_management_events and mandatory encrypted protocol-test audit are

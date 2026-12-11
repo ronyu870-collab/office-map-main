@@ -71,5 +71,5 @@ function AuthenticatedEntry({ userId }: { userId: string }) {
     </>;
   }
   if (mode === 'loading') return <p role="status">正在打开 PPT Studio…</p>;
-  return <PitchWorkbench userId={userId} handoff={entry?.handoff} projectId={entry?.projectId} initialLanguage={entry?.language} />;
+  return <PitchWorkbench key={userId} userId={userId} handoff={entry?.handoff} projectId={entry?.projectId} initialLanguage={entry?.language} />;
 }

@@ -4,8 +4,7 @@ import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { documentIntakeSummary, documentLanguage, documentTheme, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
-import { pitchLanguageLabels, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
-import type { PitchDocumentMode } from '@/src/lib/pitch-v2/outline-types';
+import { pitchLanguageLabels, pitchTones, type PitchLanguage, type PitchTone } from '@/src/lib/pitch-v2/locale';
 import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import type { PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
 import { BriefAttachments } from './BriefAttachments';
@@ -14,17 +13,6 @@ import { ScenarioChooser } from './ScenarioChooser';
 import { defaultStudioTheme, TemplatePicker } from './TemplatePicker';
 import { InterviewNotices, type StudioRequestStage } from './GuidedInterview';
 import styles from './workbench.module.css';
-
-export function DocumentModeChoice({ value = 'enrich', disabled, onChange }: {
-  value?: PitchDocumentMode; disabled: boolean; onChange: (mode: PitchDocumentMode) => void;
-}) {
-  return <div className={styles.documentMode}>
-    <div className={styles.modeSwitcher} role="group" aria-label="文档处理方式">
-      <button type="button" aria-pressed={value === 'enrich'} disabled={disabled} onClick={() => onChange('enrich')}>AI 充实润色</button>
-      <button type="button" aria-pressed={value === 'faithful'} disabled={disabled} onClick={() => onChange('faithful')}>忠实原稿</button>
-    </div>
-  </div>;
-}
 
 export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error, onChange, onReading, onSubmit, onCancel, onReview, onPreset }: {
   draft: PitchDraftContent;
@@ -60,8 +48,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   const pageChoices = [...new Set([4, 8, 12, 18, ...(effectivePages ? [effectivePages] : [])])].sort((a, b) => a - b);
   const audience = draft.audience ?? draft.interview?.prepared?.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value
     ?? draft.generatedFrom?.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value ?? '';
-  const countLabel = effectivePages === 18 ? '18 页详案' : effectivePages ? `${effectivePages} 页` : undefined;
-  const documentControls = direct || explicitScenario === 'general-document';
+  const structuredMarkdown = direct && source?.documents[source.primary]?.format === 'markdown';
   const hasLongText = draft.prompt.length > 220 || draft.prompt.split('\n').length > 5;
   const hasTextFiles = Boolean(materials?.length);
   const displayLanguage = direct && !draft.languageLocked ? inferredLanguage ?? 'zh' : language;
@@ -77,7 +64,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
           onReading={onReading} onChange={attachments => onChange({ attachments })}
           issues={draft.attachmentIssues ?? []} onIssues={attachmentIssues => onChange({ attachmentIssues })}>
           <textarea id="pitch-guided-brief" rows={expandedText ? 14 : 4} maxLength={MAX_PITCH_BRIEF_LENGTH} value={draft.prompt} disabled={disabled}
-            placeholder="写下演示目标，或粘贴需要转成 PPT 的原稿"
+            placeholder="写下想法，或粘贴原稿、拖入资料"
             onPaste={event => {
               const field = event.currentTarget;
               const size = field.value.length - (field.selectionEnd - field.selectionStart) + event.clipboardData.getData('text').length;
@@ -88,12 +75,12 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             onChange={event => onChange({ prompt: event.target.value })} />
         </BriefAttachments>
       </div>
-      {(hasInput || reading || hasLongText) && <div className={styles.materialReview}>
+      {(intake || reading || hasTextFiles || hasLongText) && <div className={styles.materialReview}>
         <div className={styles.materialStatus}>
           <p role="status">{reading ? '正在读取附件…' : intake
             ? `已识别 ${intake.sections.length} 份资料${intake.chapterCount ? `，共 ${intake.chapterCount} 章` : ''}。${direct
               ? intake.chapterCount ? '将沿用这些章节和表格。' : '将用可读全文整理。' : '当前使用所选场景。'}`
-            : hasTextFiles ? '附件已读取。可查看导入的正文。' : '已录入简短需求，可以开始引导。'}</p>
+            : hasTextFiles ? '附件已读取。' : null}</p>
           {hasLongText && <button className={styles.textAction} type="button" aria-expanded={expandedText} aria-controls="pitch-guided-brief"
             onClick={() => setExpandedText(value => !value)}>{expandedText ? '收起原稿' : '展开原稿'}</button>}
         </div>
@@ -135,22 +122,21 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             {pageChoices.map(count => <option key={count} value={count}>{count === 18 ? '18 页详案' : `${count} 页`}</option>)}
           </select>
         </label>
-        <div className={styles.processSetting} data-options={documentControls || undefined}>
-          <span>处理方式</span>
-          {documentControls ? <DocumentModeChoice value={draft.documentMode}
-            disabled={disabled || reading} onChange={documentMode => onChange({ documentMode })} /> : <strong>引导生成</strong>}
-        </div>
       </fieldset>
       <InterviewNotices notices={draft.interview?.notices.filter(({ code }) => code !== 'document-structure')} />
       {error && <p className={styles.statusNotice} role="alert">{error}</p>}
       <div className={styles.guidedSubmit}>
+        {structuredMarkdown && <button type="button" className={styles.faithfulOption} aria-pressed={draft.documentMode === 'faithful'}
+          disabled={disabled || reading} onClick={() => onChange({ documentMode: draft.documentMode === 'faithful' ? 'enrich' : 'faithful' })}>
+          忠实原稿
+        </button>}
         <div className={styles.guidedActions}>
           {stage && <button type="button" className={styles.textAction} onClick={onCancel}>取消</button>}
           {draft.interview?.prepared && draft.interview.questions.length > 0 && !stage
             && <button type="button" className={styles.textAction} disabled={locked} onClick={onReview}>查看已答问题</button>}
           {stage && <span className={styles.loadingText} role="status">{stage}</span>}
           <button className={styles.primary} disabled={disabled || reading || (!hasInput && !draft.attachments?.length)}>
-            {stage ?? (reading ? '正在读取资料…' : direct ? countLabel ? `生成 ${countLabel}` : '一键生成 PPT' : (!draft.briefChanged && draft.plan) || draft.interview?.prepared ? '生成整套 PPT' : draft.interview?.questions.length ? '继续引导' : '开始引导')}
+            {stage ?? (reading ? '正在读取资料…' : '查看蓝图')}
             <ArrowRight size={18} aria-hidden="true" />
           </button>
         </div>
@@ -164,11 +150,18 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             <input type="text" aria-label="听众" value={audience} disabled={disabled} maxLength={160}
               placeholder="例如：带教人和直属主管" onChange={event => onChange({ audience: event.target.value })} />
           </label>
-          {documentControls && <label><span>想重点讲什么</span>
+          <label><span>想重点讲什么</span>
             <input type="text" disabled={disabled} maxLength={240} value={draft.emphasis ?? ''}
               placeholder="例如：入职第一周的安排和责任人"
               onChange={event => onChange({ emphasis: event.target.value })} />
-          </label>}
+          </label>
+          <label><span>行业语气</span>
+            <select value={draft.tone ?? ''} disabled={disabled}
+              onChange={event => onChange({ tone: (event.target.value || undefined) as PitchTone | undefined })}>
+              <option value="">按需求匹配</option>
+              {Object.entries(pitchTones).map(([id, tone]) => <option key={id} value={id}>{tone.label}</option>)}
+            </select>
+          </label>
         </div>
       </details>
       <TemplatePicker theme={selectedTheme} disabled={disabled || reading} onChange={themeId => onChange({ themeId })} />

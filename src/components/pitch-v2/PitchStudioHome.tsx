@@ -19,12 +19,13 @@ function closeDraftMenu(button: HTMLButtonElement) {
   }
 }
 
-export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, onNew, onDraft }: {
+export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, retrySync, onNew, onDraft }: {
   heading: RefObject<HTMLHeadingElement | null>;
   drafts: PitchDraft[];
   busy: boolean;
   error: string;
   saveNotice?: string;
+  retrySync?: { label: string; disabled: boolean; action: () => void };
   onNew: () => void;
   onDraft: (action: 'continue' | 'copy' | 'delete', id: string) => void;
 }) {
@@ -49,7 +50,11 @@ export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, onNe
         </div>
       </section>
       {error && <p className={styles.statusNotice} role="alert">{error}</p>}
-      {saveNotice && <p className={styles.statusNotice} role="status">{saveNotice}</p>}
+      {saveNotice && <div className={styles.statusNotice}>
+        <span role="status">{saveNotice}</span>
+        {retrySync && <> <button className={styles.textAction} type="button" disabled={busy || retrySync.disabled}
+          onClick={retrySync.action}>{retrySync.label}</button></>}
+      </div>}
       <section className={styles.homeRecent} aria-labelledby="pitch-recents-heading">
         <h2 id="pitch-recents-heading">继续草稿</h2>
         {drafts.length ? <ul>{drafts.map(item => <li key={item.id} className={styles.homeDraft}>

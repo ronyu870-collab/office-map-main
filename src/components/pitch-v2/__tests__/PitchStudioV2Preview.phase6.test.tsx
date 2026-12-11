@@ -28,6 +28,31 @@ const changed = (source: PitchDeck, slideId: string, title: string): RefinePitch
 
 beforeEach(() => { request.mockReset(); stream.mockReset(); });
 
+it('按需视觉体检可降级重试，应用修复后保留同页未修复项且可撤销', async () => {
+  request.mockResolvedValueOnce({ status: 'unavailable', inspectedSlideIds: [], findings: [] })
+    .mockResolvedValueOnce({ status: 'reviewed', inspectedSlideIds: [chart.id],
+      findings: [{ slideId: chart.id, kind: 'imbalance',
+        patch: { slideId: chart.id, slides: [{ ...chart, variant: 'wide-chart' }] } },
+        { slideId: chart.id, kind: 'edge' }] });
+  const onDeckChange = vi.fn();
+  render(<PitchStudioV2Preview initialDeck={deck} onDeckChange={onDeckChange} />);
+  fireEvent.click(within(screen.getByLabelText('常用改稿指令')).getByRole('button', { name: '发前检查' }));
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '深度视觉体检' }));
+  expect(await screen.findByText('视觉体检暂未开放。')).toBeVisible();
+  expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '深度视觉体检' }));
+  const findings = await screen.findByRole('list', { name: '视觉体检结果' });
+  expect(within(findings).getAllByRole('listitem')).toHaveLength(2);
+  fireEvent.click(within(findings).getByRole('button', { name: '一键修复' }));
+  expect(onDeckChange.mock.lastCall?.[0].slides[1]).toMatchObject({ variant: 'wide-chart', chart: chart.chart });
+  expect(within(findings).getAllByRole('listitem')).toHaveLength(1);
+  expect(within(findings).getByText('元素过于贴边')).toBeInTheDocument();
+  expect(screen.queryByText(/未发现明显排版问题/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+  expect(onDeckChange.mock.lastCall?.[0].slides[1]).toEqual(chart);
+});
+
 it('从原文字块打开操作，定向发送区块路径并先展示预览', async () => {
   const onRefine = vi.fn(async (input: RefinePitchRequest) => changed(input.deck, points.id, '三项验收门槛'));
   render(<PitchStudioV2Preview initialDeck={deck} onRefine={onRefine} />);
