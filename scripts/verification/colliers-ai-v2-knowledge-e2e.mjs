@@ -6,6 +6,7 @@
  * Optional COLLIERS_AI_V2_KNOWLEDGE_{REPORT,PREVIEW_DIR} retain measured evidence.
  */
 import assert from 'node:assert/strict';
+import { installCoreAuditFixture } from './core-audit-fixture.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, link, mkdtemp, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -227,6 +228,7 @@ async function seed(db) {
   for (const { id, sessionId } of [denied, limited, indexer]) {
     await sql.query('insert into auth.sessions(id,user_id) values($1,$2)', [sessionId, id]);
   }
+  await installCoreAuditFixture(sql);
   await loadAuditPrerequisites(db);
   await applyAdminOnly(db);
   await addSnapshotFixture(db);
